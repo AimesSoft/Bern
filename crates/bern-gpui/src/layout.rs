@@ -708,6 +708,25 @@ pub struct GridProps {
     pub align: Option<Align>,
 }
 
+/// Record a measured layout extent with 0.5pt hysteresis so sub-pixel rounding
+/// differences or transient zero-sized frames never trigger redraw storms.
+fn record_extent(
+    map: &mut std::collections::HashMap<String, f32>,
+    key: String,
+    value: f32,
+) -> bool {
+    if !value.is_finite() || value <= 0.0 {
+        return false;
+    }
+    if let Some(&prev) = map.get(&key)
+        && (prev - value).abs() <= 0.5
+    {
+        return false;
+    }
+    map.insert(key, value);
+    true
+}
+
 /// `Grid`: equal columns, as many as fit at least `min_width` wide, filled
 /// row by row; with `cell_ratio`, rows of a height that follows the column
 /// width, their content at the top. A masonry grid lays out as rows here.
@@ -736,7 +755,7 @@ pub fn grid(c: &Ctx, id: &str, props: GridProps, children: Vec<El>) -> El {
                 move |bounds, _, _| {
                     let width = f32::from(bounds.size.width);
                     let changed = GRID_WIDTHS.with(|widths| {
-                        widths.borrow_mut().insert(measured.clone(), width) != Some(width)
+                        record_extent(&mut widths.borrow_mut(), measured.clone(), width)
                     });
                     if changed {
                         crate::host::redraw();
@@ -922,7 +941,7 @@ pub fn lazy_grid(
                     if grid.guess <= 0.0 && height > 0.0 {
                         grid.guess = height;
                     }
-                    grid.heights.insert(measured.1.clone(), height) != Some(height)
+                    record_extent(&mut grid.heights, measured.1.clone(), height)
                 });
                 if changed {
                     crate::host::redraw();
@@ -964,17 +983,20 @@ pub fn lazy_grid(
             let top = (f32::from(mask.origin.y) - f32::from(bounds.origin.y)) / scale - pad.1;
             let bottom = top + f32::from(mask.size.height) / scale;
             let widened = GRID_WIDTHS
-                .with(|widths| widths.borrow_mut().insert(seen.clone(), width) != Some(width));
+                .with(|widths| record_extent(&mut widths.borrow_mut(), seen.clone(), width));
             let moved = LAZY.with(|all| {
                 let mut all = all.borrow_mut();
                 let Some(grid) = all.get_mut(&seen) else {
                     return false;
                 };
+                let page = bottom - top;
+                if !width.is_finite() || width <= 0.0 || !page.is_finite() || page <= 0.0 {
+                    return false;
+                }
                 grid.bounds = Some(bounds);
                 let before = grid.sight.replace((top, bottom));
                 // The rows built must reach one view's height past what is
                 // in sight, on both sides.
-                let page = bottom - top;
                 let covered = (span.0 <= (top - page).max(0.0) + 0.5 || from == 0)
                     && (span.1 >= (bottom + page).min(total) - 0.5 || to == rows);
                 before.is_none() || !covered
@@ -1089,7 +1111,7 @@ pub fn preview_list(
                 move |bounds, _, _| {
                     let height = f32::from(bounds.size.height);
                     let changed = PREVIEW_HEIGHTS.with(|heights| {
-                        heights.borrow_mut().insert(measured.clone(), height) != Some(height)
+                        record_extent(&mut heights.borrow_mut(), measured.clone(), height)
                     });
                     if changed {
                         crate::host::redraw();
@@ -1154,4 +1176,22 @@ pub fn accordion(c: &Ctx, props: AccordionProps, columns: Vec<El>) -> El {
         None => c.grow().apply(element.size_full()),
     };
     element.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_extent_ignores_zero_and_subpixel_jitter() {
+        let mut map = std::collections::HashMap::new();
+        assert!(!record_extent(&mut map, "g".into(), 0.0));
+        assert!(!record_extent(&mut map, "g".into(), -5.0));
+        assert!(!record_extent(&mut map, "g".into(), f32::NAN));
+        assert!(record_extent(&mut map, "g".into(), 640.0));
+        assert!(!record_extent(&mut map, "g".into(), 640.4));
+        assert!(!record_extent(&mut map, "g".into(), 639.6));
+        assert!(record_extent(&mut map, "g".into(), 641.0));
+        assert_eq!(map.get("g"), Some(&641.0));
+    }
 }

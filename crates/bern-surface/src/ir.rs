@@ -323,12 +323,16 @@ pub enum Display {
 }
 
 /// Cross-axis alignment.
+///
+/// Defaults to [`Align::Stretch`] to match CSS Flexbox and GPUI/Taffy container
+/// semantics so vertical/horizontal containers stretch children unless an
+/// explicit alignment is requested.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align {
-    #[default]
     Start,
     Center,
     End,
+    #[default]
     Stretch,
     Baseline,
 }

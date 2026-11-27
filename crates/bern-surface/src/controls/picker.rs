@@ -74,7 +74,11 @@ pub fn picker_menu(spec: PickerMenuSpec) -> SurfaceNode {
         })
         .with_states(StateOverrides {
             hover: spec.enabled.then(|| VisualStyle {
-                background: Some(ColorValue::Role("hover.overlay")),
+                background: Some(ColorValue::Recipe {
+                    recipe: "button.standard",
+                    state: "hover",
+                    slot: "background",
+                }),
                 ..VisualStyle::default()
             }),
             focus_ring: Some(ColorValue::Role("focus.indicator")),

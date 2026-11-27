@@ -452,7 +452,100 @@ fn web_emitter_produces_surface_tokens_and_pill_slider_css() {
         "border: 1px solid var(--bern-slider-thumb-border);",
         "box-shadow: var(--bern-slider-thumb-shadow-box);",
         "background: var(--bern-sidebar-surface);",
+        "background: var(--bern-control-surface);",
+        "background: var(--bern-popup-surface);",
     ] {
         assert!(css.contains(expected), "missing `{expected}` in:\n{css}");
+    }
+}
+
+#[test]
+fn align_defaults_to_stretch_and_detail_and_form_fill_width() {
+    assert_eq!(crate::ir::Align::default(), crate::ir::Align::Stretch);
+
+    let detail = controls::detail(controls::DetailSpec {
+        title: Some("Settings".into()),
+        has_toggle: false,
+        has_footer: true,
+        background: None,
+    });
+    let SurfaceNode::Box(detail_box) = detail else {
+        panic!("detail should lower to BoxNode");
+    };
+    assert_eq!(detail_box.layout.align, crate::ir::Align::Stretch);
+    for part in ["bern-page-header", "bern-detail-body", "bern-detail-footer"] {
+        let child = detail_box
+            .children
+            .iter()
+            .find_map(|n| match n {
+                SurfaceNode::Box(b) if b.part == part => Some(b),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing `{part}` child in detail"));
+        assert_eq!(child.layout.width, Length::Full, "{part} must fill width");
+        assert_eq!(
+            child.layout.min_width,
+            Some(Length::Px(0.0)),
+            "{part} must set min_width: 0 to prevent overflow"
+        );
+    }
+
+    let form = controls::form(controls::FormSpec {
+        title: None,
+        gap: 16.0,
+    });
+    let SurfaceNode::Box(form_box) = form else {
+        panic!("form should lower to BoxNode");
+    };
+    assert_eq!(form_box.layout.align, crate::ir::Align::Stretch);
+    assert_eq!(form_box.layout.width, Length::Full);
+    assert_eq!(form_box.layout.flex_grow, Some(1.0));
+    assert_eq!(form_box.layout.min_height, Some(Length::Px(0.0)));
+}
+
+#[test]
+fn translucent_control_and_popup_surfaces_preserve_opaque_canvas() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let palette = SurfacePalette::generate(None, mode, ContrastPolicy::Standard);
+        assert_eq!(
+            palette.role("surface.canvas").a,
+            255,
+            "{mode:?} surface.canvas must remain opaque"
+        );
+        for role in [
+            "control.surface",
+            "control.surface.hover",
+            "control.surface.pressed",
+            "control.surface.border",
+            "field.surface",
+            "card.surface",
+            "card.selected",
+            "popup.surface",
+            "popup.border",
+        ] {
+            let color = palette.role(role);
+            assert!(
+                color.a > 0 && color.a < 255,
+                "{mode:?} {role} should be translucent, got alpha={}",
+                color.a
+            );
+        }
+        assert!(palette.role("control.surface").a < palette.role("control.surface.hover").a);
+        assert!(
+            palette.role("control.surface.hover").a < palette.role("control.surface.pressed").a
+        );
+        assert!(palette.role("control.surface").a < palette.role("popup.surface").a);
+        assert_eq!(
+            SurfacePalette::slot_role("button.standard", "rest", "background"),
+            "control.surface"
+        );
+        assert_eq!(
+            SurfacePalette::slot_role("field", "rest", "background"),
+            "field.surface"
+        );
+        assert_eq!(
+            SurfacePalette::slot_role("menu", "popup", "background"),
+            "popup.surface"
+        );
     }
 }

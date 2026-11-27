@@ -521,7 +521,8 @@ fn close_dialog_overlay(
     };
     let cancel_bg = ctx.slot("button.standard", "rest", "background");
     let cancel_fg = ctx.slot("button.standard", "rest", "foreground");
-    let border = ctx.color("control.border");
+    let cancel_border = ctx.slot("button.standard", "rest", "border");
+    let popup_border = ctx.color("popup.border");
     let destructive_bg = ctx.slot("button.destructive", "rest", "background");
     let destructive_fg = ctx.slot("button.destructive", "rest", "foreground");
     let primary_bg = ctx.slot("button.prominent", "rest", "background");
@@ -538,7 +539,7 @@ fn close_dialog_overlay(
             .justify_center()
             .rounded(px(8.0))
             .border_1()
-            .border_color(border)
+            .border_color(cancel_border)
             .bg(cancel_bg)
             .text_color(cancel_fg)
             .text_size(px(13.0))
@@ -603,8 +604,8 @@ fn close_dialog_overlay(
                 .gap(px(12.0))
                 .rounded(px(12.0))
                 .border_1()
-                .border_color(border)
-                .bg(ctx.color("surface.raised"))
+                .border_color(popup_border)
+                .bg(ctx.color("popup.surface"))
                 .child(
                     div()
                         .text_size(px(15.0))

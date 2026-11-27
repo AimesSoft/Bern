@@ -138,7 +138,11 @@ pub fn menu(
             if enabled { "rest" } else { "disabled" },
             props.height.is_some(),
         );
-        let hover = c.color("hover.overlay");
+        let hover = if props.height.is_some() {
+            c.slot(recipe, "hover", "background")
+        } else {
+            c.color("hover.overlay")
+        };
         look::paint(
             div()
                 .id(c.element_id(id))
@@ -299,7 +303,7 @@ pub(crate) fn entry_list(
     target: &str,
     entries: Vec<MenuEntry>,
     hide_disabled: bool,
-) -> gpui::Div {
+) -> gpui::Stateful<gpui::Div> {
     let check_color = c.slot("menu", "selected", "check");
     let error = c.color("status.error");
     let disabled = c.color("disabled.foreground");
@@ -307,9 +311,12 @@ pub(crate) fn entry_list(
         matches!(entry, MenuEntry::Item { checked: Some(_), enabled, .. } if !hide_disabled || *enabled)
     });
     div()
+        .id(gpui::ElementId::Name(format!("{target}.entries").into()))
         .flex()
         .flex_col()
         .min_w(px(200.0))
+        .min_h(px(0.0))
+        .overflow_y_scroll()
         .p(px(4.0))
         .children(
             entries

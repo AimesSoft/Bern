@@ -2270,6 +2270,12 @@ pub fn app() -> b::AppDef {{
             "Grid" if bern_ir::lowered_list_align(element).is_some() => {
                 self.children_greed(&element.children, Axis::Column)
             }
+            // A responsive `Grid` fills its container's width so enclosing
+            // `Column`s stretch to the available width instead of shrink-wrapping.
+            "Grid" => Greed {
+                width: true,
+                height: false,
+            },
             // A picture with only its shape is as wide as its container.
             "Svg" => Greed {
                 width: false,

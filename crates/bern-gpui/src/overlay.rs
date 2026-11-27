@@ -105,6 +105,31 @@ pub(crate) fn panel_placed(
     panel_with(c, target, content, None, None, placement)
 }
 
+const POPOVER_GAP: f32 = 6.0;
+const POPOVER_MARGIN: f32 = 8.0;
+const POPOVER_MIN_BELOW: f32 = 260.0;
+const POPOVER_MIN_MAX_HEIGHT: f32 = 120.0;
+
+/// Choose whether a popover/menu opens above its opener and how tall it may
+/// grow on that side without being pushed back onto the opener button.
+fn popover_placement(
+    placement: Option<&str>,
+    button_top: f32,
+    button_bottom: f32,
+    top_edge: f32,
+    bottom_edge: f32,
+) -> (bool, f32) {
+    let space_above = (button_top - top_edge - POPOVER_GAP - POPOVER_MARGIN).max(0.0);
+    let space_below = (bottom_edge - button_bottom - POPOVER_GAP - POPOVER_MARGIN).max(0.0);
+    let above = match placement {
+        Some("above") => true,
+        Some("below") => false,
+        _ => space_below < POPOVER_MIN_BELOW && space_above > space_below,
+    };
+    let available = if above { space_above } else { space_below };
+    (above, available.max(POPOVER_MIN_MAX_HEIGHT))
+}
+
 /// A panel that a press outside closes: by `dismiss` when its open state
 /// is a model's, else by forgetting it here.
 fn panel_with(
@@ -121,12 +146,22 @@ fn panel_with(
     // so the panel stays by it instead of being pushed back from the
     // window's edge.
     let window_width = c.win().width.get();
+    let window_height = c.win().height.get();
+    let inset = c.win().inset.get();
+    let top_edge = inset + c.win().title_bar.get();
+    let bottom_edge = top_edge + window_height;
     let place = OPENERS.with(|openers| openers.borrow().get(target).copied());
-    let above = placement == Some("above");
-    let placed = match place {
+    let (placed, max_height) = match place {
         Some(button) => {
-            let gap = gpui::px(6.0);
-            let middle = c.win().inset.get() + window_width / 2.0;
+            let gap = gpui::px(POPOVER_GAP);
+            let (above, avail) = popover_placement(
+                placement,
+                f32::from(button.top()),
+                f32::from(button.bottom()),
+                top_edge,
+                bottom_edge,
+            );
+            let middle = inset + window_width / 2.0;
             let trailing = f32::from(button.center().x) > middle;
             let x = if trailing {
                 button.right()
@@ -152,18 +187,32 @@ fn panel_with(
                     button.bottom() + gap,
                 )
             };
-            anchored()
-                .position_mode(AnchoredPositionMode::Window)
-                .anchor(anchor)
-                .position(point(x, y))
+            (
+                anchored()
+                    .position_mode(AnchoredPositionMode::Window)
+                    .anchor(anchor)
+                    .position(point(x, y)),
+                avail,
+            )
         }
-        None => anchored()
-            .anchor(if above {
-                Anchor::BottomLeft
-            } else {
-                Anchor::TopLeft
-            })
-            .offset(point(px(0.0), px(if above { -6.0 } else { 6.0 }))),
+        None => {
+            let above = placement == Some("above");
+            let fallback_max =
+                (window_height - POPOVER_GAP - POPOVER_MARGIN * 2.0).max(POPOVER_MIN_MAX_HEIGHT);
+            (
+                anchored()
+                    .anchor(if above {
+                        Anchor::BottomLeft
+                    } else {
+                        Anchor::TopLeft
+                    })
+                    .offset(point(
+                        px(0.0),
+                        px(if above { -POPOVER_GAP } else { POPOVER_GAP }),
+                    )),
+                fallback_max,
+            )
+        }
     };
     let panel_ir =
         bern_surface::controls::popover_panel(bern_surface::controls::PopoverPanelSpec {
@@ -191,12 +240,18 @@ fn panel_with(
         .unwrap_or_else(div)
         .id(gpui::ElementId::Name(format!("{target}.panel").into()))
         .occlude()
+        .max_h(px(max_height))
         .on_mouse_down_out(move |_, _, cx| match &dismiss {
             Some(dismiss) => dismiss(cx),
             None => set_open(&close, false),
         })
         .child(content);
-    deferred(placed.snap_to_window_with_margin(px(8.0)).child(panel_box)).with_priority(1)
+    deferred(
+        placed
+            .snap_to_window_with_margin(px(POPOVER_MARGIN))
+            .child(panel_box),
+    )
+    .with_priority(1)
 }
 
 /// The button a popover or menu opens from: a label, an icon or both.
@@ -377,7 +432,12 @@ pub fn popover_button(
         .child(button)
         .child(opener_place(&target))
         .when(open, |element| {
-            let body = div().flex().flex_col().children(content());
+            let body = div()
+                .flex()
+                .flex_col()
+                .min_h(px(0.0))
+                .flex_shrink(1.0)
+                .children(content());
             element.child(panel_with(
                 &panel_ctx,
                 &target,
@@ -420,20 +480,18 @@ pub(crate) type Entry = (String, bool, Rc<dyn Fn()>);
 
 /// A menu button: the chosen item's label, which opens the list of items,
 /// each with its label, whether it is checked and what choosing it does.
-pub(crate) fn menu_button(c: &Ctx, id: &'static str, label: String, items: Vec<Entry>) -> El {
+pub(crate) fn menu_button(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    shape: crate::look::Shape,
+    height: Option<f32>,
+    items: Vec<Entry>,
+) -> El {
     let target = c.key(id);
     let open = is_open(&target);
     let enabled = c.enabled();
-    let button = opener(
-        c,
-        id,
-        label,
-        None,
-        true,
-        crate::look::Shape::Default,
-        None,
-        open,
-    );
+    let button = opener(c, id, label, None, true, shape, height, open);
     let button = if enabled {
         let target = target.clone();
         button.on_click(move |_, _, cx| {
@@ -446,9 +504,12 @@ pub(crate) fn menu_button(c: &Ctx, id: &'static str, label: String, items: Vec<E
     let hover = c.slot("menu", "hover", "background");
     let check = c.slot("menu", "selected", "check");
     let list = div()
+        .id(gpui::ElementId::Name(format!("{target}.list").into()))
         .flex()
         .flex_col()
         .min_w(px(180.0))
+        .min_h(px(0.0))
+        .overflow_y_scroll()
         .p(px(4.0))
         .children(
             items
@@ -657,8 +718,44 @@ pub fn split_button(
         .child(chevron)
         .child(opener_place(&target))
         .when(open, |element| {
-            let body = div().flex().flex_col().children(content());
+            let body = div()
+                .flex()
+                .flex_col()
+                .min_h(px(0.0))
+                .flex_shrink(1.0)
+                .children(content());
             element.child(panel(c, &target, body))
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popover_flips_above_when_bottom_room_is_tight() {
+        let (above, max_h) = popover_placement(None, 680.0, 716.0, 38.0, 750.0);
+        assert!(above, "bottom bar button should open upward");
+        assert!(
+            max_h <= 680.0 - 38.0 - POPOVER_GAP - POPOVER_MARGIN + 0.01,
+            "max_h={max_h} must stay above opener"
+        );
+        assert!(max_h > 500.0);
+    }
+
+    #[test]
+    fn popover_opens_below_when_enough_room_below() {
+        let (above, max_h) = popover_placement(None, 220.0, 256.0, 38.0, 750.0);
+        assert!(!above, "upper/middle button should open downward");
+        assert!((max_h - (750.0 - 256.0 - POPOVER_GAP - POPOVER_MARGIN)).abs() < 0.01);
+    }
+
+    #[test]
+    fn popover_respects_explicit_placement() {
+        let (above, _) = popover_placement(Some("above"), 120.0, 156.0, 38.0, 750.0);
+        assert!(above);
+        let (above, _) = popover_placement(Some("below"), 680.0, 716.0, 38.0, 750.0);
+        assert!(!above);
+    }
 }

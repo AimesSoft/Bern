@@ -24,6 +24,46 @@ pub const SEPARATOR_ALPHA: u8 = 31; // ~12.2%
 pub const SIDEBAR_LIGHT_ALPHA: u8 = 9; // ~3.5%
 pub const SIDEBAR_DARK_ALPHA: u8 = 12; // ~4.7%
 
+/// Translucent glass-like surface tokens for inline controls, fields, cards,
+/// and floating popups. Designed to let blurred backdrops bleed softly through
+/// without an extra blur pass while remaining crisp on plain canvases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TranslucentSurfaces {
+    pub control: Rgba8,
+    pub control_hover: Rgba8,
+    pub control_pressed: Rgba8,
+    pub control_border: Rgba8,
+    pub field: Rgba8,
+    pub card: Rgba8,
+    pub card_selected: Rgba8,
+    pub popup: Rgba8,
+    pub popup_border: Rgba8,
+}
+
+pub const TRANSLUCENT_SURFACES_LIGHT: TranslucentSurfaces = TranslucentSurfaces {
+    control: Rgba8::new(255, 255, 255, 160),         // ~62.7%
+    control_hover: Rgba8::new(242, 242, 247, 200),   // ~78.4%
+    control_pressed: Rgba8::new(226, 226, 234, 222), // ~87.1%
+    control_border: Rgba8::new(0, 0, 0, 31),         // ~12.2%
+    field: Rgba8::new(255, 255, 255, 150),           // ~58.8%
+    card: Rgba8::new(255, 255, 255, 156),            // ~61.2%
+    card_selected: Rgba8::new(255, 255, 255, 232),   // ~91.0%
+    popup: Rgba8::new(250, 250, 253, 232),           // ~91.0%
+    popup_border: Rgba8::new(0, 0, 0, 32),           // ~12.5%
+};
+
+pub const TRANSLUCENT_SURFACES_DARK: TranslucentSurfaces = TranslucentSurfaces {
+    control: Rgba8::new(255, 255, 255, 24),         // ~9.4%
+    control_hover: Rgba8::new(255, 255, 255, 41),   // ~16.1%
+    control_pressed: Rgba8::new(255, 255, 255, 58), // ~22.7%
+    control_border: Rgba8::new(255, 255, 255, 36),  // ~14.1%
+    field: Rgba8::new(255, 255, 255, 18),           // ~7.1%
+    card: Rgba8::new(255, 255, 255, 16),            // ~6.3%
+    card_selected: Rgba8::new(255, 255, 255, 38),   // ~14.9%
+    popup: Rgba8::new(26, 26, 32, 226),             // ~88.6%
+    popup_border: Rgba8::new(255, 255, 255, 42),    // ~16.5%
+};
+
 /// Frosted glass surface tokens (`glass: true`), shared across self-drawn targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlassTokens {
@@ -115,8 +155,42 @@ impl SurfacePalette {
         }
     }
 
-    /// Look up the canonical role name for a recipe slot.
+    pub fn surfaces(&self) -> TranslucentSurfaces {
+        if self.is_dark() {
+            TRANSLUCENT_SURFACES_DARK
+        } else {
+            TRANSLUCENT_SURFACES_LIGHT
+        }
+    }
+
+    /// Look up the canonical role name for a self-drawn recipe slot.
+    ///
+    /// Maps standard inline controls, input fields, segmented controls, chips,
+    /// and floating popups/dialogs onto translucent glass-like surface tokens
+    /// so blurred backdrops bleed softly through without losing legibility on
+    /// plain light/dark canvases.
     pub fn slot_role(recipe: &str, state: &str, slot: &str) -> &'static str {
+        match (recipe, state, slot) {
+            ("button.standard", "rest", "background") => return "control.surface",
+            ("button.standard", "hover", "background") => return "control.surface.hover",
+            ("button.standard", "pressed", "background") => return "control.surface.pressed",
+            ("button.standard", "rest" | "hover" | "pressed", "border") => {
+                return "control.surface.border";
+            }
+            ("field", "rest" | "focus" | "error", "background") => return "field.surface",
+            ("field", "rest", "border") => return "control.surface.border",
+            ("menu", "popup", "background") | ("dialog", "open", "background") => {
+                return "popup.surface";
+            }
+            ("menu", "popup", "border") | ("dialog", "open", "border") => return "popup.border",
+            ("segmented", "rest", "track") => return "card.surface",
+            ("segmented", "rest" | "selected", "border") => return "control.surface.border",
+            ("segmented", "selected", "background") => return "card.selected",
+            ("chip", "rest", "background") => return "control.surface",
+            ("chip", "rest", "border") => return "control.surface.border",
+            ("chip", "hover", "background") => return "control.surface.hover",
+            _ => {}
+        }
         RECIPES
             .iter()
             .find(|candidate| candidate.name == recipe)
@@ -183,6 +257,15 @@ impl SurfacePalette {
                 };
                 return Some(Rgba8::from_srgb(base, alpha));
             }
+            "control.surface" => return Some(self.surfaces().control),
+            "control.surface.hover" => return Some(self.surfaces().control_hover),
+            "control.surface.pressed" => return Some(self.surfaces().control_pressed),
+            "control.surface.border" => return Some(self.surfaces().control_border),
+            "field.surface" => return Some(self.surfaces().field),
+            "card.surface" => return Some(self.surfaces().card),
+            "card.selected" => return Some(self.surfaces().card_selected),
+            "popup.surface" => return Some(self.surfaces().popup),
+            "popup.border" => return Some(self.surfaces().popup_border),
             "glass.bg" => return Some(self.glass().background),
             "glass.hover" => return Some(self.glass().hover),
             "glass.active" => return Some(self.glass().active),
@@ -261,6 +344,15 @@ impl SurfacePalette {
             "selection.background",
             "selection.foreground",
             "sidebar.surface",
+            "control.surface",
+            "control.surface.hover",
+            "control.surface.pressed",
+            "control.surface.border",
+            "field.surface",
+            "card.surface",
+            "card.selected",
+            "popup.surface",
+            "popup.border",
             "slider.thumb",
             "slider.thumb.border",
             "slider.thumb.shadow",

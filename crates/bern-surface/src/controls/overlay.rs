@@ -9,7 +9,7 @@ use crate::ir::{
 
 pub const MODAL_CORNER: f32 = 12.0;
 pub const ALERT_CORNER: f32 = 14.0;
-pub const POPUP_CORNER: f32 = 10.0;
+pub const POPUP_CORNER: f32 = 12.0;
 pub const SHEET_CORNER: f32 = 18.0;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -156,6 +156,7 @@ pub fn popover_panel(spec: PopoverPanelSpec) -> SurfaceNode {
         .with_role(AriaRole::Dialog)
         .with_layout(Layout {
             direction: Axis::Vertical,
+            overflow: Overflow::Hidden,
             ..Layout::default()
         })
         .with_style(VisualStyle {
@@ -231,7 +232,11 @@ pub fn split_button(spec: SplitButtonSpec) -> SurfaceNode {
                 })
                 .with_states(StateOverrides {
                     hover: Some(VisualStyle {
-                        background: Some(ColorValue::Role("hover.overlay")),
+                        background: Some(ColorValue::Recipe {
+                            recipe: "button.standard",
+                            state: "hover",
+                            slot: "background",
+                        }),
                         ..VisualStyle::default()
                     }),
                     ..StateOverrides::default()
@@ -439,18 +444,29 @@ pub fn bottom_sheet(spec: BottomSheetSpec) -> SurfaceNode {
         });
     if spec.drag_indicator {
         sheet = sheet.child(
-            BoxNode::new("bern-bottom-sheet-handle")
+            BoxNode::new("bern-bottom-sheet-handle-row")
                 .with_layout(Layout {
-                    width: Length::Px(36.0),
-                    height: Length::Px(4.0),
+                    direction: Axis::Horizontal,
+                    align: Align::Center,
+                    justify: Justify::Center,
+                    width: Length::Full,
                     margin: Edges::trbl(0.0, 0.0, 4.0, 0.0),
                     ..Layout::default()
                 })
-                .with_style(VisualStyle {
-                    background: Some(ColorValue::Role("control.border")),
-                    corners: Some(Corners::PILL),
-                    ..VisualStyle::default()
-                })
+                .child(
+                    BoxNode::new("bern-bottom-sheet-handle")
+                        .with_layout(Layout {
+                            width: Length::Px(36.0),
+                            height: Length::Px(4.0),
+                            ..Layout::default()
+                        })
+                        .with_style(VisualStyle {
+                            background: Some(ColorValue::Role("control.border")),
+                            corners: Some(Corners::PILL),
+                            ..VisualStyle::default()
+                        })
+                        .into_node(),
+                )
                 .into_node(),
         );
     }
@@ -476,9 +492,9 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
             ..Layout::default()
         })
         .with_style(VisualStyle {
-            background: Some(ColorValue::Role("surface.raised")),
+            background: Some(ColorValue::Role("popup.surface")),
             foreground: Some(ColorValue::Role("text.primary")),
-            border: Some(Border::all(1.0, ColorValue::Role("separator"))),
+            border: Some(Border::all(1.0, ColorValue::Role("popup.border"))),
             corners: Some(Corners::all(6.0)),
             shadows: vec![Shadow::drop(6.0, 20.0, ColorValue::Role("scrim"))],
             typography: Some(Typography {
@@ -512,9 +528,9 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
                     ..Layout::default()
                 })
                 .with_style(VisualStyle {
-                    background: Some(ColorValue::Role("surface.panel")),
+                    background: Some(ColorValue::Role("control.surface")),
                     foreground: Some(ColorValue::Role("text.secondary")),
-                    border: Some(Border::all(1.0, ColorValue::Role("separator"))),
+                    border: Some(Border::all(1.0, ColorValue::Role("control.surface.border"))),
                     corners: Some(Corners::all(4.0)),
                     ..VisualStyle::default()
                 })
@@ -554,9 +570,9 @@ pub fn toast(spec: ToastSpec) -> SurfaceNode {
             ..Layout::default()
         })
         .with_style(VisualStyle {
-            background: Some(ColorValue::Role("surface.raised")),
+            background: Some(ColorValue::Role("popup.surface")),
             foreground: Some(ColorValue::Role("text.primary")),
-            border: Some(Border::all(1.0, ColorValue::Role("separator"))),
+            border: Some(Border::all(1.0, ColorValue::Role("popup.border"))),
             corners: Some(Corners::all(10.0)),
             shadows: vec![Shadow::drop(12.0, 28.0, ColorValue::Role("scrim"))],
             typography: Some(Typography {
