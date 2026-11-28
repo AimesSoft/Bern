@@ -21,6 +21,10 @@ pub fn form(spec: FormSpec) -> SurfaceNode {
         direction: Axis::Vertical,
         gap: spec.gap,
         padding: Edges::all(16.0),
+        width: Length::Full,
+        min_width: Some(Length::Px(0.0)),
+        min_height: Some(Length::Px(0.0)),
+        flex_grow: Some(1.0),
         overflow: Overflow::ScrollY,
         ..Layout::default()
     });
@@ -72,8 +76,8 @@ pub fn section(spec: SectionSpec) -> SurfaceNode {
     });
     if !spec.plain {
         body = body.with_style(VisualStyle {
-            background: Some(ColorValue::Role("surface.raised")),
-            border: Some(Border::all(1.0, ColorValue::Role("separator"))),
+            background: Some(ColorValue::Role("card.surface")),
+            border: Some(Border::all(1.0, ColorValue::Role("control.surface.border"))),
             corners: Some(Corners::all(SECTION_CARD_CORNER)),
             ..VisualStyle::default()
         });

@@ -340,6 +340,20 @@ pub fn stylesheet() -> String {
         );
     }
 
+    // Translucent glass-like surfaces for standard buttons, dropdowns, inputs,
+    // menus, popovers, dialogs, and alerts, matching GPUI without extra blur.
+    let _ = writeln!(
+        css,
+        ".bern-button-standard,\n.bern-dropdown,\n.bern-dropdown.bern-control-capsule,\n.bern-toggle-button {{\n  background: var(--bern-control-surface);\n  border-color: var(--bern-control-surface-border);\n}}\n\
+@media (hover: hover) {{\n  .bern-button-standard:hover:not(:disabled),\n  .bern-dropdown:hover:not(:disabled),\n  .bern-toggle-button:hover:not(:disabled) {{\n    background: var(--bern-control-surface-hover);\n  }}\n}}\n\
+.bern-button-standard:active:not(:disabled),\n.bern-dropdown:active:not(:disabled),\n.bern-toggle-button:active:not(:disabled) {{\n  background: var(--bern-control-surface-pressed);\n}}\n\
+.bern-field,\n.bern-search {{\n  background: var(--bern-field-surface);\n  border-color: var(--bern-control-surface-border);\n}}\n\
+.bern-menu,\n.bern-popover-panel,\n.bern-window-dialog,\n.bern-alert,\ndialog.bern-bottom-sheet,\n.bern-search-palette,\n.bern-search-results {{\n  background: var(--bern-popup-surface);\n  border-color: var(--bern-popup-border);\n  backdrop-filter: blur(24px) saturate(160%);\n  -webkit-backdrop-filter: blur(24px) saturate(160%);\n}}\n\
+.bern-segmented {{\n  background: var(--bern-card-surface);\n  border-color: var(--bern-control-surface-border);\n}}\n\
+.bern-segment[aria-checked=\"true\"] {{\n  background: var(--bern-card-selected);\n  border-color: var(--bern-control-surface-border);\n}}\n\
+.bern-chip:not([aria-checked=\"true\"]) {{\n  background: var(--bern-control-surface);\n  border-color: var(--bern-control-surface-border);\n}}\n"
+    );
+
     let sec = controls::section(SectionSpec::default());
     if let SurfaceNode::Box(outer) = &sec
         && let Some(group) = outer.children.first()

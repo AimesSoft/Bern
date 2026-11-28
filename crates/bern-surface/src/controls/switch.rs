@@ -174,7 +174,7 @@ pub fn checkbox(spec: CheckboxSpec) -> SurfaceNode {
             background: Some(ColorValue::Role(if spec.checked {
                 "accent"
             } else {
-                "surface.raised"
+                "field.surface"
             })),
             border: Some(Border::all(
                 1.0,
@@ -301,7 +301,11 @@ pub fn toggle_button(spec: ToggleButtonSpec) -> SurfaceNode {
         })
         .with_states(StateOverrides {
             hover: spec.enabled.then(|| VisualStyle {
-                background: Some(ColorValue::Role("hover.overlay")),
+                background: Some(ColorValue::Recipe {
+                    recipe: "button.standard",
+                    state: "hover",
+                    slot: "background",
+                }),
                 ..VisualStyle::default()
             }),
             focus_ring: Some(ColorValue::Role("focus.indicator")),

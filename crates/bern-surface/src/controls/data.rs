@@ -23,8 +23,8 @@ pub fn table(_spec: TableSpec) -> SurfaceNode {
             ..Layout::default()
         })
         .with_style(VisualStyle {
-            background: Some(ColorValue::Role("surface.raised")),
-            border: Some(Border::all(1.0, ColorValue::Role("separator"))),
+            background: Some(ColorValue::Role("card.surface")),
+            border: Some(Border::all(1.0, ColorValue::Role("control.surface.border"))),
             corners: Some(Corners::all(8.0)),
             ..VisualStyle::default()
         })
@@ -38,7 +38,7 @@ pub fn table(_spec: TableSpec) -> SurfaceNode {
                     ..Layout::default()
                 })
                 .with_style(VisualStyle {
-                    background: Some(ColorValue::Role("surface.panel")),
+                    background: Some(ColorValue::Role("hover.overlay")),
                     border: Some(Border::sides(
                         1.0,
                         ColorValue::Role("separator"),
@@ -408,13 +408,13 @@ pub fn reorder_row(spec: ReorderRowSpec) -> SurfaceNode {
             ..Layout::default()
         })
         .with_style(VisualStyle {
-            background: Some(ColorValue::Role("surface.panel")),
+            background: Some(ColorValue::Role("control.surface")),
             border: Some(Border::all(
                 1.0,
                 ColorValue::Role(if spec.is_target {
                     "accent"
                 } else {
-                    "control.border"
+                    "control.surface.border"
                 }),
             )),
             corners: Some(Corners::all(8.0)),

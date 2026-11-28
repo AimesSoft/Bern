@@ -303,12 +303,14 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
         .id(c.element_id(id))
         .flex()
         .size_full()
+        .min_w(gpui::px(0.0))
+        .min_h(gpui::px(0.0))
         .track_scroll(&handle)
         .child(inner);
     let content = if horizontal {
-        content.flex_row().overflow_x_scroll()
+        content.flex_row().overflow_y_hidden().overflow_x_scroll()
     } else {
-        content.flex_col().overflow_y_scroll()
+        content.flex_col().overflow_x_hidden().overflow_y_scroll()
     };
     let resting = props.snap != Snap::None || props.position.is_some() || props.browsing.is_some();
     let content = if resting {
@@ -524,4 +526,187 @@ fn rest(
         c.write(field, item);
     }
     let _ = window.update(cx, |_, window, _| window.refresh());
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod gpui_scroll_tests {
+    use super::*;
+    use crate::ctx::Win;
+    use crate::layout::{Align, Flex, Grow, Layers, column, stack};
+    use crate::navigation::{detail, sidebar, split_view};
+    use crate::theme;
+    use gpui::{
+        AppContext, Context, InputEvent, Modifiers, Render, ScrollDelta, ScrollEvent, ScrollSource,
+        TestAppContext, TouchPhase, Window, px,
+    };
+    use std::cell::Cell;
+
+    struct ShellScrollView {
+        win: Rc<Win>,
+        footer_width: Rc<Cell<f32>>,
+    }
+
+    impl Render for ShellScrollView {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let viewport = window.viewport_size();
+            self.win.width.set(f32::from(viewport.width));
+            self.win.height.set(f32::from(viewport.height));
+            let c = Ctx::root(
+                theme::of(false, None),
+                (None, None),
+                Rc::clone(&self.win),
+                "main",
+                None,
+            );
+            let rows: Vec<crate::El> = (0..40)
+                .map(|_| div().w_full().h(px(60.0)).into_any_element())
+                .collect();
+            let scroll_ctx = c.grown(Grow {
+                flex: true,
+                width: true,
+                height: false,
+                keep: false,
+            });
+            let scrolled = scroll_view(
+                &scroll_ctx,
+                "home_scroll",
+                ScrollProps::default(),
+                vec![column(
+                    &c.grown(Grow {
+                        flex: false,
+                        width: true,
+                        height: false,
+                        keep: false,
+                    }),
+                    Flex {
+                        gap: 8.0,
+                        align: Align::Start,
+                        ..Default::default()
+                    },
+                    rows,
+                )],
+            );
+            let body = stack(
+                &c.grown(Grow {
+                    flex: true,
+                    width: true,
+                    height: false,
+                    keep: false,
+                }),
+                Layers::default(),
+                vec![scrolled],
+            );
+            let fw = Rc::clone(&self.footer_width);
+            let footer_bar = div()
+                .relative()
+                .w_full()
+                .h(px(64.0))
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| {
+                            fw.set(f32::from(bounds.size.width));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .into_any_element();
+            let nav_sidebar = sidebar(&c, Some(220.0), Vec::new(), Vec::new(), Vec::new(), None);
+            let nav_detail = detail(&c, None, None, vec![body], vec![footer_bar], None);
+            div().size_full().child(split_view(
+                &c.grown(Grow::ALL),
+                None,
+                nav_sidebar,
+                nav_detail,
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn split_view_detail_stack_scroll_view_scrolls_and_stretches_footer(cx: &mut TestAppContext) {
+        let win = Win::new(
+            0,
+            1,
+            "scroll-test".into(),
+            Vec::new(),
+            (1024.0, 768.0),
+            None,
+        );
+        let footer_width = Rc::new(Cell::new(0.0f32));
+        let window = cx.add_window({
+            let win = Rc::clone(&win);
+            let footer_width = Rc::clone(&footer_width);
+            move |_, _| ShellScrollView { win, footer_width }
+        });
+        cx.update_window(gpui::AnyWindowHandle::from(window), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+
+        let key = scroll_key(
+            &Ctx::root(
+                theme::of(false, None),
+                (None, None),
+                Rc::clone(&win),
+                "main",
+                None,
+            ),
+            "home_scroll",
+        );
+        let (max_y, offset_before) = SCROLLS.with(|scrolls| {
+            let scrolls = scrolls.borrow();
+            let state = scrolls
+                .get(&key)
+                .expect("scroll state registered for home_scroll");
+            (
+                f32::from(state.handle.max_offset().y),
+                f32::from(state.handle.offset().y),
+            )
+        });
+        assert!(
+            footer_width.get() > 500.0,
+            "detail footer must stretch across detail width, got {}",
+            footer_width.get()
+        );
+        assert!(
+            max_y > 1000.0,
+            "ScrollView inside Detail > Stack must overflow vertically, got max_offset.y={max_y}"
+        );
+        assert_eq!(offset_before, 0.0);
+
+        // Dispatch a real scroll wheel event over the detail content area.
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    ScrollEvent {
+                        position: point(px(500.0), px(300.0)),
+                        delta: ScrollDelta::Pixels(point(px(0.0), px(-180.0))),
+                        modifiers: Modifiers::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::default(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+
+        let offset_after = SCROLLS.with(|scrolls| {
+            f32::from(
+                scrolls
+                    .borrow()
+                    .get(&key)
+                    .expect("scroll state present")
+                    .handle
+                    .offset()
+                    .y,
+            )
+        });
+        assert!(
+            offset_after < -50.0,
+            "ScrollView must move on wheel event, got offset.y={offset_after} (max_y={max_y})"
+        );
+    }
 }

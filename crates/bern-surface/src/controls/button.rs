@@ -284,7 +284,15 @@ pub fn icon_button(spec: IconButtonSpec) -> SurfaceNode {
         .with_style(style)
         .with_states(StateOverrides {
             hover: spec.enabled.then(|| VisualStyle {
-                background: Some(ColorValue::Role("hover.overlay")),
+                background: Some(if bordered {
+                    ColorValue::Recipe {
+                        recipe,
+                        state: "hover",
+                        slot: "background",
+                    }
+                } else {
+                    ColorValue::Role("hover.overlay")
+                }),
                 foreground: Some(ColorValue::Recipe {
                     recipe,
                     state: "hover",
@@ -293,7 +301,15 @@ pub fn icon_button(spec: IconButtonSpec) -> SurfaceNode {
                 ..VisualStyle::default()
             }),
             pressed: spec.enabled.then(|| VisualStyle {
-                background: Some(ColorValue::Role("pressed.overlay")),
+                background: Some(if bordered {
+                    ColorValue::Recipe {
+                        recipe,
+                        state: "pressed",
+                        slot: "background",
+                    }
+                } else {
+                    ColorValue::Role("pressed.overlay")
+                }),
                 foreground: Some(ColorValue::Recipe {
                     recipe,
                     state: "pressed",

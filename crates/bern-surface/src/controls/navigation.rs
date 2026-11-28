@@ -249,6 +249,8 @@ pub fn detail(spec: DetailSpec) -> SurfaceNode {
             } else {
                 Edges::trbl(8.0, 12.0, 4.0, 12.0)
             },
+            width: Length::Full,
+            min_width: Some(Length::Px(0.0)),
             flex_shrink: Some(0.0),
             ..Layout::default()
         });
@@ -276,6 +278,8 @@ pub fn detail(spec: DetailSpec) -> SurfaceNode {
         BoxNode::new("bern-detail-body")
             .with_layout(Layout {
                 direction: Axis::Vertical,
+                width: Length::Full,
+                min_width: Some(Length::Px(0.0)),
                 flex_grow: Some(1.0),
                 min_height: Some(Length::Px(0.0)),
                 ..Layout::default()
@@ -288,6 +292,8 @@ pub fn detail(spec: DetailSpec) -> SurfaceNode {
             BoxNode::new("bern-detail-footer")
                 .with_layout(Layout {
                     direction: Axis::Vertical,
+                    width: Length::Full,
+                    min_width: Some(Length::Px(0.0)),
                     flex_shrink: Some(0.0),
                     ..Layout::default()
                 })
@@ -492,6 +498,8 @@ pub fn tabs(spec: TabsSpec) -> SurfaceNode {
                 .with_role(AriaRole::TabPanel)
                 .with_layout(Layout {
                     direction: Axis::Vertical,
+                    width: Length::Full,
+                    min_width: Some(Length::Px(0.0)),
                     flex_grow: Some(1.0),
                     min_height: Some(Length::Px(0.0)),
                     ..Layout::default()
@@ -542,8 +550,8 @@ pub fn tab_accessory(_spec: TabAccessorySpec) -> SurfaceNode {
             ..Layout::default()
         })
         .with_style(VisualStyle {
-            background: Some(ColorValue::Role("surface.raised")),
-            border: Some(Border::all(1.0, ColorValue::Role("separator"))),
+            background: Some(ColorValue::Role("popup.surface")),
+            border: Some(Border::all(1.0, ColorValue::Role("popup.border"))),
             corners: Some(Corners::all(24.0)),
             shadows: vec![Shadow::drop(8.0, 24.0, ColorValue::Role("scrim"))],
             ..VisualStyle::default()

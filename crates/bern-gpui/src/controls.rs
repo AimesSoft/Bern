@@ -650,14 +650,24 @@ fn painted_face(
             } else {
                 rest
             };
+            // Keep the rest footprint stable while scaling: `flex_col` stretches
+            // `build().invisible()` horizontally to match the outer wrapper's
+            // width (e.g. grid cards with `w_full()` + `aspect_ratio(1.0)`),
+            // preventing a 0x0 collapse and hover-flicker loop.
+            let placeholder = if c.grow().height {
+                build().invisible().flex_1().h_full()
+            } else {
+                build().invisible()
+            };
             let face = crate::units::scaled(x.min(y), || look::paint(build(), colors)).size_full();
             let (x, y) = ((1.0 - x) / 2.0, (1.0 - y) / 2.0);
             div()
                 .id(c.element_id(id))
                 .relative()
                 .flex()
+                .flex_col()
                 .flex_none()
-                .child(build().invisible())
+                .child(placeholder)
                 .child(
                     div()
                         .absolute()
@@ -665,6 +675,8 @@ fn painted_face(
                         .right(gpui::relative(x))
                         .top(gpui::relative(y))
                         .bottom(gpui::relative(y))
+                        .flex()
+                        .flex_col()
                         .child(face),
                 )
         }
@@ -1321,6 +1333,8 @@ pub fn picker(
             c,
             id,
             chosen_label,
+            shape,
+            height,
             options
                 .into_iter()
                 .map(|(value, text)| {
@@ -1984,5 +1998,201 @@ mod shortcut_tests {
         });
         assert!(!is_quiet_keystroke(&press("right", false, false)));
         clear_shortcuts();
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod gpui_hover_tests {
+    use super::*;
+    use crate::ctx::Win;
+    use crate::layout::{Align, Flex, GridProps, Grow, column, grid};
+    use crate::look::{ControlStyle, Look};
+    use crate::theme;
+    use gpui::{
+        AppContext, Context, InputEvent, Modifiers, MouseMoveEvent, Render, TestAppContext, Window,
+        point, px,
+    };
+    use std::cell::Cell;
+
+    const CARD_STYLE: ControlStyle = ControlStyle {
+        corner: Some(12.0),
+        hover: Some(Look {
+            scale: Some((1.03, 1.03)),
+            motion: Some((0.25, 0.9)),
+            ..Look::NONE
+        }),
+        pressed: Some(Look {
+            scale: Some((0.97, 0.97)),
+            ..Look::NONE
+        }),
+        ..ControlStyle::NONE
+    };
+
+    struct CardGridView {
+        win: Rc<Win>,
+        card_size: Rc<Cell<(f32, f32)>>,
+    }
+
+    impl Render for CardGridView {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let viewport = window.viewport_size();
+            self.win.width.set(f32::from(viewport.width));
+            self.win.height.set(f32::from(viewport.height));
+            crate::motion::begin(&self.win.id);
+            let c = Ctx::root(
+                theme::of(false, None),
+                (None, None),
+                Rc::clone(&self.win),
+                "main",
+                None,
+            );
+            let card_size = Rc::clone(&self.card_size);
+            let card = column(
+                &c.grown(Grow {
+                    flex: false,
+                    width: true,
+                    height: false,
+                    keep: false,
+                }),
+                Flex {
+                    gap: 8.0,
+                    align: Align::Start,
+                    ..Default::default()
+                },
+                vec![
+                    button_with(
+                        &c.grown(Grow {
+                            flex: false,
+                            width: true,
+                            height: false,
+                            keep: false,
+                        }),
+                        "open_list",
+                        ButtonProps {
+                            label: "Card".into(),
+                            enabled: true,
+                            style: Some(&CARD_STYLE),
+                            ..ButtonProps::default()
+                        },
+                        None,
+                        &move |_| {
+                            let card_size = Rc::clone(&card_size);
+                            vec![
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .w_full()
+                                    .aspect_ratio(1.0)
+                                    .child(
+                                        gpui::canvas(
+                                            move |bounds, _, _| {
+                                                let w = f32::from(bounds.size.width);
+                                                let h = f32::from(bounds.size.height);
+                                                if w > 0.0 || h > 0.0 {
+                                                    card_size.set((w, h));
+                                                }
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
+                                    .into_any_element(),
+                            ]
+                        },
+                    ),
+                    div().h(px(20.0)).child("Title").into_any_element(),
+                ],
+            );
+            let out = div().size_full().child(grid(
+                &c.grown(Grow {
+                    flex: false,
+                    width: true,
+                    height: false,
+                    keep: false,
+                }),
+                "picks",
+                GridProps {
+                    min_width: 160.0,
+                    gap: 22.0,
+                    cell_ratio: Some(1.0),
+                    cell_extra: 58.0,
+                    ..Default::default()
+                },
+                vec![card],
+            ));
+            let _ = crate::motion::end(&self.win.id);
+            out
+        }
+    }
+
+    #[gpui::test]
+    fn card_button_hover_scale_keeps_square_footprint_without_flicker(cx: &mut TestAppContext) {
+        let win = Win::new(0, 1, "hover-test".into(), Vec::new(), (800.0, 600.0), None);
+        let card_size = Rc::new(Cell::new((0.0f32, 0.0f32)));
+        let window = cx.add_window({
+            let win = Rc::clone(&win);
+            let card_size = Rc::clone(&card_size);
+            move |_, _| CardGridView { win, card_size }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+        // Frame 1 & 2 settle initial grid width.
+        for _ in 0..2 {
+            cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+        let rest = card_size.get();
+        assert!(
+            rest.0 > 120.0 && (rest.0 - rest.1).abs() < 2.0,
+            "rest card should be square and >120pt, got {rest:?}"
+        );
+
+        // Move pointer into the card center to trigger hover scale animation.
+        handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: point(px(rest.0 * 0.5), px(rest.1 * 0.5)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+
+        // Advance through several animation frames while scaling: card must never
+        // collapse to 0x0 and hover must stay latched without flickering.
+        for step in 0..8 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            card_size.set((0.0, 0.0));
+            handle
+                .update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_event(
+                        MouseMoveEvent {
+                            position: point(px(rest.0 * 0.5), px(rest.1 * 0.5)),
+                            pressed_button: None,
+                            modifiers: Modifiers::default(),
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                })
+                .unwrap();
+            let now = card_size.get();
+            assert!(
+                now.0 >= rest.0 * 0.99 && now.1 >= rest.1 * 0.99,
+                "frame {step}: hovered card collapsed from {rest:?} to {now:?}"
+            );
+            let still_hovered = POINTER.with(|p| p.borrow().0.is_some());
+            assert!(
+                still_hovered,
+                "frame {step}: hover lost during scale animation (flicker loop)"
+            );
+        }
     }
 }

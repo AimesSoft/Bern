@@ -151,9 +151,9 @@ fn stepper_button(part: &'static str, icon: &'static str, enabled: bool) -> Surf
             ..Layout::default()
         })
         .with_style(VisualStyle {
-            background: Some(ColorValue::Role("surface.panel")),
+            background: Some(ColorValue::Role("control.surface")),
             foreground: Some(ColorValue::Role("icon.primary")),
-            border: Some(Border::all(1.0, ColorValue::Role("control.border"))),
+            border: Some(Border::all(1.0, ColorValue::Role("control.surface.border"))),
             corners: Some(Corners::all(6.0)),
             opacity: (!enabled).then_some(0.45),
             cursor: Some(if enabled {
@@ -165,7 +165,7 @@ fn stepper_button(part: &'static str, icon: &'static str, enabled: bool) -> Surf
         })
         .with_states(StateOverrides {
             hover: enabled.then(|| VisualStyle {
-                background: Some(ColorValue::Role("hover.overlay")),
+                background: Some(ColorValue::Role("control.surface.hover")),
                 ..VisualStyle::default()
             }),
             ..StateOverrides::default()
@@ -230,13 +230,13 @@ pub fn number_input(spec: NumberInputSpec) -> SurfaceNode {
             ..Layout::default()
         })
         .with_style(VisualStyle {
-            background: Some(ColorValue::Role("surface.raised")),
+            background: Some(ColorValue::Role("field.surface")),
             foreground: Some(ColorValue::Role(if spec.enabled {
                 "text.primary"
             } else {
                 "disabled.foreground"
             })),
-            border: Some(Border::all(1.0, ColorValue::Role("control.border"))),
+            border: Some(Border::all(1.0, ColorValue::Role("control.surface.border"))),
             corners: Some(Corners::all(6.0)),
             typography: Some(Typography {
                 size: 13.0,
@@ -310,9 +310,9 @@ pub fn date_picker(spec: DatePickerSpec) -> SurfaceNode {
             ..Layout::default()
         })
         .with_style(VisualStyle {
-            background: Some(ColorValue::Role("surface.raised")),
+            background: Some(ColorValue::Role("field.surface")),
             foreground: Some(ColorValue::Role("text.primary")),
-            border: Some(Border::all(1.0, ColorValue::Role("control.border"))),
+            border: Some(Border::all(1.0, ColorValue::Role("control.surface.border"))),
             corners: Some(Corners::all(6.0)),
             typography: Some(Typography {
                 size: 13.0,
@@ -388,9 +388,9 @@ pub fn time_picker(spec: TimePickerSpec) -> SurfaceNode {
             ..Layout::default()
         })
         .with_style(VisualStyle {
-            background: Some(ColorValue::Role("surface.raised")),
+            background: Some(ColorValue::Role("field.surface")),
             foreground: Some(ColorValue::Role("text.primary")),
-            border: Some(Border::all(1.0, ColorValue::Role("control.border"))),
+            border: Some(Border::all(1.0, ColorValue::Role("control.surface.border"))),
             corners: Some(Corners::all(6.0)),
             typography: Some(Typography {
                 size: 13.0,
