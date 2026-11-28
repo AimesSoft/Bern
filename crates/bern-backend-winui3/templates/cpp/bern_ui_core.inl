@@ -77,6 +77,12 @@ struct Menu;
 inline void SetAppIcon(std::wstring const& file);
 }
 
+namespace MenuBarArea {
+struct Builder;
+struct Menu;
+inline void Mount(Win& win, controls::MenuBar const& bar);
+}
+
 /// The `StatusItem`: its tooltip, and the application's items of its menu,
 /// which the generated code adds each time the menu opens; `loginItem`
 /// adds “Open at Login” to the menu; with `image` its icon is its own
@@ -91,12 +97,18 @@ struct StatusItemDef {
     bool (*shown)(Ctx const&) = nullptr;
 };
 
+/// The `MenuBar`: the application's menus in the window's native `MenuBar`.
+struct MenuBarDef {
+    void (*build)(Ctx const&, MenuBarArea::Builder&) = nullptr;
+};
+
 struct AppDef {
     Catalog catalog;
     std::vector<WindowDef> windows;
     /// The accents of `style!`, by index: light and dark sRGB.
     std::vector<std::pair<uint32_t, uint32_t>> accents;
     std::optional<StatusItemDef> statusItem;
+    std::optional<MenuBarDef> menuBar;
 };
 
 inline AppDef const* app = nullptr;
@@ -1735,6 +1747,11 @@ struct Win {
     uint64_t iconGeneration = 0;
     /// Whether the window's native title bar chrome is currently hidden.
     bool chromeHidden = false;
+    /// The window's native `MenuBar` (when declared on `WindowSet`), and the
+    /// grid row index where `host` sits (`0`, `1`, or `2`).
+    controls::MenuBar menuBar{nullptr};
+    int32_t hostRow = 0;
+    std::vector<xaml::Input::KeyboardAccelerator> menuBarAccelerators;
     /// Trailing caption-button width in DIPs (`RightInset / scale` on WinUI 3).
     Cell<double> rightInset{0.0};
     /// Native caption-button strip height in DIPs (32 Standard, 48 Tall).
@@ -1776,8 +1793,8 @@ inline Value Ctx::WindowFlag(std::string_view name) const {
     if (name == "short") return Value::Bool(win->isShort.Get());
     // A Windows desktop app never runs on a television.
     if (name == "tv") return Value::Bool(false);
-    // A Windows PC has a keyboard.
-    if (name == "keyboard") return Value::Bool(true);
+    // A Windows PC has a keyboard and a native window menu bar.
+    if (name == "keyboard" || name == "menu_bar") return Value::Bool(true);
     return Value::Bool(win->size.Get() == name);
 }
 inline Value Ctx::Player(std::string_view player, std::string_view field) const {

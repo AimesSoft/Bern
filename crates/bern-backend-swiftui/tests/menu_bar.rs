@@ -313,27 +313,39 @@ fn the_menu_bar_is_the_macos_commands_and_shortcuts_follow_state() {
 }
 
 #[test]
-fn ios_and_tvos_show_no_menu_bar_or_status_item() {
-    for (name, target) in [("ios", &SwiftUiIos as &dyn Target), ("tvos", &SwiftUiTvos)] {
-        let swift = generate(name, target);
-        assert!(!swift.contains("BernMenuBar"), "{name}:\n{swift}");
-        assert!(!swift.contains("MenuBarExtra"), "{name}:\n{swift}");
-        assert!(!swift.contains("BernStatusMenu"), "{name}:\n{swift}");
-        assert!(
-            !swift.contains("page.0.3.if0.0.content"),
-            "{name}:\n{swift}"
-        );
-        let expected = if name == "tvos" {
-            "BernKeyShortcut(remote: BernShortcuts.remote(bernEngine.keys.back), enabled: bernEngine.playing)"
-        } else {
-            "BernKeyShortcut(shortcut: BernShortcuts.keyboard(bernEngine.keys.back), enabled: bernEngine.playing)"
-        };
-        assert!(
-            swift.contains(expected),
-            "{name} lacks `{expected}`:\n{swift}"
-        );
-        typecheck(name);
+fn ios_generates_native_menu_bar_and_runtime_menu_bar_flag() {
+    let swift = generate("ios", &SwiftUiIos);
+    for expected in [
+        "struct BernMenuBar: Commands {",
+        ".commands { BernMenuBar() }",
+        "SwiftUI.CommandGroup(replacing: .newItem) { BernMenu0() }",
+        "SwiftUI.CommandMenu(SwiftUI.Text(verbatim: BernText.string(\"app.0.2.1.label\"))) { BernMenu1() }",
+        "BernMenuItems.register(\"menu_bar.open_file\"",
+        "BernKeyShortcut(shortcut: BernShortcuts.keyboard(bernEngine.keys.back), enabled: bernEngine.playing)",
+        // `window.menu_bar` stays dynamic on iOS (true on iPad, false on iPhone).
+        "if bernWindow.menuBar {",
+        "page.0.3.if0.0.content",
+    ] {
+        assert!(swift.contains(expected), "iOS lacks `{expected}`:\n{swift}");
     }
+    assert!(!swift.contains("MenuBarExtra"), "iOS:\n{swift}");
+    assert!(!swift.contains("BernStatusMenu"), "iOS:\n{swift}");
+    typecheck("ios");
+}
+
+#[test]
+fn tvos_shows_no_menu_bar_or_status_item() {
+    let swift = generate("tvos", &SwiftUiTvos);
+    assert!(!swift.contains("BernMenuBar"), "tvos:\n{swift}");
+    assert!(!swift.contains("MenuBarExtra"), "tvos:\n{swift}");
+    assert!(!swift.contains("BernStatusMenu"), "tvos:\n{swift}");
+    assert!(!swift.contains("page.0.3.if0.0.content"), "tvos:\n{swift}");
+    let expected = "BernKeyShortcut(remote: BernShortcuts.remote(bernEngine.keys.back), enabled: bernEngine.playing)";
+    assert!(
+        swift.contains(expected),
+        "tvos lacks `{expected}`:\n{swift}"
+    );
+    typecheck("tvos");
 }
 
 /// Type-check the generated Swift of target `name` against its SDK, when

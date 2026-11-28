@@ -1387,6 +1387,25 @@ pub unsafe extern "C" fn bern_bytes_free(ptr: *mut u8, len: usize) {
 pub type PlatformRequest =
     extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, *const u8, usize) -> i32;
 
+/// Callback invoked by a [`PlatformRequestWithReply`] host to write UTF-8
+/// response bytes back into Rust's buffer before the request returns.
+pub type PlatformReply = extern "C" fn(*mut c_void, *const u8, usize);
+
+/// A host's answer to the engine's platform requests with an optional UTF-8
+/// reply written via `reply(reply_context, ptr, len)`: 0 on success, 2 when
+/// refused by the user, 3 on failure, another number when unavailable.
+pub type PlatformRequestWithReply = extern "C" fn(
+    *mut c_void,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *mut c_void,
+    PlatformReply,
+) -> i32;
+
 struct HostPlatform {
     context: usize,
     request: PlatformRequest,
@@ -1417,6 +1436,66 @@ impl bern_command::platform::Services for HostPlatform {
     }
 }
 
+extern "C" fn write_platform_reply(context: *mut c_void, ptr: *const u8, len: usize) {
+    if context.is_null() || ptr.is_null() || len == 0 {
+        return;
+    }
+    // SAFETY: `context` points to the live `String` allocated on the caller's
+    // stack in `HostPlatformWithReply::request`, and `ptr` has `len` readable bytes.
+    let out = unsafe { &mut *(context as *mut String) };
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    out.push_str(&String::from_utf8_lossy(bytes));
+}
+
+struct HostPlatformWithReply {
+    context: usize,
+    request: PlatformRequestWithReply,
+}
+
+impl bern_command::platform::Services for HostPlatformWithReply {
+    fn request(&self, operation: &str, first: &str, second: &str) -> Result<String, CommandError> {
+        let mut reply = String::new();
+        let status = (self.request)(
+            self.context as *mut c_void,
+            operation.as_ptr(),
+            operation.len(),
+            first.as_ptr(),
+            first.len(),
+            second.as_ptr(),
+            second.len(),
+            (&mut reply as *mut String).cast::<c_void>(),
+            write_platform_reply,
+        );
+        match status {
+            0 => Ok(reply),
+            2 => Err(CommandError::new(
+                "refused",
+                if reply.is_empty() {
+                    format!("the user did not allow `{operation}`")
+                } else {
+                    reply
+                },
+            )),
+            3 => Err(CommandError::new(
+                "platform_failed",
+                if reply.is_empty() {
+                    format!("the host failed `{operation}`")
+                } else {
+                    reply
+                },
+            )),
+            _ => Err(CommandError::new(
+                "platform_unavailable",
+                if reply.is_empty() {
+                    format!("the host cannot `{operation}`")
+                } else {
+                    reply
+                },
+            )),
+        }
+    }
+}
+
 /// Answer the engine's platform requests, such as `copy_text`, with
 /// `request`. Hosts call it before `bern_app_start`; `request` may run on
 /// any thread and must not keep the texts.
@@ -1426,6 +1505,24 @@ impl bern_command::platform::Services for HostPlatform {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bern_platform_install(context: *mut c_void, request: PlatformRequest) {
     bern_command::platform::install(HostPlatform {
+        context: context as usize,
+        request,
+    });
+}
+
+/// Answer the engine's platform requests with a callback that can also write
+/// a UTF-8 reply payload (such as clipboard image data or system fonts).
+/// Hosts call it before `bern_app_start`; `request` may run on any thread
+/// and must not retain the input or reply pointers past its return.
+///
+/// # Safety
+/// `context` must stay valid for as long as the process runs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bern_platform_install_with_reply(
+    context: *mut c_void,
+    request: PlatformRequestWithReply,
+) {
+    bern_command::platform::install(HostPlatformWithReply {
         context: context as usize,
         request,
     });

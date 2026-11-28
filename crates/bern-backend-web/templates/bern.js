@@ -705,6 +705,15 @@ class Host {
           navigator.clipboard.writeText(this.text(ptr, len)).catch(() => {});
           return 0;
         },
+        // `bern::platform::copy_image`: writes PNG bytes to the browser
+        // clipboard when the async ClipboardItem API is available.
+        copy_image: (ptr, len) => {
+          if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') return -1;
+          const bytes = this.copy(ptr, len);
+          const blob = new Blob([bytes], { type: 'image/png' });
+          navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).catch(() => {});
+          return 0;
+        },
         unix_ms: () => Date.now(),
         utc_offset_minutes: () => -new Date().getTimezoneOffset(),
         storage_read: (appPtr, appLen, keyPtr, keyLen, out, capacity) => {

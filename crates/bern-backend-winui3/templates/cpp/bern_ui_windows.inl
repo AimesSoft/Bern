@@ -1706,6 +1706,7 @@ inline void QueueImmersiveDrag(Win* win) {
 /// Show or hide the window's title bar for `immersive` idle chrome hiding.
 inline void ShowChrome(Win& win, bool hide) {
     win.chromeHidden = hide;
+    if (win.menuBar) win.menuBar.Visibility(hide ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
 #if BERN_WINUI
     if (win.fullscreen.Peek()) {
         if (win.titleBar) win.titleBar.Visibility(xaml::Visibility::Collapsed);
@@ -2161,11 +2162,13 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
                 controls::Grid::SetRowSpan(raw->holder, under ? 2 : 1);
                 if (raw->header) controls::Canvas::SetZIndex(raw->header, under ? 1 : 0);
                 if (raw->root && raw->root.RowDefinitions().Size() > 1 && !raw->owner) {
-                    controls::Grid::SetRow(raw->host, under ? 0 : 1);
-                    controls::Grid::SetRowSpan(raw->host, under ? 2 : 1);
+                    int32_t totalRows = static_cast<int32_t>(raw->root.RowDefinitions().Size());
+                    controls::Grid::SetRow(raw->host, under ? 0 : raw->hostRow);
+                    controls::Grid::SetRowSpan(raw->host, under ? totalRows : 1);
 #if BERN_WINUI
                     if (raw->titleBar) controls::Canvas::SetZIndex(raw->titleBar, under ? 1 : 0);
 #endif
+                    if (raw->menuBar) controls::Canvas::SetZIndex(raw->menuBar, under ? 1 : 0);
                 }
                 PlaceHeader(*raw);
                 return 0;
@@ -2421,6 +2424,7 @@ inline std::string Open(std::string const& kindId) {
     controls::Grid root;
     win->root = root;
     auto host = controls::Grid();
+    bool hasMenuBar = app->menuBar.has_value() && !def.dialog && !def.utility && !def.settings;
 #if BERN_WINUI
     xaml::Window window;
     win->window = window;
@@ -2442,12 +2446,23 @@ inline std::string Open(std::string const& kindId) {
     titleBar.OpacityTransition(fade);
     controls::RowDefinition titleRow;
     titleRow.Height(AutoLength());
+    root.RowDefinitions().Append(titleRow);
+    root.Children().Append(titleBar);
+    if (hasMenuBar) {
+        controls::RowDefinition menuRow;
+        menuRow.Height(AutoLength());
+        root.RowDefinitions().Append(menuRow);
+        controls::MenuBar menuBar;
+        menuBar.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+        controls::Grid::SetRow(menuBar, 1);
+        root.Children().Append(menuBar);
+        win->menuBar = menuBar;
+    }
     controls::RowDefinition hostRow;
     hostRow.Height(Star());
-    root.RowDefinitions().Append(titleRow);
     root.RowDefinitions().Append(hostRow);
-    root.Children().Append(titleBar);
-    controls::Grid::SetRow(host, 1);
+    win->hostRow = hasMenuBar ? 2 : 1;
+    controls::Grid::SetRow(host, win->hostRow);
     root.Children().Append(host);
     window.Content(root);
     window.SetTitleBar(titleBar);
@@ -2505,6 +2520,23 @@ inline std::string Open(std::string const& kindId) {
     winrt::check_hresult(native->AttachToWindow(win->hwnd));
     winrt::check_hresult(native->get_WindowHandle(&win->island));
     if (auto style = Styles::Themed(L"Grid", {{L"Background", Keys::PageBackground}})) root.Style(style);
+    if (hasMenuBar) {
+        controls::RowDefinition menuRow;
+        menuRow.Height(AutoLength());
+        controls::RowDefinition hostRow;
+        hostRow.Height(Star());
+        root.RowDefinitions().Append(menuRow);
+        root.RowDefinitions().Append(hostRow);
+        controls::MenuBar menuBar;
+        menuBar.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+        controls::Grid::SetRow(menuBar, 0);
+        root.Children().Append(menuBar);
+        win->menuBar = menuBar;
+        win->hostRow = 1;
+        controls::Grid::SetRow(host, 1);
+    } else {
+        win->hostRow = 0;
+    }
     root.Children().Append(host);
     source.Content(root);
     std::weak_ptr<Win> weakTheme = win;
@@ -2541,6 +2573,9 @@ inline std::string Open(std::string const& kindId) {
     double height = def.height.value_or(def.utility ? 360 : (def.settings ? 560 : 680));
     SizeBeforeLayout(*win, width, height);
     Mount(win, host, page);
+    if (win->menuBar) {
+        win->scope->Run([&] { MenuBarArea::Mount(*win, win->menuBar); });
+    }
     SetOuterSize(*win, width, height);
     if (!def.overlay.empty()) PlaceBesideOverlay(*win);
 
@@ -3495,6 +3530,163 @@ inline std::wstring ExecutableDirectory() {
     }
     return path.substr(0, path.find_last_of(L'\\'));
 }
+
+/// The `MenuBar`: native `controls::MenuBar` mounted above the window's
+/// primary content, with `MenuBarItem`s, `MenuFlyoutItem`s,
+/// `ToggleMenuFlyoutItem`s, `MenuFlyoutSubItem`s, separators, and
+/// `KeyboardAccelerator` bindings.
+namespace MenuBarArea {
+
+inline std::pair<std::string, winrt::hstring> RoleBucket(char const* role) {
+    std::string_view r = role ? role : "";
+    if (r == "file") return {"file", bern::Text::Tr("bern.menu.file")};
+    if (r == "edit") return {"edit", bern::Text::Tr("bern.menu.edit")};
+    if (r == "view") return {"view", bern::Text::Tr("bern.menu.view")};
+    if (r == "window") return {"window", bern::Text::Tr("bern.window.switcher")};
+    if (r == "help" || r == "about") return {"help", bern::Text::Tr("bern.menu.help")};
+    if (r == "app") return {"app", bern::Text::Tr(app->catalog.name)};
+    return {std::string(r), Wide(std::string(r))};
+}
+
+struct Menu {
+    winrt::Windows::Foundation::Collections::IVector<controls::MenuFlyoutItemBase> items{nullptr};
+    Win* win = nullptr;
+    std::vector<xaml::Input::KeyboardAccelerator>* accelerators = nullptr;
+    bool divider = false;
+
+    void Divider() { divider = true; }
+
+    void Item(Ctx const& c, B::MenuItemDef const& def) {
+        Separate();
+        winrt::hstring label = def.label ? def.label(c) : winrt::hstring();
+        bool enabled = def.enabled ? R::Truthy(def.enabled(c)) : true;
+        std::optional<bool> checked;
+        if (def.checked) checked = R::Truthy(def.checked(c));
+        std::string shortcut;
+        if (def.shortcut) shortcut = def.shortcut;
+        else if (def.boundShortcut) shortcut = Utf8(def.boundShortcut(c));
+        auto run = B::RunOf(c, def.pick, def.files, def.action, def.paste, def.save, def.suggestedName);
+        auto wire = [&](auto const& entry) {
+            if (def.icon) entry.Icon(Icons::Icon(def.icon));
+            entry.Text(label);
+            entry.IsEnabled(enabled);
+            if (!shortcut.empty()) entry.KeyboardAcceleratorTextOverride(B::ShortcutText(shortcut.c_str()));
+        };
+        if (checked.has_value()) {
+            controls::ToggleMenuFlyoutItem entry;
+            wire(entry);
+            entry.IsChecked(*checked);
+            if (run.activate) {
+                entry.Click([activate = run.activate](auto&&, auto&&) { activate(); });
+            }
+            items.Append(entry);
+        } else {
+            controls::MenuFlyoutItem entry;
+            wire(entry);
+            if (run.activate) {
+                entry.Click([activate = run.activate](auto&&, auto&&) { activate(); });
+            }
+            items.Append(entry);
+        }
+        if (!shortcut.empty() && win && accelerators) {
+            if (auto chord = B::ChordOf(shortcut.c_str())) {
+                xaml::Input::KeyboardAccelerator accel;
+                accel.Key(chord->first);
+                accel.Modifiers(chord->second);
+                accel.IsEnabled(enabled);
+                if (run.activate) {
+                    accel.Invoked([activate = run.activate, enabled](auto&&, xaml::Input::KeyboardAcceleratorInvokedEventArgs const& args) {
+                        if (!enabled) return;
+                        args.Handled(true);
+                        activate();
+                    });
+                }
+                win->root.KeyboardAccelerators().Append(accel);
+                accelerators->push_back(accel);
+            }
+        }
+    }
+
+    void Sub(winrt::hstring const& label, std::function<void(Menu&)> const& fill) {
+        controls::MenuFlyoutSubItem sub;
+        sub.Text(label);
+        Menu child{sub.Items(), win, accelerators, false};
+        fill(child);
+        if (sub.Items().Size() == 0) return;
+        Separate();
+        items.Append(sub);
+    }
+
+private:
+    void Separate() {
+        if (divider && items.Size() > 0) items.Append(controls::MenuFlyoutSeparator());
+        divider = false;
+    }
+};
+
+struct Builder {
+    controls::MenuBar bar{nullptr};
+    Win* win = nullptr;
+    std::vector<xaml::Input::KeyboardAccelerator>* accelerators = nullptr;
+    std::map<std::string, controls::MenuBarItem> byRole;
+
+    void Menu(char const* role, winrt::hstring const& label, std::function<void(MenuBarArea::Menu&)> const& fill) {
+        if (role) {
+            auto [bucket, title] = RoleBucket(role);
+            auto existing = byRole.find(bucket);
+            if (existing != byRole.end()) {
+                MenuBarArea::Menu menu{existing->second.Items(), win, accelerators, true};
+                fill(menu);
+                return;
+            }
+            controls::MenuBarItem item;
+            item.Title(title);
+            MenuBarArea::Menu menu{item.Items(), win, accelerators, false};
+            fill(menu);
+            if (item.Items().Size() == 0) return;
+            bar.Items().Append(item);
+            byRole.emplace(std::move(bucket), item);
+            return;
+        }
+        controls::MenuBarItem item;
+        item.Title(label);
+        MenuBarArea::Menu menu{item.Items(), win, accelerators, false};
+        fill(menu);
+        if (item.Items().Size() == 0) return;
+        bar.Items().Append(item);
+    }
+};
+
+inline void Mount(Win& win, controls::MenuBar const& bar) {
+    if (!app->menuBar || !app->menuBar->build) return;
+    Win* raw = &win;
+    Reactive::Run([raw, bar] {
+        // Track language changes so role titles and menu labels update immediately.
+        (void)bern::Text::Tr(app->catalog.name);
+        if (raw->root) {
+            auto accels = raw->root.KeyboardAccelerators();
+            for (auto const& accel : raw->menuBarAccelerators) {
+                uint32_t index = 0;
+                if (accels.IndexOf(accel, index)) accels.RemoveAt(index);
+            }
+        }
+        raw->menuBarAccelerators.clear();
+        bar.Items().Clear();
+        Ctx c;
+        c.comp = "menu_bar";
+        c.win = raw;
+        for (auto const& open : WindowManager::all) {
+            if (open->Def().id == app->catalog.primary) {
+                c.win = open.get();
+                break;
+            }
+        }
+        Builder builder{bar, raw, &raw->menuBarAccelerators};
+        app->menuBar->build(c, builder);
+    });
+}
+
+} // namespace MenuBarArea
 
 /// The `StatusItem` in the notification area of the taskbar: the
 /// application icon with the label as its tooltip. A click opens the

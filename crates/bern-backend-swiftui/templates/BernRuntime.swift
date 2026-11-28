@@ -18,6 +18,9 @@ import GameController
 import ImageIO
 import Network
 import SwiftUI
+#if os(macOS) || os(iOS)
+import CoreText
+#endif
 import UniformTypeIdentifiers
 #if os(watchOS)
 import WatchKit
@@ -692,6 +695,18 @@ final class BernWindowContext {
         false
         #endif
     }
+    /// Whether the application's `MenuBar` shows natively: always on macOS,
+    /// on iPad on iOS (iPadOS menu bar and hardware keyboard HUD), never on
+    /// iPhone, tvOS, or watchOS.
+    var menuBar: Bool {
+        #if os(macOS)
+        true
+        #elseif os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
     private(set) var generation: UInt64 = 0
     private(set) var id: String = ""
 
@@ -1069,17 +1084,26 @@ private func bernOnMediaState(_ context: UnsafeMutableRawPointer?, _ bytes: Unsa
     DispatchQueue.main.async { MainActor.assumeIsolated { BernMedia.shared.receive(data) } }
 }
 
-/// The engine's platform requests: `copy_text` puts the text on the
-/// clipboard, on the main thread; `save_image` saves a picture to the photo
-/// library, answering 2 when the user does not allow it; on macOS
-/// `make_default_opener` makes the app what opens the kinds of `[[app.opens]]`.
+/// The engine's platform requests: `copy_text` and `copy_image` write to the
+/// clipboard, `read_clipboard_image` returns base64 PNG data when the clipboard
+/// holds an image, `system_fonts` enumerates installed font families and local
+/// file paths via CoreText, `save_image` saves to the photo library, and
+/// `open_path` / `reveal_path` / `make_default_opener` delegate to the system.
 private func bernPlatformRequest(
     _ context: UnsafeMutableRawPointer?, _ operation: UnsafePointer<UInt8>?, _ operationLength: Int,
-    _ first: UnsafePointer<UInt8>?, _ firstLength: Int, _ second: UnsafePointer<UInt8>?, _ secondLength: Int
+    _ first: UnsafePointer<UInt8>?, _ firstLength: Int, _ second: UnsafePointer<UInt8>?, _ secondLength: Int,
+    _ replyContext: UnsafeMutableRawPointer?, _ reply: BernPlatformReply?
 ) -> Int32 {
     func text(_ pointer: UnsafePointer<UInt8>?, _ length: Int) -> String {
         guard let pointer else { return "" }
         return String(decoding: UnsafeBufferPointer(start: pointer, count: length), as: UTF8.self)
+    }
+    func writeReply(_ value: String) {
+        guard let reply else { return }
+        let bytes = Array(value.utf8)
+        bytes.withUnsafeBufferPointer { buffer in
+            reply(replyContext, buffer.baseAddress, buffer.count)
+        }
     }
     let name = text(operation, operationLength)
     switch name {
@@ -1104,10 +1128,43 @@ private func bernPlatformRequest(
         DispatchQueue.main.async { MainActor.assumeIsolated { UIApplication.shared.open(url) } }
         return 0
         #endif
+    case "system_fonts":
+        let families = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
+        var entries: [[String: Any]] = []
+        entries.reserveCapacity(families.count)
+        for family in families {
+            let descriptor = CTFontDescriptorCreateWithAttributes(
+                [kCTFontFamilyNameAttribute: family] as CFDictionary
+            )
+            var pathValue: Any = NSNull()
+            if let matches = CTFontDescriptorCreateMatchingFontDescriptors(descriptor, nil) as? [CTFontDescriptor] {
+                for match in matches {
+                    if let url = CTFontDescriptorCopyAttribute(match, kCTFontURLAttribute) as? URL, url.isFileURL {
+                        pathValue = url.path
+                        break
+                    }
+                }
+            }
+            entries.append(["family": family, "path": pathValue])
+        }
+        guard let json = try? JSONSerialization.data(withJSONObject: entries) else { return 3 }
+        writeReply(String(decoding: json, as: UTF8.self))
+        return 0
     #endif
     case "copy_text" where BernClipboard.available:
         let copied = text(first, firstLength)
         DispatchQueue.main.async { BernClipboard.copy(copied) }
+        return 0
+    case "copy_image" where BernClipboard.available:
+        guard let data = Data(base64Encoded: text(first, firstLength), options: .ignoreUnknownCharacters),
+              !data.isEmpty
+        else { return 3 }
+        DispatchQueue.main.async { BernClipboard.copyImage(data) }
+        return 0
+    case "read_clipboard_image" where BernClipboard.available:
+        if let png = BernClipboard.readImagePNG(), !png.isEmpty {
+            writeReply(png.base64EncodedString())
+        }
         return 0
     case "save_image":
         return BernPhotos.save(text(first, firstLength))
@@ -1118,6 +1175,18 @@ private func bernPlatformRequest(
         return BernFiles.exportPath(text(first, firstLength), to: text(second, secondLength))
     #endif
     #if os(macOS)
+    case "open_path":
+        let path = text(first, firstLength)
+        guard FileManager.default.fileExists(atPath: path) else { return 3 }
+        let url = URL(fileURLWithPath: path)
+        DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+        return 0
+    case "reveal_path":
+        let path = text(first, firstLength)
+        guard FileManager.default.fileExists(atPath: path) else { return 3 }
+        let url = URL(fileURLWithPath: path)
+        DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        return 0
     case "make_default_opener":
         DispatchQueue.main.async { MainActor.assumeIsolated { BernFiles.makeDefault() } }
         return 0
@@ -1132,6 +1201,24 @@ private func bernOnQuery(
 ) {
     let data = bernCopy(bytes, count)
     DispatchQueue.main.async { MainActor.assumeIsolated { BernHost.shared.receiveQuery(subscription, data) } }
+}
+
+/// The items of the application's `MenuBar` as external entries see them:
+/// `ui.inspect` lists them, and `ui.activate` runs one as choosing it in
+/// the menu does. The menu bar registers each item as it shows it.
+@MainActor
+enum BernMenuItems {
+    private static var tokens: [String: UUID] = [:]
+
+    static func register(_ target: String, label: String, enabled: Bool, activate: @escaping @MainActor () -> Void) -> Bool {
+        let token = tokens[target] ?? UUID()
+        tokens[target] = token
+        BernHost.shared.controls.register(
+            token,
+            BernControlEntry(target: target, window: "", role: "menu_item", label: label, enabled: enabled,
+                             actions: BernControlActions(activate: activate)))
+        return true
+    }
 }
 
 /// Media functions of the bridge that answer at once.
@@ -1187,7 +1274,7 @@ final class BernHost {
             context: nil, on_state: bernOnState, on_reply: bernOnReply,
             on_session_request: bernOnSessionRequest, on_media_request: bernOnMediaRequest,
             on_media_state: bernOnMediaState, on_query: bernOnQuery)
-        bern_platform_install(nil, bernPlatformRequest)
+        bern_platform_install_with_reply(nil, bernPlatformRequest)
         // Declared resources live in the bundle's Resources directory; the
         // engine resolves them by name through the host.
         let resources = Array((Bundle.main.resourceURL?.path ?? "").utf8)

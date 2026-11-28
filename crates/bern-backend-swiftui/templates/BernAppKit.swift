@@ -13,24 +13,6 @@ import SwiftUI
 
 // MARK: - Menu bar
 
-/// The items of the application's `MenuBar` as external entries see them:
-/// `ui.inspect` lists them, and `ui.activate` runs one as choosing it in
-/// the menu does. The menu bar registers each item as it shows it.
-@MainActor
-enum BernMenuItems {
-    private static var tokens: [String: UUID] = [:]
-
-    static func register(_ target: String, label: String, enabled: Bool, activate: @escaping @MainActor () -> Void) -> Bool {
-        let token = tokens[target] ?? UUID()
-        tokens[target] = token
-        BernHost.shared.controls.register(
-            token,
-            BernControlEntry(target: target, window: "", role: "menu_item", label: label, enabled: enabled,
-                             actions: BernControlActions(activate: activate)))
-        return true
-    }
-}
-
 /// The application's `StatusItem` in the menu bar. With one, closing the
 /// last window leaves the application running there, without a Dock icon
 /// until a window opens again, as menu bar applications do.
@@ -2971,6 +2953,28 @@ enum BernClipboard {
         let board = NSPasteboard.general
         board.clearContents()
         board.setString(text, forType: .string)
+    }
+
+    static func copyImage(_ pngData: Data) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setData(pngData, forType: .png)
+        if let image = NSImage(data: pngData), let tiff = image.tiffRepresentation {
+            board.setData(tiff, forType: .tiff)
+        }
+    }
+
+    /// Read PNG bytes from the pasteboard, converting TIFF/image payloads to PNG when needed.
+    nonisolated static func readImagePNG() -> Data? {
+        let board = NSPasteboard.general
+        if let png = board.data(forType: .png), !png.isEmpty { return png }
+        if let tiff = board.data(forType: .tiff),
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:])
+        {
+            return png
+        }
+        return nil
     }
 
     /// The text on the clipboard goes to `give`, unless there is none.

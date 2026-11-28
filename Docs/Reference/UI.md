@@ -257,7 +257,7 @@ For the scope of each target see the [platform capability table](Platforms.md); 
 - `shortcut:` and `Shortcut(key:)` can be bound to text, and the keyboard shortcut follows it: `shortcut: app.keys.open`. The text is read in keyboard shortcut notation (`cmd+shift+o`); empty text, or text that cannot be read as a shortcut, means there is no shortcut. The engine normalizes the keys the user chose with `bern::shortcut::parse_shortcut`, and uses `bern::shortcut::same_keys` to tell whether two key strings are the same set of keys.
 - `ShortcutInput(id:, label:, current: app.keys.x) => app.set_key(app.keys.x)` is a button for rebinding: it shows the current shortcut (`empty` when there is none), and after it is pressed it waits for a new key combination (showing `prompt`); Esc leaves it unchanged and Delete pressed on its own clears it; while it is waiting, key presses do not trigger other shortcuts. Conflicts, saving and restoring defaults are handled by the app's engine.
 - `MenuBar` in a `WindowSet` is the app's menus: `CommandMenu(label:)` is a menu of the app's own, `CommandMenu(role: file)` and the like add items to the system menu of the same name, a nested `CommandMenu` is a submenu, and `Divider` groups items; a `CommandItem` has an action, `shortcut`, `enabled` (grayed out), `checked` (check mark) and `pick`. The drafts that menu items read and write belong to the main window and are declared with a `#[session]` parameter on the root component.
-- Only macOS shows the menu bar; other targets accept the declaration but do not show it (capability `menu_bar` not applicable, no warning). `window.menu_bar` is known at build time and is true on macOS; use it to show settings that only exist because of the menu only on the Mac.
+- macOS, iPadOS (native SwiftUI `.commands` menu bar and keyboard shortcut HUD), Windows (native WinUI 3 / XAML Islands `MenuBar`), and Linux (native GTK 4 `PopoverMenuBar` backed by `gio::Menu`) show the menu bar natively; iPhone, tvOS, watchOS, Android, and Web accept the declaration without showing it (capability `menu_bar` not applicable, no warning). `window.menu_bar` folds to `true` at build time on macOS, Windows, and Linux, folds to `false` on tvOS, watchOS, Android, and Web, and evaluates at runtime on iOS (`true` on iPad, `false` on iPhone).
 
 ```rust
 WindowSet(handle: AppWindows, primary: main) {
@@ -336,7 +336,7 @@ On macOS and iOS it is SwiftUI's `Table`, on GTK a `GtkColumnView`, on WinUI 3 a
 ## Clipboard
 
 - `paste: draft.text` on `Button`, `IconButton`, `MenuItem` and `CommandItem` first puts the text from the clipboard into that draft and then runs the action; when the clipboard holds no text, it does neither. Mutually exclusive with `pick`.
-- The engine puts text on the clipboard with `bern::platform::copy_text(text)`; it can be called from any thread, and the UI thread completes it.
+- The engine puts text on the clipboard with `bern::platform::copy_text(text)`, writes PNG image bytes with `bern::platform::copy_image(png_bytes)`, and reads clipboard images as PNG bytes with `bern::platform::read_clipboard_image()` (returning `Ok(None)` when the clipboard holds no image); all three can be called from any engine thread.
 
 ```rust
 Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Import from the Clipboard" }, paste: draft.pasted) => app.import_links(draft.pasted)
@@ -345,6 +345,11 @@ Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Impo
 ## Photos
 
 `[app].photos = true` lets the engine save a picture where the system keeps the user's photos with `bern::platform::save_image(path)`, a PNG or a JPEG, for other apps to pick from. iOS asks the user the first time, with the reason in each supported language; Android 10 and later need no permission. The call waits for the system's answer, so the engine makes it on a worker thread; `refused` means the user did not allow it, and other platforms answer `platform_unavailable`.
+
+## System fonts and file reveal
+
+- `bern::platform::system_fonts()` returns installed system font families as `Vec<SystemFont>` (`family: String`, `path: Option<String>`), sorted and deduplicated by family name (via CoreText on macOS/iOS, DirectWrite on Windows, Fontconfig/system font directories on Linux, and `SystemFonts` on Android; browsers return `platform_unavailable`).
+- `bern::platform::reveal_path(path)` (and `bern::platform::reveal_in_file_manager(path)`) highlights a local file or folder in the desktop file manager (Finder on macOS, File Explorer on Windows, `org.freedesktop.FileManager1` / desktop file manager on Linux; mobile and browser targets return `platform_unavailable`).
 
 ## Progress rings
 

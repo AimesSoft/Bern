@@ -335,6 +335,10 @@ impl bern_command::platform::Services for Documents {
             let answer = String::from_utf16_lossy(&utf16);
             if let Some(value) = answer.strip_prefix("ok:") {
                 Ok(value.into())
+            } else if let Some(message) = answer.strip_prefix("unavailable:") {
+                Err(CommandError::new("platform_unavailable", message))
+            } else if let Some(message) = answer.strip_prefix("refused:") {
+                Err(CommandError::new("refused", message))
             } else {
                 Err(CommandError::new(
                     "platform_failed",

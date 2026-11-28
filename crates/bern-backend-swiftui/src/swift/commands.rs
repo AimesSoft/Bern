@@ -1,8 +1,8 @@
-//! The application's `MenuBar` in the menu bar of macOS: SwiftUI
+//! The application's `MenuBar` in the menu bar of macOS and iPadOS: SwiftUI
 //! `Commands`, a `CommandMenu` for each menu of its own and a
 //! `CommandGroup` for the items added to a menu of the system's. Its
-//! `StatusItem` is a `MenuBarExtra` on the right of the menu bar. iOS and
-//! tvOS show neither.
+//! `StatusItem` is a `MenuBarExtra` on the right of the macOS menu bar.
+//! tvOS and watchOS show neither.
 
 use super::values::{session_class, session_var};
 use super::{Ctx, Generator, Out, Platform};
@@ -29,14 +29,15 @@ fn placement(role: &str) -> &'static str {
 
 impl Generator<'_> {
     /// `BernMenuBar`, the scene's commands, when the application declares a
-    /// `MenuBar` and runs on macOS; whether it did. Each menu's items are a
-    /// view of their own, `BernMenuN`, so that they follow the state they
-    /// read, as views do, which commands alone do not.
+    /// `MenuBar` and runs on macOS or iOS (iPadOS menu bar & keyboard HUD);
+    /// whether it did. Each menu's items are a view of their own, `BernMenuN`,
+    /// so that they follow the state they read, as views do, which commands
+    /// alone do not.
     pub(super) fn menu_bar(&self, out: &mut Out) -> bool {
         let Some(bar) = self.app.windows.menu_bar.as_ref() else {
             return false;
         };
-        if self.platform != Platform::Macos {
+        if !matches!(self.platform, Platform::Macos | Platform::Ios) {
             return false;
         }
         let app = self.app;
@@ -106,12 +107,13 @@ impl Generator<'_> {
     /// `BernMenuBarWindow`, the window the items of the menu bar and the
     /// status item act on: the primary window, whose drafts the menu bar's
     /// items read and write, or fresh drafts while it is closed. Generated
-    /// on macOS when the application has either.
+    /// on macOS (for menu bar or status item) and on iOS (for menu bar).
     pub(super) fn menu_window(&self, out: &mut Out) {
         let app = self.app;
-        if self.platform != Platform::Macos
-            || (app.windows.menu_bar.is_none() && app.windows.status_item.is_none())
-        {
+        let has_menu_bar = matches!(self.platform, Platform::Macos | Platform::Ios)
+            && app.windows.menu_bar.is_some();
+        let has_status_item = self.platform == Platform::Macos && app.windows.status_item.is_some();
+        if !has_menu_bar && !has_status_item {
             return;
         }
         let index = app

@@ -359,6 +359,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-media-player",
  "security-framework",
+ "serde",
  "serde_json",
  "windows",
  "windows-numerics",

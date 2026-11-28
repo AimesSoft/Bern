@@ -95,10 +95,12 @@ void bern_media_surface_resize(BernApp* app, uint8_t const* bytes, size_t len);
 void bern_media_surface_detach(BernApp* app, uint8_t const* bytes, size_t len);
 void bern_media_surface_frame(BernApp* app, uint8_t const* view, size_t len, double now, double target);
 void bern_buffer_free(BernBuffer buffer);
-/// Answer the engine's platform requests, such as `copy_text`: an
-/// operation and its two texts; 0 when done.
+/// Answer the engine's platform requests, such as `copy_text`, `copy_image`,
+/// `read_clipboard_image`, `system_fonts`, `open_path` and `reveal_path`.
+using BernPlatformReply = void (*)(void*, uint8_t const*, size_t);
 void bern_platform_language(uint8_t const* tag, size_t len);
 void bern_platform_install(void* context, int32_t (*request)(void*, uint8_t const*, size_t, uint8_t const*, size_t, uint8_t const*, size_t));
+void bern_platform_install_with_reply(void* context, int32_t (*request)(void*, uint8_t const*, size_t, uint8_t const*, size_t, uint8_t const*, size_t, void*, BernPlatformReply));
 uint8_t bern_overlay_rect(uint8_t const* id, size_t len, double* x, double* y, double* w, double* h);
 intptr_t bern_overlay_window(uint8_t const* id, size_t len);
 /// The system opened the application with the file at `url` (UTF-8), of a

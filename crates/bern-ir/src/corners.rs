@@ -10,11 +10,20 @@ use bern_protocol::Value;
 
 impl Application {
     /// This application with every named corner of its elements at the
-    /// radius it has on `platform` (`macos`, `windows`, `browser`, …).
-    /// `window.menu_bar` holds on macOS, whose menu bar shows the
-    /// application's `MenuBar`, and nowhere else.
+    /// radius it has on `platform` (`macos`, `windows`, `linux`, `ios`,
+    /// `browser`, …).
+    ///
+    /// `window.menu_bar` is folded at compile time for platforms where the
+    /// presence of a native menu bar is fixed (`macos`, `windows`, `linux`
+    /// → `true`; `tvos`, `watchos`, `android`, `browser` → `false`). On
+    /// `ios` it is left unfolded so iPadOS evaluates `true` and iPhone
+    /// evaluates `false` at runtime.
     pub fn on_platform(&self, platform: &str) -> Application {
-        let mut app = self.with_menu_bar(platform == "macos");
+        let mut app = match platform {
+            "macos" | "windows" | "linux" => self.with_menu_bar(true),
+            "ios" => self.clone(),
+            _ => self.with_menu_bar(false),
+        };
         if app.style.corners.is_empty() {
             return app;
         }

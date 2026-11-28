@@ -276,7 +276,7 @@ impl Generator<'_> {
                     self.status_scene(out);
                 }
             }
-            Platform::Ios => self.ios_scene(out, &initial),
+            Platform::Ios => self.ios_scene(out, &initial, menu_bar),
             Platform::Tvos => self.tvos_scene(out, &initial),
             Platform::Watchos => self.watchos_scene(out, &initial),
         }
@@ -546,7 +546,7 @@ impl Generator<'_> {
     /// again brings the open one forward, and titled in a toolbar unless
     /// its content brings its own navigation. A settings window opens with
     /// Command-Comma, as settings do.
-    fn ios_scene(&self, out: &mut Out, initial: &[String]) {
+    fn ios_scene(&self, out: &mut Out, initial: &[String], menu_bar: bool) {
         let app = self.app;
         let window_group = |out: &mut Out, window: &WindowDef| {
             out.open(format!(
@@ -618,6 +618,9 @@ impl Generator<'_> {
             out.line("    .keyboardShortcut(\",\")");
             out.close("}");
             out.close("}");
+        }
+        if menu_bar {
+            out.line(".commands { BernMenuBar() }");
         }
         for (index, window) in app.windows.windows.iter().enumerate() {
             if window.id == app.windows.primary || window.role == WindowRole::Settings {

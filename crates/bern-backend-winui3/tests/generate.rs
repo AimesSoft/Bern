@@ -3734,3 +3734,152 @@ fn image_placeholder_preblur_lazy_row_and_priority_generate_and_wire_runtime() {
         assert!(src.contains(needle), "missing `{needle}`");
     }
 }
+
+#[test]
+fn menu_bar_generates_native_winui_and_islands_menu_bar() {
+    let dir = workspace().join("target/bern-test/winui3-menu-bar");
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "menus", version = 1)]
+pub mod menus {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub count: i64,
+        pub active: bool,
+        pub open_key: String,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn bump(&mut self) -> Result<(), CommandError>;
+        fn toggle(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: menus::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Menus" }, initial: open) {
+                Column {
+                    if window.menu_bar {
+                        Text(content: tr! { "en" => "Native menu bar" })
+                    }
+                }
+            }
+            MenuBar {
+                CommandMenu(role: file) {
+                    CommandItem(id: bump, label: tr! { "en" => "Bump" }, shortcut: app.open_key, enabled: app.count < 10) => app.bump()
+                }
+                CommandMenu(label: tr! { "en" => "Tools" }) {
+                    CommandItem(id: toggle, label: tr! { "en" => "Active" }, checked: app.active, shortcut: "cmd+t") => app.toggle()
+                    Divider
+                    CommandMenu(label: tr! { "en" => "More" }) {
+                        if app.active {
+                            CommandItem(id: extra, label: tr! { "en" => "Extra" }) => app.bump()
+                        }
+                    }
+                }
+                CommandMenu(role: about) {
+                    CommandItem(id: about, label: tr! { "en" => "About" }) => windows.main.open()
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("menus-protocol", protocol),
+        ("menus-ui", ui),
+        ("menus-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "menus"
+bundle_id = "dev.bern.menus"
+version = "0.1.0"
+name = { "en" = "Menus" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "menus-protocol"
+source = "menus-protocol/src/lib.rs"
+
+[engine]
+package = "menus-core"
+type = "menus_core::Engine"
+
+[ui]
+package = "menus-ui"
+sources = ["menus-ui/src/lib.rs"]
+root = "app"
+
+[targets.windows]
+platform = "windows"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let app = compiled.app.on_platform("windows");
+    let generated = bern_backend_winui3::Generator::new(&app).interface();
+    for expected in [
+        "static void BuildMenuBar(Ctx const& c, MenuBarArea::Builder& b) {",
+        "static std::optional<MenuBarDef> MenuBar() { return MenuBarDef{BuildMenuBar}; }",
+        "b.Menu(\"file\", winrt::hstring(), [&](MenuBarArea::Menu& m) {",
+        "b.Menu(\"about\", winrt::hstring(), [&](MenuBarArea::Menu& m) {",
+        "m.Item(c, B::MenuItemDef{",
+        ".shortcut = \"cmd+t\"",
+        ".boundShortcut =",
+        "m.Divider();",
+        "m.Sub(",
+        // `window.menu_bar` folded to true on Windows.
+        "B::Text(p, c, {.content =",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "WinUI 3 MenuBar lacks `{expected}`:\n{generated}"
+        );
+    }
+    assert!(
+        !generated.contains("WindowFlag(\"menu_bar\")"),
+        "{generated}"
+    );
+
+    // Ensure both WinUI 3 and XAML Islands templates wire MenuBar cleanly.
+    let windows_inl = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let winui_cpp = include_str!("../templates/cpp/bern_winui.cpp");
+    let islands_cpp = include_str!("../templates/cpp/bern_islands.cpp");
+    for (src, needle) in [
+        (windows_inl, "namespace MenuBarArea {"),
+        (windows_inl, "controls::MenuBar menuBar;"),
+        (windows_inl, "controls::MenuBarItem item;"),
+        (windows_inl, "controls::ToggleMenuFlyoutItem entry;"),
+        (windows_inl, "controls::MenuFlyoutItem entry;"),
+        (windows_inl, "controls::MenuFlyoutSubItem sub;"),
+        (windows_inl, "controls::MenuFlyoutSeparator()"),
+        (windows_inl, "MenuBarArea::Mount(*win, win->menuBar);"),
+        (winui_cpp, "bern::winui::MenuBar()"),
+        (islands_cpp, "bern::islands::MenuBar()"),
+    ] {
+        assert!(src.contains(needle), "missing `{needle}`");
+    }
+}

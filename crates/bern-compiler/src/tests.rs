@@ -5029,7 +5029,8 @@ fn the_menu_bar_lowers_into_the_window_catalog_with_the_primary_windows_drafts()
     );
     let json = serde_json::to_string(bar).unwrap();
     assert!(json.contains("\"shortcut\":{\"kind\":\"expr\""), "{json}");
-    // `window.menu_bar` holds on macOS alone, decided before targets see it.
+    // `window.menu_bar` folds to true on desktop platforms, false on platforms
+    // without a menu bar, and remains runtime-evaluated on iOS (iPad vs iPhone).
     let page = |app: &bern_ir::Application| {
         serde_json::to_string(&app.component("page").unwrap().body).unwrap()
     };
@@ -5039,9 +5040,19 @@ fn the_menu_bar_lowers_into_the_window_catalog_with_the_primary_windows_drafts()
     ))
     .unwrap()
     .app;
-    assert!(page(&probe.on_platform("macos")).contains("\"Text\""));
-    assert!(!page(&probe.on_platform("windows")).contains("\"Text\""));
-    assert!(!page(&probe.on_platform("macos")).contains("menu_bar"));
+    for desktop in ["macos", "windows", "linux"] {
+        let rendered = page(&probe.on_platform(desktop));
+        assert!(rendered.contains("\"Text\""), "{desktop}: {rendered}");
+        assert!(!rendered.contains("menu_bar"), "{desktop}: {rendered}");
+    }
+    for no_bar in ["android", "browser", "tvos", "watchos"] {
+        let rendered = page(&probe.on_platform(no_bar));
+        assert!(!rendered.contains("\"Text\""), "{no_bar}: {rendered}");
+        assert!(!rendered.contains("menu_bar"), "{no_bar}: {rendered}");
+    }
+    let ios = page(&probe.on_platform("ios"));
+    assert!(ios.contains("\"Text\""), "ios: {ios}");
+    assert!(ios.contains("menu_bar"), "ios: {ios}");
 }
 
 #[test]

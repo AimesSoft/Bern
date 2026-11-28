@@ -12,6 +12,6 @@ namespace bern::islands {
 #undef BERN_WINUI
 
 int BernRunIslands() {
-    static bern::islands::AppDef const definition{bern::BernCatalog(), bern::islands::Windows(), bern::islands::AccentColors(), bern::islands::StatusItem()};
+    static bern::islands::AppDef const definition{bern::BernCatalog(), bern::islands::Windows(), bern::islands::AccentColors(), bern::islands::StatusItem(), bern::islands::MenuBar()};
     return bern::islands::Run(definition);
 }

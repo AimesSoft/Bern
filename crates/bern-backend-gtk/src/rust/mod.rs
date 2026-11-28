@@ -588,6 +588,14 @@ impl<'a> Generator<'a> {
             )
         });
         out.line(format!("status_item: {},", some(status_item)));
+        out.line(format!(
+            "menu_bar: {},",
+            if app.windows.menu_bar.is_some() {
+                "Some(menu_bar)"
+            } else {
+                "None"
+            }
+        ));
         out.close("}");
         out.close("}");
     }
@@ -714,6 +722,7 @@ impl<'a> Generator<'a> {
             out.line("pub(crate) use windows::*;");
             out.line("");
             self.status_menu(&mut out);
+            self.menu_bar(&mut out);
             self.emit_app_fn(&mut out, fingerprint, descriptor);
             files.push(("mod.rs".into(), out.finish()));
         }
@@ -746,6 +755,7 @@ impl<'a> Generator<'a> {
             self.window(&mut out, window);
         }
         self.status_menu(&mut out);
+        self.menu_bar(&mut out);
         self.emit_strings(&mut out);
         self.emit_app_fn(&mut out, fingerprint, descriptor);
         out.finish()
@@ -763,6 +773,170 @@ impl<'a> Generator<'a> {
         self.status_nodes(out, &item.children);
         out.close("}");
         out.line("");
+    }
+
+    /// `menu_bar`: the application's menus in the window's native
+    /// `gtk::PopoverMenuBar`, rebuilt reactively when state or language changes.
+    fn menu_bar(&self, out: &mut Out) {
+        let Some(bar) = &self.app.windows.menu_bar else {
+            return;
+        };
+        let previous = std::mem::replace(&mut *self.current_scope.borrow_mut(), "menu_bar".into());
+        out.line("/// The application's menus in the window's native menu bar.");
+        out.open("fn menu_bar(c: &b::Ctx, m: &mut b::MenuBarBuilder) {");
+        for node in &bar.children {
+            let bern_ir::Node::Element(menu) = node else {
+                continue;
+            };
+            if menu.kind != "CommandMenu" {
+                continue;
+            }
+            let role = some(menu.keyword("role").map(string));
+            let label = menu
+                .text("label")
+                .map(|text| self.text(text))
+                .unwrap_or_else(|| "String::new()".into());
+            out.open(format!("m.menu({role}, {label}, |m| {{"));
+            self.menu_bar_nodes(out, &menu.children);
+            out.close("});");
+        }
+        out.close("}");
+        out.line("");
+        *self.current_scope.borrow_mut() = previous;
+    }
+
+    fn menu_bar_nodes(&self, out: &mut Out, nodes: &[bern_ir::Node]) {
+        use bern_ir::{Node, Prop};
+        for node in nodes {
+            match node {
+                Node::Element(element) => match element.kind.as_str() {
+                    "CommandItem" => {
+                        let id = self.id(element);
+                        let label = element
+                            .text("label")
+                            .map(|text| self.text(text))
+                            .unwrap_or_else(|| "String::new()".into());
+                        let shortcut = match element.prop("shortcut") {
+                            Some(Prop::Keyword { value }) => {
+                                format!("Some({}.into())", string(value))
+                            }
+                            Some(Prop::Expr { expr }) => {
+                                format!("Some(rt::as_text({}))", self.expr(expr))
+                            }
+                            _ => "None".into(),
+                        };
+                        let enabled = element
+                            .expr("enabled")
+                            .map(|expr| self.condition(expr))
+                            .unwrap_or_else(|| "true".into());
+                        let checked =
+                            some(element.expr("checked").map(|expr| self.condition(expr)));
+                        out.line(format!(
+                            "m.item(c, {id}, {label}, {shortcut}, {enabled}, {checked}, {}, {}, {});",
+                            self.pick(element),
+                            some(self.field(element, "paste")),
+                            self.action(element),
+                        ));
+                    }
+                    "CommandMenu" => {
+                        out.open(format!(
+                            "m.sub({}, |m| {{",
+                            element
+                                .text("label")
+                                .map(|text| self.text(text))
+                                .unwrap_or_else(|| "String::new()".into())
+                        ));
+                        self.menu_bar_nodes(out, &element.children);
+                        out.close("});");
+                    }
+                    "Divider" => out.line("m.divider();"),
+                    "ForEach" => {
+                        let (Some(items), Some(template)) =
+                            (element.expr("items"), &element.template)
+                        else {
+                            continue;
+                        };
+                        out.open(format!("for row in rt::as_list({}) {{", self.expr(items)));
+                        out.line(format!(
+                            "let c = &c.with_local({}, Rc::new(move || row.clone()));",
+                            string(&template.var)
+                        ));
+                        self.menu_bar_nodes(out, &element.children);
+                        out.close("}");
+                    }
+                    _ => {}
+                },
+                Node::If(node) => {
+                    for (index, (condition, body)) in node.branches.iter().enumerate() {
+                        if index == 0 {
+                            out.open(format!("if {} {{", self.condition(condition)));
+                        } else {
+                            out.indent -= 1;
+                            out.open(format!("}} else if {} {{", self.condition(condition)));
+                        }
+                        self.menu_bar_nodes(out, body);
+                    }
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_bar_nodes(out, &node.otherwise);
+                    }
+                    out.close("}");
+                }
+                Node::IfLet(node) => {
+                    out.open(format!(
+                        "if let Some(value) = rt::some({}) {{",
+                        self.expr(&node.value)
+                    ));
+                    out.line(format!(
+                        "let c = &c.with_local({}, Rc::new(move || value.clone()));",
+                        string(&node.var)
+                    ));
+                    self.menu_bar_nodes(out, &node.then);
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_bar_nodes(out, &node.otherwise);
+                    }
+                    out.close("}");
+                }
+                Node::Match(node) => {
+                    out.open("{");
+                    out.line(format!("let value = {};", self.expr(&node.value)));
+                    out.line("let tag = rt::tag(&value);");
+                    let arms = node
+                        .arms
+                        .iter()
+                        .filter(|arm| arm.variant.is_some())
+                        .chain(node.arms.iter().filter(|arm| arm.variant.is_none()));
+                    for (index, arm) in arms.enumerate() {
+                        let test = match arm.variant {
+                            Some(variant) => format!("tag == Some({variant})"),
+                            None => "true".into(),
+                        };
+                        if index == 0 {
+                            out.open(format!("if {test} {{"));
+                        } else {
+                            out.indent -= 1;
+                            out.open(format!("}} else if {test} {{"));
+                        }
+                        for binding in &arm.bindings {
+                            out.line(format!(
+                                "let c = &c.with_local({}, {{ let value = value.clone(); Rc::new(move || rt::payload(value.clone(), {})) }});",
+                                string(&binding.name),
+                                binding.field
+                            ));
+                        }
+                        self.menu_bar_nodes(out, &arm.body);
+                    }
+                    if !node.arms.is_empty() {
+                        out.close("}");
+                    }
+                    out.close("}");
+                }
+                Node::Component(_) => {}
+            }
+        }
     }
 
     fn status_nodes(&self, out: &mut Out, nodes: &[bern_ir::Node]) {
