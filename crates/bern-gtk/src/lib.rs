@@ -27,6 +27,7 @@ mod lazy;
 mod lit;
 mod markdown;
 mod media;
+mod menu_bar;
 pub mod motion;
 mod overlay;
 mod palette;
@@ -76,6 +77,7 @@ pub use gtk;
 pub use host::{dispatch, run};
 pub use lazy::{LazyGrid, LazyRow, LazyRowProps};
 pub use media::{MediaOp, Video, VideoProps, media, media_open, player_state};
+pub use menu_bar::{MenuBarBuilder, MenuBarFn, MenuBarMenu};
 pub use motion::{Curve, Decor, Decorate, Edge, Num, Transition, TransitionKind, staggered};
 pub use palette::{SearchItem, SearchItemProps, SearchPalette};
 pub use parent::Parent;
@@ -265,6 +267,8 @@ pub struct AppDef {
     pub file_menus: &'static [&'static [(&'static str, &'static str)]],
     /// The `StatusItem` in the desktop's status area.
     pub status_item: Option<StatusItemDef>,
+    /// The `MenuBar` shown at the top of application windows.
+    pub menu_bar: Option<MenuBarFn>,
 }
 
 #[cfg(feature = "script")]

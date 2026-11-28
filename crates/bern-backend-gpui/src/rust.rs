@@ -5717,6 +5717,7 @@ pub fn app() -> b::AppDef {{
                         | "tv"
                         | "idle"
                         | "fullscreen"
+                        | "menu_bar"
                 ) {
                     self.unsupported(format!("`window.{field}`"), at);
                 }

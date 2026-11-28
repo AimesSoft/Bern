@@ -40,6 +40,7 @@ mod native;
 mod navigation;
 mod overlay;
 mod pictures;
+mod platform;
 mod pointer;
 mod query;
 mod scene;

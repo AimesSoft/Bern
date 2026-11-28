@@ -1190,6 +1190,80 @@ class BernBridge(context: Context) {
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("", first))
                 ""
             }
+            "copy_image" -> {
+                val pngBytes = android.util.Base64.decode(first, android.util.Base64.DEFAULT)
+                if (pngBytes.isEmpty()) error("Empty image payload")
+                val cacheDir = File(application.cacheDir, "bern-clipboard").apply { mkdirs() }
+                val file = File(cacheDir, "clipboard.png")
+                file.writeBytes(pngBytes)
+                val uri = try {
+                    androidx.core.content.FileProvider.getUriForFile(
+                        application,
+                        "${application.packageName}.fileprovider",
+                        file
+                    )
+                } catch (_: IllegalArgumentException) {
+                    return "unavailable:Clipboard image sharing requires FileProvider"
+                }
+                onMain {
+                    val clipboard = application.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newUri(application.contentResolver, "image", uri))
+                    ""
+                }
+            }
+            "read_clipboard_image" -> onMain {
+                val clipboard = application.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val clip = clipboard.primaryClip
+                val uri = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).uri else null
+                if (uri == null) {
+                    ""
+                } else {
+                    val bitmap = application.contentResolver.openInputStream(uri)?.use { stream ->
+                        android.graphics.BitmapFactory.decodeStream(stream)
+                    }
+                    if (bitmap == null) {
+                        ""
+                    } else {
+                        val out = java.io.ByteArrayOutputStream()
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                        bitmap.recycle()
+                        android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+                    }
+                }
+            }
+            "system_fonts" -> {
+                val array = org.json.JSONArray()
+                val seen = LinkedHashMap<String, String?>()
+                fun recordFile(file: File?) {
+                    if (file == null || !file.isFile) return
+                    val stem = file.nameWithoutExtension
+                    if (stem.isEmpty()) return
+                    val family = stem.substringBefore('-').replace('_', ' ').trim()
+                    if (family.isNotEmpty() && !seen.containsKey(family)) {
+                        seen[family] = file.absolutePath
+                    }
+                }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    for (font in android.graphics.fonts.SystemFonts.getAvailableFonts()) {
+                        recordFile(font.file)
+                    }
+                } else {
+                    File("/system/fonts").listFiles()?.forEach { file ->
+                        val lower = file.name.lowercase()
+                        if (lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc")) {
+                            recordFile(file)
+                        }
+                    }
+                }
+                for ((family, path) in seen) {
+                    val obj = org.json.JSONObject()
+                    obj.put("family", family)
+                    obj.put("path", path ?: org.json.JSONObject.NULL)
+                    array.put(obj)
+                }
+                array.toString()
+            }
+            "reveal_path" -> return "unavailable:Android has no desktop file manager reveal"
             "open_path" -> onMain { openPath(first); "" }
             "can_open_https" -> {
                 val pm = application.packageManager

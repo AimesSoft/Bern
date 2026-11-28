@@ -2325,3 +2325,139 @@ pub fn build(_props: &Props, _actions: &Actions, _theme: &Theme) -> gtk::Widget 
         );
     }
 }
+
+#[test]
+fn menu_bar_generates_native_gtk_popover_menu_bar() {
+    let root = workspace();
+    let dir = root.join("target/bern-test/gtk-menu-bar-project");
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "menus", version = 1)]
+pub mod menus {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub count: i64,
+        pub active: bool,
+        pub open_key: String,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn bump(&mut self) -> Result<(), CommandError>;
+        fn toggle(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: menus::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Menus" }, initial: open) {
+                Column {
+                    if window.menu_bar {
+                        Text(content: tr! { "en" => "Native menu bar" })
+                    }
+                }
+            }
+            MenuBar {
+                CommandMenu(role: file) {
+                    CommandItem(id: bump, label: tr! { "en" => "Bump" }, shortcut: app.open_key, enabled: app.count < 10) => app.bump()
+                }
+                CommandMenu(label: tr! { "en" => "Tools" }) {
+                    CommandItem(id: toggle, label: tr! { "en" => "Active" }, checked: app.active, shortcut: "cmd+t") => app.toggle()
+                    Divider
+                    CommandMenu(label: tr! { "en" => "More" }) {
+                        if app.active {
+                            CommandItem(id: extra, label: tr! { "en" => "Extra" }) => app.bump()
+                        }
+                    }
+                }
+                CommandMenu(role: about) {
+                    CommandItem(id: about, label: tr! { "en" => "About" }) => windows.main.open()
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("menus-gtk", protocol),
+        ("menus-ui", ui),
+        ("menus-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "menus"
+bundle_id = "dev.bern.menus"
+version = "0.1.0"
+name = { "en" = "Menus" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "menus-gtk"
+source = "menus-gtk/src/lib.rs"
+
+[engine]
+package = "menus-core"
+type = "menus_core::Engine"
+
+[ui]
+package = "menus-ui"
+sources = ["menus-ui/src/lib.rs"]
+root = "app"
+
+[targets.linux]
+platform = "linux"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let app = compiled.app.on_platform("linux");
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-menu-bar");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    for file in GtkLinux.generate(&app, &context).unwrap() {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    let generated = std::fs::read_to_string(output.join("app/src/ui.rs")).unwrap();
+    for expected in [
+        "fn menu_bar(c: &b::Ctx, m: &mut b::MenuBarBuilder) {",
+        "menu_bar: Some(menu_bar),",
+        "m.menu(Some(\"file\"), String::new(), |m| {",
+        "m.menu(Some(\"about\"), String::new(), |m| {",
+        "Some(\"cmd+t\".into())",
+        "Some(rt::as_text(c.engine(2)))",
+        "m.divider();",
+        "m.sub(",
+        "b::Text(p, c, b::TextProps {",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GTK MenuBar lacks `{expected}`:\n{generated}"
+        );
+    }
+    assert!(!generated.contains("c.window(\"menu_bar\")"), "{generated}");
+}

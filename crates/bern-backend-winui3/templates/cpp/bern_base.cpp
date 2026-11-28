@@ -10,6 +10,7 @@
 #include <mferror.h>
 #include <mfmediaengine.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <shlwapi.h>
 
 #include <condition_variable>
@@ -1166,11 +1167,168 @@ static void OnQuery(void*, uint64_t subscription, uint8_t const* bytes, size_t l
     });
 }
 
-/// The engine's platform requests, from any of its threads: the
-/// clipboard is set on the interface thread, and for
-/// `make_default_opener` Settings opens on the application's page, as
-/// Windows leaves the choice to the user.
-static int32_t OnPlatformRequest(void*, uint8_t const* operation, size_t operationLen, uint8_t const* first, size_t firstLen, uint8_t const*, size_t) {
+static std::string EncodeBase64(uint8_t const* bytes, size_t len) {
+    static char const kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((len + 2) / 3) * 4);
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t b0 = bytes[i];
+        uint32_t b1 = (i + 1 < len) ? bytes[i + 1] : 0;
+        uint32_t b2 = (i + 2 < len) ? bytes[i + 2] : 0;
+        uint32_t triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push_back(kTable[(triple >> 18) & 0x3F]);
+        out.push_back(kTable[(triple >> 12) & 0x3F]);
+        out.push_back((i + 1 < len) ? kTable[(triple >> 6) & 0x3F] : '=');
+        out.push_back((i + 2 < len) ? kTable[triple & 0x3F] : '=');
+    }
+    return out;
+}
+
+static std::optional<std::vector<uint8_t>> DecodeBase64(std::string_view input) {
+    std::vector<uint8_t> out;
+    out.reserve((input.size() * 3) / 4);
+    uint8_t buf[4]{};
+    size_t len = 0;
+    for (unsigned char c : input) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (c == '=') {
+            buf[len++] = 255;
+        } else if (c >= 'A' && c <= 'Z') {
+            buf[len++] = static_cast<uint8_t>(c - 'A');
+        } else if (c >= 'a' && c <= 'z') {
+            buf[len++] = static_cast<uint8_t>(c - 'a' + 26);
+        } else if (c >= '0' && c <= '9') {
+            buf[len++] = static_cast<uint8_t>(c - '0' + 52);
+        } else if (c == '+') {
+            buf[len++] = 62;
+        } else if (c == '/') {
+            buf[len++] = 63;
+        } else {
+            return std::nullopt;
+        }
+        if (len == 4) {
+            if (buf[0] == 255 || buf[1] == 255) return std::nullopt;
+            out.push_back(static_cast<uint8_t>((buf[0] << 2) | (buf[1] >> 4)));
+            if (buf[2] != 255) {
+                out.push_back(static_cast<uint8_t>((buf[1] << 4) | (buf[2] >> 2)));
+                if (buf[3] != 255) out.push_back(static_cast<uint8_t>((buf[2] << 6) | buf[3]));
+            }
+            len = 0;
+        }
+    }
+    if (len != 0) return std::nullopt;
+    return out;
+}
+
+static void AppendJsonString(std::string& out, std::string_view value) {
+    out.push_back('"');
+    for (unsigned char c : value) {
+        switch (c) {
+            case '"': out.append("\\\""); break;
+            case '\\': out.append("\\\\"); break;
+            case '\b': out.append("\\b"); break;
+            case '\f': out.append("\\f"); break;
+            case '\n': out.append("\\n"); break;
+            case '\r': out.append("\\r"); break;
+            case '\t': out.append("\\t"); break;
+            default:
+                if (c < 0x20) {
+                    char hex[7];
+                    std::snprintf(hex, sizeof(hex), "\\u%04x", static_cast<unsigned>(c));
+                    out.append(hex);
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    out.push_back('"');
+}
+
+static std::optional<std::string> EnumerateSystemFontsJson() {
+    winrt::com_ptr<IDWriteFactory> factory;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(factory.put())))) {
+        return std::nullopt;
+    }
+    winrt::com_ptr<IDWriteFontCollection> collection;
+    if (FAILED(factory->GetSystemFontCollection(collection.put(), FALSE)) || !collection) {
+        return std::nullopt;
+    }
+    uint32_t count = collection->GetFontFamilyCount();
+    std::string json = "[";
+    bool firstEntry = true;
+    for (uint32_t i = 0; i < count; ++i) {
+        winrt::com_ptr<IDWriteFontFamily> family;
+        if (FAILED(collection->GetFontFamily(i, family.put())) || !family) continue;
+        winrt::com_ptr<IDWriteLocalizedStrings> names;
+        if (FAILED(family->GetFamilyNames(names.put())) || !names) continue;
+        uint32_t index = 0;
+        BOOL exists = FALSE;
+        if (FAILED(names->FindLocaleName(L"en-us", &index, &exists)) || !exists) index = 0;
+        uint32_t nameLen = 0;
+        if (FAILED(names->GetStringLength(index, &nameLen)) || nameLen == 0) continue;
+        std::wstring wideName(nameLen + 1, L'\0');
+        if (FAILED(names->GetString(index, wideName.data(), nameLen + 1))) continue;
+        wideName.resize(nameLen);
+
+        std::optional<std::string> fontPath;
+        winrt::com_ptr<IDWriteFont> font;
+        if (family->GetFontCount() > 0 && SUCCEEDED(family->GetFont(0, font.put())) && font) {
+            winrt::com_ptr<IDWriteFontFace> face;
+            if (SUCCEEDED(font->CreateFontFace(face.put())) && face) {
+                uint32_t fileCount = 0;
+                if (SUCCEEDED(face->GetFiles(&fileCount, nullptr)) && fileCount > 0) {
+                    std::vector<IDWriteFontFile*> rawFiles(fileCount, nullptr);
+                    if (SUCCEEDED(face->GetFiles(&fileCount, rawFiles.data())) && rawFiles[0]) {
+                        void const* refKey = nullptr;
+                        uint32_t refKeySize = 0;
+                        winrt::com_ptr<IDWriteFontFileLoader> loader;
+                        if (SUCCEEDED(rawFiles[0]->GetReferenceKey(&refKey, &refKeySize))
+                            && SUCCEEDED(rawFiles[0]->GetLoader(loader.put())) && loader) {
+                            if (auto local = loader.try_as<IDWriteLocalFontFileLoader>()) {
+                                uint32_t pathLen = 0;
+                                if (SUCCEEDED(local->GetFilePathLengthFromKey(refKey, refKeySize, &pathLen)) && pathLen > 0) {
+                                    std::wstring widePath(pathLen + 1, L'\0');
+                                    if (SUCCEEDED(local->GetFilePathFromKey(refKey, refKeySize, widePath.data(), pathLen + 1))) {
+                                        widePath.resize(pathLen);
+                                        fontPath = Utf8(winrt::hstring(widePath));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (auto* f : rawFiles) {
+                        if (f) f->Release();
+                    }
+                }
+            }
+        }
+        if (!firstEntry) json.push_back(',');
+        firstEntry = false;
+        json.append("{\"family\":");
+        AppendJsonString(json, Utf8(winrt::hstring(wideName)));
+        json.append(",\"path\":");
+        if (fontPath) AppendJsonString(json, *fontPath);
+        else json.append("null");
+        json.push_back('}');
+    }
+    json.push_back(']');
+    return json;
+}
+
+/// The engine's platform requests, from any of its threads: clipboard text and
+/// PNG images, DirectWrite system font enumeration, file reveal/open, and
+/// `make_default_opener`.
+static int32_t OnPlatformRequest(
+    void*, uint8_t const* operation, size_t operationLen,
+    uint8_t const* first, size_t firstLen, uint8_t const*, size_t,
+    void* replyCtx, BernPlatformReply reply
+) {
+    auto writeReply = [&](std::string_view value) {
+        if (reply && !value.empty()) {
+            reply(replyCtx, reinterpret_cast<uint8_t const*>(value.data()), value.size());
+        }
+    };
     std::string_view name(reinterpret_cast<char const*>(operation), operationLen);
     if (name == "can_open_https" || name == "open_https") {
         auto text = std::string(reinterpret_cast<char const*>(first), firstLen);
@@ -1197,6 +1355,139 @@ static int32_t OnPlatformRequest(void*, uint8_t const* operation, size_t operati
             ShellExecuteW(nullptr, L"open", page.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         });
         return 0;
+    }
+    if (name == "open_path") {
+        auto path = std::wstring(Wide(std::string(reinterpret_cast<char const*>(first), firstLen)));
+        if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return 3;
+        Post([path = std::move(path)] {
+            ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        });
+        return 0;
+    }
+    if (name == "reveal_path") {
+        auto path = std::wstring(Wide(std::string(reinterpret_cast<char const*>(first), firstLen)));
+        if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return 3;
+        Post([path = std::move(path)] {
+            PIDLIST_ABSOLUTE pidl = nullptr;
+            if (SUCCEEDED(SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr)) && pidl) {
+                SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+                CoTaskMemFree(pidl);
+            } else {
+                auto args = L"/select,\"" + path + L"\"";
+                ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+            }
+        });
+        return 0;
+    }
+    if (name == "system_fonts") {
+        auto json = EnumerateSystemFontsJson();
+        if (!json) return 3;
+        writeReply(*json);
+        return 0;
+    }
+    if (name == "copy_image") {
+        auto decoded = DecodeBase64(std::string_view(reinterpret_cast<char const*>(first), firstLen));
+        if (!decoded || decoded->empty()) return 3;
+        Post([bytes = std::move(*decoded)] {
+            using namespace winrt::Windows::ApplicationModel::DataTransfer;
+            using namespace winrt::Windows::Storage::Streams;
+            try {
+                InMemoryRandomAccessStream pngStream;
+                DataWriter writer(pngStream);
+                writer.WriteBytes(bytes);
+                writer.StoreAsync().get();
+                writer.FlushAsync().get();
+                writer.DetachStream();
+                pngStream.Seek(0);
+
+                InMemoryRandomAccessStream bmpStream;
+                DataWriter bmpWriter(bmpStream);
+                bmpWriter.WriteBytes(bytes);
+                bmpWriter.StoreAsync().get();
+                bmpWriter.FlushAsync().get();
+                bmpWriter.DetachStream();
+                bmpStream.Seek(0);
+
+                DataPackage package;
+                package.SetBitmap(RandomAccessStreamReference::CreateFromStream(bmpStream));
+                package.SetData(L"PNG", pngStream);
+                Clipboard::SetContent(package);
+                Clipboard::Flush();
+            } catch (winrt::hresult_error const& error) {
+                Report("clipboard image: " + Utf8(error.message()));
+            }
+        });
+        return 0;
+    }
+    if (name == "read_clipboard_image") {
+        struct SyncReply {
+            std::mutex lock;
+            std::condition_variable cv;
+            bool done = false;
+            int32_t status = 0;
+            std::string payload;
+        };
+        auto sync = std::make_shared<SyncReply>();
+        Post([sync] {
+            using namespace winrt::Windows::ApplicationModel::DataTransfer;
+            using namespace winrt::Windows::Graphics::Imaging;
+            using namespace winrt::Windows::Storage::Streams;
+            int32_t status = 0;
+            std::string encoded;
+            try {
+                auto content = Clipboard::GetContent();
+                std::vector<uint8_t> pngBytes;
+                if (content && content.Contains(L"PNG")) {
+                    auto data = content.GetDataAsync(L"PNG").get();
+                    if (auto stream = data.try_as<IRandomAccessStream>()) {
+                        stream.Seek(0);
+                        uint64_t size = stream.Size();
+                        if (size > 0 && size <= 64u * 1024u * 1024u) {
+                            DataReader reader(stream.GetInputStreamAt(0));
+                            reader.LoadAsync(static_cast<uint32_t>(size)).get();
+                            pngBytes.resize(static_cast<size_t>(size));
+                            reader.ReadBytes(pngBytes);
+                        }
+                    }
+                } else if (content && content.Contains(StandardDataFormats::Bitmap())) {
+                    auto ref = content.GetBitmapAsync().get();
+                    if (ref) {
+                        auto inStream = ref.OpenReadAsync().get();
+                        auto decoder = BitmapDecoder::CreateAsync(inStream).get();
+                        auto bitmap = decoder.GetSoftwareBitmapAsync().get();
+                        InMemoryRandomAccessStream outStream;
+                        auto encoder = BitmapEncoder::CreateAsync(BitmapEncoder::PngEncoderId(), outStream).get();
+                        encoder.SetSoftwareBitmap(bitmap);
+                        encoder.FlushAsync().get();
+                        uint64_t size = outStream.Size();
+                        if (size > 0 && size <= 64u * 1024u * 1024u) {
+                            DataReader reader(outStream.GetInputStreamAt(0));
+                            reader.LoadAsync(static_cast<uint32_t>(size)).get();
+                            pngBytes.resize(static_cast<size_t>(size));
+                            reader.ReadBytes(pngBytes);
+                        }
+                    }
+                }
+                if (!pngBytes.empty()) {
+                    encoded = EncodeBase64(pngBytes.data(), pngBytes.size());
+                }
+            } catch (winrt::hresult_error const&) {
+                status = 0;
+            }
+            {
+                std::lock_guard guard(sync->lock);
+                sync->status = status;
+                sync->payload = std::move(encoded);
+                sync->done = true;
+            }
+            sync->cv.notify_one();
+        });
+        std::unique_lock guard(sync->lock);
+        if (!sync->cv.wait_for(guard, std::chrono::seconds(5), [&] { return sync->done; })) {
+            return 3;
+        }
+        if (sync->status == 0 && !sync->payload.empty()) writeReply(sync->payload);
+        return sync->status;
     }
     if (name != "copy_text") return 1;
     Post([text = std::string(reinterpret_cast<char const*>(first), firstLen)] {
@@ -1227,7 +1518,7 @@ std::optional<std::string> Start(Catalog const& app, std::string const& resource
     engine.clear();
     for (size_t i = 0; i < app.state.size(); ++i) engine.emplace_back(Value::Unit());
     BernCallbacks callbacks{nullptr, OnState, OnReply, OnSessionRequest, OnMediaRequest, OnMediaState, OnQuery};
-    bern_platform_install(nullptr, OnPlatformRequest);
+    bern_platform_install_with_reply(nullptr, OnPlatformRequest);
     BernBuffer error{};
     auto app_handle = bern_app_start(app.fingerprint, reinterpret_cast<uint8_t const*>(resources.data()), resources.size(), callbacks, &error);
     if (!app_handle) {

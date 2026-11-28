@@ -574,7 +574,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             "MenuBar",
             &[],
             Children::Only(&["CommandMenu"]),
-            "The application's menus in the system menu bar, where the platform has one (macOS; `window.menu_bar` holds there): each `CommandMenu` is a menu of its own, or with `role` adds its items to the system's menu of that name. Its items run their commands from any window; the drafts they read and write are the primary window's. Elsewhere it shows nothing",
+            "The application's menus in the native menu bar, where the platform has one (macOS, iPadOS, Windows, and Linux; `window.menu_bar` holds there): each `CommandMenu` is a menu of its own, or with `role` adds its items to the system's menu of that name. Its items run their commands from any window; the drafts they read and write are the primary window's. Elsewhere it shows nothing",
         )
     },
     ComponentSpec {

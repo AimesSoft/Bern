@@ -1199,6 +1199,57 @@ fn a_platform_request_the_user_refused_says_so() {
 }
 
 #[test]
+fn platform_request_with_reply_returns_payload_and_errors() {
+    extern "C" fn answering(
+        context: *mut c_void,
+        op: *const u8,
+        op_len: usize,
+        _: *const u8,
+        _: usize,
+        _: *const u8,
+        _: usize,
+        reply_ctx: *mut c_void,
+        reply: PlatformReply,
+    ) -> i32 {
+        let op = unsafe { std::str::from_utf8(std::slice::from_raw_parts(op, op_len)).unwrap() };
+        match op {
+            "system_fonts" => {
+                let first = b"[{\"family\":\"Inter\",";
+                let second = b"\"path\":\"/fonts/Inter.ttf\"}]";
+                reply(reply_ctx, first.as_ptr(), first.len());
+                reply(reply_ctx, second.as_ptr(), second.len());
+                0
+            }
+            "read_clipboard_image" => 0,
+            "fail_custom" => {
+                let msg = b"custom failure";
+                reply(reply_ctx, msg.as_ptr(), msg.len());
+                3
+            }
+            _ => context as i32,
+        }
+    }
+    let host = HostPlatformWithReply {
+        context: 1,
+        request: answering,
+    };
+    let fonts = bern_command::platform::Services::request(&host, "system_fonts", "", "").unwrap();
+    assert_eq!(
+        fonts,
+        "[{\"family\":\"Inter\",\"path\":\"/fonts/Inter.ttf\"}]"
+    );
+    let empty =
+        bern_command::platform::Services::request(&host, "read_clipboard_image", "", "").unwrap();
+    assert!(empty.is_empty());
+    let failed =
+        bern_command::platform::Services::request(&host, "fail_custom", "", "").unwrap_err();
+    assert_eq!(failed.code, "platform_failed");
+    assert_eq!(failed.message, "custom failure");
+    let unavail = bern_command::platform::Services::request(&host, "unknown", "", "").unwrap_err();
+    assert_eq!(unavail.code, "platform_unavailable");
+}
+
+#[test]
 fn engine_window_host_dispatches_open_and_close_and_overlay_rect_reports_absent() {
     use bern_command::window::Host as _;
     let mut x = 1.0;

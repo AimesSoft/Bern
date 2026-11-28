@@ -6,8 +6,19 @@
 //! `platform_unavailable` error until they install an implementation.
 
 use bern_protocol::CommandError;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+
+/// Error returned by platform service calls.
+pub type PlatformError = CommandError;
+
+/// An installed system font family and its optional local font file path.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SystemFont {
+    pub family: String,
+    pub path: Option<String>,
+}
 
 /// The host implementation, installed before commands are accepted.
 pub trait Services: Send + Sync {
@@ -108,6 +119,187 @@ pub fn copy_text(text: &str) -> Result<(), CommandError> {
     request("copy_text", text, "").map(|_| ())
 }
 
+/// Encode raw bytes as standard base64 (RFC 4648) for platform host bridges.
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Decode standard base64 (RFC 4648), ignoring ASCII whitespace.
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf = [0u8; 4];
+    let mut len = 0usize;
+    for byte in input.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'=' {
+            buf[len] = 255;
+            len += 1;
+        } else {
+            let val = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return Err(format!("invalid base64 byte: 0x{byte:02x}")),
+            };
+            buf[len] = val;
+            len += 1;
+        }
+        if len == 4 {
+            if buf[0] == 255 || buf[1] == 255 {
+                return Err("malformed base64 padding".into());
+            }
+            out.push((buf[0] << 2) | (buf[1] >> 4));
+            if buf[2] != 255 {
+                out.push((buf[1] << 4) | (buf[2] >> 2));
+                if buf[3] != 255 {
+                    out.push((buf[2] << 6) | buf[3]);
+                }
+            }
+            len = 0;
+        }
+    }
+    if len != 0 {
+        return Err("truncated base64 payload".into());
+    }
+    Ok(out)
+}
+
+/// Copy a PNG image to the system clipboard.
+pub fn copy_image(png_bytes: &[u8]) -> Result<(), PlatformError> {
+    if png_bytes.is_empty() {
+        return Err(CommandError::new("invalid_image", "image data is empty"));
+    }
+    #[cfg(target_arch = "wasm32")]
+    if SERVICES.read().unwrap_or_else(|e| e.into_inner()).is_none() {
+        #[link(wasm_import_module = "bern")]
+        unsafe extern "C" {
+            fn copy_image(ptr: *const u8, len: usize) -> i32;
+        }
+        // SAFETY: the page reads `len` bytes at `ptr` before returning.
+        let status = unsafe { copy_image(png_bytes.as_ptr(), png_bytes.len()) };
+        return if status == 0 {
+            Ok(())
+        } else {
+            Err(CommandError::new(
+                "platform_unavailable",
+                "the page cannot write images to the clipboard",
+            ))
+        };
+    }
+    let encoded = encode_base64(png_bytes);
+    request("copy_image", &encoded, "").map(|_| ())
+}
+
+/// Read an image from the system clipboard as PNG bytes, or `Ok(None)` when
+/// the clipboard does not currently hold an image.
+pub fn read_clipboard_image() -> Result<Option<Vec<u8>>, PlatformError> {
+    #[cfg(target_arch = "wasm32")]
+    if SERVICES.read().unwrap_or_else(|e| e.into_inner()).is_none() {
+        return Err(CommandError::new(
+            "platform_unavailable",
+            "synchronous clipboard image reading is not available in the browser",
+        ));
+    }
+    let raw = request("read_clipboard_image", "", "")?;
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    decode_base64(&raw).map(Some).map_err(|error| {
+        CommandError::new(
+            "platform_failed",
+            format!("invalid clipboard image payload: {error}"),
+        )
+    })
+}
+
+/// Enumerate installed system font families (with optional local font file
+/// paths), sorted by family name and deduplicated.
+pub fn system_fonts() -> Result<Vec<SystemFont>, PlatformError> {
+    #[cfg(target_arch = "wasm32")]
+    if SERVICES.read().unwrap_or_else(|e| e.into_inner()).is_none() {
+        return Err(CommandError::new(
+            "platform_unavailable",
+            "system font enumeration is not available in the browser",
+        ));
+    }
+    let raw = request("system_fonts", "", "")?;
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let parsed: Vec<SystemFont> = serde_json::from_str(&raw).map_err(|error| {
+        CommandError::new(
+            "platform_failed",
+            format!("invalid system fonts payload: {error}"),
+        )
+    })?;
+    let mut by_family: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+    for font in parsed {
+        let family = font.family.trim().to_string();
+        if family.is_empty() {
+            continue;
+        }
+        let path = font
+            .path
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
+        let key = (family.to_lowercase(), family);
+        by_family
+            .entry(key)
+            .and_modify(|existing| {
+                if existing.is_none() && path.is_some() {
+                    *existing = path.clone();
+                }
+            })
+            .or_insert(path);
+    }
+    Ok(by_family
+        .into_iter()
+        .map(|((_, family), path)| SystemFont { family, path })
+        .collect())
+}
+
+/// Reveal a local file or folder in the system file manager (Finder on macOS,
+/// File Explorer on Windows, the desktop file manager on Linux).
+pub fn reveal_path(path: impl AsRef<Path>) -> Result<(), PlatformError> {
+    #[cfg(target_arch = "wasm32")]
+    if SERVICES.read().unwrap_or_else(|e| e.into_inner()).is_none() {
+        return Err(CommandError::new(
+            "platform_unavailable",
+            "file manager reveal is not available in the browser",
+        ));
+    }
+    request("reveal_path", path_text(path.as_ref())?, "").map(|_| ())
+}
+
+/// Reveal a local file or folder in the system file manager.
+pub fn reveal_in_file_manager(path: &str) -> Result<(), PlatformError> {
+    reveal_path(path)
+}
+
 /// Save the picture at `path`, a PNG or a JPEG, where the system keeps the
 /// user's photos, for other apps to pick from: the photo library on iOS,
 /// which asks the user the first time (`[app].photos` says why), and the
@@ -206,5 +398,124 @@ mod tests {
         waker.taken();
         all_files_answered();
         assert_eq!(woken.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn base64_roundtrips_arbitrary_bytes() {
+        for sample in [
+            b"".as_slice(),
+            b"a",
+            b"ab",
+            b"abc",
+            b"abcd",
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+        ] {
+            let encoded = encode_base64(sample);
+            let decoded = decode_base64(&encoded).unwrap();
+            assert_eq!(decoded, sample);
+        }
+        assert!(decode_base64("abc").is_err());
+        assert!(decode_base64("****").is_err());
+    }
+
+    #[test]
+    fn bitmap_clipboard_fonts_and_reveal_use_platform_services() {
+        struct Mock {
+            copied: Mutex<Option<String>>,
+            clipboard_reply: Mutex<String>,
+            fonts_reply: Mutex<String>,
+            revealed: Mutex<Option<String>>,
+        }
+        impl Services for Mock {
+            fn request(
+                &self,
+                operation: &str,
+                first: &str,
+                _second: &str,
+            ) -> Result<String, CommandError> {
+                match operation {
+                    "copy_image" => {
+                        *self.copied.lock().unwrap() = Some(first.to_string());
+                        Ok(String::new())
+                    }
+                    "read_clipboard_image" => Ok(self.clipboard_reply.lock().unwrap().clone()),
+                    "system_fonts" => Ok(self.fonts_reply.lock().unwrap().clone()),
+                    "reveal_path" => {
+                        *self.revealed.lock().unwrap() = Some(first.to_string());
+                        Ok(String::new())
+                    }
+                    _ => Err(CommandError::new("platform_unavailable", "unsupported")),
+                }
+            }
+        }
+        let png = b"\x89PNG\r\n\x1a\n\x01\x02\x03";
+        let mock = Arc::new(Mock {
+            copied: Mutex::new(None),
+            clipboard_reply: Mutex::new(String::new()),
+            fonts_reply: Mutex::new(
+                serde_json::to_string(&vec![
+                    SystemFont {
+                        family: "Zed Mono".into(),
+                        path: Some("/fonts/Zed.ttf".into()),
+                    },
+                    SystemFont {
+                        family: "Arial".into(),
+                        path: None,
+                    },
+                    SystemFont {
+                        family: "Arial".into(),
+                        path: Some("/fonts/Arial.ttf".into()),
+                    },
+                    SystemFont {
+                        family: "  ".into(),
+                        path: None,
+                    },
+                ])
+                .unwrap(),
+            ),
+            revealed: Mutex::new(None),
+        });
+        struct Forward(Arc<Mock>);
+        impl Services for Forward {
+            fn request(&self, op: &str, first: &str, second: &str) -> Result<String, CommandError> {
+                self.0.request(op, first, second)
+            }
+        }
+        install(Forward(Arc::clone(&mock)));
+
+        assert!(copy_image(&[]).is_err());
+        copy_image(png).unwrap();
+        assert_eq!(
+            mock.copied.lock().unwrap().as_deref(),
+            Some(encode_base64(png).as_str())
+        );
+
+        assert_eq!(read_clipboard_image().unwrap(), None);
+        *mock.clipboard_reply.lock().unwrap() = encode_base64(png);
+        assert_eq!(
+            read_clipboard_image().unwrap().as_deref(),
+            Some(png.as_slice())
+        );
+
+        let fonts = system_fonts().unwrap();
+        assert_eq!(
+            fonts,
+            vec![
+                SystemFont {
+                    family: "Arial".into(),
+                    path: Some("/fonts/Arial.ttf".into()),
+                },
+                SystemFont {
+                    family: "Zed Mono".into(),
+                    path: Some("/fonts/Zed.ttf".into()),
+                },
+            ]
+        );
+
+        reveal_in_file_manager("/tmp/example.txt").unwrap();
+        assert_eq!(
+            mock.revealed.lock().unwrap().as_deref(),
+            Some("/tmp/example.txt")
+        );
     }
 }

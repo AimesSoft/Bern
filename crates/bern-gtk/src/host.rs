@@ -505,6 +505,147 @@ fn install(def: &'static AppDef) -> Rc<Host> {
 /// thread, where GDK lives.
 struct Services;
 
+fn json_escape(value: &str, out: &mut String) {
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn fonts_json(entries: &[(String, Option<String>)]) -> String {
+    let mut out = String::from("[");
+    for (index, (family, path)) in entries.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"family\":");
+        json_escape(family, &mut out);
+        out.push_str(",\"path\":");
+        match path {
+            Some(path) => json_escape(path, &mut out),
+            None => out.push_str("null"),
+        }
+        out.push('}');
+    }
+    out.push(']');
+    out
+}
+
+fn scan_font_dir(dir: &std::path::Path, entries: &mut Vec<(String, Option<String>)>) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for item in read.flatten() {
+        let path = item.path();
+        if path.is_dir() {
+            scan_font_dir(&path, entries);
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        if !matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc")) {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let family = stem.split('-').next().unwrap_or(stem).replace('_', " ");
+        let family = family.trim();
+        if !family.is_empty() {
+            entries.push((family.to_string(), Some(path.display().to_string())));
+        }
+    }
+}
+
+fn enumerate_system_fonts() -> String {
+    let mut entries: Vec<(String, Option<String>)> = Vec::new();
+    if let Ok(output) = std::process::Command::new("fc-list")
+        .args(["--format=%{family}\t%{file}\n"])
+        .output()
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for line in stdout.lines() {
+            let Some((families, file)) = line.split_once('\t') else {
+                continue;
+            };
+            let family = families.split(',').next().unwrap_or("").trim();
+            let file = file.trim();
+            if !family.is_empty() {
+                entries.push((
+                    family.to_string(),
+                    (!file.is_empty()).then(|| file.to_string()),
+                ));
+            }
+        }
+    }
+    if entries.is_empty() {
+        let mut dirs = vec![
+            std::path::PathBuf::from("/usr/share/fonts"),
+            std::path::PathBuf::from("/usr/local/share/fonts"),
+        ];
+        if let Ok(home) = std::env::var("HOME") {
+            let home = std::path::PathBuf::from(home);
+            dirs.push(home.join(".local/share/fonts"));
+            dirs.push(home.join(".fonts"));
+        }
+        for dir in dirs {
+            scan_font_dir(&dir, &mut entries);
+        }
+    }
+    fonts_json(&entries)
+}
+
+fn reveal_in_file_manager(path: &str) -> Result<(), bern_ffi::protocol::CommandError> {
+    let target = std::path::Path::new(path);
+    if !target.exists() {
+        return Err(bern_ffi::protocol::CommandError::new(
+            "platform_failed",
+            format!("path does not exist: {path}"),
+        ));
+    }
+    let uri = gio::File::for_path(target).uri().to_string();
+    if let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>) {
+        let args = (vec![uri.clone()], "").to_variant();
+        if bus
+            .call_sync(
+                Some("org.freedesktop.FileManager1"),
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1",
+                "ShowItems",
+                Some(&args),
+                None,
+                gio::DBusCallFlags::NONE,
+                2000,
+                None::<&gio::Cancellable>,
+            )
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    let folder = if target.is_dir() {
+        target
+    } else {
+        target.parent().unwrap_or(target)
+    };
+    let folder_uri = gio::File::for_path(folder).uri().to_string();
+    gio::AppInfo::launch_default_for_uri(&folder_uri, None::<&gio::AppLaunchContext>).map_err(
+        |error| bern_ffi::protocol::CommandError::new("platform_failed", error.to_string()),
+    )
+}
+
 impl bern_ffi::platform::Services for Services {
     fn request(
         &self,
@@ -540,6 +681,78 @@ impl bern_ffi::platform::Services for Services {
                 });
                 Ok(String::new())
             }
+            "copy_image" => {
+                let bytes = bern_ffi::platform::decode_base64(first).map_err(|error| {
+                    bern_ffi::protocol::CommandError::new("platform_failed", error)
+                })?;
+                if bytes.is_empty() {
+                    return Err(bern_ffi::protocol::CommandError::new(
+                        "invalid_image",
+                        "image data is empty",
+                    ));
+                }
+                glib::MainContext::default().invoke(move || {
+                    let gbytes = glib::Bytes::from_owned(bytes);
+                    if let Ok(texture) = gtk::gdk::Texture::from_bytes(&gbytes)
+                        && let Some(display) = gtk::gdk::Display::default()
+                    {
+                        display.clipboard().set_texture(&texture);
+                    }
+                });
+                Ok(String::new())
+            }
+            "read_clipboard_image" => {
+                if glib::MainContext::default().is_owner() {
+                    return Err(bern_ffi::protocol::CommandError::new(
+                        "platform_failed",
+                        "cannot synchronously read clipboard on the UI thread",
+                    ));
+                }
+                let (tx, rx) = std::sync::mpsc::channel::<String>();
+                glib::MainContext::default().invoke(move || {
+                    let Some(display) = gtk::gdk::Display::default() else {
+                        let _ = tx.send(String::new());
+                        return;
+                    };
+                    display.clipboard().read_texture_async(
+                        None::<&gio::Cancellable>,
+                        move |result| {
+                            let payload = match result {
+                                Ok(Some(texture)) => {
+                                    let png = texture.save_to_png_bytes();
+                                    bern_ffi::platform::encode_base64(png.as_ref())
+                                }
+                                _ => String::new(),
+                            };
+                            let _ = tx.send(payload);
+                        },
+                    );
+                });
+                rx.recv_timeout(std::time::Duration::from_secs(5))
+                    .map_err(|_| {
+                        bern_ffi::protocol::CommandError::new(
+                            "platform_failed",
+                            "timed out reading clipboard image",
+                        )
+                    })
+            }
+            "system_fonts" => Ok(enumerate_system_fonts()),
+            "open_path" => {
+                let target = std::path::Path::new(first);
+                if !target.exists() {
+                    return Err(bern_ffi::protocol::CommandError::new(
+                        "platform_failed",
+                        format!("path does not exist: {first}"),
+                    ));
+                }
+                let uri = gio::File::for_path(target).uri().to_string();
+                gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>)
+                    .map(|()| String::new())
+                    .map_err(|error| {
+                        bern_ffi::protocol::CommandError::new("platform_failed", error.to_string())
+                    })
+            }
+            "reveal_path" => reveal_in_file_manager(first).map(|()| String::new()),
             "make_default_opener" => {
                 glib::MainContext::default().invoke(make_default_opener);
                 Ok(String::new())
@@ -701,6 +914,7 @@ pub(crate) mod tests {
             opened_types: &[],
             file_menus: &[],
             status_item: None,
+            menu_bar: None,
         }
     }
 

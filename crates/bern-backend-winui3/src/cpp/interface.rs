@@ -141,6 +141,8 @@ impl Generator<'_> {
         self.window_table(&mut entry);
         entry.line("");
         self.status_item(&mut entry);
+        entry.line("");
+        self.menu_bar(&mut entry);
         files.push(("ui/app_ui.inl".into(), entry.finish()));
         files
     }
@@ -174,6 +176,8 @@ impl Generator<'_> {
         self.window_table(&mut out);
         out.line("");
         self.status_item(&mut out);
+        out.line("");
+        self.menu_bar(&mut out);
         out.line("");
         self.accent_colors(&mut out);
         out.finish()
@@ -213,6 +217,166 @@ impl Generator<'_> {
         }
         out.line("return item;");
         out.close("}");
+    }
+
+    /// `MenuBar()`: the builder that populates the window's native
+    /// `controls::MenuBar`, reading engine state and primary window drafts;
+    /// none without a `MenuBar`.
+    fn menu_bar(&self, out: &mut Out) {
+        let Some(bar) = &self.app.windows.menu_bar else {
+            out.line("static std::optional<MenuBarDef> MenuBar() { return std::nullopt; }");
+            return;
+        };
+        let previous = std::mem::replace(&mut *self.current_scope.borrow_mut(), "menu_bar".into());
+        out.line("/// The application's menus in the window's native menu bar.");
+        out.open("static void BuildMenuBar(Ctx const& c, MenuBarArea::Builder& b) {");
+        for node in &bar.children {
+            let Node::Element(menu) = node else {
+                continue;
+            };
+            if menu.kind != "CommandMenu" {
+                continue;
+            }
+            let role = menu
+                .keyword("role")
+                .map(string)
+                .unwrap_or_else(|| "nullptr".into());
+            let label = menu
+                .text("label")
+                .map(|text| self.text(text))
+                .unwrap_or_else(|| "winrt::hstring()".into());
+            out.open(format!(
+                "b.Menu({role}, {label}, [&](MenuBarArea::Menu& m) {{"
+            ));
+            self.menu_bar_nodes(out, &menu.children);
+            out.close("});");
+        }
+        out.close("}");
+        out.line("");
+        out.line("/// The application's menu bar.");
+        out.line("static std::optional<MenuBarDef> MenuBar() { return MenuBarDef{BuildMenuBar}; }");
+        *self.current_scope.borrow_mut() = previous;
+    }
+
+    /// Statements that add menu bar items to `m` in context `c`.
+    fn menu_bar_nodes(&self, out: &mut Out, nodes: &[Node]) {
+        for node in nodes {
+            match node {
+                Node::Element(element) => match element.kind.as_str() {
+                    "CommandItem" => {
+                        out.line(format!(
+                            "m.Item(c, B::MenuItemDef{});",
+                            self.menu_item_def(element)
+                        ));
+                    }
+                    "CommandMenu" => {
+                        out.open(format!(
+                            "m.Sub({}, [&](MenuBarArea::Menu& m) {{",
+                            element
+                                .text("label")
+                                .map(|text| self.text(text))
+                                .unwrap_or_else(|| "winrt::hstring()".into())
+                        ));
+                        self.menu_bar_nodes(out, &element.children);
+                        out.close("});");
+                    }
+                    "Divider" => out.line("m.Divider();"),
+                    "ForEach" => {
+                        let (Some(items), Some(template)) =
+                            (element.expr("items"), &element.template)
+                        else {
+                            continue;
+                        };
+                        out.open(format!(
+                            "for (auto const& row : R::AsList({})) {{",
+                            self.expr(items)
+                        ));
+                        out.open("[&](Ctx const& c) {");
+                        self.menu_bar_nodes(out, &element.children);
+                        out.close(format!(
+                            "}}(c.WithLocal({}, [row] {{ return row; }}));",
+                            string(&template.var)
+                        ));
+                        out.close("}");
+                    }
+                    _ => {}
+                },
+                Node::If(node) => {
+                    for (index, (condition, body)) in node.branches.iter().enumerate() {
+                        let keyword = if index == 0 { "if" } else { "} else if" };
+                        if index == 0 {
+                            out.open(format!("{keyword} ({}) {{", self.condition(condition)));
+                        } else {
+                            out.indent -= 1;
+                            out.open(format!("{keyword} ({}) {{", self.condition(condition)));
+                        }
+                        self.menu_bar_nodes(out, body);
+                    }
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_bar_nodes(out, &node.otherwise);
+                    }
+                    out.close("}");
+                }
+                Node::IfLet(node) => {
+                    out.open(format!(
+                        "if (auto value = {}; value.IsSome()) {{",
+                        self.expr(&node.value)
+                    ));
+                    out.open("[&](Ctx const& c) {");
+                    self.menu_bar_nodes(out, &node.then);
+                    out.close(format!(
+                        "}}(c.WithLocal({}, [value] {{ return R::Some(value).value_or(Value::Unit()); }}));",
+                        string(&node.var)
+                    ));
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_bar_nodes(out, &node.otherwise);
+                    }
+                    out.close("}");
+                }
+                Node::Match(node) => {
+                    out.open("{");
+                    out.line(format!("auto value = {};", self.expr(&node.value)));
+                    out.line("auto tag = R::Tag(value);");
+                    let arms = node
+                        .arms
+                        .iter()
+                        .filter(|arm| arm.variant.is_some())
+                        .chain(node.arms.iter().filter(|arm| arm.variant.is_none()));
+                    for (index, arm) in arms.enumerate() {
+                        let test = match arm.variant {
+                            Some(variant) => format!("(tag == {variant}u)"),
+                            None => "(true)".into(),
+                        };
+                        if index == 0 {
+                            out.open(format!("if {test} {{"));
+                        } else {
+                            out.indent -= 1;
+                            out.open(format!("}} else if {test} {{"));
+                        }
+                        let mut inner = "c".to_string();
+                        for binding in &arm.bindings {
+                            inner = format!(
+                                "{inner}.WithLocal({}, [value] {{ return R::Payload(value, {}); }})",
+                                string(&binding.name),
+                                binding.field
+                            );
+                        }
+                        out.open("[&](Ctx const& c) {");
+                        self.menu_bar_nodes(out, &arm.body);
+                        out.close(format!("}}({inner});"));
+                    }
+                    if !node.arms.is_empty() {
+                        out.close("}");
+                    }
+                    out.close("}");
+                }
+                Node::Component(_) => {}
+            }
+        }
     }
 
     /// Statements that add menu items to `m` in the context `c`: branches

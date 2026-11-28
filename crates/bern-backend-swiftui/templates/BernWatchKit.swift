@@ -652,5 +652,7 @@ enum BernPhotos {
 enum BernClipboard {
     nonisolated static let available = false
     static func copy(_ text: String) {}
+    static func copyImage(_ pngData: Data) {}
+    nonisolated static func readImagePNG() -> Data? { nil }
     static func paste(then give: @escaping @MainActor (String) -> Void) {}
 }

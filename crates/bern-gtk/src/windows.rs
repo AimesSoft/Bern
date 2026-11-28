@@ -567,7 +567,7 @@ impl Win {
             "idle" => Value::Bool(self.idle.get()),
             "short" => Value::Bool(self.short.get()),
             "tv" => Value::Bool(false),
-            "keyboard" => Value::Bool(true),
+            "keyboard" | "menu_bar" => Value::Bool(true),
             size => Value::Bool(self.size.get() == size),
         }
     }
@@ -1306,6 +1306,12 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         }
     });
     content.append(&probe);
+    let popover_bar = (host.def.menu_bar.is_some() && !def.dialog && !def.utility && !def.settings)
+        .then(|| {
+            let bar = gtk::PopoverMenuBar::from_model(None::<&gio::MenuModel>);
+            content.append(&bar);
+            bar
+        });
     let measured = Rc::downgrade(&win);
     tall.connect_resize(move |_, _, height| {
         let compact = crate::host::host().def.compact_below.unwrap_or(0.0);
@@ -1328,10 +1334,18 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         let shown = Rc::clone(&page);
         let revealed = view.clone();
         let immersed = Rc::clone(&win);
+        let menu_bar_shown = popover_bar.clone();
         effect(move || {
             shown.version.track();
-            revealed.set_reveal_top_bars(!shown.header_hidden() && !immersed.immersive.get());
+            let hidden_by_immersive = immersed.immersive.get();
+            revealed.set_reveal_top_bars(!shown.header_hidden() && !hidden_by_immersive);
+            if let Some(menu_bar) = &menu_bar_shown {
+                menu_bar.set_visible(!hidden_by_immersive);
+            }
         });
+        if let Some(menu_bar) = &popover_bar {
+            crate::menu_bar::mount(&win, menu_bar);
+        }
         let ctx = Ctx::root(Rc::clone(&win), Some(Rc::clone(&page)));
         let rest = watch_input(&win, def.idle_after);
         if let (Some(enabled), Some(rest)) = (def.idle_enabled, rest) {
@@ -2120,6 +2134,16 @@ pub(crate) fn open_initial() {
 
 /// The application was activated again, for example from the launcher:
 /// show the primary window, opening it when it was closed.
+pub(crate) fn primary_window() -> Option<Rc<Win>> {
+    let host = host();
+    let kind = host
+        .def
+        .windows
+        .iter()
+        .position(|window| window.id == host.def.primary)?;
+    instance_of(kind)
+}
+
 pub(crate) fn reopen_primary() {
     let primary = host().def.primary;
     if let Err(failure) = open(primary) {

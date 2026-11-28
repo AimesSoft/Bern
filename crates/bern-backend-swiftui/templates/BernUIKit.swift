@@ -2235,16 +2235,34 @@ enum BernPhotos {
 enum BernClipboard {
     nonisolated static let available = false
     static func copy(_ text: String) {}
+    static func copyImage(_ pngData: Data) {}
+    nonisolated static func readImagePNG() -> Data? { nil }
     static func paste(then give: @escaping @MainActor (String) -> Void) {}
 }
 #else
-/// The general pasteboard: `copy_text` of the engine, `paste:` of controls.
+/// The general pasteboard: `copy_text` / `copy_image` / `read_clipboard_image`
+/// of the engine, `paste:` of controls.
 /// Reading it asks the user the first time, as iOS does for any app.
 @MainActor
 enum BernClipboard {
     nonisolated static let available = true
 
     static func copy(_ text: String) { UIPasteboard.general.string = text }
+
+    static func copyImage(_ pngData: Data) {
+        if let image = UIImage(data: pngData) {
+            UIPasteboard.general.image = image
+        } else {
+            UIPasteboard.general.setData(pngData, forPasteboardType: "public.png")
+        }
+    }
+
+    nonisolated static func readImagePNG() -> Data? {
+        if let png = UIPasteboard.general.data(forPasteboardType: "public.png"), !png.isEmpty {
+            return png
+        }
+        return UIPasteboard.general.image?.pngData()
+    }
 
     /// The text on the clipboard goes to `give`, unless there is none.
     static func paste(then give: @escaping @MainActor (String) -> Void) {

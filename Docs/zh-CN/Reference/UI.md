@@ -257,7 +257,7 @@ Tabs(id: tv_tabs, selection: draft.page) {
 - `shortcut:` 与 `Shortcut(key:)` 可以绑定文本，快捷键跟随它：`shortcut: app.keys.open`。文本按快捷键的写法读取（`cmd+shift+o`），空文本或读不成快捷键时没有快捷键。引擎用 `bern::shortcut::parse_shortcut` 规范化用户选的键，用 `bern::shortcut::same_keys` 判断两段键是不是同一组按键。
 - `ShortcutInput(id:, label:, current: app.keys.x) => app.set_key(app.keys.x)` 是改键的按钮：显示当前快捷键（没有时显示 `empty`），按下后等待新的组合键（显示 `prompt`），Esc 保持原样，单独按 Delete 清空；等待时按键不触发其他快捷键。冲突、保存与恢复默认由应用的引擎处理。
 - `WindowSet` 里的 `MenuBar` 是应用的菜单：`CommandMenu(label:)` 是自己的菜单，`CommandMenu(role: file)` 等把项加进系统的同名菜单，嵌套的 `CommandMenu` 是子菜单，`Divider` 分组；`CommandItem` 有动作、`shortcut`、`enabled`（变灰）、`checked`（打勾）与 `pick`。菜单项读写的草稿属于主窗口，根组件用 `#[session]` 参数声明。
-- 只有 macOS 显示菜单栏；其他目标接受声明但不显示（能力 `menu_bar` 不适用，不警告）。`window.menu_bar` 在构建时已知，macOS 为真，用来只在 Mac 上显示菜单才有的设置。
+- macOS、iPadOS（原生 SwiftUI `.commands` 顶部菜单栏与外接键盘快捷键 HUD）、Windows（WinUI 3 / XAML Islands 原生 `MenuBar`）和 Linux（GTK 4 原生 `PopoverMenuBar` 与 `gio::Menu`）均原生显示菜单栏；iPhone、tvOS、watchOS、Android 与网页接受声明但不显示（能力 `menu_bar` 不适用，不警告）。`window.menu_bar` 在 macOS、Windows 与 Linux 上于构建期折叠为 `true`，在 tvOS、watchOS、Android 与网页上折叠为 `false`，在 iOS 上保留至运行时求值（iPad 为 `true`，iPhone 为 `false`）。
 
 ```rust
 WindowSet(handle: AppWindows, primary: main) {
@@ -336,7 +336,7 @@ macOS 与 iOS 是 SwiftUI 的 `Table`，GTK 是 `GtkColumnView`，WinUI 3 是表
 ## 剪贴板
 
 - `Button`、`IconButton`、`MenuItem` 与 `CommandItem` 的 `paste: draft.text` 先把剪贴板里的文字放进该草稿，再运行动作；剪贴板里没有文字时两者都不做。与 `pick` 二选一。
-- 引擎用 `bern::platform::copy_text(text)` 把文字放上剪贴板，在任何线程调用都可以，由界面线程完成。
+- 引擎用 `bern::platform::copy_text(text)` 把文字放上剪贴板，用 `bern::platform::copy_image(png_bytes)` 写入 PNG 图像字节，用 `bern::platform::read_clipboard_image()` 读取剪贴板图像并返回 PNG 字节（剪贴板无图时返回 `Ok(None)`）；三者均可从任意引擎线程调用。
 
 ```rust
 Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Import from the Clipboard" }, paste: draft.pasted) => app.import_links(draft.pasted)
@@ -345,6 +345,11 @@ Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Impo
 ## 相册
 
 `[app].photos = true` 让引擎用 `bern::platform::save_image(path)` 把一张 PNG 或 JPEG 存到系统保存用户照片的地方，供其他应用选用。iOS 第一次会询问用户，原因按每种支持的语言写好；Android 10 及以上不需要权限。调用会等系统的回答，引擎应在工作线程上调用；`refused` 表示用户没有允许，其他平台回答 `platform_unavailable`。
+
+## 系统字体与文件定位
+
+- `bern::platform::system_fonts()` 枚举系统已安装字体家族并返回按家族名排序去重后的 `Vec<SystemFont>`（含 `family: String` 与可选本地路径 `path: Option<String>`；macOS/iOS 使用 CoreText，Windows 使用 DirectWrite，Linux 使用 Fontconfig / 系统字体目录，Android 使用 `SystemFonts`，浏览器返回 `platform_unavailable`）。
+- `bern::platform::reveal_path(path)`（以及 `bern::platform::reveal_in_file_manager(path)`）在桌面文件管理器中选中显示指定本地文件或目录（macOS Finder、Windows 资源管理器、Linux `org.freedesktop.FileManager1` / 文件管理器；移动端与浏览器返回 `platform_unavailable`）。
 
 ## 进度环
 
