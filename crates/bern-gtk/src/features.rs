@@ -2405,7 +2405,9 @@ fn blur_premultiplied_rgba(pixels: &mut [u8], width: usize, height: usize, sigma
     let boxes = [0i64, 1, 2].map(|i| if i < m { lower } else { upper });
 
     let mut a: Vec<[f32; 4]> = pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| {
             [
                 f32::from(p[0]),
@@ -2451,7 +2453,7 @@ fn blur_premultiplied_rgba(pixels: &mut [u8], width: usize, height: usize, sigma
         pass(&a, &mut b, height, width, 1, width, bw);
         pass(&b, &mut a, width, height, width, 1, bw);
     }
-    for (src, dst) in a.iter().zip(pixels.chunks_exact_mut(4)) {
+    for (src, dst) in a.iter().zip(pixels.as_chunks_mut::<4>().0) {
         for k in 0..4 {
             dst[k] = src[k].round().clamp(0.0, 255.0) as u8;
         }
@@ -3008,11 +3010,11 @@ mod tests {
     fn preblur_smooths_step_keeps_uniform_and_keys_by_blur() {
         let (w, h) = (32usize, 32usize);
         let mut uniform = vec![0u8; w * h * 4];
-        for p in uniform.chunks_exact_mut(4) {
+        for p in uniform.as_chunks_mut::<4>().0 {
             p.copy_from_slice(&[180, 90, 40, 255]);
         }
         blur_premultiplied_rgba(&mut uniform, w, h, 4.0);
-        for p in uniform.chunks_exact(4) {
+        for p in uniform.as_chunks::<4>().0 {
             assert_eq!(p, &[180, 90, 40, 255]);
         }
 

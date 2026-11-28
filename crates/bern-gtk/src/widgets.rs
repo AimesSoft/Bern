@@ -4817,6 +4817,7 @@ fn read_picture(
 /// decoded at twice the pixels it covers, which GTK halves when it draws
 /// it. Squeezed down from a much larger picture by GTK alone, its edges
 /// would break up.
+#[allow(clippy::too_many_arguments)]
 fn follow_picture(
     picture: &gtk::Widget,
     shown: std::path::PathBuf,
