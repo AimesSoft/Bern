@@ -26,6 +26,14 @@ fn snap_ends_follow_the_last_item_and_clear_after_removal() {
         precondition(items.largest.ends == CGSize(width: 160, height: 80))
         precondition(items.rest(580, length: 600, axis: .horizontal, center: false) == 580)
         precondition(items.rest(380, length: 600, axis: .vertical, center: false) == 380)
+        // Leading padding before the first item: resting at or near 0 stays at 0.
+        let padded = BernSnapItems()
+        padded.report(UUID(), CGRect(x: 32, y: 24, width: 220, height: 120))
+        padded.report(UUID(), CGRect(x: 268, y: 160, width: 220, height: 120))
+        precondition(padded.rest(0, length: 600, axis: .horizontal, center: false) == 0)
+        precondition(padded.rest(1.5, length: 600, axis: .horizontal, center: false) == 0)
+        precondition(padded.rest(0, length: 600, axis: .vertical, center: false) == 0)
+        precondition(padded.rest(240, length: 600, axis: .horizontal, center: false) == 268)
         // Scrolling changes every origin equally, not the trailing size.
         items.report(first, CGRect(x: -580, y: -380, width: 220, height: 120))
         items.report(middle, CGRect(x: -330, y: -230, width: 300, height: 200))

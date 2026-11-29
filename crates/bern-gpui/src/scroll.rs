@@ -439,6 +439,7 @@ fn bump_scroll(
     c: &Ctx,
     key: &Rc<str>,
     props: ScrollProps,
+    allow_snap: bool,
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) {
@@ -453,6 +454,7 @@ fn bump_scroll(
         state.scrolled += 1;
         state.scrolling = true;
         // Scrolling by hand ends scrolling to a position or page.
+        state.pending = None;
         state.glide = None;
         state.pending_target_offset = None;
         Some(state.scrolled)
@@ -465,7 +467,7 @@ fn bump_scroll(
         cx.background_executor()
             .timer(std::time::Duration::from_millis(160))
             .await;
-        cx.update(|cx| rest(&c, &key, count, props, window, cx));
+        cx.update(|cx| rest(&c, &key, count, props, allow_snap, window, cx));
     })
     .detach();
 }
@@ -587,10 +589,11 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
             // Wheel and trackpad events, momentum included, are the
             // person's; positions set by the view itself send none.
             if resting {
-                bump_scroll(&c, &key, props, window, cx);
+                bump_scroll(&c, &key, props, !handled_cross, window, cx);
             } else {
                 SCROLLS.with(|scrolls| {
                     if let Some(state) = scrolls.borrow_mut().get_mut(&key) {
+                        state.pending = None;
                         state.glide = None;
                         state.pending_target_offset = None;
                     }
@@ -679,6 +682,7 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                             if main.abs() >= DRAG_SCROLL_THRESHOLD && main.abs() >= cross.abs() {
                                 drag.dragging = true;
                                 started = true;
+                                state.pending = None;
                                 state.glide = None;
                                 state.pending_target_offset = None;
                                 state.scrolling = true;
@@ -712,7 +716,7 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                             window.refresh();
                         }
                         Action::Cancelled { count } => {
-                            settle_rest(&c_move, &key_move, count, props);
+                            settle_rest(&c_move, &key_move, count, props, true);
                             window.refresh();
                         }
                     }
@@ -740,7 +744,7 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                         window.prevent_default();
                         cx.stop_propagation();
                         if was_dragging {
-                            settle_rest(&c_up, &key_up, count, props);
+                            settle_rest(&c_up, &key_up, count, props, true);
                             window.refresh();
                         }
                     }
@@ -764,7 +768,7 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                         Some(state.scrolled)
                     });
                     if let Some(count) = cancelled {
-                        settle_rest(&c_esc, &key_esc, count, props);
+                        settle_rest(&c_esc, &key_esc, count, props, true);
                         cx.stop_propagation();
                         window.refresh();
                     }
@@ -966,7 +970,7 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
 
 /// Settles scrolling state, browsing flag, snap offset, and position binding.
 /// Returns `true` when the window should refresh.
-fn settle_rest(c: &Ctx, key: &Rc<str>, count: u64, props: ScrollProps) -> bool {
+fn settle_rest(c: &Ctx, key: &Rc<str>, count: u64, props: ScrollProps, allow_snap: bool) -> bool {
     let fraction = props.fraction();
     let last = SCROLLS.with(|scrolls| {
         scrolls
@@ -992,7 +996,7 @@ fn settle_rest(c: &Ctx, key: &Rc<str>, count: u64, props: ScrollProps) -> bool {
             return None;
         }
         let (item, bounds) = nearest(state, fraction, props.horizontal)?;
-        if props.snap != Snap::None {
+        if allow_snap && props.snap != Snap::None {
             let offset = offset_for_live(state, bounds, fraction, props.horizontal);
             state.handle.set_offset(offset);
         }
@@ -1017,10 +1021,11 @@ fn rest(
     key: &Rc<str>,
     count: u64,
     props: ScrollProps,
+    allow_snap: bool,
     window: gpui::AnyWindowHandle,
     cx: &mut gpui::App,
 ) {
-    if settle_rest(c, key, count, props) {
+    if settle_rest(c, key, count, props, allow_snap) {
         let _ = window.update(cx, |_, window, _| window.refresh());
     }
 }

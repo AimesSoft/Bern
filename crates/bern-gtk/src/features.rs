@@ -2081,7 +2081,7 @@ fn snapping(
             at.write(field, key);
         })
     };
-    let settle_rest: Rc<dyn Fn()> = {
+    let settle_rest: Rc<dyn Fn(bool)> = {
         let nearest = Rc::clone(&nearest);
         let scroll_to = Rc::clone(&scroll_to);
         let rest_offset = Rc::clone(&rest_offset);
@@ -2089,7 +2089,7 @@ fn snapping(
         let adjustment = adjustment.clone();
         let write_position = Rc::clone(&write_position);
         let browsing = props.browsing;
-        Rc::new(move || {
+        Rc::new(move |allow_snap| {
             if let Some(field) = browsing
                 && crate::value::truthy(&at.peek(field))
             {
@@ -2099,7 +2099,8 @@ fn snapping(
                 rest_offset.set(adjustment.value());
                 return;
             }
-            let Some((key, _, offset)) = nearest(snap) else {
+            let do_snap = snap && allow_snap;
+            let Some((key, _, offset)) = nearest(do_snap) else {
                 rest_offset.set(adjustment.value());
                 return;
             };
@@ -2108,7 +2109,7 @@ fn snapping(
                 let adjustment = adjustment.clone();
                 Box::new(move || rest_offset.set(adjustment.value())) as Box<dyn FnOnce()>
             };
-            if snap && (offset - adjustment.value()).abs() > 0.5 {
+            if do_snap && (offset - adjustment.value()).abs() > 0.5 {
                 scroll_to(offset, true, Some(settle));
             } else {
                 settle();
@@ -2164,7 +2165,7 @@ fn snapping(
                 Duration::from_millis(160),
                 move || {
                     done.borrow_mut().take();
-                    settle_rest();
+                    settle_rest(true);
                 },
             ));
         });
@@ -2391,7 +2392,7 @@ fn snapping(
                 Some(Box::new(move || {
                     if done_seq.get() == my_seq {
                         done_target.set(None);
-                        done_settle();
+                        done_settle(false);
                     }
                 })),
             );
@@ -2428,7 +2429,7 @@ fn snapping(
                 };
                 if was_dragging {
                     dragging.set(false);
-                    settle_rest();
+                    settle_rest(true);
                 }
             })
         };
@@ -2588,7 +2589,7 @@ fn snapping(
                 }
                 dragging.set(false);
                 if live.get() {
-                    settle_rest();
+                    settle_rest(true);
                 }
             });
         }

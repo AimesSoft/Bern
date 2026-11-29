@@ -3900,6 +3900,10 @@ final class BernSnapItems: @unchecked Sendable {
     /// the item nearest the anchor at it.
     func rest(_ start: CGFloat, length: CGFloat, axis: Axis, center: Bool) -> CGFloat? {
         lock.withLock {
+            guard !frames.isEmpty else { return nil }
+            if !center && start <= 2.0 {
+                return 0
+            }
             let horizontal = axis == .horizontal
             // The target and the frames share the content's origin; the
             // margins lie before it.
@@ -4100,6 +4104,7 @@ final class BernScrollItems {
     @ObservationIgnored var onStopsChanged: (@MainActor () -> Void)?
     @ObservationIgnored var onNearestChanged: (@MainActor () -> Void)?
     @ObservationIgnored var onSelectPosition: (@MainActor (AnyHashable) -> Void)?
+    @ObservationIgnored var onClearTarget: (@MainActor () -> Void)?
     @ObservationIgnored var suppressFollow = false
     @ObservationIgnored private var arrivalHandlers: [AnyHashable: @MainActor () -> Void] = [:]
     @ObservationIgnored var placed = false
@@ -4127,9 +4132,42 @@ final class BernScrollItems {
     /// Set while the position clears itself to scroll again to the same
     /// item, which is not the person scrolling.
     @ObservationIgnored var clearing = false
-    /// The value the person's scrolling last wrote to the position; when it
-    /// comes back as a change, there is nothing to scroll to.
-    @ObservationIgnored var followed: AnyHashable?
+    /// Values recently written back to `position` by scrolling, keyed with a
+    /// monotonic epoch so rapid writes never race with `.onChange` and
+    /// coalesced intermediate entries are pruned once a later value arrives.
+    @ObservationIgnored private var followedValues: [AnyHashable: Int] = [:]
+    @ObservationIgnored private var followEpoch = 0
+
+    func recordFollowed(_ key: AnyHashable) {
+        followEpoch += 1
+        let epoch = followEpoch
+        followedValues[key] = epoch
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            self?.pruneFollowed(upTo: epoch)
+        }
+    }
+
+    func consumeFollowed(_ key: AnyHashable) -> Bool {
+        guard let recorded = followedValues.removeValue(forKey: key) else { return false }
+        followedValues = followedValues.filter { $0.value > recorded }
+        return true
+    }
+
+    func clearFollowed() {
+        followedValues.removeAll()
+    }
+
+    private func pruneFollowed(upTo epoch: Int) {
+        followedValues = followedValues.filter { $0.value > epoch }
+    }
+
+    /// Clears any active programmatic scroll target so user or AppKit-driven
+    /// scrolling is never pulled back on a later view refresh.
+    func clearTarget() {
+        cancelArrival()
+        onClearTarget?()
+    }
 
     /// The person took over the scrolling; nothing arrives.
     func cancelArrival() {
@@ -4480,7 +4518,7 @@ private struct BernScrollPosition<ID: Hashable & Sendable>: ViewModifier {
         let itemsRef = items
         items.onSelectPosition = { key in
             guard let id = key.base as? ID, positionBinding.wrappedValue != id else { return }
-            itemsRef.followed = key
+            itemsRef.recordFollowed(key)
             positionBinding.wrappedValue = id
         }
         return content
@@ -4493,6 +4531,13 @@ private struct BernScrollPosition<ID: Hashable & Sendable>: ViewModifier {
             }
             .onAppear {
                 let targetBinding = $target
+                items.onClearTarget = {
+                    items.cancelArrival()
+                    guard targetBinding.wrappedValue != nil else { return }
+                    items.clearing = true
+                    targetBinding.wrappedValue = nil
+                    Task { @MainActor in items.clearing = false }
+                }
                 items.onStopsChanged = {
                     items.clearing = true
                     targetBinding.wrappedValue = nil
@@ -4501,13 +4546,16 @@ private struct BernScrollPosition<ID: Hashable & Sendable>: ViewModifier {
                 items.onNearestChanged = {
                     follow(target: targetBinding.wrappedValue)
                 }
-                items.expect(AnyHashable(position.wrappedValue), nudge: false)
-                target = position.wrappedValue
+                let initial = position.wrappedValue
+                if (initial as? String)?.isEmpty != true {
+                    items.expect(AnyHashable(initial), nudge: false)
+                    target = initial
+                }
                 items.placed = true
             }
             .onChange(of: position.wrappedValue) { _, wanted in
-                if AnyHashable(wanted) == items.followed {
-                    items.followed = nil
+                let wasFollowed = items.consumeFollowed(AnyHashable(wanted))
+                if wasFollowed || items.suppressFollow {
                     return
                 }
                 guard wanted != target, target != nil || AnyHashable(wanted) != items.nearest else { return }
@@ -4525,11 +4573,12 @@ private struct BernScrollPosition<ID: Hashable & Sendable>: ViewModifier {
         guard items.placed, target == nil, !items.suppressFollow, let nearest = items.nearest?.base as? ID,
             nearest != position.wrappedValue
         else { return }
-        items.followed = AnyHashable(nearest)
+        items.recordFollowed(AnyHashable(nearest))
         position.wrappedValue = nearest
     }
 
     private func scroll(to wanted: ID) {
+        items.clearFollowed()
         let animation = reduce || bernForcedReduceMotion ? nil : motion.animation
         let items = items
         let go = {
@@ -4681,6 +4730,21 @@ final class BernScrollInteractionHost: ObservableObject {
     var pendingPageOffset: CGFloat?
     var pendingPageKey: AnyHashable?
     var pageToken = 0
+    var wheelActive = false
+    var dragActive = false
+    var inertiaActive = false
+
+    var isDriven: Bool {
+        pendingPageOffset != nil || wheelActive || dragActive || inertiaActive
+    }
+
+    func updateDrivingState() {
+        items?.suppressFollow = isDriven
+    }
+
+    func clearScrollTarget() {
+        items?.clearTarget()
+    }
 
     #if os(macOS)
     private var appKitControllerStorage: BernAppKitScrollController?
@@ -4721,14 +4785,14 @@ final class BernScrollInteractionHost: ObservableObject {
         pageToken += 1
         pendingPageOffset = nil
         pendingPageKey = nil
-        items?.suppressFollow = false
+        updateDrivingState()
     }
 
     func clearPendingPage(token: Int) {
         guard pageToken == token else { return }
         pendingPageOffset = nil
         pendingPageKey = nil
-        items?.suppressFollow = false
+        updateDrivingState()
     }
 
     func pageItems(horizontal: Bool, fallbackOffset: CGFloat) -> [BernScrollPageItem] {
@@ -4775,7 +4839,8 @@ final class BernScrollInteractionHost: ObservableObject {
         let token = pageToken
         pendingPageOffset = result.offset
         pendingPageKey = key
-        items?.suppressFollow = true
+        updateDrivingState()
+        clearScrollTarget()
         items?.selectPosition(key)
         scrollToKey(key, !reduceMotion)
         let delay: Duration = reduceMotion ? .milliseconds(50) : .milliseconds(320)
@@ -4815,6 +4880,7 @@ private struct BernScrollInteraction: ViewModifier {
         host.snapCenter = hasSnap ? snapCenter : false
         if hasPosition {
             host.items = scrollItems
+            host.updateDrivingState()
         }
         host.browsingSink = hasBrowsing ? browsingSink : nil
         host.reduceMotion = reduce || bernForcedReduceMotion
@@ -4857,6 +4923,7 @@ private struct BernScrollPage: ViewModifier {
         let items = hasPosition ? parentItems : ownItems
         if let host, let items {
             host.items = items
+            host.updateDrivingState()
         }
         return ScrollViewReader { proxy in
             pagedContent(content)

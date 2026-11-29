@@ -2401,11 +2401,28 @@ final class BernAppKitScrollController {
     private var glideTimer: Timer?
     private var glideTarget: CGFloat?
     private var glideLastTime: CFTimeInterval = 0
-    private var glideSnapPending = false
+    private var glideFinishPending = false
     private var wheelDebounceWork: DispatchWorkItem?
-    private var wheelActive = false
+    private var wheelActive = false {
+        didSet {
+            host?.wheelActive = wheelActive
+            host?.updateDrivingState()
+        }
+    }
+    private var dragActive = false {
+        didSet {
+            host?.dragActive = dragActive
+            host?.updateDrivingState()
+        }
+    }
+    private var dragStartOffset: CGFloat?
 
-    private var inertiaActive = false
+    private var inertiaActive = false {
+        didSet {
+            host?.inertiaActive = inertiaActive
+            host?.updateDrivingState()
+        }
+    }
     private var inertiaStartOffset: CGFloat = 0
     private var inertiaTargetOffset: CGFloat = 0
     private var inertiaStartTime: CFTimeInterval = 0
@@ -2426,6 +2443,7 @@ final class BernAppKitScrollController {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    self?.host?.clearScrollTarget()
                     self?.host?.cancelPendingPage()
                     self?.stopMotion(clearBrowsing: false)
                 }
@@ -2534,7 +2552,11 @@ final class BernAppKitScrollController {
         ) else {
             return clamped
         }
-        return min(max(rest, metrics.minOffset), metrics.maxOffset)
+        let snapped = min(max(rest, metrics.minOffset), metrics.maxOffset)
+        if !host.snapCenter && abs(clamped - metrics.minOffset) <= abs(clamped - snapped) {
+            return metrics.minOffset
+        }
+        return snapped
     }
 
     func performPage(delta: Int) -> Bool {
@@ -2558,10 +2580,8 @@ final class BernAppKitScrollController {
         let token = host.pageToken
         host.pendingPageOffset = result.offset
         host.pendingPageKey = result.key
-        host.items?.suppressFollow = true
-        if let key = result.key {
-            host.items?.selectPosition(key)
-        }
+        host.updateDrivingState()
+        host.clearScrollTarget()
 
         let targetPoint = metrics.horizontal
             ? NSPoint(x: result.offset, y: metrics.clipView.bounds.origin.y)
@@ -2572,6 +2592,11 @@ final class BernAppKitScrollController {
         if host.reduceMotion {
             clipView.scroll(to: targetPoint)
             scroll.reflectScrolledClipView(clipView)
+            if let key = host.pendingPageKey {
+                host.items?.selectPosition(key)
+            } else {
+                host.syncPositionAfterSettle()
+            }
             host.clearPendingPage(token: token)
         } else {
             NSAnimationContext.runAnimationGroup({ ctx in
@@ -2584,7 +2609,13 @@ final class BernAppKitScrollController {
                     if let scroll {
                         scroll.reflectScrolledClipView(scroll.contentView)
                     }
-                    host?.clearPendingPage(token: token)
+                    guard let host, host.pageToken == token else { return }
+                    if let key = host.pendingPageKey {
+                        host.items?.selectPosition(key)
+                    } else {
+                        host.syncPositionAfterSettle()
+                    }
+                    host.clearPendingPage(token: token)
                 }
             })
             scroll.reflectScrolledClipView(clipView)
@@ -2599,24 +2630,26 @@ final class BernAppKitScrollController {
         else {
             return false
         }
-        host.cancelPendingPage()
+        wheelActive = true
         inertiaActive = false
+        host.cancelPendingPage()
+        host.clearScrollTarget()
 
         let base = glideTarget ?? metrics.currentOffset
         let step: CGFloat = event.hasPreciseScrollingDeltas
             ? event.scrollingDeltaY * 1.2
-            : event.scrollingDeltaY * 40.0
+            : event.scrollingDeltaY * 60.0
         let nextX = min(max(base - step, metrics.minOffset), metrics.maxOffset)
 
-        wheelActive = true
         host.setBrowsing(true)
         if host.reduceMotion {
             glideTarget = nil
+            glideFinishPending = false
             stopGlideTimer()
             scrollImmediate(to: nextX)
         } else {
             glideTarget = nextX
-            glideSnapPending = false
+            glideFinishPending = false
             startGlideTimer()
         }
 
@@ -2638,29 +2671,59 @@ final class BernAppKitScrollController {
             stopMotion(clearBrowsing: true)
             return
         }
-        let base = glideTarget ?? metrics.currentOffset
-        let target = snapOffset(for: base, metrics: metrics)
-        if host.reduceMotion || abs(target - metrics.currentOffset) < 0.5 {
-            scrollImmediate(to: target)
+        // Rest smoothly at the accumulated wheel target without bouncing back.
+        if host.reduceMotion {
             finishWheelAndSync()
-        } else {
-            glideTarget = target
-            glideSnapPending = true
+            return
+        }
+        if let target = glideTarget, abs(target - metrics.currentOffset) >= 0.4 {
+            glideFinishPending = true
             startGlideTimer()
+        } else {
+            if let target = glideTarget {
+                scrollImmediate(to: target)
+            }
+            finishWheelAndSync()
         }
     }
 
     private func finishWheelAndSync() {
-        wheelActive = false
         glideTarget = nil
-        glideSnapPending = false
+        glideFinishPending = false
         stopGlideTimer()
         host?.syncPositionAfterSettle()
+        wheelActive = false
+        host?.setBrowsing(false)
+    }
+
+    func beginDrag(startOffset: CGFloat) {
+        dragStartOffset = startOffset
+        dragActive = true
+        wheelDebounceWork?.cancel()
+        wheelDebounceWork = nil
+        wheelActive = false
+        inertiaActive = false
+        glideTarget = nil
+        glideFinishPending = false
+        stopGlideTimer()
+        host?.cancelPendingPage()
+        host?.clearScrollTarget()
+        host?.setBrowsing(true)
+    }
+
+    func cancelDrag() {
+        dragStartOffset = nil
+        guard dragActive else { return }
+        host?.syncPositionAfterSettle()
+        dragActive = false
         host?.setBrowsing(false)
     }
 
     func beginInertia(velocity: CGFloat) {
+        let startOffset = dragStartOffset
+        dragStartOffset = nil
         guard let host, let metrics = scrollMetrics() else {
+            dragActive = false
             host?.setBrowsing(false)
             return
         }
@@ -2672,10 +2735,28 @@ final class BernAppKitScrollController {
         } else {
             projected = min(max(current + clampedVelocity / 5.0, metrics.minOffset), metrics.maxOffset)
         }
-        let target = snapOffset(for: projected, metrics: metrics)
+        let target: CGFloat
+        if host.snapItems != nil {
+            let snapped = snapOffset(for: projected, metrics: metrics)
+            if abs(clampedVelocity) < 40, let start = startOffset {
+                let dragDelta = current - start
+                if (dragDelta > 0 && snapped < start) || (dragDelta < 0 && snapped > start) {
+                    target = current
+                } else {
+                    target = snapped
+                }
+            } else {
+                target = snapped
+            }
+        } else {
+            target = projected
+        }
         if host.reduceMotion || abs(target - current) < 0.5 {
-            scrollImmediate(to: target)
+            if abs(target - current) >= 0.1 {
+                scrollImmediate(to: target)
+            }
             host.syncPositionAfterSettle()
+            dragActive = false
             host.setBrowsing(false)
             return
         }
@@ -2686,20 +2767,23 @@ final class BernAppKitScrollController {
         let speed = max(abs(clampedVelocity), 450.0)
         inertiaDuration = min(0.45, max(0.18, Double(dist / speed) * 1.8))
         inertiaActive = true
+        dragActive = false
         glideTarget = nil
-        glideSnapPending = false
+        glideFinishPending = false
         startGlideTimer()
     }
 
     func stopMotion(clearBrowsing: Bool) {
-        let wasActive = wheelActive || inertiaActive || glideTimer != nil
+        let wasActive = wheelActive || inertiaActive || dragActive || glideTimer != nil
         wheelDebounceWork?.cancel()
         wheelDebounceWork = nil
+        glideTarget = nil
+        glideFinishPending = false
+        dragStartOffset = nil
+        stopGlideTimer()
         wheelActive = false
         inertiaActive = false
-        glideTarget = nil
-        glideSnapPending = false
-        stopGlideTimer()
+        dragActive = false
         if clearBrowsing && wasActive {
             host?.setBrowsing(false)
         }
@@ -2730,9 +2814,9 @@ final class BernAppKitScrollController {
             let next = inertiaStartOffset + (inertiaTargetOffset - inertiaStartOffset) * CGFloat(eased)
             scrollImmediate(to: next)
             if t >= 1.0 {
-                inertiaActive = false
                 stopGlideTimer()
                 host?.syncPositionAfterSettle()
+                inertiaActive = false
                 host?.setBrowsing(false)
             }
             return
@@ -2747,7 +2831,7 @@ final class BernAppKitScrollController {
                 scrollImmediate(to: target)
                 glideTarget = nil
                 stopGlideTimer()
-                if glideSnapPending {
+                if glideFinishPending {
                     finishWheelAndSync()
                 }
             } else {
@@ -2960,8 +3044,7 @@ final class BernAppKitScrollCenter {
             guard let chosen, let metrics = chosen.controller.scrollMetrics() else {
                 return false
             }
-            chosen.controller.host?.cancelPendingPage()
-            chosen.controller.stopMotion(clearBrowsing: false)
+            chosen.controller.beginDrag(startOffset: metrics.currentOffset)
             cancelUnderlyingPress(in: eventWindow, event: event)
 
             let flipped = metrics.scroll.documentView?.isFlipped ?? true
@@ -2978,7 +3061,6 @@ final class BernAppKitScrollCenter {
                 NSCursor.closedHand.push()
                 cursorPushed = true
             }
-            chosen.controller.host?.setBrowsing(true)
             return true
         }
 
@@ -3021,7 +3103,7 @@ final class BernAppKitScrollCenter {
         popCursorIfNeeded()
         if let drag = activeDrag {
             activeDrag = nil
-            drag.controller.host?.setBrowsing(false)
+            drag.controller.cancelDrag()
         }
     }
 
