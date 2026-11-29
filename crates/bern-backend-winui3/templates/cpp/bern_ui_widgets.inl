@@ -2815,7 +2815,7 @@ inline void Switch(Parent const& p, Ctx const& ctx, SwitchProps props) {
     if (props.style && std::string_view(props.style) == "checkbox") {
         controls::CheckBox check;
         if (text && !props.labelHidden) check.Content(TextOf(text));
-        if (props.labelHidden) check.MinWidth(0);
+        check.MinWidth(0);
         BindName(check, text);
         Reactive::Run([check, on, updating] {
             bool value = on();
@@ -7590,12 +7590,14 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
     grid.MinHeight(vertical ? 248.0 : 120.0);
 
     controls::Grid pane1, pane2;
+    SetRole(pane1, L"bern-frame");
+    SetRole(pane2, L"bern-frame");
     pane1.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     pane1.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     pane2.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     pane2.VerticalAlignment(xaml::VerticalAlignment::Stretch);
-    first(Parent::Of(pane1), ctx);
-    second(Parent::Of(pane2), ctx);
+    first(Parent::Aligned(pane1, xaml::HorizontalAlignment::Stretch, xaml::VerticalAlignment::Stretch), ctx);
+    second(Parent::Aligned(pane2, xaml::HorizontalAlignment::Stretch, xaml::VerticalAlignment::Stretch), ctx);
 
     controls::Border splitter;
     splitter.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
@@ -7693,7 +7695,7 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
         splitter.ReleasePointerCapture(args.Pointer());
     });
 
-    SetRole(grid, L"bern-fill-width");
+    MarkFill(grid);
     p.Add(grid);
     if (props.id && *props.id) {
         std::string idName = props.id;

@@ -691,6 +691,7 @@ fun BernSplitPane(
     onRatioChange: ((Double) -> Unit)?,
     minFirst: Dp,
     minSecond: Dp,
+    modifier: Modifier = Modifier,
     first: @Composable () -> Unit,
     second: @Composable () -> Unit,
 ) {
@@ -710,7 +711,7 @@ fun BernSplitPane(
             ),
         )
     }
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         first()
         second()
     }

@@ -1781,8 +1781,9 @@ fun BernAdaptive(
     large: (@Composable () -> Unit)?,
     tv: (@Composable () -> Unit)? = null,
     watch: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
         // A watch or television shows its own layout where there is one;
         // elsewhere the width chooses.
         val size = if (BernHost.watch && watch != null) "watch"
@@ -3961,6 +3962,7 @@ fun BernSplitPane(
     onRatioChange: ((Double) -> Unit)?,
     minFirst: Dp,
     minSecond: Dp,
+    modifier: Modifier = Modifier,
     first: @Composable () -> Unit,
     second: @Composable () -> Unit,
 ) {
@@ -3983,7 +3985,7 @@ fun BernSplitPane(
         )
     }
     BoxWithConstraints(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = if (vertical) (minFirst + minSecond + 8.dp) else 140.dp),
     ) {

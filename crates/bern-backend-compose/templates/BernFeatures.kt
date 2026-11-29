@@ -2248,6 +2248,7 @@ fun BernDrop(
     over: ((Boolean) -> Unit)?,
     opens: Boolean,
     give: (String) -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val token = remember { Any() }
@@ -2278,7 +2279,7 @@ fun BernDrop(
         }
     }
     Box(
-        Modifier.dragAndDropTarget(
+        modifier.dragAndDropTarget(
             shouldStartDragAndDrop = { event ->
                 val types = event.mimeTypes()
                 val wanted = BernFiles.mimeTypes(kinds)

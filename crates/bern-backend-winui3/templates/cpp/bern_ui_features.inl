@@ -2474,7 +2474,7 @@ inline controls::Grid Area(Ctx const& ctx, Build const& content) {
     auto inner = MakeFlex();
     content(Parent::Of(inner), ctx);
     area.Children().Append(inner);
-    Mirror(area, inner);
+    SetRole(area, L"bern-wrap");
     // The whole area takes the pointer, not only what it shows.
     area.Background(media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
     return area;

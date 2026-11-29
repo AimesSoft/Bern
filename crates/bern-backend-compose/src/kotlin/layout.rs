@@ -36,8 +36,10 @@ impl Generator<'_> {
     fn fills_height(&self, nodes: &[Node], seen: &mut HashSet<String>) -> bool {
         nodes.iter().any(|node| match node {
             Node::Element(element) => match element.kind.as_str() {
-                "ScrollView" | "Table" => true,
-                "Stack" | "Column" => self.fills_height(&element.children, seen),
+                "ScrollView" | "Table" | "SplitPane" => true,
+                "Stack" | "Column" | "Drop" | "Adaptive" | "Layout" => {
+                    self.fills_height(&element.children, seen)
+                }
                 _ => false,
             },
             Node::Component(reference) => {
@@ -110,13 +112,15 @@ impl Generator<'_> {
             return true;
         }
         match element.kind.as_str() {
-            "TextInput" | "Search" | "ScrollView" | "Table" | "ShortcutInput" => true,
+            "TextInput" | "Search" | "ScrollView" | "Table" | "ShortcutInput" | "SplitPane" => true,
             "Slider" => element.keyword("axis") != Some("vertical"),
             "Picker" => element.keyword("style") == Some("segmented"),
             "Rail" => element.keyword("axis") != Some("vertical"),
             "Video" => element.keyword("sizing") == Some("fill"),
             "Row" => has_row_spacer(&element.children) || self.fills_width(&element.children, seen),
-            "Column" | "ForEach" => self.fills_width(&element.children, seen),
+            "Column" | "ForEach" | "Drop" | "Adaptive" | "Layout" => {
+                self.fills_width(&element.children, seen)
+            }
             "Stack" => {
                 let non_backdrop: Vec<&Node> = element
                     .children
@@ -503,6 +507,25 @@ impl Generator<'_> {
                 Scope::Column | Scope::Row => ".weight(1f)",
                 Scope::Other | Scope::Flow => ".bernFlexible().fillMaxHeight()",
             },
+            "SplitPane" => match ctx.scope {
+                Scope::Column if !ctx.scroll_content => ".weight(1f)",
+                Scope::Row => ".weight(1f)",
+                Scope::Other | Scope::Flow if !ctx.scroll_content => {
+                    ".bernFlexible().fillMaxHeight()"
+                }
+                _ => "",
+            },
+            "Drop" | "Adaptive" => {
+                let fills_h = !ctx.scroll_content
+                    && self.fills_height(&element.children, &mut HashSet::new());
+                let fills_w = self.fills_width(&element.children, &mut HashSet::new());
+                match ctx.scope {
+                    Scope::Column if fills_h => ".weight(1f)",
+                    Scope::Row if fills_w => ".weight(1f)",
+                    Scope::Other | Scope::Flow if fills_h => ".bernFlexible().fillMaxHeight()",
+                    _ => "",
+                }
+            }
             "PreviewList" if ctx.scope == Scope::Column && !ctx.scroll_content => ".weight(1f)",
             "Accordion"
                 if element.prop("height").is_none()
@@ -1504,6 +1527,10 @@ impl Generator<'_> {
             out.open("watch = {");
             self.nodes(out, &layout.children, &ctx.within(Scope::Other));
             out.close("},");
+        }
+        let flex = self.element_flex(element, ctx);
+        if !flex.is_empty() {
+            out.line(format!("modifier = Modifier{flex},"));
         }
         out.close(")");
     }

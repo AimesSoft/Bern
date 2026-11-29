@@ -85,7 +85,7 @@ Useful debugging environment variables:
 - **Custom media core**: `Video` provides a `SwapChainPanel` and vertical-blank frame clock when a custom `MediaKernel` is registered.
 - **WebView**: `WebPage` uses WebView2 when `webview = true` is set on the target.
 - **Markdown**: Inline Markdown (`Text(markdown)`) strips markup to plain text on Windows.
-- **Not applicable**: `MenuBar` (macOS-only app menu bar) is accepted as a no-op.
+- **Menu bar**: `MenuBar` renders as a native WinUI 3 / XAML Islands `MenuBar`. On WinUI 3, windows declared with `chrome: unified` merge the `MenuBar` directly into the native `TitleBar` strip alongside the icon, page tools, drag area, and caption buttons; standard windows and XAML Islands show it as a dedicated row above the content.
 - **Native views**: Co-located WinUI 3 / C++ views mount via `NativeView(windows: "...")`. See [Native views](../Topics/Native-Views.md).
 
 ## Packaging and signing

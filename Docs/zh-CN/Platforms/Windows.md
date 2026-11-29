@@ -85,7 +85,7 @@ target\bern\windows\bin\tasks.exe window screenshot --output win.png
 - **自定义媒体内核**：当引擎注册自定义 `MediaKernel` 时，`Video` 会提供 `SwapChainPanel` 与垂直同步（vblank）帧时钟。
 - **网页视图**：在目标中开启 `webview = true` 后，`WebPage` 使用系统 WebView2。
 - **行内 Markdown**：`Text(markdown)` 在 Windows 上会去除标记并以纯文本显示。
-- **不适用能力**：macOS 专属的顶部 `MenuBar` 会被安全忽略。
+- **菜单栏**：`MenuBar` 渲染为原生 WinUI 3 / XAML Islands `MenuBar`。在 WinUI 3 下，声明了 `chrome: unified` 的窗口会将原生 `MenuBar` 直接融合进 `TitleBar` 单层显示，与图标、页面工具、拖拽区和系统窗口按钮并排；普通窗口与 XAML Islands 仍在内容区上方独立显示菜单栏行。
 - **原生视图**：可通过 `NativeView(windows: "...")` 挂载同仓的 WinUI 3 / C++ 视图。详见 [原生视图](../Topics/Native-Views.md)。
 
 ## 打包与签名

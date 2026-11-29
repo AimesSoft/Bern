@@ -585,7 +585,7 @@ impl<'a> Generator<'a> {
                 let flex_root = matches!(
                     &component.body,
                     Node::Element(root)
-                        if matches!(root.kind.as_str(), "ScrollView" | "Table")
+                        if matches!(root.kind.as_str(), "ScrollView" | "Table" | "SplitPane")
                             || (root.kind == "Row"
                                 && root.prop("width").is_none()
                                 && root.children.iter().any(|child| matches!(child, Node::Element(el) if el.kind == "Spacer")))
