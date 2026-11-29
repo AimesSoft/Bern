@@ -60,9 +60,14 @@ impl Generator<'_> {
             .copied()
             .filter(|toolbar| toolbar.children.iter().any(|node| !is_search(node)))
             .collect();
+        let has_toolbar_search = self.platform == Platform::Macos
+            && toolbars
+                .iter()
+                .any(|toolbar| toolbar.children.iter().any(is_search));
+        let has_active_toolbar = !items.is_empty() || has_toolbar_search;
         // A view kept mounted under a covering layer (`bernInert`) yields the
         // window's toolbar and palette frame without unmounting its own body.
-        if has_palette || !items.is_empty() {
+        if has_palette || has_active_toolbar {
             out.open(".background {");
             out.open("if !bernInert {");
             out.line("SwiftUI.Color.clear");
@@ -81,6 +86,9 @@ impl Generator<'_> {
                     self.toolbar_items(out, &children, ctx);
                 }
                 out.close("}");
+            }
+            if has_active_toolbar {
+                out.line(".preference(key: BernHasActiveToolbar.self, value: true)");
             }
             out.close("}");
             out.close("}");
@@ -211,11 +219,125 @@ impl Generator<'_> {
         self.toolbar_groups(out, trailing, placement, ctx);
     }
 
+    /// Whether `root` contains a `Toolbar` with a `ControlGroup` item (direct
+    /// or inside a toolbar conditional), which needs the surrounding
+    /// appearance and accent forwarded into its `ToolbarItem`.
+    pub(super) fn uses_toolbar_control_group(root: &Node) -> bool {
+        let mut found = false;
+        root.walk(&mut |node| {
+            if let Node::Element(toolbar) = node
+                && toolbar.kind == "Toolbar"
+                && contains_toolbar_control_group(&toolbar.children)
+            {
+                found = true;
+            }
+        });
+        found
+    }
+
+    fn flush_toolbar_group(
+        &self,
+        out: &mut Out,
+        group: &mut Vec<Node>,
+        emitted_groups: &mut usize,
+        placement: &str,
+        ctx: &Ctx,
+    ) {
+        if group.is_empty() {
+            return;
+        }
+        if *emitted_groups > 0 && self.platform != Platform::Watchos {
+            out.open("if #available(macOS 26.0, iOS 26.0, tvOS 26.0, *) {");
+            out.line(format!(
+                "SwiftUI.ToolbarSpacer(.fixed, placement: {placement})"
+            ));
+            out.close("}");
+        }
+        out.open(format!(
+            "SwiftUI.ToolbarItemGroup(placement: {placement}) {{"
+        ));
+        let group_ctx = Ctx {
+            toolbar: true,
+            shared: group.len() > 1,
+            ..ctx.clone()
+        };
+        let wide_palette = group.iter().any(|node| {
+            matches!(
+                node,
+                Node::Element(element)
+                    if element.kind == "Search" && element.keyword("display") != Some("icon")
+            )
+        });
+        if self.platform == Platform::Ios {
+            // iOS draws a bar's buttons in the label color, as its own
+            // way back is; the accent the window gives its controls
+            // would color only these.
+            out.open("SwiftUI.Group {");
+            self.nodes(out, group, &group_ctx);
+            out.close("}");
+            out.line(".tint(nil as SwiftUI.Color?)");
+        } else if self.platform == Platform::Macos && group.len() > 1 && !wide_palette {
+            // Custom wrapper views and conditionals inside a toolbar group
+            // split into separate circles unless joined by `ControlGroup`.
+            out.open("SwiftUI.ControlGroup {");
+            self.nodes(out, group, &group_ctx);
+            out.close("}");
+        } else {
+            self.nodes(out, group, &group_ctx);
+        }
+        out.close("}");
+        group.clear();
+        *emitted_groups += 1;
+    }
+
+    fn emit_toolbar_control_group(
+        &self,
+        out: &mut Out,
+        element: &Element,
+        placement: &str,
+        ctx: &Ctx,
+    ) {
+        let group_ctx = Ctx {
+            toolbar: false,
+            shared: false,
+            ..ctx.clone()
+        };
+        let emit_item = |out: &mut Out| {
+            out.open(format!("SwiftUI.ToolbarItem(placement: {placement}) {{"));
+            self.element(out, element, &group_ctx);
+            self.motion_modifiers(out, element);
+            out.line(".environment(\\.colorScheme, bernColorScheme)");
+            out.line(".environment(\\.bernAccent, bernAccent)");
+            out.line(".tint(bernAccent)");
+            out.close("}");
+        };
+        if self.platform == Platform::Watchos {
+            emit_item(out);
+        } else {
+            out.open("if #available(macOS 26.0, iOS 26.0, tvOS 26.0, *) {");
+            emit_item(out);
+            out.line(".sharedBackgroundVisibility(.hidden)");
+            out.close("} else {");
+            out.indent += 1;
+            emit_item(out);
+            out.close("}");
+        }
+    }
+
     fn toolbar_groups(&self, out: &mut Out, children: &[Node], placement: &str, ctx: &Ctx) {
-        let mut groups: Vec<Vec<Node>> = vec![Vec::new()];
+        let mut current: Vec<Node> = Vec::new();
+        let mut emitted_groups = 0usize;
         for node in children {
             match node {
-                Node::Element(element) if element.kind == "Divider" => groups.push(Vec::new()),
+                Node::Element(element) if element.kind == "Divider" => {
+                    self.flush_toolbar_group(
+                        out,
+                        &mut current,
+                        &mut emitted_groups,
+                        placement,
+                        ctx,
+                    );
+                }
                 Node::Element(element) if element.kind == "Picker" => {
                     out.open("SwiftUI.ToolbarItem(placement: .principal) {");
                     self.element(out, element, ctx);
@@ -224,7 +346,13 @@ impl Generator<'_> {
                 // Words in a toolbar, such as the page a way back leads
                 // to: an item of their own, without a background.
                 Node::Element(element) if element.kind == "Text" => {
-                    groups.push(Vec::new());
+                    self.flush_toolbar_group(
+                        out,
+                        &mut current,
+                        &mut emitted_groups,
+                        placement,
+                        ctx,
+                    );
                     if self.platform == Platform::Watchos {
                         out.open(format!("SwiftUI.ToolbarItem(placement: {placement}) {{"));
                         self.element(out, element, ctx);
@@ -243,51 +371,52 @@ impl Generator<'_> {
                         out.close("}");
                     }
                 }
-                node => groups.last_mut().expect("a group").push(node.clone()),
+                // A `ControlGroup` draws its own shared glass capsule and
+                // inherits the surrounding view's appearance and accent.
+                Node::Element(element) if element.kind == "ControlGroup" => {
+                    self.flush_toolbar_group(
+                        out,
+                        &mut current,
+                        &mut emitted_groups,
+                        placement,
+                        ctx,
+                    );
+                    self.emit_toolbar_control_group(out, element, placement, ctx);
+                }
+                Node::If(if_node) if contains_toolbar_control_group_node(node) => {
+                    self.flush_toolbar_group(
+                        out,
+                        &mut current,
+                        &mut emitted_groups,
+                        placement,
+                        ctx,
+                    );
+                    for (index, (condition, body)) in if_node.branches.iter().enumerate() {
+                        if index == 0 {
+                            out.open(format!("if {} {{", self.expr(condition)));
+                        } else {
+                            out.indent -= 1;
+                            out.open(format!("}} else if {} {{", self.expr(condition)));
+                        }
+                        if body.is_empty() {
+                            out.line(format!(
+                                "SwiftUI.ToolbarItemGroup(placement: {placement}) {{}}"
+                            ));
+                        } else {
+                            self.toolbar_groups(out, body, placement, ctx);
+                        }
+                    }
+                    if !if_node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.toolbar_groups(out, &if_node.otherwise, placement, ctx);
+                    }
+                    out.close("}");
+                }
+                node => current.push(node.clone()),
             }
         }
-        for (index, group) in groups.iter().filter(|group| !group.is_empty()).enumerate() {
-            if index > 0 && self.platform != Platform::Watchos {
-                out.open("if #available(macOS 26.0, iOS 26.0, tvOS 26.0, *) {");
-                out.line(format!(
-                    "SwiftUI.ToolbarSpacer(.fixed, placement: {placement})"
-                ));
-                out.close("}");
-            }
-            out.open(format!(
-                "SwiftUI.ToolbarItemGroup(placement: {placement}) {{"
-            ));
-            let group_ctx = Ctx {
-                toolbar: true,
-                shared: group.len() > 1,
-                ..ctx.clone()
-            };
-            let wide_palette = group.iter().any(|node| {
-                matches!(
-                    node,
-                    Node::Element(element)
-                        if element.kind == "Search" && element.keyword("display") != Some("icon")
-                )
-            });
-            if self.platform == Platform::Ios {
-                // iOS draws a bar's buttons in the label color, as its own
-                // way back is; the accent the window gives its controls
-                // would color only these.
-                out.open("SwiftUI.Group {");
-                self.nodes(out, group, &group_ctx);
-                out.close("}");
-                out.line(".tint(nil as SwiftUI.Color?)");
-            } else if self.platform == Platform::Macos && group.len() > 1 && !wide_palette {
-                // Custom wrapper views and conditionals inside a toolbar group
-                // split into separate circles unless joined by `ControlGroup`.
-                out.open("SwiftUI.ControlGroup {");
-                self.nodes(out, group, &group_ctx);
-                out.close("}");
-            } else {
-                self.nodes(out, group, &group_ctx);
-            }
-            out.close("}");
-        }
+        self.flush_toolbar_group(out, &mut current, &mut emitted_groups, placement, ctx);
     }
 
     /// A menu of command items. The items are registered on the menu button,
@@ -774,5 +903,30 @@ impl Generator<'_> {
             self.nodes(out, &element.children, ctx);
         }
         out.close("}");
+    }
+}
+
+fn contains_toolbar_control_group(nodes: &[Node]) -> bool {
+    nodes.iter().any(contains_toolbar_control_group_node)
+}
+
+fn contains_toolbar_control_group_node(node: &Node) -> bool {
+    match node {
+        Node::Element(element) => element.kind == "ControlGroup",
+        Node::If(node) => {
+            node.branches
+                .iter()
+                .any(|(_, body)| contains_toolbar_control_group(body))
+                || contains_toolbar_control_group(&node.otherwise)
+        }
+        Node::IfLet(node) => {
+            contains_toolbar_control_group(&node.then)
+                || contains_toolbar_control_group(&node.otherwise)
+        }
+        Node::Match(node) => node
+            .arms
+            .iter()
+            .any(|arm| contains_toolbar_control_group(&arm.body)),
+        Node::Component(_) => false,
     }
 }

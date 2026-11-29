@@ -1229,6 +1229,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             "Switch",
             "SplitButton",
             "PopoverButton",
+            "ControlGroup",
             "Divider",
             "Spacer",
             "Text",

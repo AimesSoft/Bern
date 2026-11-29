@@ -4432,10 +4432,27 @@ extension EnvironmentValues {
     }
 }
 
+struct BernHasActiveToolbar: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+private struct BernHasActiveToolbarKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var bernHasActiveToolbar: Bool {
+        get { self[BernHasActiveToolbarKey.self] }
+        set { self[BernHasActiveToolbarKey.self] = newValue }
+    }
+}
+
 @MainActor
 @Observable
 final class BernCover {
     var covered = false
+    var hasActiveToolbar = false
 }
 
 private struct BernCoverRoot: ViewModifier {
@@ -4446,7 +4463,11 @@ private struct BernCoverRoot: ViewModifier {
             .onPreferenceChange(BernCoversWindow.self) { covered in
                 cover.covered = covered
             }
+            .onPreferenceChange(BernHasActiveToolbar.self) { hasActiveToolbar in
+                cover.hasActiveToolbar = hasActiveToolbar
+            }
             .environment(\.bernWindowCovered, cover.covered)
+            .environment(\.bernHasActiveToolbar, cover.hasActiveToolbar)
     }
 }
 
@@ -4699,6 +4720,7 @@ struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
 private struct BernSidebarToggleFollowsCover: ViewModifier {
     @Environment(\.bernWindowCovered) private var windowCovered
     @Environment(\.bernInert) private var inert
+    @Environment(\.bernHasActiveToolbar) private var hasActiveToolbar
     // A split view out of reach has no button to show its sidebar either.
     private var covered: Bool { windowCovered || inert }
 
@@ -4707,9 +4729,9 @@ private struct BernSidebarToggleFollowsCover: ViewModifier {
         content
         #elseif os(macOS)
         // A toolbar left with no item shrinks to the title bar and moves
-        // the window's content up; when a window-covering layer without its
-        // own toolbar hides the split view, a 1pt item holds its height.
-        let holdHeight = windowCovered && !inert
+        // the window's content up; when a covering layer leaves no active
+        // toolbar over the hidden split view, a 1pt item holds its height.
+        let holdHeight = covered && !hasActiveToolbar
         if #available(macOS 26.0, *) {
             content
                 .toolbar(removing: covered ? .sidebarToggle : nil)

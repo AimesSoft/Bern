@@ -121,7 +121,7 @@
 | `OnCommit` | 无 | 不含子节点；必须绑定动作；直接位于 ["Swipe"]，最多一个；在 `Swipe` 完成松手后运行一次，取消时不运行 |
 | `ScreenBrightness` | **`value: NumberField`**<br>**`available: BoolField`** | 不含子节点；无动作；挂载期间临时覆盖宿主亮度（0..1）；`available` 表示宿主是否支持该覆盖 |
 | `Drop` | **`id: Id`**<br>**`label: DisplayText`**<br>**`value: FileField`**<br>`files: FileKinds`<br>`over: BoolField`<br>`opens: Flag`<br>`feature: Feature` | 恰好一个子节点；必须绑定动作 |
-| `Toolbar` | 无专有属性 | 仅含 ["Button", "IconButton", "Picker", "Menu", "Search", "Switch", "SplitButton", "PopoverButton", "Divider", "Spacer", "Text"]；无动作 |
+| `Toolbar` | 无专有属性 | 仅含 ["Button", "IconButton", "Picker", "Menu", "Search", "Switch", "SplitButton", "PopoverButton", "ControlGroup", "Divider", "Spacer", "Text"]；无动作 |
 | `Adaptive` | `id: Id` | 仅含 ["Layout"]；无动作 |
 | `Layout` | **`size: compact / medium / expanded / large / tv`** | 可含子内容；无动作；直接位于 ["Adaptive"] |
 | `Menu` | **`id: Id`**<br>**`label: DisplayText`**<br>`hide_disabled: Flag`<br>`icon: Icon`<br>`style: button / icon`<br>`bold: Flag`<br>`shape: capsule`<br>`height: Length`<br>`placement: above / below` | 仅含 ["MenuItem", "Divider"]；无动作；未指定 `icon` 的 `style: icon` 显示不带下拉箭头的纯文字触发器 |

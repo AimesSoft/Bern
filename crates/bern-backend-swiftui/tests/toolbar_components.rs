@@ -381,3 +381,352 @@ platform = "macos"
     assert_eq!(cover.matches(".bernScrollEdgeEffectHidden()").count(), 2);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn covered_split_view_without_cover_toolbar_holds_toolbar_height() {
+    let dir = std::env::temp_dir().join(format!(
+        "bern-covered-toolbar-height-{}",
+        std::process::id()
+    ));
+    let protocol = r#"
+#[bern::protocol(namespace = "probe", version = 1)]
+pub mod probe {
+    use bern::prelude::*;
+    #[value] pub enum Tab { Home, Archive }
+    #[state] pub struct State { pub covering: bool }
+    #[commands] pub trait Commands { fn open(&mut self) -> Result<(), CommandError>; }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use probe_protocol::probe::{self, Tab};
+#[bern::session]
+pub struct Draft { pub tab: Tab, pub query: String }
+
+#[component]
+pub fn app(app: probe::Client, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Probe" }, chrome: unified, initial: open) {
+                Stack {
+                    Stack(enabled: !app.covering) {
+                        SplitView {
+                            Sidebar(id: nav, selection: draft.tab) {
+                                SidebarItem(value: Tab::Home, label: tr! { "en" => "Home" }, icon: "house")
+                                SidebarItem(value: Tab::Archive, label: tr! { "en" => "Archive" }, icon: "archivebox")
+                            }
+                            Detail(titled: false) {
+                                Toolbar {
+                                    Button(id: open_item, label: tr! { "en" => "Open" }) => app.open()
+                                }
+                                Text(content: tr! { "en" => "Body" })
+                            }
+                        }
+                    }
+                    if app.covering {
+                        cover_without_toolbar()
+                    }
+                    search_only_page()
+                    empty_toolbar_page()
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn cover_without_toolbar() -> impl View {
+    ui! {
+        Stack(align: top_leading) {
+            Text(content: tr! { "en" => "Cover without toolbar" })
+        }
+    }
+}
+
+#[component]
+pub fn search_only_page(#[session] draft: Draft) -> impl View {
+    ui! {
+        Column {
+            Toolbar {
+                Search(id: filter, value: draft.query, prompt: tr! { "en" => "Filter" })
+            }
+            Text(content: tr! { "en" => "Search only" })
+        }
+    }
+}
+
+#[component]
+pub fn empty_toolbar_page() -> impl View {
+    ui! {
+        Column {
+            Toolbar {}
+            Text(content: tr! { "en" => "Empty toolbar" })
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("probe-protocol", protocol),
+        ("probe-ui", ui),
+        ("probe-core", ""),
+    ] {
+        fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "covered_toolbar_height_probe"
+bundle_id = "dev.bern.covered-toolbar-height-probe"
+version = "0.1.0"
+name = { en = "Covered Toolbar Height Probe" }
+[languages]
+supported = ["en"]
+default = "en"
+[protocol]
+package = "probe-protocol"
+source = "probe-protocol/src/lib.rs"
+[engine]
+package = "probe-core"
+type = "probe_core::Engine"
+[ui]
+package = "probe-ui"
+sources = ["probe-ui/src/lib.rs"]
+root = "app"
+[targets.macos]
+platform = "macos"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let body = |swift: &str, name: &str| {
+        let marker = format!("/// Generated from the `{name}` component.");
+        let rest = swift.split_once(&marker).unwrap().1;
+        rest.split("/// Generated from")
+            .next()
+            .unwrap()
+            .split("// MARK: - Windows")
+            .next()
+            .unwrap()
+            .to_string()
+    };
+
+    for platform in [
+        Platform::Macos,
+        Platform::Ios,
+        Platform::Tvos,
+        Platform::Watchos,
+    ] {
+        let swift = Generator::new(&compiled.app, platform).generate(0);
+        let window = swift.split_once("// MARK: - Windows").unwrap().1;
+        assert!(
+            window.contains(".environment(\\.bernInert, !("),
+            "covered SplitView wrapper must propagate bernInert on {platform:?}:\n{window}"
+        );
+        assert!(
+            window.contains(".bernSidebarToggleFollowsCover()"),
+            "SplitView sidebar must follow cover state on {platform:?}:\n{window}"
+        );
+        assert!(
+            window.contains(".preference(key: BernHasActiveToolbar.self, value: true)"),
+            "mounted Detail toolbar must report BernHasActiveToolbar under !bernInert on {platform:?}:\n{window}"
+        );
+        let cover = body(&swift, "cover_without_toolbar");
+        assert!(
+            !cover.contains("BernHasActiveToolbar") && !cover.contains(".toolbar {"),
+            "cover page without Toolbar must not report active toolbar on {platform:?}:\n{cover}"
+        );
+        let search_only = body(&swift, "search_only_page");
+        if platform == Platform::Macos {
+            assert!(
+                search_only.contains("if !bernInert {")
+                    && search_only
+                        .contains(".preference(key: BernHasActiveToolbar.self, value: true)"),
+                "macOS toolbar search must report BernHasActiveToolbar when not inert:\n{search_only}"
+            );
+        } else {
+            assert!(
+                !search_only.contains("BernHasActiveToolbar"),
+                "non-macOS automatic search must not report active toolbar on {platform:?}:\n{search_only}"
+            );
+        }
+        let empty = body(&swift, "empty_toolbar_page");
+        assert!(
+            !empty.contains("BernHasActiveToolbar") && !empty.contains(".toolbar {"),
+            "empty Toolbar must not report active toolbar on {platform:?}:\n{empty}"
+        );
+    }
+
+    let style = include_str!("../templates/BernStyle.swift");
+    assert!(style.contains("struct BernHasActiveToolbar: PreferenceKey"));
+    assert!(style.contains("var bernHasActiveToolbar: Bool"));
+    assert!(style.contains("var hasActiveToolbar = false"));
+    assert!(style.contains(".onPreferenceChange(BernHasActiveToolbar.self)"));
+    assert!(style.contains(".environment(\\.bernHasActiveToolbar, cover.hasActiveToolbar)"));
+    assert!(style.contains("let holdHeight = covered && !hasActiveToolbar"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn toolbar_control_group_hides_shared_background_and_forwards_appearance() {
+    let dir =
+        std::env::temp_dir().join(format!("bern-toolbar-control-group-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let protocol = r#"
+#[bern::protocol(namespace = "probe", version = 1)]
+pub mod probe {
+    use bern::prelude::*;
+    #[state] pub struct State { pub show_alt: bool }
+    #[commands] pub trait Commands { fn close(&mut self) -> Result<(), CommandError>; }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use probe_protocol::probe;
+
+#[component]
+pub fn app(app: probe::Client) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Probe" }, initial: open) {
+                Stack(appearance: dark, tint: text.primary) {
+                    leading_group_toolbar(app: app)
+                    conditional_group_page(app: app)
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn leading_group_toolbar(app: probe::Client) -> impl View {
+    ui! {
+        Toolbar {
+            if window.menu_bar {
+                ControlGroup(height: 36) {
+                    IconButton(id: back, icon: "chevron.left", font_size: 16, label: tr! { "en" => "Back" }) => app.close()
+                }
+            } else {
+                IconButton(id: back_plain, icon: "chevron.left", label: tr! { "en" => "Back" }) => app.close()
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn conditional_group_page(app: probe::Client) -> impl View {
+    ui! {
+        Column {
+            Toolbar {
+                if app.show_alt {
+                    ControlGroup(height: 36) {
+                        IconButton(id: close_alt, icon: "xmark", font_size: 16, label: tr! { "en" => "Close" }) => app.close()
+                    }
+                }
+                Spacer
+            }
+            Text(content: tr! { "en" => "Body" })
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("probe-protocol", protocol),
+        ("probe-ui", ui),
+        ("probe-core", ""),
+    ] {
+        fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "toolbar_control_group_probe"
+bundle_id = "dev.bern.toolbar-control-group-probe"
+version = "0.1.0"
+name = { en = "Toolbar ControlGroup Probe" }
+[languages]
+supported = ["en"]
+default = "en"
+[protocol]
+package = "probe-protocol"
+source = "probe-protocol/src/lib.rs"
+[engine]
+package = "probe-core"
+type = "probe_core::Engine"
+[ui]
+package = "probe-ui"
+sources = ["probe-ui/src/lib.rs"]
+root = "app"
+[targets.macos]
+platform = "macos"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let macos_app = compiled.app.on_platform("macos");
+    let swift = Generator::new(&macos_app, Platform::Macos).generate(0);
+    let body = |name: &str| {
+        let marker = format!("/// Generated from the `{name}` component.");
+        let rest = swift.split_once(&marker).unwrap().1;
+        rest.split("/// Generated from")
+            .next()
+            .unwrap()
+            .split("// MARK: - Windows")
+            .next()
+            .unwrap()
+            .to_string()
+    };
+
+    let toolbar = body("leading_group_toolbar");
+    assert!(
+        toolbar.contains("@Environment(\\.colorScheme) private var bernColorScheme")
+            && toolbar.contains("@Environment(\\.bernAccent) private var bernAccent"),
+        "toolbar modifier with ControlGroup must read colorScheme and bernAccent:\n{toolbar}"
+    );
+    assert!(
+        toolbar.contains("SwiftUI.ToolbarItem(placement: .navigation)")
+            && toolbar.contains(".sharedBackgroundVisibility(.hidden)")
+            && toolbar.contains("BernControlGroup(height: 36.0)")
+            && toolbar.contains(".environment(\\.colorScheme, bernColorScheme)")
+            && toolbar.contains(".environment(\\.bernAccent, bernAccent)")
+            && toolbar.contains(".tint(bernAccent)")
+            && toolbar.contains(".bernButtonLook(.icon)"),
+        "toolbar ControlGroup must hide shared background, forward appearance/accent, and keep BernControlGroup button look:\n{toolbar}"
+    );
+    assert!(
+        !toolbar.contains("ToolbarSpacer(.fixed")
+            && !toolbar.contains("ToolbarItemGroup(placement: .navigation)"),
+        "leading ControlGroup alone must not emit fixed spacer or empty group:\n{toolbar}"
+    );
+
+    let conditional = body("conditional_group_page");
+    assert!(
+        conditional.contains("if bernEngine.showAlt {")
+            && conditional.contains("SwiftUI.ToolbarItem(placement: .navigation)")
+            && conditional.contains(".sharedBackgroundVisibility(.hidden)")
+            && conditional.contains("BernControlGroup(height: 36.0)")
+            && conditional.contains(".bernButtonLook(.icon)"),
+        "conditional ControlGroup inside Toolbar must emit ToolbarItem with hidden shared background:\n{conditional}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

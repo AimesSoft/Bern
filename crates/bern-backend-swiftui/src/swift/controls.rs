@@ -586,7 +586,12 @@ impl Generator<'_> {
             self.length(element, "height")
                 .unwrap_or_else(|| "40.0".into())
         ));
-        self.nodes(out, &element.children, ctx);
+        let inner = Ctx {
+            toolbar: false,
+            shared: false,
+            ..ctx.clone()
+        };
+        self.nodes(out, &element.children, &inner);
         out.close("}");
         if let Some(label) = self.text_prop(element, "label") {
             out.line(format!(
