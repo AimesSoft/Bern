@@ -347,6 +347,7 @@ fn is_loopback(url: &str) -> bool {
 
 /// Download priority for bounding and ordering remote picture requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[allow(dead_code)]
 pub(crate) enum Priority {
     Low = 0,
     #[default]
@@ -878,14 +879,12 @@ async fn fetch_in_flight(url: &str, use_disk_cache: bool, priority: Priority) ->
             .waiters
             .iter_mut()
             .find(|waiter| waiter.id == guard.waiter_id)
-        {
-            if !waiter
+            && !waiter
                 .waker
                 .as_ref()
                 .is_some_and(|existing| existing.will_wake(&waker))
-            {
-                waiter.waker = Some(waker);
-            }
+        {
+            waiter.waker = Some(waker);
         }
         Poll::Pending
     })
