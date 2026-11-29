@@ -315,7 +315,7 @@ impl Generator<'_> {
         self.children(
             out,
             &format!(
-                "b::ScrollView(p, c, b::ScrollProps {{ axis: {}, snap: {}, position: {}, arrival_nudge: {}, hide_indicators: {}, mouse_indicators: {}, nudge_motion: {}, smooth: {}, open_at: {}, open_center: {}, anchor: {}, browsing: {} }}, ",
+                "b::ScrollView(p, c, b::ScrollProps {{ axis: {}, snap: {}, position: {}, arrival_nudge: {}, hide_indicators: {}, mouse_indicators: {}, nudge_motion: {}, smooth: {}, open_at: {}, open_center: {}, anchor: {}, browsing: {}, page: {}, cross_wheel: {}, drag_scroll: {} }}, ",
                 Self::keyword(element, "axis"),
                 Self::keyword(element, "snap"),
                 some(self.field(element, "position")),
@@ -328,6 +328,9 @@ impl Generator<'_> {
                 some(self.num(element, "open_center")),
                 some(element.number("anchor").map(float)),
                 some(self.field(element, "browsing")),
+                some(self.field(element, "page")),
+                element.keyword("wheel") == Some("cross"),
+                self.value(element, "drag_scroll"),
             ),
             &element.children,
             ");",

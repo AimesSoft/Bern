@@ -1492,3 +1492,80 @@ fn menu_checked_popover_shape_opacity_saturation_color_and_sidebar_collapsed() {
         assert!(code.contains(expected), "missing `{expected}`:\n{code}");
     }
 }
+
+#[test]
+fn scroll_view_passes_page_cross_wheel_and_drag_scroll() {
+    let mut app = app();
+    app.sessions.push(SessionDef {
+        name: "draft".into(),
+        fields: vec![
+            SessionFieldDef {
+                name: "page".into(),
+                ty: Type::Int,
+                initial: Value::Int(0),
+            },
+            SessionFieldDef {
+                name: "current".into(),
+                ty: Type::Int,
+                initial: Value::Int(1),
+            },
+        ],
+    });
+    let mut scroll = element("ScrollView");
+    scroll.props.insert(
+        "axis".into(),
+        Prop::Keyword {
+            value: "horizontal".into(),
+        },
+    );
+    scroll.props.insert(
+        "page".into(),
+        Prop::Field {
+            field: FieldRef {
+                session: "draft".into(),
+                field: 0,
+                ty: Type::Int,
+            },
+        },
+    );
+    scroll.props.insert(
+        "position".into(),
+        Prop::Field {
+            field: FieldRef {
+                session: "draft".into(),
+                field: 1,
+                ty: Type::Int,
+            },
+        },
+    );
+    scroll.props.insert(
+        "wheel".into(),
+        Prop::Keyword {
+            value: "cross".into(),
+        },
+    );
+    scroll.props.insert(
+        "drag_scroll".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Literal {
+                    value: Value::Bool(true),
+                },
+            },
+        },
+    );
+    let mut out = Out::default();
+    Generator::new(&app).nodes(&mut out, &[Node::Element(scroll)]);
+    let code = out.finish();
+    for expected in [
+        "F.ScrollView(p, ctx,",
+        "axis: \"horizontal\"",
+        "position: ctx.s.draft.current",
+        "page: ctx.s.draft.page",
+        "crossWheel: true",
+        "dragScroll: true",
+    ] {
+        assert!(code.contains(expected), "missing `{expected}`:\n{code}");
+    }
+}

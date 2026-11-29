@@ -3739,6 +3739,34 @@ extension View {
         modifier(BernScrollBrowsingContent())
     }
 
+    /// Coordinates paging, cross-axis mouse wheel, and desktop pointer-drag
+    /// scrolling for one scroll view.
+    func bernScrollInteraction(axis: Axis, hasSnap: Bool, hasPosition: Bool, hasBrowsing: Bool) -> some View {
+        modifier(BernScrollInteraction(axis: axis, hasSnap: hasSnap, hasPosition: hasPosition, hasBrowsing: hasBrowsing))
+    }
+
+    /// Placed inside the scroll content so desktop platforms can attach
+    /// directly to the enclosing native scroll view.
+    func bernScrollInteractionContent() -> some View {
+        modifier(BernScrollInteractionContent())
+    }
+
+    /// Steps across laid-out items in the viewport whenever `page` changes.
+    func bernScrollPage(_ page: Int64, axis: Axis, hasPosition: Bool) -> some View {
+        modifier(BernScrollPage(page: page, axis: axis, hasPosition: hasPosition))
+    }
+
+    /// Maps vertical mouse wheel turns to horizontal scrolling on desktop
+    /// while leaving native trackpad gestures untouched.
+    func bernScrollWheelCross() -> some View {
+        modifier(BernScrollWheelCross())
+    }
+
+    /// Lets desktop left-button pointer dragging scroll content like touch.
+    func bernScrollDrag(_ enabled: Bool, axis: Axis) -> some View {
+        modifier(BernScrollDrag(enabled: enabled, axis: axis))
+    }
+
     /// Where the pointer is over this window, for the views in it that glow.
     func bernGlowRoot() -> some View {
         modifier(BernGlowRoot())
@@ -3887,6 +3915,19 @@ final class BernSnapItems: @unchecked Sendable {
         }
     }
 
+    /// Sorted item spans along `axis` in content coordinates.
+    func orderedFrames(horizontal: Bool) -> [(start: CGFloat, end: CGFloat)] {
+        lock.withLock {
+            frames.values
+                .map { frame in
+                    horizontal ? (frame.minX, frame.maxX) : (frame.minY, frame.maxY)
+                }
+                .sorted { lhs, rhs in
+                    lhs.start != rhs.start ? lhs.start < rhs.start : lhs.end < rhs.end
+                }
+        }
+    }
+
 }
 
 @MainActor
@@ -3937,6 +3978,9 @@ private struct BernSnapTailKey: EnvironmentKey {
 private struct BernSnapHorizontalKey: EnvironmentKey {
     static let defaultValue = true
 }
+private struct BernSnapCenterKey: EnvironmentKey {
+    static let defaultValue = false
+}
 extension EnvironmentValues {
     var bernSnapTail: CGFloat {
         get { self[BernSnapTailKey.self] }
@@ -3945,6 +3989,10 @@ extension EnvironmentValues {
     var bernSnapHorizontal: Bool {
         get { self[BernSnapHorizontalKey.self] }
         set { self[BernSnapHorizontalKey.self] = newValue }
+    }
+    var bernSnapCenter: Bool {
+        get { self[BernSnapCenterKey.self] }
+        set { self[BernSnapCenterKey.self] = newValue }
     }
 }
 
@@ -3966,6 +4014,7 @@ private struct BernSnap: ViewModifier {
             .environment(\.bernSnapItems, items)
             .environment(\.bernSnapTail, center ? 0 : tail)
             .environment(\.bernSnapHorizontal, horizontal)
+            .environment(\.bernSnapCenter, center)
             .scrollTargetBehavior(BernSnapBehavior(items: items, center: center, axis: axis))
             .contentMargins(horizontal ? .leading : .top, margin, for: .scrollContent)
             .contentMargins(horizontal ? .trailing : .bottom, center ? margin : 0, for: .scrollContent)
@@ -4021,8 +4070,13 @@ extension View {
 @Observable
 final class BernScrollItems {
     @ObservationIgnored private var frames: [AnyHashable: CGRect] = [:]
+    @ObservationIgnored private var contentFrames: [AnyHashable: CGRect] = [:]
     @ObservationIgnored private let accepts: (AnyHashable) -> Bool
     @ObservationIgnored private var settling = false
+
+    init() {
+        accepts = { _ in true }
+    }
 
     init<ID: Hashable>(keyType: ID.Type) {
         accepts = { $0.base is ID }
@@ -4045,6 +4099,8 @@ final class BernScrollItems {
     /// to `@Observable` properties and re-render the entire scroll view.
     @ObservationIgnored var onStopsChanged: (@MainActor () -> Void)?
     @ObservationIgnored var onNearestChanged: (@MainActor () -> Void)?
+    @ObservationIgnored var onSelectPosition: (@MainActor (AnyHashable) -> Void)?
+    @ObservationIgnored var suppressFollow = false
     @ObservationIgnored private var arrivalHandlers: [AnyHashable: @MainActor () -> Void] = [:]
     @ObservationIgnored var placed = false
     /// The item being scrolled to; it arrives once it has stopped moving.
@@ -4098,15 +4154,78 @@ final class BernScrollItems {
     }
 
     func report(_ key: AnyHashable, _ frame: CGRect) {
-        guard tracks(key), frames[key] != frame else { return }
+        guard tracks(key), !frame.isNull, frames[key] != frame else { return }
         frames[key] = frame
         scheduleSettle()
         if key == coming { wait() }
     }
 
+    func reportContent(_ key: AnyHashable, _ frame: CGRect) {
+        guard tracks(key), !frame.isNull, contentFrames[key] != frame else { return }
+        contentFrames[key] = frame
+    }
+
     func remove(_ key: AnyHashable) {
-        guard frames.removeValue(forKey: key) != nil else { return }
-        scheduleSettle()
+        let removedContent = contentFrames.removeValue(forKey: key) != nil
+        let removedFrame = frames.removeValue(forKey: key) != nil
+        guard removedFrame || removedContent else { return }
+        if removedFrame { scheduleSettle() }
+    }
+
+    func selectPosition(_ key: AnyHashable) {
+        onSelectPosition?(key)
+    }
+
+    func syncNearestPosition() {
+        settle()
+        if let nearest {
+            selectPosition(nearest)
+        }
+    }
+
+    /// Sorted item spans along `axis` in content coordinates. Uses the
+    /// scroll-invariant content coordinate space when available and distinct,
+    /// otherwise derives content spans from viewport frames plus `fallbackOffset`.
+    func orderedItems(horizontal: Bool, fallbackOffset: CGFloat) -> [(key: AnyHashable, start: CGFloat, end: CGFloat)] {
+        let useContent: Bool = {
+            guard !contentFrames.isEmpty, contentFrames.count >= frames.count else { return false }
+            if contentFrames.count < 2 { return true }
+            var lo = CGFloat.greatestFiniteMagnitude
+            var hi = -CGFloat.greatestFiniteMagnitude
+            for rect in contentFrames.values {
+                let s = horizontal ? rect.minX : rect.minY
+                lo = min(lo, s)
+                hi = max(hi, s)
+            }
+            return hi - lo > 0.5
+        }()
+        let entries: [(key: AnyHashable, start: CGFloat, end: CGFloat)]
+        if useContent {
+            entries = contentFrames.map { key, rect in
+                let start = horizontal ? rect.minX : rect.minY
+                let end = horizontal ? rect.maxX : rect.maxY
+                return (key, start, end)
+            }
+        } else {
+            entries = frames.map { key, rect in
+                let start = (horizontal ? rect.minX : rect.minY) + fallbackOffset
+                let end = (horizontal ? rect.maxX : rect.maxY) + fallbackOffset
+                return (key, start, end)
+            }
+        }
+        return entries.sorted { lhs, rhs in
+            lhs.start != rhs.start ? lhs.start < rhs.start : lhs.end < rhs.end
+        }
+    }
+
+    /// Infers the current scroll offset from the difference between a tracked
+    /// item's content-space frame and its viewport-space frame.
+    func inferredOffset(horizontal: Bool) -> CGFloat? {
+        for (key, contentRect) in contentFrames {
+            guard let viewRect = frames[key] else { continue }
+            return horizontal ? (contentRect.minX - viewRect.minX) : (contentRect.minY - viewRect.minY)
+        }
+        return nil
     }
 
     /// Geometry arrives once per item. Compare the completed batch once,
@@ -4191,6 +4310,11 @@ private struct BernScrollItem: ViewModifier {
             } action: { frame in
                 items?.report(key, frame)
             }
+            .onGeometryChange(for: CGRect.self) {
+                tracked ? $0.frame(in: .named(bernScrollContentOriginSpace)) : .null
+            } action: { frame in
+                items?.reportContent(key, frame)
+            }
             .onDisappear {
                 items?.unregisterArrival(key)
                 items?.remove(key)
@@ -4199,6 +4323,7 @@ private struct BernScrollItem: ViewModifier {
 }
 
 private let bernScrollSpace = "bern.scroll"
+let bernScrollContentOriginSpace = "bern.scrollContentOrigin"
 
 /// Content that opens with the point at `at` of it in the middle of its
 /// scroll view, or as near the middle as the content reaches. A probe in
@@ -4351,6 +4476,13 @@ private struct BernScrollPosition<ID: Hashable & Sendable>: ViewModifier {
     func body(content: Content) -> some View {
         if items.anchor != anchor { items.anchor = anchor }
         if items.arrival != arrival { items.arrival = arrival }
+        let positionBinding = position
+        let itemsRef = items
+        items.onSelectPosition = { key in
+            guard let id = key.base as? ID, positionBinding.wrappedValue != id else { return }
+            itemsRef.followed = key
+            positionBinding.wrappedValue = id
+        }
         return content
             .environment(\.bernScrollItems, items)
             .coordinateSpace(.named(bernScrollSpace))
@@ -4390,7 +4522,7 @@ private struct BernScrollPosition<ID: Hashable & Sendable>: ViewModifier {
     /// While the person scrolls, `position` follows the item nearest the
     /// anchor.
     private func follow(target: ID?) {
-        guard items.placed, target == nil, let nearest = items.nearest?.base as? ID,
+        guard items.placed, target == nil, !items.suppressFollow, let nearest = items.nearest?.base as? ID,
             nearest != position.wrappedValue
         else { return }
         items.followed = AnyHashable(nearest)
@@ -4413,6 +4545,393 @@ private struct BernScrollPosition<ID: Hashable & Sendable>: ViewModifier {
         } else {
             go()
         }
+    }
+}
+
+// MARK: - Scroll paging, wheel and drag
+
+struct BernScrollPageItem {
+    let key: AnyHashable?
+    let start: CGFloat
+    let end: CGFloat
+}
+
+struct BernScrollPageResult {
+    let offset: CGFloat
+    let key: AnyHashable?
+    let moved: Bool
+}
+
+/// Exact item-aware viewport paging across sorted item spans `[start, end]`.
+enum BernScrollPaging {
+    static let eps: CGFloat = 2.0
+
+    static func target(
+        items: [BernScrollPageItem],
+        originOffset: CGFloat,
+        viewportLength: CGFloat,
+        minOffset: CGFloat,
+        maxOffset: CGFloat,
+        delta: Int
+    ) -> BernScrollPageResult? {
+        guard delta != 0, viewportLength > 0 else { return nil }
+        let lo = min(minOffset, maxOffset)
+        let hi = max(minOffset, maxOffset)
+        let initial = min(max(originOffset, lo), hi)
+        var origin = initial
+        var chosenKey: AnyHashable?
+        var moved = false
+        let steps = abs(delta)
+        let forward = delta > 0
+
+        guard !items.isEmpty else {
+            let next = min(max(origin + CGFloat(delta) * viewportLength, lo), hi)
+            return BernScrollPageResult(offset: next, key: nil, moved: abs(next - initial) > 0.5)
+        }
+
+        for _ in 0..<steps {
+            if forward {
+                var foundIndex: Int?
+                for i in 0..<items.count {
+                    let r = items[i].end - origin
+                    if r > viewportLength + eps {
+                        foundIndex = i
+                        break
+                    }
+                }
+                guard let i = foundIndex else {
+                    // Lazy containers may have unmeasured content past the last mounted item.
+                    let lastEnd = items.last?.end ?? 0
+                    if hi > origin + eps, lastEnd - origin <= viewportLength + eps, hi > lastEnd - viewportLength + eps {
+                        let next = min(origin + viewportLength, hi)
+                        if abs(next - origin) > 0.5 {
+                            origin = next
+                            chosenKey = nil
+                            moved = true
+                            continue
+                        }
+                    }
+                    break
+                }
+                let l = items[i].start - origin
+                let targetIndex = (l <= eps && i + 1 < items.count) ? (i + 1) : i
+                let item = items[targetIndex]
+                let next = min(max(lo, item.start), hi)
+                if abs(next - origin) > 0.5 || item.key != chosenKey {
+                    origin = next
+                    chosenKey = item.key
+                    moved = true
+                }
+            } else {
+                var curIndex: Int?
+                for i in 0..<items.count {
+                    let l = items[i].start - origin
+                    if l >= -eps {
+                        curIndex = i
+                        break
+                    }
+                }
+                let cur = curIndex ?? items.count
+                if cur == 0 {
+                    if origin > lo + eps {
+                        origin = lo
+                        chosenKey = items[0].key
+                        moved = true
+                    } else {
+                        break
+                    }
+                } else {
+                    let anchorRight = cur - 1
+                    let rightEdge = items[anchorRight].end
+                    var bestK = anchorRight
+                    for k in 0...anchorRight {
+                        let leftEdge = (k == 0) ? lo : items[k].start
+                        if rightEdge - leftEdge <= viewportLength + eps {
+                            bestK = k
+                            break
+                        }
+                    }
+                    let next = (bestK == 0) ? lo : min(max(lo, items[bestK].start), hi)
+                    if abs(next - origin) > 0.5 || items[bestK].key != chosenKey {
+                        origin = next
+                        chosenKey = items[bestK].key
+                        moved = true
+                    }
+                }
+            }
+        }
+        return BernScrollPageResult(offset: origin, key: chosenKey, moved: moved)
+    }
+}
+
+/// Shared per-scroll-view interaction coordinator for `page`, `wheel: cross`,
+/// and `drag_scroll`. Has no `@Published` properties so updates from view
+/// bodies never schedule redundant SwiftUI refreshes.
+@MainActor
+final class BernScrollInteractionHost: ObservableObject {
+    var axis: Axis = .vertical
+    var wheelCross = false
+    var dragScroll = false
+    var snapItems: BernSnapItems?
+    var snapCenter = false
+    var items: BernScrollItems?
+    var browsingSink: BernScrollBrowsingSink?
+    var reduceMotion = false
+
+    var pendingPageOffset: CGFloat?
+    var pendingPageKey: AnyHashable?
+    var pageToken = 0
+
+    #if os(macOS)
+    private var appKitControllerStorage: BernAppKitScrollController?
+
+    var appKitController: BernAppKitScrollController? { appKitControllerStorage }
+
+    func ensureAppKitController() -> BernAppKitScrollController {
+        if let existing = appKitControllerStorage { return existing }
+        let created = BernAppKitScrollController(host: self)
+        appKitControllerStorage = created
+        return created
+    }
+    #endif
+
+    func setWheelCross(_ enabled: Bool) {
+        wheelCross = enabled
+        #if os(macOS)
+        appKitControllerStorage?.syncRegistration()
+        #endif
+    }
+
+    func setDragScroll(_ enabled: Bool) {
+        dragScroll = enabled
+        #if os(macOS)
+        appKitControllerStorage?.syncRegistration()
+        #endif
+    }
+
+    func setBrowsing(_ active: Bool) {
+        browsingSink?.set(active)
+    }
+
+    func syncPositionAfterSettle() {
+        items?.syncNearestPosition()
+    }
+
+    func cancelPendingPage() {
+        pageToken += 1
+        pendingPageOffset = nil
+        pendingPageKey = nil
+        items?.suppressFollow = false
+    }
+
+    func clearPendingPage(token: Int) {
+        guard pageToken == token else { return }
+        pendingPageOffset = nil
+        pendingPageKey = nil
+        items?.suppressFollow = false
+    }
+
+    func pageItems(horizontal: Bool, fallbackOffset: CGFloat) -> [BernScrollPageItem] {
+        if let items {
+            let ordered = items.orderedItems(horizontal: horizontal, fallbackOffset: fallbackOffset)
+            if !ordered.isEmpty {
+                return ordered.map { BernScrollPageItem(key: $0.key, start: $0.start, end: $0.end) }
+            }
+        }
+        if let snapItems {
+            let ordered = snapItems.orderedFrames(horizontal: horizontal)
+            if !ordered.isEmpty {
+                return ordered.map { BernScrollPageItem(key: nil, start: $0.start, end: $0.end) }
+            }
+        }
+        return []
+    }
+
+    func performPage(delta: Int, scrollToKey: @MainActor (AnyHashable, Bool) -> Void) {
+        guard delta != 0 else { return }
+        #if os(macOS)
+        if let controller = appKitControllerStorage, controller.performPage(delta: delta) {
+            return
+        }
+        #endif
+        let horizontal = axis == .horizontal
+        let viewport = items?.viewport ?? .zero
+        let viewLength = horizontal ? viewport.width : viewport.height
+        guard viewLength > 0 else { return }
+        let currentOffset = pendingPageOffset ?? items?.inferredOffset(horizontal: horizontal) ?? 0
+        let sorted = pageItems(horizontal: horizontal, fallbackOffset: currentOffset)
+        guard !sorted.isEmpty else { return }
+        let lastEnd = sorted.last?.end ?? 0
+        let maxOffset = max(0, lastEnd - viewLength)
+        guard let result = BernScrollPaging.target(
+            items: sorted,
+            originOffset: currentOffset,
+            viewportLength: viewLength,
+            minOffset: 0,
+            maxOffset: maxOffset,
+            delta: delta
+        ), result.moved, let key = result.key else { return }
+        pageToken += 1
+        let token = pageToken
+        pendingPageOffset = result.offset
+        pendingPageKey = key
+        items?.suppressFollow = true
+        items?.selectPosition(key)
+        scrollToKey(key, !reduceMotion)
+        let delay: Duration = reduceMotion ? .milliseconds(50) : .milliseconds(320)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            self?.clearPendingPage(token: token)
+        }
+    }
+}
+
+private struct BernScrollInteractionKey: EnvironmentKey {
+    static let defaultValue: BernScrollInteractionHost? = nil
+}
+
+extension EnvironmentValues {
+    var bernScrollInteraction: BernScrollInteractionHost? {
+        get { self[BernScrollInteractionKey.self] }
+        set { self[BernScrollInteractionKey.self] = newValue }
+    }
+}
+
+private struct BernScrollInteraction: ViewModifier {
+    let axis: Axis
+    let hasSnap: Bool
+    let hasPosition: Bool
+    let hasBrowsing: Bool
+    @Environment(\.bernSnapItems) private var snapItems
+    @Environment(\.bernSnapCenter) private var snapCenter
+    @Environment(\.bernScrollItems) private var scrollItems
+    @Environment(\.bernScrollBrowsingSink) private var browsingSink
+    @BernReducedMotion private var reduce
+    @StateObject private var host = BernScrollInteractionHost()
+
+    func body(content: Content) -> some View {
+        host.axis = axis
+        host.snapItems = hasSnap ? snapItems : nil
+        host.snapCenter = hasSnap ? snapCenter : false
+        if hasPosition {
+            host.items = scrollItems
+        }
+        host.browsingSink = hasBrowsing ? browsingSink : nil
+        host.reduceMotion = reduce || bernForcedReduceMotion
+        #if os(macOS)
+        host.appKitController?.syncRegistration()
+        #endif
+        return content.environment(\.bernScrollInteraction, host)
+    }
+}
+
+private struct BernScrollInteractionContent: ViewModifier {
+    @Environment(\.bernScrollInteraction) private var host
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.background {
+            if let host {
+                BernScrollInteractionProbe(host: host)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+private struct BernScrollPage: ViewModifier {
+    let page: Int64
+    let axis: Axis
+    let hasPosition: Bool
+    @Environment(\.bernScrollInteraction) private var host
+    @Environment(\.bernScrollItems) private var parentItems
+    @State private var ownItems = BernScrollItems()
+    @State private var lastPage: Int64?
+
+    func body(content: Content) -> some View {
+        let items = hasPosition ? parentItems : ownItems
+        if let host, let items {
+            host.items = items
+        }
+        return ScrollViewReader { proxy in
+            pagedContent(content)
+                .onAppear {
+                    if lastPage == nil { lastPage = page }
+                }
+                .onChange(of: page) { previous, next in
+                    let from = lastPage ?? previous
+                    lastPage = next
+                    let delta = Int(next - from)
+                    guard delta != 0 else { return }
+                    host?.performPage(delta: delta) { key, animated in
+                        let anchor: UnitPoint = axis == .horizontal ? .leading : .top
+                        if animated {
+                            withAnimation(.easeInOut(duration: 0.28)) {
+                                proxy.scrollTo(key, anchor: anchor)
+                            }
+                        } else {
+                            proxy.scrollTo(key, anchor: anchor)
+                        }
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func pagedContent(_ content: Content) -> some View {
+        if hasPosition {
+            content
+        } else {
+            content
+                .environment(\.bernScrollItems, ownItems)
+                .coordinateSpace(.named(bernScrollSpace))
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                    ownItems.viewport = size
+                }
+        }
+    }
+}
+
+private struct BernScrollWheelCross: ViewModifier {
+    #if os(macOS)
+    @Environment(\.bernScrollInteraction) private var host
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        host?.setWheelCross(true)
+        return content
+            .onAppear { host?.setWheelCross(true) }
+            .onDisappear { host?.setWheelCross(false) }
+        #else
+        content
+        #endif
+    }
+}
+
+private struct BernScrollDrag: ViewModifier {
+    let enabled: Bool
+    let axis: Axis
+    #if os(macOS)
+    @Environment(\.bernScrollInteraction) private var host
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        host?.setDragScroll(enabled)
+        return content
+            .onAppear { host?.setDragScroll(enabled) }
+            .onChange(of: enabled) { _, now in host?.setDragScroll(now) }
+            .onDisappear { host?.setDragScroll(false) }
+        #else
+        let _ = (enabled, axis)
+        return content
+        #endif
     }
 }
 
@@ -4770,6 +5289,30 @@ private struct BernToolbarSpace: View {
 
 // MARK: - Scroll browsing
 
+/// Allows interaction controllers to publish active wheel/drag scrolling to
+/// the scroll view's `browsing` binding on all system versions.
+@MainActor
+struct BernScrollBrowsingSink {
+    let binding: Binding<Bool>
+
+    func set(_ active: Bool) {
+        if binding.wrappedValue != active {
+            binding.wrappedValue = active
+        }
+    }
+}
+
+private struct BernScrollBrowsingSinkKey: EnvironmentKey {
+    static let defaultValue: BernScrollBrowsingSink? = nil
+}
+
+extension EnvironmentValues {
+    var bernScrollBrowsingSink: BernScrollBrowsingSink? {
+        get { self[BernScrollBrowsingSinkKey.self] }
+        set { self[BernScrollBrowsingSinkKey.self] = newValue }
+    }
+}
+
 /// Modern SwiftUI reports phases itself. Earlier systems observe the native
 /// scroll view from inside its content, without installing another gesture.
 private struct BernScrollBrowsing: ViewModifier {
@@ -4779,20 +5322,24 @@ private struct BernScrollBrowsing: ViewModifier {
     #endif
 
     func body(content: Content) -> some View {
+        let sink = BernScrollBrowsingSink(binding: browsing)
         #if os(watchOS)
         content.onScrollPhaseChange { _, phase in
             let byHand = phase == .tracking || phase == .interacting || phase == .decelerating
             if browsing.wrappedValue != byHand { browsing.wrappedValue = byHand }
         }
+        .environment(\.bernScrollBrowsingSink, sink)
         #else
         if #available(macOS 15.0, iOS 18.0, tvOS 18.0, *) {
             content.onScrollPhaseChange { _, phase in
                 let byHand = phase == .tracking || phase == .interacting || phase == .decelerating
                 if browsing.wrappedValue != byHand { browsing.wrappedValue = byHand }
             }
+            .environment(\.bernScrollBrowsingSink, sink)
         } else {
             content.environment(\.bernScrollBrowsingContext,
                 BernScrollBrowsingContext(activity: activity, binding: browsing))
+                .environment(\.bernScrollBrowsingSink, sink)
         }
         #endif
     }

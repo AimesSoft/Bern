@@ -3618,3 +3618,196 @@ test("LazyRow mounts only items within +/-1 horizontal viewport and updates as s
   scope.dispose();
   assert.equal(active.size, 0);
 });
+
+test("ScrollView page steps by viewport items, supports rapid clicks, and syncs position", () => {
+  const { B, F, Element, frames, timers } = runtime();
+  const root = new Element("root");
+  const page = B.cell(0);
+  const position = B.cell(1);
+  const scope = new B.Scope();
+  let scrollCalls = 0;
+  // 6 items: width 200, gap 20, leading margin 16, content total 1332, viewport 500 -> maxOffset 832.
+  const starts = [16, 236, 456, 676, 896, 1116];
+  B.within(scope, () => F.ScrollView(root, {}, {
+    axis: "horizontal",
+    page,
+    position,
+  }, (node) => {
+    node.rect = { left: 0, top: 0, width: 500, height: 200 };
+    node.scrollLeft = 0;
+    node.scrollWidth = 1332;
+    const origScrollTo = node.scrollTo.bind(node);
+    node.scrollTo = (opts) => { scrollCalls++; return origScrollTo(opts); };
+    starts.forEach((start, index) => {
+      const card = new Element("div");
+      card.setAttribute("data-bern-item", index + 1);
+      card.bernKey = index + 1;
+      card.getBoundingClientRect = () => ({
+        left: start - node.scrollLeft,
+        top: 0,
+        width: 200,
+        height: 160,
+      });
+      node.append(card);
+    });
+  }));
+  const scroll = root.children[0];
+  while (frames.length) frames.shift()(0);
+  const afterMount = scrollCalls;
+
+  // Step +1 from 0 -> aligns item 3 (start 456) and syncs position = 3 without looping.
+  page.set(1);
+  assert.equal(scroll.lastScroll.left, 456);
+  assert.equal(scroll.lastScroll.behavior, "smooth");
+  assert.equal(position.peek(), 3);
+  assert.equal(scrollCalls, afterMount + 1, "position sync must not trigger another scrollTo");
+
+  // Simulate rapid second click mid-animation (scrollLeft still at 120, pendingTargetOffset = 456):
+  scroll.scrollLeft = 120;
+  page.set(2);
+  assert.equal(scroll.lastScroll.left, 832);
+  assert.equal(position.peek(), 5);
+
+  // Already at end -> another +1 stays unchanged.
+  const callsAtEnd = scrollCalls;
+  page.set(3);
+  assert.equal(scrollCalls, callsAtEnd);
+
+  // Let page animation settle via timer, then step backward twice.
+  for (const timer of timers.splice(0)) if (!timer.cancelled) timer.callback();
+  page.set(2);
+  assert.equal(scroll.lastScroll.left, 456);
+  assert.equal(position.peek(), 3);
+
+  page.set(1);
+  assert.equal(scroll.lastScroll.left, 0);
+  assert.equal(position.peek(), 1);
+
+  // Slightly past leading margin (cur == 0, origin > eps) -> back to 0.
+  for (const timer of timers.splice(0)) if (!timer.cancelled) timer.callback();
+  scroll.scrollLeft = 16;
+  page.set(0);
+  assert.equal(scroll.lastScroll.left, 0);
+  assert.equal(position.peek(), 1);
+
+  scope.dispose();
+});
+
+test("ScrollView crossWheel maps vertical mouse wheel to horizontal scroll and preserves trackpad/modifiers", () => {
+  const { B, F, Element } = runtime();
+  const root = new Element("root");
+  const scope = new B.Scope();
+  B.within(scope, () => F.ScrollView(root, {}, {
+    axis: "horizontal",
+    crossWheel: true,
+  }, (node) => {
+    node.rect = { left: 0, top: 0, width: 400, height: 200 };
+    node.scrollLeft = 0;
+    node.scrollWidth = 1000;
+  }));
+  const scroll = root.children[0];
+  assert.equal(scroll.listenerOptions.wheel?.passive, false);
+
+  // Pure vertical pixel wheel moves scrollLeft and prevents default.
+  assert.equal(scroll.dispatch("wheel", { deltaX: 0, deltaY: 120, deltaMode: 0 }), true);
+  assert.equal(scroll.scrollLeft, 120);
+
+  // Line mode scales deltaY.
+  assert.equal(scroll.dispatch("wheel", { deltaX: 0, deltaY: 2, deltaMode: 1 }), true);
+  assert.equal(scroll.scrollLeft, 200);
+
+  // Modifier keys are skipped.
+  assert.equal(scroll.dispatch("wheel", { deltaX: 0, deltaY: 100, ctrlKey: true }), false);
+  assert.equal(scroll.dispatch("wheel", { deltaX: 0, deltaY: 100, metaKey: true }), false);
+  assert.equal(scroll.dispatch("wheel", { deltaX: 0, deltaY: 100, shiftKey: true }), false);
+  assert.equal(scroll.scrollLeft, 200);
+
+  // Trackpad diagonal/horizontal events (deltaX !== 0) pass untouched.
+  assert.equal(scroll.dispatch("wheel", { deltaX: 15, deltaY: 40, deltaMode: 0 }), false);
+  assert.equal(scroll.scrollLeft, 200);
+
+  // Non-overflowing container passes vertical wheel through.
+  scroll.scrollWidth = 400;
+  assert.equal(scroll.dispatch("wheel", { deltaX: 0, deltaY: 100, deltaMode: 0 }), false);
+
+  scope.dispose();
+});
+
+test("ScrollView dragScroll drags horizontally with threshold, restores snap, and suppresses synthetic click", () => {
+  const { B, F, Element, document, timers } = runtime();
+  const root = new Element("root");
+  const browsing = B.cell(false);
+  const scope = new B.Scope();
+  let card;
+  let input;
+  B.within(scope, () => F.ScrollView(root, {}, {
+    axis: "horizontal",
+    snap: "start",
+    browsing,
+    dragScroll: true,
+  }, (node) => {
+    node.rect = { left: 0, top: 0, width: 400, height: 200 };
+    node.scrollLeft = 0;
+    node.scrollWidth = 1000;
+    node.style.scrollSnapType = "x mandatory";
+    card = new Element("div");
+    input = new Element("input");
+    node.append(card, input);
+  }));
+  const scroll = root.children[0];
+  const emitDoc = (name, init = {}) => {
+    let prevented = false;
+    let stopped = false;
+    for (const cb of [...(document.listeners[name] ?? [])]) {
+      cb({
+        ...init,
+        get defaultPrevented() { return prevented; },
+        preventDefault() { prevented = true; },
+        stopPropagation() { stopped = true; },
+      });
+    }
+    return { prevented, stopped };
+  };
+
+  // Editable target does not start drag.
+  scroll.dispatch("pointerdown", { target: input, pointerType: "mouse", button: 0, pointerId: 1, clientX: 200, clientY: 50 });
+  emitDoc("pointermove", { pointerId: 1, clientX: 120, clientY: 50 });
+  assert.equal(scroll.scrollLeft, 0);
+
+  // Non-mouse pointer does not start drag.
+  scroll.dispatch("pointerdown", { target: card, pointerType: "touch", button: 0, pointerId: 2, clientX: 200, clientY: 50 });
+  emitDoc("pointermove", { pointerId: 2, clientX: 120, clientY: 50 });
+  assert.equal(scroll.scrollLeft, 0);
+
+  // Mouse left-button drag below 5px threshold does not scroll or suppress click.
+  scroll.dispatch("pointerdown", { target: card, pointerType: "mouse", button: 0, pointerId: 3, clientX: 200, clientY: 50 });
+  emitDoc("pointermove", { pointerId: 3, clientX: 197, clientY: 50 });
+  assert.equal(scroll.scrollLeft, 0);
+  assert.equal(browsing.peek(), false);
+  emitDoc("pointerup", { pointerId: 3, clientX: 197, clientY: 50 });
+  assert.equal(emitDoc("click").stopped, false);
+
+  // Mouse left-button drag >= 5px along main axis scrolls 1:1, disables snap/select, restores on up, and blocks next click.
+  scroll.dispatch("pointerdown", { target: card, pointerType: "mouse", button: 0, pointerId: 4, clientX: 200, clientY: 50 });
+  const moved = emitDoc("pointermove", { pointerId: 4, clientX: 140, clientY: 52 });
+  assert.equal(moved.prevented, true);
+  assert.equal(scroll.scrollLeft, 60);
+  assert.equal(scroll.style.scrollSnapType, "none");
+  assert.equal(scroll.style.userSelect, "none");
+  assert.equal(browsing.peek(), true);
+
+  emitDoc("pointerup", { pointerId: 4, clientX: 140, clientY: 52 });
+  assert.equal(scroll.style.scrollSnapType, "x mandatory");
+  assert.equal(scroll.style.userSelect, "");
+  assert.equal(browsing.peek(), false);
+
+  // Immediate synthetic click is swallowed once; subsequent click is allowed.
+  const synthetic = emitDoc("click");
+  assert.equal(synthetic.prevented, true);
+  assert.equal(synthetic.stopped, true);
+  const nextClick = emitDoc("click");
+  assert.equal(nextClick.stopped, false);
+
+  for (const timer of timers.splice(0)) if (!timer.cancelled) timer.callback();
+  scope.dispose();
+});

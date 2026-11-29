@@ -2461,3 +2461,65 @@ platform = "linux"
     }
     assert!(!generated.contains("c.window(\"menu_bar\")"), "{generated}");
 }
+
+/// `ScrollView` passes `page`, `wheel: cross`, and `drag_scroll` (both literal
+/// and dynamic boolean bindings) into `b::ScrollProps`.
+#[test]
+fn scroll_view_generates_page_cross_wheel_and_drag_scroll() {
+    let ui = r#"
+use bern::prelude::*;
+use stage_protocol::stage;
+
+#[bern::session]
+pub struct Shelf {
+    pub page: i64,
+    pub drag: bool,
+    pub browsing: bool,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] shelf: Shelf) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Shelf" }, initial: open) {
+                Column {
+                    ScrollView(axis: horizontal, page: shelf.page, wheel: cross, drag_scroll: true, browsing: shelf.browsing) {
+                        Row(gap: 12) {
+                            Text(content: tr! { "en" => "Item" })
+                        }
+                    }
+                    ScrollView(axis: horizontal, wheel: axis, drag_scroll: shelf.drag) {
+                        Row(gap: 12) {
+                            Text(content: tr! { "en" => "Item" })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let (config, compiled) = stage_project(&root.join("target/bern-test/gtk-scroll-props-src"), ui);
+    let app = compiled.app.on_platform("linux");
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-scroll-props");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    for file in GtkLinux.generate(&app, &context).unwrap() {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    let generated = std::fs::read_to_string(output.join("app/src/ui.rs")).unwrap();
+    for expected in [
+        "browsing: Some(b::Field { session: 0, field: 2 }), page: Some(b::Field { session: 0, field: 0 }), cross_wheel: true, drag_scroll: Some(b::get(|c| V::Bool(true)))",
+        "browsing: None, page: None, cross_wheel: false, drag_scroll: Some(b::get(|c| c.session(0, 1)))",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GTK ScrollView lacks `{expected}`:\n{generated}"
+        );
+    }
+}

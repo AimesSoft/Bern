@@ -1143,6 +1143,9 @@ pub enum SessionOp {
     /// `draft.field.pop()` on a `String`: without its last character, as
     /// a keyboard's delete.
     Pop,
+    /// `draft.field.add(delta)` on an `i64`: adds `delta` to the integer
+    /// field, such as stepping a counter or paging a scroll view.
+    Add { delta: Expr },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1518,7 +1521,10 @@ impl Node {
                             }
                         }
                         Action::Session {
-                            op: SessionOp::Set { value } | SessionOp::PushStr { value },
+                            op:
+                                SessionOp::Set { value }
+                                | SessionOp::PushStr { value }
+                                | SessionOp::Add { delta: value },
                             ..
                         } => record(value),
                         _ => {}

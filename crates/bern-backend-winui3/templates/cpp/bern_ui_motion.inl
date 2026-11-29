@@ -1495,6 +1495,9 @@ struct ScrollInfo {
     /// Set while a scroll the view itself asked for is under way, so it is
     /// not taken for the person's.
     bool byCode = false;
+    /// Set while pointer drag-scrolling owns the view, so `ViewChanged` keeps
+    /// `browsing` active and does not snap mid-drag.
+    bool dragging = false;
 };
 
 inline void TrackScrollItem(std::shared_ptr<ScrollInfo> const& scroll, Scope& owner, std::string const& key, xaml::UIElement const& element) {

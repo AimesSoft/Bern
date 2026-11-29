@@ -2312,6 +2312,795 @@ struct BernPopoverWindowAppearance: NSViewRepresentable {
     }
 }
 
+// MARK: - Scroll interaction (page, wheel, drag)
+
+/// Zero-size probe mounted inside a scroll view's content so it reliably finds
+/// the nearest enclosing `NSScrollView`, including in nested scroll views.
+struct BernScrollInteractionProbe: NSViewRepresentable {
+    let host: BernScrollInteractionHost
+
+    func makeNSView(context: Context) -> BernScrollInteractionProbeView {
+        BernScrollInteractionProbeView()
+    }
+
+    func updateNSView(_ view: BernScrollInteractionProbeView, context: Context) {
+        view.update(host: host)
+        view.connect()
+    }
+
+    static func dismantleNSView(_ view: BernScrollInteractionProbeView, coordinator: ()) {
+        view.dismantle()
+    }
+}
+
+@MainActor
+final class BernScrollInteractionProbeView: NSView {
+    private let owner = UUID()
+    private weak var controller: BernAppKitScrollController?
+    private var dismantled = false
+
+    override var intrinsicContentSize: NSSize { .zero }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func update(host: BernScrollInteractionHost) {
+        guard !dismantled else { return }
+        let next = host.ensureAppKitController()
+        if controller !== next {
+            controller?.detach(owner: owner)
+            controller = next
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window {
+            controller?.detach(owner: owner)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        connect()
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        connect()
+    }
+
+    override func layout() {
+        super.layout()
+        connect()
+    }
+
+    func connect() {
+        guard !dismantled else { return }
+        if window != nil, let scroll = enclosingScrollView {
+            controller?.attach(scrollView: scroll, owner: owner)
+        } else {
+            controller?.detach(owner: owner)
+        }
+    }
+
+    func dismantle() {
+        dismantled = true
+        controller?.detach(owner: owner)
+        controller = nil
+    }
+}
+
+/// AppKit controller attached to one `NSScrollView` for smooth paging,
+/// cross-axis mouse wheel scrolling, and left-button touch-like drag scrolling.
+@MainActor
+final class BernAppKitScrollController {
+    weak var host: BernScrollInteractionHost?
+    private(set) weak var scrollView: NSScrollView?
+    private var owners: Set<UUID> = []
+    private var liveScrollObserver: NSObjectProtocol?
+
+    private var glideTimer: Timer?
+    private var glideTarget: CGFloat?
+    private var glideLastTime: CFTimeInterval = 0
+    private var glideSnapPending = false
+    private var wheelDebounceWork: DispatchWorkItem?
+    private var wheelActive = false
+
+    private var inertiaActive = false
+    private var inertiaStartOffset: CGFloat = 0
+    private var inertiaTargetOffset: CGFloat = 0
+    private var inertiaStartTime: CFTimeInterval = 0
+    private var inertiaDuration: CFTimeInterval = 0
+
+    init(host: BernScrollInteractionHost) {
+        self.host = host
+    }
+
+    func attach(scrollView: NSScrollView, owner: UUID) {
+        owners.insert(owner)
+        if self.scrollView !== scrollView {
+            detachObserver()
+            self.scrollView = scrollView
+            liveScrollObserver = NotificationCenter.default.addObserver(
+                forName: NSScrollView.willStartLiveScrollNotification,
+                object: scrollView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.host?.cancelPendingPage()
+                    self?.stopMotion(clearBrowsing: false)
+                }
+            }
+        }
+        syncRegistration()
+    }
+
+    func detach(owner: UUID) {
+        guard owners.remove(owner) != nil else { return }
+        guard owners.isEmpty else { return }
+        stopMotion(clearBrowsing: true)
+        detachObserver()
+        scrollView = nil
+        BernAppKitScrollCenter.shared.unregister(self)
+    }
+
+    func syncRegistration() {
+        guard let host, scrollView != nil, !owners.isEmpty,
+              host.wheelCross || host.dragScroll
+        else {
+            BernAppKitScrollCenter.shared.unregister(self)
+            return
+        }
+        BernAppKitScrollCenter.shared.register(self)
+    }
+
+    private func detachObserver() {
+        if let liveScrollObserver {
+            NotificationCenter.default.removeObserver(liveScrollObserver)
+            self.liveScrollObserver = nil
+        }
+    }
+
+    struct ScrollMetrics {
+        let scroll: NSScrollView
+        let clipView: NSClipView
+        let minOffset: CGFloat
+        let maxOffset: CGFloat
+        let viewLength: CGFloat
+        let currentOffset: CGFloat
+        let horizontal: Bool
+    }
+
+    func scrollMetrics() -> ScrollMetrics? {
+        guard let host, let scroll = scrollView else { return nil }
+        let clipView = scroll.contentView
+        let horizontal = host.axis == .horizontal
+        let insets = clipView.contentInsets
+        if horizontal {
+            let minOffset = -insets.left
+            let docLen = scroll.documentView?.frame.width ?? 0
+            let viewLen = clipView.bounds.width
+            let maxOffset = max(minOffset, docLen - viewLen + insets.right)
+            return ScrollMetrics(
+                scroll: scroll,
+                clipView: clipView,
+                minOffset: minOffset,
+                maxOffset: maxOffset,
+                viewLength: viewLen,
+                currentOffset: clipView.bounds.origin.x,
+                horizontal: true
+            )
+        } else {
+            let minOffset = -insets.top
+            let docLen = scroll.documentView?.frame.height ?? 0
+            let viewLen = clipView.bounds.height
+            let maxOffset = max(minOffset, docLen - viewLen + insets.bottom)
+            return ScrollMetrics(
+                scroll: scroll,
+                clipView: clipView,
+                minOffset: minOffset,
+                maxOffset: maxOffset,
+                viewLength: viewLen,
+                currentOffset: clipView.bounds.origin.y,
+                horizontal: false
+            )
+        }
+    }
+
+    func scrollImmediate(to offset: CGFloat) {
+        guard let metrics = scrollMetrics() else { return }
+        let clamped = min(max(offset, metrics.minOffset), metrics.maxOffset)
+        let origin = metrics.clipView.bounds.origin
+        let next = metrics.horizontal
+            ? NSPoint(x: clamped, y: origin.y)
+            : NSPoint(x: origin.x, y: clamped)
+        metrics.clipView.scroll(to: next)
+        metrics.scroll.reflectScrolledClipView(metrics.clipView)
+    }
+
+    private func snapOffset(for offset: CGFloat, metrics: ScrollMetrics) -> CGFloat {
+        let clamped = min(max(offset, metrics.minOffset), metrics.maxOffset)
+        guard let host, let snapItems = host.snapItems else { return clamped }
+        if !host.snapCenter && clamped <= metrics.minOffset + 2.0 {
+            return metrics.minOffset
+        }
+        if clamped >= metrics.maxOffset - 2.0 {
+            return metrics.maxOffset
+        }
+        guard let rest = snapItems.rest(
+            clamped,
+            length: metrics.viewLength,
+            axis: host.axis,
+            center: host.snapCenter
+        ) else {
+            return clamped
+        }
+        return min(max(rest, metrics.minOffset), metrics.maxOffset)
+    }
+
+    func performPage(delta: Int) -> Bool {
+        guard let host, let metrics = scrollMetrics(), metrics.viewLength > 0 else { return false }
+        let origin = host.pendingPageOffset ?? metrics.currentOffset
+        let sorted = host.pageItems(horizontal: metrics.horizontal, fallbackOffset: metrics.currentOffset)
+        guard let result = BernScrollPaging.target(
+            items: sorted,
+            originOffset: origin,
+            viewportLength: metrics.viewLength,
+            minOffset: metrics.minOffset,
+            maxOffset: metrics.maxOffset,
+            delta: delta
+        ) else {
+            return true
+        }
+        stopMotion(clearBrowsing: true)
+        guard result.moved else { return true }
+
+        host.pageToken += 1
+        let token = host.pageToken
+        host.pendingPageOffset = result.offset
+        host.pendingPageKey = result.key
+        host.items?.suppressFollow = true
+        if let key = result.key {
+            host.items?.selectPosition(key)
+        }
+
+        let targetPoint = metrics.horizontal
+            ? NSPoint(x: result.offset, y: metrics.clipView.bounds.origin.y)
+            : NSPoint(x: metrics.clipView.bounds.origin.x, y: result.offset)
+        let scroll = metrics.scroll
+        let clipView = metrics.clipView
+
+        if host.reduceMotion {
+            clipView.scroll(to: targetPoint)
+            scroll.reflectScrolledClipView(clipView)
+            host.clearPendingPage(token: token)
+        } else {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.28
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                clipView.animator().setBoundsOrigin(targetPoint)
+            }, completionHandler: { [weak host, weak scroll] in
+                Task { @MainActor in
+                    if let scroll {
+                        scroll.reflectScrolledClipView(scroll.contentView)
+                    }
+                    host?.clearPendingPage(token: token)
+                }
+            })
+            scroll.reflectScrolledClipView(clipView)
+        }
+        return true
+    }
+
+    func handleWheel(_ event: NSEvent) -> Bool {
+        guard let host, host.wheelCross, host.axis == .horizontal,
+              let metrics = scrollMetrics(),
+              metrics.maxOffset > metrics.minOffset + 0.5
+        else {
+            return false
+        }
+        host.cancelPendingPage()
+        inertiaActive = false
+
+        let base = glideTarget ?? metrics.currentOffset
+        let step: CGFloat = event.hasPreciseScrollingDeltas
+            ? event.scrollingDeltaY * 1.2
+            : event.scrollingDeltaY * 40.0
+        let nextX = min(max(base - step, metrics.minOffset), metrics.maxOffset)
+
+        wheelActive = true
+        host.setBrowsing(true)
+        if host.reduceMotion {
+            glideTarget = nil
+            stopGlideTimer()
+            scrollImmediate(to: nextX)
+        } else {
+            glideTarget = nextX
+            glideSnapPending = false
+            startGlideTimer()
+        }
+
+        wheelDebounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.wheelDidPause()
+            }
+        }
+        wheelDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+        return true
+    }
+
+    private func wheelDidPause() {
+        wheelDebounceWork = nil
+        guard wheelActive else { return }
+        guard let host, let metrics = scrollMetrics() else {
+            stopMotion(clearBrowsing: true)
+            return
+        }
+        let base = glideTarget ?? metrics.currentOffset
+        let target = snapOffset(for: base, metrics: metrics)
+        if host.reduceMotion || abs(target - metrics.currentOffset) < 0.5 {
+            scrollImmediate(to: target)
+            finishWheelAndSync()
+        } else {
+            glideTarget = target
+            glideSnapPending = true
+            startGlideTimer()
+        }
+    }
+
+    private func finishWheelAndSync() {
+        wheelActive = false
+        glideTarget = nil
+        glideSnapPending = false
+        stopGlideTimer()
+        host?.syncPositionAfterSettle()
+        host?.setBrowsing(false)
+    }
+
+    func beginInertia(velocity: CGFloat) {
+        guard let host, let metrics = scrollMetrics() else {
+            host?.setBrowsing(false)
+            return
+        }
+        let current = metrics.currentOffset
+        let clampedVelocity = min(max(velocity, -3500), 3500)
+        let projected: CGFloat
+        if host.reduceMotion || abs(clampedVelocity) < 40 {
+            projected = current
+        } else {
+            projected = min(max(current + clampedVelocity / 5.0, metrics.minOffset), metrics.maxOffset)
+        }
+        let target = snapOffset(for: projected, metrics: metrics)
+        if host.reduceMotion || abs(target - current) < 0.5 {
+            scrollImmediate(to: target)
+            host.syncPositionAfterSettle()
+            host.setBrowsing(false)
+            return
+        }
+        inertiaStartOffset = current
+        inertiaTargetOffset = target
+        inertiaStartTime = CACurrentMediaTime()
+        let dist = abs(target - current)
+        let speed = max(abs(clampedVelocity), 450.0)
+        inertiaDuration = min(0.45, max(0.18, Double(dist / speed) * 1.8))
+        inertiaActive = true
+        glideTarget = nil
+        glideSnapPending = false
+        startGlideTimer()
+    }
+
+    func stopMotion(clearBrowsing: Bool) {
+        let wasActive = wheelActive || inertiaActive || glideTimer != nil
+        wheelDebounceWork?.cancel()
+        wheelDebounceWork = nil
+        wheelActive = false
+        inertiaActive = false
+        glideTarget = nil
+        glideSnapPending = false
+        stopGlideTimer()
+        if clearBrowsing && wasActive {
+            host?.setBrowsing(false)
+        }
+    }
+
+    private func startGlideTimer() {
+        glideLastTime = CACurrentMediaTime()
+        guard glideTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.tickGlide()
+            }
+        }
+        glideTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func stopGlideTimer() {
+        glideTimer?.invalidate()
+        glideTimer = nil
+    }
+
+    private func tickGlide() {
+        if inertiaActive {
+            let elapsed = CACurrentMediaTime() - inertiaStartTime
+            let t = min(1.0, max(0.0, elapsed / max(inertiaDuration, 0.01)))
+            let eased = 1.0 - pow(1.0 - t, 3.0)
+            let next = inertiaStartOffset + (inertiaTargetOffset - inertiaStartOffset) * CGFloat(eased)
+            scrollImmediate(to: next)
+            if t >= 1.0 {
+                inertiaActive = false
+                stopGlideTimer()
+                host?.syncPositionAfterSettle()
+                host?.setBrowsing(false)
+            }
+            return
+        }
+        if let target = glideTarget, let metrics = scrollMetrics() {
+            let now = CACurrentMediaTime()
+            let dt = min(0.05, max(1.0 / 240.0, now - glideLastTime))
+            glideLastTime = now
+            let factor = CGFloat(1.0 - exp(-dt * 18.0))
+            let next = metrics.currentOffset + (target - metrics.currentOffset) * factor
+            if abs(target - next) < 0.4 {
+                scrollImmediate(to: target)
+                glideTarget = nil
+                stopGlideTimer()
+                if glideSnapPending {
+                    finishWheelAndSync()
+                }
+            } else {
+                scrollImmediate(to: next)
+            }
+            return
+        }
+        stopGlideTimer()
+    }
+}
+
+/// Process-wide singleton managing shared local `NSEvent` monitors for
+/// `wheel: cross` and `drag_scroll: true` across all mounted scroll views.
+@MainActor
+final class BernAppKitScrollCenter {
+    static let shared = BernAppKitScrollCenter()
+
+    private var controllers: [ObjectIdentifier: BernAppKitScrollController] = [:]
+    private var wheelMonitor: Any?
+    private var mouseMonitor: Any?
+    private var resignObserver: NSObjectProtocol?
+    private var suppressMonitor = false
+
+    private struct DragCandidate {
+        let controller: BernAppKitScrollController
+        let area: CGFloat
+    }
+
+    private struct VelocitySample {
+        let time: TimeInterval
+        let offset: CGFloat
+    }
+
+    private struct ActiveDrag {
+        let controller: BernAppKitScrollController
+        let horizontal: Bool
+        let isFlipped: Bool
+        let anchorScreen: NSPoint
+        let anchorOrigin: NSPoint
+        var samples: [VelocitySample]
+    }
+
+    private var pendingCandidates: [DragCandidate] = []
+    private var downScreen: NSPoint = .zero
+    private weak var downWindow: NSWindow?
+    private var activeDrag: ActiveDrag?
+    private var cursorPushed = false
+
+    private init() {}
+
+    func register(_ controller: BernAppKitScrollController) {
+        controllers[ObjectIdentifier(controller)] = controller
+        syncMonitors()
+    }
+
+    func unregister(_ controller: BernAppKitScrollController) {
+        controllers.removeValue(forKey: ObjectIdentifier(controller))
+        if activeDrag?.controller === controller {
+            abortActiveDrag()
+        }
+        pendingCandidates.removeAll { $0.controller === controller }
+        syncMonitors()
+    }
+
+    private func syncMonitors() {
+        let needsWheel = controllers.values.contains { $0.host?.wheelCross == true && $0.scrollView != nil }
+        let needsDrag = controllers.values.contains { $0.host?.dragScroll == true && $0.scrollView != nil }
+
+        if needsWheel && wheelMonitor == nil {
+            wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+                let consumed = MainActor.assumeIsolated {
+                    BernAppKitScrollCenter.shared.dispatchWheel(event)
+                }
+                return consumed ? nil : event
+            }
+        } else if !needsWheel, let monitor = wheelMonitor {
+            NSEvent.removeMonitor(monitor)
+            wheelMonitor = nil
+        }
+
+        if needsDrag && mouseMonitor == nil {
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+            ) { event in
+                let consumed = MainActor.assumeIsolated {
+                    BernAppKitScrollCenter.shared.dispatchMouse(event)
+                }
+                return consumed ? nil : event
+            }
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    BernAppKitScrollCenter.shared.abortActiveDrag()
+                }
+            }
+        } else if !needsDrag, let monitor = mouseMonitor {
+            abortActiveDrag()
+            NSEvent.removeMonitor(monitor)
+            mouseMonitor = nil
+            if let resignObserver {
+                NotificationCenter.default.removeObserver(resignObserver)
+                self.resignObserver = nil
+            }
+        }
+    }
+
+    private func dispatchWheel(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags
+        if mods.contains(.control) || mods.contains(.command) || mods.contains(.shift) {
+            return false
+        }
+        guard let eventWindow = event.window, eventWindow.isVisible, eventWindow.attachedSheet == nil else {
+            return false
+        }
+        // Preserve native trackpad two-finger scrolling and horizontal wheels.
+        guard event.scrollingDeltaX == 0, event.scrollingDeltaY != 0 else { return false }
+        let isMouseWheel = !event.hasPreciseScrollingDeltas
+            || (event.phase.isEmpty && event.momentumPhase.isEmpty)
+        guard isMouseWheel else { return false }
+
+        var best: BernAppKitScrollController?
+        var bestArea = CGFloat.greatestFiniteMagnitude
+        for controller in controllers.values {
+            guard let host = controller.host, host.wheelCross, host.axis == .horizontal,
+                  let scroll = controller.scrollView,
+                  scroll.window === eventWindow,
+                  !scroll.isHiddenOrHasHiddenAncestor
+            else { continue }
+            let local = scroll.convert(event.locationInWindow, from: nil)
+            guard scroll.visibleRect.contains(local) else { continue }
+            let area = scroll.bounds.width * scroll.bounds.height
+            if best == nil || area < bestArea {
+                best = controller
+                bestArea = area
+            }
+        }
+        return best?.handleWheel(event) ?? false
+    }
+
+    private func dispatchMouse(_ event: NSEvent) -> Bool {
+        if suppressMonitor { return false }
+        switch event.type {
+        case .leftMouseDown:
+            handleMouseDown(event)
+            return false
+        case .leftMouseDragged:
+            return handleMouseDragged(event)
+        case .leftMouseUp:
+            return handleMouseUp(event)
+        default:
+            return false
+        }
+    }
+
+    private func handleMouseDown(_ event: NSEvent) {
+        abortActiveDrag()
+        pendingCandidates.removeAll()
+        downWindow = nil
+
+        let mods = event.modifierFlags
+        if mods.contains(.control) || mods.contains(.command) { return }
+        guard event.clickCount <= 1,
+              let eventWindow = event.window,
+              eventWindow.isVisible,
+              eventWindow.attachedSheet == nil
+        else { return }
+        guard let hitView = eventWindow.contentView?.hitTest(event.locationInWindow) else { return }
+
+        var matches: [DragCandidate] = []
+        for controller in controllers.values {
+            guard let host = controller.host, host.dragScroll,
+                  let scroll = controller.scrollView,
+                  scroll.window === eventWindow,
+                  !scroll.isHiddenOrHasHiddenAncestor,
+                  isValidDragTarget(hitView: hitView, locationInWindow: event.locationInWindow, scrollView: scroll),
+                  let metrics = controller.scrollMetrics(),
+                  metrics.maxOffset > metrics.minOffset + 0.5
+            else { continue }
+            let area = scroll.bounds.width * scroll.bounds.height
+            matches.append(DragCandidate(controller: controller, area: area))
+        }
+        guard !matches.isEmpty else { return }
+        matches.sort { $0.area < $1.area }
+        matches[0].controller.stopMotion(clearBrowsing: true)
+        pendingCandidates = matches
+        downScreen = NSEvent.mouseLocation
+        downWindow = eventWindow
+    }
+
+    private func handleMouseDragged(_ event: NSEvent) -> Bool {
+        let screen = NSEvent.mouseLocation
+        if activeDrag == nil {
+            guard !pendingCandidates.isEmpty,
+                  let eventWindow = event.window,
+                  eventWindow === downWindow
+            else { return false }
+
+            let dx = screen.x - downScreen.x
+            let dy = screen.y - downScreen.y
+            guard hypot(dx, dy) >= 5.0 else { return false }
+
+            let chosen = pendingCandidates.first { candidate in
+                guard let host = candidate.controller.host else { return false }
+                return host.axis == .horizontal ? abs(dx) > abs(dy) : abs(dy) > abs(dx)
+            }
+            pendingCandidates.removeAll()
+            guard let chosen, let metrics = chosen.controller.scrollMetrics() else {
+                return false
+            }
+            chosen.controller.host?.cancelPendingPage()
+            chosen.controller.stopMotion(clearBrowsing: false)
+            cancelUnderlyingPress(in: eventWindow, event: event)
+
+            let flipped = metrics.scroll.documentView?.isFlipped ?? true
+            let origin = metrics.clipView.bounds.origin
+            activeDrag = ActiveDrag(
+                controller: chosen.controller,
+                horizontal: metrics.horizontal,
+                isFlipped: flipped,
+                anchorScreen: screen,
+                anchorOrigin: origin,
+                samples: [VelocitySample(time: event.timestamp, offset: metrics.currentOffset)]
+            )
+            if !cursorPushed {
+                NSCursor.closedHand.push()
+                cursorPushed = true
+            }
+            chosen.controller.host?.setBrowsing(true)
+            return true
+        }
+
+        guard var drag = activeDrag, let metrics = drag.controller.scrollMetrics() else {
+            abortActiveDrag()
+            return false
+        }
+        let targetOffset: CGFloat
+        if drag.horizontal {
+            targetOffset = drag.anchorOrigin.x - (screen.x - drag.anchorScreen.x)
+        } else {
+            let deltaY = screen.y - drag.anchorScreen.y
+            targetOffset = drag.anchorOrigin.y + (drag.isFlipped ? deltaY : -deltaY)
+        }
+        let clamped = min(max(targetOffset, metrics.minOffset), metrics.maxOffset)
+        drag.controller.scrollImmediate(to: clamped)
+
+        let now = event.timestamp
+        drag.samples.append(VelocitySample(time: now, offset: clamped))
+        drag.samples.removeAll { now - $0.time > 0.08 }
+        activeDrag = drag
+        return true
+    }
+
+    private func handleMouseUp(_ event: NSEvent) -> Bool {
+        pendingCandidates.removeAll()
+        downWindow = nil
+        guard let drag = activeDrag else { return false }
+        activeDrag = nil
+        popCursorIfNeeded()
+
+        let velocity = computeVelocity(samples: drag.samples, releaseTime: event.timestamp)
+        drag.controller.beginInertia(velocity: velocity)
+        return true
+    }
+
+    private func abortActiveDrag() {
+        pendingCandidates.removeAll()
+        downWindow = nil
+        popCursorIfNeeded()
+        if let drag = activeDrag {
+            activeDrag = nil
+            drag.controller.host?.setBrowsing(false)
+        }
+    }
+
+    private func popCursorIfNeeded() {
+        if cursorPushed {
+            NSCursor.pop()
+            cursorPushed = false
+        }
+    }
+
+    private func computeVelocity(samples: [VelocitySample], releaseTime: TimeInterval) -> CGFloat {
+        guard let last = samples.last, releaseTime - last.time <= 0.08,
+              let first = samples.first
+        else { return 0 }
+        let dt = last.time - first.time
+        guard dt > 0.004 else { return 0 }
+        return (last.offset - first.offset) / CGFloat(dt)
+    }
+
+    private func isValidDragTarget(hitView: NSView, locationInWindow: NSPoint, scrollView: NSScrollView) -> Bool {
+        let clipView = scrollView.contentView
+        guard hitView.isDescendant(of: clipView) else { return false }
+
+        let inScroll = scrollView.convert(locationInWindow, from: nil)
+        if let h = scrollView.horizontalScroller, !h.isHidden, h.frame.contains(inScroll) {
+            return false
+        }
+        if let v = scrollView.verticalScroller, !v.isHidden, v.frame.contains(inScroll) {
+            return false
+        }
+
+        var cursor: NSView? = hitView
+        while let view = cursor, view !== clipView {
+            if view is NSTextView || view is NSScroller || view is NSSlider
+                || view is NSStepper || view is NSComboBox || view is NSColorWell
+                || view is NSSegmentedControl
+            {
+                return false
+            }
+            if let field = view as? NSTextField, field.isEditable {
+                return false
+            }
+            cursor = view.superview
+        }
+        return true
+    }
+
+    /// Cancels any SwiftUI Button or press-watch tracking started on mouseDown
+    /// without firing the button action or leaving pressed highlights stuck.
+    private func cancelUnderlyingPress(in window: NSWindow, event: NSEvent) {
+        let offscreen = NSPoint(x: -100_000, y: -100_000)
+        guard let cancelDrag = NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: offscreen,
+            modifierFlags: [],
+            timestamp: event.timestamp,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: event.eventNumber,
+            clickCount: 1,
+            pressure: 0
+        ), let cancelUp = NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: offscreen,
+            modifierFlags: [],
+            timestamp: event.timestamp,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: event.eventNumber,
+            clickCount: 1,
+            pressure: 0
+        ) else { return }
+        suppressMonitor = true
+        window.sendEvent(cancelDrag)
+        window.sendEvent(cancelUp)
+        suppressMonitor = false
+    }
+}
+
 // MARK: - Window-level image heroes
 
 struct BernHeroScopeExitProbe: NSViewRepresentable {

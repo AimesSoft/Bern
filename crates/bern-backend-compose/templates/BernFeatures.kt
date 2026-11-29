@@ -2368,6 +2368,86 @@ class BernScrollState(val horizontal: Boolean, val center: Boolean, val anchor: 
         kotlin.math.abs(anchor - offset)
     }?.key
 
+    /// Computes `(targetOffset, targetKey)` for paging `delta` viewports
+    /// forward (`delta > 0`) or backward (`delta < 0`) across laid-out items,
+    /// using `pendingTargetOffset` when a prior page animation is in flight.
+    fun pageTarget(delta: Long, pendingTargetOffset: Float? = null): Pair<Float, Any>? {
+        if (delta == 0L) return null
+        val viewSize = length
+        if (viewSize <= 0f) return null
+        val maxVal = scroll.maxValue
+        if (maxVal == Int.MAX_VALUE) return null
+        val maxOffset = maxVal.toFloat().coerceAtLeast(0f)
+        val entries = items.entries
+            .map { (key, bounds) -> Triple(key, start(bounds), start(bounds) + size(bounds)) }
+            .sortedBy { it.second }
+        val n = entries.size
+        if (n == 0) return null
+        val eps = 2f
+        var origin = (pendingTargetOffset ?: scroll.value.toFloat()).coerceIn(0f, maxOffset)
+        var targetKey: Any? = null
+        val steps = if (delta == Long.MIN_VALUE) n.toLong() else kotlin.math.abs(delta)
+        if (delta > 0L) {
+            var step = 0L
+            while (step < steps) {
+                var idx = -1
+                for (i in 0 until n) {
+                    if (entries[i].third - origin > viewSize + eps) {
+                        idx = i
+                        break
+                    }
+                }
+                if (idx == -1) break
+                val chosen = if (entries[idx].second - origin <= eps && idx + 1 < n) idx + 1 else idx
+                val next = entries[chosen].second.coerceIn(0f, maxOffset)
+                targetKey = entries[chosen].first
+                if (kotlin.math.abs(next - origin) <= 0.001f) {
+                    origin = next
+                    break
+                }
+                origin = next
+                step += 1L
+            }
+        } else {
+            var step = 0L
+            while (step < steps) {
+                var cur = n
+                for (i in 0 until n) {
+                    if (entries[i].second - origin >= -eps) {
+                        cur = i
+                        break
+                    }
+                }
+                if (cur == 0) {
+                    if (origin > eps) {
+                        origin = 0f
+                        targetKey = entries[0].first
+                    }
+                    break
+                }
+                val anchorRight = cur - 1
+                var k = anchorRight
+                for (i in 0..anchorRight) {
+                    val leftEdge = if (i == 0) 0f else entries[i].second
+                    if (entries[anchorRight].third - leftEdge <= viewSize + eps) {
+                        k = i
+                        break
+                    }
+                }
+                val next = if (k == 0) 0f else entries[k].second.coerceIn(0f, maxOffset)
+                targetKey = entries[k].first
+                if (kotlin.math.abs(next - origin) <= 0.001f) {
+                    origin = next
+                    break
+                }
+                origin = next
+                step += 1L
+            }
+        }
+        val key = targetKey ?: return null
+        return Pair(origin, key)
+    }
+
     fun arrive(key: Any) {
         arrived = key
         arrivals += 1
@@ -2401,7 +2481,8 @@ private class BernSnapFling(val state: BernScrollState, val decay: DecayAnimatio
 /// follows the item at the anchor (`anchor` of the way along the view and
 /// the item); setting `position` scrolls there with `motion`, and with
 /// `arrival` the item gives a nudge once there. `onBrowsing` hears when the
-/// person starts scrolling it, a fling included, and when it stops.
+/// person starts scrolling it, a fling included, and when it stops. `page`
+/// steps forward or backward by full viewports of laid-out items.
 @Composable
 fun BernScroll(
     horizontal: Boolean,
@@ -2414,6 +2495,7 @@ fun BernScroll(
     modifier: Modifier = Modifier,
     anchor: Float = 0f,
     onBrowsing: ((Boolean) -> Unit)? = null,
+    page: Long? = null,
     content: @Composable () -> Unit,
 ) {
     val state = remember(horizontal, anchor) { BernScrollState(horizontal, snap == "center", anchor) }
@@ -2424,6 +2506,8 @@ fun BernScroll(
     val current by rememberUpdatedState(position)
     val reportPosition by rememberUpdatedState(onPosition)
     var reported by remember { mutableStateOf<Any?>(null) }
+    var lastPage by remember(state) { mutableStateOf(page) }
+    var pendingPageTarget by remember(state) { mutableStateOf<Float?>(null) }
     // Stand at the first position once its item and the view are laid
     // out.
     LaunchedEffect(state) {
@@ -2449,6 +2533,7 @@ fun BernScroll(
         }
         reported = null
         if (!state.placed || wanted == state.nearest()) return@LaunchedEffect
+        pendingPageTarget = null
         // An item of a grid not composed yet: near where it would be first,
         // then to where it is once it is composed there.
         if (!state.known(wanted)) {
@@ -2458,9 +2543,43 @@ fun BernScroll(
         }
         val target = state.offset(wanted) ?: return@LaunchedEffect
         state.scrolling = true
-        if (reduce) state.scroll.scrollTo(target.toInt()) else state.scroll.animateScrollTo(target.toInt(), motion.spec())
-        state.scrolling = false
+        try {
+            if (reduce) state.scroll.scrollTo(target.toInt()) else state.scroll.animateScrollTo(target.toInt(), motion.spec())
+        } finally {
+            state.scrolling = false
+        }
         if (arrival != null) state.arrive(wanted)
+    }
+    // Incrementing or decrementing `page` pages across laid-out items.
+    if (page != null) {
+        LaunchedEffect(state) {
+            snapshotFlow { state.scroll.isScrollInProgress && !state.scrolling }.collect { manual ->
+                if (manual) pendingPageTarget = null
+            }
+        }
+        LaunchedEffect(page) {
+            val prev = lastPage
+            lastPage = page
+            if (prev == null || prev == page) return@LaunchedEffect
+            val delta = page - prev
+            val result = state.pageTarget(delta, pendingPageTarget) ?: return@LaunchedEffect
+            val (targetOffset, targetKey) = result
+            pendingPageTarget = targetOffset
+            if (targetKey != current) {
+                reportPosition?.let { report ->
+                    reported = targetKey
+                    report(targetKey)
+                }
+            }
+            state.scrolling = true
+            try {
+                val targetPx = kotlin.math.round(targetOffset).toInt()
+                if (reduce) state.scroll.scrollTo(targetPx) else state.scroll.animateScrollTo(targetPx, motion.spec())
+                pendingPageTarget = null
+            } finally {
+                state.scrolling = false
+            }
+        }
     }
     // Scrolled by hand: moving, and not to a set position.
     if (onBrowsing != null) {

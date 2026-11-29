@@ -291,6 +291,9 @@ impl Generator<'_> {
                     bern_ir::SessionOp::Pop => {
                         format!("{cell}.set([...{cell}.peek()].slice(0, -1).join(\"\"))")
                     }
+                    bern_ir::SessionOp::Add { delta } => {
+                        format!("{cell}.set({cell}.peek() + ({}))", self.expr(delta))
+                    }
                 }
             }
             Action::Engine { command, args } => {

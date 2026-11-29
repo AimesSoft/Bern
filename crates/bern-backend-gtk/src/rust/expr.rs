@@ -219,6 +219,9 @@ impl Generator<'_> {
                         format!("b::session_push_str(c, {target}, {})", self.expr(value))
                     }
                     SessionOp::Pop => format!("b::session_pop(c, {target})"),
+                    SessionOp::Add { delta } => {
+                        format!("b::session_add(c, {target}, {})", self.expr(delta))
+                    }
                 }
             }
             Action::Engine { command, args } => {

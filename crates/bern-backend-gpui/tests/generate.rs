@@ -2053,3 +2053,175 @@ ui = "gpui"
     assert!(code.contains("b::skeleton(c,"), "{code}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn scroll_view_passes_page_wheel_and_drag_scroll_props() {
+    let protocol = r#"
+#[bern::protocol(namespace = "shelf", version = 1)]
+pub mod shelf {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Card {
+        pub id: i64,
+        #[content]
+        pub title: String,
+    }
+
+    #[state]
+    pub struct State {
+        pub cards: Vec<Card>,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use shelf_protocol::shelf;
+
+#[bern::session]
+pub struct Draft {
+    pub page: i64,
+    pub current: i64,
+    pub browsing: bool,
+}
+
+#[component]
+pub fn app(app: shelf::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Shelf" }, initial: open) {
+                Column {
+                    Button(id: next_page, label: tr! { "en" => "Next" }) => draft.page.add(1)
+                    ScrollView(
+                        axis: horizontal,
+                        snap: start,
+                        position: draft.current,
+                        browsing: draft.browsing,
+                        page: draft.page,
+                        wheel: cross,
+                        drag_scroll: true,
+                    ) {
+                        Row(gap: 12) {
+                            ForEach(items: app.cards, key: id) |card| {
+                                Text(content: card.title)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!(
+        "bern-gpui-scroll-page-wheel-drag-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("shelf-protocol", protocol),
+        ("shelf-ui", ui),
+        ("shelf-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "shelf"
+bundle_id = "dev.bern.shelf"
+version = "0.1.0"
+name = { "en" = "Shelf" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "shelf-protocol"
+source = "shelf-protocol/src/lib.rs"
+
+[engine]
+package = "shelf-core"
+type = "shelf_core::Engine"
+
+[ui]
+package = "shelf-ui"
+sources = ["shelf-ui/src/lib.rs"]
+root = "app"
+
+[targets.macos]
+platform = "macos"
+ui = "gpui"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["macos"]);
+    let target = config.targets[0].clone();
+    let problems = Gpui::MACOS.check(&styled, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let files = Gpui::MACOS
+        .generate(
+            &styled,
+            &BuildContext {
+                project_dir: config.dir.clone(),
+                workspace_dir: root.clone(),
+                output_dir: dir.join("out"),
+                target,
+                protocol_package: config.protocol_package.name.clone(),
+                protocol_path: config.protocol_package.dir.clone(),
+                protocol_module: compiled.protocol_module.clone(),
+                engine_package: config.engine_package.name.clone(),
+                engine_path: config.engine_package.dir.clone(),
+                engine_type: config.engine_type.clone(),
+                modules: Vec::new(),
+                framework: Framework::Path(root.join("crates")),
+                release: false,
+            },
+        )
+        .unwrap();
+    let code = files
+        .iter()
+        .find(|f| f.path.ends_with("ui.rs"))
+        .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+        .unwrap();
+    assert!(code.contains("b::scroll_view("), "{code}");
+    assert!(
+        code.contains("page: Some(b::Field { session: 0, field: 0 })"),
+        "{code}"
+    );
+    assert!(code.contains("cross_wheel: true"), "{code}");
+    assert!(
+        code.contains("drag_scroll: rt::truthy(&bern_ffi::protocol::Value::Bool(true))"),
+        "{code}"
+    );
+    assert!(
+        code.contains("b::session_add(c, b::Field { session: 0, field: 0 }, bern_ffi::protocol::Value::Int(1))"),
+        "{code}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

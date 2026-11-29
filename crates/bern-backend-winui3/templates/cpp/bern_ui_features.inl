@@ -127,7 +127,22 @@ struct ScrollProps {
     /// `browsing`: set while the person scrolls the view, a fling
     /// included.
     std::optional<Field> browsing;
+    /// `page`: an integer session field whose increments or decrements page
+    /// forward or backward across laid-out items in the viewport.
+    std::optional<Field> page;
+    /// `wheel: cross`: map vertical mouse wheel turns to horizontal scrolling.
+    bool crossWheel = false;
+    /// `drag_scroll`: let desktop left-button pointer dragging scroll content.
+    Get dragScroll;
 };
+
+struct ScrollSpan {
+    double start = 0.0;
+    double end = 0.0;
+    std::string key;
+};
+
+inline void CancelButtonCaptures(xaml::UIElement const& area);
 
 /// The scroll offset that puts `item` at the anchor of `scroll`: the point
 /// `fraction` of the way along the item at the same fraction of the view
@@ -169,6 +184,81 @@ inline std::vector<std::pair<std::string, xaml::UIElement>> ItemsOf(ScrollInfo& 
     for (auto const& [token, item] : scroll.items)
         if (auto element = item.second.get(); element && element.as<xaml::FrameworkElement>().IsLoaded()) items.emplace_back(item.first, element);
     return items;
+}
+
+/// Content-coordinate `[start, end]` spans of tracked items in `scroll`, sorted
+/// along the scroll axis.
+inline std::vector<ScrollSpan> ScrollItemSpans(ScrollInfo& scroll) {
+    std::vector<ScrollSpan> spans;
+    auto viewer = scroll.viewer.get();
+    if (!viewer) return spans;
+    auto content = viewer.Content().try_as<xaml::UIElement>();
+    if (!content) return spans;
+    auto room = content.as<xaml::FrameworkElement>().Margin();
+    for (auto const& [key, item] : ItemsOf(scroll)) {
+        auto framework = item.try_as<xaml::FrameworkElement>();
+        if (!framework) continue;
+        double extent = scroll.horizontal ? framework.ActualWidth() : framework.ActualHeight();
+        if (extent <= 0.0) continue;
+        try {
+            auto middle = item.TransformToVisual(content).TransformPoint(
+                {static_cast<float>(framework.ActualWidth() / 2), static_cast<float>(framework.ActualHeight() / 2)});
+            double start = (scroll.horizontal ? middle.X + room.Left : middle.Y + room.Top) - extent / 2.0;
+            spans.push_back(ScrollSpan{start, start + extent, key});
+        } catch (winrt::hresult_error const&) {
+        }
+    }
+    std::sort(spans.begin(), spans.end(), [](ScrollSpan const& a, ScrollSpan const& b) { return a.start < b.start; });
+    return spans;
+}
+
+/// Target scroll offset and item key for one page step forward (`forward == true`)
+/// or backward (`forward == false`) from `originOffset` within `viewport`.
+inline std::optional<std::pair<double, std::string>> ScrollPageTarget(
+    std::vector<ScrollSpan> const& items, double originOffset, double viewport, double maxOffset, bool forward) {
+    constexpr double eps = 2.0;
+    if (viewport <= 0.0 || maxOffset <= 0.0) return std::nullopt;
+    if (items.empty()) {
+        double target = forward ? (std::min)(originOffset + viewport, maxOffset) : (std::max)(originOffset - viewport, 0.0);
+        return std::make_pair(target, std::string{});
+    }
+    if (forward) {
+        size_t found = items.size();
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (items[i].end - originOffset > viewport + eps) {
+                found = i;
+                break;
+            }
+        }
+        if (found == items.size()) return std::make_pair(maxOffset, items.back().key);
+        size_t target = (items[found].start - originOffset <= eps && found + 1 < items.size()) ? (found + 1) : found;
+        double next = (std::clamp)(items[target].start, 0.0, maxOffset);
+        if (next <= originOffset + eps && originOffset < maxOffset - eps) next = (std::min)(originOffset + viewport, maxOffset);
+        return std::make_pair(next, items[target].key);
+    }
+    if (originOffset <= eps) return std::make_pair(0.0, items.front().key);
+    size_t cur = items.size();
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (items[i].start - originOffset >= -eps) {
+            cur = i;
+            break;
+        }
+    }
+    if (cur == 0) return std::make_pair(0.0, items[0].key);
+    size_t anchorRight = cur - 1;
+    size_t k = anchorRight;
+    for (size_t cand = anchorRight;; --cand) {
+        double left = (cand == 0) ? 0.0 : items[cand].start;
+        if (items[anchorRight].end - left <= viewport + eps) {
+            k = cand;
+        } else {
+            break;
+        }
+        if (cand == 0) break;
+    }
+    double next = (k == 0) ? 0.0 : (std::clamp)(items[k].start, 0.0, maxOffset);
+    if (next >= originOffset - eps && originOffset > eps) next = (std::max)(originOffset - viewport, 0.0);
+    return std::make_pair(next, items[k].key);
 }
 
 // ---------------------------------------------------------------------------
@@ -952,10 +1042,11 @@ struct WheelTarget : winrt::implements<WheelTarget, IInspectable> {
 };
 
 /// A mouse wheel turned over a view that only scrolls across scrolls the
-/// page around it, as it does on the other targets; with Shift held, and on
-/// a wheel that tilts, it still scrolls the view.
-inline void PassWheel(controls::ScrollViewer const& scroller) {
-    auto wheel = xaml::Input::PointerEventHandler([weak = winrt::make_weak(scroller)](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
+/// page around it, as it does on the other targets; with `crossWheel`, a
+/// vertical mouse wheel also scrolls the horizontal view itself. With Shift
+/// held, and on a wheel that tilts, native horizontal handling applies.
+inline void PassWheel(controls::ScrollViewer const& scroller, bool crossWheel = false) {
+    auto wheel = xaml::Input::PointerEventHandler([weak = winrt::make_weak(scroller), crossWheel](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
         auto viewer = weak.get();
         if (!viewer || args.Handled()) return;
         using winrt::Windows::System::VirtualKeyModifiers;
@@ -969,6 +1060,32 @@ inline void PassWheel(controls::ScrollViewer const& scroller) {
         if (properties.IsHorizontalMouseWheel()) return;
         int32_t delta = properties.MouseWheelDelta();
         if (delta == 0) return;
+        if (crossWheel && viewer.ScrollableWidth() > 0) {
+            args.Handled(true);
+            auto targetKey = winrt::box_value(L"bern.wheelTarget");
+            auto resources = viewer.Resources();
+            winrt::com_ptr<WheelTarget> turning;
+            if (resources.HasKey(targetKey)) {
+                turning = winrt::get_self<WheelTarget>(resources.Lookup(targetKey))->get_strong();
+            } else {
+                turning = winrt::make_self<WheelTarget>();
+                resources.Insert(targetKey, turning.as<IInspectable>());
+            }
+            UINT lines = 3;
+            SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+            double notch = lines == WHEEL_PAGESCROLL ? viewer.ViewportWidth() : lines * 32.0;
+            uint64_t now = GetTickCount64();
+            double offset = viewer.HorizontalOffset();
+            double lo = (std::min)(turning->lastOffset, turning->target) - 2.0;
+            double hi = (std::max)(turning->lastOffset, turning->target) + 2.0;
+            bool continuing = now - turning->at < 300 && offset >= lo && offset <= hi;
+            double from = continuing ? turning->target : offset;
+            turning->lastOffset = offset;
+            turning->target = (std::clamp)(from - notch * delta / WHEEL_DELTA, 0.0, viewer.ScrollableWidth());
+            turning->at = now;
+            viewer.ChangeView(turning->target, nullptr, nullptr, std::abs(delta) < WHEEL_DELTA || Reduced());
+            return;
+        }
         controls::ScrollViewer page{nullptr};
         auto wheelKey = winrt::box_value(L"bern.wheel");
         for (xaml::DependencyObject at = viewer; at; at = media::VisualTreeHelper::GetParent(at)) {
@@ -992,10 +1109,7 @@ inline void PassWheel(controls::ScrollViewer const& scroller) {
                 }
             }
         }
-        if (!page) {
-            if (viewer.ScrollableWidth() > 0) args.Handled(true);
-            return;
-        }
+        if (!page) return;
         args.Handled(true);
         auto targetKey = winrt::box_value(L"bern.wheelTarget");
         auto resources = page.Resources();
@@ -1053,7 +1167,7 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
     scroller.HorizontalScrollMode(horizontal ? controls::ScrollMode::Enabled : controls::ScrollMode::Disabled);
     scroller.VerticalScrollMode(horizontal ? controls::ScrollMode::Disabled : controls::ScrollMode::Enabled);
     SetRole(scroller, horizontal ? L"bern-fill-width" : L"bern-fill");
-    if (horizontal) PassWheel(scroller);
+    if (horizontal) PassWheel(scroller, props.crossWheel);
     if (props.mouseIndicators) {
         // `Auto` shows the bar as a mouse moves over the view; touch and
         // pen hide it before panning would show their thin indicator.
@@ -1071,7 +1185,7 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
     auto scroll = std::make_shared<ScrollInfo>();
     scroll->viewer = winrt::make_weak(scroller);
     scroll->horizontal = horizontal;
-    scroll->tracksItems = props.snap || props.position.has_value();
+    scroll->tracksItems = props.snap || props.position.has_value() || props.page.has_value();
     auto inner = ctx;
     inner.scroll = scroll;
     children(Parent::Of(panel), inner);
@@ -1126,13 +1240,12 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
         });
     }
     // Scrolled by hand: the view moves, and not because it was asked to.
+    std::function<void(bool)> setBrowsing;
     if (props.browsing) {
         auto field = *props.browsing;
         auto browseSeq = std::make_shared<uint64_t>(0);
         std::weak_ptr<bool> alive = ctx.win ? std::weak_ptr<bool>(ctx.win->life) : std::weak_ptr<bool>();
-        scroller.ViewChanged([scroll, ctx, field, browseSeq, alive](auto&&, controls::ScrollViewerViewChangedEventArgs const& args) {
-            bool byHand = args.IsIntermediate() && !scroll->byCode;
-            if (!args.IsIntermediate()) scroll->byCode = false;
+        setBrowsing = [scroll, ctx, field, browseSeq, alive](bool byHand) {
             if (R::Truthy(ctx.Peek(field)) == byHand) return;
             uint64_t seq = ++*browseSeq;
             // `ViewChanged` may arrive during measure/arrange, when content
@@ -1143,187 +1256,525 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
                 if (!viewer || !viewer.IsLoaded()) return;
                 if (R::Truthy(ctx.Peek(field)) != byHand) ctx.Write(field, Value::Bool(byHand));
             });
+        };
+        scroller.ViewChanged([scroll, setBrowsing](auto&&, controls::ScrollViewerViewChangedEventArgs const& args) {
+            bool byHand = scroll->dragging || (args.IsIntermediate() && !scroll->byCode);
+            if (!args.IsIntermediate() && !scroll->dragging) scroll->byCode = false;
+            setBrowsing(byHand);
         });
     }
-    if (!props.snap && !props.position) return;
-    // Items come to rest at the center only with `snap: center`; a position
-    // alone is kept at the start, or at its `anchor`, as on the other
-    // targets.
-    bool center = props.snap && std::string_view(props.snap) == "center";
-    double fraction = center ? 0.5 : props.anchor.value_or(0);
-    bool startSnap = props.snap && std::string_view(props.snap) == "start";
-    auto padding = [scroll, weakPanel = winrt::make_weak(panel), center, startSnap, horizontal] {
-        if (!center && !startSnap) return;
-        auto panel = weakPanel.get();
-        auto viewer = scroll->viewer.get();
-        if (!panel || !viewer) return;
-        double largest = 0;
-        double lastOffset = -INFINITY;
-        double lastSize = 0;
-        for (auto const& [key, item] : ItemsOf(*scroll)) {
-            auto framework = item.as<xaml::FrameworkElement>();
-            double size = horizontal ? framework.ActualWidth() : framework.ActualHeight();
-            largest = (std::max)(largest, size);
-            auto offset = OffsetOf(*scroll, item, 0);
-            if (offset && *offset > lastOffset) { lastOffset = *offset; lastSize = size; }
-        }
-        double port = horizontal ? viewer.ViewportWidth() : viewer.ViewportHeight();
-        double room = center ? (std::max)(0.0, (port - largest) / 2) : 0;
-        double tail = startSnap && lastSize > 0 ? (std::max)(0.0, port - lastSize) : room;
-        auto flex = panel.as<xaml::FrameworkElement>();
-        auto margin = horizontal ? xaml::Thickness{room, 0, tail, 0} : xaml::Thickness{0, room, 0, tail};
-        auto now = flex.Margin();
-        if (std::abs(now.Left - margin.Left) > 0.5 || std::abs(now.Top - margin.Top) > 0.5 ||
-            std::abs(now.Right - margin.Right) > 0.5 || std::abs(now.Bottom - margin.Bottom) > 0.5) flex.Margin(margin);
+    struct ScrollPageState {
+        std::optional<int64_t> lastPage;
+        std::optional<double> pendingOffset;
+        double fromOffset = 0.0;
+        uint64_t pendingAt = 0;
     };
-    scroller.SizeChanged([padding](auto&&, auto&&) { padding(); });
-    panel.as<xaml::FrameworkElement>().SizeChanged([padding](auto&&, auto&&) { padding(); });
-    auto nearest = [scroll, fraction]() -> std::optional<std::pair<std::string, xaml::UIElement>> {
-        auto viewer = scroll->viewer.get();
-        if (!viewer) return std::nullopt;
-        double now = scroll->horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
-        std::optional<std::pair<std::string, xaml::UIElement>> best;
-        double distance = INFINITY;
-        for (auto const& item : ItemsOf(*scroll)) {
-            auto offset = OffsetOf(*scroll, item.second, fraction);
-            if (!offset) continue;
-            double gap = std::abs(*offset - now);
-            if (gap < distance) {
-                distance = gap;
-                best = item;
-            }
-        }
-        return best;
-    };
-    auto scrollTo = [scroll, fraction](xaml::UIElement const& item, bool smooth) {
-        auto viewer = scroll->viewer.get();
-        if (!viewer) return;
-        auto offset = OffsetOf(*scroll, item, fraction);
-        if (!offset) return;
-        scroll->byCode = true;
-        if (scroll->horizontal) viewer.ChangeView(*offset, nullptr, nullptr, !smooth || Reduced());
-        else viewer.ChangeView(nullptr, *offset, nullptr, !smooth || Reduced());
-    };
-    // Scrolling comes to rest on the nearest item only with `snap`; without
-    // `snap`, the view rests where the person leaves it and `position` follows
-    // the item nearest the anchor while scrolling as well.
-    auto travelling = std::make_shared<winrt::weak_ref<xaml::UIElement>>();
-    auto placed = std::make_shared<bool>(false);
-    auto writeSeq = std::make_shared<uint64_t>(0);
-    auto position = props.position;
-    bool nudges = props.arrival && std::string_view(props.arrival) == "nudge";
-    auto nudgeMotion = props.nudgeMotion;
-    // Writes the item the view stands at, once the layout that moved the view
-    // is over: while it is arranged, content that follows the position cannot
-    // come or go. A later write, a change of the field or a scroll the field
-    // asked for drops one still waiting; where nothing snaps the position also
-    // follows the scrolling. `telling` keeps what the view says from scrolling
-    // it.
-    auto telling = std::make_shared<bool>(false);
-    auto tell = [scroll, nearest, position, ctx, travelling, writeSeq, telling] {
-        if (!position) return;
-        uint64_t seq = ++*writeSeq;
-        std::weak_ptr<bool> alive = ctx.win ? std::weak_ptr<bool>(ctx.win->life) : std::weak_ptr<bool>();
-        Host::Post([scroll, nearest, position, ctx, travelling, writeSeq, seq, telling, alive] {
-            if (alive.expired() || *writeSeq != seq || travelling->get()) return;
+    auto pageState = std::make_shared<ScrollPageState>();
+    std::function<void(std::string const&)> writePosition;
+    std::function<void()> cancelPositionTravel;
+    std::function<bool(double)> snapSettle;
+    if (props.snap || props.position) {
+        // Items come to rest at the center only with `snap: center`; a position
+        // alone is kept at the start, or at its `anchor`, as on the other
+        // targets.
+        bool center = props.snap && std::string_view(props.snap) == "center";
+        double fraction = center ? 0.5 : props.anchor.value_or(0);
+        bool startSnap = props.snap && std::string_view(props.snap) == "start";
+        auto padding = [scroll, weakPanel = winrt::make_weak(panel), center, startSnap, horizontal] {
+            if (!center && !startSnap) return;
+            auto panel = weakPanel.get();
             auto viewer = scroll->viewer.get();
-            if (!viewer || !viewer.IsLoaded()) return;
-            auto item = nearest();
-            if (!item || R::KeyText(ctx.Peek(*position)) == item->first) return;
-            auto const& type = app->catalog.sessions[position->session].fields[position->field].second;
-            Value key = type.kind == BType::Kind::Int ? Value::Int(std::strtoll(item->first.c_str(), nullptr, 10)) : Value::Text(item->first);
-            struct Reset {
-                std::shared_ptr<bool> flag;
-                ~Reset() { *flag = false; }
-            };
-            *telling = true;
-            Reset reset{telling};
-            ctx.Write(*position, key);
-        });
-    };
-    scroller.ViewChanged([scroll, nearest, scrollTo, travelling, placed, tell, position, ctx, nudges, nudgeMotion, fraction, snaps = props.snap != nullptr](auto&&, controls::ScrollViewerViewChangedEventArgs const& args) {
-        if (!*placed) return;
-        if (args.IsIntermediate()) {
-            if (!snaps && !travelling->get()) tell();
-            return;
-        }
-        auto item = nearest();
-        if (!item) return;
-        auto viewer = scroll->viewer.get();
-        if (!viewer) return;
-        double now = scroll->horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
-        if (auto arrived = travelling->get()) {
-            // A scroll the field asked for: until it reaches its item, the
-            // view goes on to it (a row built only now has the view stand
-            // near it first) rather than resting on another.
-            auto at = OffsetOf(*scroll, arrived, fraction);
-            if (at && std::abs(*at - now) > 1) return;
-            *travelling = nullptr;
-            if (nudges && arrived == item->second) NudgeOnce(arrived, nudgeMotion);
-            return;
-        }
-        auto offset = OffsetOf(*scroll, item->second, fraction);
-        if (snaps && offset && std::abs(*offset - now) > 1) {
-            scrollTo(item->second, true);
-            return;
-        }
-        if (position && R::KeyText(ctx.Peek(*position)) != item->first) tell();
-    });
-    if (!position) {
-        *placed = true;
-        return;
-    }
-    // Setting the field scrolls to its item.
-    Reactive::Run([scroll, position, ctx, placed, travelling, writeSeq, scrollTo, nearest, telling] {
-        auto key = R::KeyText(ctx.Read(*position));
-        Reactive::Untrack([&] {
-            if (*telling) return 0;
-            ++*writeSeq;
-            if (!*placed) return 0;
-            for (auto const& [itemKey, item] : ItemsOf(*scroll)) {
-                if (itemKey != key) continue;
-                auto at = nearest();
-                if (at && at->first == key) return 0;
-                *travelling = winrt::make_weak(item);
-                scrollTo(item, true);
-                return 0;
+            if (!panel || !viewer) return;
+            double largest = 0;
+            double lastOffset = -INFINITY;
+            double lastSize = 0;
+            for (auto const& [key, item] : ItemsOf(*scroll)) {
+                auto framework = item.as<xaml::FrameworkElement>();
+                double size = horizontal ? framework.ActualWidth() : framework.ActualHeight();
+                largest = (std::max)(largest, size);
+                auto offset = OffsetOf(*scroll, item, 0);
+                if (offset && *offset > lastOffset) { lastOffset = *offset; lastSize = size; }
             }
-            // A row of a grid not built yet: built near the view, then
-            // scrolled to once it is laid out.
-            if (auto item = RevealItem(*scroll, key)) {
-                *travelling = winrt::make_weak(item);
-                Host::After(std::chrono::milliseconds(40), [scrollTo, weak = winrt::make_weak(item)] {
-                    if (auto item = weak.get()) scrollTo(item, true);
+            double port = horizontal ? viewer.ViewportWidth() : viewer.ViewportHeight();
+            double room = center ? (std::max)(0.0, (port - largest) / 2) : 0;
+            double tail = startSnap && lastSize > 0 ? (std::max)(0.0, port - lastSize) : room;
+            auto flex = panel.as<xaml::FrameworkElement>();
+            auto margin = horizontal ? xaml::Thickness{room, 0, tail, 0} : xaml::Thickness{0, room, 0, tail};
+            auto now = flex.Margin();
+            if (std::abs(now.Left - margin.Left) > 0.5 || std::abs(now.Top - margin.Top) > 0.5 ||
+                std::abs(now.Right - margin.Right) > 0.5 || std::abs(now.Bottom - margin.Bottom) > 0.5) flex.Margin(margin);
+        };
+        scroller.SizeChanged([padding](auto&&, auto&&) { padding(); });
+        panel.as<xaml::FrameworkElement>().SizeChanged([padding](auto&&, auto&&) { padding(); });
+        auto nearest = [scroll, fraction]() -> std::optional<std::pair<std::string, xaml::UIElement>> {
+            auto viewer = scroll->viewer.get();
+            if (!viewer) return std::nullopt;
+            double now = scroll->horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
+            std::optional<std::pair<std::string, xaml::UIElement>> best;
+            double distance = INFINITY;
+            for (auto const& item : ItemsOf(*scroll)) {
+                auto offset = OffsetOf(*scroll, item.second, fraction);
+                if (!offset) continue;
+                double gap = std::abs(*offset - now);
+                if (gap < distance) {
+                    distance = gap;
+                    best = item;
+                }
+            }
+            return best;
+        };
+        auto scrollTo = [scroll, fraction](xaml::UIElement const& item, bool smooth) {
+            auto viewer = scroll->viewer.get();
+            if (!viewer) return;
+            auto offset = OffsetOf(*scroll, item, fraction);
+            if (!offset) return;
+            scroll->byCode = true;
+            if (scroll->horizontal) viewer.ChangeView(*offset, nullptr, nullptr, !smooth || Reduced());
+            else viewer.ChangeView(nullptr, *offset, nullptr, !smooth || Reduced());
+        };
+        // Scrolling comes to rest on the nearest item only with `snap`; without
+        // `snap`, the view rests where the person leaves it and `position` follows
+        // the item nearest the anchor while scrolling as well.
+        auto travelling = std::make_shared<winrt::weak_ref<xaml::UIElement>>();
+        auto placed = std::make_shared<bool>(false);
+        auto writeSeq = std::make_shared<uint64_t>(0);
+        auto position = props.position;
+        bool nudges = props.arrival && std::string_view(props.arrival) == "nudge";
+        auto nudgeMotion = props.nudgeMotion;
+        // Writes the item the view stands at, once the layout that moved the view
+        // is over: while it is arranged, content that follows the position cannot
+        // come or go. A later write, a change of the field or a scroll the field
+        // asked for drops one still waiting; where nothing snaps the position also
+        // follows the scrolling. `telling` keeps what the view says from scrolling
+        // it.
+        auto telling = std::make_shared<bool>(false);
+        auto tell = [scroll, nearest, position, ctx, travelling, writeSeq, telling] {
+            if (!position) return;
+            uint64_t seq = ++*writeSeq;
+            std::weak_ptr<bool> alive = ctx.win ? std::weak_ptr<bool>(ctx.win->life) : std::weak_ptr<bool>();
+            Host::Post([scroll, nearest, position, ctx, travelling, writeSeq, seq, telling, alive] {
+                if (alive.expired() || *writeSeq != seq || travelling->get()) return;
+                auto viewer = scroll->viewer.get();
+                if (!viewer || !viewer.IsLoaded()) return;
+                auto item = nearest();
+                if (!item || R::KeyText(ctx.Peek(*position)) == item->first) return;
+                auto const& type = app->catalog.sessions[position->session].fields[position->field].second;
+                Value key = type.kind == BType::Kind::Int ? Value::Int(std::strtoll(item->first.c_str(), nullptr, 10)) : Value::Text(item->first);
+                struct Reset {
+                    std::shared_ptr<bool> flag;
+                    ~Reset() { *flag = false; }
+                };
+                *telling = true;
+                Reset reset{telling};
+                ctx.Write(*position, key);
+            });
+        };
+        if (position) {
+            writePosition = [scroll, position, ctx, travelling, writeSeq, telling](std::string const& keyText) {
+                if (keyText.empty()) return;
+                *travelling = nullptr;
+                uint64_t seq = ++*writeSeq;
+                std::weak_ptr<bool> alive = ctx.win ? std::weak_ptr<bool>(ctx.win->life) : std::weak_ptr<bool>();
+                Host::Post([scroll, position, ctx, writeSeq, seq, telling, alive, keyText] {
+                    if (alive.expired() || *writeSeq != seq) return;
+                    auto viewer = scroll->viewer.get();
+                    if (!viewer || !viewer.IsLoaded()) return;
+                    if (R::KeyText(ctx.Peek(*position)) == keyText) return;
+                    auto const& type = app->catalog.sessions[position->session].fields[position->field].second;
+                    Value key = type.kind == BType::Kind::Int ? Value::Int(std::strtoll(keyText.c_str(), nullptr, 10)) : Value::Text(keyText);
+                    struct Reset {
+                        std::shared_ptr<bool> flag;
+                        ~Reset() { *flag = false; }
+                    };
+                    *telling = true;
+                    Reset reset{telling};
+                    ctx.Write(*position, key);
                 });
-            }
-            return 0;
-        });
-    });
-    // The first display starts at the field's item, without a nudge.
-    auto token = std::make_shared<winrt::event_token>();
-    *token = scroller.LayoutUpdated([weak = winrt::make_weak(scroller), token, scroll, position, ctx, placed, scrollTo, padding](auto&&, auto&&) {
-        auto viewer = weak.get();
-        if (!viewer || viewer.ViewportWidth() <= 0 || ItemsOf(*scroll).empty()) return;
-        viewer.LayoutUpdated(*token);
-        padding();
-        Host::Post([scroll, position, ctx, placed, scrollTo] {
-            auto key = R::KeyText(ctx.Peek(*position));
-            bool found = false;
-            for (auto const& [itemKey, item] : ItemsOf(*scroll))
-                if (itemKey == key) {
-                    scrollTo(item, false);
-                    found = true;
+            };
+        }
+        cancelPositionTravel = [travelling] { *travelling = nullptr; };
+        if (props.snap) {
+            snapSettle = [scroll, fraction, nearest, scrollTo](double velocity) -> bool {
+                auto viewer = scroll->viewer.get();
+                if (!viewer) return false;
+                double now = scroll->horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
+                std::optional<std::pair<std::string, xaml::UIElement>> target = nearest();
+                if (std::abs(velocity) > 150.0) {
+                    std::vector<std::pair<double, xaml::UIElement>> ordered;
+                    for (auto const& item : ItemsOf(*scroll)) {
+                        if (auto off = OffsetOf(*scroll, item.second, fraction)) ordered.emplace_back(*off, item.second);
+                    }
+                    std::sort(ordered.begin(), ordered.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+                    if (velocity > 0.0) {
+                        for (auto const& entry : ordered) {
+                            if (entry.first > now + 1.0) { target = std::make_pair(std::string{}, entry.second); break; }
+                        }
+                    } else {
+                        for (auto it = ordered.rbegin(); it != ordered.rend(); ++it) {
+                            if (it->first < now - 1.0) { target = std::make_pair(std::string{}, it->second); break; }
+                        }
+                    }
                 }
-            if (!found) {
-                if (auto item = RevealItem(*scroll, key)) {
-                    Host::After(std::chrono::milliseconds(40), [scrollTo, weak = winrt::make_weak(item)] {
-                        if (auto item = weak.get()) scrollTo(item, false);
-                    });
+                if (!target) return false;
+                auto offset = OffsetOf(*scroll, target->second, fraction);
+                if (!offset || std::abs(*offset - now) <= 1.0) return false;
+                scrollTo(target->second, true);
+                return !Reduced();
+            };
+        }
+        scroller.ViewChanged([scroll, nearest, scrollTo, travelling, placed, tell, position, ctx, nudges, nudgeMotion, fraction, pageState, snaps = props.snap != nullptr](auto&&, controls::ScrollViewerViewChangedEventArgs const& args) {
+            if (!*placed) return;
+            if (scroll->dragging) {
+                if (!snaps && !travelling->get()) tell();
+                return;
+            }
+            if (args.IsIntermediate()) {
+                if (pageState->pendingOffset) return;
+                if (!snaps && !travelling->get()) tell();
+                return;
+            }
+            auto viewer = scroll->viewer.get();
+            if (!viewer) return;
+            double now = scroll->horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
+            if (pageState->pendingOffset) {
+                if (std::abs(now - *pageState->pendingOffset) <= 2.0) {
+                    pageState->pendingOffset.reset();
+                    return;
+                }
+                if (GetTickCount64() - pageState->pendingAt >= 150) {
+                    pageState->pendingOffset.reset();
+                } else {
+                    return;
                 }
             }
-            Host::After(std::chrono::milliseconds(140), [placed] { *placed = true; });
+            auto item = nearest();
+            if (!item) return;
+            if (auto arrived = travelling->get()) {
+                // A scroll the field asked for: until it reaches its item, the
+                // view goes on to it (a row built only now has the view stand
+                // near it first) rather than resting on another.
+                auto at = OffsetOf(*scroll, arrived, fraction);
+                if (at && std::abs(*at - now) > 1) return;
+                *travelling = nullptr;
+                if (nudges && arrived == item->second) NudgeOnce(arrived, nudgeMotion);
+                return;
+            }
+            auto offset = OffsetOf(*scroll, item->second, fraction);
+            if (snaps && offset && std::abs(*offset - now) > 1) {
+                scrollTo(item->second, true);
+                return;
+            }
+            if (position && R::KeyText(ctx.Peek(*position)) != item->first) tell();
         });
-    });
+        if (!position) {
+            *placed = true;
+        } else {
+            // Setting the field scrolls to its item.
+            Reactive::Run([scroll, position, ctx, placed, travelling, writeSeq, scrollTo, nearest, telling] {
+                auto key = R::KeyText(ctx.Read(*position));
+                Reactive::Untrack([&] {
+                    if (*telling) return 0;
+                    ++*writeSeq;
+                    if (!*placed) return 0;
+                    for (auto const& [itemKey, item] : ItemsOf(*scroll)) {
+                        if (itemKey != key) continue;
+                        auto at = nearest();
+                        if (at && at->first == key) return 0;
+                        *travelling = winrt::make_weak(item);
+                        scrollTo(item, true);
+                        return 0;
+                    }
+                    // A row of a grid not built yet: built near the view, then
+                    // scrolled to once it is laid out.
+                    if (auto item = RevealItem(*scroll, key)) {
+                        *travelling = winrt::make_weak(item);
+                        Host::After(std::chrono::milliseconds(40), [scrollTo, weak = winrt::make_weak(item)] {
+                            if (auto item = weak.get()) scrollTo(item, true);
+                        });
+                    }
+                    return 0;
+                });
+            });
+            // The first display starts at the field's item, without a nudge.
+            auto token = std::make_shared<winrt::event_token>();
+            *token = scroller.LayoutUpdated([weak = winrt::make_weak(scroller), token, scroll, position, ctx, placed, scrollTo, padding](auto&&, auto&&) {
+                auto viewer = weak.get();
+                if (!viewer || viewer.ViewportWidth() <= 0 || ItemsOf(*scroll).empty()) return;
+                viewer.LayoutUpdated(*token);
+                padding();
+                Host::Post([scroll, position, ctx, placed, scrollTo] {
+                    auto key = R::KeyText(ctx.Peek(*position));
+                    bool found = false;
+                    for (auto const& [itemKey, item] : ItemsOf(*scroll))
+                        if (itemKey == key) {
+                            scrollTo(item, false);
+                            found = true;
+                        }
+                    if (!found) {
+                        if (auto item = RevealItem(*scroll, key)) {
+                            Host::After(std::chrono::milliseconds(40), [scrollTo, weak = winrt::make_weak(item)] {
+                                if (auto item = weak.get()) scrollTo(item, false);
+                            });
+                        }
+                    }
+                    Host::After(std::chrono::milliseconds(140), [placed] { *placed = true; });
+                });
+            });
+        }
+    }
+    if (props.page) {
+        auto pageField = *props.page;
+        if (!props.snap && !props.position) {
+            scroller.ViewChanged([scroll, pageState](auto&&, controls::ScrollViewerViewChangedEventArgs const& args) {
+                if (args.IsIntermediate() || !pageState->pendingOffset) return;
+                auto viewer = scroll->viewer.get();
+                if (!viewer) { pageState->pendingOffset.reset(); return; }
+                double now = scroll->horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
+                if (std::abs(now - *pageState->pendingOffset) <= 2.0 || GetTickCount64() - pageState->pendingAt >= 150) {
+                    pageState->pendingOffset.reset();
+                }
+            });
+        }
+        auto readPage = [](Value const& value) -> int64_t {
+            return value.kind == Value::Kind::Int ? value.i : static_cast<int64_t>(std::llround(R::AsDouble(value)));
+        };
+        Reactive::Run([scroll, ctx, pageField, pageState, horizontal, readPage, writePosition, cancelPositionTravel] {
+            int64_t next = readPage(ctx.Read(pageField));
+            Reactive::Untrack([&] {
+                if (!pageState->lastPage) {
+                    pageState->lastPage = next;
+                    return 0;
+                }
+                int64_t delta = next - *pageState->lastPage;
+                pageState->lastPage = next;
+                if (delta == 0) return 0;
+                auto viewer = scroll->viewer.get();
+                if (!viewer || !viewer.IsLoaded()) return 0;
+                double viewport = horizontal ? viewer.ViewportWidth() : viewer.ViewportHeight();
+                double maxOffset = (std::max)(0.0, horizontal ? viewer.ScrollableWidth() : viewer.ScrollableHeight());
+                if (viewport <= 0.0 || maxOffset <= 0.0) return 0;
+                double currentOffset = horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
+                uint64_t nowMs = GetTickCount64();
+                double originOffset = currentOffset;
+                if (pageState->pendingOffset) {
+                    double lo = (std::min)(pageState->fromOffset, *pageState->pendingOffset) - 2.0;
+                    double hi = (std::max)(pageState->fromOffset, *pageState->pendingOffset) + 2.0;
+                    if (nowMs - pageState->pendingAt < 1000 && currentOffset >= lo && currentOffset <= hi) {
+                        originOffset = *pageState->pendingOffset;
+                    } else {
+                        pageState->pendingOffset.reset();
+                    }
+                }
+                auto spans = ScrollItemSpans(*scroll);
+                bool forward = delta > 0;
+                int64_t steps = delta < 0 ? -delta : delta;
+                double targetOffset = originOffset;
+                std::string targetKey;
+                for (int64_t step = 0; step < steps; ++step) {
+                    auto result = ScrollPageTarget(spans, targetOffset, viewport, maxOffset, forward);
+                    if (!result) break;
+                    targetOffset = result->first;
+                    targetKey = result->second;
+                }
+                if (std::abs(targetOffset - currentOffset) <= 0.5 && !pageState->pendingOffset) return 0;
+                if (cancelPositionTravel) cancelPositionTravel();
+                scroll->byCode = true;
+                if (!Reduced() && std::abs(targetOffset - currentOffset) > 1.0) {
+                    pageState->fromOffset = currentOffset;
+                    pageState->pendingOffset = targetOffset;
+                    pageState->pendingAt = nowMs;
+                } else {
+                    pageState->pendingOffset.reset();
+                }
+                if (horizontal) viewer.ChangeView(targetOffset, nullptr, nullptr, Reduced());
+                else viewer.ChangeView(nullptr, targetOffset, nullptr, Reduced());
+                if (writePosition && !targetKey.empty()) writePosition(targetKey);
+                return 0;
+            });
+        });
+    }
+    if (props.dragScroll) {
+        auto dragEnabled = props.dragScroll;
+        struct DragState {
+            bool down = false;
+            bool dragging = false;
+            uint32_t pointer = 0;
+            double startX = 0.0;
+            double startY = 0.0;
+            double lastX = 0.0;
+            double lastY = 0.0;
+            double startOffset = 0.0;
+            double velocity = 0.0;
+            uint64_t lastMs = 0;
+        };
+        auto drag = std::make_shared<DragState>();
+        auto live = std::make_shared<bool>(true);
+        auto weak = winrt::make_weak(scroller);
+        auto isExcludedSource = [](xaml::DependencyObject source, xaml::DependencyObject const& stopAt) -> bool {
+            for (auto node = source; node && node != stopAt; node = media::VisualTreeHelper::GetParent(node)) {
+                if (node.try_as<controls::Primitives::ScrollBar>() ||
+                    node.try_as<controls::TextBox>() ||
+                    node.try_as<controls::RichEditBox>() ||
+                    node.try_as<controls::PasswordBox>()) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto cancel = [drag, scroll, weak, setBrowsing] {
+            bool captured = drag->dragging;
+            drag->down = false;
+            drag->dragging = false;
+            drag->velocity = 0.0;
+            scroll->dragging = false;
+            if (captured) {
+                if (auto viewer = weak.get()) viewer.ReleasePointerCaptures();
+                if (setBrowsing) setBrowsing(false);
+            }
+        };
+        using PointerHandler = xaml::Input::PointerEventHandler;
+        auto move = [drag, live, weak, scroll, horizontal, pageState, setBrowsing, cancel](xaml::Input::PointerRoutedEventArgs const& args) {
+            if (!*live || !drag->down || args.Pointer().PointerId() != drag->pointer) return;
+            auto viewer = weak.get();
+            if (!viewer) { cancel(); return; }
+            auto pos = args.GetCurrentPoint(viewer).Position();
+            double dx = pos.X - drag->startX;
+            double dy = pos.Y - drag->startY;
+            double primary = horizontal ? dx : dy;
+            double cross = horizontal ? dy : dx;
+            if (!drag->dragging) {
+                if (std::abs(primary) <= 5.0 && std::abs(cross) <= 5.0) return;
+                if (std::abs(primary) <= std::abs(cross)) {
+                    drag->down = false;
+                    return;
+                }
+                CancelButtonCaptures(viewer);
+                if (!viewer.CapturePointer(args.Pointer())) { cancel(); return; }
+                drag->dragging = true;
+                scroll->dragging = true;
+                pageState->pendingOffset.reset();
+                drag->lastX = pos.X;
+                drag->lastY = pos.Y;
+                drag->lastMs = GetTickCount64();
+                drag->velocity = 0.0;
+                if (setBrowsing) setBrowsing(true);
+            }
+            args.Handled(true);
+            uint64_t nowMs = GetTickCount64();
+            double dt = nowMs > drag->lastMs ? static_cast<double>(nowMs - drag->lastMs) / 1000.0 : 0.0;
+            double stepDelta = horizontal ? (pos.X - drag->lastX) : (pos.Y - drag->lastY);
+            if (dt > 0.001 && dt < 0.25) {
+                double inst = -stepDelta / dt;
+                drag->velocity = drag->velocity * 0.6 + inst * 0.4;
+            } else if (dt >= 0.25) {
+                drag->velocity = 0.0;
+            }
+            drag->lastX = pos.X;
+            drag->lastY = pos.Y;
+            drag->lastMs = nowMs;
+            double room = (std::max)(0.0, horizontal ? viewer.ScrollableWidth() : viewer.ScrollableHeight());
+            double next = (std::clamp)(drag->startOffset - primary, 0.0, room);
+            scroll->byCode = false;
+            if (horizontal) viewer.ChangeView(next, nullptr, nullptr, true);
+            else viewer.ChangeView(nullptr, next, nullptr, true);
+        };
+        auto end = [drag, live, weak, scroll, horizontal, move, setBrowsing, snapSettle](xaml::Input::PointerRoutedEventArgs const& args) {
+            if (!*live || !drag->down || args.Pointer().PointerId() != drag->pointer) return;
+            bool wasDragging = drag->dragging;
+            if (wasDragging) move(args);
+            double velocity = drag->velocity;
+            uint64_t lastMs = drag->lastMs;
+            drag->down = false;
+            drag->dragging = false;
+            drag->velocity = 0.0;
+            scroll->dragging = false;
+            if (!wasDragging) return;
+            args.Handled(true);
+            auto viewer = weak.get();
+            if (viewer) viewer.ReleasePointerCapture(args.Pointer());
+            if (GetTickCount64() - lastMs > 120) velocity = 0.0;
+            bool animating = false;
+            if (viewer) {
+                if (snapSettle) {
+                    animating = snapSettle(velocity);
+                } else if (!Reduced() && std::abs(velocity) > 120.0) {
+                    double room = (std::max)(0.0, horizontal ? viewer.ScrollableWidth() : viewer.ScrollableHeight());
+                    double viewport = horizontal ? viewer.ViewportWidth() : viewer.ViewportHeight();
+                    double current = horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
+                    double coast = (std::clamp)(velocity * 0.18, -viewport * 0.9, viewport * 0.9);
+                    double target = (std::clamp)(current + coast, 0.0, room);
+                    if (std::abs(target - current) > 1.0) {
+                        scroll->byCode = false;
+                        if (horizontal) viewer.ChangeView(target, nullptr, nullptr, false);
+                        else viewer.ChangeView(nullptr, target, nullptr, false);
+                        animating = true;
+                    }
+                }
+            }
+            if (!animating && setBrowsing) setBrowsing(false);
+        };
+        scroller.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([drag, live, weak, ctx, dragEnabled, horizontal, isExcludedSource](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
+            if (!*live || drag->down) return;
+            if (args.Pointer().PointerDeviceType() != PointerKind::Mouse) return;
+            if (!Reactive::Untrack([&] { return R::Truthy(dragEnabled(ctx)); })) return;
+            auto viewer = weak.get();
+            if (!viewer) return;
+            double room = horizontal ? viewer.ScrollableWidth() : viewer.ScrollableHeight();
+            if (room <= 0.0) return;
+            auto point = args.GetCurrentPoint(viewer);
+            if (!point.Properties().IsLeftButtonPressed()) return;
+            if (isExcludedSource(args.OriginalSource().try_as<xaml::DependencyObject>(), viewer)) return;
+            drag->down = true;
+            drag->dragging = false;
+            drag->pointer = args.Pointer().PointerId();
+            drag->startX = point.Position().X;
+            drag->startY = point.Position().Y;
+            drag->lastX = point.Position().X;
+            drag->lastY = point.Position().Y;
+            drag->startOffset = horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
+            drag->velocity = 0.0;
+            drag->lastMs = GetTickCount64();
+        })), true);
+        scroller.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(PointerHandler([end](auto&&, auto const& args) { end(args); })), true);
+        scroller.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler([drag, cancel](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+            if (drag->down && args.Pointer().PointerId() == drag->pointer) cancel();
+        })), true);
+        scroller.PointerCaptureLost([drag, cancel, weak](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+            auto viewer = weak.get();
+            if (viewer && args.OriginalSource() == viewer && drag->down && args.Pointer().PointerId() == drag->pointer) cancel();
+        });
+        struct RootEvents {
+            winrt::weak_ref<xaml::UIElement> root;
+            PointerHandler moved{nullptr}, released{nullptr}, canceled{nullptr};
+            void Detach() {
+                if (auto element = root.get()) {
+                    element.RemoveHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(moved));
+                    element.RemoveHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(released));
+                    element.RemoveHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(canceled));
+                }
+                root = {};
+            }
+        };
+        auto events = std::make_shared<RootEvents>();
+        events->moved = PointerHandler([move](auto&&, auto const& args) { move(args); });
+        events->released = PointerHandler([end](auto&&, auto const& args) { end(args); });
+        events->canceled = PointerHandler([drag, cancel](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+            if (drag->down && args.Pointer().PointerId() == drag->pointer) cancel();
+        });
+        scroller.Loaded([events, weak, live](auto&&, auto&&) {
+            if (!*live) return;
+            events->Detach();
+            auto viewer = weak.get();
+            if (!viewer || !viewer.XamlRoot()) return;
+            auto root = viewer.XamlRoot().Content();
+            events->root = winrt::make_weak(root);
+            root.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(events->moved), true);
+            root.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(events->released), true);
+            root.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(events->canceled), true);
+        });
+        scroller.Unloaded([events, cancel](auto&&, auto&&) { events->Detach(); cancel(); });
+        Reactive::OnCleanup([events, cancel, live] { *live = false; events->Detach(); cancel(); });
+    }
 }
 
 // ---------------------------------------------------------------------------

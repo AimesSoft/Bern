@@ -138,6 +138,9 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "open_center",
             "anchor",
             "browsing",
+            "page",
+            "wheel",
+            "drag_scroll",
         ],
     ),
     ("Spacer", &[]),
@@ -3142,11 +3145,26 @@ pub fn app() -> b::AppDef {{
                     ),
                     None => "None".into(),
                 };
+                let page = match element.field("page") {
+                    Some(field) => format!(
+                        "Some({})",
+                        field_ref(self.session_index(&field.session), field.field)
+                    ),
+                    None => "None".into(),
+                };
+                let cross_wheel = element.keyword("wheel") == Some("cross");
+                let drag_scroll = match element.expr("drag_scroll") {
+                    Some(expr) => self.condition(expr),
+                    None => "false".into(),
+                };
                 if snap == "None"
                     && position.is_none()
                     && open_at == "None"
                     && open_center == "None"
                     && browsing == "None"
+                    && page == "None"
+                    && !cross_wheel
+                    && element.prop("drag_scroll").is_none()
                 {
                     // What follows scrolling inside measures itself against
                     // the view.
@@ -3157,7 +3175,7 @@ pub fn app() -> b::AppDef {{
                 } else {
                     // The rows of the first lists inside are its items.
                     format!(
-                        "{{ let items = b::scroll_key(c, {path}); let content = {{ let c = &c.in_scroll(Some(items.clone())).within_scroll(items, {horizontal}); {children} }}; b::scroll_view(c, {path}, b::ScrollProps {{ horizontal: {horizontal}, snap: b::Snap::{snap}, position: {}, open_at: {open_at}, open_center: {open_center}, arrival: {arrival}, anchor: {anchor}, browsing: {browsing} }}, content) }}",
+                        "{{ let items = b::scroll_key(c, {path}); let content = {{ let c = &c.in_scroll(Some(items.clone())).within_scroll(items, {horizontal}); {children} }}; b::scroll_view(c, {path}, b::ScrollProps {{ horizontal: {horizontal}, snap: b::Snap::{snap}, position: {}, open_at: {open_at}, open_center: {open_center}, arrival: {arrival}, anchor: {anchor}, browsing: {browsing}, page: {page}, cross_wheel: {cross_wheel}, drag_scroll: {drag_scroll} }}, content) }}",
                         match position {
                             Some(field) => format!(
                                 "Some({})",
@@ -5846,6 +5864,9 @@ pub fn app() -> b::AppDef {{
                         format!("b::session_push_str(c, {target}, {})", self.expr(value, at))
                     }
                     SessionOp::Pop => format!("b::session_pop(c, {target})"),
+                    SessionOp::Add { delta } => {
+                        format!("b::session_add(c, {target}, {})", self.expr(delta, at))
+                    }
                 }
             }
             Action::Window { op, window } => format!(

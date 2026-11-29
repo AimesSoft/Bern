@@ -4,8 +4,8 @@
 use super::values::swift_type;
 use super::{Ctx, Generator, Out, Platform};
 use crate::names::{double, member, string};
-use bern_ir::{Application, Element, Node, Prop};
-use bern_protocol::Type;
+use bern_ir::{Application, Element, ExprKind, Node, Prop};
+use bern_protocol::{Type, Value};
 
 impl Generator<'_> {
     /// A container's declared `width` and `height`.
@@ -633,6 +633,17 @@ impl Generator<'_> {
         let snap = element.keyword("snap");
         let position = self.field(element, "position");
         let browsing = self.field(element, "browsing");
+        let page = self.field(element, "page");
+        let wheel_cross = horizontal && element.keyword("wheel") == Some("cross");
+        let drag_scroll = element.expr("drag_scroll").filter(|expr| {
+            !matches!(
+                expr.kind,
+                ExprKind::Literal {
+                    value: Value::Bool(false)
+                }
+            )
+        });
+        let has_interaction = page.is_some() || wheel_cross || drag_scroll.is_some();
         // The scroll view's entrance moves what it scrolls, which
         // mounts with it: it runs on appear.
         let entrance = element
@@ -643,6 +654,9 @@ impl Generator<'_> {
             // A background inside the content can find its nearest native
             // scroll ancestor, including in nested scroll views. Group adds
             // no layout; probes of multiple children share one observer.
+            out.open("SwiftUI.Group {");
+        }
+        if has_interaction {
             out.open("SwiftUI.Group {");
         }
         // Where it opens centered: a mark at that fraction of the content,
@@ -669,20 +683,25 @@ impl Generator<'_> {
             _ => false,
         };
         let content_space = marks_top.then_some(".coordinateSpace(.named(bernScrollContentSpace))");
-        if snap.is_some() || position.is_some() {
-            // The items to rest on and to scroll to are those of
+        if snap.is_some() || position.is_some() || page.is_some() {
+            // The items to rest on, page across, and scroll to are those of
             // the layout inside.
             let content_ctx = Ctx {
                 snap_level: if snap.is_some() { 2 } else { 0 },
-                scroll_items: position.is_some(),
+                scroll_items: position.is_some() || page.is_some(),
                 ..ctx.clone()
             };
             out.open("SwiftUI.Group {");
             self.nodes(out, &element.children, &content_ctx);
             out.close("}");
-            out.line(".scrollTargetLayout()");
+            if snap.is_some() || position.is_some() {
+                out.line(".scrollTargetLayout()");
+            }
             if snap.is_some() {
                 out.line(".bernSnapContent()");
+            }
+            if position.is_some() || page.is_some() {
+                out.line(".coordinateSpace(.named(bernScrollContentOriginSpace))");
             }
             if let Some(entrance) = &entrance {
                 out.line(entrance);
@@ -710,11 +729,38 @@ impl Generator<'_> {
         if open_center.is_some() {
             out.close("}");
         }
+        if has_interaction {
+            out.close("}");
+            out.line(".bernScrollInteractionContent()");
+        }
         if browsing.is_some() {
             out.close("}");
             out.line(".bernScrollBrowsingContent()");
         }
         out.close("}");
+        if let Some(drag) = drag_scroll {
+            out.line(format!(
+                ".bernScrollDrag({}, axis: {axis})",
+                self.expr(drag)
+            ));
+        }
+        if wheel_cross {
+            out.line(".bernScrollWheelCross()");
+        }
+        if let Some(page) = &page {
+            out.line(format!(
+                ".bernScrollPage({page}, axis: {axis}, hasPosition: {})",
+                position.is_some()
+            ));
+        }
+        if has_interaction {
+            out.line(format!(
+                ".bernScrollInteraction(axis: {axis}, hasSnap: {}, hasPosition: {}, hasBrowsing: {})",
+                snap.is_some(),
+                position.is_some(),
+                browsing.is_some()
+            ));
+        }
         if marks_top {
             out.line(".bernScrollTopRoom()");
         }

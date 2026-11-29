@@ -62,7 +62,9 @@ pub use canvas::{
     Band, Canvas, CanvasProps, Op, PatternDef, SeriesOp, ShapeOp, Source, numbers, url,
 };
 pub use controls::{NativeControlActions, register_native};
-pub use ctx::{Ctx, Field, session_pop, session_push_str, session_set, session_toggle};
+pub use ctx::{
+    Ctx, Field, session_add, session_pop, session_push_str, session_set, session_toggle,
+};
 pub use features::{
     ContentButton, ContentButtonProps, Drop, DropProps, GestureProps, Inspector, InspectorProps,
     KeyShortcut, KeyShortcutProps, Pick, Pinch, Place, PlaceProps, PopoverButton,

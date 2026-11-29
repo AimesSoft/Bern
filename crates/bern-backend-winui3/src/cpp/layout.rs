@@ -467,6 +467,15 @@ impl Generator<'_> {
                     ("openCenter", self.len(element, "open_center")),
                     ("anchor", Self::number(element, "anchor")),
                     ("browsing", self.field(element, "browsing")),
+                    ("page", self.field(element, "page")),
+                    (
+                        "crossWheel",
+                        (element.keyword("wheel") == Some("cross")).then(|| "true".into()),
+                    ),
+                    (
+                        "dragScroll",
+                        element.expr("drag_scroll").map(|expr| self.getter(expr)),
+                    ),
                 ])
             ),
             &element.children,

@@ -622,21 +622,28 @@ fn missing_caption_insets_are_not_kept() {
     }
 }
 
-/// A view that only scrolls across leaves the mouse wheel to the page.
+/// A view that only scrolls across leaves the mouse wheel to the page,
+/// unless `wheel: cross` maps vertical wheel turns to horizontal scrolling.
 #[test]
 fn a_wheel_over_a_horizontal_view_scrolls_the_page() {
     let features = include_str!("../templates/cpp/bern_ui_features.inl");
     let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
     for part in [
         "struct WheelTarget : winrt::implements<WheelTarget, IInspectable>",
-        "inline void PassWheel(controls::ScrollViewer const& scroller)",
+        "inline void PassWheel(controls::ScrollViewer const& scroller, bool crossWheel = false)",
         "GetKeyState(VK_CONTROL) < 0",
         "if (properties.IsHorizontalMouseWheel()) return;",
+        "if (crossWheel && viewer.ScrollableWidth() > 0) {",
         "winrt::get_self<WheelHook>(resources.Lookup(wheelKey))",
-        "if (horizontal) PassWheel(scroller);",
+        "if (!page) return;",
+        "if (horizontal) PassWheel(scroller, props.crossWheel);",
     ] {
         assert!(features.contains(part), "{part}");
     }
+    assert!(
+        !features.contains("if (viewer.ScrollableWidth() > 0) args.Handled(true);"),
+        "PassWheel must not swallow wheel events when no outer vertical ScrollViewer can scroll"
+    );
     assert!(widgets.contains("auto hook = winrt::make_self<WheelHook>();"));
 }
 
@@ -4030,4 +4037,70 @@ fn split_pane_fills_both_axes_and_area_wraps_for_refill() {
         widgets_inl.contains("controls::CheckBox check;\n        if (text && !props.labelHidden) check.Content(TextOf(text));\n        check.MinWidth(0);"),
         "CheckBox must unconditionally clear WinUI's 120px MinWidth"
     );
+}
+
+/// `ScrollView` passes `page`, `wheel: cross`, and `drag_scroll` (both literal
+/// and dynamic boolean bindings) into `ScrollProps`.
+#[test]
+fn scroll_view_generates_page_cross_wheel_and_drag_scroll() {
+    let ui = r#"
+use bern::prelude::*;
+use inline_app_protocol::inline_app;
+
+#[bern::session]
+pub struct Shelf {
+    pub page: i64,
+    pub drag: bool,
+    pub browsing: bool,
+}
+
+#[component]
+pub fn app(app: inline_app::Client, windows: AppWindows, #[session] shelf: Shelf) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Shelf" }, initial: open) {
+                Column {
+                    ScrollView(axis: horizontal, page: shelf.page, wheel: cross, drag_scroll: true, browsing: shelf.browsing) {
+                        Row(gap: 12) {
+                            Text(content: tr! { "en" => "Item" })
+                        }
+                    }
+                    ScrollView(axis: horizontal, wheel: axis, drag_scroll: shelf.drag) {
+                        Row(gap: 12) {
+                            Text(content: tr! { "en" => "Item" })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let (problems, files) = generate_inline("scroll-props", ui, "", &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let generated = generated_text(&files, "app/app_ui.inl");
+    for expected in [
+        ".browsing = Field{0, 2}, .page = Field{0, 0}, .crossWheel = true, .dragScroll = [](Ctx const& c) { return Value::Bool(true); }",
+        ".dragScroll = [](Ctx const& c) { return c.Session(0, 1); }",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "WinUI 3 ScrollView lacks `{expected}`:\n{generated}"
+        );
+    }
+
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    for part in [
+        "std::optional<Field> page;",
+        "bool crossWheel = false;",
+        "Get dragScroll;",
+        "ScrollPageTarget(",
+        "ScrollItemSpans(*scroll)",
+        "scroll->tracksItems = props.snap || props.position.has_value() || props.page.has_value();",
+        "CancelButtonCaptures(viewer);",
+        "node.try_as<controls::Primitives::ScrollBar>()",
+        "node.try_as<controls::RichEditBox>()",
+    ] {
+        assert!(features.contains(part), "WinUI 3 template lacks `{part}`");
+    }
 }

@@ -80,6 +80,15 @@ impl SessionField<bool> {
     }
 }
 
+impl SessionField<i64> {
+    /// An action that adds to an integer draft field:
+    /// `=> draft.page.add(1)` or `=> draft.page.add(-1)`.
+    #[allow(unused_variables)]
+    pub fn add(&self, delta: impl SessionValue<i64>) -> CommandRef {
+        CommandRef::declared()
+    }
+}
+
 impl SessionField<String> {
     /// An action that adds text after the draft, as a key of an on-screen
     /// keyboard types it: `=> draft.query.push_str("A")`.

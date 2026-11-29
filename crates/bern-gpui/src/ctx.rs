@@ -895,3 +895,16 @@ pub fn session_pop(c: &Ctx, field: Field) {
     value.pop();
     c.write(field, Value::Text(value));
 }
+
+/// `draft.field.add(delta)` on an `i64`.
+pub fn session_add(c: &Ctx, field: Field, delta: Value) {
+    let current = match c.read(field) {
+        Value::Int(value) => value,
+        _ => 0,
+    };
+    let delta = match delta {
+        Value::Int(value) => value,
+        _ => 0,
+    };
+    c.write(field, Value::Int(current.wrapping_add(delta)));
+}

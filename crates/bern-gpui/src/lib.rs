@@ -89,7 +89,8 @@ pub use controls::{
     switch, text_input, text_input_controlled,
 };
 pub use ctx::{
-    Act, Ctx, Field, Model, act, session_pop, session_push_str, session_set, session_toggle,
+    Act, Ctx, Field, Model, act, session_add, session_pop, session_push_str, session_set,
+    session_toggle,
 };
 pub use extra::{
     AlertActionSpec, AvatarProps, BannerProps, BottomSheetProps, DatePickerProps, NumberInputProps,
