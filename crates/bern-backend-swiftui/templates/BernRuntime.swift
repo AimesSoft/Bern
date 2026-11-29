@@ -4652,6 +4652,9 @@ struct BernControlledColorPicker: View {
     let value: Double
     let label: String
     let labelHidden: Bool
+    var width: CGFloat? = nil
+    var height: CGFloat? = nil
+    var corner: CGFloat? = nil
     let commit: (Double) -> Void
 
     private static func clampRgb(_ raw: Double) -> Int {
@@ -4691,9 +4694,20 @@ struct BernControlledColorPicker: View {
         )
     }
 
+    @ViewBuilder
     var body: some View {
-        SwiftUI.ColorPicker(label, selection: colorBinding, supportsOpacity: false)
+        let base = SwiftUI.ColorPicker(label, selection: colorBinding, supportsOpacity: false)
             .modifier(BernSliderLabelHidden(hidden: labelHidden))
+        if width != nil || height != nil || corner != nil {
+            let sized = base.frame(width: width, height: height)
+            if let corner {
+                sized.clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            } else {
+                sized
+            }
+        } else {
+            base
+        }
     }
 }
 #endif

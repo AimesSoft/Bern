@@ -1264,6 +1264,9 @@ fun BernColorPicker(
     value: Long,
     onChange: (Long) -> Unit,
     labelHidden: Boolean = false,
+    swatchWidth: Float? = null,
+    swatchHeight: Float? = null,
+    swatchCorner: Float? = null,
     modifier: Modifier = Modifier,
 ) {
     val rgb = value.coerceIn(0L, 0xFFFFFFL).toInt()
@@ -1273,22 +1276,24 @@ fun BernColorPicker(
     var b by remember(rgb) { mutableStateOf((rgb and 0xFF).toFloat()) }
     val swatches = remember { intArrayOf(0xFFFFFF, 0xFFE066, 0xFF6B8B, 0x7ED6DF, 0xA3CB38, 0xD980FA, 0xFFA502, 0x70A1FF) }
     val picked = ((r.toInt().coerceIn(0, 255) shl 16) or (g.toInt().coerceIn(0, 255) shl 8) or b.toInt().coerceIn(0, 255))
-    Column(modifier = modifier.fillMaxWidth()) {
+    val compact = swatchWidth != null || swatchHeight != null
+    val w = (swatchWidth ?: swatchHeight ?: 40f).dp
+    val h = (swatchHeight ?: swatchWidth ?: 24f).dp
+    val c = (swatchCorner ?: if (compact) 2f else 6f).dp
+    Column(modifier = if (compact && labelHidden) modifier else modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { open = !open }
-                .padding(vertical = 8.dp),
+            modifier = (if (compact && labelHidden) Modifier else Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                .clickable { open = !open },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!labelHidden) {
                 Text(label, modifier = Modifier.weight(1f))
-            } else {
+            } else if (!compact) {
                 Spacer(Modifier.weight(1f))
             }
             androidx.compose.material3.Surface(
-                modifier = Modifier.size(width = 40.dp, height = 24.dp),
-                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.size(width = w, height = h),
+                shape = RoundedCornerShape(c),
                 color = Color((0xFF shl 24) or (if (open) picked else rgb)),
                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {}

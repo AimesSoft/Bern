@@ -336,6 +336,9 @@ impl Generator<'_> {
                 "labelHidden",
                 (element.keyword("label_hidden") == Some("true")).then(|| "true".to_string()),
             ),
+            ("width", Self::number(element, "width")),
+            ("height", Self::number(element, "height")),
+            ("corner", Self::number(element, "corner")),
         ]);
         out.line(format!("B::ColorPicker(p, c, {});", designated(&fields)));
     }

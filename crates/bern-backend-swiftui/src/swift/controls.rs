@@ -1016,6 +1016,16 @@ impl Generator<'_> {
     pub(super) fn color_picker(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
         let label = self.text_prop(element, "label").unwrap_or_default();
         let label_hidden = element.keyword("label_hidden") == Some("true");
+        let mut size_args = String::new();
+        if let Some(width) = element.number("width") {
+            size_args.push_str(&format!(", width: {}", double(width)));
+        }
+        if let Some(height) = element.number("height") {
+            size_args.push_str(&format!(", height: {}", double(height)));
+        }
+        if let Some(corner) = element.number("corner") {
+            size_args.push_str(&format!(", corner: {}", double(corner)));
+        }
         if let Some(current) = element.expr("current") {
             let (value, _, commit) = self.control_value(element, "current");
             let value = if current.ty == Type::Int {
@@ -1024,7 +1034,7 @@ impl Generator<'_> {
                 value
             };
             out.line(format!(
-                "BernControlledColorPicker(value: {value}, label: {label}, labelHidden: {label_hidden}, commit: {commit})"
+                "BernControlledColorPicker(value: {value}, label: {label}, labelHidden: {label_hidden}{size_args}, commit: {commit})"
             ));
             out.line(format!(
                 ".bernControl({}, role: \"color_picker\", label: {label}, actions: BernControlActions(setNumber: {commit}, value: {{ BernText.text({value}) }}))",
@@ -1059,7 +1069,7 @@ impl Generator<'_> {
             format!("{field} = value")
         };
         out.line(format!(
-            "BernControlledColorPicker(value: {read}, label: {label}, labelHidden: {label_hidden}) {{ next in {assign_next}; {commit} }}"
+            "BernControlledColorPicker(value: {read}, label: {label}, labelHidden: {label_hidden}{size_args}) {{ next in {assign_next}; {commit} }}"
         ));
         out.line(format!(
             ".bernControl({}, role: \"color_picker\", label: {label}, actions: BernControlActions(setNumber: {{ value in {assign_value}; {commit} }}, value: {{ BernText.text({field}) }}))",

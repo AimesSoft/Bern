@@ -1837,10 +1837,13 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 opt("label_hidden", PropKind::Flag),
                 opt("value", PropKind::NumberField),
                 opt("current", PropKind::NumberValue),
+                opt("width", PropKind::Number),
+                opt("height", PropKind::Number),
+                opt("corner", PropKind::Number),
                 FEATURE,
             ],
             Children::None,
-            "24-bit sRGB color (`0xRRGGBB`) previewed in the session or driven by engine state; the action runs when chosen",
+            "24-bit sRGB color (`0xRRGGBB`) previewed in the session or driven by engine state; the action runs when chosen; optional `width`, `height` and `corner` customize the swatch size and corner radius",
         )
     },
     ComponentSpec {

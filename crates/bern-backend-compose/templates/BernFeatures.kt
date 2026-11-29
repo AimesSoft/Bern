@@ -185,6 +185,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -236,7 +237,14 @@ fun BernScheme(dark: Boolean, content: @Composable () -> Unit) {
         LocalContext.current, androidx.compose.ui.platform.LocalConfiguration.current, dark, BernThemeState.accent,
     )
     CompositionLocalProvider(LocalBernDark provides dark) {
-        MaterialTheme(colorScheme = colors, content = content)
+        MaterialTheme(colorScheme = colors) {
+            CompositionLocalProvider(
+                LocalTextStyle provides LocalTextStyle.current.copy(
+                    localeList = androidx.compose.ui.text.intl.LocaleList(BernLanguage.current),
+                ),
+                content = content,
+            )
+        }
     }
 }
 
@@ -351,7 +359,14 @@ fun BernTint(role: String, content: @Composable () -> Unit) {
         secondary = tint, onSecondary = foreground,
         secondaryContainer = tint, onSecondaryContainer = foreground,
         tertiary = tint, onTertiary = foreground,
-    ), content = content)
+    )) {
+        CompositionLocalProvider(
+            LocalTextStyle provides LocalTextStyle.current.copy(
+                localeList = androidx.compose.ui.text.intl.LocaleList(BernLanguage.current),
+            ),
+            content = content,
+        )
+    }
 }
 
 /// The `WindowSet`'s accent and appearance, applied to every window.

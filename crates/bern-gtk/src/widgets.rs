@@ -1769,6 +1769,9 @@ pub struct ColorPickerProps {
     pub label: Option<Str>,
     pub model: Option<Model>,
     pub label_hidden: bool,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub corner: Option<f64>,
 }
 
 #[allow(non_snake_case)]
@@ -1779,6 +1782,54 @@ pub fn ColorPicker(p: &Parent, ctx: &Ctx, props: ColorPickerProps, commit: Optio
     let dialog = gtk::ColorDialog::new();
     dialog.set_with_alpha(false);
     let button = gtk::ColorDialogButton::new(Some(dialog));
+    let compact = props.width.is_some() || props.height.is_some();
+    if compact || props.corner.is_some() {
+        let w = props
+            .width
+            .or(props.height)
+            .map(|v| v.max(1.0).round() as i32);
+        let h = props
+            .height
+            .or(props.width)
+            .map(|v| v.max(1.0).round() as i32);
+        if compact {
+            button.set_size_request(w.unwrap_or(-1), h.unwrap_or(-1));
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let css_id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("bern-color-picker-{css_id}");
+        button.set_widget_name(&name);
+        if let Some(display) = gtk::gdk::Display::default() {
+            let mut css = String::new();
+            let radius = props
+                .corner
+                .unwrap_or(if compact { 2.0 } else { 6.0 })
+                .max(0.0);
+            if compact {
+                let mw = w.unwrap_or(0);
+                let mh = h.unwrap_or(0);
+                css.push_str(&format!(
+                    "#{name} button {{ min-width: {mw}px; min-height: {mh}px; padding: 0; border-radius: {radius}px; }}\n\
+                     #{name} colorswatch {{ min-width: {mw}px; min-height: {mh}px; border-radius: {radius}px; }}\n"
+                ));
+            } else {
+                css.push_str(&format!(
+                    "#{name} button, #{name} colorswatch {{ border-radius: {radius}px; }}\n"
+                ));
+            }
+            let provider = gtk::CssProvider::new();
+            provider.load_from_string(&css);
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+            );
+            let cleanup = provider.clone();
+            on_cleanup(move || {
+                gtk::style_context_remove_provider_for_display(&display, &cleanup);
+            });
+        }
+    }
     let shown_label = (!props.label_hidden).then(|| label.clone()).flatten();
     let control = beside(shown_label, &button);
     if props.label_hidden

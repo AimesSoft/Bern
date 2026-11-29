@@ -662,6 +662,7 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
     auto root = win->root;
     controls::ContentDialog dialog;
     if (auto style = Styles::Named(L"DefaultContentDialogStyle")) dialog.Style(style);
+    dialog.Language(Wide(bern::Text::PeekLanguage()));
     auto resources = dialog.Resources();
     resources.Insert(winrt::box_value(L"ContentDialogPadding"), winrt::box_value(xaml::Thickness{0, 0, 0, 0}));
     resources.Insert(winrt::box_value(L"ContentDialogMinWidth"), winrt::box_value(0.0));
@@ -724,7 +725,18 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
         }
     };
     applyAppearance();
-    dialog.Language(root.Language());
+    Reactive::Run([weak = winrt::make_weak(dialog)] {
+        auto tag = Wide(bern::Text::Language());
+        Reactive::Untrack([&] {
+            if (auto d = weak.get()) {
+                d.Language(tag);
+                Host::Post([weak, tag] {
+                    if (auto d = weak.get()) ApplyLanguageToTree(d, tag);
+                });
+            }
+            return 0;
+        });
+    });
     auto themeToken = root.ActualThemeChanged([applyAppearance](auto&&, auto&&) { applyAppearance(); });
     auto closing = std::make_shared<bool>(false);
     auto dismiss = Run(ctx, props.dismiss);
@@ -816,6 +828,7 @@ inline void Alert(Parent const&, Ctx const& ctx, AlertProps props) {
     auto root = ctx.win->root;
     controls::ContentDialog dialog;
     if (auto style = Styles::Named(L"DefaultContentDialogStyle")) dialog.Style(style);
+    dialog.Language(Wide(bern::Text::PeekLanguage()));
     auto title = Bound(ctx, props.title);
     auto message = Bound(ctx, props.message);
     if (title) Reactive::Run([dialog, title] { dialog.Title(winrt::box_value(title())); });
@@ -922,7 +935,18 @@ inline void Alert(Parent const&, Ctx const& ctx, AlertProps props) {
     }
 
     dialog.RequestedTheme(root.ActualTheme());
-    dialog.Language(root.Language());
+    Reactive::Run([weak = winrt::make_weak(dialog)] {
+        auto tag = Wide(bern::Text::Language());
+        Reactive::Untrack([&] {
+            if (auto d = weak.get()) {
+                d.Language(tag);
+                Host::Post([weak, tag] {
+                    if (auto d = weak.get()) ApplyLanguageToTree(d, tag);
+                });
+            }
+            return 0;
+        });
+    });
     auto themeToken = root.ActualThemeChanged([weak = winrt::make_weak(dialog)](xaml::FrameworkElement const& sender, auto&&) {
         if (auto d = weak.get()) d.RequestedTheme(sender.ActualTheme());
     });

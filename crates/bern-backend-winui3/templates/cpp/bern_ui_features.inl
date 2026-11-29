@@ -2283,11 +2283,13 @@ inline void HoldKeys(Ctx const& ctx, char const* keys, std::function<bool()> isE
         else if (tapped && !shortcutRecording && isEnabled()) tapped();
         args.Handled(true);
     });
-    // The same boxed handlers go in and come out again.
+    // The same boxed handlers go in and come out again. Use tunneling preview
+    // events so focused buttons do not swallow Space before `HoldKeys` sees it
+    // (text editors remain guarded by `inText()`).
     auto downBox = winrt::box_value(down);
     auto upBox = winrt::box_value(up);
-    root.AddHandler(xaml::UIElement::KeyDownEvent(), downBox, true);
-    root.AddHandler(xaml::UIElement::KeyUpEvent(), upBox, true);
+    root.AddHandler(xaml::UIElement::PreviewKeyDownEvent(), downBox, true);
+    root.AddHandler(xaml::UIElement::PreviewKeyUpEvent(), upBox, true);
     // Focus leaving the window (WM_ACTIVATE or LosingFocus) releases any hold.
     auto lost = root.LosingFocus([release](auto&&, xaml::Input::LosingFocusEventArgs const& args) {
         if (!args.NewFocusedElement()) release();
@@ -2309,8 +2311,8 @@ inline void HoldKeys(Ctx const& ctx, char const* keys, std::function<bool()> isE
         if (!alive.expired()) std::erase(win->onDeactivate, deactivateCb);
         auto root = weakRoot.get();
         if (!root) return;
-        root.RemoveHandler(xaml::UIElement::KeyDownEvent(), downBox);
-        root.RemoveHandler(xaml::UIElement::KeyUpEvent(), upBox);
+        root.RemoveHandler(xaml::UIElement::PreviewKeyDownEvent(), downBox);
+        root.RemoveHandler(xaml::UIElement::PreviewKeyUpEvent(), upBox);
         root.LosingFocus(lost);
     });
 }
