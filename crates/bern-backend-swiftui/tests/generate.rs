@@ -3502,6 +3502,13 @@ pub fn main_view(app: player_proto::Client, #[session] draft: Draft) -> impl Vie
                     NativeAction(id: ping, label: tr! { "en" => "Ping" }) => app.toggle()
                 }
             }
+            Tooltip(content: tr! { "en" => "Toggle" }) {
+                if app.enabled {
+                    IconButton(id: toggle_on, icon: "play.fill", label: tr! { "en" => "On" }) => app.toggle()
+                } else {
+                    IconButton(id: toggle_off, icon: "pause.fill", label: tr! { "en" => "Off" }) => app.toggle()
+                }
+            }
         }
     }
 }

@@ -1084,12 +1084,15 @@ impl Generator<'_> {
             Some(Prop::Expr { expr }) => Some(self.expr(expr)),
             _ => None,
         };
-        if let Some(child) = element.children.first() {
-            self.node(out, child, ctx);
-            match keys {
-                Some(keys) => out.line(format!(".bernTooltip({content}, keys: {keys})")),
-                None => out.line(format!(".bernTooltip({content})")),
-            }
+        if element.children.is_empty() {
+            return;
+        }
+        out.open("SwiftUI.Group {");
+        self.nodes(out, &element.children, ctx);
+        out.close("}");
+        match keys {
+            Some(keys) => out.line(format!(".bernTooltip({content}, keys: {keys})")),
+            None => out.line(format!(".bernTooltip({content})")),
         }
     }
 
