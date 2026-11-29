@@ -1425,8 +1425,10 @@ inline void PointerEvents(Parent const& p, Ctx const& ctx, PointerEventsProps pr
                     hover();
                     return;
                 }
-                auto el = sender.try_as<xaml::UIElement>();
-                auto queue = el ? el.DispatcherQueue() : nullptr;
+                dispatching::DispatcherQueue queue{ nullptr };
+#if BERN_WINUI
+                if (auto el = sender.try_as<xaml::UIElement>()) queue = el.DispatcherQueue();
+#endif
                 if (!queue) queue = dispatching::DispatcherQueue::GetForCurrentThread();
                 if (!queue) return;
                 auto t = queue.CreateTimer();
