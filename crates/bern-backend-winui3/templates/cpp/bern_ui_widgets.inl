@@ -99,9 +99,55 @@ inline std::function<void()> Run(Ctx const& ctx, Act const& action) {
     return [ctx, action] { action(ctx); };
 }
 
+/// Propagate `tag` through `node` and its visual descendants so DirectWrite
+/// re-runs `IDWriteFontFallback` for CJK glyphs when the language switches at
+/// runtime (setting `Language` on the root alone does not invalidate cached
+/// text layouts of already-realized `TextBlock`s).
+inline void ApplyLanguageToTree(xaml::DependencyObject const& node, winrt::hstring const& tag) {
+    if (!node) return;
+    if (auto fe = node.try_as<xaml::FrameworkElement>()) {
+        if (fe.Language() != tag) fe.Language(tag);
+    }
+    if (auto tb = node.try_as<controls::TextBlock>()) {
+        tb.Language(tag);
+        auto inlines = tb.Inlines();
+        uint32_t inlineCount = inlines.Size();
+        bool plainText = inlineCount == 0 || (inlineCount == 1 && static_cast<bool>(inlines.GetAt(0).try_as<xaml::Documents::Run>()));
+        if (!plainText) {
+            for (uint32_t i = 0; i < inlineCount; ++i) {
+                if (auto te = inlines.GetAt(i).try_as<xaml::Documents::TextElement>()) te.Language(tag);
+            }
+            tb.InvalidateMeasure();
+        } else {
+            auto s = tb.Text();
+            if (!s.empty()) {
+                tb.Text(L"");
+                tb.Text(s);
+            }
+        }
+    } else if (auto rtb = node.try_as<controls::RichTextBlock>()) {
+        rtb.Language(tag);
+    } else if (auto box = node.try_as<controls::TextBox>()) {
+        box.Language(tag);
+    } else if (auto pw = node.try_as<controls::PasswordBox>()) {
+        pw.Language(tag);
+    } else if (auto reb = node.try_as<controls::RichEditBox>()) {
+        reb.Language(tag);
+    }
+    int32_t count = media::VisualTreeHelper::GetChildrenCount(node);
+    for (int32_t i = 0; i < count; ++i) ApplyLanguageToTree(media::VisualTreeHelper::GetChild(node, i), tag);
+}
+
 inline void BindText(controls::TextBlock const& block, TextFn const& text) {
     if (!text) return;
-    Reactive::Run([block, text] { block.Text(text()); });
+    Reactive::Run([block, text] {
+        auto lang = Wide(bern::Text::Language());
+        auto value = text();
+        bool langChanged = block.Language() != lang;
+        if (langChanged) block.Language(lang);
+        if (langChanged && block.Text() == value && !value.empty()) block.Text(L"");
+        block.Text(value);
+    });
 }
 
 inline void BindName(xaml::UIElement const& element, TextFn const& text) {
@@ -1587,10 +1633,10 @@ inline ButtonRun RunOf(Ctx const& ctx, std::optional<Field> pick, char const* fi
 /// padding and size; its scale, offset, opacity and shadow on `moving`.
 inline void StyleButton(controls::Button const& button, xaml::UIElement const& moving, StyleDef const* style, std::shared_ptr<ShadowImage> shadow = nullptr,
     std::shared_ptr<ContentShadow> cast = nullptr, std::shared_ptr<ShadowedIconState> selfShadowedIcon = nullptr,
-    Paint defaultIconForeground = Paint{"icon.primary"}) {
+    Paint defaultIconForeground = Paint{"icon.primary"}, bool accent = false) {
     if (!style) return;
     if (style->draws) {
-        auto resources = ButtonResources(*style, L"Button");
+        auto resources = ButtonResources(*style, accent ? L"AccentButton" : L"Button");
         if (!resources.empty()) Styles::Restyle(button, ThemedXaml(resources));
     }
     if (style->corner) button.CornerRadius(xaml::CornerRadius{*style->corner, *style->corner, *style->corner, *style->corner});
@@ -1748,8 +1794,12 @@ inline void Button(Parent const& p, Ctx const& ctx, ButtonProps props) {
     button.Content(Content(text, props.icon));
     std::string_view prominence = props.prominence ? props.prominence : "";
     std::string_view role = props.role ? props.role : "";
+    bool accentStyle = false;
     if (prominence == "prominent") {
-        if (auto accent = Styles::Named(L"AccentButtonStyle")) button.Style(accent);
+        if (auto accent = Styles::Named(L"AccentButtonStyle")) {
+            button.Style(accent);
+            accentStyle = true;
+        }
     } else if (prominence == "plain") {
         Styles::MakeSubtle(button);
     } else if (role == "destructive") {
@@ -1775,7 +1825,7 @@ inline void Button(Parent const& p, Ctx const& ctx, ButtonProps props) {
         std::shared_ptr<ShadowImage> shadow;
         std::shared_ptr<ContentShadow> cast;
         auto wrapper = Shadowed(button, props.style, shadow, cast);
-        StyleButton(button, wrapper, props.style, shadow, cast);
+        StyleButton(button, wrapper, props.style, shadow, cast, nullptr, Paint{"icon.primary"}, accentStyle);
         shown = wrapper;
     }
     if (p.isList && !ctx.toolbar) p.Add(Card(shown));
@@ -1803,9 +1853,13 @@ inline void ContentButton(Parent const& p, Ctx const& ctx, ButtonProps props, Bu
     // A capsule is the platform's button around the content, as it is
     // around a label; otherwise the content is all there is.
     bool framed = props.shape && props.shape->capsule;
+    bool accentStyle = false;
     if (framed) {
         if (std::string_view(props.prominence ? props.prominence : "") == "prominent")
-            if (auto accent = Styles::Named(L"AccentButtonStyle")) button.Style(accent);
+            if (auto accent = Styles::Named(L"AccentButtonStyle")) {
+                button.Style(accent);
+                accentStyle = true;
+            }
     } else {
         // No frame: no border either, so the content and a style's padding
         // give its size, as on the other platforms.
@@ -1848,7 +1902,7 @@ inline void ContentButton(Parent const& p, Ctx const& ctx, ButtonProps props, Bu
         std::shared_ptr<ShadowImage> shadow;
         std::shared_ptr<ContentShadow> cast;
         auto wrapper = Shadowed(button, props.style, shadow, cast);
-        StyleButton(button, wrapper, props.style, shadow, cast);
+        StyleButton(button, wrapper, props.style, shadow, cast, nullptr, Paint{"icon.primary"}, accentStyle);
         // A border the style draws stands inside its padding.
         if (!framed)
             if (double width = BorderWidth(*props.style); width > 0) {
@@ -1990,8 +2044,12 @@ inline void IconButton(Parent const& p, Ctx const& ctx, IconButtonProps props) {
         ? IconGlyph(ctx, props)
         : xaml::FrameworkElement(Icons::Icon(props.icon, props.iconSize.value_or(16)));
     button.Content(selfShadowedIcon ? glyph : Colored(glyph, props.color));
+    bool accentStyle = false;
     if (accent) {
-        if (auto style = Styles::Named(L"AccentButtonStyle")) button.Style(style);
+        if (auto style = Styles::Named(L"AccentButtonStyle")) {
+            button.Style(style);
+            accentStyle = true;
+        }
     } else if (plain || !drawsSurface) {
         Styles::MakeSubtle(button);
     }
@@ -2039,7 +2097,7 @@ inline void IconButton(Parent const& p, Ctx const& ctx, IconButtonProps props) {
         std::shared_ptr<ShadowImage> shadow;
         std::shared_ptr<ContentShadow> cast;
         auto wrapper = (ownSelfShadow && selfShadowedIcon) ? Wrap(button) : Shadowed(button, props.style, shadow, cast);
-        StyleButton(button, wrapper, props.style, shadow, cast, selfShadowedIcon, baseFg);
+        StyleButton(button, wrapper, props.style, shadow, cast, selfShadowedIcon, baseFg, accentStyle);
         // The style's size is the square's, not a text button's padding.
         if (!sized && props.style->size && !props.style->padding) button.Padding(xaml::Thickness{0, 0, 0, 0});
         shown = wrapper;
@@ -2683,11 +2741,22 @@ inline void AttachSearchResults(controls::AutoSuggestBox const& box, Ctx const& 
     Reactive::OnCleanup([flyout] { flyout.Hide(); });
 }
 
+inline void ApplyMenuItemsLanguage(winrt::Windows::Foundation::Collections::IVector<controls::MenuFlyoutItemBase> const& items, winrt::hstring const& tag) {
+    for (auto const& item : items) {
+        if (item.Language() != tag) item.Language(tag);
+        if (auto sub = item.try_as<controls::MenuFlyoutSubItem>()) ApplyMenuItemsLanguage(sub.Items(), tag);
+    }
+}
+
 /// A menu in the appearance of the region it opens from (a player's dark
 /// bar), as a context menu there is: that appearance's text and, where the
 /// system has it, its frosted glass. Without an appearance of its own the
 /// menu keeps the window's.
 inline void ThemeMenu(controls::MenuFlyout const& flyout, std::string const& appearance) {
+    ApplyMenuItemsLanguage(flyout.Items(), Wide(bern::Text::PeekLanguage()));
+    flyout.Opening([weak = winrt::make_weak(flyout)](auto&&, auto&&) {
+        if (auto menu = weak.get()) ApplyMenuItemsLanguage(menu.Items(), Wide(bern::Text::PeekLanguage()));
+    });
     if (appearance.empty()) return;
 #if BERN_WINUI
     bool dark = appearance == "dark";
@@ -2944,7 +3013,7 @@ inline void Slider(Parent const& p, Ctx const& ctx, SliderProps props) {
         slider.HorizontalAlignment(xaml::HorizontalAlignment::Center);
         slider.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     } else {
-        slider.MinWidth(props.labelHidden ? 80 : 200);
+        slider.MinWidth(props.labelHidden ? 48 : 200);
         slider.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     }
     auto run = Run(ctx, props.commit);
@@ -3093,6 +3162,9 @@ struct ColorPickerProps {
     std::function<void(Ctx const&, Value const&)> change;
     Act commit;
     bool labelHidden = false;
+    double width = 0;
+    double height = 0;
+    double corner = -1;
 };
 
 /// A 24-bit sRGB color (`0xRRGGBB`) swatch button whose flyout hosts the
@@ -3130,20 +3202,43 @@ inline void ColorPicker(Parent const& p, Ctx const& ctx, ColorPickerProps props)
     };
 
     controls::Button button;
-    button.Width(44);
-    button.Height(26);
-    button.Padding(xaml::Thickness{3, 3, 3, 3});
-    button.CornerRadius(xaml::CornerRadius{6, 6, 6, 6});
+    controls::Border swatch;
+    bool compact = props.width > 0 || props.height > 0;
+    if (compact) {
+        double w = props.width > 0 ? props.width : (props.height > 0 ? props.height : 44.0);
+        double h = props.height > 0 ? props.height : (props.width > 0 ? props.width : 26.0);
+        double outerCorner = props.corner >= 0 ? props.corner : 2.0;
+        double innerCorner = props.corner >= 0 ? props.corner : 1.0;
+        button.Width(w);
+        button.Height(h);
+        button.MinWidth(0);
+        button.MinHeight(0);
+        button.Padding(xaml::Thickness{0, 0, 0, 0});
+        button.CornerRadius(xaml::CornerRadius{outerCorner, outerCorner, outerCorner, outerCorner});
+        button.BorderThickness(xaml::Thickness{1, 1, 1, 1});
+        button.BorderBrush(media::SolidColorBrush(winrt::Windows::UI::Color{180, 0, 0, 0}));
+        swatch.MinWidth(0);
+        swatch.MinHeight(0);
+        swatch.CornerRadius(xaml::CornerRadius{innerCorner, innerCorner, innerCorner, innerCorner});
+        swatch.BorderThickness(xaml::Thickness{1, 1, 1, 1});
+        swatch.BorderBrush(media::SolidColorBrush(winrt::Windows::UI::Color{72, 255, 255, 255}));
+    } else {
+        double outerCorner = props.corner >= 0 ? props.corner : 6.0;
+        double innerCorner = props.corner >= 0 ? (std::max)(0.0, props.corner - 2.0) : 3.0;
+        button.Width(44);
+        button.Height(26);
+        button.Padding(xaml::Thickness{3, 3, 3, 3});
+        button.CornerRadius(xaml::CornerRadius{outerCorner, outerCorner, outerCorner, outerCorner});
+        swatch.MinWidth(36);
+        swatch.MinHeight(18);
+        swatch.CornerRadius(xaml::CornerRadius{innerCorner, innerCorner, innerCorner, innerCorner});
+        swatch.BorderThickness(xaml::Thickness{1, 1, 1, 1});
+        swatch.BorderBrush(media::SolidColorBrush(winrt::Windows::UI::Color{48, 128, 128, 128}));
+    }
     button.HorizontalContentAlignment(xaml::HorizontalAlignment::Stretch);
     button.VerticalContentAlignment(xaml::VerticalAlignment::Stretch);
-    controls::Border swatch;
-    swatch.MinWidth(36);
-    swatch.MinHeight(18);
-    swatch.CornerRadius(xaml::CornerRadius{3, 3, 3, 3});
     swatch.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     swatch.VerticalAlignment(xaml::VerticalAlignment::Stretch);
-    swatch.BorderThickness(xaml::Thickness{1, 1, 1, 1});
-    swatch.BorderBrush(media::SolidColorBrush(winrt::Windows::UI::Color{48, 128, 128, 128}));
     button.Content(swatch);
     BindName(button, text);
 
@@ -3616,7 +3711,7 @@ inline void Picker(Parent const& p, Ctx const& ctx, PickerProps props) {
         control = button;
     } else {
         controls::ComboBox combo;
-        combo.MinWidth(160);
+        combo.MinWidth(p.IsHorizontal() ? 96 : 160);
         FitNarrowCombo(combo);
         auto updating = std::make_shared<bool>(false);
         Reactive::Run([combo, options, ctx, model, indexOf, updating] {
@@ -3818,7 +3913,7 @@ inline void DynamicPicker(Parent const& p, Ctx const& ctx, DynamicPickerProps pr
         control = button;
     } else {
         controls::ComboBox combo;
-        combo.MinWidth(160);
+        combo.MinWidth(p.IsHorizontal() ? 96 : 160);
         FitNarrowCombo(combo);
         if (prompt) Reactive::Run([combo, prompt] { combo.PlaceholderText(prompt()); });
         auto updating = std::make_shared<bool>(false);
@@ -6540,7 +6635,7 @@ inline void LanguagePicker(Parent const& p, Ctx const& ctx, char const* id, Str 
     auto const& supported = bern::Text::Supported();
     // First "use the system setting", then each language by its own name.
     controls::ComboBox combo;
-    combo.MinWidth(160);
+    combo.MinWidth(p.IsHorizontal() ? 96 : 160);
     FitNarrowCombo(combo);
     combo.Items().Append(winrt::box_value(bern::Text::Tr("bern.language.system")));
     for (auto const& tag : supported) combo.Items().Append(winrt::box_value(bern::Text::Autonym(tag)));
@@ -6682,8 +6777,13 @@ inline void MenuItems(controls::MenuFlyout const& flyout, std::vector<std::optio
         }
         auto const& item = *planned;
         auto wire = [&](auto const& entry) {
+            entry.Language(Wide(bern::Text::PeekLanguage()));
             if (item.def.icon) entry.Icon(Icons::Icon(item.def.icon));
-            Reactive::Run([entry, label = item.label] { entry.Text(label()); });
+            Reactive::Run([entry, label = item.label] {
+                auto lang = Wide(bern::Text::Language());
+                if (entry.Language() != lang) entry.Language(lang);
+                entry.Text(label());
+            });
             if (item.enabled) Reactive::Run([entry, isEnabled = item.enabled, hideDisabled] {
                 bool enabled = isEnabled();
                 entry.IsEnabled(enabled);

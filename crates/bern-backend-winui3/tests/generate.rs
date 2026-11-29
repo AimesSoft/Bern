@@ -4104,3 +4104,113 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] shelf: Shelf
         assert!(features.contains(part), "WinUI 3 template lacks `{part}`");
     }
 }
+
+/// Compact `ColorPicker` sizing, `NativeView` focus registration, runtime CJK
+/// language propagation, `AccentButton` restyling, narrow horizontal controls,
+/// and tunneling `HoldKeys` events all generate cleanly.
+#[test]
+fn language_refresh_accent_style_narrow_controls_holdkeys_native_focus_and_compact_color_picker() {
+    let ui = r#"
+use bern::prelude::*;
+use inline_app_protocol::inline_app;
+
+#[bern::session]
+pub struct ToolDraft {
+    pub swatch: f64,
+    pub held: bool,
+}
+
+#[component]
+pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: ToolDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Tools" }, initial: open) {
+                Column(gap: 8) {
+                    ColorPicker(id: swatch, label: tr! { "en" => "Swatch" }, label_hidden: true, value: draft.swatch, width: 20, height: 20, corner: 2)
+                    NativeView(id: canvas, label: tr! { "en" => "Canvas" }, winui3: "canvas.cpp") {
+                        NativeAction(id: reset, label: tr! { "en" => "Reset" }) => app.bump()
+                    }
+                    Shortcut(key: "space", hold: draft.held) => app.bump()
+                }
+            }
+        }
+    }
+}
+"#;
+    let native_cpp = r#"
+#include <winrt/Microsoft.UI.Xaml.Controls.h>
+namespace native_app_canvas {
+inline xaml::UIElement build(Props const&, Actions const&, Theme const&) {
+    return controls::UserControl();
+}
+}
+"#;
+    let (problems, files) = generate_inline(
+        "controls-lang-focus",
+        ui,
+        "",
+        &[("inline-app-ui/src/canvas.cpp", native_cpp)],
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    let generated = generated_text(&files, "app/app_ui.inl");
+    for expected in [
+        "B::ColorPicker(p, c, {.id = \"swatch\"",
+        ".width = 20.0",
+        ".height = 20.0",
+        ".corner = 2.0",
+        "auto _ctrl = _el.try_as<controls::Control>()",
+        "Controls::Register(c, \"canvas\", \"native_view\"",
+        "Actions{.focus = B::FocusOf(_ctrl)}",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "WinUI 3 generated UI lacks `{expected}`:\n{generated}"
+        );
+    }
+
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    for part in [
+        "inline void ApplyLanguageToTree(xaml::DependencyObject const& node, winrt::hstring const& tag)",
+        "bool langChanged = block.Language() != lang;",
+        "ButtonResources(*style, accent ? L\"AccentButton\" : L\"Button\")",
+        "slider.MinWidth(props.labelHidden ? 48 : 200);",
+        "combo.MinWidth(p.IsHorizontal() ? 96 : 160);",
+        "double width = 0;",
+        "double height = 0;",
+        "double corner = -1;",
+        "ApplyMenuItemsLanguage(",
+    ] {
+        assert!(widgets.contains(part), "bern_ui_widgets.inl lacks `{part}`");
+    }
+
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    for part in [
+        "auto initialLang = Wide(bern::Text::PeekLanguage());",
+        "B::ApplyLanguageToTree(win->root, tag);",
+        "media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xamlRoot)",
+        "bar.Language(Wide(bern::Text::Language()));",
+    ] {
+        assert!(windows.contains(part), "bern_ui_windows.inl lacks `{part}`");
+    }
+
+    let scene = include_str!("../templates/cpp/bern_ui_scene.inl");
+    for part in [
+        "dialog.Language(Wide(bern::Text::PeekLanguage()));",
+        "ApplyLanguageToTree(d, tag);",
+    ] {
+        assert!(scene.contains(part), "bern_ui_scene.inl lacks `{part}`");
+    }
+
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    for part in [
+        "root.AddHandler(xaml::UIElement::PreviewKeyDownEvent(), downBox, true);",
+        "root.AddHandler(xaml::UIElement::PreviewKeyUpEvent(), upBox, true);",
+        "root.RemoveHandler(xaml::UIElement::PreviewKeyDownEvent(), downBox);",
+        "root.RemoveHandler(xaml::UIElement::PreviewKeyUpEvent(), upBox);",
+    ] {
+        assert!(
+            features.contains(part),
+            "bern_ui_features.inl lacks `{part}`"
+        );
+    }
+}

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.LocalTextStyle
 // @bern:wear-skip-start
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -835,6 +836,9 @@ fun BernPopupContent(padding: PaddingValues = PaddingValues(), content: @Composa
         LocalBernPointer provides pointer,
         LocalBernEditingRegions provides editing,
         LocalBernEditingAncestors provides emptyList(),
+        LocalTextStyle provides LocalTextStyle.current.copy(
+            localeList = androidx.compose.ui.text.intl.LocaleList(BernLanguage.current),
+        ),
     ) {
         Box(
             Modifier.onPlaced { safeArea.window = it }.padding(padding)
@@ -2477,7 +2481,10 @@ fun BernWindowRoot(
     val pointer = remember(context) { BernPointer() }
     val safeArea = remember(context) { BernSafeArea() }
     CompositionLocalProvider(LocalBernWindow provides context, LocalBernSettled provides settled,
-        LocalBernEditingRegions provides editingRegions, LocalBernPointer provides pointer) {
+        LocalBernEditingRegions provides editingRegions, LocalBernPointer provides pointer,
+        LocalTextStyle provides LocalTextStyle.current.copy(
+            localeList = androidx.compose.ui.text.intl.LocaleList(BernLanguage.current),
+        )) {
         val chrome = context.chrome
         val titled = chrome.lastOrNull { it.title != null }?.title
         val title = titled ?: context.title

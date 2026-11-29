@@ -1219,6 +1219,8 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
     let def = &host.def.windows[kind];
 
     let window = adw::ApplicationWindow::new(&application);
+    let initial_language = gtk::pango::Language::from_string(&crate::text::peek_language());
+    crate::text::apply_pango_language(window.upcast_ref(), &initial_language);
     window.connect_is_active_notify(|window| {
         if window.is_active() {
             crate::pictures::try_again();
@@ -1364,6 +1366,16 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
     win.scope.run(|| {
         let title_window = window.clone();
         effect(move || title_window.set_title(Some(&tr(title_key))));
+        let language_window = window.clone();
+        effect(move || {
+            let tag = crate::text::language();
+            let language = gtk::pango::Language::from_string(&tag);
+            crate::text::apply_pango_language(language_window.upcast_ref(), &language);
+            let deferred = language_window.clone();
+            glib::idle_add_local_once(move || {
+                crate::text::apply_pango_language(deferred.upcast_ref(), &language);
+            });
+        });
         let fallback: Option<Rc<dyn Fn() -> String>> =
             (!unified_menu_bar).then(|| Rc::new(move || tr(title_key)) as Rc<dyn Fn() -> String>);
         let bar = header_with_leading(&page, fallback, header_menu_slot.as_ref());

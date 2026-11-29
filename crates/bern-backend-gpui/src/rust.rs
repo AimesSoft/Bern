@@ -596,7 +596,17 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     ),
     (
         "ColorPicker",
-        &["id", "label", "label_hidden", "value", "current", "feature"],
+        &[
+            "id",
+            "label",
+            "label_hidden",
+            "value",
+            "current",
+            "width",
+            "height",
+            "corner",
+            "feature",
+        ],
     ),
     (
         "Shortcut",
@@ -4535,11 +4545,18 @@ pub fn app() -> b::AppDef {{
             }
             "ColorPicker" => {
                 let model = self.model(element, "current")?;
+                let opt_f32 = |name: &str| match element.number(name) {
+                    Some(v) => format!("Some({}_f32)", float(v)),
+                    None => "None".into(),
+                };
                 format!(
-                    "b::color_picker(c, {}, {}, {model}, b::ColorPickerProps {{ label_hidden: {} }})",
+                    "b::color_picker(c, {}, {}, {model}, b::ColorPickerProps {{ label_hidden: {}, width: {}, height: {}, corner: {} }})",
                     id(),
                     text("label"),
                     element.keyword("label_hidden") == Some("true"),
+                    opt_f32("width"),
+                    opt_f32("height"),
+                    opt_f32("corner"),
                 )
             }
             "Shortcut" => {

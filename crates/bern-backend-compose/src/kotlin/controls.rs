@@ -454,6 +454,16 @@ impl Generator<'_> {
         let label = self.text_prop(element, "label").unwrap_or_default();
         let target = self.target(element, ctx);
         let label_hidden = element.keyword("label_hidden") == Some("true");
+        let mut size_args = String::new();
+        if let Some(width) = element.number("width") {
+            size_args.push_str(&format!(", swatchWidth = {}", float(width)));
+        }
+        if let Some(height) = element.number("height") {
+            size_args.push_str(&format!(", swatchHeight = {}", float(height)));
+        }
+        if let Some(corner) = element.number("corner") {
+            size_args.push_str(&format!(", swatchCorner = {}", float(corner)));
+        }
         let convert = |ty: &Type| match ty {
             Type::Int => "Math.round(it)".to_string(),
             _ => "it".to_string(),
@@ -466,7 +476,7 @@ impl Generator<'_> {
                 "BernControl({target}, \"color_picker\", {label}, actions = BernControlActions(setNumber = {{ it: Double -> {change} }}, value = {{ BernText.text({value}) }}))"
             ));
             out.line(format!(
-                "BernColorPicker({label}, ({value}).toLong(), {{ next: Long -> val it = next.toDouble(); {change} }}, labelHidden = {label_hidden}, modifier = Modifier.testTag({target}))"
+                "BernColorPicker({label}, ({value}).toLong(), {{ next: Long -> val it = next.toDouble(); {change} }}, labelHidden = {label_hidden}{size_args}, modifier = Modifier.testTag({target}))"
             ));
             return;
         }
@@ -494,7 +504,7 @@ impl Generator<'_> {
             "BernControl({target}, \"color_picker\", {label}, actions = BernControlActions(setNumber = {{ {write}{commit} }}, value = {{ BernText.text({field}) }}))"
         ));
         out.line(format!(
-            "BernColorPicker({label}, {read}, {{ next: Long -> val it = next.toDouble(); {write}{commit} }}, labelHidden = {label_hidden}, modifier = Modifier.testTag({target}))"
+            "BernColorPicker({label}, {read}, {{ next: Long -> val it = next.toDouble(); {write}{commit} }}, labelHidden = {label_hidden}{size_args}, modifier = Modifier.testTag({target}))"
         ));
     }
 

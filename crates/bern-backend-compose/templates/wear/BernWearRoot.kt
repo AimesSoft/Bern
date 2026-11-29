@@ -66,7 +66,16 @@ fun BernScheme(dark: Boolean, content: @Composable () -> Unit) {
                 tertiaryContainer = mix(if (dark) 0.14f else 0.09f), onTertiaryContainer = onContainer)
         }
     }
-    CompositionLocalProvider(LocalBernDark provides dark) { MaterialTheme(colorScheme = colors, content = content) }
+    CompositionLocalProvider(LocalBernDark provides dark) {
+        MaterialTheme(colorScheme = colors) {
+            CompositionLocalProvider(
+                LocalTextStyle provides LocalTextStyle.current.copy(
+                    localeList = androidx.compose.ui.text.intl.LocaleList(BernLanguage.current),
+                ),
+                content = content,
+            )
+        }
+    }
 }
 
 @Composable
@@ -164,7 +173,10 @@ fun BernWindowRoot(
         }
     CompositionLocalProvider(LocalBernWindow provides context, LocalBernSettled provides settled,
         LocalBernEditingRegions provides editing, LocalBernPointer provides pointer, LocalBernSafeArea provides safe,
-        LocalScreenIsActive provides onTop) {
+        LocalScreenIsActive provides onTop,
+        LocalTextStyle provides LocalTextStyle.current.copy(
+            localeList = androidx.compose.ui.text.intl.LocaleList(BernLanguage.current),
+        )) {
         val back = context.chrome.lastOrNull { it.back != null }?.back
         val goBack = { if (back != null) back() else BernHost.close(context.kindID) }
         BackHandler(enabled = onTop && context.pendingClose == null) { goBack() }

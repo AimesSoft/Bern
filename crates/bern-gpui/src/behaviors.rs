@@ -399,6 +399,9 @@ pub fn slider(c: &Ctx, id: &'static str, label: String, model: Model, props: Sli
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ColorPickerProps {
     pub label_hidden: bool,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub corner: Option<f32>,
 }
 
 /// `ColorPicker`: a 24-bit sRGB color (`0xRRGGBB`) swatch button whose
@@ -477,6 +480,9 @@ pub fn color_picker(
         label_hidden: true,
         rgb: current,
         enabled,
+        width: props.width,
+        height: props.height,
+        corner: props.corner,
     });
     let swatch = as_box(&swatch_ir)
         .map(|b| apply_box(c, div(), b))

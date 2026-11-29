@@ -390,6 +390,14 @@ impl Generator<'_> {
             }
         }
 
+        // Register a focusable native view root so `default_focus` and `ui.focus`
+        // can target the `NativeView` itself.
+        let view_id = string(info.id);
+        let view_label = self.text(info.label);
+        out.line(format!(
+            "if (_el) {{ if (auto _ctrl = _el.try_as<controls::Control>()) Controls::Register(c, {view_id}, \"native_view\", [c]() {{ return {view_label}; }}, nullptr, Actions{{.focus = B::FocusOf(_ctrl)}}); }}"
+        ));
+
         // Register all declared Bern functional entries in `Controls` for CLI access.
         for entry in &info.entries {
             self.emit_native_control_registration(out, info.id, entry);

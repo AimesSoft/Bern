@@ -7,6 +7,7 @@
 use crate::protocol::Value;
 use crate::protocol::format::{self, Arg, Piece};
 use crate::reactive::{Cell, batch};
+use gtk::prelude::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -150,6 +151,48 @@ pub fn language() -> String {
     with(|language| language.current.get())
 }
 
+/// The current language tag without recording a reactive dependency.
+pub(crate) fn peek_language() -> String {
+    with(|language| language.current.peek())
+}
+
+/// Apply `language` to `widget`'s Pango context and all of its descendants so
+/// Pango/HarfBuzz re-selects locale-appropriate CJK glyphs immediately.
+pub(crate) fn apply_pango_language(widget: &gtk::Widget, language: &gtk::pango::Language) {
+    widget.pango_context().set_language(Some(language));
+    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+        label.layout().context_changed();
+    }
+    widget.queue_resize();
+    widget.queue_draw();
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        apply_pango_language(&current, language);
+        child = current.next_sibling();
+    }
+}
+
+/// Propagate a new language tag across all live toplevel windows, both
+/// immediately and once on the next idle tick after reactive text updates.
+fn refresh_toplevel_languages(tag: &str) {
+    if cfg!(test) || !gtk::is_initialized_main_thread() {
+        return;
+    }
+    let language = gtk::pango::Language::from_string(tag);
+    for toplevel in gtk::Window::list_toplevels() {
+        if let Ok(widget) = toplevel.downcast::<gtk::Widget>() {
+            apply_pango_language(&widget, &language);
+        }
+    }
+    glib::idle_add_local_once(move || {
+        for toplevel in gtk::Window::list_toplevels() {
+            if let Ok(widget) = toplevel.downcast::<gtk::Widget>() {
+                apply_pango_language(&widget, &language);
+            }
+        }
+    });
+}
+
 /// Whether the language follows the operating system locale, recording a dependency.
 pub(crate) fn follows_system() -> bool {
     with(|language| language.follows_system.get())
@@ -167,6 +210,7 @@ pub(crate) fn set_language(tag: &str) -> bool {
                 language.current.set(resolved.clone());
                 language.strings.set(strings_of(language.table, &resolved));
             });
+            refresh_toplevel_languages(&resolved);
             if !cfg!(test)
                 && let Some(path) = kept_language()
             {
@@ -183,6 +227,7 @@ pub(crate) fn set_language(tag: &str) -> bool {
             language.current.set(tag.to_string());
             language.strings.set(strings_of(language.table, tag));
         });
+        refresh_toplevel_languages(tag);
         if !cfg!(test)
             && let Some(path) = kept_language()
         {

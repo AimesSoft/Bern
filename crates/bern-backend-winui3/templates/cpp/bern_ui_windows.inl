@@ -1771,6 +1771,17 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
                 if (auto win = weak.lock(); win && win->root) {
                     win->root.Language(tag);
                     if (win->sheet) win->sheet.Language(tag);
+                    Host::Post([weak, tag] {
+                        auto win = weak.lock();
+                        if (!win || win->closed || !win->root) return;
+                        B::ApplyLanguageToTree(win->root, tag);
+                        if (win->sheet) B::ApplyLanguageToTree(win->sheet, tag);
+                        if (auto xamlRoot = win->root.XamlRoot()) {
+                            for (auto const& popup : media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xamlRoot)) {
+                                if (auto child = popup.Child()) B::ApplyLanguageToTree(child, tag);
+                            }
+                        }
+                    });
                 }
                 return 0;
             });
@@ -2129,6 +2140,9 @@ inline void ShowBare(Win& win, bool bare) {
 /// `root`; for every kind of window.
 inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, std::shared_ptr<Page> const& page) {
     auto const& def = win->Def();
+    auto initialLang = Wide(bern::Text::PeekLanguage());
+    if (win->root) win->root.Language(initialLang);
+    if (win->sheet) win->sheet.Language(initialLang);
     auto content = MakeFlex();
     controls::Grid body;
     controls::RowDefinition headerRow;
@@ -3599,6 +3613,7 @@ struct Menu {
         else if (def.boundShortcut) shortcut = Utf8(def.boundShortcut(c));
         auto run = B::RunOf(c, def.pick, def.files, def.action, def.paste, def.save, def.suggestedName);
         auto wire = [&](auto const& entry) {
+            entry.Language(Wide(bern::Text::PeekLanguage()));
             if (def.icon) entry.Icon(Icons::Icon(def.icon));
             entry.Text(label);
             entry.IsEnabled(enabled);
@@ -3641,6 +3656,7 @@ struct Menu {
 
     void Sub(winrt::hstring const& label, std::function<void(Menu&)> const& fill) {
         controls::MenuFlyoutSubItem sub;
+        sub.Language(Wide(bern::Text::PeekLanguage()));
         sub.Text(label);
         Menu child{sub.Items(), win, accelerators, false};
         fill(child);
@@ -3663,6 +3679,7 @@ struct Builder {
     std::map<std::string, controls::MenuBarItem> byRole;
 
     void Menu(char const* role, winrt::hstring const& label, std::function<void(MenuBarArea::Menu&)> const& fill) {
+        auto lang = Wide(bern::Text::PeekLanguage());
         if (role) {
             auto [bucket, title] = RoleBucket(role);
             auto existing = byRole.find(bucket);
@@ -3672,6 +3689,7 @@ struct Builder {
                 return;
             }
             controls::MenuBarItem item;
+            item.Language(lang);
             item.Title(title);
             MenuBarArea::Menu menu{item.Items(), win, accelerators, false};
             fill(menu);
@@ -3681,6 +3699,7 @@ struct Builder {
             return;
         }
         controls::MenuBarItem item;
+        item.Language(lang);
         item.Title(label);
         MenuBarArea::Menu menu{item.Items(), win, accelerators, false};
         fill(menu);
@@ -3691,9 +3710,11 @@ struct Builder {
 
 inline void Mount(Win& win, controls::MenuBar const& bar) {
     if (!app->menuBar || !app->menuBar->build) return;
+    bar.Language(Wide(bern::Text::PeekLanguage()));
     Win* raw = &win;
     Reactive::Run([raw, bar] {
         // Track language changes so role titles and menu labels update immediately.
+        bar.Language(Wide(bern::Text::Language()));
         (void)bern::Text::Tr(app->catalog.name);
         if (raw->root) {
             auto accels = raw->root.KeyboardAccelerators();

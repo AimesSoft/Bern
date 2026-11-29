@@ -2518,8 +2518,18 @@ export function Slider(p, ctx, { id, label, field, hover, min, max, step, minIco
   } else p.append(labelled(track, label, true, input));
 }
 
-export function ColorPicker(p, ctx, { id, label, field, labelHidden }, commit) {
+export function ColorPicker(p, ctx, { id, label, field, labelHidden, width, height, corner }, commit) {
   const input = el("input", { class: "bern-color-picker", type: "color" });
+  if (width != null || height != null) {
+    const w = width ?? height;
+    const h = height ?? width;
+    if (w != null) input.style.width = `${w}px`;
+    if (h != null) input.style.height = `${h}px`;
+    input.style.minWidth = "0";
+    input.style.minHeight = "0";
+    input.style.padding = "0";
+  }
+  if (corner != null) input.style.borderRadius = `${corner}px`;
   const toHex = (raw) => {
     const n = Math.min(0xffffff, Math.max(0, Math.round(Number(raw) || 0)));
     return `#${n.toString(16).padStart(6, "0")}`;

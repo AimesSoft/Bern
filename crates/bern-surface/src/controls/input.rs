@@ -439,6 +439,9 @@ pub struct ColorPickerSpec {
     pub label_hidden: bool,
     pub rgb: u32,
     pub enabled: bool,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub corner: Option<f32>,
 }
 
 impl Default for ColorPickerSpec {
@@ -448,6 +451,9 @@ impl Default for ColorPickerSpec {
             label_hidden: false,
             rgb: 0x2f6fe4,
             enabled: true,
+            width: None,
+            height: None,
+            corner: None,
         }
     }
 }
@@ -459,11 +465,15 @@ pub fn color_picker(spec: ColorPickerSpec) -> SurfaceNode {
         (spec.rgb & 0xff) as u8,
         255,
     );
+    let compact = spec.width.is_some() || spec.height.is_some();
+    let width = spec.width.or(spec.height).unwrap_or(40.0);
+    let height = spec.height.or(spec.width).unwrap_or(24.0);
+    let corner = spec.corner.unwrap_or(if compact { 2.0 } else { 6.0 });
     let swatch = BoxNode::new("bern-color-picker")
         .with_role(AriaRole::Button)
         .with_layout(Layout {
-            width: Length::Px(40.0),
-            height: Length::Px(24.0),
+            width: Length::Px(width),
+            height: Length::Px(height),
             flex_shrink: Some(0.0),
             ..Layout::default()
         })
@@ -477,7 +487,7 @@ pub fn color_picker(spec: ColorPickerSpec) -> SurfaceNode {
                     slot: "border",
                 },
             )),
-            corners: Some(Corners::all(6.0)),
+            corners: Some(Corners::all(corner)),
             opacity: (!spec.enabled).then_some(0.5),
             cursor: Some(if spec.enabled {
                 Cursor::Pointer

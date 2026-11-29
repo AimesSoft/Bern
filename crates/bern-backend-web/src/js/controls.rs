@@ -270,6 +270,9 @@ impl Generator<'_> {
                     "labelHidden",
                     Some((element.keyword("label_hidden") == Some("true")).to_string())
                 ),
+                ("width", element.number("width").map(number)),
+                ("height", element.number("height").map(number)),
+                ("corner", element.number("corner").map(number)),
             ]),
             if element.expr("current").is_some() {
                 "null".into()
