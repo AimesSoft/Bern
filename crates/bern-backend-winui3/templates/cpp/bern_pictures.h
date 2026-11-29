@@ -345,7 +345,7 @@ inline std::wstring CacheFileName(std::string_view url) {
         h1 *= kPrime;
     }
     uint64_t h2 = 14695981039346656037ULL;
-    static constexpr char const kSalt[] = "\x01bern.pictures.v1";
+    static constexpr char const kSalt[] = "\x01" "bern.pictures.v1";
     for (char ch : std::string_view(kSalt, sizeof(kSalt) - 1)) {
         h2 ^= static_cast<unsigned char>(ch);
         h2 *= kPrime;
