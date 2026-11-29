@@ -121,7 +121,7 @@ Fixed enums list the allowed keywords directly. The table does not repeat every 
 | `OnCommit` | None | No children; must bind an action; directly inside ["Swipe"], at most one; runs once after its `Swipe` finishes, never on cancel |
 | `ScreenBrightness` | **`value: NumberField`**<br>**`available: BoolField`** | No children; no action; scoped host brightness override while mounted (0..1); `available` reports whether the host supports it |
 | `Drop` | **`id: Id`**<br>**`label: DisplayText`**<br>**`value: FileField`**<br>`files: FileKinds`<br>`over: BoolField`<br>`opens: Flag`<br>`feature: Feature` | Exactly one child; must bind an action |
-| `Toolbar` | No own properties | Contains only ["Button", "IconButton", "Picker", "Menu", "Search", "Switch", "SplitButton", "PopoverButton", "Divider", "Spacer", "Text"]; no action |
+| `Toolbar` | No own properties | Contains only ["Button", "IconButton", "Picker", "Menu", "Search", "Switch", "SplitButton", "PopoverButton", "ControlGroup", "Divider", "Spacer", "Text"]; no action |
 | `Adaptive` | `id: Id` | Contains only ["Layout"]; no action |
 | `Layout` | **`size: compact / medium / expanded / large / tv`** | May contain children; no action; directly inside ["Adaptive"] |
 | `Menu` | **`id: Id`**<br>**`label: DisplayText`**<br>`hide_disabled: Flag`<br>`icon: Icon`<br>`style: button / icon`<br>`bold: Flag`<br>`shape: capsule`<br>`height: Length`<br>`placement: above / below` | Contains only ["MenuItem", "Divider"]; no action; `style: icon` without `icon` renders a plain text trigger without a dropdown arrow |
