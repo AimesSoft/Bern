@@ -2665,3 +2665,124 @@ pub mod stage {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn scroll_view_page_wheel_and_drag_scroll_generate_clean_kotlin() {
+    let dir = std::env::temp_dir().join(format!(
+        "bern-compose-scroll-page-wheel-drag-{}",
+        std::process::id()
+    ));
+    let ui = r#"
+use bern::prelude::*;
+use shelf_protocol::shelf;
+
+#[bern::session]
+pub struct Draft {
+    pub page: i64,
+    pub current: i64,
+    pub browsing: bool,
+}
+
+#[component]
+pub fn app(app: shelf::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Shelf" }, initial: open) {
+                Column(gap: 8) {
+                    Button(id: next_page, label: tr! { "en" => "Next" }) => draft.page.add(1)
+                    ScrollView(
+                        axis: horizontal,
+                        position: draft.current,
+                        browsing: draft.browsing,
+                        page: draft.page,
+                        wheel: cross,
+                        drag_scroll: true,
+                    ) {
+                        Row(gap: 12) {
+                            ForEach(items: app.cards, key: id) |card| {
+                                Text(content: card.title)
+                            }
+                        }
+                    }
+                    ScrollView(axis: horizontal, page: draft.page) {
+                        Row(gap: 12) {
+                            ForEach(items: app.cards, key: id) |card| {
+                                Text(content: card.title)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let protocol = r#"
+#[bern::protocol(namespace = "shelf", version = 1)]
+pub mod shelf {
+    #[value]
+    pub struct Card {
+        pub id: i64,
+        #[content]
+        pub title: String,
+    }
+    #[state]
+    pub struct State {
+        pub cards: Vec<Card>,
+    }
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("shelf-protocol", protocol),
+        ("shelf-ui", ui),
+        ("shelf-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"shelf\"\nbundle_id = \"dev.bern.shelf\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Shelf\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"shelf-protocol\"\nsource = \"shelf-protocol/src/lib.rs\"\n[engine]\npackage = \"shelf-core\"\ntype = \"shelf_core::Engine\"\n[ui]\npackage = \"shelf-ui\"\nsources = [\"shelf-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.android]\nplatform = \"android\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem.severity == bern_target_api::Severity::Warning),
+        "{problems:?}"
+    );
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["android"]);
+    let prepared = bern_target_api::svg::prepare(&styled, &android(&config));
+    let kotlin = bern_backend_compose::Generator::new(&prepared).generate("dev.bern.shelf", 0);
+    assert!(kotlin.contains("page = session_Draft.page"), "{kotlin}");
+    assert!(kotlin.contains("session_Draft.page += 1L"), "{kotlin}");
+    assert!(
+        kotlin.matches("BernScroll(true,").count() == 2,
+        "page-only ScrollView should also lower to BernScroll:\n{kotlin}"
+    );
+    let features = include_str!("../templates/BernFeatures.kt");
+    for symbol in [
+        "fun pageTarget(delta: Long, pendingTargetOffset: Float? = null)",
+        "page: Long? = null,",
+        "LaunchedEffect(page)",
+    ] {
+        assert!(
+            features.contains(symbol),
+            "BernFeatures.kt missing `{symbol}`"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

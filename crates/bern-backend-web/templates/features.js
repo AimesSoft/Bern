@@ -2685,7 +2685,10 @@ export function ScreenBrightness(p, ctx, { available }) {
 /// by its key. With `anchor`, the item of `position` stands that fraction
 /// of the way along the view (item and view meet at the same fraction).
 /// `browsing` is set while the person scrolls the view, until it rests.
-export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion, hideIndicators, mouseIndicators, openAt, openCenter, anchor: share, browsing }, children) {
+/// `page` steps forward or backward by full viewports of laid-out items,
+/// `crossWheel` maps vertical mouse wheel turns to horizontal scroll, and
+/// `dragScroll` enables desktop left-button pointer dragging.
+export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion, hideIndicators, mouseIndicators, openAt, openCenter, anchor: share, browsing, page, crossWheel, dragScroll }, children) {
   const horizontal = axis === "horizontal";
   const node = el("div", { class: `bern-scroll bern-scroll-${axis ?? "vertical"} bern-fill-width bern-fill-height` });
   if (hideIndicators) node.classList.add("bern-scroll-indicators-hidden");
@@ -2695,10 +2698,148 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
   p.append(node);
   if (openAt !== undefined) B.openScroll(node, horizontal, openAt);
   if (openCenter !== undefined) B.centerScroll(node, horizontal, openCenter);
-  if (browsing) followHand(node, browsing);
-  if (!snap && !position) return;
+  const hand = browsing ? followHand(node, browsing) : null;
+  let pendingTargetOffset = null;
+  let pageTimer = 0;
+  const clearPendingPage = () => {
+    pendingTargetOffset = null;
+    clearTimeout(pageTimer);
+    pageTimer = 0;
+  };
+  if (horizontal && crossWheel) {
+    const onWheel = (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.deltaX !== 0 || event.deltaY === 0) return;
+      const max = (node.scrollWidth ?? 0) - node.clientWidth;
+      if (max <= 0) return;
+      let delta = event.deltaY;
+      if (event.deltaMode === 1) delta *= 40;
+      else if (event.deltaMode === 2) delta *= node.clientWidth;
+      clearPendingPage();
+      node.scrollLeft = Math.min(max, Math.max(0, (node.scrollLeft ?? 0) + delta));
+      event.preventDefault();
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
+    onCleanup(() => node.removeEventListener("wheel", onWheel));
+  }
+  if (dragScroll) {
+    const dragEnabled = () => (typeof dragScroll === "function" ? Boolean(dragScroll()) : Boolean(dragScroll));
+    let drag = null;
+    let savedSnap = "";
+    let savedSelect = "";
+    let clickTimer = 0;
+    let pendingClickGuard = null;
+    const clearClickGuard = () => {
+      if (pendingClickGuard) {
+        document.removeEventListener("click", pendingClickGuard, true);
+        pendingClickGuard = null;
+      }
+      clearTimeout(clickTimer);
+      clickTimer = 0;
+    };
+    const detachDrag = () => {
+      document.removeEventListener("pointermove", onMove, true);
+      document.removeEventListener("pointerup", onUp, true);
+      document.removeEventListener("pointercancel", onCancel, true);
+    };
+    const finishDrag = (installClickGuard) => {
+      const old = drag;
+      drag = null;
+      detachDrag();
+      if (!old?.dragging) return;
+      node.style.scrollSnapType = savedSnap;
+      node.style.userSelect = savedSelect;
+      hand?.end();
+      if (installClickGuard) {
+        clearClickGuard();
+        const suppressClick = (clickEvent) => {
+          clickEvent.preventDefault();
+          clickEvent.stopPropagation();
+          clearClickGuard();
+        };
+        pendingClickGuard = suppressClick;
+        document.addEventListener("click", suppressClick, { capture: true, once: true });
+        clickTimer = setTimeout(clearClickGuard, 0);
+      }
+    };
+    const onMove = (event) => {
+      if (!drag || event.pointerId !== drag.pointer) return;
+      if (event.defaultPrevented) { finishDrag(false); return; }
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      const main = horizontal ? dx : dy;
+      const cross = horizontal ? dy : dx;
+      if (!drag.dragging) {
+        if (Math.max(Math.abs(main), Math.abs(cross)) < 5) return;
+        if (Math.abs(main) < Math.abs(cross)) { finishDrag(false); return; }
+        drag.dragging = true;
+        savedSnap = node.style.scrollSnapType ?? "";
+        savedSelect = node.style.userSelect ?? "";
+        node.style.scrollSnapType = "none";
+        node.style.userSelect = "none";
+        clearPendingPage();
+        hand?.start();
+      }
+      event.preventDefault();
+      const max = horizontal
+        ? Math.max(0, (node.scrollWidth ?? 0) - node.clientWidth)
+        : Math.max(0, (node.scrollHeight ?? 0) - node.clientHeight);
+      const next = Math.min(max, Math.max(0, drag.from - main));
+      if (horizontal) node.scrollLeft = next;
+      else node.scrollTop = next;
+      hand?.move();
+    };
+    const onUp = (event) => {
+      if (!drag || event.pointerId !== drag.pointer) return;
+      finishDrag(true);
+    };
+    const onCancel = (event) => {
+      if (event.pointerId === drag?.pointer) finishDrag(false);
+    };
+    const onBlur = () => finishDrag(false);
+    const onHidden = () => { if (document.hidden) finishDrag(false); };
+    const onScrollbar = (event) => {
+      const rect = node.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      if (node.clientWidth > 0 && x >= (node.clientLeft ?? 0) + node.clientWidth) return true;
+      if (node.clientHeight > 0 && y >= (node.clientTop ?? 0) + node.clientHeight) return true;
+      return false;
+    };
+    const onDown = (event) => {
+      if (!dragEnabled() || event.defaultPrevented) return;
+      if (event.pointerType !== "mouse" || event.button !== 0) return;
+      if (isEditableTarget(event.target) || onScrollbar(event)) return;
+      const max = horizontal
+        ? (node.scrollWidth ?? 0) - node.clientWidth
+        : (node.scrollHeight ?? 0) - node.clientHeight;
+      if (max <= 0) return;
+      if (drag) finishDrag(false);
+      drag = {
+        x: event.clientX,
+        y: event.clientY,
+        from: horizontal ? (node.scrollLeft ?? 0) : (node.scrollTop ?? 0),
+        dragging: false,
+        pointer: event.pointerId,
+      };
+      document.addEventListener("pointermove", onMove, true);
+      document.addEventListener("pointerup", onUp, true);
+      document.addEventListener("pointercancel", onCancel, true);
+    };
+    node.addEventListener("pointerdown", onDown);
+    globalThis.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onHidden);
+    onCleanup(() => {
+      finishDrag(false);
+      clearClickGuard();
+      node.removeEventListener("pointerdown", onDown);
+      globalThis.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onHidden);
+    });
+  }
+  if (!snap && !position && !page) return;
   // A position binding follows the leading item unless center snapping
-  // was explicitly requested (for example by a horizontal episode rail).
+  // was explicitly requested.
   const anchor = snap ?? "start";
   const fraction = anchor === "center" ? 0.5 : share ?? 0;
   /// Rows of this scroll view's lists, not of nested scroll views.
@@ -2706,15 +2847,15 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
     .filter((item) => item.closest(".bern-scroll") === node);
   const along = (rect) => (horizontal ? rect.left : rect.top);
   const extent = (rect) => (horizontal ? rect.width : rect.height);
+  const current = () => (horizontal ? (node.scrollLeft ?? 0) : (node.scrollTop ?? 0));
   /// The scroll offset that puts `item` at the anchor.
   const offsetOf = (item) => {
     const port = node.getBoundingClientRect();
     const rect = layoutRect(item);
-    const start = along(rect) - along(port) + (horizontal ? node.scrollLeft : node.scrollTop);
+    const start = along(rect) - along(port) + current();
     if (fraction === 0) return start - (horizontal ? parseFloat(getComputedStyle(node).paddingLeft) : parseFloat(getComputedStyle(node).paddingTop));
     return start - (extent(port) - extent(rect)) * fraction;
   };
-  const current = () => (horizontal ? node.scrollLeft : node.scrollTop);
   const nearest = () => {
     let best = null;
     let distance = Infinity;
@@ -2755,19 +2896,82 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
     resize.disconnect();
     tagged.disconnect();
   });
-  if (!position) return;
+  if (!position && !page) return;
   let placed = false;
   let travelling = null;
+  let travellingArrival = false;
   let telling = false;
   const scrollTo = (item, smooth) => {
     const offset = offsetOf(item);
     node.scrollTo({ [horizontal ? "left" : "top"]: offset, behavior: smooth && !reduced ? "smooth" : "instant" });
   };
   const tell = () => {
+    if (!position) return;
     const item = nearest();
     if (!item || eq(item.bernKey, position.peek())) return;
     telling = true;
     try { position.set(item.bernKey); } finally { telling = false; }
+  };
+  const computePageTarget = (delta) => {
+    if (!delta) return null;
+    const viewport = horizontal ? node.clientWidth : node.clientHeight;
+    if (viewport <= 0) return null;
+    const port = node.getBoundingClientRect();
+    const scrollPos = current();
+    const entries = items().map((item) => {
+      const rect = layoutRect(item);
+      const start = along(rect) - along(port) + scrollPos;
+      return { item, start, end: start + extent(rect) };
+    }).sort((a, b) => a.start - b.start);
+    const n = entries.length;
+    if (n === 0) return null;
+    const scrollExtent = horizontal ? node.scrollWidth : node.scrollHeight;
+    const contentEnd = entries.reduce((end, entry) => Math.max(end, entry.end), 0);
+    const maxOffset = Math.max(0, (scrollExtent !== undefined ? scrollExtent : contentEnd) - viewport);
+    const eps = 2.0;
+    let origin = Math.min(maxOffset, Math.max(0, pendingTargetOffset ?? scrollPos));
+    let targetEntry = null;
+    const steps = Math.abs(delta);
+    if (delta > 0) {
+      for (let step = 0; step < steps; step++) {
+        let idx = -1;
+        for (let i = 0; i < n; i++) {
+          if (entries[i].end - origin > viewport + eps) { idx = i; break; }
+        }
+        if (idx === -1) break;
+        const chosen = (entries[idx].start - origin <= eps && idx + 1 < n) ? idx + 1 : idx;
+        const next = Math.min(maxOffset, Math.max(0, entries[chosen].start));
+        targetEntry = entries[chosen];
+        if (Math.abs(next - origin) <= 0.001) { origin = next; break; }
+        origin = next;
+      }
+    } else {
+      for (let step = 0; step < steps; step++) {
+        let cur = n;
+        for (let i = 0; i < n; i++) {
+          if (entries[i].start - origin >= -eps) { cur = i; break; }
+        }
+        if (cur === 0) {
+          if (origin > eps) {
+            origin = 0;
+            targetEntry = entries[0];
+          }
+          break;
+        }
+        const anchorRight = cur - 1;
+        let k = anchorRight;
+        for (let i = 0; i <= anchorRight; i++) {
+          const leftEdge = i === 0 ? 0 : entries[i].start;
+          if (entries[anchorRight].end - leftEdge <= viewport + eps) { k = i; break; }
+        }
+        const next = k === 0 ? 0 : Math.min(maxOffset, Math.max(0, entries[k].start));
+        targetEntry = entries[k];
+        if (Math.abs(next - origin) <= 0.001) { origin = next; break; }
+        origin = next;
+      }
+    }
+    if (!targetEntry) return null;
+    return { offset: origin, item: targetEntry.item };
   };
   // The field follows the item at the anchor: while scrolling where nothing
   // snaps, and once scrolling rests otherwise.
@@ -2776,20 +2980,62 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
     if (placed && !snap && !travelling) tell();
     clearTimeout(resting);
     resting = setTimeout(() => {
-      if (!placed) return;
+      if (!placed && position) return;
       const item = nearest();
       if (travelling) {
-        // A scroll the field asked for has arrived.
+        // A scroll the field or page asked for has arrived.
         const arrived = travelling;
+        const shouldNudge = travellingArrival;
         travelling = null;
-        if (arrival === "nudge" && item === arrived) nudgeOnce(arrived, nudgeMotion);
+        travellingArrival = false;
+        clearPendingPage();
+        if (shouldNudge && arrival === "nudge" && item === arrived) nudgeOnce(arrived, nudgeMotion);
         return;
       }
+      clearPendingPage();
       tell();
     }, 140);
   };
   node.addEventListener("scroll", rest, { passive: true });
-  onCleanup(() => clearTimeout(resting));
+  onCleanup(() => {
+    clearTimeout(resting);
+    clearPendingPage();
+    node.removeEventListener("scroll", rest);
+  });
+  if (page) {
+    let lastPage = Number(page.peek());
+    const cancelPage = () => clearPendingPage();
+    node.addEventListener("touchstart", cancelPage, { passive: true });
+    node.addEventListener("wheel", cancelPage, { passive: true });
+    onCleanup(() => {
+      node.removeEventListener("touchstart", cancelPage);
+      node.removeEventListener("wheel", cancelPage);
+    });
+    effect(() => {
+      const nextPage = Number(page.get());
+      untrack(() => {
+        const delta = nextPage - lastPage;
+        lastPage = nextPage;
+        if (!delta) return;
+        const result = computePageTarget(delta);
+        if (!result) return;
+        pendingTargetOffset = result.offset;
+        clearTimeout(pageTimer);
+        pageTimer = setTimeout(() => { pendingTargetOffset = null; pageTimer = 0; }, 450);
+        travelling = result.item;
+        travellingArrival = false;
+        node.scrollTo({
+          [horizontal ? "left" : "top"]: result.offset,
+          behavior: !reduced ? "smooth" : "instant",
+        });
+        if (position && result.item.bernKey !== undefined && !eq(result.item.bernKey, position.peek())) {
+          telling = true;
+          try { position.set(result.item.bernKey); } finally { telling = false; }
+        }
+      });
+    });
+  }
+  if (!position) return;
   // Setting the field scrolls to its item.
   effect(() => {
     const key = position.get();
@@ -2798,7 +3044,9 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
       // An item of a lazy grid not built yet is built near the view first.
       const item = items().find((one) => eq(one.bernKey, key)) ?? B.revealLazy(node, key);
       if (!item || item === nearest() && Math.abs(offsetOf(item) - current()) < 1) return;
+      clearPendingPage();
       travelling = item;
+      travellingArrival = true;
       scrollTo(item, true);
     });
   });
@@ -2809,6 +3057,21 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
     if (item) scrollTo(item, false);
     placed = true;
   }));
+}
+
+function isEditableTarget(target) {
+  if (!target || target.nodeType !== 1) return false;
+  if (typeof target.closest === "function" && target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) {
+    return true;
+  }
+  for (let cur = target; cur && cur.nodeType === 1; cur = cur.parentElement) {
+    const tag = String(cur.tagName ?? "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (cur.isContentEditable) return true;
+    const editable = cur.getAttribute?.("contenteditable");
+    if (editable !== null && editable !== undefined && editable !== "false") return true;
+  }
+  return false;
 }
 
 /// `browsing`: true from the person's own scrolling (wheel, touch, a drag
@@ -2830,7 +3093,7 @@ function followHand(node, field) {
   // The scroll bar belongs to the view itself, not to its content.
   node.addEventListener("pointerdown", (event) => { if (event.target === node) pressed = true; }, options);
   const up = () => { pressed = false; };
-  window.addEventListener("pointerup", up, options);
+  globalThis.addEventListener("pointerup", up, options);
   node.addEventListener("scroll", () => {
     // Momentum after a flick keeps scrolling without input of its own.
     const byHand = pressed || performance.now() - hand < 400 || field.peek();
@@ -2842,8 +3105,26 @@ function followHand(node, field) {
   }, options);
   onCleanup(() => {
     clearTimeout(resting);
-    window.removeEventListener("pointerup", up);
+    globalThis.removeEventListener("pointerup", up);
   });
+  return {
+    start() {
+      pressed = true;
+      touched();
+      if (!field.peek()) field.set(true);
+      clearTimeout(resting);
+    },
+    move() {
+      touched();
+      if (!field.peek()) field.set(true);
+    },
+    end() {
+      pressed = false;
+      touched();
+      clearTimeout(resting);
+      if (field.peek()) field.set(false);
+    },
+  };
 }
 
 function nudgeOnce(node, motion) {

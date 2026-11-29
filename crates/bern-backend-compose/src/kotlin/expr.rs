@@ -260,6 +260,9 @@ impl Generator<'_> {
                     bern_ir::SessionOp::Pop => format!(
                         "{target} = {target}.let {{ text -> if (text.isEmpty()) text else text.substring(0, text.offsetByCodePoints(text.length, -1)) }}"
                     ),
+                    bern_ir::SessionOp::Add { delta } => {
+                        format!("{target} += {}", self.expr(delta))
+                    }
                 }
             }
             Action::Engine { command, args } => {

@@ -166,7 +166,29 @@ suspend fun main() {
             with(fling) { with(stretched) { performFling(velocity) } }
             check(state.scroll.value == expected) { "snap ended at ${state.scroll.value}, expected $expected" }
         }
+        // Paging geometry: 6 items of extent 200, gap 20, leading margin 16, viewport 500, maxValue 832.
+        state.remove("first")
+        state.remove("last")
+        state.viewport = Rect(0f, 0f, 500f, 500f)
+        state.scroll.maxValue = 832
+        state.scroll.value = 0
+        listOf(16f, 236f, 456f, 676f, 896f, 1116f).forEachIndexed { idx, s ->
+            put("item-${idx + 1}", s, 200f)
+        }
+        check(state.pageTarget(1L) == Pair(456f, "item-3"))
+        // Rapid click while animating at 120 toward pending 456 -> jumps to 832.
+        state.scroll.value = 120
+        check(state.pageTarget(1L, 456f) == Pair(832f, "item-5"))
+        state.scroll.value = 832
+        check(state.pageTarget(1L) == null)
+        check(state.pageTarget(-1L) == Pair(456f, "item-3"))
+        state.scroll.value = 456
+        check(state.pageTarget(-1L) == Pair(0f, "item-1"))
+        state.scroll.value = 16
+        check(state.pageTarget(-1L) == Pair(0f, "item-1"))
+        state.scroll.value = 0
+        check(state.pageTarget(-1L) == null)
     }
-    println("replacement, removal, resize, empty state and edge-stretch snapping passed on both axes")
+    println("replacement, removal, resize, empty state, paging and edge-stretch snapping passed on both axes")
 }
 "#;

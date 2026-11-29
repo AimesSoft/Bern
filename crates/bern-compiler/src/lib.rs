@@ -427,7 +427,10 @@ fn read_sessions(node: &ir::Node) -> Vec<String> {
                 }
                 Some(ir::Action::Session { field, op }) => {
                     sessions.push(field.session.clone());
-                    if let ir::SessionOp::Set { value } | ir::SessionOp::PushStr { value } = op {
+                    if let ir::SessionOp::Set { value }
+                    | ir::SessionOp::PushStr { value }
+                    | ir::SessionOp::Add { delta: value } = op
+                    {
                         exprs.push(value);
                     }
                 }

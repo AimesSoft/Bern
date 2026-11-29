@@ -363,7 +363,10 @@ impl Checker<'_> {
         let action_reads = |action: &Option<ir::Action>| match action {
             Some(ir::Action::Engine { args, .. }) => args.iter().any(reads_row),
             Some(ir::Action::Session {
-                op: ir::SessionOp::Set { value } | ir::SessionOp::PushStr { value },
+                op:
+                    ir::SessionOp::Set { value }
+                    | ir::SessionOp::PushStr { value }
+                    | ir::SessionOp::Add { delta: value },
                 ..
             }) => reads_row(value),
             _ => false,

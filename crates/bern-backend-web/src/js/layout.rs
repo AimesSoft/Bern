@@ -3,8 +3,8 @@
 
 use super::codecs::{decode, encode};
 use super::{Generator, Out, local, number, string};
-use bern_ir::{Element, Node, Prop};
-use bern_protocol::Type;
+use bern_ir::{Element, ExprKind, Node, Prop};
+use bern_protocol::{Type, Value};
 
 impl Generator<'_> {
     /// Lines that act on a container `p`: its `reflow`, and the lengths
@@ -382,8 +382,20 @@ impl Generator<'_> {
     pub(super) fn scroll_view(&self, out: &mut Out, element: &Element) {
         let position = self.field(element, "position");
         let browsing = self.field(element, "browsing");
+        let page = self.field(element, "page");
+        let cross_wheel = element.keyword("wheel") == Some("cross");
+        let drag_scroll = match element.expr("drag_scroll") {
+            Some(expr) => match &expr.kind {
+                ExprKind::Literal {
+                    value: Value::Bool(value),
+                } => value.then(|| "true".into()),
+                _ => Some(format!("() => {}", self.expr(expr))),
+            },
+            None => None,
+        };
         let snapping =
             element.keyword("snap").is_some() || position.is_some() || browsing.is_some();
+        let tracked = snapping || page.is_some() || cross_wheel || drag_scroll.is_some();
         let props = Self::props(vec![
             ("axis", Self::keyword(element, "axis")),
             ("snap", Self::keyword(element, "snap")),
@@ -402,13 +414,16 @@ impl Generator<'_> {
             ("openCenter", self.length(element, "open_center")),
             ("anchor", element.number("anchor").map(number)),
             ("browsing", browsing),
+            ("page", page),
+            ("crossWheel", cross_wheel.then(|| "true".into())),
+            ("dragScroll", drag_scroll),
         ]);
         let first = self.layout_lines(element, &[]);
         self.children_with(
             out,
             &format!(
                 "{}(p, ctx, {props}, ",
-                if snapping {
+                if tracked {
                     "F.ScrollView"
                 } else {
                     "B.ScrollView"

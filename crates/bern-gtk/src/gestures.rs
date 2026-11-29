@@ -27,7 +27,7 @@ fn stop_timer(timer: &RefCell<Option<glib::SourceId>>) {
 }
 
 /// Cancels the native press without changing the button's keyboard activation.
-fn deny_button(button: &gtk::Button) {
+pub(crate) fn deny_button(button: &gtk::Button) {
     let controllers = button.observe_controllers();
     for i in 0..controllers.n_items() {
         if let Some(gesture) = controllers

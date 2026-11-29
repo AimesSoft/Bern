@@ -1733,9 +1733,9 @@ fn action_reads_player(action: &bern_ir::Action) -> bool {
             args.iter().any(expr_reads_player)
         }
         bern_ir::Action::Session { op, .. } => match op {
-            bern_ir::SessionOp::Set { value } | bern_ir::SessionOp::PushStr { value } => {
-                expr_reads_player(value)
-            }
+            bern_ir::SessionOp::Set { value }
+            | bern_ir::SessionOp::PushStr { value }
+            | bern_ir::SessionOp::Add { delta: value } => expr_reads_player(value),
             bern_ir::SessionOp::Toggle | bern_ir::SessionOp::Pop => false,
         },
         bern_ir::Action::Window { .. } => false,

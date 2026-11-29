@@ -2915,6 +2915,7 @@ fn session_actions_panels_and_notices_are_checked() {
                     ir::SessionOp::Toggle => "toggle",
                     ir::SessionOp::PushStr { .. } => "push_str",
                     ir::SessionOp::Pop => "pop",
+                    ir::SessionOp::Add { .. } => "add",
                     ir::SessionOp::Set { .. } => "set",
                 });
                 // A whole number set on a decimal field is that decimal.
@@ -6326,4 +6327,229 @@ fn window_low_ram_compiles_and_folds_correctly() {
     assert!(!tv.contains("low_ram"), "tv: {tv}");
     assert!(!tv.contains("\"Text\""), "tv: {tv}");
     assert!(tv.contains("\"Spacer\""), "tv: {tv}");
+}
+
+#[test]
+fn session_add_action_checks_integer_field_and_delta() {
+    let source = |body: &str| {
+        format!(
+            r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Pager {{
+    pub page: i64,
+    pub on: bool,
+    pub label: String,
+    pub size: f64,
+}}
+
+#[component]
+pub fn app(app: demo::Client) -> impl View {{
+    ui! {{
+        WindowSet(handle: AppWindows, primary: main) {{
+            Window(id: main, title: tr! {{ "en" => "Main", "ja" => "メイン" }}, initial: open) {{
+                shelf(app: app)
+            }}
+        }}
+    }}
+}}
+
+#[component]
+pub fn shelf(app: demo::Client, #[session] pager: Pager) -> impl View {{
+    ui! {{
+        {body}
+    }}
+}}
+"#
+        )
+    };
+
+    let compiled = compile_ui(&source(
+        r#"Column {
+            Button(id: next, label: tr! { "en" => "Next", "ja" => "次へ" }) => pager.page.add(1)
+            Button(id: prev, label: tr! { "en" => "Prev", "ja" => "前へ" }) => pager.page.add(-1)
+            Button(id: jump, label: tr! { "en" => "Jump", "ja" => "移動" }) => pager.page.add(app.count)
+        }"#,
+    ))
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+
+    let shelf = compiled.app.component("shelf").unwrap();
+    let mut deltas = Vec::new();
+    shelf.body.walk(&mut |node| {
+        if let ir::Node::Element(element) = node
+            && let Some(ir::Action::Session {
+                field,
+                op: ir::SessionOp::Add { delta },
+            }) = &element.action
+        {
+            assert_eq!(field.session, "Pager");
+            assert_eq!(field.ty, Type::Int);
+            assert_eq!(delta.ty, Type::Int);
+            deltas.push(delta.kind.clone());
+        }
+    });
+    assert_eq!(deltas.len(), 3);
+    assert_eq!(
+        deltas[0],
+        ir::ExprKind::Literal {
+            value: Value::Int(1),
+        }
+    );
+    assert_eq!(
+        deltas[1],
+        ir::ExprKind::Literal {
+            value: Value::Int(-1),
+        }
+    );
+    assert!(matches!(
+        &deltas[2],
+        ir::ExprKind::Binding {
+            binding: ir::Binding::Engine { .. }
+        }
+    ));
+
+    let errs = |body: &str| {
+        compile_ui(&source(body))
+            .err()
+            .expect("expected compile error")
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let non_int_field =
+        errs(r#"Button(id: bad, label: tr! { "en" => "Bad", "ja" => "不可" }) => pager.on.add(1)"#);
+    assert!(
+        non_int_field.contains("`add(delta)` adds to an `i64`"),
+        "{non_int_field}"
+    );
+
+    let float_field = errs(
+        r#"Button(id: bad, label: tr! { "en" => "Bad", "ja" => "不可" }) => pager.size.add(1)"#,
+    );
+    assert!(
+        float_field.contains("`add(delta)` adds to an `i64`"),
+        "{float_field}"
+    );
+
+    let non_int_delta = errs(
+        r#"Button(id: bad, label: tr! { "en" => "Bad", "ja" => "不可" }) => pager.page.add("1")"#,
+    );
+    assert!(non_int_delta.contains("int"), "{non_int_delta}");
+
+    let missing_arg = errs(
+        r#"Button(id: bad, label: tr! { "en" => "Bad", "ja" => "不可" }) => pager.page.add()"#,
+    );
+    assert!(missing_arg.contains("add(delta)"), "{missing_arg}");
+}
+
+#[test]
+fn scroll_view_page_wheel_and_drag_scroll_properties() {
+    let source = |body: &str| {
+        format!(
+            r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Shelf {{
+    pub page: i64,
+    pub drag: bool,
+    pub name: String,
+}}
+
+#[component]
+pub fn app(app: demo::Client) -> impl View {{
+    ui! {{
+        WindowSet(handle: AppWindows, primary: main) {{
+            Window(id: main, title: tr! {{ "en" => "Main", "ja" => "メイン" }}, initial: open) {{
+                shelf(app: app)
+            }}
+        }}
+    }}
+}}
+
+#[component]
+pub fn shelf(app: demo::Client, #[session] shelf: Shelf) -> impl View {{
+    ui! {{
+        {body}
+    }}
+}}
+"#
+        )
+    };
+
+    let compiled = compile_ui(&source(
+        r#"Column {
+            ScrollView(axis: horizontal, page: shelf.page, wheel: cross, drag_scroll: true) {
+                Row(gap: 12) {
+                    Text(content: app.title)
+                }
+            }
+            ScrollView(axis: horizontal, wheel: axis, drag_scroll: shelf.drag) {
+                Row(gap: 12) {
+                    Text(content: app.title)
+                }
+            }
+        }"#,
+    ))
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+
+    let shelf = compiled.app.component("shelf").unwrap();
+    let mut scrolls = Vec::new();
+    shelf.body.walk(&mut |node| {
+        if let ir::Node::Element(element) = node
+            && element.kind == "ScrollView"
+        {
+            scrolls.push((
+                element
+                    .field("page")
+                    .map(|field| (field.session.clone(), field.ty.clone())),
+                element.keyword("wheel").map(str::to_string),
+                element.prop("drag_scroll").cloned(),
+            ));
+        }
+    });
+    assert_eq!(scrolls.len(), 2);
+    assert_eq!(scrolls[0].0, Some(("Shelf".into(), Type::Int)));
+    assert_eq!(scrolls[0].1.as_deref(), Some("cross"));
+    assert!(matches!(
+        &scrolls[0].2,
+        Some(ir::Prop::Expr { expr })
+            if expr.ty == Type::Bool
+                && expr.kind == ir::ExprKind::Literal { value: Value::Bool(true) }
+    ));
+
+    assert_eq!(scrolls[1].0, None);
+    assert_eq!(scrolls[1].1.as_deref(), Some("axis"));
+    assert!(matches!(
+        &scrolls[1].2,
+        Some(ir::Prop::Expr { expr })
+            if expr.ty == Type::Bool
+                && matches!(expr.kind, ir::ExprKind::Binding { binding: ir::Binding::Session { .. } })
+    ));
+
+    let errs = |body: &str| {
+        compile_ui(&source(body))
+            .err()
+            .expect("expected compile error")
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let bad_page = errs(r#"ScrollView(axis: horizontal, page: shelf.name) { Spacer }"#);
+    assert!(
+        bad_page.contains("i64") || bad_page.contains("int"),
+        "{bad_page}"
+    );
+
+    let bad_wheel = errs(r#"ScrollView(axis: horizontal, wheel: diagonal) { Spacer }"#);
+    assert!(
+        bad_wheel.contains("wheel") || bad_wheel.contains("cross"),
+        "{bad_wheel}"
+    );
+
+    let bad_drag = errs(r#"ScrollView(axis: horizontal, drag_scroll: shelf.name) { Spacer }"#);
+    assert!(bad_drag.contains("bool"), "{bad_drag}");
 }

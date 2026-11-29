@@ -427,6 +427,10 @@ impl<'a> Generator<'a> {
                         self.expr(value)
                     ),
                     SessionOp::Pop => format!("c.Write({target}, R::DropLast(c.Peek({target})))"),
+                    SessionOp::Add { delta } => format!(
+                        "c.Write({target}, R::AddInt(c.Peek({target}), {}))",
+                        self.expr(delta)
+                    ),
                 }
             }
             Action::Engine { command, args } => {

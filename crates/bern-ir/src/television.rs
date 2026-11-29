@@ -278,7 +278,9 @@ impl Known {
                         }
                         crate::Action::Session {
                             op:
-                                crate::SessionOp::Set { value } | crate::SessionOp::PushStr { value },
+                                crate::SessionOp::Set { value }
+                                | crate::SessionOp::PushStr { value }
+                                | crate::SessionOp::Add { delta: value },
                             ..
                         } => self.resolve_expr(value),
                         _ => {}

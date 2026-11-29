@@ -1202,6 +1202,9 @@ impl Generator<'_> {
         if let Some(field) = self.field(element, "browsing") {
             extra.push_str(&format!(", onBrowsing = {{ {field} = it }}"));
         }
+        if let Some(field) = self.field(element, "page") {
+            extra.push_str(&format!(", page = {field}"));
+        }
         out.open(format!(
             "BernScroll({horizontal}, {snap}, {position}, {on_position}, {}, {arrival}, 0.dp, {flexible}{extra}) {{",
             crate::style::motion(self.app, "smooth")

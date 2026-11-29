@@ -300,6 +300,12 @@ inline Value DropLast(Value const& value) {
     text.resize(end);
     return Value::Text(std::move(text));
 }
+/// `current + delta` on integer values (`add`).
+inline Value AddInt(Value const& current, Value const& delta) {
+    int64_t lhs = current.kind == Value::Kind::Int ? current.i : 0;
+    int64_t rhs = delta.kind == Value::Kind::Int ? delta.i : 0;
+    return Value::Int(static_cast<int64_t>(static_cast<uint64_t>(lhs) + static_cast<uint64_t>(rhs)));
+}
 Value Neg(Value const& value);
 inline Value Eq(Value const& a, Value const& b) { return Value::Bool(a == b); }
 inline Value Ne(Value const& a, Value const& b) { return Value::Bool(!(a == b)); }

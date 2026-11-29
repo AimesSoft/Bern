@@ -1674,6 +1674,13 @@ pub struct ScrollProps {
     pub anchor: Option<f64>,
     /// `browsing`: set while the person scrolls the view, until it rests.
     pub browsing: Option<Field>,
+    /// `page`: an integer session field whose increments or decrements page
+    /// forward or backward across laid-out items in the viewport.
+    pub page: Option<Field>,
+    /// `wheel: cross`: map vertical mouse wheel turns to horizontal scrolling.
+    pub cross_wheel: bool,
+    /// `drag_scroll`: let desktop left-button pointer dragging scroll content.
+    pub drag_scroll: Option<Get>,
 }
 
 #[allow(non_snake_case)]
@@ -1737,7 +1744,13 @@ pub fn ScrollView(p: &Parent, ctx: &Ctx, props: ScrollProps, children: Build) {
     if let Some(at) = &props.open_center {
         open_center(&view, horizontal, at.peek(ctx));
     }
-    if props.snap.is_some() || props.position.is_some() {
+    if props.snap.is_some()
+        || props.position.is_some()
+        || props.page.is_some()
+        || props.browsing.is_some()
+        || (horizontal && props.cross_wheel)
+        || props.drag_scroll.is_some()
+    {
         snapping(ctx, &scope, &content, horizontal, &props);
     }
 }
@@ -1995,7 +2008,23 @@ fn snapping(
     let position = props.position;
     let at = ctx.clone();
     let rest_offset = Rc::new(Cell::new(adjustment.value()));
-    let placed = Rc::new(Cell::new(false));
+    let placed = Rc::new(Cell::new(!snap && position.is_none()));
+    let dragging = Rc::new(Cell::new(false));
+    let pending_page_target: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
+    let page_seq: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+    let wheel_target: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
+    let wheel_seq: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+    let stop_spring: Rc<dyn Fn()> = {
+        let animation = Rc::clone(&animation);
+        let adjustment = adjustment.clone();
+        let wheel_target = Rc::clone(&wheel_target);
+        Rc::new(move || {
+            wheel_target.set(None);
+            if let Some(spring) = animation.borrow().as_ref() {
+                spring.set_quietly(adjustment.value());
+            }
+        })
+    };
     let nearest = {
         let scope = Rc::clone(scope);
         let offset_of = Rc::clone(&offset_of);
@@ -2052,18 +2081,55 @@ fn snapping(
             at.write(field, key);
         })
     };
-    {
+    let settle_rest: Rc<dyn Fn()> = {
         let nearest = Rc::clone(&nearest);
         let scroll_to = Rc::clone(&scroll_to);
         let rest_offset = Rc::clone(&rest_offset);
+        let at = at.clone();
+        let adjustment = adjustment.clone();
+        let write_position = Rc::clone(&write_position);
+        let browsing = props.browsing;
+        Rc::new(move || {
+            if let Some(field) = browsing
+                && crate::value::truthy(&at.peek(field))
+            {
+                at.write(field, Value::Bool(false));
+            }
+            if !snap && position.is_none() {
+                rest_offset.set(adjustment.value());
+                return;
+            }
+            let Some((key, _, offset)) = nearest(snap) else {
+                rest_offset.set(adjustment.value());
+                return;
+            };
+            let settle = {
+                let rest_offset = Rc::clone(&rest_offset);
+                let adjustment = adjustment.clone();
+                Box::new(move || rest_offset.set(adjustment.value())) as Box<dyn FnOnce()>
+            };
+            if snap && (offset - adjustment.value()).abs() > 0.5 {
+                scroll_to(offset, true, Some(settle));
+            } else {
+                settle();
+            }
+            write_position(key);
+        })
+    };
+    {
+        let nearest = Rc::clone(&nearest);
         let placed = Rc::clone(&placed);
         let moving_by_us = Rc::clone(&moving_by_us);
+        let dragging = Rc::clone(&dragging);
+        let pending_page_target = Rc::clone(&pending_page_target);
+        let wheel_target = Rc::clone(&wheel_target);
         let at = at.clone();
         let resting = Rc::clone(&resting);
         let browsing = props.browsing;
         let moved_by_grid = Rc::downgrade(scope);
         let write_position = Rc::clone(&write_position);
-        adjustment.connect_value_changed(move |adjustment| {
+        let settle_rest = Rc::clone(&settle_rest);
+        adjustment.connect_value_changed(move |_| {
             if moving_by_us.get()
                 || !placed.get()
                 || moved_by_grid
@@ -2072,52 +2138,40 @@ fn snapping(
             {
                 return;
             }
+            pending_page_target.set(None);
+            wheel_target.set(None);
             // Scrolled by hand, until it rests.
             if let Some(field) = browsing
                 && !crate::value::truthy(&at.peek(field))
             {
                 at.write(field, Value::Bool(true));
             }
-            if !snap && let Some((key, _, _)) = nearest(false) {
+            if !snap
+                && position.is_some()
+                && let Some((key, _, _)) = nearest(false)
+            {
                 write_position(key);
             }
             if let Some(source) = resting.borrow_mut().take() {
                 source.remove();
             }
-            let nearest = Rc::clone(&nearest);
-            let scroll_to = Rc::clone(&scroll_to);
-            let rest_offset = Rc::clone(&rest_offset);
-            let at = at.clone();
-            let adjustment = adjustment.clone();
+            if dragging.get() {
+                return;
+            }
             let done = Rc::clone(&resting);
-            let write_position = Rc::clone(&write_position);
+            let settle_rest = Rc::clone(&settle_rest);
             *resting.borrow_mut() = Some(glib::timeout_add_local_once(
                 Duration::from_millis(160),
                 move || {
                     done.borrow_mut().take();
-                    if let Some(field) = browsing {
-                        at.write(field, Value::Bool(false));
-                    }
-                    let Some((key, _, offset)) = nearest(snap) else {
-                        return;
-                    };
-                    let settle = {
-                        let rest_offset = Rc::clone(&rest_offset);
-                        let adjustment = adjustment.clone();
-                        Box::new(move || rest_offset.set(adjustment.value())) as Box<dyn FnOnce()>
-                    };
-                    if snap && (offset - adjustment.value()).abs() > 0.5 {
-                        scroll_to(offset, true, Some(settle));
-                    } else {
-                        settle();
-                    }
-                    write_position(key);
+                    settle_rest();
                 },
             ));
         });
     }
     // Setting the field scrolls to its item, and nudges it on arrival.
     if let Some(field) = position {
+        let at = at.clone();
         let scope = Rc::clone(scope);
         let offset_of = Rc::clone(&offset_of);
         let scroll_to = Rc::clone(&scroll_to);
@@ -2177,6 +2231,387 @@ fn snapping(
                     })),
                 );
             });
+        });
+    }
+    // Paging through laid-out items when `page` increments or decrements.
+    if let Some(page_field) = props.page {
+        let last_page: Rc<Cell<Option<i64>>> = Rc::new(Cell::new(None));
+        let at = at.clone();
+        let scope = Rc::clone(scope);
+        let content = content.clone();
+        let adjustment = adjustment.clone();
+        let scroll_to = Rc::clone(&scroll_to);
+        let rest_offset = Rc::clone(&rest_offset);
+        let pending_target = Rc::clone(&pending_page_target);
+        let page_seq = Rc::clone(&page_seq);
+        let wheel_target = Rc::clone(&wheel_target);
+        let write_position = Rc::clone(&write_position);
+        let resting = Rc::clone(&resting);
+        effect(move || {
+            let value = at.read(page_field);
+            let next = match value {
+                Value::Int(n) => n,
+                other => crate::value::as_f64(&other).round() as i64,
+            };
+            untrack(|| {
+                let Some(prev) = last_page.replace(Some(next)) else {
+                    return;
+                };
+                let delta = next.saturating_sub(prev);
+                if delta == 0 {
+                    return;
+                }
+                let viewport = adjustment.page_size();
+                let max_offset = (adjustment.upper() - viewport).max(0.0);
+                if viewport <= 0.0 || max_offset <= 0.0 {
+                    return;
+                }
+                let mut spans: Vec<(f64, f64, Value)> = scope
+                    .items()
+                    .into_iter()
+                    .filter_map(|(key, item)| {
+                        let rect = item.compute_bounds(&content)?;
+                        let (start, size) = if horizontal {
+                            (
+                                (rect.x() + content.margin_start() as f32) as f64,
+                                rect.width() as f64,
+                            )
+                        } else {
+                            (
+                                (rect.y() + content.margin_top() as f32) as f64,
+                                rect.height() as f64,
+                            )
+                        };
+                        (size > 0.0).then_some((start, start + size, key))
+                    })
+                    .collect();
+                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let origin = pending_target.get().unwrap_or_else(|| adjustment.value());
+                let forward = delta > 0;
+                let steps = delta.unsigned_abs();
+                let mut target = origin;
+                let mut target_key = None;
+                for _ in 0..steps {
+                    let Some((step_target, key)) =
+                        scroll_page_target(&spans, target, viewport, max_offset, forward)
+                    else {
+                        break;
+                    };
+                    target = step_target;
+                    target_key = key;
+                }
+                if (target - adjustment.value()).abs() <= 0.5 && pending_target.get().is_none() {
+                    return;
+                }
+                wheel_target.set(None);
+                if let Some(source) = resting.borrow_mut().take() {
+                    source.remove();
+                }
+                let my_seq = page_seq.get().wrapping_add(1);
+                page_seq.set(my_seq);
+                pending_target.set(Some(target));
+                let done_pending = Rc::clone(&pending_target);
+                let done_seq = Rc::clone(&page_seq);
+                let done_rest = Rc::clone(&rest_offset);
+                let done_adj = adjustment.clone();
+                scroll_to(
+                    target,
+                    true,
+                    Some(Box::new(move || {
+                        if done_seq.get() == my_seq {
+                            done_pending.set(None);
+                            done_rest.set(done_adj.value());
+                        }
+                    })),
+                );
+                if let Some(key) = target_key {
+                    write_position(key);
+                }
+            });
+        });
+    }
+    // `wheel: cross`: map vertical mouse wheel turns to horizontal scrolling
+    // while preserving Control/Shift modifiers and native touchpad gestures.
+    if horizontal && props.cross_wheel {
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        let adjustment = adjustment.clone();
+        let scroll_to = Rc::clone(&scroll_to);
+        let pending_target = Rc::clone(&pending_page_target);
+        let wheel_target = Rc::clone(&wheel_target);
+        let wheel_seq = Rc::clone(&wheel_seq);
+        let resting = Rc::clone(&resting);
+        let settle_rest = Rc::clone(&settle_rest);
+        let at = at.clone();
+        let browsing = props.browsing;
+        wheel.connect_scroll(move |controller, _dx, dy| {
+            if dy == 0.0 {
+                return glib::Propagation::Proceed;
+            }
+            let mods = controller.current_event_state();
+            if mods.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                || mods.contains(gtk::gdk::ModifierType::SHIFT_MASK)
+            {
+                return glib::Propagation::Proceed;
+            }
+            if controller
+                .current_event()
+                .and_then(|event| event.device())
+                .is_some_and(|device| device.source() == gtk::gdk::InputSource::Touchpad)
+            {
+                return glib::Propagation::Proceed;
+            }
+            let upper = (adjustment.upper() - adjustment.page_size()).max(0.0);
+            if upper <= 0.0 {
+                return glib::Propagation::Proceed;
+            }
+            let step = match controller.unit() {
+                gtk::gdk::ScrollUnit::Surface => dy,
+                _ => dy * 96.0,
+            };
+            pending_target.set(None);
+            if let Some(source) = resting.borrow_mut().take() {
+                source.remove();
+            }
+            let from = wheel_target.get().unwrap_or_else(|| adjustment.value());
+            let target = (from + step).clamp(adjustment.lower(), upper);
+            let my_seq = wheel_seq.get().wrapping_add(1);
+            wheel_seq.set(my_seq);
+            wheel_target.set(Some(target));
+            if let Some(field) = browsing
+                && !crate::value::truthy(&at.peek(field))
+            {
+                at.write(field, Value::Bool(true));
+            }
+            let done_target = Rc::clone(&wheel_target);
+            let done_seq = Rc::clone(&wheel_seq);
+            let done_settle = Rc::clone(&settle_rest);
+            scroll_to(
+                target,
+                true,
+                Some(Box::new(move || {
+                    if done_seq.get() == my_seq {
+                        done_target.set(None);
+                        done_settle();
+                    }
+                })),
+            );
+            glib::Propagation::Stop
+        });
+        view.add_controller(wheel);
+    }
+    // `drag_scroll`: let left-button pointer dragging scroll content like touch.
+    if let Some(drag_enabled) = props.drag_scroll.clone() {
+        #[derive(Default)]
+        struct DragScrollState {
+            down: bool,
+            dragging: bool,
+            start_offset: f64,
+            pressed_button: Option<glib::WeakRef<gtk::Button>>,
+        }
+        let state = Rc::new(RefCell::new(DragScrollState::default()));
+        let live = Rc::new(Cell::new(true));
+        let gesture = gtk::GestureDrag::new();
+        gesture.set_button(1);
+        gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let cancel: Rc<dyn Fn()> = {
+            let state = Rc::clone(&state);
+            let dragging = Rc::clone(&dragging);
+            let settle_rest = Rc::clone(&settle_rest);
+            Rc::new(move || {
+                let was_dragging = {
+                    let mut s = state.borrow_mut();
+                    let was = s.dragging;
+                    s.down = false;
+                    s.dragging = false;
+                    s.pressed_button = None;
+                    was
+                };
+                if was_dragging {
+                    dragging.set(false);
+                    settle_rest();
+                }
+            })
+        };
+        {
+            let state = Rc::clone(&state);
+            let live = Rc::clone(&live);
+            let weak_view = view.downgrade();
+            let adjustment = adjustment.clone();
+            let at = at.clone();
+            gesture.connect_drag_begin(move |gesture, start_x, start_y| {
+                if !live.get() {
+                    return;
+                }
+                if !untrack(|| crate::value::truthy(&drag_enabled(&at))) {
+                    return;
+                }
+                if gesture
+                    .current_event()
+                    .and_then(|event| event.device())
+                    .is_some_and(|device| device.source() == gtk::gdk::InputSource::Touchscreen)
+                {
+                    return;
+                }
+                let Some(view) = weak_view.upgrade() else {
+                    return;
+                };
+                let upper = (adjustment.upper() - adjustment.page_size()).max(0.0);
+                if upper <= 0.0 {
+                    return;
+                }
+                let mut button: Option<glib::WeakRef<gtk::Button>> = None;
+                let mut current = view.pick(start_x, start_y, gtk::PickFlags::DEFAULT);
+                while let Some(node) = current {
+                    if node.is::<gtk::Scrollbar>()
+                        || node.is::<gtk::Editable>()
+                        || node.is::<gtk::TextView>()
+                    {
+                        return;
+                    }
+                    if button.is_none()
+                        && let Some(btn) = node.downcast_ref::<gtk::Button>()
+                    {
+                        button = Some(btn.downgrade());
+                    }
+                    if node == *view.upcast_ref::<gtk::Widget>() {
+                        break;
+                    }
+                    current = node.parent();
+                }
+                let mut s = state.borrow_mut();
+                s.down = true;
+                s.dragging = false;
+                s.start_offset = adjustment.value();
+                s.pressed_button = button;
+            });
+        }
+        {
+            let state = Rc::clone(&state);
+            let live = Rc::clone(&live);
+            let weak_view = view.downgrade();
+            let adjustment = adjustment.clone();
+            let dragging = Rc::clone(&dragging);
+            let stop_spring = Rc::clone(&stop_spring);
+            let pending_target = Rc::clone(&pending_page_target);
+            let resting = Rc::clone(&resting);
+            let at = at.clone();
+            let browsing = props.browsing;
+            gesture.connect_drag_update(move |gesture, offset_x, offset_y| {
+                if !live.get() {
+                    return;
+                }
+                let (primary, cross) = if horizontal {
+                    (offset_x, offset_y)
+                } else {
+                    (offset_y, offset_x)
+                };
+                let (should_claim, start_offset, pressed_button) = {
+                    let mut s = state.borrow_mut();
+                    if !s.down {
+                        return;
+                    }
+                    if !s.dragging {
+                        if primary.abs() <= 5.0 && cross.abs() <= 5.0 {
+                            return;
+                        }
+                        if primary.abs() <= cross.abs() {
+                            s.down = false;
+                            s.pressed_button = None;
+                            return;
+                        }
+                        (true, s.start_offset, s.pressed_button.clone())
+                    } else {
+                        (false, s.start_offset, None)
+                    }
+                };
+                if should_claim {
+                    if !gesture.set_state(gtk::EventSequenceState::Claimed) {
+                        let mut s = state.borrow_mut();
+                        s.down = false;
+                        s.pressed_button = None;
+                        return;
+                    }
+                    state.borrow_mut().dragging = true;
+                    dragging.set(true);
+                    stop_spring();
+                    pending_target.set(None);
+                    if let Some(source) = resting.borrow_mut().take() {
+                        source.remove();
+                    }
+                    if let Some(button) = pressed_button.and_then(|b| b.upgrade()) {
+                        crate::gestures::deny_button(&button);
+                    }
+                    if let Some(view) = weak_view.upgrade() {
+                        let mut parent = view.parent();
+                        while let Some(widget) = parent {
+                            if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+                                crate::gestures::deny_button(button);
+                            }
+                            parent = widget.parent();
+                        }
+                    }
+                    if let Some(field) = browsing
+                        && !crate::value::truthy(&at.peek(field))
+                    {
+                        at.write(field, Value::Bool(true));
+                    }
+                }
+                let upper = (adjustment.upper() - adjustment.page_size()).max(0.0);
+                let next = (start_offset - primary).clamp(adjustment.lower(), upper);
+                adjustment.set_value(next);
+            });
+        }
+        {
+            let state = Rc::clone(&state);
+            let live = Rc::clone(&live);
+            let adjustment = adjustment.clone();
+            let dragging = Rc::clone(&dragging);
+            let settle_rest = Rc::clone(&settle_rest);
+            gesture.connect_drag_end(move |_, offset_x, offset_y| {
+                let (was_dragging, start_offset) = {
+                    let mut s = state.borrow_mut();
+                    let was = s.dragging;
+                    let start = s.start_offset;
+                    s.down = false;
+                    s.dragging = false;
+                    s.pressed_button = None;
+                    (was, start)
+                };
+                if !was_dragging {
+                    return;
+                }
+                if live.get() {
+                    let primary = if horizontal { offset_x } else { offset_y };
+                    let upper = (adjustment.upper() - adjustment.page_size()).max(0.0);
+                    let next = (start_offset - primary).clamp(adjustment.lower(), upper);
+                    adjustment.set_value(next);
+                }
+                dragging.set(false);
+                if live.get() {
+                    settle_rest();
+                }
+            });
+        }
+        {
+            let cancel = Rc::clone(&cancel);
+            gesture.connect_cancel(move |_, _| cancel());
+        }
+        {
+            let cancel = Rc::clone(&cancel);
+            gesture.connect_sequence_state_changed(move |_, _, seq_state| {
+                if seq_state == gtk::EventSequenceState::Denied {
+                    cancel();
+                }
+            });
+        }
+        view.add_controller(gesture);
+        {
+            let cancel = Rc::clone(&cancel);
+            view.connect_unmap(move |_| cancel());
+        }
+        on_cleanup(move || {
+            live.set(false);
+            cancel();
         });
     }
     // The first display starts at the field's item, without a nudge, and
@@ -2261,6 +2696,77 @@ fn view_adjustment(view: &gtk::ScrolledWindow, horizontal: bool) -> gtk::Adjustm
         view.hadjustment()
     } else {
         view.vadjustment()
+    }
+}
+
+/// Target scroll offset and item key for one page step forward (`forward == true`)
+/// or backward (`forward == false`) from `origin_offset` within `viewport`.
+fn scroll_page_target(
+    items: &[(f64, f64, Value)],
+    origin_offset: f64,
+    viewport: f64,
+    max_offset: f64,
+    forward: bool,
+) -> Option<(f64, Option<Value>)> {
+    const EPS: f64 = 2.0;
+    if viewport <= 0.0 || max_offset <= 0.0 {
+        return None;
+    }
+    if items.is_empty() {
+        let target = if forward {
+            (origin_offset + viewport).min(max_offset)
+        } else {
+            (origin_offset - viewport).max(0.0)
+        };
+        return Some((target, None));
+    }
+    if forward {
+        let Some(i) = items
+            .iter()
+            .position(|(_, end, _)| *end - origin_offset > viewport + EPS)
+        else {
+            return Some((max_offset, Some(items.last()?.2.clone())));
+        };
+        let target = if items[i].0 - origin_offset <= EPS && i + 1 < items.len() {
+            i + 1
+        } else {
+            i
+        };
+        let mut next = items[target].0.clamp(0.0, max_offset);
+        if next <= origin_offset + EPS && origin_offset < max_offset - EPS {
+            next = (origin_offset + viewport).min(max_offset);
+        }
+        Some((next, Some(items[target].2.clone())))
+    } else {
+        if origin_offset <= EPS {
+            return Some((0.0, Some(items[0].2.clone())));
+        }
+        let cur = items
+            .iter()
+            .position(|(start, _, _)| *start - origin_offset >= -EPS)
+            .unwrap_or(items.len());
+        if cur == 0 {
+            return Some((0.0, Some(items[0].2.clone())));
+        }
+        let anchor_right = cur - 1;
+        let mut k = anchor_right;
+        for cand in (0..=anchor_right).rev() {
+            let left = if cand == 0 { 0.0 } else { items[cand].0 };
+            if items[anchor_right].1 - left <= viewport + EPS {
+                k = cand;
+            } else {
+                break;
+            }
+        }
+        let mut next = if k == 0 {
+            0.0
+        } else {
+            items[k].0.clamp(0.0, max_offset)
+        };
+        if next >= origin_offset - EPS && origin_offset > EPS {
+            next = (origin_offset - viewport).max(0.0);
+        }
+        Some((next, Some(items[k].2.clone())))
     }
 }
 
@@ -3043,6 +3549,45 @@ mod tests {
         assert_ne!(
             texture_key("u", box_spec, 4.0),
             texture_key("u", box_spec, 12.0)
+        );
+    }
+
+    #[test]
+    fn scroll_page_target_pages_forward_and_back_across_items() {
+        let items = vec![
+            (12.0, 192.0, Value::Int(0)),
+            (204.0, 384.0, Value::Int(1)),
+            (396.0, 576.0, Value::Int(2)),
+            (588.0, 768.0, Value::Int(3)),
+            (780.0, 960.0, Value::Int(4)),
+        ];
+        // Viewport 500, max_offset 460:
+        // From 0, item 2 ends at 576 (> 502), so page forward lands on item 2's start (396).
+        assert_eq!(
+            scroll_page_target(&items, 0.0, 500.0, 460.0, true),
+            Some((396.0, Some(Value::Int(2))))
+        );
+        // Next page forward lands on item 4, clamped to max_offset (460).
+        assert_eq!(
+            scroll_page_target(&items, 396.0, 500.0, 460.0, true),
+            Some((460.0, Some(Value::Int(4))))
+        );
+        // Page back from 460: cur = 3 (588 >= 458), anchor_right = 2 (end 576).
+        // k = 1 has 576 - 204 = 372 <= 502; k = 0 has 576 - 0 = 576 > 502 => k = 1 (204).
+        assert_eq!(
+            scroll_page_target(&items, 460.0, 500.0, 460.0, false),
+            Some((204.0, Some(Value::Int(1))))
+        );
+        // Page back from 204 returns to item 0 and resets to 0.0 (not 12.0).
+        assert_eq!(
+            scroll_page_target(&items, 204.0, 500.0, 460.0, false),
+            Some((0.0, Some(Value::Int(0))))
+        );
+        // Wide item at start still advances to the next item.
+        let wide = vec![(0.0, 620.0, Value::Int(0)), (632.0, 812.0, Value::Int(1))];
+        assert_eq!(
+            scroll_page_target(&wide, 0.0, 500.0, 312.0, true),
+            Some((312.0, Some(Value::Int(1))))
         );
     }
 }

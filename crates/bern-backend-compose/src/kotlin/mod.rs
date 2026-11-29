@@ -820,6 +820,7 @@ impl<'a> Generator<'a> {
                 if element.prop("snap").is_some()
                     || element.prop("position").is_some()
                     || element.prop("browsing").is_some()
+                    || element.prop("page").is_some()
                     || self.scroll_effects(&element.children) =>
             {
                 self.tracked_scroll_view(out, element, ctx)

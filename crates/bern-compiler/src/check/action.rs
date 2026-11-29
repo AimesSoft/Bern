@@ -132,6 +132,19 @@ impl Checker<'_> {
                         );
                         return None;
                     }
+                    ("add", [delta]) if field.ty == Type::Int => ir::SessionOp::Add {
+                        delta: self.expect(delta, &Type::Int, scope, "the delta to add")?,
+                    },
+                    ("add", _) if field.ty != Type::Int => {
+                        self.error(
+                            action.method.span(),
+                            format!(
+                                "`add(delta)` adds to an `i64`; `{name}` is {}",
+                                field.ty.display()
+                            ),
+                        );
+                        return None;
+                    }
                     ("push_str", [value]) if field.ty == Type::Text => ir::SessionOp::PushStr {
                         value: self.expect(value, &Type::Text, scope, "the text to add")?,
                     },
@@ -149,7 +162,7 @@ impl Checker<'_> {
                     _ => {
                         self.error(
                             action.method.span(),
-                            "session fields support `set(value)`, for a `bool` `toggle()`, and for a `String` `push_str(text)` and `pop()`",
+                            "session fields support `set(value)`, for a `bool` `toggle()`, for an `i64` `add(delta)`, and for a `String` `push_str(text)` and `pop()`",
                         );
                         return None;
                     }

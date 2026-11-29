@@ -409,6 +409,7 @@ impl Generator<'_> {
                     SessionOp::Toggle => format!("{target}.toggle()"),
                     SessionOp::PushStr { value } => format!("{target} += {}", self.expr(value)),
                     SessionOp::Pop => format!("_ = {target}.popLast()"),
+                    SessionOp::Add { delta } => format!("{target} += {}", self.expr(delta)),
                 }
             }
             Action::Window { op, window } => match op {
