@@ -3883,3 +3883,151 @@ platform = "windows"
         assert!(src.contains(needle), "missing `{needle}`");
     }
 }
+
+/// `Window(chrome: unified)` with a `MenuBar` hosts the native `MenuBar`
+/// inside WinUI 3's tall `TitleBar` strip instead of adding a second row.
+#[test]
+fn unified_window_merges_native_menu_bar_into_title_bar() {
+    let core_inl = include_str!("../templates/cpp/bern_ui_core.inl");
+    let windows_inl = include_str!("../templates/cpp/bern_ui_windows.inl");
+    assert!(core_inl.contains("bool unifiedMenuBar = false;"));
+    assert!(core_inl.contains("controls::StackPanel unifiedBarBox{nullptr};"));
+    for needle in [
+        "bool unifiedMenuBar = def.unified && hasMenuBar;",
+        "win->unifiedMenuBar = true;",
+        "win->hostRow = (hasMenuBar && !unifiedMenuBar) ? 2 : 1;",
+        "bool hasHeader = hasContent || hasTrailing || raw->unifiedMenuBar;",
+        "if (raw->unifiedMenuBar && raw->menuBar)",
+        "if (raw->menuBar && !raw->unifiedMenuBar) controls::Canvas::SetZIndex(raw->menuBar, under ? 1 : 0);",
+        "titleBar.Title((raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring() : winrt::hstring(title));",
+        "if (raw->unifiedMenuBar && raw->titleBar) raw->titleBar.InvalidateArrange();",
+        "fe.try_as<controls::MenuBarItem>()",
+        "control.try_as<controls::MenuBarItem>()",
+    ] {
+        assert!(windows_inl.contains(needle), "missing `{needle}`");
+    }
+
+    let protocol = r#"
+#[bern::protocol(namespace = "unified_menus", version = 1)]
+pub mod unified_menus {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub count: i64,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use unified_menus_protocol::unified_menus;
+
+#[component]
+pub fn app(app: unified_menus::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Unified Menu" }, initial: open, chrome: unified) {
+                SplitPane(id: split, axis: horizontal) {
+                    Text(content: tr! { "en" => "Left" })
+                    Text(content: tr! { "en" => "Right" })
+                }
+            }
+            MenuBar {
+                CommandMenu(role: file) {
+                    CommandItem(id: ping, label: tr! { "en" => "Ping" }, shortcut: "cmd+p") => app.ping()
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = root.join("target/bern-test/winui3-unified-menubar-src");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("unified-menus-protocol", protocol),
+        ("unified-menus-ui", ui),
+        ("unified-menus-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"unified_menus\"\nbundle_id = \"dev.bern.unifiedmenus\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Unified Menu\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"unified-menus-protocol\"\nsource = \"unified-menus-protocol/src/lib.rs\"\n[engine]\npackage = \"unified-menus-core\"\ntype = \"unified_menus_core::Engine\"\n[ui]\npackage = \"unified-menus-ui\"\nsources = [\"unified-menus-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.windows]\nplatform = \"windows\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let app = compiled.app.on_platform("windows");
+    let generated = bern_backend_winui3::Generator::new(&app).interface();
+    for expected in [
+        "w.unified = true;",
+        "static void BuildMenuBar(Ctx const& c, MenuBarArea::Builder& b) {",
+        "B::SplitPane(p, c,",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "missing `{expected}`:\n{generated}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `SplitPane` fills both width and height, stretches its panes through
+/// `bern-frame`, `Area` forwards layout roles dynamically via `bern-wrap`,
+/// and `CheckBox` clears WinUI's legacy 120px minimum width unconditionally.
+#[test]
+fn split_pane_fills_both_axes_and_area_wraps_for_refill() {
+    let widgets_inl = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let features_inl = include_str!("../templates/cpp/bern_ui_features.inl");
+    let split_start = widgets_inl
+        .find("inline void SplitPane(")
+        .expect("SplitPane template exists");
+    let split_end = widgets_inl[split_start..]
+        .find("struct ReorderableProps")
+        .map(|offset| split_start + offset)
+        .expect("SplitPane ends before ReorderableProps");
+    let split_body = &widgets_inl[split_start..split_end];
+    for needle in [
+        "SetRole(pane1, L\"bern-frame\");",
+        "SetRole(pane2, L\"bern-frame\");",
+        "first(Parent::Aligned(pane1, xaml::HorizontalAlignment::Stretch, xaml::VerticalAlignment::Stretch), ctx);",
+        "second(Parent::Aligned(pane2, xaml::HorizontalAlignment::Stretch, xaml::VerticalAlignment::Stretch), ctx);",
+        "MarkFill(grid);",
+    ] {
+        assert!(split_body.contains(needle), "SplitPane missing `{needle}`");
+    }
+    assert!(
+        !split_body.contains("SetRole(grid, L\"bern-fill-width\");"),
+        "SplitPane must fill both axes via MarkFill"
+    );
+
+    let area_start = features_inl
+        .find("inline controls::Grid Area(")
+        .expect("Area helper exists");
+    let area_end = features_inl[area_start..]
+        .find("struct DropProps")
+        .map(|offset| area_start + offset)
+        .expect("Area ends before DropProps");
+    let area_body = &features_inl[area_start..area_end];
+    assert!(
+        area_body.contains("SetRole(area, L\"bern-wrap\");"),
+        "Area must use bern-wrap for dynamic Refill propagation"
+    );
+
+    assert!(
+        widgets_inl.contains("controls::CheckBox check;\n        if (text && !props.labelHidden) check.Content(TextOf(text));\n        check.MinWidth(0);"),
+        "CheckBox must unconditionally clear WinUI's 120px MinWidth"
+    );
+}

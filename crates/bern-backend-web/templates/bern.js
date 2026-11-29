@@ -7639,7 +7639,7 @@ export function SplitPane(p, ctx, { id, axis = "horizontal", ratio, minFirst = 1
     }
     return Math.min(hi, Math.max(lo, r));
   };
-  const root = el("div", { class: `bern-split-pane bern-split-pane-${vertical ? "vertical" : "horizontal"} bern-fill-width` });
+  const root = el("div", { class: `bern-split-pane bern-split-pane-${vertical ? "vertical" : "horizontal"} bern-fill-width bern-fill-height` });
   const paneA = el("div", { class: "bern-split-first" });
   const handle = el("div", {
     class: "bern-split-handle",

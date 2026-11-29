@@ -1491,7 +1491,7 @@ pub fn split_pane(c: &Ctx, key: &'static str, props: SplitPaneProps, first: El, 
         .overflow_hidden()
         .child(second);
 
-    div()
+    let element = div()
         .id(c.element_id(key))
         .relative()
         .flex()
@@ -1518,8 +1518,8 @@ pub fn split_pane(c: &Ctx, key: &'static str, props: SplitPaneProps, first: El, 
         })
         .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, _, _| {
             drag_up_out.set(false);
-        })
-        .into_any_element()
+        });
+    c.grow().apply(element).into_any_element()
 }
 
 pub struct ReorderableProps {

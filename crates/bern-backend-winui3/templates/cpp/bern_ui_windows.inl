@@ -1498,7 +1498,8 @@ inline void SyncTitleBarPassthrough(Win& win) {
                     bool interactive = fe.try_as<controls::Primitives::ButtonBase>() || fe.try_as<controls::AutoSuggestBox>()
                         || fe.try_as<controls::TextBox>() || fe.try_as<controls::PasswordBox>() || fe.try_as<controls::ComboBox>()
                         || fe.try_as<controls::Primitives::RangeBase>() || fe.try_as<controls::ToggleSwitch>()
-                        || fe.try_as<controls::SelectorBar>() || fe.try_as<controls::SelectorBarItem>();
+                        || fe.try_as<controls::SelectorBar>() || fe.try_as<controls::SelectorBarItem>()
+                        || fe.try_as<controls::MenuBarItem>();
                     if (interactive) {
                         // Skip full-window canvas buttons (such as a video tap
                         // surface) so empty top-bar space remains draggable,
@@ -1648,7 +1649,8 @@ inline void FitImmersiveDrag(Win& win) {
             bool interactive = control.try_as<controls::Primitives::ButtonBase>() || control.try_as<controls::AutoSuggestBox>()
                 || control.try_as<controls::TextBox>() || control.try_as<controls::PasswordBox>() || control.try_as<controls::ComboBox>()
                 || control.try_as<controls::Primitives::RangeBase>() || control.try_as<controls::ToggleSwitch>()
-                || control.try_as<controls::SelectorBar>() || control.try_as<controls::SelectorBarItem>();
+                || control.try_as<controls::SelectorBar>() || control.try_as<controls::SelectorBarItem>()
+                || control.try_as<controls::MenuBarItem>();
             if (!interactive) continue;
             // Elements leaving, disabled via an ancestor, or under one that takes no pointer do not count.
             bool reachable = true;
@@ -1859,7 +1861,7 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
     auto bar = win.titleBar;
     // The template centers the content in the room left for it.
     bar.Resources().Insert(winrt::box_value(L"TitleBarContentHorizontalAlignment"), winrt::box_value(xaml::HorizontalAlignment::Left));
-    header.Margin(xaml::Thickness{16, 0, 0, 0});
+    header.Margin(win.unifiedMenuBar ? xaml::Thickness{0, 0, 0, 0} : xaml::Thickness{16, 0, 0, 0});
     auto tools = page->tools;
     uint32_t at = 0;
     if (header.Children().IndexOf(tools, at)) header.Children().RemoveAt(at);
@@ -1884,9 +1886,30 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
         bool hasContent = !hidden && page->HasHeaderContent();
         bool hasTrailing = !hidden && page->HasTools();
         Reactive::Untrack([&] {
-            bool hasHeader = hasContent || hasTrailing;
+            bool hasHeader = hasContent || hasTrailing || raw->unifiedMenuBar;
             bool shown = !covered && hasHeader;
-            xaml::UIElement content = shown && hasContent ? xaml::UIElement(header) : nullptr;
+            xaml::UIElement content = nullptr;
+            if (shown) {
+                if (raw->unifiedMenuBar && raw->menuBar) {
+                    if (!raw->unifiedBarBox) {
+                        controls::StackPanel box;
+                        box.Orientation(controls::Orientation::Horizontal);
+                        box.HorizontalAlignment(xaml::HorizontalAlignment::Left);
+                        box.VerticalAlignment(xaml::VerticalAlignment::Center);
+                        box.Spacing(8);
+                        box.Children().Append(raw->menuBar);
+                        raw->unifiedBarBox = box;
+                    }
+                    auto children = raw->unifiedBarBox.Children();
+                    uint32_t headerIndex = 0;
+                    bool hasHeaderChild = children.IndexOf(header, headerIndex);
+                    if (hasContent && !hasHeaderChild) children.Append(header);
+                    else if (!hasContent && hasHeaderChild) children.RemoveAt(headerIndex);
+                    content = raw->unifiedBarBox;
+                } else if (hasContent) {
+                    content = header;
+                }
+            }
             xaml::UIElement trailing = shown && hasTrailing ? xaml::UIElement(tools) : nullptr;
             if (bar.Content() != content) bar.Content(content);
             if (bar.RightHeader() != trailing) bar.RightHeader(trailing);
@@ -1907,6 +1930,7 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
             // names the window.
             controls::TextBlock nameBlock{nullptr};
             if (content && !page->Back()) {
+                if (hasContent)
                 for (auto const& child : page->leadingTools.Children()) {
                     if (child.Visibility() != xaml::Visibility::Visible) continue;
                     if (auto holder = child.try_as<controls::Panel>(); holder && holder.Children().Size() > 0) {
@@ -2168,7 +2192,7 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
 #if BERN_WINUI
                     if (raw->titleBar) controls::Canvas::SetZIndex(raw->titleBar, under ? 1 : 0);
 #endif
-                    if (raw->menuBar) controls::Canvas::SetZIndex(raw->menuBar, under ? 1 : 0);
+                    if (raw->menuBar && !raw->unifiedMenuBar) controls::Canvas::SetZIndex(raw->menuBar, under ? 1 : 0);
                 }
                 PlaceHeader(*raw);
                 return 0;
@@ -2448,7 +2472,15 @@ inline std::string Open(std::string const& kindId) {
     titleRow.Height(AutoLength());
     root.RowDefinitions().Append(titleRow);
     root.Children().Append(titleBar);
-    if (hasMenuBar) {
+    bool unifiedMenuBar = def.unified && hasMenuBar;
+    if (unifiedMenuBar) {
+        controls::MenuBar menuBar;
+        menuBar.HorizontalAlignment(xaml::HorizontalAlignment::Left);
+        menuBar.VerticalAlignment(xaml::VerticalAlignment::Center);
+        menuBar.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+        win->menuBar = menuBar;
+        win->unifiedMenuBar = true;
+    } else if (hasMenuBar) {
         controls::RowDefinition menuRow;
         menuRow.Height(AutoLength());
         root.RowDefinitions().Append(menuRow);
@@ -2461,7 +2493,7 @@ inline std::string Open(std::string const& kindId) {
     controls::RowDefinition hostRow;
     hostRow.Height(Star());
     root.RowDefinitions().Append(hostRow);
-    win->hostRow = hasMenuBar ? 2 : 1;
+    win->hostRow = (hasMenuBar && !unifiedMenuBar) ? 2 : 1;
     controls::Grid::SetRow(host, win->hostRow);
     root.Children().Append(host);
     window.Content(root);
@@ -2562,7 +2594,7 @@ inline std::string Open(std::string const& kindId) {
         Reactive::Run([raw = win.get(), window, titleBar, titleKey] {
             auto title = bern::Text::Tr(titleKey);
             window.Title(title);
-            titleBar.Title(raw->headerNames.Get() ? winrt::hstring() : winrt::hstring(title));
+            titleBar.Title((raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring() : winrt::hstring(title));
         });
 #else
         HWND hwnd = win->hwnd;
@@ -3683,6 +3715,9 @@ inline void Mount(Win& win, controls::MenuBar const& bar) {
         }
         Builder builder{bar, raw, &raw->menuBarAccelerators};
         app->menuBar->build(c, builder);
+#if BERN_WINUI
+        if (raw->unifiedMenuBar && raw->titleBar) raw->titleBar.InvalidateArrange();
+#endif
     });
 }
 

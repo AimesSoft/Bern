@@ -1747,9 +1747,13 @@ struct Win {
     uint64_t iconGeneration = 0;
     /// Whether the window's native title bar chrome is currently hidden.
     bool chromeHidden = false;
-    /// The window's native `MenuBar` (when declared on `WindowSet`), and the
-    /// grid row index where `host` sits (`0`, `1`, or `2`).
+    /// The window's native `MenuBar` (when declared on `WindowSet`), whether
+    /// it sits inside the unified `TitleBar`, the horizontal strip hosting it
+    /// in `TitleBar::Content`, and the grid row index where `host` sits (`0`,
+    /// `1`, or `2`).
     controls::MenuBar menuBar{nullptr};
+    bool unifiedMenuBar = false;
+    controls::StackPanel unifiedBarBox{nullptr};
     int32_t hostRow = 0;
     std::vector<xaml::Input::KeyboardAccelerator> menuBarAccelerators;
     /// Trailing caption-button width in DIPs (`RightInset / scale` on WinUI 3).

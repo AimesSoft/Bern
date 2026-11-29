@@ -861,8 +861,14 @@ impl Generator<'_> {
         let min_second = self
             .length(element, "min_second")
             .unwrap_or_else(|| "120.dp".into());
+        let flex = self.element_flex(element, ctx);
+        let modifier_arg = if flex.is_empty() {
+            String::new()
+        } else {
+            format!("modifier = Modifier{flex}, ")
+        };
         out.open(format!(
-            "BernSplitPane(target = {target}, vertical = {vertical}, externalRatio = {ratio_val}, onRatioChange = {on_ratio}, minFirst = {min_first}, minSecond = {min_second}, first = {{"
+            "BernSplitPane(target = {target}, vertical = {vertical}, externalRatio = {ratio_val}, onRatioChange = {on_ratio}, minFirst = {min_first}, minSecond = {min_second}, {modifier_arg}first = {{"
         ));
         self.node(out, &element.children[0], &ctx.within(Scope::Other));
         out.close("}, second = {");
@@ -1069,8 +1075,14 @@ impl Generator<'_> {
             "BernControl({}, \"drop\", {label}, actions = BernControlActions({actions}))",
             self.target(element, ctx)
         ));
+        let flex = self.element_flex(element, ctx);
+        let modifier_arg = if flex.is_empty() {
+            String::new()
+        } else {
+            format!(", modifier = Modifier{flex}")
+        };
         out.open(format!(
-            "BernDrop({}, {over}, {}, {give}) {{",
+            "BernDrop({}, {over}, {}, {give}{modifier_arg}) {{",
             string(element.keyword("files").unwrap_or("any")),
             element.keyword("opens") == Some("true")
         ));

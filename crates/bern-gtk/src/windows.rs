@@ -1064,7 +1064,19 @@ fn instance_of(kind: usize) -> Option<Rc<Win>> {
 /// A page header: the innermost title or title widget, a back button
 /// while something can go back, and the page's tools.
 pub(crate) fn header(page: &Rc<Page>, fallback: Option<Rc<dyn Fn() -> String>>) -> adw::HeaderBar {
+    header_with_leading(page, fallback, None)
+}
+
+fn header_with_leading(
+    page: &Rc<Page>,
+    fallback: Option<Rc<dyn Fn() -> String>>,
+    leading_menu: Option<&gtk::Box>,
+) -> adw::HeaderBar {
     let header = adw::HeaderBar::new();
+    let hide_empty_title = leading_menu.is_some();
+    if let Some(slot) = leading_menu {
+        header.pack_start(slot);
+    }
     let back = gtk::Button::from_icon_name("go-previous-symbolic");
     back.add_css_class("flat");
     header.pack_start(&back);
@@ -1085,6 +1097,9 @@ pub(crate) fn header(page: &Rc<Page>, fallback: Option<Rc<dyn Fn() -> String>>) 
         back.set_visible(page.back().is_some());
         match page.title_widget() {
             Some(widget) => {
+                if hide_empty_title {
+                    shown.set_show_title(true);
+                }
                 if shown.title_widget().as_ref() != Some(&widget) {
                     shown.set_title_widget(Some(&widget));
                 }
@@ -1094,9 +1109,19 @@ pub(crate) fn header(page: &Rc<Page>, fallback: Option<Rc<dyn Fn() -> String>>) 
                     .title()
                     .or_else(|| fallback.as_ref().map(|fallback| fallback()))
                     .unwrap_or_default();
-                title.set_title(&text);
-                if shown.title_widget().as_ref() != Some(title.upcast_ref()) {
-                    shown.set_title_widget(Some(&title));
+                if hide_empty_title && text.is_empty() {
+                    shown.set_show_title(false);
+                    if shown.title_widget().is_some() {
+                        shown.set_title_widget(None::<&gtk::Widget>);
+                    }
+                } else {
+                    if hide_empty_title {
+                        shown.set_show_title(true);
+                    }
+                    title.set_title(&text);
+                    if shown.title_widget().as_ref() != Some(title.upcast_ref()) {
+                        shown.set_title_widget(Some(&title));
+                    }
                 }
             }
         }
@@ -1307,12 +1332,24 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         }
     });
     content.append(&probe);
-    let popover_bar = (host.def.menu_bar.is_some() && !def.dialog && !def.utility && !def.settings)
-        .then(|| {
-            let bar = gtk::PopoverMenuBar::from_model(None::<&gio::MenuModel>);
+    let has_menu_bar = host.def.menu_bar.is_some() && !def.dialog && !def.utility && !def.settings;
+    let unified_menu_bar = def.unified && has_menu_bar;
+    let header_menu_slot = unified_menu_bar.then(|| gtk::Box::new(gtk::Orientation::Horizontal, 0));
+    let fallback_menu_slot = unified_menu_bar.then(|| {
+        let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        slot.set_visible(false);
+        content.append(&slot);
+        slot
+    });
+    let popover_bar = has_menu_bar.then(|| {
+        let bar = gtk::PopoverMenuBar::from_model(None::<&gio::MenuModel>);
+        if let Some(slot) = &header_menu_slot {
+            slot.append(&bar);
+        } else {
             content.append(&bar);
-            bar
-        });
+        }
+        bar
+    });
     let measured = Rc::downgrade(&win);
     tall.connect_resize(move |_, _, height| {
         let compact = crate::host::host().def.compact_below.unwrap_or(0.0);
@@ -1327,7 +1364,9 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
     win.scope.run(|| {
         let title_window = window.clone();
         effect(move || title_window.set_title(Some(&tr(title_key))));
-        let bar = header(&page, Some(Rc::new(move || tr(title_key))));
+        let fallback: Option<Rc<dyn Fn() -> String>> =
+            (!unified_menu_bar).then(|| Rc::new(move || tr(title_key)) as Rc<dyn Fn() -> String>);
+        let bar = header_with_leading(&page, fallback, header_menu_slot.as_ref());
         view.add_top_bar(&bar);
         if def.unified {
             view.set_top_bar_style(adw::ToolbarStyle::Flat);
@@ -1336,11 +1375,25 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         let revealed = view.clone();
         let immersed = Rc::clone(&win);
         let menu_bar_shown = popover_bar.clone();
+        let header_slot = header_menu_slot.clone();
+        let fallback_slot = fallback_menu_slot.clone();
         effect(move || {
             shown.version.track();
             let hidden_by_immersive = immersed.immersive.get();
-            revealed.set_reveal_top_bars(!shown.header_hidden() && !hidden_by_immersive);
+            let header_hidden = shown.header_hidden();
+            revealed.set_reveal_top_bars(!header_hidden && !hidden_by_immersive);
             if let Some(menu_bar) = &menu_bar_shown {
+                if let (Some(in_header), Some(in_content)) = (&header_slot, &fallback_slot) {
+                    let target = if header_hidden { in_content } else { in_header };
+                    if menu_bar.parent().as_ref() != Some(target.upcast_ref()) {
+                        if let Some(parent) = menu_bar.parent().and_downcast::<gtk::Box>() {
+                            parent.remove(menu_bar);
+                        }
+                        target.append(menu_bar);
+                    }
+                    in_header.set_visible(!header_hidden && !hidden_by_immersive);
+                    in_content.set_visible(header_hidden && !hidden_by_immersive);
+                }
                 menu_bar.set_visible(!hidden_by_immersive);
             }
         });
