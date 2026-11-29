@@ -2942,7 +2942,7 @@ pub fn app(app: controls::Client, windows: AppWindows) -> impl View {
     let sources = output.join("Sources");
     let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
     for expected in [
-        "BernSplitView(collapsed: SwiftUI.Binding(get: { session_Draft.collapsed }, set: { session_Draft.collapsed = $0 }))",
+        "BernSplitView(collapsed: SwiftUI.Binding(get: { session_Draft.collapsed }, set: { session_Draft.collapsed = $0 }), selectionID: AnyHashable(session_Draft.tab))",
         "SwiftUI.Toggle(isOn: SwiftUI.Binding(",
         ".bernCircleControl(diameter: 32.0, prominent: false)",
         ".foregroundStyle(BernColor.role(\"status.success\").color)",

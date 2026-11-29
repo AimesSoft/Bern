@@ -21,11 +21,13 @@ impl Generator<'_> {
         let selection = self.field(sidebar, "selection").expect("selection field");
         if let Some(collapsed) = self.field(sidebar, "collapsed") {
             out.open(format!(
-                "BernSplitView(collapsed: {}) {{",
+                "BernSplitView(collapsed: {}, selectionID: AnyHashable({selection})) {{",
                 self.binding_of(&collapsed)
             ));
         } else {
-            out.open("BernSplitView {");
+            out.open(format!(
+                "BernSplitView(selectionID: AnyHashable({selection})) {{"
+            ));
         }
         // Styled items draw their own selection: on iOS and tvOS the list
         // keeps none, and each row selects itself. The Mac's list still
@@ -42,29 +44,25 @@ impl Generator<'_> {
                 }
             });
         }
-        let rows = styled.then(|| {
-            format!("SwiftUI.Binding(get: {{ {selection} }}, set: {{ {selection} = $0 }})")
-        });
-        let list_selects = rows.is_none() || self.platform == Platform::Macos;
+        let styled_selection = styled.then_some(selection.as_str());
+        let list_selects = !styled || self.platform == Platform::Macos;
         if list_selects {
             out.open(format!(
-                "SwiftUI.List(selection: SwiftUI.Binding(get: {{ Optional({selection}) }}, set: {{ if let value = $0 {{ {selection} = value }} }})) {{"
+                "SwiftUI.List(selection: SwiftUI.Binding(get: {{ Optional({selection}) }}, set: {{ if let value = $0, value != {selection} {{ {selection} = value }} }})) {{"
             ));
         } else {
             out.open("SwiftUI.List {");
         }
-        self.sidebar_nodes(out, &sidebar.children, rows.as_deref());
+        self.sidebar_nodes(out, &sidebar.children, styled_selection);
         out.close("}");
         out.line(".bernSidebarToggleFollowsCover()");
-        if let Some(rows) = &rows
-            && !list_selects
-        {
+        if styled && !list_selects {
             let ty = sidebar
                 .field("selection")
                 .map(|field| swift_type(&field.ty))
                 .unwrap_or_default();
             out.line(format!(
-                ".bernSidebarNavigation(selection: {rows}, values: {})",
+                ".bernSidebarNavigation(selection: SwiftUI.Binding(get: {{ {selection} }}, set: {{ {selection} = $0 }}), values: {})",
                 self.nav_values(&sidebar.children, "SidebarItem", &ty)
             ));
         }
@@ -164,6 +162,9 @@ impl Generator<'_> {
         }
         self.nodes(out, &detail_content, ctx);
         out.close("}");
+        if self.matches_selection(&detail_content, &selection) {
+            out.line(format!(".id({selection})"));
+        }
         out.line(".bernColumnFollowsInert()");
         if let Some(style) = self.style_of(detail) {
             out.line(format!(".bernDetailStyle(BernStyles.{})", style.name));
@@ -411,6 +412,41 @@ impl Generator<'_> {
         format!("{{ () -> String in {statements}; return bernWindow.title }}()")
     }
 
+    /// Whether `nodes` contains a `Match` branching on the Swift expression
+    /// `selection` (such as a lowered `PageContent` or an explicit `match`
+    /// switching detail pages), ignoring toolbar/inspector attachments.
+    fn matches_selection(&self, nodes: &[Node], selection: &str) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Match(m) => {
+                self.expr(&m.value) == selection
+                    || m.arms
+                        .iter()
+                        .any(|arm| self.matches_selection(&arm.body, selection))
+            }
+            Node::Element(element)
+                if matches!(
+                    element.kind.as_str(),
+                    "Toolbar" | "Inspector" | "DetailFooter"
+                ) =>
+            {
+                false
+            }
+            Node::Element(element) => self.matches_selection(&element.children, selection),
+            Node::If(if_node) => {
+                if_node
+                    .branches
+                    .iter()
+                    .any(|(_, body)| self.matches_selection(body, selection))
+                    || self.matches_selection(&if_node.otherwise, selection)
+            }
+            Node::IfLet(if_let) => {
+                self.matches_selection(&if_let.then, selection)
+                    || self.matches_selection(&if_let.otherwise, selection)
+            }
+            Node::Component(_) => false,
+        })
+    }
+
     /// When the selected item goes away, select the container's
     /// `fallback`, or else the first item shown.
     fn nav_fallback(&self, out: &mut Out, element: &Element, selection: &str, kind: &str) {
@@ -422,18 +458,21 @@ impl Generator<'_> {
             .expr("fallback")
             .map(|value| format!("Optional({})", self.expr(value)))
             .unwrap_or_else(|| "visible.first".into());
+        let visible = self.nav_values(&element.children, kind, &ty);
         out.line(format!(
-            ".onChange(of: {}, initial: true) {{ _, visible in if !visible.contains({selection}), let value = {target} {{ {selection} = value }} }}",
-            self.nav_values(&element.children, kind, &ty)
+            ".onChange(of: {visible}, initial: true) {{ _, visible in if !visible.contains({selection}), let value = {target} {{ {selection} = value }} }}"
+        ));
+        out.line(format!(
+            ".onChange(of: bernWindow.generation) {{ _, generation in guard generation > 0 else {{ return }}; let visible = {visible}; if !visible.contains({selection}), let value = {target} {{ {selection} = value }} }}"
         ));
     }
 
-    fn sidebar_child(&self, out: &mut Out, element: &Element, rows: Option<&str>) {
+    fn sidebar_child(&self, out: &mut Out, element: &Element, selection: Option<&str>) {
         match element.kind.as_str() {
             "Section" => {
                 let title = self.text_prop(element, "title");
                 out.open("SwiftUI.Section {");
-                self.sidebar_nodes(out, &element.children, rows);
+                self.sidebar_nodes(out, &element.children, selection);
                 match title {
                     Some(title) => {
                         out.close("} header: {");
@@ -444,7 +483,8 @@ impl Generator<'_> {
                     None => out.close("}"),
                 }
             }
-            "SidebarItem" if rows.is_some() => {
+            "SidebarItem" if selection.is_some() => {
+                let selection = selection.unwrap_or_default();
                 let label = self.text_prop(element, "label").unwrap_or_default();
                 let value = element
                     .expr("value")
@@ -468,8 +508,7 @@ impl Generator<'_> {
                     .map(|e| format!("Int({})", self.expr(e)))
                     .unwrap_or_else(|| "0".into());
                 out.line(format!(
-                    "BernSidebarRow(label: {label}, systemImage: {icon}, value: {value}, selection: {}, style: {style}, badge: {badge})",
-                    rows.unwrap_or_default()
+                    "BernSidebarRow(label: {label}, systemImage: {icon}, isSelected: ({selection}) == ({value}), onSelect: {{ {selection} = {value} }}, style: {style}, badge: {badge})"
                 ));
                 if self.platform == Platform::Macos {
                     out.line(format!(".tag({value})"));

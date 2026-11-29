@@ -373,7 +373,10 @@ platform = "macos"
     let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
     let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| panic!("{errors:?}"));
     let swift = Generator::new(&compiled.app, Platform::Macos).generate(0);
-    assert!(swift.contains("BernSplitView {"), "{swift}");
+    assert!(
+        swift.contains("BernSplitView(selectionID: AnyHashable("),
+        "{swift}"
+    );
     let cover = swift
         .split_once("/// Generated from the `cover_body` component.")
         .unwrap()
