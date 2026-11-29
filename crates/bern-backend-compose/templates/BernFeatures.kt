@@ -754,11 +754,11 @@ fun Modifier.bernOpacity(value: Float, motion: BernMotion? = null): Modifier {
 /// in `bernTransform`.
 @Composable
 fun Modifier.bernShadow(look: BernLook, motion: BernMotion, shape: Shape): Modifier {
+    if (bernReduceMotion()) return this
     val radius = (look.shadowRadius ?: 0.0).toFloat()
     val lifting = remember { androidx.compose.animation.core.Animatable(radius) }
     if (lifting.isRunning || lifting.targetValue != radius) {
-        val reduced = bernReduceMotion()
-        LaunchedEffect(radius) { if (reduced) lifting.snapTo(radius) else lifting.animateTo(radius, motion.spec()) }
+        LaunchedEffect(radius) { lifting.animateTo(radius, motion.spec()) }
     }
     val elevation = lifting.value.dp
     if (elevation.value <= 0f) return this
@@ -1032,6 +1032,7 @@ fun BernSplitButton(
 /// pictures read are kept, so a picture shown again appears at once, and a
 /// read under way is shared. `BernPictureTries` says when to try again.
 object BernPictures {
+    private const val KEPT_DEFAULT_LIMIT = 64 shl 20
     private const val RAW_CACHE_LIMIT = 24 shl 20
     private const val DISK_FILE_LIMIT = 16 shl 20
     private const val DISK_CACHE_LIMIT = 256L shl 20
@@ -1039,24 +1040,37 @@ object BernPictures {
     private const val DISK_TRIM_INTERVAL = 16
     private const val DISK_TOUCH_INTERVAL_MS = 60_000L
     private const val DOWNLOAD_CONCURRENCY = 8
+    private const val DOWNLOAD_CONCURRENCY_LOW = 4
+    private const val DECODE_CONCURRENCY = 2
+    private const val DECODE_CONCURRENCY_LOW = 1
 
     /// A picture of `width` × `height` pixels, read at 1/`sample` of that.
     class Picture(val bitmap: ImageBitmap, val width: Int, val height: Int, val sample: Int) {
         val ratio: Float get() = width.toFloat() / maxOf(1, height)
     }
 
-    private val kept = object : LruCache<String, Picture>(64 shl 20) {
-        override fun sizeOf(key: String, value: Picture) = value.bitmap.asAndroidBitmap().allocationByteCount
+    private val budgetLock = Any()
+    private var keptCapacity = KEPT_DEFAULT_LIMIT
+    private var rawCapacity = RAW_CACHE_LIMIT
+    @Volatile
+    private var constrained = false
+
+    internal fun isConstrained(): Boolean = BernHost.lowRam || constrained
+
+    private val kept = object : LruCache<String, Picture>(KEPT_DEFAULT_LIMIT) {
+        override fun sizeOf(key: String, value: Picture) =
+            value.bitmap.asAndroidBitmap().allocationByteCount.coerceAtLeast(1)
     }
     private val rawBytes = object : LruCache<String, ByteArray>(RAW_CACHE_LIMIT) {
-        override fun sizeOf(key: String, value: ByteArray) = value.size
+        override fun sizeOf(key: String, value: ByteArray) = value.size.coerceAtLeast(1)
     }
     enum class Priority { LOW, NORMAL, HIGH }
 
-    private class PriorityGate(private var permits: Int) {
+    private class PriorityGate(private val maxPermits: () -> Int) {
         private class Waiter(val url: String, var priority: Priority, val cont: CancellableContinuation<Unit>, var acquired: Boolean = false)
         private val lock = Any()
         private val queues = Array(3) { ArrayDeque<Waiter>() }
+        private var inFlight = 0
 
         suspend fun <T> withPermit(url: String, priority: Priority, block: suspend () -> T): T {
             acquire(url, priority)
@@ -1064,20 +1078,33 @@ object BernPictures {
         }
 
         private suspend fun acquire(url: String, priority: Priority) {
-            if (synchronized(lock) { if (permits > 0) { permits--; true } else false }) return
+            if (synchronized(lock) {
+                if (inFlight < maxPermits().coerceAtLeast(1)) { inFlight++; true } else false
+            }) return
             var waiter: Waiter? = null
             try {
                 suspendCancellableCoroutine<Unit> { cont ->
                     val w = Waiter(url, priority, cont)
                     waiter = w
                     val immediate = synchronized(lock) {
-                        if (permits > 0) { permits--; w.acquired = true; true } else { queues[priority.ordinal].addLast(w); false }
+                        if (inFlight < maxPermits().coerceAtLeast(1)) {
+                            inFlight++
+                            w.acquired = true
+                            true
+                        } else {
+                            queues[priority.ordinal].addLast(w)
+                            false
+                        }
                     }
                     if (immediate) cont.resume(Unit)
                     else cont.invokeOnCancellation { synchronized(lock) { queues[w.priority.ordinal].remove(w) } }
                 }
             } catch (t: Throwable) {
-                if (waiter != null && synchronized(lock) { waiter!!.acquired }) release()
+                if (waiter != null && synchronized(lock) {
+                    val taken = waiter!!.acquired
+                    if (taken) waiter!!.acquired = false
+                    taken
+                }) release()
                 throw t
             }
         }
@@ -1094,27 +1121,99 @@ object BernPictures {
             }
         }
 
-        private fun release() {
-            val next = synchronized(lock) {
-                var picked: Waiter? = null
-                for (p in 2 downTo 0) {
-                    val q = queues[p]
-                    while (q.isNotEmpty()) {
-                        val w = q.removeFirst()
-                        if (w.cont.isActive) { w.acquired = true; picked = w; break }
-                    }
-                    if (picked != null) break
+        fun wake() {
+            val woken = ArrayList<Waiter>()
+            synchronized(lock) {
+                val limit = maxPermits().coerceAtLeast(1)
+                while (inFlight < limit) {
+                    val picked = pollNextLocked() ?: break
+                    inFlight++
+                    woken.add(picked)
                 }
-                if (picked == null) permits++
-                picked
             }
-            next?.cont?.resume(Unit)
+            for (w in woken) w.cont.resume(Unit)
+        }
+
+        private fun pollNextLocked(): Waiter? {
+            for (p in 2 downTo 0) {
+                val q = queues[p]
+                while (q.isNotEmpty()) {
+                    val w = q.removeFirst()
+                    if (w.cont.isActive) { w.acquired = true; return w }
+                }
+            }
+            return null
+        }
+
+        private fun release() {
+            val woken = ArrayList<Waiter>()
+            synchronized(lock) {
+                inFlight = (inFlight - 1).coerceAtLeast(0)
+                val limit = maxPermits().coerceAtLeast(1)
+                while (inFlight < limit) {
+                    val picked = pollNextLocked() ?: break
+                    inFlight++
+                    woken.add(picked)
+                }
+            }
+            for (w in woken) w.cont.resume(Unit)
         }
     }
 
     private val downloading = ConcurrentHashMap<String, Deferred<ByteArray?>>()
     private val downloadWaiters = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
-    private val downloadGate = PriorityGate(DOWNLOAD_CONCURRENCY)
+    private val downloadGate = PriorityGate { if (isConstrained()) DOWNLOAD_CONCURRENCY_LOW else DOWNLOAD_CONCURRENCY }
+    private val decodeGate = PriorityGate { if (isConstrained()) DECODE_CONCURRENCY_LOW else DECODE_CONCURRENCY }
+
+    /// Configures memory cache budgets from device heap class and current
+    /// constrained-memory state. Called from host startup.
+    fun configure(@Suppress("UNUSED_PARAMETER") context: Context) {
+        if (BernHost.lowRam) constrained = true
+        applyBudget()
+    }
+
+    /// Toggles constrained-memory behavior (reduced cache budget, lower
+    /// download/decode concurrency, 1x sampling, RGB_565 for opaque JPEGs).
+    fun setConstrained(enabled: Boolean) {
+        val effective = BernHost.lowRam || enabled
+        val previous = constrained
+        if (previous == effective) return
+        constrained = effective
+        applyBudget()
+        if (!effective) {
+            downloadGate.wake()
+            decodeGate.wake()
+        }
+    }
+
+    private fun applyBudget() {
+        val maxHeap = if (BernHost.memoryClassMb > 0) {
+            BernHost.memoryClassMb.toLong() shl 20
+        } else {
+            Runtime.getRuntime().maxMemory().coerceAtLeast(64L shl 20)
+        }
+        val low = isConstrained()
+        val keptBytes = if (low) {
+            (maxHeap / 8L).coerceIn(8L shl 20, 16L shl 20).toInt()
+        } else {
+            (maxHeap / 6L).coerceIn(16L shl 20, 64L shl 20).toInt()
+        }
+        val rawBytesCap = if (low) {
+            (maxHeap / 24L).coerceIn(2L shl 20, 4L shl 20).toInt()
+        } else {
+            (maxHeap / 16L).coerceIn(4L shl 20, 24L shl 20).toInt()
+        }
+        synchronized(budgetLock) {
+            if (keptBytes != keptCapacity) {
+                keptCapacity = keptBytes
+                kept.resize(keptBytes)
+            }
+            if (rawBytesCap != rawCapacity) {
+                rawCapacity = rawBytesCap
+                rawBytes.resize(rawBytesCap)
+            }
+        }
+    }
     /// Each picture's proportion once known; 0 for a file that cannot be read.
     private val ratios = ConcurrentHashMap<String, Float>()
     private val averages = mutableStateMapOf<String, Long>()
@@ -1215,7 +1314,7 @@ object BernPictures {
         priority: Priority = Priority.NORMAL,
     ): Picture? {
         val key = cacheKey(url, blur)
-        kept.get(key)?.takeIf { enough(it, wide, tall) }?.let { return it }
+        kept.get(key)?.takeIf { blur > 0f || enough(it, wide, tall) }?.let { return it }
         listen(context, url)
         val app = context.applicationContext
         return loadPicture(app, url, wide, tall, keep = true, blur = blur, priority = priority)
@@ -1356,7 +1455,7 @@ object BernPictures {
     }
 
     private fun cacheRawBytes(url: String, bytes: ByteArray) {
-        if (bytes.size <= RAW_CACHE_LIMIT) {
+        if (bytes.size <= rawBytes.maxSize()) {
             rawBytes.put(url, bytes)
         }
     }
@@ -1462,14 +1561,18 @@ object BernPictures {
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase()
         if (scheme == "file" || scheme == "content") {
-            return withContext(Dispatchers.IO) {
-                runCatching { decodeLocal(app, uri, url, scheme, wide, tall, keep, twice, blur) }.getOrNull()
+            return decodeGate.withPermit(url, priority) {
+                withContext(Dispatchers.IO) {
+                    runCatching { decodeLocal(app, uri, url, scheme, wide, tall, keep, twice, blur) }.getOrNull()
+                }
             }
         }
         while (true) {
             val bytes = fetchBytes(app, url, priority) ?: return null
-            val picture = withContext(Dispatchers.Default) {
-                runCatching { decodeBytes(url, bytes, wide, tall, keep, twice, blur) }.getOrNull()
+            val picture = decodeGate.withPermit(url, priority) {
+                withContext(Dispatchers.Default) {
+                    runCatching { decodeBytes(url, bytes, wide, tall, keep, twice, blur) }.getOrNull()
+                }
             }
             if (picture != null) return picture
             invalidateBytes(app, url)
@@ -1501,22 +1604,33 @@ object BernPictures {
     /// sample only its middle.
     private fun mean(bitmap: Bitmap): Long {
         val small = Bitmap.createScaledBitmap(bitmap, 32, 32, true)
-        var red = 0L
-        var green = 0L
-        var blue = 0L
-        for (y in 0 until 32) for (x in 0 until 32) {
-            val pixel = small.getPixel(x, y)
-            red += (pixel shr 16) and 0xFF
-            green += (pixel shr 8) and 0xFF
-            blue += pixel and 0xFF
+        try {
+            var red = 0L
+            var green = 0L
+            var blue = 0L
+            for (y in 0 until 32) for (x in 0 until 32) {
+                val pixel = small.getPixel(x, y)
+                red += (pixel shr 16) and 0xFF
+                green += (pixel shr 8) and 0xFF
+                blue += pixel and 0xFF
+            }
+            val count = 32 * 32
+            return ((red / count) shl 16) or ((green / count) shl 8) or (blue / count)
+        } finally {
+            if (small !== bitmap) small.recycle()
         }
-        val count = 32 * 32
-        return ((red / count) shl 16) or ((green / count) shl 8) or (blue / count)
     }
 
-    /// Twice the pixels a `width` × `height` picture covers drawn in a
-    /// `wide` × `tall` frame as `fit` places it; null when it has no more.
-    private fun twiceCovered(width: Int, height: Int, wide: Int, tall: Int, fit: ContentScale): Pair<Int, Int>? {
+    /// `multiplier` times the pixels a `width` × `height` picture covers drawn
+    /// in a `wide` × `tall` frame as `fit` places it; null when it has no more.
+    private fun twiceCovered(
+        width: Int,
+        height: Int,
+        wide: Int,
+        tall: Int,
+        fit: ContentScale,
+        multiplier: Int = 2,
+    ): Pair<Int, Int>? {
         val w = width.toFloat()
         val h = height.toFloat()
         val (shownWide, shownTall) = when {
@@ -1531,7 +1645,7 @@ object BernPictures {
             tall > 0 -> tall * w / h to tall.toFloat()
             else -> return null
         }
-        val factor = maxOf(2 * shownWide / w, 2 * shownTall / h)
+        val factor = maxOf(multiplier * shownWide / w, multiplier * shownTall / h)
         if (factor >= 1f) return null
         return maxOf(1, kotlin.math.ceil(w * factor).toInt()) to maxOf(1, kotlin.math.ceil(h * factor).toInt())
     }
@@ -1598,20 +1712,67 @@ object BernPictures {
         val height = bounds.outHeight
         if (width <= 0 || height <= 0) return null
         ratios[url] = width.toFloat() / height
-        val target = twice?.let { twiceCovered(width, height, wide, tall, it) }
-        val sample = if (target != null) sample(width, height, target.first, target.second) else sample(width, height, wide, tall)
-        var bitmap = pixels(BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val constrainedMode = isConstrained()
+        val blurCap = if (constrainedMode) 64 else 96
+        val target = if (blur > 0f) {
+            null
+        } else {
+            twice?.let { twiceCovered(width, height, wide, tall, it, if (constrainedMode) 1 else 2) }
+        }
+        val sample = when {
+            blur > 0f -> if (width >= height) sample(width, height, blurCap, 0) else sample(width, height, 0, blurCap)
+            target != null -> sample(width, height, target.first, target.second)
+            else -> sample(width, height, wide, tall)
+        }
+        val opaqueJpeg = bounds.outMimeType.equals("image/jpeg", ignoreCase = true) ||
+            bounds.outMimeType.equals("image/jpg", ignoreCase = true)
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            if (constrainedMode && blur <= 0f && opaqueJpeg) {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+        }
+        var bitmap = pixels(decodeOptions) ?: return null
         if (target != null && (bitmap.width > target.first || bitmap.height > target.second)) {
-            bitmap = Bitmap.createScaledBitmap(bitmap, target.first, target.second, true)
+            val scaled = Bitmap.createScaledBitmap(bitmap, target.first, target.second, true)
+            if (scaled !== bitmap) {
+                bitmap.recycle()
+                bitmap = scaled
+            }
         }
         if (blur > 0f && bitmap.width > 1 && bitmap.height > 1) {
-            if (!bitmap.isMutable || bitmap.config != Bitmap.Config.ARGB_8888) {
-                val copy = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-                if (copy != null) bitmap = copy
+            val curMax = maxOf(bitmap.width, bitmap.height)
+            var blurScale = 1f
+            if (curMax > blurCap) {
+                blurScale = blurCap.toFloat() / curMax.toFloat()
+                val scaledW = maxOf(1, (bitmap.width * blurScale).roundToInt())
+                val scaledH = maxOf(1, (bitmap.height * blurScale).roundToInt())
+                val shrunk = Bitmap.createScaledBitmap(bitmap, scaledW, scaledH, true)
+                if (shrunk !== bitmap) {
+                    bitmap.recycle()
+                    bitmap = shrunk
+                }
             }
-            if (bitmap.isMutable && bitmap.config == Bitmap.Config.ARGB_8888) {
-                val radius = (blur * maxOf(bitmap.width, bitmap.height) / 240f).roundToInt()
-                    .coerceIn(1, maxOf(1, minOf(bitmap.width, bitmap.height) / 3))
+            val radius = (blur * curMax / 240f * blurScale).roundToInt()
+                .coerceIn(1, maxOf(1, minOf(bitmap.width, bitmap.height) / 3))
+            if (!bitmap.isMutable || bitmap.config != Bitmap.Config.ARGB_8888) {
+                val previous = bitmap
+                val copied = previous.copy(Bitmap.Config.ARGB_8888, true)
+                if (copied != null) {
+                    var swapped = false
+                    try {
+                        boxBlur3Pass(copied, radius)
+                        bitmap = copied
+                        swapped = true
+                    } finally {
+                        if (swapped) {
+                            if (previous !== copied) previous.recycle()
+                        } else {
+                            copied.recycle()
+                        }
+                    }
+                }
+            } else {
                 boxBlur3Pass(bitmap, radius)
             }
         }
@@ -1621,7 +1782,7 @@ object BernPictures {
         if (keep) {
             val key = cacheKey(url, blur)
             synchronized(kept) {
-                if (kept.get(key)?.let { it.sample < sample } != true) kept.put(key, picture)
+                if (blur > 0f || kept.get(key)?.let { it.sample < sample } != true) kept.put(key, picture)
             }
         }
         return picture
@@ -1703,19 +1864,22 @@ fun BernImageURL(
         aspect != null && wide > 0 -> maxOf(1, (wide / aspect).roundToInt())
         else -> 0
     })
-    val doubleSample = twice || maxSide != null
+    val reducedMotion = bernReduceMotion()
+    val constrained = BernHost.lowRam || reducedMotion
+    val doubleSample = (twice || maxSide != null) && !constrained
     // Double-sampled (`twice`), it is read for the size it is drawn at.
     // Key state by `url` only so resizing the same URL keeps the previous
     // frame on screen until the newly sampled bitmap finishes decoding.
     val key = if (url == null) null else if (doubleSample) BernPictures.twiceKey(url, wide, tall, blur) else BernPictures.cacheKey(url, blur)
     var picture by remember(url) { mutableStateOf(key?.let(BernPictures::cached)) }
     val wasCached = remember(url) { picture != null }
-    val alpha = remember(url) { Animatable(if (wasCached) 1f else 0f) }
-    val reducedMotion = bernReduceMotion()
-    if (picture != null && !wasCached) {
-        LaunchedEffect(url, picture) {
-            if (reducedMotion) alpha.snapTo(1f)
-            else alpha.animateTo(1f, tween(250))
+    var fading by remember(url) { mutableStateOf(!wasCached && !reducedMotion) }
+    val activeFade = fading && !reducedMotion
+    val alpha = remember(url, activeFade) { if (activeFade) Animatable(0f) else null }
+    if (picture != null && activeFade && alpha != null) {
+        LaunchedEffect(url) {
+            alpha.animateTo(1f, tween(250))
+            fading = false
         }
     }
     var finished by remember(url) { mutableStateOf(picture != null) }
@@ -1749,10 +1913,15 @@ fun BernImageURL(
             )
             else -> null
         }
+        val imageModifier = if (activeFade && alpha != null) {
+            modifier.graphicsLayer { this.alpha = alpha.value }
+        } else {
+            modifier
+        }
         Image(
             shown.bitmap,
             contentDescription = label,
-            modifier = modifier.graphicsLayer { this.alpha = alpha.value },
+            modifier = imageModifier,
             contentScale = fit,
             colorFilter = colorFilter,
         )
@@ -2524,6 +2693,13 @@ private class BernLazyGeometry {
     var cell = 0
     var spacing = 0
     var rowSpacing = 0
+    var top = Float.NaN
+    var hasMeasured = false
+    var composedFromRow = 0
+    var composedToRow = 0
+    var composedTopPx = 0f
+    var composedBottomPx = 0f
+    var totalRows = 0
 }
 
 /// A grid of keyed items that, in a vertical scroll view, composes only the
@@ -2550,7 +2726,10 @@ fun <T> BernLazyGrid(
 ) {
     val viewport = LocalBernViewport.current
     val scroll = LocalBernScroll.current
-    var top by remember { mutableFloatStateOf(Float.NaN) }
+    val constrained = BernHost.lowRam || bernReduceMotion()
+    val bufferScreens = if (constrained) 0.7f else 1.0f
+    val keys = remember(items) { items.map(key) }
+    var windowVersion by remember { mutableIntStateOf(0) }
     val geometry = remember { BernLazyGeometry() }
     // Heights of composed items by key, at the width they were measured
     // at; the guess for the rest.
@@ -2574,10 +2753,31 @@ fun <T> BernLazyGrid(
         scroll?.estimates?.add(estimate)
         onDispose { scroll?.estimates?.remove(estimate) }
     }
-    SubcomposeLayout(modifier.fillMaxWidth().onGloballyPositioned {
-        geometry.coordinates = it
-        top = it.positionInRoot().y
+    SubcomposeLayout(modifier.fillMaxWidth().onGloballyPositioned { coords ->
+        geometry.coordinates = coords
+        val newTop = coords.positionInRoot().y
+        geometry.top = newTop
+        val view = viewport?.bounds ?: return@onGloballyPositioned
+        val viewHeight = view.height
+        if (viewHeight <= 0f || !newTop.isFinite()) return@onGloballyPositioned
+        if (!geometry.hasMeasured) {
+            windowVersion++
+            return@onGloballyPositioned
+        }
+        if (geometry.totalRows <= 0) return@onGloballyPositioned
+        val visibleTop = view.top - newTop
+        val visibleBottom = view.bottom - newTop
+        val margin = viewHeight * 0.35f
+        val needEarlier = geometry.composedFromRow > 0 && visibleTop < geometry.composedTopPx + margin
+        val needLater = geometry.composedToRow < geometry.totalRows && visibleBottom > geometry.composedBottomPx - margin
+        if (needEarlier || needLater) {
+            windowVersion++
+        }
     }) { constraints ->
+        // Read discrete window version so SubcomposeLayout remeasures only
+        // when crossing hysteresis bounds (not on every pixel scrolled).
+        @Suppress("UNUSED_EXPRESSION")
+        windowVersion
         val spacing = gap.roundToPx()
         val rowSpacing = rowGap?.roundToPx() ?: spacing
         val width = constraints.maxWidth
@@ -2592,7 +2792,6 @@ fun <T> BernLazyGrid(
         val fixed = cellRatio?.takeIf { it > 0f }?.let { (cell / it + cellExtra.toPx()).toInt() }
         val count = items.size
         val rows = (count + columns - 1) / columns
-        val keys = items.map(key)
         val starts = IntArray(rows + 1)
         val lay = {
             var at = 0
@@ -2621,12 +2820,15 @@ fun <T> BernLazyGrid(
         }
         val known = fixed != null || guess[0] > 0
         val view = viewport?.bounds
+        val currentTop = geometry.top
+        val hasWindow = viewport != null && !currentTop.isNaN() && known && view != null && view.height > 0f
         val (from, to) = when {
             viewport == null -> 0 to rows
-            top.isNaN() || !known || view == null || view.height <= 0f -> 0 to minOf(rows, (24 + columns - 1) / columns)
+            !hasWindow -> 0 to minOf(rows, (24 + columns - 1) / columns)
             else -> {
-                val start = view.top - top - view.height
-                val end = view.bottom - top + view.height
+                val buffer = view!!.height * bufferScreens
+                val start = view.top - currentTop - buffer
+                val end = view.bottom - currentTop + buffer
                 val first = rowAt(maxOf(0f, start)).coerceAtMost(rows)
                 first to maxOf(first, minOf(rows, rowAt(maxOf(0f, end)) + 1))
             }
@@ -2651,13 +2853,20 @@ fun <T> BernLazyGrid(
         // Items no longer here leave the content kept for them.
         if (contents.size > count) contents.keys.retainAll(keys.toHashSet())
         lay()
+        val total = if (rows > 0) starts[rows] - rowSpacing else 0
         geometry.keys = keys
         geometry.starts = starts
         geometry.columns = columns
         geometry.cell = cell
         geometry.spacing = spacing
         geometry.rowSpacing = rowSpacing
-        val total = if (rows > 0) starts[rows] - rowSpacing else 0
+        geometry.totalRows = rows
+        geometry.composedFromRow = from
+        geometry.composedToRow = to
+        geometry.composedTopPx = if (from < rows) starts[from].toFloat() else total.toFloat()
+        geometry.composedBottomPx = if (to > 0) (starts[to] - rowSpacing).coerceAtLeast(0).toFloat() else 0f
+        geometry.hasMeasured = rows == 0 || viewport == null || hasWindow ||
+            (from == 0 && to == rows && !currentTop.isNaN() && view != null && view.height > 0f)
         layout(width, total) {
             for ((i, placeables) in composed) {
                 val x = (i % columns) * (cell + spacing)
@@ -2677,6 +2886,13 @@ private class BernLazyRowGeometry {
     var starts: IntArray = IntArray(1)
     var spacing = 0
     var height = 0
+    var left = Float.NaN
+    var hasMeasured = false
+    var composedFrom = 0
+    var composedTo = 0
+    var composedLeftPx = 0f
+    var composedRightPx = 0f
+    var totalItems = 0
 }
 
 /// A row of keyed items that, in a horizontal scroll view, composes only the
@@ -2695,7 +2911,10 @@ fun <T> BernLazyRow(
 ) {
     val viewport = LocalBernHorizontalViewport.current
     val scroll = LocalBernScroll.current
-    var left by remember { mutableFloatStateOf(Float.NaN) }
+    val constrained = BernHost.lowRam || bernReduceMotion()
+    val bufferScreens = if (constrained) 0.7f else 1.0f
+    val keys = remember(items) { items.map(key) }
+    var windowVersion by remember { mutableIntStateOf(0) }
     val geometry = remember { BernLazyRowGeometry() }
     val widths = remember { HashMap<Any, Int>() }
     val heights = remember { HashMap<Any, Int>() }
@@ -2714,10 +2933,29 @@ fun <T> BernLazyRow(
         scroll?.estimates?.add(estimate)
         onDispose { scroll?.estimates?.remove(estimate) }
     }
-    SubcomposeLayout(modifier.onGloballyPositioned {
-        geometry.coordinates = it
-        left = it.positionInRoot().x
+    SubcomposeLayout(modifier.onGloballyPositioned { coords ->
+        geometry.coordinates = coords
+        val newLeft = coords.positionInRoot().x
+        geometry.left = newLeft
+        val view = viewport?.bounds ?: return@onGloballyPositioned
+        val viewWidth = view.width
+        if (viewWidth <= 0f || !newLeft.isFinite()) return@onGloballyPositioned
+        if (!geometry.hasMeasured) {
+            windowVersion++
+            return@onGloballyPositioned
+        }
+        if (geometry.totalItems <= 0) return@onGloballyPositioned
+        val visibleLeft = view.left - newLeft
+        val visibleRight = view.right - newLeft
+        val margin = viewWidth * 0.35f
+        val needEarlier = geometry.composedFrom > 0 && visibleLeft < geometry.composedLeftPx + margin
+        val needLater = geometry.composedTo < geometry.totalItems && visibleRight > geometry.composedRightPx - margin
+        if (needEarlier || needLater) {
+            windowVersion++
+        }
     }) { constraints ->
+        @Suppress("UNUSED_EXPRESSION")
+        windowVersion
         val spacing = gap.roundToPx()
         val count = items.size
         if (count == 0) {
@@ -2725,6 +2963,12 @@ fun <T> BernLazyRow(
             geometry.starts = IntArray(1)
             geometry.spacing = spacing
             geometry.height = 0
+            geometry.totalItems = 0
+            geometry.composedFrom = 0
+            geometry.composedTo = 0
+            geometry.composedLeftPx = 0f
+            geometry.composedRightPx = 0f
+            geometry.hasMeasured = true
             return@SubcomposeLayout layout(constraints.constrainWidth(0), constraints.constrainHeight(0)) {}
         }
         if (constraints.maxHeight != guess[2]) {
@@ -2734,7 +2978,6 @@ fun <T> BernLazyRow(
             widths.clear()
             heights.clear()
         }
-        val keys = items.map(key)
         val starts = IntArray(count + 1)
         val lay = {
             var at = 0
@@ -2755,12 +2998,15 @@ fun <T> BernLazyRow(
             return low
         }
         val view = viewport?.bounds
+        val currentLeft = geometry.left
+        val hasWindow = viewport != null && !currentLeft.isNaN() && guess[0] > 0 && view != null && view.width > 0f
         val (from, to) = when {
             viewport == null -> 0 to count
-            left.isNaN() || guess[0] <= 0 || view == null || view.width <= 0f -> 0 to minOf(count, 16)
+            !hasWindow -> 0 to minOf(count, 16)
             else -> {
-                val start = view.left - left - view.width
-                val end = view.right - left + view.width
+                val buffer = view!!.width * bufferScreens
+                val start = view.left - currentLeft - buffer
+                val end = view.right - currentLeft + buffer
                 val first = itemAt(maxOf(0f, start)).coerceAtMost(count)
                 first to maxOf(first, minOf(count, itemAt(maxOf(0f, end)) + 1))
             }
@@ -2793,12 +3039,20 @@ fun <T> BernLazyRow(
         }
         if (contents.size > count) contents.keys.retainAll(keys.toHashSet())
         lay()
-        val totalWidth = constraints.constrainWidth(starts[count] - spacing)
+        val rawTotalWidth = (starts[count] - spacing).coerceAtLeast(0)
+        val totalWidth = constraints.constrainWidth(rawTotalWidth)
         val totalHeight = constraints.constrainHeight(composedHeight)
         geometry.keys = keys
         geometry.starts = starts
         geometry.spacing = spacing
         geometry.height = totalHeight
+        geometry.totalItems = count
+        geometry.composedFrom = from
+        geometry.composedTo = to
+        geometry.composedLeftPx = if (from < count) starts[from].toFloat() else rawTotalWidth.toFloat()
+        geometry.composedRightPx = if (to > 0) (starts[to] - spacing).coerceAtLeast(0).toFloat() else 0f
+        geometry.hasMeasured = viewport == null || hasWindow ||
+            (from == 0 && to == count && !currentLeft.isNaN() && view != null && view.width > 0f)
         layout(totalWidth, totalHeight) {
             for ((i, placeables) in composed) {
                 val x = starts[i]
@@ -2900,6 +3154,7 @@ private class BernGlowPlace {
 /// only while drawing, so a moving pointer recomposes nothing.
 @Composable
 fun Modifier.bernGlow(radius: Float, opacity: Float, corner: Float): Modifier {
+    if (BernHost.television || bernReduceMotion()) return this
     val pointer = LocalBernPointer.current ?: return this
     val place = remember { BernGlowPlace() }
     val shown = remember { androidx.compose.animation.core.Animatable(0f) }

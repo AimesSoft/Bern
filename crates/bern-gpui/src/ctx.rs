@@ -478,6 +478,7 @@ impl Ctx {
             "short" => height < compact,
             "keyboard" => true,
             "touch" => crate::native::touchscreen(),
+            "low_ram" => false,
             "idle" => self.0.win.idle(),
             "fullscreen" => self.0.win.fullscreen.get(),
             "menu_bar" => cfg!(target_os = "macos"),

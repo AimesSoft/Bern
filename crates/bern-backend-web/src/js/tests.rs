@@ -966,6 +966,17 @@ fn touch_gestures_extract_actions_instead_of_rendering_them() {
         }),
         "ctx.win.touch.get()"
     );
+    assert_eq!(
+        Generator::new(&app).expr(&Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Binding {
+                binding: Binding::Window {
+                    field: "low_ram".into()
+                }
+            }
+        }),
+        "ctx.win.low_ram.get()"
+    );
 }
 
 #[test]

@@ -155,6 +155,8 @@ pub struct WindowState {
     pub keyboard: <bool as BernValue>::Ref,
     /// The host has a direct touch screen, not merely a trackpad.
     pub touch: <bool as BernValue>::Ref,
+    /// Whether the host reports a low-RAM device (e.g. Android `ActivityManager.isLowRamDevice`).
+    pub low_ram: <bool as BernValue>::Ref,
     /// `version` of `[app]` in `Bern.toml`.
     pub app_version: <String as BernValue>::Ref,
 }
@@ -178,6 +180,7 @@ pub fn window() -> WindowState {
         menu_bar: bool::reference(),
         keyboard: bool::reference(),
         touch: bool::reference(),
+        low_ram: bool::reference(),
         app_version: String::reference(),
     }
 }

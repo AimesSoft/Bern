@@ -101,6 +101,7 @@ target/bern/wearos/bin/tasks --engine wearos window screenshot --output wear.png
 - **Orientation locking**: `Window(landscape: true)` locks the activity to landscape on phones and tablets.
 - **Android TV**: Detected at runtime from the system TV UI mode / leanback feature. Automatically activates `Layout(size: tv)`, `window.tv`, `font(tv:)`, D-pad focus (`default_focus: true`), and remote `Shortcut` keys (`escape` → Back, `space` → Play/Pause, D-pad arrows).
 - **Wear OS**: Every reachable `Adaptive` block must provide `Layout(size: watch)` (`B401`); non-watch branches are pruned at compile time. Supports rotary input, swipe-to-dismiss, pure-Rust animated `Svg` (`BSVG`), and in-process `javascript = true`.
+- **Low-RAM devices & adaptive image caching**: Reads `ActivityManager.isLowRamDevice` (`window.low_ram`) and `ActivityManager.memoryClass` at startup to size the in-memory image cache proportionally to available heap and trim it more aggressively on low-RAM phones, TVs, and watches. Under low RAM or `reduce_motion`, image decoding also favors lower memory usage and skips expensive blur/crossfade effects.
 - **Native views**: Co-located Jetpack Compose / Android views mount via `NativeView(android: "...")` (or `wearos: "..."`). See [Native views](../Topics/Native-Views.md).
 - **Not applicable**: `MenuBar`, `StatusItem`, and `Switch(login_item: true)` are accepted cleanly as no-ops.
 

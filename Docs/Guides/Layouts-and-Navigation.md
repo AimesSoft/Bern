@@ -83,7 +83,7 @@ Adaptive(id: controls) {
 }
 ```
 
-You can also branch on runtime or compile-time window flags such as `window.compact`, `window.expanded`, `window.tv`, `window.watch`, `window.short`, `window.keyboard`, `window.touch`, and `window.webview`. On `tvos`, `watchos`, and `wearos`, unreachable branches are pruned at compile time before capability checking.
+You can also branch on runtime or compile-time window flags such as `window.compact`, `window.expanded`, `window.tv`, `window.watch`, `window.short`, `window.keyboard`, `window.touch`, `window.low_ram`, and `window.webview`. On `tvos`, `watchos`, and `wearos`, unreachable branches are pruned at compile time before capability checking (with `window.low_ram` kept runtime-evaluated on Android and Wear OS).
 
 ## 4. Compile-time feature contracts (`#[bern::features]`)
 

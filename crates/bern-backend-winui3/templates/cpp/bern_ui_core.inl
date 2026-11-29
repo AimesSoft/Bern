@@ -1793,6 +1793,8 @@ inline Value Ctx::WindowFlag(std::string_view name) const {
     if (name == "short") return Value::Bool(win->isShort.Get());
     // A Windows desktop app never runs on a television.
     if (name == "tv") return Value::Bool(false);
+    // Windows desktops do not report Android's low-RAM flag.
+    if (name == "low_ram") return Value::Bool(false);
     // A Windows PC has a keyboard and a native window menu bar.
     if (name == "keyboard" || name == "menu_bar") return Value::Bool(true);
     return Value::Bool(win->size.Get() == name);

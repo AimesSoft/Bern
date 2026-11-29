@@ -5981,6 +5981,8 @@ class Win {
     /// `window.tv`: the page is on a television.
     this.tv = cell(television);
     this.touch = cell(navigator.maxTouchPoints > 0);
+    /// `window.low_ram`: the host reports a low-RAM device.
+    this.low_ram = cell(false);
     /// `window.keyboard`: a hardware keyboard is attached. A browser does
     /// not say so: a page with a fine pointer has one, and a key a
     /// keyboard presses shows one; an on-screen keyboard's keys name no

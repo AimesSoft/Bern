@@ -36,7 +36,7 @@ fn page(app: demo::Client) -> impl View {
             wall(size: app.size, gap: if app.size < 110.0 { 10 } else { 20.5 }, titles: app.size >= 110.0 && !window.short)
             // The focus starts on the button; Escape grows too.
             Button(id: grow, label: tr! { "en" => "Grow" }, default_focus: true) => app.grow()
-            Shortcut(key: "escape", enabled: !window.tv) => app.grow()
+            Shortcut(key: "escape", enabled: !window.tv && !window.low_ram) => app.grow()
         }
     }
 }

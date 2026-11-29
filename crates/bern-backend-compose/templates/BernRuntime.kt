@@ -680,6 +680,8 @@ class BernWindowContext(
     val watch: Boolean get() = BernHost.watch
     /// Direct touchscreen hardware, independent of window size or a touchpad.
     val touch: Boolean get() = BernHost.touch
+    /// `window.low_ram`: the device reports low RAM (`ActivityManager.isLowRamDevice`).
+    val lowRam: Boolean get() = BernHost.lowRam
     /// `window.rail`: a split view shows its sidebar as a navigation rail.
     val rail: Boolean get() = !tv && !compact
     /// `window.unfolded`, `window.tabletop` and `window.fold`: a foldable's
@@ -1564,6 +1566,10 @@ object BernHost {
     var watch = false
     var touch = false
         private set
+    /// Whether the device reports low RAM (`ActivityManager.isLowRamDevice`).
+    @Volatile var lowRam = false
+    /// Standard heap class in MB (`ActivityManager.memoryClass`), 0 before `start`.
+    @Volatile var memoryClassMb = 0
     /// Whether a hardware keyboard is attached, from the configuration the
     /// activity has; it changes as one connects.
     var keyboard by mutableStateOf(true)
@@ -1614,6 +1620,10 @@ object BernHost {
         television = (context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
             Configuration.UI_MODE_TYPE_TELEVISION ||
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        lowRam = am?.isLowRamDevice == true
+        memoryClassMb = am?.memoryClass ?: 0
+        BernPictures.configure(context)
         BernText.load(context, languages)
         BernLanguage.setup(context, languages, defaultLanguage)
         this.kinds = kinds

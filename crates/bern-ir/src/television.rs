@@ -153,7 +153,7 @@ impl Known {
                 "idle" => None,
                 // A television takes a keyboard too.
                 "keyboard" => None,
-                "rail" | "unfolded" | "tabletop" | "touch" => Some(false),
+                "rail" | "unfolded" | "tabletop" | "touch" | "low_ram" => Some(false),
                 "short" => self
                     .layouts
                     .map(|layouts| TELEVISION_SCREEN.1 < layouts.compact_below),
