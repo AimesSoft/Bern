@@ -54,6 +54,38 @@ fn scroll_tracking_batches_geometry_and_ignores_unrelated_keys() {
         items.cancelArrival()
         try await Task.sleep(for: .milliseconds(180))
         precondition(items.stops == 2 && items.arrivals == 1)
+
+        // Rapid followed position writes never race with `.onChange`, and
+        // coalesced intermediate keys are pruned once a later key is consumed.
+        let third = AnyHashable(Int64(3))
+        items.recordFollowed(first)
+        items.recordFollowed(second)
+        items.recordFollowed(third)
+        precondition(items.consumeFollowed(first))
+        precondition(items.consumeFollowed(second))
+        precondition(items.consumeFollowed(third))
+        precondition(!items.consumeFollowed(first))
+
+        items.recordFollowed(first)
+        items.recordFollowed(second)
+        items.recordFollowed(third)
+        precondition(items.consumeFollowed(third))
+        precondition(!items.consumeFollowed(first), "coalesced earlier key must be pruned")
+        precondition(!items.consumeFollowed(second), "coalesced earlier key must be pruned")
+
+        items.recordFollowed(first)
+        items.clearFollowed()
+        precondition(!items.consumeFollowed(first))
+
+        // Clearing the programmatic target cancels pending arrival and notifies the hook.
+        var clearedCount = 0
+        items.onClearTarget = { clearedCount += 1 }
+        items.expect(second)
+        items.clearTarget()
+        precondition(clearedCount == 1)
+        try await Task.sleep(for: .milliseconds(180))
+        precondition(items.stops == 2 && items.arrivals == 1)
+
         items.remove(first)
         try await Task.sleep(for: .milliseconds(10))
         precondition(items.nearest == nil)

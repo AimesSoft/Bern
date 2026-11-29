@@ -1039,6 +1039,7 @@ struct WheelTarget : winrt::implements<WheelTarget, IInspectable> {
     double target = 0;
     double lastOffset = 0;
     uint64_t at = 0;
+    bool cross = false;
 };
 
 /// A mouse wheel turned over a view that only scrolls across scrolls the
@@ -1083,6 +1084,7 @@ inline void PassWheel(controls::ScrollViewer const& scroller, bool crossWheel = 
             turning->lastOffset = offset;
             turning->target = (std::clamp)(from - notch * delta / WHEEL_DELTA, 0.0, viewer.ScrollableWidth());
             turning->at = now;
+            turning->cross = true;
             viewer.ChangeView(turning->target, nullptr, nullptr, std::abs(delta) < WHEEL_DELTA || Reduced());
             return;
         }
@@ -1422,7 +1424,7 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
                 return !Reduced();
             };
         }
-        scroller.ViewChanged([scroll, nearest, scrollTo, travelling, placed, tell, position, ctx, nudges, nudgeMotion, fraction, pageState, snaps = props.snap != nullptr](auto&&, controls::ScrollViewerViewChangedEventArgs const& args) {
+        scroller.ViewChanged([scroll, nearest, scrollTo, travelling, placed, tell, position, ctx, nudges, nudgeMotion, fraction, pageState, snaps = props.snap != nullptr, crossWheel = props.crossWheel && horizontal](auto&&, controls::ScrollViewerViewChangedEventArgs const& args) {
             if (!*placed) return;
             if (scroll->dragging) {
                 if (!snaps && !travelling->get()) tell();
@@ -1435,6 +1437,17 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
             }
             auto viewer = scroll->viewer.get();
             if (!viewer) return;
+            bool fromCrossWheel = false;
+            if (crossWheel) {
+                auto targetKey = winrt::box_value(L"bern.wheelTarget");
+                auto resources = viewer.Resources();
+                if (resources.HasKey(targetKey)) {
+                    if (auto turning = winrt::get_self<WheelTarget>(resources.Lookup(targetKey)); turning && turning->cross) {
+                        turning->cross = false;
+                        fromCrossWheel = true;
+                    }
+                }
+            }
             double now = scroll->horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
             if (pageState->pendingOffset) {
                 if (std::abs(now - *pageState->pendingOffset) <= 2.0) {
@@ -1449,6 +1462,9 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
             }
             auto item = nearest();
             if (!item) return;
+            if (fromCrossWheel) {
+                *travelling = nullptr;
+            }
             if (auto arrived = travelling->get()) {
                 // A scroll the field asked for: until it reaches its item, the
                 // view goes on to it (a row built only now has the view stand
@@ -1460,7 +1476,7 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
                 return;
             }
             auto offset = OffsetOf(*scroll, item->second, fraction);
-            if (snaps && offset && std::abs(*offset - now) > 1) {
+            if (snaps && !fromCrossWheel && offset && std::abs(*offset - now) > 1) {
                 scrollTo(item->second, true);
                 return;
             }
@@ -1653,6 +1669,13 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
                 drag->dragging = true;
                 scroll->dragging = true;
                 pageState->pendingOffset.reset();
+                auto targetKey = winrt::box_value(L"bern.wheelTarget");
+                auto resources = viewer.Resources();
+                if (resources.HasKey(targetKey)) {
+                    if (auto turning = winrt::get_self<WheelTarget>(resources.Lookup(targetKey))) {
+                        turning->cross = false;
+                    }
+                }
                 drag->lastX = pos.X;
                 drag->lastY = pos.Y;
                 drag->lastMs = GetTickCount64();
