@@ -5715,6 +5715,7 @@ pub fn app() -> b::AppDef {{
                         | "keyboard"
                         | "touch"
                         | "tv"
+                        | "low_ram"
                         | "idle"
                         | "fullscreen"
                         | "menu_bar"

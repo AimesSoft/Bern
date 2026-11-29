@@ -6300,3 +6300,30 @@ fn menu_item_checked_popover_shape_opacity_saturation_color_and_sidebar_collapse
             .contains("color")
     );
 }
+
+#[test]
+fn window_low_ram_compiles_and_folds_correctly() {
+    let compiled = compile_ui(&wrap(
+        r#"Column {
+            if window.low_ram {
+                Text(content: tr! { "en" => "Low RAM", "ja" => "低メモリ" })
+            } else {
+                Spacer
+            }
+        }"#,
+    ))
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let page = |app: &bern_ir::Application| {
+        serde_json::to_string(&app.component("page").unwrap().body).unwrap()
+    };
+    let android = page(&compiled.app.on_platform("android"));
+    assert!(android.contains("low_ram"), "android: {android}");
+    assert!(android.contains("\"Text\""), "android: {android}");
+    let watch = page(&compiled.app.on_watch());
+    assert!(watch.contains("low_ram"), "watch: {watch}");
+    assert!(watch.contains("\"Text\""), "watch: {watch}");
+    let tv = page(&compiled.app.on_television());
+    assert!(!tv.contains("low_ram"), "tv: {tv}");
+    assert!(!tv.contains("\"Text\""), "tv: {tv}");
+    assert!(tv.contains("\"Spacer\""), "tv: {tv}");
+}

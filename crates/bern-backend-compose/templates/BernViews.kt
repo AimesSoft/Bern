@@ -212,6 +212,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
@@ -2191,7 +2192,8 @@ private object BernRailScope : RowScope {
 @Composable
 private fun BernTabRail(content: @Composable () -> Unit, bar: @Composable RowScope.() -> Unit) {
     var open by remember { mutableStateOf(false) }
-    val width by androidx.compose.animation.core.animateDpAsState(if (open) 216.dp else 80.dp, label = "rail")
+    val target = if (open) 216.dp else 80.dp
+    val width = if (bernReduceMotion()) target else androidx.compose.animation.core.animateDpAsState(target, label = "rail").value
     Row(Modifier.fillMaxSize()) {
         Column(
             Modifier
@@ -2983,6 +2985,7 @@ fun BernRubyText(
             val count = text.codePointCount(0, text.length)
             val whole = if (at.isFinite()) at.toInt().coerceIn(0, count) else count
             val edge = text.offsetByCodePoints(0, whole)
+            val fraction = if (at.isFinite() && whole < count) (at - whole).toFloat().coerceIn(0f, 1f) else 0f
             for (line in 0 until body.lineCount) {
                 val top = body.getLineTop(line)
                 val bottom = body.getLineBottom(line)
@@ -2991,27 +2994,73 @@ fun BernRubyText(
                         androidx.compose.ui.geometry.Offset(body.getLineLeft(line), top + (bottom - top) * 0.74f),
                         androidx.compose.ui.geometry.Size(body.getLineRight(line) - body.getLineLeft(line), (bottom - top) * 0.24f))
                     clipRect(top = top, bottom = bottom) {
-                        drawText(body, alpha = if (at < 0) 1f else 0.4f)
-                        if (at >= 0) {
+                        if (at < 0.0) {
+                            drawText(body, alpha = 1f)
+                        } else {
                             val start = body.getLineStart(line)
                             val end = body.getLineEnd(line, visibleEnd = true)
-                            var offset = start
-                            while (offset < end && offset <= edge) {
-                                val box = body.getBoundingBox(offset)
-                                val fraction = if (offset < edge) 1f else (at - whole).toFloat().coerceIn(0f, 1f)
-                                clipRect(left = box.left, right = box.left + box.width * fraction) { drawText(body) }
-                                offset = text.offsetByCodePoints(offset, 1)
+                            when {
+                                start >= end -> {}
+                                edge < start -> drawText(body, alpha = 0.4f)
+                                edge >= end -> drawText(body, alpha = 1f)
+                                else -> {
+                                    drawText(body, alpha = 0.4f)
+                                    val safeEdge = edge.coerceIn(start, end - 1)
+                                    var pureLtr = body.getParagraphDirection(start) == ResolvedTextDirection.Ltr
+                                    if (pureLtr) {
+                                        var scan = start
+                                        while (scan < end) {
+                                            if (body.getBidiRunDirection(scan) != ResolvedTextDirection.Ltr) {
+                                                pureLtr = false
+                                                break
+                                            }
+                                            scan += Character.charCount(Character.codePointAt(text, scan))
+                                        }
+                                    }
+                                    if (pureLtr) {
+                                        if (safeEdge > start || fraction > 0f) {
+                                            val box = body.getBoundingBox(safeEdge)
+                                            val right = box.left + box.width * fraction
+                                            if (right > 0f) {
+                                                clipRect(left = 0f, right = right) { drawText(body) }
+                                            }
+                                        }
+                                    } else {
+                                        val litSpans = ArrayList<Pair<Float, Float>>()
+                                        var offset = start
+                                        while (offset < end && offset <= safeEdge) {
+                                            val box = body.getBoundingBox(offset)
+                                            val f = if (offset < safeEdge) 1f else fraction
+                                            if (f > 0f && box.width > 0f) {
+                                                val rtl = body.getBidiRunDirection(offset) == ResolvedTextDirection.Rtl
+                                                val l = if (rtl) box.right - box.width * f else box.left
+                                                val r = if (rtl) box.right else box.left + box.width * f
+                                                if (r > l) litSpans.add(l to r)
+                                            }
+                                            offset += Character.charCount(Character.codePointAt(text, offset))
+                                        }
+                                        for ((l, r) in mergeBernLitSpans(litSpans)) {
+                                            clipRect(left = l, right = r) { drawText(body) }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
             for (reading in readings) {
-                val progress = if (at < 0) 1f else ((at - reading.scalarStart) / reading.scalarCount).toFloat().coerceIn(0f, 1f)
+                val progress = if (at < 0.0) 1f else ((at - reading.scalarStart) / reading.scalarCount).toFloat().coerceIn(0f, 1f)
                 translate(reading.x, reading.y) {
                     scale(reading.scale, 1f, androidx.compose.ui.geometry.Offset.Zero) {
-                        drawText(reading.layout, alpha = if (at < 0) 1f else 0.4f)
-                        if (at >= 0) clipRect(right = reading.layout.size.width * progress) { drawText(reading.layout) }
+                        when {
+                            progress <= 0f -> drawText(reading.layout, alpha = 0.4f)
+                            progress >= 1f -> drawText(reading.layout, alpha = 1f)
+                            else -> {
+                                drawText(reading.layout, alpha = 0.4f)
+                                clipRect(right = reading.layout.size.width * progress) { drawText(reading.layout) }
+                            }
+                        }
                     }
                 }
             }
@@ -3064,6 +3113,26 @@ private data class BernRubyDrawing(
     val layout: androidx.compose.ui.text.TextLayoutResult, val x: Float, val y: Float,
     val scale: Float, val scalarStart: Int, val scalarCount: Int,
 )
+
+private fun mergeBernLitSpans(spans: MutableList<Pair<Float, Float>>): List<Pair<Float, Float>> {
+    if (spans.size <= 1) return spans
+    spans.sortBy { it.first }
+    val merged = ArrayList<Pair<Float, Float>>(spans.size)
+    var curLeft = spans[0].first
+    var curRight = spans[0].second
+    for (i in 1 until spans.size) {
+        val (l, r) = spans[i]
+        if (l <= curRight + 0.5f) {
+            if (r > curRight) curRight = r
+        } else {
+            merged.add(curLeft to curRight)
+            curLeft = l
+            curRight = r
+        }
+    }
+    merged.add(curLeft to curRight)
+    return merged
+}
 
 data class BernAlertActionSpec(
     val target: String,

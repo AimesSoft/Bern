@@ -365,13 +365,19 @@ class BernInteractions : MutableInteractionSource {
 fun Modifier.bernTelevisionFocus(shape: androidx.compose.ui.graphics.Shape): Modifier {
     if (!BernHost.television) return this
     var focused by remember { mutableStateOf(false) }
-    val scale by androidx.compose.animation.core.animateFloatAsState(if (focused) 1.05f else 1f, label = "focus")
-    return onFocusChanged { focused = it.hasFocus }
+    val focusModifier = onFocusChanged { focused = it.hasFocus }
+    val outlineColor = if (focused) Color.White else Color.Transparent
+    if (bernReduceMotion()) {
+        return focusModifier.border(3.dp, outlineColor, shape)
+    }
+    val scale = androidx.compose.animation.core.animateFloatAsState(if (focused) 1.05f else 1f, label = "focus")
+    return focusModifier
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scale.value
+            scaleX = s
+            scaleY = s
         }
-        .border(3.dp, if (focused) Color.White else Color.Transparent, shape)
+        .border(3.dp, outlineColor, shape)
 }
 
 @Composable
@@ -794,15 +800,19 @@ fun BernAppear(
     delay: Double? = null,
     content: @Composable () -> Unit,
 ) {
-    val settled = LocalBernSettled.current.value
     val clock = if (staggered) LocalBernStagger.current else null
     val reduced = bernReduceMotion()
-    val plays = remember { settled || delay != null }
-    val wait = remember { if (plays && !reduced) (if (settled) clock?.turn() ?: 0.0 else 0.0) + (delay ?: 0.0) else 0.0 }
     val inner: @Composable () -> Unit = {
         // The clock is only for the container's direct children.
         if (clock != null) BernUnstaggered(content) else content()
     }
+    if (reduced) {
+        inner()
+        return
+    }
+    val settled = LocalBernSettled.current.value
+    val plays = remember { settled || delay != null }
+    val wait = remember { if (plays) (if (settled) clock?.turn() ?: 0.0 else 0.0) + (delay ?: 0.0) else 0.0 }
     // Growing scales along one axis from the edge that holds still.
     if (transition is BernTransition.Grow && motion != null && !reduced) {
         val progress = remember { androidx.compose.animation.core.Animatable(if (plays) 0f else 1f) }

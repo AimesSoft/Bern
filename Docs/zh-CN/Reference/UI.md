@@ -186,7 +186,7 @@ SwiftUI 目标可在 `style!` 中用 `Sidebar { background: color(light: "#FAFAF
 - `appear` / `disappear` 控制结构变化；`animate` 控制支持的长度变化，`reflow` 让相邻元素让位。动效名称来自 `style!`。
 - `style!` 的 `corner { card: 22 }` 给圆角起名，`#[target(windows)] corner { card: 8 }` 给该平台另定取值；样式规则、`Image` / `Video` / `Shape` / `Accordion` 的 `corner` 与其中的 `if` 表达式都可写名字，构建时换成目标平台的数值。
 - `grow(edge: bottom, bouncy)` 固定某条边展开；`appear_delay` 必须配合 appear，延迟非负，可与 stagger 相加。普通状态更新不会重播入场，卸载取消等待。
-- `nudge` 响应布尔触发；`nudge_key` 让不同事件值触发提示，`nudge_scale` 指定幅度，`nudge_motion` 指定回到原样的动效。容器的 `reduce_motion` 与系统减少动态效果偏好合并。
+- `nudge` 响应布尔触发；`nudge_key` 让不同事件值触发提示，`nudge_scale` 指定幅度，`nudge_motion` 指定回到原样的动效。容器的 `reduce_motion` 与系统减少动态效果偏好合并；在移动端与电视端，开启减少动态效果还会跳过非必要的视觉开销（如模糊、发光、入场与布局动画及淡入淡出过渡），因此应用可以绑定 `reduce_motion: window.low_ram` 或性能模式开关，在受限设备上自动降级渲染。
 - `spin` 成立时元素绕中心匀速转动，`spin_period` 秒一圈（默认 1，负数逆时针）；不成立时停在当时的角度，减少动态效果时不转。GPUI 只转资源里的 `Image`。
 - `glow: 倍数` 让指针所在处的元素亮起一团白光，半径为元素短边的这个倍数，中心不透明度为 `glow_opacity`（默认 0.4）；鼠标悬停时亮，触屏上手指按住时亮。看的是指针在不在元素的范围内，所以压在封面上的标题不会挡住光。`blur: 半径` 把元素的画面模糊，不越出它的范围与圆角。两者都不影响布局与点按；GPUI 不支持，检查时警告。
 - `Window(idle_after:, idle_enabled:, immersive:)` 控制空闲与沉浸。idle_after 单位为秒，`window.idle` 为只读会话状态。idle_enabled 默认 true；关闭后清除闲置并停用检测，开启后重新计时。SwiftUI 和 Web 已接入此开关（能力 `idle_control`）；其他目标当前未消费该属性，`bern check` 会对它们给出警告，空闲检测在那里始终开启。
@@ -210,6 +210,7 @@ bern run --target web_app --port 4173
 - `Shortcut(key:, enabled:, quiet:, hold:, hold_after:) => 动作` 是没有控件的快捷键，键的写法与控件的 `shortcut` 相同。电视上 `escape`、`space` 与方向键分别是遥控器的返回、播放/暂停与触控板方向（方向只在焦点无处可移时到达）。Android 手机与平板上，系统的返回（按钮或手势）先运行最后生效的 `escape` 快捷键，没有时才离开应用：按 Esc 关闭的页面或图层，按返回也会关闭。写 `quiet: true` 时，这个键不算 `window.idle` 的输入：既不唤醒静置的窗口，也不重新计时，例如播放器里不让操作栏出来的快进快退键。写了 `hold: draft.fast` 时，按下不到 `hold_after` 秒（不写为 0.3）就松开的，松开时执行动作；按得更久的，会话字段一直为真，直到松开，不执行动作：例如播放器里点一下快进、按住加速的键。macOS、iOS、Web、Android、Linux、Windows 与 GPUI 均支持（未声明 `hold_shortcuts` 的目标如 tvOS 发出警告并在按下时执行动作）。
 - `Button` / `IconButton` 的 `default_focus: true` 让界面出现时焦点从它开始；电视上每个页面都应给出一个。
 - `window.keyboard` 是否连着实体键盘：电脑上总是成立，手机与平板跟随键盘的连接与断开。只对键盘有用的内容（如快捷键设置）写在 `if window.keyboard { … }` 里，没接键盘的手机上就不出现。
+- `window.low_ram` 表示宿主是否报告为低内存设备：在 Android 与 Wear OS 上于运行时读取 `ActivityManager.isLowRamDevice`，在其他平台上为 `false`（tvOS 在构建期折叠）。可用它为内存受限的手机、电视或手表切换轻量界面或绑定 `reduce_motion: window.low_ram`。
 - `window.app_version` 是 `Bern.toml` 里 `[app]` 的 `version`，也就是各平台安装包上的版本号：`Text(content: tr! { "zh-Hans" => "版本 {version}"; version: window.app_version })`。它在构建时确定，所有目标都一样。组件库不属于任何应用，要用时通过参数传入。
 - macOS 窗口统一隐藏系统焦点框，包括按钮、输入框、滑块、工具栏和弹出面板；键盘焦点、文本编辑和快捷键仍正常工作。
 - `style!` 的 `text` 块可以给电视另定字号：`body: font(size: 13, tv: 16)`。

@@ -567,6 +567,7 @@ impl Win {
             "idle" => Value::Bool(self.idle.get()),
             "short" => Value::Bool(self.short.get()),
             "tv" => Value::Bool(false),
+            "low_ram" => Value::Bool(false),
             "keyboard" | "menu_bar" => Value::Bool(true),
             size => Value::Bool(self.size.get() == size),
         }

@@ -83,7 +83,7 @@ Adaptive(id: controls) {
 }
 ```
 
-也可以直接依据运行时或编译期窗口标记分支，如 `window.compact`、`window.expanded`、`window.tv`、`window.watch`、`window.short`、`window.keyboard`、`window.touch` 与 `window.webview`。在 `tvos`、`watchos` 和 `wearos` 目标上，不可达分支会在能力检查前由编译器自动裁剪。
+也可以直接依据运行时或编译期窗口标记分支，如 `window.compact`、`window.expanded`、`window.tv`、`window.watch`、`window.short`、`window.keyboard`、`window.touch`、`window.low_ram` 与 `window.webview`。在 `tvos`、`watchos` 和 `wearos` 目标上，不可达分支会在能力检查前由编译器自动裁剪（其中 `window.low_ram` 在 Android 与 Wear OS 上保留至运行时求值）。
 
 ## 4. 编译期功能契约（`#[bern::features]`）
 

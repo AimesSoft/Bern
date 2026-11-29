@@ -392,13 +392,33 @@ object BernMotionState {
     /// each time it comes back to the front.
     var system by mutableStateOf(false)
         private set
+    /// Thread-safe snapshot for background workers that must not read
+    /// Compose state off the main thread.
+    @Volatile
+    private var reducedSnapshot = false
+    @Volatile
+    private var systemSnapshot = false
+    val constrainedSnapshot: Boolean
+        get() = BernHost.lowRam || reducedSnapshot || systemSnapshot
+
+    private fun syncConstrained() {
+        reducedSnapshot = reduced
+        systemSnapshot = system
+        BernPictures.setConstrained(constrainedSnapshot)
+    }
 
     fun set(token: Any, on: Boolean) {
-        if (holders.put(token, on) != on) reduced = holders.values.any { it }
+        if (holders.put(token, on) != on) {
+            reduced = holders.values.any { it }
+            syncConstrained()
+        }
     }
 
     fun remove(token: Any) {
-        if (holders.remove(token) != null) reduced = holders.values.any { it }
+        if (holders.remove(token) != null) {
+            reduced = holders.values.any { it }
+            syncConstrained()
+        }
     }
 
     fun readSystem(context: android.content.Context) {
@@ -406,6 +426,7 @@ object BernMotionState {
             context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
         ) == 0f
         if (off != system) system = off
+        syncConstrained()
     }
 }
 
