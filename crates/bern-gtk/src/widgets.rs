@@ -701,9 +701,12 @@ pub fn Label(p: &Parent, ctx: &Ctx, props: LabelProps) {
         }
         if let Some(title) = title {
             let named = image.clone();
+            let in_tooltip = ctx.in_tooltip();
             effect(move || {
                 let text = title();
-                named.set_tooltip_text(Some(&text));
+                if !in_tooltip {
+                    named.set_tooltip_text(Some(&text));
+                }
                 named.update_property(&[gtk::accessible::Property::Label(&text)]);
             });
         }
@@ -952,9 +955,12 @@ pub fn IconButton(p: &Parent, ctx: &Ctx, props: IconButtonProps, action: Option<
     let label = props.label.as_ref().map(|label| bound_text(ctx, label));
     if let Some(label) = label.clone() {
         let shown = button.clone();
+        let in_tooltip = ctx.in_tooltip();
         effect(move || {
             let text = label();
-            shown.set_tooltip_text(Some(&text));
+            if !in_tooltip {
+                shown.set_tooltip_text(Some(&text));
+            }
             shown.update_property(&[gtk::accessible::Property::Label(&text)]);
         });
     }
@@ -1567,7 +1573,10 @@ fn search_results(
     scrolled.set_child(Some(&column));
     popover.set_child(Some(&scrolled));
     popover.set_parent(entry);
-    results(&Parent::of_box(&column), &ctx.outside_toolbar());
+    results(
+        &Parent::of_box(&column),
+        &ctx.outside_toolbar().without_tooltip(),
+    );
     let focused = crate::reactive::Cell::new(false);
     let focus = gtk::EventControllerFocus::new();
     {
@@ -2694,7 +2703,6 @@ pub struct TooltipProps {
 #[allow(non_snake_case)]
 pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
     let region = p.region();
-    build(&region, ctx);
     let _ = props.placement;
     let text = props.content.as_ref().map(|c| bound_text(ctx, c));
     let keys_fn: Option<Rc<dyn Fn() -> String>> = match (&props.bound_keys, props.keys) {
@@ -2702,6 +2710,12 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
         (None, Some(lit)) => Some(Rc::new(move || lit.to_string())),
         (None, None) => None,
     };
+    let child_ctx = if text.is_some() || keys_fn.is_some() {
+        ctx.with_tooltip()
+    } else {
+        ctx.clone()
+    };
+    build(&region, &child_ctx);
     if let Some(keys_fn) = keys_fn {
         for widget in region.widgets() {
             widget.set_has_tooltip(true);
@@ -5462,9 +5476,12 @@ pub fn Menu(p: &Parent, ctx: &Ctx, props: MenuProps, items: Vec<Option<MenuItem>
             button.add_css_class("circular");
             if let Some(label) = label.clone() {
                 let named = button.clone();
+                let in_tooltip = ctx.in_tooltip();
                 effect(move || {
                     let text = label();
-                    named.set_tooltip_text(Some(&text));
+                    if !in_tooltip {
+                        named.set_tooltip_text(Some(&text));
+                    }
                     named.update_property(&[gtk::accessible::Property::Label(&text)]);
                 });
             }

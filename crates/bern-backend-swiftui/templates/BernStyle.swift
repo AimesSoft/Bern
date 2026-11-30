@@ -1685,7 +1685,7 @@ struct BernSplitButton<Content: View>: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(verbatim: more))
-                .help(more)
+                .bernDefaultTooltip(more)
             }
             .font(.system(size: 13, weight: .medium))
             .modifier(BernGlassCapsule(prominent: isOn))
@@ -1694,13 +1694,13 @@ struct BernSplitButton<Content: View>: View {
             HStack(spacing: 4) {
                 Toggle(isOn: $isOn) { toggleLabel }.bernButtonToggle()
                 Button { showing = true } label: { Image(systemName: "chevron.down") }
-                    .accessibilityLabel(Text(verbatim: more)).help(more)
+                    .accessibilityLabel(Text(verbatim: more)).bernDefaultTooltip(more)
             }
             #else
             ControlGroup {
                 Toggle(isOn: $isOn) { toggleLabel }.bernButtonToggle()
                 Button { showing = true } label: { Image(systemName: "chevron.down") }
-                    .accessibilityLabel(Text(verbatim: more)).help(more)
+                    .accessibilityLabel(Text(verbatim: more)).bernDefaultTooltip(more)
             }
             #endif
         }
@@ -1723,6 +1723,7 @@ struct BernSplitButton<Content: View>: View {
                 .bernPopoverBackground(nil, scheme: scheme)
                 .environment(\.colorScheme, scheme)
                 .environment(\.bernControlGroupHeight, nil)
+                .environment(\.bernHasTooltip, false)
         }
         .bernControl(
             target, role: "split_button", label: label,
@@ -7823,7 +7824,7 @@ struct BernPopoverButton<Content: View>: View {
             .frame(minWidth: groupHeight, minHeight: groupHeight)
             .animation(.snappy(duration: 0.18), value: isOpen)
         }
-        .help(label)
+        .bernDefaultTooltip(label)
         .bernPopover(isPresented: showing, placement: placement) {
             #if os(watchOS)
             ScrollView {
@@ -7837,6 +7838,7 @@ struct BernPopoverButton<Content: View>: View {
             .foregroundStyle(style?.base.foreground?.color ?? Color.primary)
             .environment(\.colorScheme, panelScheme)
             .environment(\.bernControlGroupHeight, nil)
+            .environment(\.bernHasTooltip, false)
             #else
             VStack(alignment: .leading, spacing: 12) { content() }
                 .padding(16)
@@ -7846,6 +7848,7 @@ struct BernPopoverButton<Content: View>: View {
                 .foregroundStyle(style?.base.foreground?.color ?? Color.primary)
                 .environment(\.colorScheme, panelScheme)
                 .environment(\.bernControlGroupHeight, nil)
+                .environment(\.bernHasTooltip, false)
                 #if os(macOS)
                 .background(BernPopoverWindowAppearance(dark: panelScheme == .dark))
                 #endif

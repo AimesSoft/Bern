@@ -602,7 +602,7 @@ impl Generator<'_> {
                     out.line(format!(
                         ".bernCircleControl(diameter: {diameter}, prominent: false)"
                     ));
-                    out.line(format!(".help({label})"));
+                    out.line(format!(".bernDefaultTooltip({label})"));
                 } else {
                     out.line(".bernButtonLook(.flat)");
                     out.line(format!(".frame(height: {diameter})"));
@@ -616,7 +616,7 @@ impl Generator<'_> {
                     ".bernButtonLook(.flat)"
                 });
                 if has_icon {
-                    out.line(format!(".help({label})"));
+                    out.line(format!(".bernDefaultTooltip({label})"));
                 }
             } else {
                 out.line(".menuStyle(.button)");

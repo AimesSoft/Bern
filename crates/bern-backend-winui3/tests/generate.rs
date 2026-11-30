@@ -4640,3 +4640,73 @@ fn language_switch_preserves_template_bindings_and_guards_pickers() {
         );
     }
 }
+
+#[test]
+fn sized_button_avoids_clipping_and_outer_tooltip_suppresses_inner_default_tips() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+
+    // 1. Sized buttons and borderless buttons do not lose inner height to padding,
+    //    default 1px borders, or style-size MinHeight.
+    for expected in [
+        "double border = props.style ? BorderWidth(*props.style) : 0;",
+        "button.BorderThickness(xaml::Thickness{border, border, border, border});",
+        "if (sized) button.MinHeight(0);",
+        "if (sized) {\n            button.MinWidth(0);\n            button.MinHeight(0);\n            button.Padding(xaml::Thickness{0, 0, 0, 0});",
+    ] {
+        assert!(
+            widgets.contains(expected),
+            "bern_ui_widgets.inl should contain `{expected}`"
+        );
+    }
+    assert!(
+        features
+            .matches("button.BorderThickness(xaml::Thickness{0, 0, 0, 0});")
+            .count()
+            >= 2,
+        "PopoverButton should zero BorderThickness for icon and plain buttons"
+    );
+
+    // 2. Outer Tooltip propagates hasTooltip, inner controls keep accessibility
+    //    names while skipping default ToolTipService::SetToolTip, and popovers
+    //    reset hasTooltip.
+    for expected in [
+        "bool hasTooltip = false;",
+        "Ctx WithTooltip() const { auto child = *this; child.hasTooltip = true; return child; }",
+        "Ctx WithoutTooltip() const { auto child = *this; child.hasTooltip = false; return child; }",
+    ] {
+        assert!(
+            core.contains(expected),
+            "bern_ui_core.inl should contain `{expected}`"
+        );
+    }
+    for expected in [
+        "children(p, text ? ctx.WithTooltip() : ctx);",
+        "if (!hasTooltip) controls::ToolTipService::SetToolTip(icon, winrt::box_value(name));",
+        "if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));",
+        "if (!hasTooltip) controls::ToolTipService::SetToolTip(toggle, winrt::box_value(name));",
+        "if (text && icon && !ctx.hasTooltip) Reactive::Run([plain, text] { controls::ToolTipService::SetToolTip(plain, winrt::box_value(text())); });",
+    ] {
+        assert!(
+            widgets.contains(expected),
+            "bern_ui_widgets.inl should contain `{expected}`"
+        );
+    }
+    for expected in [
+        "auto inner = ctx.WithoutTooltip();",
+        "if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));",
+    ] {
+        assert!(
+            features.contains(expected),
+            "bern_ui_features.inl should contain `{expected}`"
+        );
+    }
+    assert_eq!(
+        features
+            .matches("if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));")
+            .count(),
+        2,
+        "PopoverButton and SplitButton should both guard default tooltips with !hasTooltip"
+    );
+}

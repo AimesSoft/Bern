@@ -55,6 +55,8 @@ struct Inner {
     /// In a modal as tall as its content: a scroll view says the height
     /// of what it scrolls.
     fits: bool,
+    /// Whether an enclosing `Tooltip` owns the hover tip for controls here.
+    in_tooltip: bool,
 }
 
 /// The context generated code evaluates expressions in.
@@ -80,6 +82,7 @@ impl Ctx {
             form: None,
             palette: None,
             fits: false,
+            in_tooltip: false,
         }))
     }
 
@@ -99,6 +102,7 @@ impl Ctx {
             form: self.0.form.clone(),
             palette: self.0.palette.clone(),
             fits: self.0.fits,
+            in_tooltip: self.0.in_tooltip,
         };
         change(&mut inner);
         Self(Rc::new(inner))
@@ -123,6 +127,7 @@ impl Ctx {
             form: None,
             palette: None,
             fits: false,
+            in_tooltip: false,
         }))
     }
 
@@ -307,6 +312,18 @@ impl Ctx {
     /// The context of content outside the toolbar, such as search results.
     pub(crate) fn outside_toolbar(&self) -> Self {
         self.with(|inner| inner.toolbar = false)
+    }
+
+    pub(crate) fn in_tooltip(&self) -> bool {
+        self.0.in_tooltip
+    }
+
+    pub(crate) fn with_tooltip(&self) -> Self {
+        self.with(|inner| inner.in_tooltip = true)
+    }
+
+    pub(crate) fn without_tooltip(&self) -> Self {
+        self.with(|inner| inner.in_tooltip = false)
     }
 
     /// The control target of `id` in this context: `component.id`, with the

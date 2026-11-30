@@ -174,6 +174,8 @@ struct Ctx {
     /// Whether controls built in this context sit in the window's title-bar
     /// strip alongside the native caption buttons.
     bool inTitleBar = false;
+    /// Whether an enclosing `Tooltip` owns the hover tip for controls here.
+    bool hasTooltip = false;
     std::optional<Field> nav;
     std::optional<Cell<bool>> shown;
     /// `appearance:` of the part this content is in, for its popups.
@@ -231,6 +233,8 @@ struct Ctx {
     Ctx WithPage(std::shared_ptr<Page> header) const { auto child = *this; child.page = std::move(header); return child; }
     Ctx Toolbar() const { auto child = *this; child.toolbar = true; return child; }
     Ctx TitleBar() const { auto child = *this; child.inTitleBar = true; return child; }
+    Ctx WithTooltip() const { auto child = *this; child.hasTooltip = true; return child; }
+    Ctx WithoutTooltip() const { auto child = *this; child.hasTooltip = false; return child; }
     Ctx WithNav(Field path) const { auto child = *this; child.nav = path; return child; }
     Ctx WithShown(Cell<bool> cell) const { auto child = *this; child.shown = cell; return child; }
 
