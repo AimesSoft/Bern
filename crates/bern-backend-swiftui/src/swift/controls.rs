@@ -297,7 +297,7 @@ impl Generator<'_> {
                     style.name
                 ));
                 if element.kind == "IconButton" {
-                    out.line(format!(".help({label})"));
+                    out.line(format!(".bernDefaultTooltip({label})"));
                 }
             }
             _ => {
@@ -324,7 +324,7 @@ impl Generator<'_> {
                             _ => out.line(".bernButtonLook(.icon)"),
                         }
                     }
-                    out.line(format!(".help({label})"));
+                    out.line(format!(".bernDefaultTooltip({label})"));
                 } else if !ctx.toolbar {
                     if element.keyword("shape") == Some("capsule") {
                         self.capsule_control(out, element, style.as_ref().map(|s| s.name.as_str()));
@@ -827,7 +827,7 @@ impl Generator<'_> {
                     // tvOS's toggles are buttons already.
                     out.line(".toggleStyle(.button)");
                 }
-                out.line(format!(".help({label})"));
+                out.line(format!(".bernDefaultTooltip({label})"));
             }
             _ => {}
         }

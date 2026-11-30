@@ -9571,20 +9571,157 @@ private struct BernBrightnessScreenProbe: UIViewRepresentable {
 
 // MARK: - Tooltip, Banner, Disclosure, NumberInput, Alert, ComboBox
 
+private struct BernHasTooltipKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var bernHasTooltip: Bool {
+        get { self[BernHasTooltipKey.self] }
+        set { self[BernHasTooltipKey.self] = newValue }
+    }
+}
+
+#if os(macOS)
+private struct BernMacTooltipOverlay: NSViewRepresentable {
+    let text: String
+
+    func makeNSView(context: Context) -> BernMacTooltipView {
+        let view = BernMacTooltipView()
+        view.update(text: text)
+        return view
+    }
+
+    func updateNSView(_ nsView: BernMacTooltipView, context: Context) {
+        nsView.update(text: text)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: BernMacTooltipView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
+@MainActor
+private final class BernMacTooltipView: NSView, NSViewToolTipOwner {
+    private var tooltipText = ""
+    private var installedRect: NSRect = .zero
+    private var hasToolTip = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func layout() {
+        super.layout()
+        syncToolTip()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncToolTip()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncToolTip(force: window != nil)
+    }
+
+    func update(text: String) {
+        let changed = tooltipText != text
+        tooltipText = text
+        syncToolTip(force: changed)
+    }
+
+    private func syncToolTip(force: Bool = false) {
+        let rect = bounds
+        let active = !tooltipText.isEmpty && rect.width > 0 && rect.height > 0
+        if !active {
+            if hasToolTip {
+                removeAllToolTips()
+                hasToolTip = false
+                installedRect = .zero
+            }
+            return
+        }
+        if !force && hasToolTip && installedRect == rect {
+            return
+        }
+        removeAllToolTips()
+        addToolTip(rect, owner: self, userData: nil)
+        hasToolTip = true
+        installedRect = rect
+    }
+
+    func view(
+        _ view: NSView,
+        stringForToolTip tag: NSView.ToolTipTag,
+        point: NSPoint,
+        userData data: UnsafeMutableRawPointer?
+    ) -> String {
+        tooltipText
+    }
+}
+#endif
+
+private struct BernDefaultTooltipModifier: ViewModifier {
+    let text: String
+    @Environment(\.bernHasTooltip) private var hasTooltip
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        let active = !hasTooltip && !text.isEmpty
+        content
+            .overlay {
+                if active {
+                    BernMacTooltipOverlay(text: text)
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityHint(Text(verbatim: active ? text : ""))
+        #elseif os(iOS)
+        content.help(hasTooltip ? "" : text)
+        #else
+        content
+        #endif
+    }
+}
+
 extension View {
     @ViewBuilder
     func bernTooltip(_ text: String, keys: String? = nil) -> some View {
-        #if os(macOS) || os(iOS)
+        #if os(macOS)
         let shown: String = {
             guard let keys, !keys.isEmpty else { return text }
             let formatted = BernShortcuts.display(keys)
             guard !formatted.isEmpty else { return text }
             return text.isEmpty ? formatted : "\(text) (\(formatted))"
         }()
-        self.help(shown)
+        self
+            .environment(\.bernHasTooltip, true)
+            .overlay {
+                if !shown.isEmpty {
+                    BernMacTooltipOverlay(text: shown)
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityHint(Text(verbatim: shown))
+        #elseif os(iOS)
+        let shown: String = {
+            guard let keys, !keys.isEmpty else { return text }
+            let formatted = BernShortcuts.display(keys)
+            guard !formatted.isEmpty else { return text }
+            return text.isEmpty ? formatted : "\(text) (\(formatted))"
+        }()
+        self
+            .environment(\.bernHasTooltip, true)
+            .help(shown)
         #else
         self
         #endif
+    }
+
+    func bernDefaultTooltip(_ text: String) -> some View {
+        modifier(BernDefaultTooltipModifier(text: text))
     }
 }
 

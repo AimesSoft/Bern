@@ -4081,3 +4081,208 @@ struct PreviewNativeView: View {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&output);
 }
+
+#[test]
+fn macos_native_tooltip_overlay_and_default_suppression() {
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!("bern-swiftui-tooltip-{}", std::process::id()));
+    let output =
+        std::env::temp_dir().join(format!("bern-swiftui-tooltip-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+
+    let protocol = r#"
+#[bern::protocol(namespace = "tooltip_demo", version = 1)]
+pub mod tooltip_demo {
+    #[state]
+    pub struct State {
+        pub active: bool,
+        pub color: i64,
+    }
+    #[commands]
+    pub trait Commands {
+        fn toggle(&mut self) -> Result<(), CommandError>;
+        fn set_color(&mut self, color: i64) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use tooltip_demo_protocol::tooltip_demo;
+
+style! {
+    IconButton.tool_btn {
+        background: surface.raised,
+        corner: 6,
+        padding: 4,
+    }
+}
+
+#[component]
+pub fn app(app: tooltip_demo::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Tooltip Demo" }, initial: open) {
+                ScrollView {
+                    Column(gap: 8) {
+                        Tooltip(content: tr! { "en" => "Styled tool tip" }, keys: "cmd+b") {
+                            IconButton(
+                                id: styled_icon,
+                                icon: "paintbrush",
+                                label: tr! { "en" => "Brush" },
+                                variant: tool_btn,
+                            ) => app.toggle()
+                        }
+                        IconButton(
+                            id: plain_icon,
+                            icon: "magnifyingglass",
+                            label: tr! { "en" => "Search" },
+                        ) => app.toggle()
+                        Tooltip(content: tr! { "en" => "Snap toggle tip" }) {
+                            Switch(
+                                id: snap_btn,
+                                label: tr! { "en" => "Snap" },
+                                style: button,
+                                checked: app.active,
+                            ) => app.toggle()
+                        }
+                        Tooltip(content: tr! { "en" => "Pick primary color" }) {
+                            ColorPicker(
+                                id: primary_color,
+                                label: tr! { "en" => "Color" },
+                                current: app.color,
+                            ) => app.set_color(app.color)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("tooltip-demo-protocol", protocol),
+        ("tooltip-ui", ui),
+        ("tooltip-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"tooltip_demo\"\nbundle_id = \"dev.bern.tooltipdemo\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Tooltip Demo\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"tooltip-demo-protocol\"\nsource = \"tooltip-demo-protocol/src/lib.rs\"\n[engine]\npackage = \"tooltip-core\"\ntype = \"tooltip_core::Engine\"\n[ui]\npackage = \"tooltip-ui\"\nsources = [\"tooltip-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\n",
+    )
+    .unwrap();
+
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let target = config.targets[0].clone();
+    let problems = SwiftUiMacos.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
+    for file in &files {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &file.contents).unwrap();
+    }
+
+    let sources = output.join("Sources");
+    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let style_swift = std::fs::read_to_string(sources.join("BernStyle.swift")).unwrap();
+
+    assert_eq!(
+        generated.matches(".bernDefaultTooltip(").count(),
+        3,
+        "expected styled IconButton, plain IconButton, and button-style Switch to emit .bernDefaultTooltip:\n{generated}"
+    );
+    assert!(
+        !generated.contains(".help("),
+        "controls should use .bernDefaultTooltip instead of raw .help:\n{generated}"
+    );
+    assert_eq!(
+        generated.matches(".bernTooltip(").count(),
+        3,
+        "expected three explicit .bernTooltip wrappers:\n{generated}"
+    );
+    assert!(
+        generated.contains("keys: \"cmd+b\""),
+        "expected shortcut keys on Tooltip:\n{generated}"
+    );
+    for expected in [
+        "var bernHasTooltip: Bool",
+        "func bernDefaultTooltip(_ text: String)",
+        "private struct BernMacTooltipOverlay: NSViewRepresentable",
+        "private final class BernMacTooltipView: NSView, NSViewToolTipOwner",
+        "override func hitTest(_ point: NSPoint) -> NSView?",
+        "addToolTip(rect, owner: self, userData: nil)",
+        ".environment(\\.bernHasTooltip, true)",
+        ".accessibilityHint(Text(verbatim: shown))",
+    ] {
+        assert!(
+            style_swift.contains(expected),
+            "BernStyle.swift lacks `{expected}`"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("xcrun");
+        cmd.args([
+            "swiftc",
+            "-typecheck",
+            "-swift-version",
+            "6",
+            "-parse-as-library",
+        ])
+        .arg("-target")
+        .arg(format!("arm64-apple-macos{MINIMUM_MACOS}"))
+        .arg("-module-cache-path")
+        .arg(cache::module_cache(&root))
+        .arg("-import-objc-header")
+        .arg(sources.join("bern.h"))
+        .arg(sources.join("BernRuntime.swift"))
+        .arg(sources.join("BernMedia.swift"))
+        .arg(sources.join("BernStyle.swift"))
+        .arg(sources.join("BernAppKit.swift"))
+        .arg(sources.join("BernGenerated.swift"));
+        let result = cmd.output().unwrap();
+        assert!(
+            result.status.success(),
+            "swiftc rejected generated tooltip code:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+}
