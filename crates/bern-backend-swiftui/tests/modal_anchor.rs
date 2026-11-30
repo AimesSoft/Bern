@@ -2,14 +2,15 @@
 //! window-level `BernAnchorRegistry` / `BernModalHost` runtime, and Swift 6
 //! front-end checks across macOS, iOS 16 & 17+, tvOS, and watchOS.
 
-use bern_backend_swiftui::{
-    MINIMUM_MACOS, MINIMUM_TVOS, MINIMUM_WATCHOS, SwiftUiIos, SwiftUiMacos, SwiftUiTvos,
-    SwiftUiWatchos,
-};
+#[cfg(target_os = "macos")]
+use bern_backend_swiftui::{MINIMUM_MACOS, MINIMUM_TVOS, MINIMUM_WATCHOS};
+use bern_backend_swiftui::{SwiftUiIos, SwiftUiMacos, SwiftUiTvos, SwiftUiWatchos};
 use bern_target_api::{BuildContext, Framework, GeneratedFile, Target};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
 mod support;
 
 fn workspace() -> PathBuf {
@@ -310,7 +311,6 @@ fn check_watchos_front_end(root: &Path, output: &Path) {
 
 #[test]
 fn modal_anchor_codegen_host_isolation_and_four_platform_typecheck() {
-    let root = workspace();
     let base = test_root().join("modal-anchor");
     let (config, compiled) = compile_project(&base.join("project"));
 
@@ -442,6 +442,7 @@ fn modal_anchor_codegen_host_isolation_and_four_platform_typecheck() {
     // 5. Swift 6 compilation checks across macOS, iOS 16 & 17+, tvOS, watchOS.
     #[cfg(target_os = "macos")]
     {
+        let root = workspace();
         check_macos_front_end(&root, &macos_out);
         support::check_ios(&root, &ios_out);
         support::check_front_end(
