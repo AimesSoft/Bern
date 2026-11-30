@@ -2415,9 +2415,18 @@ impl Interactivity {
                         self.active = Some(clicked_state.element);
                     }
                     if self.hover_style.is_some() || self.group_hover_style.is_some() {
-                        element_state
+                        let hover_state = element_state
                             .hover_state
                             .get_or_insert_with(Default::default);
+                        let mut hover_state = hover_state.borrow_mut();
+                        if self.hover_style.is_none() {
+                            hover_state.element = false;
+                        }
+                        if self.group_hover_style.is_none() {
+                            hover_state.group = false;
+                        }
+                    } else {
+                        element_state.hover_state.take();
                     }
                     if let Some(active_tooltip) = element_state.active_tooltip.as_ref() {
                         if self.tooltip_builder.is_some() {
@@ -2572,6 +2581,40 @@ impl Interactivity {
             |element_state, window| {
                 let mut element_state =
                     element_state.map(|element_state| element_state.unwrap_or_default());
+
+                if let Some(element_state) = element_state.as_ref()
+                    && let Some(hover_state) = element_state.hover_state.as_ref()
+                {
+                    let mut changed = false;
+                    {
+                        let mut hover_state = hover_state.borrow_mut();
+                        let window_exited = hover_state.window_exited;
+                        if self.hover_style.is_some()
+                            && let Some(hitbox) = hitbox
+                        {
+                            let is_hovered = !window_exited && hitbox.is_hovered(window);
+                            if hover_state.element != is_hovered {
+                                hover_state.element = is_hovered;
+                                changed = true;
+                            }
+                        }
+                        if let Some(group_hover) = self.group_hover_style.as_ref()
+                            && let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx)
+                        {
+                            let is_group_hovered =
+                                !window_exited && group_hitbox_id.is_hovered(window);
+                            if hover_state.group != is_group_hovered {
+                                hover_state.group = is_group_hovered;
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        window.defer(cx, |window, _cx| {
+                            window.refresh();
+                        });
+                    }
+                }
 
                 let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
 
@@ -2914,18 +2957,36 @@ impl Interactivity {
             });
             let current_view = window.current_view();
 
-            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                let hovered = hitbox.is_hovered(window);
-                let was_hovered = hover_state
-                    .as_ref()
-                    .is_some_and(|state| state.borrow().element);
-                if phase == DispatchPhase::Capture && hovered != was_hovered {
-                    if let Some(hover_state) = &hover_state {
-                        hover_state.borrow_mut().element = hovered;
-                        cx.notify(current_view);
+            window.on_mouse_event({
+                let hover_state = hover_state.clone();
+                move |_: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let hovered = hitbox.is_hovered(window);
+                        if let Some(hover_state) = &hover_state {
+                            let mut state = hover_state.borrow_mut();
+                            let was_hovered = state.element;
+                            state.window_exited = false;
+                            if hovered != was_hovered {
+                                state.element = hovered;
+                                cx.notify(current_view);
+                            }
+                        }
                     }
                 }
             });
+
+            if let Some(hover_state) = hover_state {
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let mut state = hover_state.borrow_mut();
+                        state.window_exited = true;
+                        if state.element {
+                            state.element = false;
+                            cx.notify(current_view);
+                        }
+                    }
+                });
+            }
         }
 
         if let Some(group_hover) = self.group_hover_style.as_ref() {
@@ -2936,18 +2997,36 @@ impl Interactivity {
                     .cloned();
                 let current_view = window.current_view();
 
-                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                    let group_hovered = group_hitbox_id.is_hovered(window);
-                    let was_group_hovered = hover_state
-                        .as_ref()
-                        .is_some_and(|state| state.borrow().group);
-                    if phase == DispatchPhase::Capture && group_hovered != was_group_hovered {
-                        if let Some(hover_state) = &hover_state {
-                            hover_state.borrow_mut().group = group_hovered;
-                            cx.notify(current_view);
+                window.on_mouse_event({
+                    let hover_state = hover_state.clone();
+                    move |_: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let group_hovered = group_hitbox_id.is_hovered(window);
+                            if let Some(hover_state) = &hover_state {
+                                let mut state = hover_state.borrow_mut();
+                                let was_group_hovered = state.group;
+                                state.window_exited = false;
+                                if group_hovered != was_group_hovered {
+                                    state.group = group_hovered;
+                                    cx.notify(current_view);
+                                }
+                            }
                         }
                     }
                 });
+
+                if let Some(hover_state) = hover_state {
+                    window.on_mouse_event(move |_: &MouseExitEvent, phase, _window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let mut state = hover_state.borrow_mut();
+                            state.window_exited = true;
+                            if state.group {
+                                state.group = false;
+                                cx.notify(current_view);
+                            }
+                        }
+                    });
+                }
             }
         }
 
@@ -3494,20 +3573,26 @@ impl Interactivity {
         }
 
         if !cx.has_active_drag() {
+            let window_exited = element_state
+                .as_ref()
+                .and_then(|state| state.hover_state.as_ref())
+                .is_some_and(|state| state.borrow().window_exited);
+
             if let Some(group_hover) = self.group_hover_style.as_ref() {
-                let is_group_hovered =
-                    if let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx) {
-                        !window.last_input_was_touch() && group_hitbox_id.is_hovered(window)
-                    } else if let Some(element_state) = element_state.as_ref() {
-                        !window.last_input_was_touch()
-                            && element_state
-                                .hover_state
-                                .as_ref()
-                                .map(|state| state.borrow().group)
-                                .unwrap_or(false)
-                    } else {
-                        false
-                    };
+                let is_group_hovered = if window_exited {
+                    false
+                } else if let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx) {
+                    !window.last_input_was_touch() && group_hitbox_id.is_hovered(window)
+                } else if let Some(element_state) = element_state.as_ref() {
+                    !window.last_input_was_touch()
+                        && element_state
+                            .hover_state
+                            .as_ref()
+                            .map(|state| state.borrow().group)
+                            .unwrap_or(false)
+                } else {
+                    false
+                };
 
                 if is_group_hovered {
                     style.refine(&group_hover.style);
@@ -3515,7 +3600,9 @@ impl Interactivity {
             }
 
             if let Some(hover_style) = self.hover_style.as_ref() {
-                let is_hovered = if let Some(hitbox) = hitbox {
+                let is_hovered = if window_exited {
+                    false
+                } else if let Some(hitbox) = hitbox {
                     !window.last_input_was_touch() && hitbox.is_hovered(window)
                 } else if let Some(element_state) = element_state.as_ref() {
                     !window.last_input_was_touch()
@@ -3709,6 +3796,9 @@ pub struct ElementHoverState {
 
     /// True if this element is hovered, false otherwise
     pub element: bool,
+
+    /// True after a `MouseExitEvent` until the next `MouseMoveEvent` re-enters the window.
+    pub(crate) window_exited: bool,
 }
 
 pub(crate) enum ActiveTooltip {

@@ -291,6 +291,9 @@ pub struct Style {
     /// Box shadow of the element
     pub box_shadow: Vec<BoxShadow>,
 
+    /// Real-time backdrop filter (blur and saturation) applied behind this element
+    pub backdrop_filter: Option<BackdropFilter>,
+
     /// The text style of this element
     #[refineable]
     pub text: TextStyleRefinement,
@@ -390,6 +393,15 @@ impl BoxShadow {
         self.inset = true;
         self
     }
+}
+
+/// Real-time backdrop filter parameters applied behind an element's background.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BackdropFilter {
+    /// Blur radius in logical pixels.
+    pub blur_radius: Pixels,
+    /// Color saturation multiplier (1.0 = unchanged, > 1.0 = more vivid).
+    pub saturation: f32,
 }
 
 /// How to handle whitespace in text
@@ -710,6 +722,10 @@ impl Style {
 
         window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
 
+        if let Some(filter) = self.backdrop_filter {
+            window.paint_backdrop_blur(bounds, corner_radii, filter);
+        }
+
         let background_color = self.background.as_ref().and_then(Fill::color);
         if background_color.is_some_and(|color| !color.is_transparent()) {
             let mut border_color = match background_color {
@@ -806,6 +822,7 @@ impl Default for Style {
             border_style: BorderStyle::default(),
             corner_radii: Corners::default(),
             box_shadow: Default::default(),
+            backdrop_filter: None,
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,

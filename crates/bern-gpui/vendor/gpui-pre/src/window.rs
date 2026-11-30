@@ -6,7 +6,8 @@ use crate::Inspector;
 use crate::profiler;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
+    AsyncWindowContext, AtlasTile, AvailableSpace, BackdropBlur, BackdropFilter, Background,
+    BorderStyle, Bounds, BoxShadow,
     Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
@@ -4688,6 +4689,38 @@ impl Window {
         } else {
             vertical_band
         }
+    }
+
+    /// Paint a real-time backdrop blur behind the element's background at the current z-index.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_backdrop_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        filter: BackdropFilter,
+    ) {
+        self.invalidator.debug_assert_paint();
+
+        if filter.blur_radius.0 <= 0.0
+            || !filter.blur_radius.0.is_finite()
+            || self.element_opacity() <= 0.0
+        {
+            return;
+        }
+
+        let scale_factor = self.scale_factor();
+        let snapped_bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(BackdropBlur {
+            order: 0,
+            blur_radius: filter.blur_radius.scale(scale_factor),
+            saturation: filter.saturation,
+            pad: 0,
+            bounds: snapped_bounds,
+            corner_radii: corner_radii.scale(scale_factor),
+            content_mask,
+        });
     }
 
     /// Paint one or more quads into the scene for the next frame at the current stacking context.

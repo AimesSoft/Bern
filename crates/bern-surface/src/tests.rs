@@ -549,3 +549,143 @@ fn translucent_control_and_popup_surfaces_preserve_opaque_canvas() {
         );
     }
 }
+
+#[test]
+fn floating_overlays_carry_backdrop_blur_and_web_emits_backdrop_filter() {
+    use crate::BackdropBlur;
+
+    let expect_blur = |node: SurfaceNode, expected: Option<BackdropBlur>, label: &str| {
+        let SurfaceNode::Box(b) = node else {
+            panic!("{label} should lower to BoxNode");
+        };
+        assert_eq!(b.style.backdrop_blur, expected, "{label} backdrop_blur");
+    };
+
+    expect_blur(
+        controls::menu_panel(controls::MenuPanelSpec::default()),
+        Some(BackdropBlur::POPUP),
+        "menu_panel",
+    );
+    expect_blur(
+        controls::popover_panel(controls::PopoverPanelSpec::default()),
+        Some(BackdropBlur::POPUP),
+        "popover_panel",
+    );
+    expect_blur(
+        controls::modal(controls::ModalSpec {
+            cover: false,
+            ..Default::default()
+        }),
+        Some(BackdropBlur::POPUP),
+        "modal(cover: false)",
+    );
+    expect_blur(
+        controls::modal(controls::ModalSpec {
+            cover: true,
+            ..Default::default()
+        }),
+        None,
+        "modal(cover: true)",
+    );
+    expect_blur(
+        controls::alert(controls::AlertSpec::default()),
+        Some(BackdropBlur::POPUP),
+        "alert",
+    );
+    expect_blur(
+        controls::bottom_sheet(controls::BottomSheetSpec::default()),
+        Some(BackdropBlur::POPUP),
+        "bottom_sheet",
+    );
+    expect_blur(
+        controls::toast(controls::ToastSpec::default()),
+        Some(BackdropBlur::POPUP),
+        "toast",
+    );
+    expect_blur(
+        controls::tooltip(controls::TooltipSpec::default()),
+        Some(BackdropBlur::TOOLTIP),
+        "tooltip",
+    );
+    expect_blur(
+        controls::tab_accessory(controls::TabAccessorySpec),
+        Some(BackdropBlur::POPUP),
+        "tab_accessory",
+    );
+
+    let search = controls::search(controls::SearchSpec {
+        width: Some(240.0),
+        has_results: true,
+    });
+    let SurfaceNode::Box(search_wrap) = search else {
+        panic!("search should lower to BoxNode");
+    };
+    let search_results = search_wrap
+        .children
+        .iter()
+        .find_map(|n| match n {
+            SurfaceNode::Box(b) if b.part == "bern-search-results" => Some(b),
+            _ => None,
+        })
+        .expect("search results panel");
+    assert_eq!(
+        search_results.style.backdrop_blur,
+        Some(BackdropBlur::POPUP)
+    );
+
+    let palette_node = controls::search_palette(controls::SearchPaletteSpec::default());
+    let SurfaceNode::Box(palette_host) = palette_node else {
+        panic!("search_palette should lower to BoxNode");
+    };
+    let palette_panel = palette_host
+        .children
+        .iter()
+        .find_map(|n| match n {
+            SurfaceNode::Box(b) if b.part == "bern-search-palette" => Some(b),
+            _ => None,
+        })
+        .expect("search palette panel");
+    assert_eq!(palette_panel.style.backdrop_blur, Some(BackdropBlur::POPUP));
+
+    // Translucent popup alpha tuned for real-time backdrop blur.
+    let light = SurfacePalette::generate(None, Mode::Light, ContrastPolicy::Standard);
+    let dark = SurfacePalette::generate(None, Mode::Dark, ContrastPolicy::Standard);
+    assert_eq!(
+        light.role("popup.surface"),
+        crate::Rgba8::new(250, 250, 253, 194)
+    );
+    assert_eq!(
+        dark.role("popup.surface"),
+        crate::Rgba8::new(26, 26, 32, 184)
+    );
+
+    // Web CSS emitter outputs backdrop-filter and -webkit-backdrop-filter from VisualStyle.
+    let css = web::stylesheet();
+    let tooltip_rule = css
+        .split(".bern-tooltip {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("missing .bern-tooltip rule");
+    assert!(
+        tooltip_rule.contains("backdrop-filter: blur(16px) saturate(140%);"),
+        "missing tooltip backdrop-filter in:\n{tooltip_rule}"
+    );
+    assert!(
+        tooltip_rule.contains("-webkit-backdrop-filter: blur(16px) saturate(140%);"),
+        "missing tooltip -webkit-backdrop-filter in:\n{tooltip_rule}"
+    );
+
+    let toast_rule = css
+        .split(".bern-toast {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("missing .bern-toast rule");
+    assert!(
+        toast_rule.contains("backdrop-filter: blur(24px) saturate(160%);"),
+        "missing toast backdrop-filter in:\n{toast_rule}"
+    );
+    assert!(
+        toast_rule.contains("-webkit-backdrop-filter: blur(24px) saturate(160%);"),
+        "missing toast -webkit-backdrop-filter in:\n{toast_rule}"
+    );
+}

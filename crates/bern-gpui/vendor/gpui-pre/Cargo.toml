@@ -274,6 +274,10 @@ path = "examples/window_shadow.rs"
 name = "action_macros"
 path = "tests/action_macros.rs"
 
+[[test]]
+name = "backdrop_blur_scene"
+path = "tests/backdrop_blur_scene.rs"
+
 [dependencies.accesskit]
 version = "0.24.0"
 features = ["enumn"]

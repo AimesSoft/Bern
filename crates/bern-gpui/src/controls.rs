@@ -605,6 +605,7 @@ fn painted_face(
     } = states;
     let hover_scale = style.and_then(|style| style.hover?.scale);
     let pressed_scale = style.and_then(|style| style.pressed?.scale);
+    let has_scale = hover_scale.is_some() || pressed_scale.is_some();
     let key = format!("{}/{}", c.win().id, c.key(id));
     let (hovering, pressing) = POINTER.with(|pointer| {
         let pointer = pointer.borrow();
@@ -635,21 +636,21 @@ fn painted_face(
                 .unwrap_or(smooth),
         ),
     };
-    let scale = if hover_scale.is_some() || pressed_scale.is_some() {
+    let scale = if has_scale {
         crate::motion::spring_to(c, &format!("{key}^scale"), curve, to, 1.0)
     } else {
         1.0
     };
     let scale = ((scale - 1.0).abs() >= 0.0005).then_some((scale, scale));
+    let colors = if pressing {
+        pressed.unwrap_or(rest)
+    } else if hovering {
+        hover.unwrap_or(rest)
+    } else {
+        rest
+    };
     let element = match scale {
         Some((x, y)) => {
-            let colors = if pressing {
-                pressed.unwrap_or(rest)
-            } else if hovering {
-                hover.unwrap_or(rest)
-            } else {
-                rest
-            };
             // Keep the rest footprint stable while scaling: `flex_col` stretches
             // `build().invisible()` horizontally to match the outer wrapper's
             // width (e.g. grid cards with `w_full()` + `aspect_ratio(1.0)`),
@@ -680,6 +681,12 @@ fn painted_face(
                         .child(face),
                 )
         }
+        None if has_scale => {
+            // Scalable controls already track hover/press through `POINTER`;
+            // paint resting frames from that same state source instead of
+            // toggling GPUI `.hover()` / `.active()` across the scale threshold.
+            look::paint(build().id(c.element_id(id)), colors)
+        }
         None => {
             let element = look::paint(build().id(c.element_id(id)), rest);
             let element = match hover {
@@ -694,7 +701,7 @@ fn painted_face(
             }
         }
     };
-    if hover_scale.is_some() || pressed_scale.is_some() {
+    if has_scale {
         let (hover_key, down_key, up_key, out_key) = (key.clone(), key.clone(), key.clone(), key);
         element
             .on_hover(move |hovered, window, _| track(&hover_key, Some(*hovered), None, window))
@@ -2194,5 +2201,428 @@ mod gpui_hover_tests {
                 "frame {step}: hover lost during scale animation (flicker loop)"
             );
         }
+    }
+
+    const SCALABLE_ITEM_STYLE: ControlStyle = ControlStyle {
+        hover: Some(Look {
+            scale: Some((1.03, 1.03)),
+            motion: Some((0.25, 0.7)),
+            ..Look::NONE
+        }),
+        ..ControlStyle::NONE
+    };
+
+    struct ScalableItemView {
+        win: Rc<Win>,
+        rest_fg: gpui::Rgba,
+        hover_fg: gpui::Rgba,
+        observed_color: Rc<Cell<gpui::Hsla>>,
+    }
+
+    impl Render for ScalableItemView {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let viewport = window.viewport_size();
+            self.win.width.set(f32::from(viewport.width));
+            self.win.height.set(f32::from(viewport.height));
+            crate::motion::begin(&self.win.id);
+            let c = Ctx::root(
+                theme::of(true, None),
+                (None, None),
+                Rc::clone(&self.win),
+                "main",
+                None,
+            );
+            let rest = Colors {
+                background: gpui::rgba(0x00000000),
+                foreground: self.rest_fg,
+                border: None,
+                shadow: None,
+                opacity: 1.0,
+            };
+            let hover = Colors {
+                background: gpui::rgba(0xffffff1a),
+                foreground: self.hover_fg,
+                border: None,
+                shadow: None,
+                opacity: 1.0,
+            };
+            let observed_color = Rc::clone(&self.observed_color);
+            let item = painted_face(
+                &c,
+                "scalable_item",
+                move || {
+                    let observed_color = Rc::clone(&observed_color);
+                    div().w(px(160.0)).h(px(36.0)).child(
+                        gpui::canvas(
+                            |_, _, _| {},
+                            move |_, _, window, _| {
+                                observed_color.set(window.text_style().color);
+                            },
+                        )
+                        .size_full(),
+                    )
+                },
+                States {
+                    rest,
+                    hover: Some(hover),
+                    pressed: Some(hover),
+                },
+                Some(&SCALABLE_ITEM_STYLE),
+            );
+            let out = div().size_full().pt(px(40.0)).pl(px(40.0)).child(item);
+            let _ = crate::motion::end(&self.win.id);
+            out
+        }
+    }
+
+    #[gpui::test]
+    fn scalable_control_hover_leave_does_not_flicker_text_color(cx: &mut TestAppContext) {
+        let win = Win::new(
+            0,
+            2,
+            "scale-text-color-test".into(),
+            Vec::new(),
+            (400.0, 200.0),
+            None,
+        );
+        let rest_fg = gpui::rgba(0x888888ff);
+        let hover_fg = gpui::rgba(0xffffffff);
+        let observed_color = Rc::new(Cell::new(gpui::Hsla::default()));
+        let window = cx.add_window({
+            let win = Rc::clone(&win);
+            let observed_color = Rc::clone(&observed_color);
+            move |_, _| ScalableItemView {
+                win,
+                rest_fg,
+                hover_fg,
+                observed_color,
+            }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+        let rest_hsla: gpui::Hsla = rest_fg.into();
+        let hover_hsla: gpui::Hsla = hover_fg.into();
+
+        // Initial rest frame (default test pointer at (0, 0) is outside the padded item).
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        assert_eq!(observed_color.get(), rest_hsla);
+
+        // Enter the control to trigger hover color and scale spring.
+        handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: point(px(80.0), px(58.0)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+        for _ in 0..3 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            assert_eq!(observed_color.get(), hover_hsla);
+        }
+
+        // Quickly leave the control and step through the underdamped settle frames
+        // (crossing the 0.0005 scale threshold back to rest): text color must stay
+        // at rest on every single frame without flickering back to hover.
+        handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: point(px(300.0), px(150.0)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+        for frame in 0..40 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            assert_eq!(
+                observed_color.get(),
+                rest_hsla,
+                "frame {frame}: text color flickered to hover after pointer left"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn gpui_hover_state_clears_when_hover_style_removed_and_restored(cx: &mut TestAppContext) {
+        struct ToggleHoverStyleView {
+            enable_hover: bool,
+            prepaint_color: Rc<Cell<gpui::Hsla>>,
+        }
+
+        impl Render for ToggleHoverStyleView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let prepaint_color = Rc::clone(&self.prepaint_color);
+                let target = div()
+                    .id("toggle-hover-target")
+                    .w(px(100.0))
+                    .h(px(40.0))
+                    .text_color(gpui::blue())
+                    .child(
+                        gpui::canvas(
+                            move |_, window, _| {
+                                prepaint_color.set(window.text_style().color);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size_full(),
+                    );
+                let target = if self.enable_hover {
+                    target.hover(|style| style.text_color(gpui::red()))
+                } else {
+                    target
+                };
+                div().size_full().pt(px(40.0)).pl(px(40.0)).child(target)
+            }
+        }
+
+        let prepaint_color = Rc::new(Cell::new(gpui::Hsla::default()));
+        let window = cx.add_window({
+            let prepaint_color = Rc::clone(&prepaint_color);
+            move |_, _| ToggleHoverStyleView {
+                enable_hover: true,
+                prepaint_color,
+            }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+
+        // Hover the element so `hover_state.element` becomes true.
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(60.0), px(60.0)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert_eq!(prepaint_color.get(), gpui::red());
+
+        // Drop `.hover(...)` on the same ElementId and move the pointer away.
+        window
+            .update(cx, |view, _, cx| {
+                view.enable_hover = false;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(260.0), px(200.0)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert_eq!(prepaint_color.get(), gpui::blue());
+
+        // Re-attach `.hover(...)` while pointer is still outside: prepaint must
+        // not observe a stale `hover_state.element == true`.
+        window
+            .update(cx, |view, _, cx| {
+                view.enable_hover = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        assert_eq!(prepaint_color.get(), gpui::blue());
+    }
+
+    #[gpui::test]
+    fn gpui_hover_style_clears_cached_state_on_mouse_exit(cx: &mut TestAppContext) {
+        struct HoverExitView {
+            prepaint_color: Rc<Cell<gpui::Hsla>>,
+        }
+
+        impl Render for HoverExitView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let prepaint_color = Rc::clone(&self.prepaint_color);
+                div().size_full().pt(px(40.0)).pl(px(40.0)).child(
+                    div()
+                        .id("hover-exit-target")
+                        .w(px(100.0))
+                        .h(px(40.0))
+                        .text_color(gpui::blue())
+                        .hover(|style| style.text_color(gpui::red()))
+                        .child(
+                            gpui::canvas(
+                                move |_, window, _| {
+                                    prepaint_color.set(window.text_style().color);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .size_full(),
+                        ),
+                )
+            }
+        }
+
+        let prepaint_color = Rc::new(Cell::new(gpui::Hsla::default()));
+        let window = cx.add_window({
+            let prepaint_color = Rc::clone(&prepaint_color);
+            move |_, _| HoverExitView { prepaint_color }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(60.0), px(60.0)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert_eq!(prepaint_color.get(), gpui::red());
+
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                gpui::MouseExitEvent {
+                    position: point(px(60.0), px(60.0)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        prepaint_color.set(gpui::Hsla::default());
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        // `MouseExitEvent` cleared `hover_state.element` and notified the view so
+        // the next prepaint runs with the rest text color.
+        assert_eq!(prepaint_color.get(), gpui::blue());
+
+        // Moving the pointer back into the window restores hover immediately.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(60.0), px(60.0)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        assert_eq!(prepaint_color.get(), gpui::red());
+    }
+
+    #[gpui::test]
+    fn gpui_hover_state_reconciles_when_element_moves_away_from_stationary_pointer(
+        cx: &mut TestAppContext,
+    ) {
+        struct MovingTargetView {
+            left: f32,
+            prepaint_color: Rc<Cell<gpui::Hsla>>,
+        }
+
+        impl Render for MovingTargetView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let prepaint_color = Rc::clone(&self.prepaint_color);
+                div().size_full().pt(px(40.0)).pl(px(self.left)).child(
+                    div()
+                        .id("moving-hover-target")
+                        .w(px(100.0))
+                        .h(px(40.0))
+                        .text_color(gpui::blue())
+                        .hover(|style| style.text_color(gpui::red()))
+                        .child(
+                            gpui::canvas(
+                                move |_, window, _| {
+                                    prepaint_color.set(window.text_style().color);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .size_full(),
+                        ),
+                )
+            }
+        }
+
+        let prepaint_color = Rc::new(Cell::new(gpui::Hsla::default()));
+        let window = cx.add_window({
+            let prepaint_color = Rc::clone(&prepaint_color);
+            move |_, _| MovingTargetView {
+                left: 40.0,
+                prepaint_color,
+            }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(60.0), px(60.0)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert_eq!(prepaint_color.get(), gpui::red());
+
+        // Move the element away while the pointer does not move at all.
+        // Paint reconciles stale `hover_state.element` against `hitbox.is_hovered(window)`
+        // and schedules a refresh so the next draw converges to the rest text color.
+        window
+            .update(cx, |view, _, cx| {
+                view.left = 220.0;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        assert_eq!(prepaint_color.get(), gpui::blue());
     }
 }

@@ -503,6 +503,25 @@ impl Layout {
     }
 }
 
+/// Real-time backdrop Gaussian blur and saturation boost applied behind a
+/// translucent surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackdropBlur {
+    pub radius: f32,
+    pub saturation: f32,
+}
+
+impl BackdropBlur {
+    pub const POPUP: Self = Self {
+        radius: 24.0,
+        saturation: 1.6,
+    };
+    pub const TOOLTIP: Self = Self {
+        radius: 16.0,
+        saturation: 1.4,
+    };
+}
+
 /// Visual paint and typography properties of a box.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VisualStyle {
@@ -511,6 +530,7 @@ pub struct VisualStyle {
     pub border: Option<Border>,
     pub corners: Option<Corners>,
     pub shadows: Vec<Shadow>,
+    pub backdrop_blur: Option<BackdropBlur>,
     pub opacity: Option<f32>,
     pub scale: Option<(f32, f32)>,
     pub cursor: Option<Cursor>,

@@ -1,9 +1,9 @@
 //! Search fields, search palettes, search items, and toolbars.
 
 use crate::ir::{
-    Align, AriaRole, Axis, Border, BorderSides, BoxNode, ColorValue, Corners, Cursor, Edges,
-    IconNode, Justify, Layout, Length, Overflow, Shadow, SlotId, StateOverrides, SurfaceNode,
-    TextNode, Typography, VisualStyle,
+    Align, AriaRole, Axis, BackdropBlur, Border, BorderSides, BoxNode, ColorValue, Corners, Cursor,
+    Edges, IconNode, Justify, Layout, Length, Overflow, Shadow, SlotId, StateOverrides,
+    SurfaceNode, TextNode, Typography, VisualStyle,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -50,6 +50,7 @@ pub fn search(spec: SearchSpec) -> SurfaceNode {
                     )),
                     corners: Some(Corners::all(10.0)),
                     shadows: vec![Shadow::drop(12.0, 32.0, ColorValue::Role("scrim"))],
+                    backdrop_blur: Some(BackdropBlur::POPUP),
                     ..VisualStyle::default()
                 })
                 .child(SurfaceNode::Slot(SlotId("results")))
@@ -216,6 +217,7 @@ pub fn search_palette(spec: SearchPaletteSpec) -> SurfaceNode {
             )),
             corners: Some(Corners::all(14.0)),
             shadows: vec![Shadow::drop(16.0, 48.0, ColorValue::Role("scrim"))],
+            backdrop_blur: Some(BackdropBlur::POPUP),
             ..VisualStyle::default()
         })
         .child(

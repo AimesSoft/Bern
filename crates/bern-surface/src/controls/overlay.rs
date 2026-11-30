@@ -2,9 +2,9 @@
 //! disclosures.
 
 use crate::ir::{
-    Align, AriaRole, Axis, Border, BorderSides, BoxNode, ColorValue, Corners, Cursor, Edges,
-    IconNode, Justify, Layout, Length, Overflow, Shadow, SlotId, StateOverrides, SurfaceNode,
-    TextNode, Typography, VisualStyle,
+    Align, AriaRole, Axis, BackdropBlur, Border, BorderSides, BoxNode, ColorValue, Corners, Cursor,
+    Edges, IconNode, Justify, Layout, Length, Overflow, Shadow, SlotId, StateOverrides,
+    SurfaceNode, TextNode, Typography, VisualStyle,
 };
 
 pub const MODAL_CORNER: f32 = 12.0;
@@ -44,6 +44,7 @@ pub fn menu_panel(spec: MenuPanelSpec) -> SurfaceNode {
             )),
             corners: Some(Corners::all(POPUP_CORNER)),
             shadows: vec![Shadow::drop(12.0, 32.0, ColorValue::Role("scrim"))],
+            backdrop_blur: Some(BackdropBlur::POPUP),
             ..VisualStyle::default()
         })
         .child(SurfaceNode::Slot(SlotId("items")))
@@ -176,6 +177,7 @@ pub fn popover_panel(spec: PopoverPanelSpec) -> SurfaceNode {
             )),
             corners: Some(Corners::all(POPUP_CORNER)),
             shadows: vec![Shadow::drop(12.0, 32.0, ColorValue::Role("scrim"))],
+            backdrop_blur: Some(BackdropBlur::POPUP),
             ..VisualStyle::default()
         })
         .child(SurfaceNode::Slot(SlotId("content")))
@@ -310,6 +312,7 @@ pub fn modal(spec: ModalSpec) -> SurfaceNode {
             } else {
                 vec![Shadow::drop(16.0, 48.0, ColorValue::Role("scrim"))]
             },
+            backdrop_blur: (!spec.cover).then_some(BackdropBlur::POPUP),
             ..VisualStyle::default()
         })
         .child(SurfaceNode::Slot(SlotId("content")))
@@ -354,6 +357,7 @@ pub fn alert(spec: AlertSpec) -> SurfaceNode {
             )),
             corners: Some(Corners::all(ALERT_CORNER)),
             shadows: vec![Shadow::drop(20.0, 44.0, ColorValue::Role("scrim"))],
+            backdrop_blur: Some(BackdropBlur::POPUP),
             ..VisualStyle::default()
         })
         .child(SurfaceNode::Text(TextNode {
@@ -440,6 +444,7 @@ pub fn bottom_sheet(spec: BottomSheetSpec) -> SurfaceNode {
             )),
             corners: Some(Corners::top(SHEET_CORNER)),
             shadows: vec![Shadow::drop(-12.0, 36.0, ColorValue::Role("scrim"))],
+            backdrop_blur: Some(BackdropBlur::POPUP),
             ..VisualStyle::default()
         });
     if spec.drag_indicator {
@@ -497,6 +502,7 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
             border: Some(Border::all(1.0, ColorValue::Role("popup.border"))),
             corners: Some(Corners::all(6.0)),
             shadows: vec![Shadow::drop(6.0, 20.0, ColorValue::Role("scrim"))],
+            backdrop_blur: Some(BackdropBlur::TOOLTIP),
             typography: Some(Typography {
                 size: 12.0,
                 line_height: Some(16.0),
@@ -575,6 +581,7 @@ pub fn toast(spec: ToastSpec) -> SurfaceNode {
             border: Some(Border::all(1.0, ColorValue::Role("popup.border"))),
             corners: Some(Corners::all(10.0)),
             shadows: vec![Shadow::drop(12.0, 28.0, ColorValue::Role("scrim"))],
+            backdrop_blur: Some(BackdropBlur::POPUP),
             typography: Some(Typography {
                 size: 13.0,
                 line_height: Some(18.0),
