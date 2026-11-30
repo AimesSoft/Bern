@@ -476,6 +476,10 @@ impl Generator<'_> {
                         "dragScroll",
                         element.expr("drag_scroll").map(|expr| self.getter(expr)),
                     ),
+                    (
+                        "restoreKey",
+                        element.expr("restore_key").map(|expr| self.getter(expr)),
+                    ),
                 ])
             ),
             &element.children,

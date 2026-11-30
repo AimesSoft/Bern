@@ -1205,6 +1205,14 @@ impl Generator<'_> {
         if let Some(field) = self.field(element, "page") {
             extra.push_str(&format!(", page = {field}"));
         }
+        if let Some(expr) = element.expr("restore_key") {
+            let key = if expr.ty == Type::Text {
+                self.expr(expr)
+            } else {
+                format!("({}).toString()", self.expr(expr))
+            };
+            extra.push_str(&format!(", restoreKey = {key}"));
+        }
         out.open(format!(
             "BernScroll({horizontal}, {snap}, {position}, {on_position}, {}, {arrival}, 0.dp, {flexible}{extra}) {{",
             crate::style::motion(self.app, "smooth")
@@ -1225,11 +1233,29 @@ impl Generator<'_> {
             Some(Prop::Expr { expr }) => Some(format!("({}).toFloat()", self.expr(expr))),
             _ => None,
         };
-        let state = element
-            .number("open_at")
-            .map(|at| format!("rememberBernScroll({})", float(at)))
-            .or_else(|| center.map(|at| format!("rememberBernCenterScroll({at})")))
-            .unwrap_or_else(|| "rememberScrollState()".into());
+        let restore_key = element.expr("restore_key").map(|expr| {
+            if expr.ty == Type::Text {
+                self.expr(expr)
+            } else {
+                format!("({}).toString()", self.expr(expr))
+            }
+        });
+        let state = if let Some(key) = restore_key {
+            let mut args = vec![key];
+            if let Some(at) = element.number("open_at") {
+                args.push(format!("openAt = {}", float(at)));
+            }
+            if let Some(at) = center {
+                args.push(format!("openCenter = {at}"));
+            }
+            format!("rememberBernRestoredScroll({})", args.join(", "))
+        } else {
+            element
+                .number("open_at")
+                .map(|at| format!("rememberBernScroll({})", float(at)))
+                .or_else(|| center.map(|at| format!("rememberBernCenterScroll({at})")))
+                .unwrap_or_else(|| "rememberScrollState()".into())
+        };
         // A scroll view takes the free room of the column or row it
         // is in (a horizontal one only along a row), as on the
         // other targets.

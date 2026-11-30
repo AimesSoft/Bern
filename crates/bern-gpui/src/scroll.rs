@@ -28,7 +28,7 @@ pub enum Snap {
 }
 
 /// How a `ScrollView` scrolls.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ScrollProps {
     pub horizontal: bool,
     pub snap: Snap,
@@ -58,6 +58,9 @@ pub struct ScrollProps {
     /// Allow left-button pointer dragging to scroll content like touch
     /// (`drag_scroll: true`).
     pub drag_scroll: bool,
+    /// Persist and restore the scroll offset along the scroll axis under this
+    /// key within the enclosing window (`restore_key`).
+    pub restore_key: Option<String>,
 }
 
 impl ScrollProps {
@@ -110,6 +113,16 @@ struct State {
     /// Elements following scrolling, by key: where each was laid out, and
     /// the view's offset then.
     followers: HashMap<String, (Bounds<Pixels>, Point<Pixels>)>,
+    /// Active non-empty `restore_key` currently bound to this scroll view.
+    restore_key: Option<String>,
+    /// Whether `restore_key` tracking has been initialized for this state.
+    restore_initialized: bool,
+    /// Pending target offset (positive pixels along the scroll axis) awaiting layout.
+    pending_restore: Option<f32>,
+    /// Last offset applied by restoration (positive pixels).
+    last_applied_restore: Option<f32>,
+    /// `Win::frame_seq` when this scroll view was last rendered (to detect unmount/remount).
+    last_seen_frame: u64,
 }
 
 /// Active left-button pointer drag-scroll gesture.
@@ -457,6 +470,8 @@ fn bump_scroll(
         state.pending = None;
         state.glide = None;
         state.pending_target_offset = None;
+        state.pending_restore = None;
+        state.last_applied_restore = None;
         Some(state.scrolled)
     });
     let Some(count) = count else { return };
@@ -517,6 +532,50 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                     _ => {}
                 }
             }
+            let frame_seq = c.win().frame_seq.get();
+            let remounted = state.restore_initialized
+                && frame_seq > 0
+                && state.last_seen_frame > 0
+                && frame_seq > state.last_seen_frame.saturating_add(1);
+            state.last_seen_frame = frame_seq;
+            let next_rk = props
+                .restore_key
+                .as_deref()
+                .filter(|k| !k.is_empty())
+                .map(str::to_owned);
+            if remounted || !state.restore_initialized || state.restore_key != next_rk {
+                if !remounted
+                    && state.restore_initialized
+                    && state.pending_restore.is_none()
+                    && let Some(old_rk) = &state.restore_key
+                {
+                    let logical = (-along(state.handle.offset(), horizontal)).max(0.0);
+                    if logical.is_finite() {
+                        c.win()
+                            .scroll_offsets
+                            .borrow_mut()
+                            .insert(old_rk.clone(), logical);
+                    }
+                }
+                let had_key =
+                    !remounted && state.restore_initialized && state.restore_key.is_some();
+                state.restore_initialized = true;
+                state.restore_key = next_rk.clone();
+                state.last_applied_restore = None;
+                if let Some(rk) = &next_rk {
+                    let saved = c.win().scroll_offsets.borrow().get(rk).copied();
+                    if let Some(saved) = saved {
+                        state.pending_restore = Some(saved.max(0.0));
+                        state.opened = true;
+                    } else if had_key {
+                        state.pending_restore = Some(0.0);
+                    } else {
+                        state.pending_restore = None;
+                    }
+                } else {
+                    state.pending_restore = None;
+                }
+            }
         }
         state.handle.clone()
     });
@@ -543,14 +602,18 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
         content.flex_col().overflow_x_hidden().overflow_y_scroll()
     };
     let resting = props.snap != Snap::None || props.position.is_some() || props.browsing.is_some();
-    let listen_scroll = resting || (horizontal && props.cross_wheel) || props.page.is_some();
+    let listen_scroll = resting
+        || (horizontal && props.cross_wheel)
+        || props.page.is_some()
+        || props.restore_key.is_some();
     let content = if listen_scroll {
         let c = c.clone();
         let key = key.clone();
+        let props_scroll = props.clone();
         content.on_scroll(move |event: &ScrollEvent, window, cx| {
             let mut handled_cross = false;
             if horizontal
-                && props.cross_wheel
+                && props_scroll.cross_wheel
                 && event.source == ScrollSource::Pointer
                 && !event.delta.precise()
                 && !event.modifiers.control
@@ -571,9 +634,17 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                     let offset = state.handle.offset();
                     let next_x = (f32::from(offset.x) + delta_x).clamp(-max_x, 0.0);
                     state.handle.set_offset(point(gpui::px(next_x), offset.y));
-                    Some(())
+                    state.pending_restore = None;
+                    state.last_applied_restore = None;
+                    let saved = state.restore_key.clone().map(|rk| (rk, (-next_x).max(0.0)));
+                    Some(saved)
                 });
-                if moved.is_some() {
+                if let Some(saved) = moved {
+                    if let Some((rk, logical)) = saved
+                        && logical.is_finite()
+                    {
+                        c.win().scroll_offsets.borrow_mut().insert(rk, logical);
+                    }
                     handled_cross = true;
                     cx.stop_propagation();
                     window.refresh();
@@ -589,13 +660,15 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
             // Wheel and trackpad events, momentum included, are the
             // person's; positions set by the view itself send none.
             if resting {
-                bump_scroll(&c, &key, props, !handled_cross, window, cx);
+                bump_scroll(&c, &key, props_scroll.clone(), !handled_cross, window, cx);
             } else {
                 SCROLLS.with(|scrolls| {
                     if let Some(state) = scrolls.borrow_mut().get_mut(&key) {
                         state.pending = None;
                         state.glide = None;
                         state.pending_target_offset = None;
+                        state.pending_restore = None;
+                        state.last_applied_restore = None;
                     }
                 });
             }
@@ -608,6 +681,7 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
     let drag_listeners = props.drag_scroll.then(|| {
         let key = key.clone();
         let c = c.clone();
+        let props_drag = props.clone();
         gpui::canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
@@ -639,14 +713,20 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                 });
                 let key_move = key.clone();
                 let c_move = c.clone();
+                let props_move = props_drag.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
                     }
                     enum Action {
                         None,
-                        Dragged { started: bool },
-                        Cancelled { count: u64 },
+                        Dragged {
+                            started: bool,
+                            saved: Option<(String, f32)>,
+                        },
+                        Cancelled {
+                            count: u64,
+                        },
                     }
                     let action = SCROLLS.with(|scrolls| {
                         let mut scrolls = scrolls.borrow_mut();
@@ -685,6 +765,8 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                                 state.pending = None;
                                 state.glide = None;
                                 state.pending_target_offset = None;
+                                state.pending_restore = None;
+                                state.last_applied_restore = None;
                                 state.scrolling = true;
                                 state.scrolled += 1;
                             } else {
@@ -701,13 +783,19 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                         };
                         state.handle.set_offset(next_offset);
                         state.drag = Some(drag);
-                        Action::Dragged { started }
+                        let saved = state.restore_key.clone().map(|rk| (rk, (-target).max(0.0)));
+                        Action::Dragged { started, saved }
                     });
                     match action {
                         Action::None => {}
-                        Action::Dragged { started } => {
+                        Action::Dragged { started, saved } => {
+                            if let Some((rk, logical)) = saved
+                                && logical.is_finite()
+                            {
+                                c_move.win().scroll_offsets.borrow_mut().insert(rk, logical);
+                            }
                             if started
-                                && let Some(field) = props.browsing
+                                && let Some(field) = props_move.browsing
                                 && !crate::value::truthy(&c_move.read(field))
                             {
                                 c_move.write(field, Value::Bool(true));
@@ -716,13 +804,14 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                             window.refresh();
                         }
                         Action::Cancelled { count } => {
-                            settle_rest(&c_move, &key_move, count, props, true);
+                            settle_rest(&c_move, &key_move, count, props_move.clone(), true);
                             window.refresh();
                         }
                     }
                 });
                 let key_up = key.clone();
                 let c_up = c.clone();
+                let props_up = props_drag.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                         return;
@@ -744,13 +833,14 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                         window.prevent_default();
                         cx.stop_propagation();
                         if was_dragging {
-                            settle_rest(&c_up, &key_up, count, props, true);
+                            settle_rest(&c_up, &key_up, count, props_up.clone(), true);
                             window.refresh();
                         }
                     }
                 });
                 let key_esc = key.clone();
                 let c_esc = c.clone();
+                let props_esc = props_drag.clone();
                 window.on_key_event(move |event: &KeyDownEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || event.keystroke.key != "escape" {
                         return;
@@ -768,7 +858,7 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                         Some(state.scrolled)
                     });
                     if let Some(count) = cancelled {
-                        settle_rest(&c_esc, &key_esc, count, props, true);
+                        settle_rest(&c_esc, &key_esc, count, props_esc.clone(), true);
                         cx.stop_propagation();
                         window.refresh();
                     }
@@ -786,12 +876,72 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
         gpui::canvas(
             move |bounds, window, _| {
                 let mut report: Option<(Field, Value)> = None;
+                let mut save_offset: Option<(String, f32)> = None;
                 let moved = SCROLLS.with(|scrolls| {
                     let mut scrolls = scrolls.borrow_mut();
                     let state = scrolls.get_mut(&key)?;
                     state.viewport = Some(bounds);
                     state.last_items = state.items.clone();
                     state.last_offset = state.handle.offset();
+                    if let Some(target) = state.pending_restore {
+                        let view = f32::from(if horizontal {
+                            bounds.size.width
+                        } else {
+                            bounds.size.height
+                        });
+                        if view > 0.0 {
+                            let cur_logical = (-along(state.handle.offset(), horizontal)).max(0.0);
+                            if target <= 0.0 {
+                                let offset = state.handle.offset();
+                                state.handle.set_offset(if horizontal {
+                                    point(gpui::px(0.0), offset.y)
+                                } else {
+                                    point(offset.x, gpui::px(0.0))
+                                });
+                                state.pending_restore = None;
+                                state.last_applied_restore = None;
+                                if cur_logical > 0.5 {
+                                    return Some(());
+                                }
+                            } else {
+                                let max = along(state.handle.max_offset(), horizontal).max(0.0);
+                                if max > 0.0 {
+                                    let diverged = state.last_applied_restore.is_some_and(|last| {
+                                        (cur_logical - last).abs() > 2.0
+                                            && (cur_logical > 1.0 || last > 2.0)
+                                    });
+                                    if diverged {
+                                        state.pending_restore = None;
+                                        state.last_applied_restore = None;
+                                        if let Some(rk) = &state.restore_key {
+                                            save_offset = Some((rk.clone(), cur_logical));
+                                        }
+                                    } else {
+                                        let clamped = target.min(max);
+                                        state.last_applied_restore = Some(clamped);
+                                        let offset = state.handle.offset();
+                                        state.handle.set_offset(if horizontal {
+                                            point(gpui::px(-clamped), offset.y)
+                                        } else {
+                                            point(offset.x, gpui::px(-clamped))
+                                        });
+                                        if max >= target - 0.5 {
+                                            state.pending_restore = None;
+                                            state.last_applied_restore = None;
+                                        }
+                                        if (cur_logical - clamped).abs() > 0.5 {
+                                            return Some(());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(rk) = &state.restore_key {
+                        let cur_logical = (-along(state.handle.offset(), horizontal)).max(0.0);
+                        if cur_logical.is_finite() {
+                            save_offset = Some((rk.clone(), cur_logical));
+                        }
+                    }
                     if !state.opened {
                         let max = along(state.handle.max_offset(), horizontal);
                         let view = f32::from(if horizontal {
@@ -939,6 +1089,11 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                     }
                     Some(())
                 });
+                if let Some((rk, logical)) = save_offset
+                    && logical.is_finite()
+                {
+                    c.win().scroll_offsets.borrow_mut().insert(rk, logical);
+                }
                 if let Some((field, item)) = report
                     && c.read(field) != item
                 {
@@ -988,11 +1143,20 @@ fn settle_rest(c: &Ctx, key: &Rc<str>, count: u64, props: ScrollProps, allow_sna
         c.write(field, Value::Bool(false));
         changed = true;
     }
+    let mut save_offset: Option<(String, f32)> = None;
     let found = SCROLLS.with(|scrolls| {
         let mut scrolls = scrolls.borrow_mut();
         let state = scrolls.get_mut(key)?;
         state.scrolling = false;
         if props.position.is_none() && props.snap == Snap::None {
+            if state.pending_restore.is_none()
+                && let Some(rk) = &state.restore_key
+            {
+                let logical = (-along(state.handle.offset(), props.horizontal)).max(0.0);
+                if logical.is_finite() {
+                    save_offset = Some((rk.clone(), logical));
+                }
+            }
             return None;
         }
         let (item, bounds) = nearest(state, fraction, props.horizontal)?;
@@ -1000,9 +1164,22 @@ fn settle_rest(c: &Ctx, key: &Rc<str>, count: u64, props: ScrollProps, allow_sna
             let offset = offset_for_live(state, bounds, fraction, props.horizontal);
             state.handle.set_offset(offset);
         }
+        if state.pending_restore.is_none()
+            && let Some(rk) = &state.restore_key
+        {
+            let logical = (-along(state.handle.offset(), props.horizontal)).max(0.0);
+            if logical.is_finite() {
+                save_offset = Some((rk.clone(), logical));
+            }
+        }
         state.shown = Some(item.clone());
         Some(item)
     });
+    if let Some((rk, logical)) = save_offset
+        && logical.is_finite()
+    {
+        c.win().scroll_offsets.borrow_mut().insert(rk, logical);
+    }
     let Some(item) = found else {
         return changed;
     };

@@ -6553,3 +6553,98 @@ pub fn shelf(app: demo::Client, #[session] shelf: Shelf) -> impl View {{
     let bad_drag = errs(r#"ScrollView(axis: horizontal, drag_scroll: shelf.name) { Spacer }"#);
     assert!(bad_drag.contains("bool"), "{bad_drag}");
 }
+
+#[test]
+fn scroll_view_restore_key_property() {
+    let source = |body: &str| {
+        format!(
+            r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Shelf {{
+    pub page: i64,
+    pub drag: bool,
+    pub name: String,
+}}
+
+#[component]
+pub fn app(app: demo::Client) -> impl View {{
+    ui! {{
+        WindowSet(handle: AppWindows, primary: main) {{
+            Window(id: main, title: tr! {{ "en" => "Main", "ja" => "メイン" }}, initial: open) {{
+                shelf(app: app)
+            }}
+        }}
+    }}
+}}
+
+#[component]
+pub fn shelf(app: demo::Client, #[session] shelf: Shelf) -> impl View {{
+    ui! {{
+        {body}
+    }}
+}}
+"#
+        )
+    };
+
+    let compiled = compile_ui(&source(
+        r#"Column {
+            ScrollView(restore_key: "library") {
+                Text(content: app.title)
+            }
+            ScrollView(axis: horizontal, restore_key: shelf.name) {
+                Text(content: app.title)
+            }
+            ScrollView(restore_key: shelf.page) {
+                Text(content: app.title)
+            }
+            ScrollView(restore_key: if shelf.drag { "all" } else { "recent" }) {
+                Text(content: app.title)
+            }
+        }"#,
+    ))
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+
+    let shelf = compiled.app.component("shelf").unwrap();
+    let mut keys = Vec::new();
+    shelf.body.walk(&mut |node| {
+        if let ir::Node::Element(element) = node
+            && element.kind == "ScrollView"
+        {
+            keys.push(element.expr("restore_key").cloned());
+        }
+    });
+    assert_eq!(keys.len(), 4);
+    assert!(matches!(
+        &keys[0],
+        Some(expr)
+            if expr.ty == Type::Text
+                && expr.kind
+                    == ir::ExprKind::Literal {
+                        value: Value::Text("library".into())
+                    }
+    ));
+    assert!(matches!(
+        &keys[1],
+        Some(expr) if expr.ty == Type::Text && matches!(expr.kind, ir::ExprKind::Binding { binding: ir::Binding::Session { .. } })
+    ));
+    assert!(matches!(
+        &keys[2],
+        Some(expr) if expr.ty == Type::Int
+    ));
+    assert!(matches!(
+        &keys[3],
+        Some(expr) if expr.ty == Type::Text && matches!(expr.kind, ir::ExprKind::If { .. })
+    ));
+
+    let bad_key = compile_ui(&source(r#"ScrollView(restore_key: shelf.drag) { Spacer }"#))
+        .err()
+        .expect("expected compile error for bool restore_key")
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(bad_key.contains("restore_key"), "{bad_key}");
+}

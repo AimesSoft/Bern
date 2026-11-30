@@ -92,7 +92,7 @@
 | `Spacer` | 无专有属性 | 不含子节点；无动作 |
 | `WindowButtons` | `edge: leading / trailing` | 不含子节点；无动作；`leading` 在 macOS 上占出红绿灯位置，`trailing` 在 Windows 上占出三大键位置，其他情况不占位置 |
 | `Divider` | 无专有属性 | 不含子节点；无动作 |
-| `ScrollView` | `axis: vertical / horizontal`<br>`snap: start / center`<br>`position: PositionField`<br>`arrival: nudge`<br>`indicators: automatic / hidden / mouse`<br>`open_at: Number`<br>`open_center: NumberValue`<br>`anchor: Number`<br>`browsing: BoolField`<br>`page: IntField`<br>`wheel: axis / cross`<br>`drag_scroll: Bool` | 可含子内容；无动作 |
+| `ScrollView` | `axis: vertical / horizontal`<br>`snap: start / center`<br>`position: PositionField`<br>`arrival: nudge`<br>`indicators: automatic / hidden / mouse`<br>`open_at: Number`<br>`open_center: NumberValue`<br>`anchor: Number`<br>`browsing: BoolField`<br>`page: IntField`<br>`wheel: axis / cross`<br>`drag_scroll: Bool`<br>`restore_key: KeyValue` | 可含子内容；无动作 |
 | `SplitView` | 无专有属性 | 仅含 ["Sidebar", "Detail"]；无动作 |
 | `Sidebar` | **`selection: SelectionField`**<br>`collapsed: BoolField`<br>`width: Length`<br>`id: Id`<br>`fallback: SelectionValue` | 仅含 ["Search", "Section", "SidebarItem", "Pages", "SidebarHeader", "SidebarFooter"]；无动作；直接位于 ["SplitView"]；`collapsed`（`false` 为展开）在宽窗口下双向同步，窄窗口自动折叠不覆盖用户偏好 |
 | `SidebarHeader` | `role: content / title` | 可含子内容；无动作；直接位于 ["Sidebar"] |
@@ -208,7 +208,7 @@
 
 `Search` 放在 `Toolbar` 或 `Sidebar` 里由它们接管；放在页面里是平台自己的搜索框（iOS 的 `UISearchTextField`、macOS 的 `NSSearchField`、网页的 `input[type=search]`），子内容是在框获得焦点或有文字时列在框下的结果，`width` / `height` / `font_size` 是框本身的尺寸与字号（工具栏里的搜索面板则是面板尺寸）。
 
-`Rail(overhang:)` 让刻度在轨道两端各伸出这么多点：比例 f 的子项站在 f × (长度 + 2 × overhang) − overhang，如 CSS 里负外边距的时间轴。`ScrollView(open_at:)` 是打开时的位置：内容中比例为 f 的点对齐到视图中同一比例处（0 起点，0.5 正中对正中，1 末尾）。`ScrollView(open_center:)` 也是打开时的位置：内容中比例为 f 的点停在视图正中；靠近两端放不到正中时滚到尽头为止，这一点仍在视图里。它可以绑定表达式，只在打开时读一次，之后值变了也不跟着滚，例如时间轴打开时让“现在”尽量居中。`ScrollView(page:)` 绑定整数会话字段（配合 `=> draft.page.add(1)` / `=> draft.page.add(-1)` 增减），按当前视口内已排版条目的几何区间向前或向后翻一页（向前将首个右侧被裁切的条目对齐起点，向后对称翻回一整页，回到首项时恢复起始边距）。`ScrollView(wheel: cross)`（默认 `axis`）让鼠标垂直滚轮也能沿横向滚动容器滚动，同时保留触控板原生双指滑动。`ScrollView(drag_scroll: true)`（默认 `false`）让桌面鼠标左键在内容区按住拖拽时像触屏一样拖动滚动，通过拖动阈值区分点击与拖拽，并排除滚动条与文本输入。
+`Rail(overhang:)` 让刻度在轨道两端各伸出这么多点：比例 f 的子项站在 f × (长度 + 2 × overhang) − overhang，如 CSS 里负外边距的时间轴。`ScrollView(open_at:)` 是打开时的位置：内容中比例为 f 的点对齐到视图中同一比例处（0 起点，0.5 正中对正中，1 末尾）。`ScrollView(open_center:)` 也是打开时的位置：内容中比例为 f 的点停在视图正中；靠近两端放不到正中时滚到尽头为止，这一点仍在视图里。它可以绑定表达式，只在打开时读一次，之后值变了也不跟着滚，例如时间轴打开时让“现在”尽量居中。`ScrollView(page:)` 绑定整数会话字段（配合 `=> draft.page.add(1)` / `=> draft.page.add(-1)` 增减），按当前视口内已排版条目的几何区间向前或向后翻一页（向前将首个右侧被裁切的条目对齐起点，向后对称翻回一整页，回到首项时恢复起始边距）。`ScrollView(wheel: cross)`（默认 `axis`）让鼠标垂直滚轮也能沿横向滚动容器滚动，同时保留触控板原生双指滑动。`ScrollView(drag_scroll: true)`（默认 `false`）让桌面鼠标左键在内容区按住拖拽时像触屏一样拖动滚动，通过拖动阈值区分点击与拖拽，并排除滚动条与文本输入。`ScrollView(restore_key:)` 接受字面量或动态 `KeyValue`（文本、整数或枚举；空文本键不启用持久化），在当前窗口内按主轴方向持久化并恢复滚动偏移量：重新挂载或键值切换后，待内容布局就绪即无动画恢复到上次位置（异步内容稍后撑开时会继续对齐，一旦用户主动滚动则立即停止恢复），超出当前可滚范围时自然钳制，且不会在恢复完成前以初始 0 偏移覆盖已保存值。
 
 `Form` 的 `gap` 是分组之间的距离，`row_height` 是行的最小高度，`padding_x` / `padding_y` 是所有分组行的内边距（`Section` 自己的同名属性优先）；表单以 `Section(style: plain)` 开头时从页面顶部开始，这一组的行没有底色、边距和分隔线，作为随表单滚动的标题。表单给分组的行内边距不作用于 plain 分组，它只用自己的 `padding_x` / `padding_y`。打头的 plain 分组也可以来自插槽、组件或条件：表单在布局时看第一项是不是 plain 分组，条件变了跟着变，所以 `if window.compact { Section(style: plain) { … } }` 只在窄窗口里让表单贴顶。`style!` 里 `Form { background: 角色 }` 是行的底色，表单本身透出页面背景。
 

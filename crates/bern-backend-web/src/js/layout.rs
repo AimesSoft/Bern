@@ -393,6 +393,12 @@ impl Generator<'_> {
             },
             None => None,
         };
+        let restore_key = element.expr("restore_key").map(|expr| match &expr.kind {
+            ExprKind::Literal {
+                value: Value::Text(text),
+            } => string(text),
+            _ => format!("() => String({} ?? \"\")", self.expr(expr)),
+        });
         let snapping =
             element.keyword("snap").is_some() || position.is_some() || browsing.is_some();
         let tracked = snapping || page.is_some() || cross_wheel || drag_scroll.is_some();
@@ -417,6 +423,7 @@ impl Generator<'_> {
             ("page", page),
             ("crossWheel", cross_wheel.then(|| "true".into())),
             ("dragScroll", drag_scroll),
+            ("restoreKey", restore_key),
         ]);
         let first = self.layout_lines(element, &[]);
         self.children_with(

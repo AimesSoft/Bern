@@ -2751,7 +2751,7 @@ export function ScreenBrightness(p, ctx, { available }) {
 /// `page` steps forward or backward by full viewports of laid-out items,
 /// `crossWheel` maps vertical mouse wheel turns to horizontal scroll, and
 /// `dragScroll` enables desktop left-button pointer dragging.
-export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion, hideIndicators, mouseIndicators, openAt, openCenter, anchor: share, browsing, page, crossWheel, dragScroll }, children) {
+export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion, hideIndicators, mouseIndicators, openAt, openCenter, anchor: share, browsing, page, crossWheel, dragScroll, restoreKey }, children) {
   const horizontal = axis === "horizontal";
   const node = el("div", { class: `bern-scroll bern-scroll-${axis ?? "vertical"} bern-fill-width bern-fill-height` });
   if (hideIndicators) node.classList.add("bern-scroll-indicators-hidden");
@@ -2759,8 +2759,11 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
   if (snap) node.classList.add("bern-snap", `bern-snap-${snap}`);
   children(node, ctx);
   p.append(node);
-  if (openAt !== undefined) B.openScroll(node, horizontal, openAt);
-  if (openCenter !== undefined) B.centerScroll(node, horizontal, openCenter);
+  const restored = restoreKey !== undefined ? B.restoreScroll(node, ctx, horizontal, restoreKey) : false;
+  if (!restored) {
+    if (openAt !== undefined) B.openScroll(node, horizontal, openAt);
+    if (openCenter !== undefined) B.centerScroll(node, horizontal, openCenter);
+  }
   const hand = browsing ? followHand(node, browsing) : null;
   let pendingTargetOffset = null;
   let pageTimer = 0;
