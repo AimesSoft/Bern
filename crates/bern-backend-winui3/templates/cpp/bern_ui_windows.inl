@@ -3622,6 +3622,41 @@ inline void ApplyBrand(xaml::ResourceDictionary const& resources, std::array<uin
         resources.Insert(winrt::box_value(L"SystemAccentColorLight" + std::to_wstring(step)), winrt::box_value(toward(255, 0.2 * step)));
         resources.Insert(winrt::box_value(L"SystemAccentColorDark" + std::to_wstring(step)), winrt::box_value(toward(0, 0.2 * step)));
     }
+    uint32_t rgb = (uint32_t(brand[0]) << 16) | (uint32_t(brand[1]) << 8) | brand[2];
+    auto highlight = B::SelectedTextHighlight(rgb);
+    if (highlight.R != brand[0] || highlight.G != brand[1] || highlight.B != brand[2]) {
+        auto applyHighlight = [&](wchar_t const* key) {
+            for (wchar_t const* theme : {L"Light", L"Dark", L"Default"}) {
+                std::vector<media::SolidColorBrush> brushes;
+                B::FindThemeBrushes(resources, theme, key, brushes);
+                if (!brushes.empty()) {
+                    for (auto& brush : brushes) {
+                        try {
+                            brush.Color(highlight);
+                            brush.Opacity(1.0);
+                        } catch (winrt::hresult_error const&) {
+                        }
+                    }
+                } else {
+                    try {
+                        auto themes = resources.ThemeDictionaries();
+                        auto boxedTheme = winrt::box_value(theme);
+                        xaml::ResourceDictionary inner{nullptr};
+                        if (themes.HasKey(boxedTheme)) inner = themes.Lookup(boxedTheme).try_as<xaml::ResourceDictionary>();
+                        if (!inner) {
+                            inner = xaml::ResourceDictionary();
+                            themes.Insert(boxedTheme, inner);
+                        }
+                        inner.Insert(winrt::box_value(key), media::SolidColorBrush(highlight));
+                    } catch (winrt::hresult_error const&) {
+                    }
+                }
+            }
+        };
+        applyHighlight(L"AccentFillColorSelectedTextBackgroundBrush");
+        applyHighlight(L"TextControlSelectionHighlightColor");
+        if (!kWinUI) applyHighlight(L"TextSelectionHighlightColorThemeBrush");
+    }
 }
 
 /// The directory of the executable, for `resources`.

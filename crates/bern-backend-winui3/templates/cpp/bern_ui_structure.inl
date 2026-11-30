@@ -1361,7 +1361,15 @@ inline void Tab(Parent const& p, Ctx const& ctx, TabSpec spec) {
 #if BERN_WINUI
     controls::SelectorBarItem item;
     if (spec.icon) item.Icon(Icons::Icon(spec.icon));
-    if (label && !iconOnly) Reactive::Run([item, label, ctx] { item.Text(label(ctx)); });
+    if (label && !iconOnly)
+        Reactive::Run([item, label, ctx] {
+            auto lang = Wide(bern::Text::Language());
+            auto shown = label(ctx);
+            bool langChanged = item.Language() != lang;
+            if (langChanged) item.Language(lang);
+            if (langChanged && item.Text() == shown && !shown.empty()) item.Text(L"");
+            item.Text(shown);
+        });
 #else
     controls::Primitives::ToggleButton item;
     if (iconOnly) item.Content(Icons::Icon(spec.icon));

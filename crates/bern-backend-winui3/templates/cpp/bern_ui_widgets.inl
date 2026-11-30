@@ -119,10 +119,26 @@ inline void ApplyLanguageToTree(xaml::DependencyObject const& node, winrt::hstri
             }
             tb.InvalidateMeasure();
         } else {
-            auto s = tb.Text();
-            if (!s.empty()) {
-                tb.Text(L"");
-                tb.Text(s);
+            // Only toggle `Text` when it is a locally written string; writing a
+            // local value to a template/binding-driven `TextBlock` (such as
+            // `SelectorBarItem`, `ComboBox`, or `ContentDialog` buttons) would
+            // permanently overwrite `{TemplateBinding Text}` / `{Binding}`.
+            bool hasLocalText = false;
+            try {
+                if (!tb.GetBindingExpression(controls::TextBlock::TextProperty())) {
+                    auto local = tb.ReadLocalValue(controls::TextBlock::TextProperty());
+                    hasLocalText = local && local != xaml::DependencyProperty::UnsetValue() && static_cast<bool>(local.try_as<winrt::hstring>());
+                }
+            } catch (winrt::hresult_error const&) {
+            }
+            if (hasLocalText) {
+                auto s = tb.Text();
+                if (!s.empty()) {
+                    tb.Text(L"");
+                    tb.Text(s);
+                }
+            } else {
+                tb.InvalidateMeasure();
             }
         }
     } else if (auto rtb = node.try_as<controls::RichTextBlock>()) {
@@ -137,6 +153,17 @@ inline void ApplyLanguageToTree(xaml::DependencyObject const& node, winrt::hstri
     int32_t count = media::VisualTreeHelper::GetChildrenCount(node);
     for (int32_t i = 0; i < count; ++i) ApplyLanguageToTree(media::VisualTreeHelper::GetChild(node, i), tag);
 }
+
+/// RAII guard for `*updating` re-entrancy suppression flags so a WinRT error
+/// inside a reactive UI sync never leaves a picker or control permanently muted.
+struct UpdatingGuard {
+    bool& flag;
+    bool previous;
+    explicit UpdatingGuard(bool& target) : flag(target), previous(target) { flag = true; }
+    ~UpdatingGuard() { flag = previous; }
+    UpdatingGuard(UpdatingGuard const&) = delete;
+    UpdatingGuard& operator=(UpdatingGuard const&) = delete;
+};
 
 inline void BindText(controls::TextBlock const& block, TextFn const& text) {
     if (!text) return;
@@ -3353,14 +3380,13 @@ inline Segments MakeCapsuleSegments(Ctx const& ctx, std::vector<Str> const& labe
     auto show = [weak = std::weak_ptr<std::vector<Item>>(items), updating](int index) {
         auto items = weak.lock();
         if (!items) return;
-        *updating = true;
+        UpdatingGuard guard(*updating);
         for (size_t j = 0; j < items->size(); ++j) {
             bool on = static_cast<int>(j) == index;
             (*items)[j].thumb.Opacity(on ? 1.0 : 0.0);
             (*items)[j].button.IsChecked(on);
             (*items)[j].text.FontWeight(WeightNamed(on ? "semibold" : "regular"));
         }
-        *updating = false;
     };
     xaml::ScalarTransition fade;
     fade.Duration(std::chrono::milliseconds(150));
@@ -3466,7 +3492,14 @@ inline Segments MakeSegments(Ctx const& ctx, std::vector<Str> const& labels, std
             controls::SelectorBarItem item;
             if (i < icons.size() && icons[i]) item.Icon(Icons::Icon(icons[i]));
             auto label = labels[i];
-            Reactive::Run([item, label, ctx] { item.Text(label(ctx)); });
+            Reactive::Run([item, label, ctx] {
+                auto lang = Wide(bern::Text::Language());
+                auto shown = label(ctx);
+                bool langChanged = item.Language() != lang;
+                if (langChanged) item.Language(lang);
+                if (langChanged && item.Text() == shown && !shown.empty()) item.Text(L"");
+                item.Text(shown);
+            });
             bar.Items().Append(item);
             items->push_back(item);
         }
@@ -3476,9 +3509,8 @@ inline Segments MakeSegments(Ctx const& ctx, std::vector<Str> const& labels, std
         segments.element = bar;
         segments.select = [bar, items, updating](int index) {
             if (index < 0 || index >= static_cast<int>(items->size()) || bar.SelectedItem() == (*items)[index]) return;
-            *updating = true;
+            UpdatingGuard guard(*updating);
             bar.SelectedItem((*items)[index]);
-            *updating = false;
         };
         segments.onSelect = [bar, items, updating](std::function<void(int)> handler) {
             bar.SelectionChanged([weak = winrt::make_weak(bar), items, updating, handler](auto&&, auto&&) {
@@ -3514,9 +3546,8 @@ inline Segments MakeSegments(Ctx const& ctx, std::vector<Str> const& labels, std
         }
         segments.element = row;
         segments.select = [buttons, updating](int index) {
-            *updating = true;
+            UpdatingGuard guard(*updating);
             for (size_t j = 0; j < buttons->size(); ++j) (*buttons)[j].IsChecked(static_cast<int>(j) == index);
-            *updating = false;
         };
         segments.onSelect = [handler](std::function<void(int)> next) { *handler = std::move(next); };
     }
@@ -3591,10 +3622,9 @@ inline void Picker(Parent const& p, Ctx const& ctx, PickerProps props) {
         Reactive::Run([box, options, model, indexOf, ctx, updating, filter] {
             auto idx = indexOf(model.read());
             winrt::hstring chosen = idx ? (*options)[*idx].label(ctx) : winrt::hstring();
-            *updating = true;
+            UpdatingGuard guard(*updating);
             box.Text(chosen);
             filter(winrt::hstring());
-            *updating = false;
         });
         box.GotFocus([filter](auto&&, auto&&) { filter(winrt::hstring()); });
         box.TextChanged([updating, filter](controls::AutoSuggestBox const& sender, controls::AutoSuggestBoxTextChangedEventArgs const& args) {
@@ -3717,18 +3747,16 @@ inline void Picker(Parent const& p, Ctx const& ctx, PickerProps props) {
         Reactive::Run([combo, options, ctx, model, indexOf, updating] {
             std::vector<winrt::hstring> labels;
             for (auto const& option : *options) labels.push_back(option.label(ctx));
-            *updating = true;
+            UpdatingGuard guard(*updating);
             auto selected = combo.SelectedIndex();
             combo.Items().Clear();
             for (auto const& label : labels) combo.Items().Append(winrt::box_value(label));
             combo.SelectedIndex(indexOf(model.peek()).value_or(selected));
-            *updating = false;
         });
         Reactive::Run([combo, model, indexOf, updating] {
             if (auto index = indexOf(model.read()); index && combo.SelectedIndex() != *index) {
-                *updating = true;
+                UpdatingGuard guard(*updating);
                 combo.SelectedIndex(*index);
-                *updating = false;
             }
         });
         combo.SelectionChanged([weak = winrt::make_weak(combo), choose, updating](auto&&, auto&&) {
@@ -3838,10 +3866,9 @@ inline void DynamicPicker(Parent const& p, Ctx const& ctx, DynamicPickerProps pr
             auto cur = model.read();
             auto idx = indexOf(*snapshot, cur);
             winrt::hstring chosen = idx ? (*snapshot)[*idx].label : winrt::hstring();
-            *updating = true;
+            UpdatingGuard guard(*updating);
             box.Text(chosen);
             filter(winrt::hstring());
-            *updating = false;
         });
         box.GotFocus([filter](auto&&, auto&&) { filter(winrt::hstring()); });
         box.TextChanged([updating, filter](controls::AutoSuggestBox const& sender, controls::AutoSuggestBoxTextChangedEventArgs const& args) {
@@ -3920,12 +3947,11 @@ inline void DynamicPicker(Parent const& p, Ctx const& ctx, DynamicPickerProps pr
         Reactive::Run([combo, readItems, snapshot, model, indexOf, updating] {
             *snapshot = readItems();
             auto cur = model.read();
-            *updating = true;
+            UpdatingGuard guard(*updating);
             combo.Items().Clear();
             for (auto const& opt : *snapshot) combo.Items().Append(winrt::box_value(opt.label));
             auto idx = indexOf(*snapshot, cur);
             combo.SelectedIndex(idx.value_or(-1));
-            *updating = false;
         });
         combo.SelectionChanged([weak = winrt::make_weak(combo), snapshot, chooseValue, updating](auto&&, auto&&) {
             if (auto combo = weak.get(); combo && !*updating) {
@@ -6650,11 +6676,20 @@ inline void LanguagePicker(Parent const& p, Ctx const& ctx, char const* id, Str 
         auto const& all = bern::Text::Supported();
         auto found = std::find(all.begin(), all.end(), bern::Text::Language());
         int index = bern::Text::FollowsSystem() ? 0 : found == all.end() ? -1 : static_cast<int>(found - all.begin()) + 1;
-        *updating = true;
-        // The first item names the system setting in the language shown.
-        combo.Items().SetAt(0, winrt::box_value(bern::Text::Tr("bern.language.system")));
-        if (combo.SelectedIndex() != index) combo.SelectedIndex(index);
-        *updating = false;
+        auto systemLabel = bern::Text::Tr("bern.language.system");
+        UpdatingGuard guard(*updating);
+        // The first item names the system setting in the language shown; only
+        // replace it when its localized text actually changed.
+        bool replaced = false;
+        if (combo.Items().Size() > 0) {
+            auto existing = combo.Items().GetAt(0).try_as<winrt::hstring>();
+            if (!existing || *existing != systemLabel) {
+                combo.Items().SetAt(0, winrt::box_value(systemLabel));
+                replaced = true;
+            }
+        }
+        if (replaced && index == 0 && combo.SelectedIndex() == 0) combo.SelectedIndex(-1);
+        if (replaced || combo.SelectedIndex() != index) combo.SelectedIndex(index);
     });
     combo.SelectionChanged([weak = winrt::make_weak(combo), updating](auto&&, auto&&) {
         auto combo = weak.get();
@@ -7103,9 +7138,8 @@ inline void DatePicker(Parent const& p, Ctx const& ctx, DatePickerProps props) {
     auto updating = std::make_shared<bool>(false);
     Reactive::Run([picker, model, updating] {
         auto d = YMDFromValue(model.read());
-        *updating = true;
+        UpdatingGuard guard(*updating);
         picker.Date(WinRTDateFromYMD(d));
-        *updating = false;
     });
     if (minGetter) {
         Reactive::Run([picker, ctx, minGetter] { picker.MinDate(WinRTDateFromYMD(YMDFromValue(minGetter(ctx)))); });
@@ -7195,9 +7229,8 @@ inline void TimePicker(Parent const& p, Ctx const& ctx, TimePickerProps props) {
     auto updating = std::make_shared<bool>(false);
     Reactive::Run([picker, model, updating, minVal, maxVal, stepVal] {
         int mins = static_cast<int>(ClampTimeMinutes(R::AsDouble(model.read()), minVal, maxVal, stepVal));
-        *updating = true;
+        UpdatingGuard guard(*updating);
         picker.Time(winrt::Windows::Foundation::TimeSpan{std::chrono::minutes(mins)});
-        *updating = false;
     });
     if (enabledGetter) {
         Reactive::Run([picker, ctx, enabledGetter] { picker.IsEnabled(R::Truthy(enabledGetter(ctx))); });
