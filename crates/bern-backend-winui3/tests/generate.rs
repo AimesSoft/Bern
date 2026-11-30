@@ -4488,3 +4488,155 @@ int main() {{
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn selection_highlight_contrast_guards_light_accents_and_palette() {
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    for expected in [
+        "bool selectedText = false;",
+        r#"{L"AccentFillColorSelectedTextBackgroundBrush", 0, 0, 1, false, true},"#,
+        r#"{L"TextControlSelectionHighlightColor", 0, 0, 1, false, true},"#,
+        r#"{L"TextSelectionHighlightColorThemeBrush", 0, 0, 1, false, true},"#,
+        "inline double RelativeLuminance(uint32_t rgb)",
+        "inline winrt::Windows::UI::Color SelectedTextHighlight(uint32_t rgb)",
+        ": entry.selectedText ? SelectedTextHighlight(",
+        r#"if (role == "selection.background")"#,
+        "if (RelativeLuminance(selRgb) <= 0.18)",
+    ] {
+        assert!(
+            motion.contains(expected),
+            "bern_ui_motion.inl should contain `{expected}`"
+        );
+    }
+    for expected in [
+        "auto highlight = B::SelectedTextHighlight(rgb);",
+        r#"applyHighlight(L"AccentFillColorSelectedTextBackgroundBrush");"#,
+        r#"applyHighlight(L"TextControlSelectionHighlightColor");"#,
+    ] {
+        assert!(
+            windows.contains(expected),
+            "bern_ui_windows.inl should contain `{expected}`"
+        );
+    }
+
+    #[cfg(not(windows))]
+    {
+        let helper = motion
+            .split_once("/// Relative luminance of an sRGB color (0..1, WCAG 2.x).")
+            .unwrap()
+            .1
+            .split_once("/// The text on an accent fill:")
+            .unwrap()
+            .0;
+        let code = format!(
+            r#"
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+namespace winrt::Windows::UI {{
+struct Color {{ uint8_t A, R, G, B; }};
+}}
+inline winrt::Windows::UI::Color Rgb(uint32_t rgb) {{
+    return {{255, static_cast<uint8_t>(rgb >> 16), static_cast<uint8_t>(rgb >> 8), static_cast<uint8_t>(rgb)}};
+}}
+{helper}
+static uint32_t Pack(winrt::Windows::UI::Color c) {{
+    return (uint32_t(c.R) << 16) | (uint32_t(c.G) << 8) | c.B;
+}}
+static double ContrastWithWhite(winrt::Windows::UI::Color c) {{
+    return 1.05 / (RelativeLuminance(Pack(c)) + 0.05);
+}}
+int main() {{
+    // Dark colors (<= 0.18 luminance) pass through unchanged.
+    for (uint32_t dark : {{0x18181Cu, 0x4E4E4Eu, 0x0067C0u}}) {{
+        auto out = SelectedTextHighlight(dark);
+        assert(Pack(out) == dark);
+        assert(ContrastWithWhite(out) >= 4.5);
+    }}
+    // Light colors (> 0.18 luminance) are darkened preserving hue to >= 5.5:1 contrast.
+    for (uint32_t light : {{0xEAEAEAu, 0xFFFFFFu, 0x60CDFFu, 0xFFFF00u, 0xD6D6DFu}}) {{
+        auto out = SelectedTextHighlight(light);
+        double l = RelativeLuminance(Pack(out));
+        assert(l >= 0.12 && l <= 0.15);
+        assert(ContrastWithWhite(out) >= 5.5);
+    }}
+    // Neutral light gray stays neutral gray and sky blue stays bluish.
+    auto gray = SelectedTextHighlight(0xEAEAEA);
+    assert(gray.R == gray.G && gray.G == gray.B);
+    auto sky = SelectedTextHighlight(0x60CDFF);
+    assert(sky.B > sky.G && sky.G > sky.R);
+    return 0;
+}}
+"#
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "bern-selection-highlight-winui3-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("selection_highlight.cpp");
+        let binary = dir.join("selection_highlight");
+        std::fs::write(&source, code).unwrap();
+        let compiled = std::process::Command::new("c++")
+            .arg("-std=c++20")
+            .arg(&source)
+            .arg("-o")
+            .arg(&binary)
+            .output()
+            .expect("C++ compiler is required for the selection highlight contrast test");
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        let result = std::process::Command::new(&binary).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn language_switch_preserves_template_bindings_and_guards_pickers() {
+    let pch = include_str!("../templates/cpp/bern_pch.h");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let structure = include_str!("../templates/cpp/bern_ui_structure.inl");
+    for expected in [
+        "#include <winrt/Microsoft.UI.Xaml.Data.h>",
+        "#include <winrt/Windows.UI.Xaml.Data.h>",
+    ] {
+        assert!(
+            pch.contains(expected),
+            "bern_pch.h should contain `{expected}`"
+        );
+    }
+    for expected in [
+        "if (!tb.GetBindingExpression(controls::TextBlock::TextProperty()))",
+        "auto local = tb.ReadLocalValue(controls::TextBlock::TextProperty());",
+        "local != xaml::DependencyProperty::UnsetValue()",
+        "struct UpdatingGuard",
+        "if (langChanged && item.Text() == shown && !shown.empty()) item.Text(L\"\");",
+        "auto existing = combo.Items().GetAt(0).try_as<winrt::hstring>();",
+        "if (!existing || *existing != systemLabel)",
+    ] {
+        assert!(
+            widgets.contains(expected),
+            "bern_ui_widgets.inl should contain `{expected}`"
+        );
+    }
+    for expected in [
+        "auto lang = Wide(bern::Text::Language());",
+        "if (langChanged) item.Language(lang);",
+        "if (langChanged && item.Text() == shown && !shown.empty()) item.Text(L\"\");",
+    ] {
+        assert!(
+            structure.contains(expected),
+            "bern_ui_structure.inl should contain `{expected}`"
+        );
+    }
+}

@@ -959,13 +959,17 @@ inline void FillShape(xaml::Shapes::Rectangle const& shape, B::Paint const& pain
 /// The accent brushes and which shade of the accent each shows, in the
 /// light (0) and dark (1) appearance: 0 the accent, -1…-3 darker, 1…3
 /// lighter, with an opacity. `on` brushes are the text on an accent fill:
-/// white or black, whichever reads on the accent.
+/// white or black, whichever reads on the accent. `selectedText` brushes are
+/// text-control selection highlight backgrounds where the platform fixes the
+/// selected text foreground to white, so light accents must be darkened for
+/// contrast.
 struct AccentBrush {
     wchar_t const* key;
     int light;
     int dark;
     double opacity = 1;
     bool on = false;
+    bool selectedText = false;
 };
 
 inline std::vector<AccentBrush> const& AccentBrushes() {
@@ -977,7 +981,8 @@ inline std::vector<AccentBrush> const& AccentBrushes() {
         {L"AccentFillColorTertiaryBrush", 0, 0, 0.8},
         {L"TextOnAccentFillColorPrimaryBrush", 0, 0, 1, true},
         {L"TextOnAccentFillColorSecondaryBrush", 0, 0, 0.7, true},
-        {L"AccentFillColorSelectedTextBackgroundBrush", 0, 0},
+        {L"AccentFillColorSelectedTextBackgroundBrush", 0, 0, 1, false, true},
+        {L"TextControlSelectionHighlightColor", 0, 0, 1, false, true},
         {L"AccentTextFillColorPrimaryBrush", -2, 3},
         {L"AccentTextFillColorSecondaryBrush", -3, 3},
         {L"AccentTextFillColorTertiaryBrush", -1, 2},
@@ -999,6 +1004,8 @@ inline std::vector<AccentBrush> const& AccentBrushes() {
         {L"SystemControlHighlightListAccentMediumBrush", 0, 0, 0.8},
         {L"SystemControlHighlightListAccentHighBrush", 0, 0, 0.9},
         {L"SystemControlBackgroundAccentRevealBorderBrush", 0, 0},
+        {L"TextControlSelectionHighlightColor", 0, 0, 1, false, true},
+        {L"TextSelectionHighlightColorThemeBrush", 0, 0, 1, false, true},
     };
     return kWinUI ? winui : system;
 }
@@ -1017,7 +1024,7 @@ inline std::vector<AccentBrush> const& TintBrushes() {
         {L"AccentFillColorTertiaryBrush", 0, 0, 0.8},
         {L"TextOnAccentFillColorPrimaryBrush", 0, 0, 1, true},
         {L"TextOnAccentFillColorSecondaryBrush", 0, 0, 0.7, true},
-        {L"AccentFillColorSelectedTextBackgroundBrush", 0, 0},
+        {L"AccentFillColorSelectedTextBackgroundBrush", 0, 0, 1, false, true},
         {L"AccentTextFillColorPrimaryBrush", -2, 3},
         {L"AccentTextFillColorSecondaryBrush", -3, 3},
         {L"AccentTextFillColorTertiaryBrush", -1, 2},
@@ -1097,7 +1104,7 @@ inline std::vector<AccentBrush> const& TintBrushes() {
         {L"HyperlinkForegroundPointerOver", -3, 3},
         {L"HyperlinkForegroundPressed", -1, 2},
         {L"TextControlBorderBrushFocused", 0, 0},
-        {L"TextControlSelectionHighlightColor", 0, 0},
+        {L"TextControlSelectionHighlightColor", 0, 0, 1, false, true},
         {L"NavigationViewSelectionIndicatorForeground", 0, 0},
         {L"SelectorBarItemPillFill", 0, 0},
         {L"ComboBoxItemPillFillBrush", 0, 0},
@@ -1125,17 +1132,47 @@ inline winrt::Windows::UI::Color Shade(uint32_t rgb, int step) {
     return winrt::Windows::UI::Color{255, mix(r, to, amount), mix(g, to, amount), mix(b, to, amount)};
 }
 
+/// Relative luminance of an sRGB color (0..1, WCAG 2.x).
+inline double RelativeLuminance(uint32_t rgb) {
+    auto linear = [](uint8_t c) {
+        double v = c / 255.0;
+        return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * linear(uint8_t(rgb >> 16)) + 0.7152 * linear(uint8_t(rgb >> 8)) + 0.0722 * linear(uint8_t(rgb));
+}
+
+/// Text selection highlight background safe under WinUI's fixed white
+/// selected-text foreground (`#FFFFFF`): colors with relative luminance
+/// `<= 0.18` (contrast >= 4.5:1 against `#FFFFFF`) pass through unchanged;
+/// lighter colors are darkened proportionally in linear RGB (preserving hue)
+/// to relative luminance ~0.14 (contrast >= 5.5:1 against `#FFFFFF`).
+inline winrt::Windows::UI::Color SelectedTextHighlight(uint32_t rgb) {
+    double l = RelativeLuminance(rgb);
+    if (l <= 0.18) return Rgb(rgb);
+    auto toLinear = [](uint8_t c) {
+        double v = c / 255.0;
+        return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    auto toSrgb = [](double c) -> uint8_t {
+        double clamped = (std::clamp)(c, 0.0, 1.0);
+        double s = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * std::pow(clamped, 1.0 / 2.4) - 0.055;
+        return static_cast<uint8_t>(std::floor((std::clamp)(s, 0.0, 1.0) * 255.0));
+    };
+    double scale = 0.14 / l;
+    return winrt::Windows::UI::Color{
+        255,
+        toSrgb(toLinear(uint8_t(rgb >> 16)) * scale),
+        toSrgb(toLinear(uint8_t(rgb >> 8)) * scale),
+        toSrgb(toLinear(uint8_t(rgb)) * scale),
+    };
+}
+
 /// The text on an accent fill: white, or near black on a light accent
 /// (relative luminance above 0.4, `bern_theme::DARK_ON_ACCENT_ABOVE`, as
 /// on the other native targets; the compiler moves an accent until the
 /// one chosen here reads on it).
 inline winrt::Windows::UI::Color OnAccent(uint32_t rgb) {
-    auto linear = [](uint8_t c) {
-        double v = c / 255.0;
-        return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
-    };
-    double l = 0.2126 * linear(uint8_t(rgb >> 16)) + 0.7152 * linear(uint8_t(rgb >> 8)) + 0.0722 * linear(uint8_t(rgb));
-    return l > 0.4 ? winrt::Windows::UI::Color{255, 11, 11, 13} : winrt::Windows::UI::Color{255, 255, 255, 255};
+    return RelativeLuminance(rgb) > 0.4 ? winrt::Windows::UI::Color{255, 11, 11, 13} : winrt::Windows::UI::Color{255, 255, 255, 255};
 }
 
 /// Every solid brush stored under `key` for `theme` in `dictionary`, its
@@ -1167,7 +1204,9 @@ inline void ApplyAccent(uint32_t light, uint32_t dark) {
             std::vector<media::SolidColorBrush> brushes;
             std::vector<std::wstring> names = theme ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"};
             for (auto const& name : names) FindThemeBrushes(resources, name, entry.key, brushes);
-            auto color = entry.on ? OnAccent(theme ? dark : light) : Shade(theme ? dark : light, theme ? entry.dark : entry.light);
+            auto color = entry.on ? OnAccent(theme ? dark : light)
+                : entry.selectedText ? SelectedTextHighlight(theme ? dark : light)
+                : Shade(theme ? dark : light, theme ? entry.dark : entry.light);
             for (auto& brush : brushes) {
                 try {
                     brush.Color(color);
@@ -1182,7 +1221,8 @@ inline void ApplyAccent(uint32_t light, uint32_t dark) {
             if (resources.HasKey(boxed) || !kWinUI)
                 if (auto brush = resources.Lookup(boxed).try_as<media::SolidColorBrush>()) {
                     bool night = xaml::Application::Current().RequestedTheme() == xaml::ApplicationTheme::Dark;
-                    brush.Color(entry.on ? OnAccent(night ? dark : light) : Shade(night ? dark : light, 0));
+                    uint32_t base = night ? dark : light;
+                    brush.Color(entry.on ? OnAccent(base) : entry.selectedText ? SelectedTextHighlight(base) : Shade(base, 0));
                 }
         } catch (winrt::hresult_error const&) {
         }
@@ -1246,30 +1286,61 @@ inline void ApplyPalette(std::string const& text) {
         }
     }
     customPalette = colors;
+    auto saveThemeKey = [&](wchar_t const* key, int dark) {
+        if (!key) return;
+        auto saveKey = std::pair<std::wstring, int>{std::wstring(key), dark};
+        if (savedSystemBrushes.find(saveKey) != savedSystemBrushes.end()) return;
+        std::vector<media::SolidColorBrush> brushes;
+        for (auto const& theme : dark ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"}) {
+            FindThemeBrushes(resources, theme, key, brushes);
+        }
+        if (!brushes.empty()) {
+            try {
+                savedSystemBrushes.emplace(saveKey, std::pair{brushes.front().Color(), brushes.front().Opacity()});
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+    };
+    auto applyThemeKey = [&](wchar_t const* key, int dark, winrt::Windows::UI::Color color) {
+        if (!key) return;
+        saveThemeKey(key, dark);
+        std::vector<media::SolidColorBrush> brushes;
+        for (auto const& theme : dark ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"}) {
+            FindThemeBrushes(resources, theme, key, brushes);
+        }
+        for (auto& brush : brushes) {
+            try {
+                brush.Color(color);
+                brush.Opacity(1.0);
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+        try {
+            bool night = xaml::Application::Current().RequestedTheme() == xaml::ApplicationTheme::Dark;
+            auto boxed = winrt::box_value(key);
+            if ((dark != 0) == night && (resources.HasKey(boxed) || !kWinUI)) {
+                if (auto brush = resources.Lookup(boxed).try_as<media::SolidColorBrush>()) {
+                    brush.Color(color);
+                    brush.Opacity(1.0);
+                }
+            }
+        } catch (winrt::hresult_error const&) {
+        }
+    };
+    // Snapshot selection highlight brushes before `ApplyAccent` mutates them so
+    // clearing or switching palettes restores platform defaults cleanly.
+    if (colors.find("selection.background") != colors.end()) {
+        for (int dark = 0; dark < 2; ++dark) {
+            saveThemeKey(L"AccentFillColorSelectedTextBackgroundBrush", dark);
+            saveThemeKey(L"TextControlSelectionHighlightColor", dark);
+            if (!kWinUI) saveThemeKey(L"TextSelectionHighlightColorThemeBrush", dark);
+        }
+    }
     if (auto accent = colors.find("accent"); accent != colors.end()) ApplyAccent(accent->second.first, accent->second.second);
     auto applyKey = [&](wchar_t const* key, std::pair<uint32_t, uint32_t> const& pair) {
         if (!key) return;
-        for (int dark = 0; dark < 2; ++dark) {
-            std::vector<media::SolidColorBrush> brushes;
-            for (auto const& theme : dark ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"}) {
-                FindThemeBrushes(resources, theme, key, brushes);
-            }
-            auto saveKey = std::pair<std::wstring, int>{std::wstring(key), dark};
-            if (!brushes.empty() && savedSystemBrushes.find(saveKey) == savedSystemBrushes.end()) {
-                try {
-                    savedSystemBrushes.emplace(saveKey, std::pair{brushes.front().Color(), brushes.front().Opacity()});
-                } catch (winrt::hresult_error const&) {
-                }
-            }
-            auto color = Rgb(dark ? pair.second : pair.first);
-            for (auto& brush : brushes) {
-                try {
-                    brush.Color(color);
-                    brush.Opacity(1.0);
-                } catch (winrt::hresult_error const&) {
-                }
-            }
-        }
+        applyThemeKey(key, 0, Rgb(pair.first));
+        applyThemeKey(key, 1, Rgb(pair.second));
     };
     for (auto const& [role, pair] : colors) {
         applyKey(RoleKey(role), pair);
@@ -1277,6 +1348,20 @@ inline void ApplyPalette(std::string const& text) {
         if (role == "on_accent") {
             applyKey(L"AccentButtonForeground", pair);
             applyKey(L"AccentButtonForegroundPointerOver", pair);
+        }
+        if (role == "selection.background") {
+            // Prefer explicit `selection.background` for text selection when it
+            // gives >= 4.5:1 contrast under WinUI's fixed white selected text;
+            // otherwise keep the contrast-checked accent highlight.
+            for (int dark = 0; dark < 2; ++dark) {
+                uint32_t selRgb = dark ? pair.second : pair.first;
+                if (RelativeLuminance(selRgb) <= 0.18) {
+                    auto color = Rgb(selRgb);
+                    applyThemeKey(L"AccentFillColorSelectedTextBackgroundBrush", dark, color);
+                    applyThemeKey(L"TextControlSelectionHighlightColor", dark, color);
+                    if (!kWinUI) applyThemeKey(L"TextSelectionHighlightColorThemeBrush", dark, color);
+                }
+            }
         }
     }
     SyncRoleBrushes();
@@ -2072,7 +2157,9 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
                     uint32_t rgb = (uint32_t(color.R) << 16) | (uint32_t(color.G) << 8) | color.B;
                     for (auto const& [entry, brush] : *brushes) {
                         auto step = dark ? entry.dark : entry.light;
-                        brush.Color(entry.on ? OnAccent(rgb) : (step == 0 ? color : Shade(rgb, step)));
+                        brush.Color(entry.on ? OnAccent(rgb)
+                            : entry.selectedText ? SelectedTextHighlight(rgb)
+                            : (step == 0 ? color : Shade(rgb, step)));
                     }
                 };
                 Reactive::Run([refresh] {
