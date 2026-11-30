@@ -2094,7 +2094,7 @@ struct BernFocusSlider: View {
         let k: CGFloat = scaled ? 1 : 1.5
         HStack(spacing: 12 * k) {
             if !labelHidden {
-                Text(label)
+                Text(verbatim: label)
             }
             if let minimumIcon {
                 BernIcon(name: minimumIcon).foregroundStyle(.secondary)

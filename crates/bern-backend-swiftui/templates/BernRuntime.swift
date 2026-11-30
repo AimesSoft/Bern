@@ -2640,15 +2640,13 @@ struct BernWindowRoot<Content: View>: View {
             }
         }
         .overlayPreferenceValue(BernModalContent.self) { modal in
-            // The modal arrives as a preference, after the change that
-            // presents it. Its layer fades in and out here, so its coming
-            // and going animate without animating the rest of the window;
-            // its panel enters on appear.
+            // The modal arrives as a preference; BernModalLayer drives its own
+            // presentation and dismissal without an outer opacity fade compounding
+            // on top of it.
             ZStack {
-                if let modal { modal.transition(.opacity) }
+                if let modal { modal }
             }
             .allowsHitTesting(modal != nil)
-            .animation(BernMotion(period: 0.45, damping: 1.0).animation, value: modal != nil)
         }
         .bernHeroRoot()
         .bernGlowRoot()
@@ -4302,9 +4300,9 @@ struct BernControlledSlider: View {
             #else
             BernSliderInteraction(value: previewBinding, minimum: minimum, maximum: maximum, step: step, onEditingChanged: edit) { binding, editing in
                 if let step {
-                    Slider(value: binding, in: minimum...maximum, step: step, onEditingChanged: editing) { Text(label) }
+                    Slider(value: binding, in: minimum...maximum, step: step, onEditingChanged: editing) { Text(verbatim: label) }
                 } else {
-                    Slider(value: binding, in: minimum...maximum, onEditingChanged: editing) { Text(label) }
+                    Slider(value: binding, in: minimum...maximum, onEditingChanged: editing) { Text(verbatim: label) }
                 }
             }
             #endif
@@ -4804,13 +4802,16 @@ func bernLit(_ text: String, _ lit: @autoclosure () -> Double) -> SwiftUI.Text {
     let scalars = text.unicodeScalars
     guard lit >= 0 else { return SwiftUI.Text(verbatim: text) }
     let at = scalars.index(scalars.startIndex, offsetBy: Int(lit), limitedBy: scalars.endIndex) ?? scalars.endIndex
-    let sung = SwiftUI.Text(verbatim: String(scalars[..<at]))
-    guard at < scalars.endIndex else { return sung }
+    guard at < scalars.endIndex else { return SwiftUI.Text(verbatim: String(scalars[..<at])) }
     let next = scalars.index(after: at)
-    let now = SwiftUI.Text(verbatim: String(scalars[at..<next]))
-        .foregroundColor(SwiftUI.Color.primary.opacity(0.4 + 0.6 * (lit - lit.rounded(.down))))
-    let rest = SwiftUI.Text(verbatim: String(scalars[next...])).foregroundColor(SwiftUI.Color.primary.opacity(0.4))
-    return SwiftUI.Text("\(sung)\(now)\(rest)")
+    var out = AttributedString(String(scalars[..<at]))
+    var now = AttributedString(String(scalars[at..<next]))
+    now.foregroundColor = SwiftUI.Color.primary.opacity(0.4 + 0.6 * (lit - lit.rounded(.down)))
+    var rest = AttributedString(String(scalars[next...]))
+    rest.foregroundColor = SwiftUI.Color.primary.opacity(0.4)
+    out.append(now)
+    out.append(rest)
+    return SwiftUI.Text(out)
 }
 
 /// A `Text` with `markdown`: its inline Markdown as the system styles it,

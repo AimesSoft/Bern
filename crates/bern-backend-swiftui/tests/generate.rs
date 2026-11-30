@@ -4286,3 +4286,223 @@ pub fn app(app: tooltip_demo::Client, windows: AppWindows) -> impl View {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&output);
 }
+
+#[test]
+fn hidden_shortcuts_avoid_localized_buttons_and_modals_animate_crisply() {
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!("bern-swiftui-modal-perf-{}", std::process::id()));
+    let output = std::env::temp_dir().join(format!(
+        "bern-swiftui-modal-perf-out-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+
+    let protocol = r#"
+#[bern::protocol(namespace = "modal_perf", version = 1)]
+pub mod modal_perf {
+    #[state]
+    pub struct State {
+        pub count: i64,
+    }
+    #[commands]
+    pub trait Commands {
+        fn bump(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use modal_perf_protocol::modal_perf;
+
+#[bern::session]
+pub struct Draft {
+    pub open: bool,
+    pub holding: bool,
+}
+
+#[component]
+pub fn app(app: modal_perf::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Modal Shortcut Demo" }, initial: open) {
+                Column(gap: 12) {
+                    Shortcut(key: "cmd+k") => draft.open.set(true)
+                    Shortcut(key: "right", hold: draft.holding, hold_after: 0.3, quiet: true) => app.bump()
+                    Button(id: open_modal, label: tr! { "en" => "Open" }) => draft.open.set(true)
+                    if draft.open {
+                        Modal(width: 420) {
+                            Column(gap: 8) {
+                                Text(content: tr! { "en" => "Dialog" })
+                                Button(id: close_modal, label: tr! { "en" => "Close" }) => draft.open.set(false)
+                            }
+                        } => draft.open.set(false)
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("modal-perf-protocol", protocol),
+        ("modal-perf-ui", ui),
+        ("modal-perf-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"modal_perf\"\nbundle_id = \"dev.bern.modalperf\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Modal Shortcut Demo\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"modal-perf-protocol\"\nsource = \"modal-perf-protocol/src/lib.rs\"\n[engine]\npackage = \"modal-perf-core\"\ntype = \"modal_perf_core::Engine\"\n[ui]\npackage = \"modal-perf-ui\"\nsources = [\"modal-perf-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\n",
+    )
+    .unwrap();
+
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let target = config.targets[0].clone();
+    let problems = SwiftUiMacos.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
+    for file in &files {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &file.contents).unwrap();
+    }
+
+    let sources = output.join("Sources");
+    let style_swift = std::fs::read_to_string(sources.join("BernStyle.swift")).unwrap();
+    let runtime_swift = std::fs::read_to_string(sources.join("BernRuntime.swift")).unwrap();
+
+    for forbidden in [
+        "Button(\"\",",
+        "Text(\"+\\(items.count - count)\")",
+        "Text(\"esc\")",
+        ".accessibilityLabel(\"Close search\")",
+        "TextField(\"\",",
+        "Stepper(\"\",",
+    ] {
+        assert!(
+            !style_swift.contains(forbidden),
+            "BernStyle.swift should not contain `{forbidden}`"
+        );
+    }
+    assert_eq!(
+        style_swift
+            .matches("Button(action: action) { EmptyView() }\n")
+            .count(),
+        4,
+        "all four hidden-shortcut sites should use EmptyView buttons"
+    );
+    let modal_layer_start = style_swift
+        .find("private struct BernModalLayer<Content: View>: View")
+        .unwrap();
+    let modal_layer_end = modal_layer_start
+        + style_swift[modal_layer_start..]
+            .find("private struct BernModalSurface")
+            .unwrap();
+    let modal_layer = &style_swift[modal_layer_start..modal_layer_end];
+    assert!(
+        !modal_layer.contains(".spring(response: 0.48, dampingFraction: 0.86)"),
+        "BernModalLayer should not use the slow 0.48s spring"
+    );
+    assert!(
+        !modal_layer.contains("DispatchQueue.main.async {"),
+        "BernModalLayer should not delay entrance behind DispatchQueue.main.async"
+    );
+    for expected in [
+        "withAnimation(.easeOut(duration: 0.14))",
+        "withAnimation(.easeOut(duration: 0.10))",
+        "DispatchQueue.main.asyncAfter(deadline: .now() + 0.10)",
+        ".scaleEffect((shown ? 1.0 : 0.97) * scale)",
+        ".offset(y: shown ? 0 : -4)",
+    ] {
+        assert!(
+            modal_layer.contains(expected),
+            "BernModalLayer lacks `{expected}`"
+        );
+    }
+
+    let modal_overlay_start = runtime_swift
+        .find(".overlayPreferenceValue(BernModalContent.self)")
+        .unwrap();
+    let modal_overlay_end = modal_overlay_start
+        + runtime_swift[modal_overlay_start..]
+            .find(".bernHeroRoot()")
+            .unwrap();
+    let modal_overlay = &runtime_swift[modal_overlay_start..modal_overlay_end];
+    assert!(
+        !modal_overlay.contains(".animation("),
+        "outer BernModalContent overlay should not compound a second animation:\n{modal_overlay}"
+    );
+    assert!(
+        !modal_overlay.contains(".transition(.opacity)"),
+        "outer BernModalContent overlay should not compound an outer opacity transition:\n{modal_overlay}"
+    );
+    assert!(
+        !runtime_swift.contains("SwiftUI.Text(\"\\(sung)\\(now)\\(rest)\")"),
+        "bernLit should avoid LocalizedStringKey interpolation"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("xcrun");
+        cmd.args([
+            "swiftc",
+            "-typecheck",
+            "-swift-version",
+            "6",
+            "-parse-as-library",
+        ])
+        .arg("-target")
+        .arg(format!("arm64-apple-macos{MINIMUM_MACOS}"))
+        .arg("-module-cache-path")
+        .arg(cache::module_cache(&root))
+        .arg("-import-objc-header")
+        .arg(sources.join("bern.h"))
+        .arg(sources.join("BernRuntime.swift"))
+        .arg(sources.join("BernMedia.swift"))
+        .arg(sources.join("BernStyle.swift"))
+        .arg(sources.join("BernAppKit.swift"))
+        .arg(sources.join("BernGenerated.swift"));
+        let result = cmd.output().unwrap();
+        assert!(
+            result.status.success(),
+            "swiftc rejected generated modal/shortcut code:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+}
