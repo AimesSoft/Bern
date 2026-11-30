@@ -97,6 +97,7 @@ target/bern/wearos/bin/tasks --engine wearos window screenshot --output wear.png
 
 - **Material 3 与动态取色**：遵循 Material 3 设计语言，自动适配 Android 12+ 系统动态取色与深浅色切换。
 - **存储访问框架（`content://`）**：文件选择器返回 SAF `content://` URI。可直接传给 `MediaSource`，或用 `bern::files::list` / `bern::files::walk` 遍历目录——Bern 内部自动桥接 SAF 文件描述符，无需拷贝文件。
+- **应用专属外部目录**：`bern::platform::external_files_dir()` 调用 `Context.getExternalFilesDir(null)`，首次调用时由系统自动创建 `<共享存储>/Android/data/<包名>/files` 且无需运行时存储权限；外部存储不可用或只读时返回 `None`。
 - **动态切换应用图标**：`[app.alternate_icons]` 自动生成 `<activity-alias>`，运行时通过 `WindowSet(icon:)` 切换桌面入口图标。
 - **横竖屏锁定**：`Window(landscape: true)` 可在手机与平板上将 Activity 锁定为横屏。
 - **Android TV**：运行时根据系统 TV 模式或 leanback 特性自动识别，启用 `Layout(size: tv)`、`window.tv`、`font(tv:)`、方向键焦点（`default_focus: true`）与遥控器 `Shortcut`（`escape` 对应返回，`space` 对应播放/暂停，方向键在焦点边缘触发）。

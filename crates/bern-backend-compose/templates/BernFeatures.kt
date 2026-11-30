@@ -2088,6 +2088,20 @@ object BernFiles {
         opened(activity.intent)
     }
 
+    /// `<shared>/Android/data/<package>/files`, created by the system when
+    /// missing. Needs no runtime permission; empty when external storage is
+    /// unavailable or not writable.
+    fun externalFilesDir(context: Context): String {
+        val dir = context.getExternalFilesDir(null) ?: return ""
+        if (android.os.Environment.getExternalStorageState(dir) != android.os.Environment.MEDIA_MOUNTED) {
+            return ""
+        }
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            return ""
+        }
+        return dir.absolutePath
+    }
+
     /// Whether the engine may reach every file on shared storage by path.
     fun allFilesAllowed(context: Context): Boolean =
         if (android.os.Build.VERSION.SDK_INT >= 30) {

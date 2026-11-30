@@ -1307,6 +1307,7 @@ class BernBridge(context: Context) {
             "overlay_show" -> onMain { BernOverlay.show(application, first, second); "" }
             "overlay_lit" -> onMain { BernOverlay.lit(first, second); "" }
             "overlay_hide" -> onMain { BernOverlay.hide(application, first); "" }
+            "external_files_dir" -> BernFiles.externalFilesDir(application)
             "all_files_allowed" -> if (BernFiles.allFilesAllowed(application)) "yes" else "no"
             "all_files_ask" -> onMain { BernFiles.askAllFiles(application); "" }
             "import_folder" -> importFolder(Uri.parse(first), File(second)).absolutePath

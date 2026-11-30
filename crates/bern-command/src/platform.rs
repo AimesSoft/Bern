@@ -374,6 +374,26 @@ pub fn open_path(path: impl AsRef<Path>) -> Result<(), CommandError> {
     request("open_path", path_text(path.as_ref())?, "").map(|_| ())
 }
 
+/// `<shared>/Android/data/<package>/files`, created by the system when
+/// missing. Needs no runtime permission, unlike [`all_files_allowed`].
+/// `None` where the platform has no such folder or external storage is
+/// unavailable.
+pub fn external_files_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "android")]
+    return request_external_files_dir();
+    #[cfg(not(target_os = "android"))]
+    None
+}
+
+#[cfg(any(target_os = "android", test))]
+fn request_external_files_dir() -> Option<PathBuf> {
+    let path = request("external_files_dir", "", "").ok()?;
+    if path.trim().is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(path))
+}
+
 /// Whether the user lets the application reach every file on shared
 /// storage by path, with `std::fs`: `false` on Android until the user allows
 /// it, `true` everywhere else, where there is nothing to ask.
@@ -686,5 +706,51 @@ mod tests {
             mock.revealed.lock().unwrap().as_deref(),
             Some("/tmp/example.txt")
         );
+    }
+
+    #[test]
+    fn external_files_dir_uses_platform_services() {
+        let _guard = SERVICES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct Mock {
+            reply: Mutex<Result<String, CommandError>>,
+        }
+        impl Services for Mock {
+            fn request(
+                &self,
+                operation: &str,
+                _first: &str,
+                _second: &str,
+            ) -> Result<String, CommandError> {
+                match operation {
+                    "external_files_dir" => self.reply.lock().unwrap().clone(),
+                    _ => Err(CommandError::new("platform_unavailable", "unsupported")),
+                }
+            }
+        }
+        struct Forward(Arc<Mock>);
+        impl Services for Forward {
+            fn request(&self, op: &str, first: &str, second: &str) -> Result<String, CommandError> {
+                self.0.request(op, first, second)
+            }
+        }
+        let expected = "/storage/emulated/0/Android/data/com.example.app/files";
+        let mock = Arc::new(Mock {
+            reply: Mutex::new(Ok(expected.into())),
+        });
+        install(Forward(Arc::clone(&mock)));
+
+        assert_eq!(request_external_files_dir(), Some(PathBuf::from(expected)));
+
+        *mock.reply.lock().unwrap() = Ok(String::new());
+        assert_eq!(request_external_files_dir(), None);
+
+        *mock.reply.lock().unwrap() = Ok("   ".into());
+        assert_eq!(request_external_files_dir(), None);
+
+        *mock.reply.lock().unwrap() = Err(CommandError::new("platform_failed", "unmounted"));
+        assert_eq!(request_external_files_dir(), None);
+
+        #[cfg(not(target_os = "android"))]
+        assert_eq!(external_files_dir(), None);
     }
 }

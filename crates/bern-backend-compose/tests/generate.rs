@@ -2967,3 +2967,25 @@ fn runtime_handles_local_http_platform_requests() {
         );
     }
 }
+
+#[test]
+fn runtime_handles_external_files_dir_platform_request() {
+    let runtime = include_str!("../templates/BernRuntime.kt");
+    assert!(
+        runtime.contains(r#""external_files_dir" -> BernFiles.externalFilesDir(application)"#),
+        "BernRuntime.kt should dispatch external_files_dir to BernFiles.externalFilesDir"
+    );
+
+    let features = include_str!("../templates/BernFeatures.kt");
+    for expected in [
+        "fun externalFilesDir(context: Context): String",
+        "context.getExternalFilesDir(null)",
+        "android.os.Environment.getExternalStorageState(dir)",
+        "android.os.Environment.MEDIA_MOUNTED",
+    ] {
+        assert!(
+            features.contains(expected),
+            "BernFeatures.kt should contain `{expected}`"
+        );
+    }
+}
