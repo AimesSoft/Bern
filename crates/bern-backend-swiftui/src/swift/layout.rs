@@ -477,13 +477,19 @@ impl Generator<'_> {
     }
 
     pub(super) fn modal(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
+        let id = element.id.as_deref().unwrap_or(&element.path);
+        let from = element
+            .keyword("from")
+            .map(|name| format!(", from: {}", string(name)))
+            .unwrap_or_default();
         let dismiss = element
             .action
             .as_ref()
             .map(|action| format!(", dismiss: {{ {} }}", self.action(action)))
             .unwrap_or_default();
         out.open(format!(
-            "BernModal(width: {}, height: {}{}{dismiss}) {{",
+            "BernModal(id: {}, width: {}, height: {}{}{from}{dismiss}) {{",
+            string(id),
             self.length(element, "width")
                 .unwrap_or_else(|| "960.0".into()),
             // Without a height, as tall as its content.
@@ -499,9 +505,12 @@ impl Generator<'_> {
         out.close("} presentation: { modal in");
         out.indent += 1;
         out.open("AnyView(modal");
-        self.motion_modifiers(out, element);
+        if let Some(line) = self.transition_line(element, false) {
+            out.line(line);
+        }
         out.close(")");
         out.close("}");
+        self.later_motion(out, element);
     }
 
     pub(super) fn form(&self, out: &mut Out, element: &Element, ctx: &Ctx) {

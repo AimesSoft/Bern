@@ -395,6 +395,7 @@ pub const MOTION_PROPS: &[PropSpec] = &[
     opt("reflow", PropKind::MotionToken),
     opt("hero", PropKind::HeroName),
     opt("hero_key", PropKind::KeyValue),
+    opt("anchor", PropKind::HeroName),
     opt("reveal", PropKind::Keyword(&["hover"])),
     opt("animate", PropKind::MotionToken),
     opt("appearance", PropKind::Keyword(&["light", "dark"])),
@@ -784,9 +785,10 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 opt("width", PropKind::Length),
                 opt("height", PropKind::Length),
                 opt("cover", PropKind::Keyword(&["compact"])),
+                opt("from", PropKind::HeroName),
             ],
             Children::Any,
-            "Centered modal content, constrained to the hosting window, above a dimmed input-blocking backdrop; without `height` it is as tall as its content, a scroll view in it as tall as what it scrolls, until the window is too short; with `cover: compact` it covers the whole window where the window is compact, as a phone's full-screen flow; an optional action runs when the user clicks outside or presses Escape",
+            "Centered modal content, constrained to the hosting window, above a dimmed input-blocking backdrop; without `height` it is as tall as its content, a scroll view in it as tall as what it scrolls, until the window is too short; with `cover: compact` it covers the whole window where the window is compact, as a phone's full-screen flow; with `from` it expands from and collapses back to the matching `anchor` element; an optional action runs when the user clicks outside or presses Escape",
         )
     },
     spec(

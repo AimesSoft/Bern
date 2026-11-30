@@ -223,6 +223,9 @@ fn check_motion(descriptor: &TargetDescriptor, app: &Application) -> Vec<Diagnos
     let mut still = std::collections::BTreeSet::new();
     app.walk(&mut |node, _| {
         if let bern_ir::Node::Element(element) = node {
+            let own_props = bern_ir::spec::component(&element.kind)
+                .map(|spec| spec.props)
+                .unwrap_or(&[]);
             for prop in bern_ir::spec::MOTION_PROPS {
                 if prop.name != "hero_key"
                     && prop.name != "reveal"
@@ -234,6 +237,7 @@ fn check_motion(descriptor: &TargetDescriptor, app: &Application) -> Vec<Diagnos
                     && prop.name != "glow_opacity"
                     && prop.name != "skeleton"
                     && prop.name != "skeleton_count"
+                    && !own_props.iter().any(|own| own.name == prop.name)
                     && element.props.contains_key(prop.name)
                     && !descriptor.motion.contains(&prop.name)
                 {

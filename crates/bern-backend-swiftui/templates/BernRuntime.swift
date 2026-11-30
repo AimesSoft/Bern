@@ -2620,6 +2620,7 @@ struct BernWindowRoot<Content: View>: View {
     let context: BernWindowContext
     let content: Content
     @Environment(\.dismiss) private var dismiss
+    @State private var anchors = BernAnchorRegistry()
 
     init(context: BernWindowContext, @ViewBuilder content: () -> Content) {
         self.context = context
@@ -2639,14 +2640,11 @@ struct BernWindowRoot<Content: View>: View {
                 content
             }
         }
-        .overlayPreferenceValue(BernModalContent.self) { modal in
-            // The modal arrives as a preference; BernModalLayer drives its own
+        .overlayPreferenceValue(BernModalContent.self) { request in
+            // The modal arrives as a preference; BernModalHost drives its own
             // presentation and dismissal without an outer opacity fade compounding
             // on top of it.
-            ZStack {
-                if let modal { modal }
-            }
-            .allowsHitTesting(modal != nil)
+            BernModalHost(request: request)
         }
         .bernHeroRoot()
         .bernGlowRoot()
@@ -2682,6 +2680,7 @@ struct BernWindowRoot<Content: View>: View {
             context.settled = true
         }
         .environment(context)
+        .environment(\.bernAnchors, anchors)
         // The interface language, not the system's, picks localized symbol
         // variants (for example `textformat` is “Aa” in English and “格式”
         // in Chinese) and formats numbers and dates.

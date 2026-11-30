@@ -8034,6 +8034,147 @@ private struct BernCapsuleControl: ViewModifier {
     #endif
 }
 
+/// Per-window live screen-coordinate registry for named anchors (`anchor:`).
+/// Intentionally non-`@Observable` so reporting layout frames never triggers
+/// SwiftUI view redraws.
+@MainActor final class BernAnchorRegistry {
+    private var entries: [String: [(token: UUID, rect: CGRect)]] = [:]
+    private var lastActive: [String: (token: UUID, snapshot: CGRect)] = [:]
+
+    func update(_ name: String, token: UUID, rect: CGRect) {
+        var list = entries[name] ?? []
+        if let index = list.firstIndex(where: { $0.token == token }) {
+            list[index].rect = rect
+        } else {
+            list.append((token, rect))
+        }
+        entries[name] = list
+        if lastActive[name]?.token == token, rect.width > 0, rect.height > 0 {
+            lastActive[name] = (token, rect)
+        }
+    }
+
+    func remove(_ name: String, token: UUID) {
+        guard var list = entries[name] else { return }
+        list.removeAll { $0.token == token }
+        entries[name] = list.isEmpty ? nil : list
+    }
+
+    func activate(_ name: String, token: UUID) {
+        let snapshot = entries[name]?.first(where: { $0.token == token })?.rect ?? .zero
+        lastActive[name] = (token, snapshot)
+    }
+
+    func resolve(_ name: String, in windowBounds: CGRect) -> CGRect? {
+        func usable(_ rect: CGRect?) -> CGRect? {
+            guard let rect, rect.width > 0, rect.height > 0 else { return nil }
+            if windowBounds.width > 0, windowBounds.height > 0, !rect.intersects(windowBounds) {
+                return nil
+            }
+            return rect
+        }
+        if let active = lastActive[name],
+           let live = usable(entries[name]?.first(where: { $0.token == active.token })?.rect) {
+            return live
+        }
+        if let list = entries[name] {
+            for entry in list {
+                if let valid = usable(entry.rect) {
+                    return valid
+                }
+            }
+        }
+        if let active = lastActive[name], let snapshot = usable(active.snapshot) {
+            return snapshot
+        }
+        return nil
+    }
+}
+
+private struct BernAnchorsKey: EnvironmentKey {
+    static let defaultValue: BernAnchorRegistry? = nil
+}
+
+extension EnvironmentValues {
+    var bernAnchors: BernAnchorRegistry? {
+        get { self[BernAnchorsKey.self] }
+        set { self[BernAnchorsKey.self] = newValue }
+    }
+}
+
+/// Reports a view's live window-global frame into the window's anchor registry.
+private struct BernAnchorModifier: ViewModifier {
+    let name: String
+    let token: UUID
+    @Environment(\.bernAnchors) private var anchors
+
+    func body(content: Content) -> some View {
+        content
+            .background(GeometryReader { proxy in
+                let frame = proxy.frame(in: .global)
+                SwiftUI.Color.clear
+                    .onChange(of: frame, initial: true) { _, rect in
+                        anchors?.update(name, token: token, rect: rect)
+                    }
+            })
+            .onDisappear { anchors?.remove(name, token: token) }
+    }
+}
+
+private struct BernStandaloneAnchorModifier: ViewModifier {
+    let name: String
+    @State private var token = UUID()
+
+    func body(content: Content) -> some View {
+        content.modifier(BernAnchorModifier(name: name, token: token))
+    }
+}
+
+/// Stable per-control anchor handle: hands a button both its geometry reporter
+/// and a zero-gesture `activate()` closure to invoke inside its action.
+struct BernAnchorTrigger<Content: View>: View {
+    let name: String
+    let trackOuter: Bool
+    @ViewBuilder let content: (_ activate: @escaping () -> Void, _ token: UUID) -> Content
+    @Environment(\.bernAnchors) private var anchors
+    @State private var token = UUID()
+
+    var body: some View {
+        let activate: () -> Void = { anchors?.activate(name, token: token) }
+        if trackOuter {
+            content(activate, token)
+                .modifier(BernAnchorModifier(name: name, token: token))
+        } else {
+            content(activate, token)
+        }
+    }
+}
+
+extension View {
+    func bernAnchor(_ name: String, token: UUID) -> some View {
+        modifier(BernAnchorModifier(name: name, token: token))
+    }
+
+    func bernAnchor(_ name: String) -> some View {
+        modifier(BernStandaloneAnchorModifier(name: name))
+    }
+}
+
+/// Value reported up the view tree by `BernModal` and hosted once at the window root.
+struct BernModalRequest {
+    let id: String
+    let width: CGFloat
+    let height: CGFloat?
+    let covers: Bool
+    let scale: CGFloat
+    let modalScheme: ColorScheme
+    let reduceMotion: Bool
+    let from: String?
+    let dismiss: (() -> Void)?
+    let content: AnyView
+    let presentation: (AnyView) -> AnyView
+}
+
 /// Same-window modal: preserves the hero coordinate space and constrains
 /// content at small window sizes. The caller disables the background tree.
 struct BernModal<Content: View>: View {
@@ -8042,11 +8183,14 @@ struct BernModal<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     /// A modal declared in a scaled scene shows at the scene's scale.
     @Environment(\.bernSceneScale) private var scale
+    var id: String = "modal"
     let width: CGFloat
     /// Without one, as tall as its content.
     let height: CGFloat?
     /// Covers the whole window where the window is compact.
     var cover = false
+    /// Optional logical anchor name (`anchor:`) to morph from and back into.
+    var from: String? = nil
     var dismiss: (() -> Void)? = nil
     @ViewBuilder var content: Content
     var presentation: (AnyView) -> AnyView = { $0 }
@@ -8057,134 +8201,452 @@ struct BernModal<Content: View>: View {
         let fullScreen = cover && window?.compact == true
         #endif
         SwiftUI.Color.clear.frame(width: 0, height: 0)
-            .preference(key: BernModalContent.self, value: AnyView(
-                BernModalLayer(width: width, height: height, covers: fullScreen,
-                               scale: scale, modalScheme: scheme, dismiss: dismiss,
-                               content: content, presentation: presentation)
-                    .environment(\.bernReduceMotion, reduce)
-                    .environment(\.bernSceneScaled, scale != 1)))
+            .preference(key: BernModalContent.self, value: BernModalRequest(
+                id: id,
+                width: width,
+                height: height,
+                covers: fullScreen,
+                scale: scale,
+                modalScheme: scheme,
+                reduceMotion: reduce,
+                from: from,
+                dismiss: dismiss,
+                content: AnyView(
+                    content
+                        .environment(\.bernReduceMotion, reduce)
+                        .environment(\.bernSceneScaled, scale != 1)
+                ),
+                presentation: presentation
+            ))
     }
 }
 
 struct BernModalContent: PreferenceKey {
-    static var defaultValue: AnyView? { nil }
-    static func reduce(value: inout AnyView?, nextValue: () -> AnyView?) {
+    static var defaultValue: BernModalRequest? { nil }
+    static func reduce(value: inout BernModalRequest?, nextValue: () -> BernModalRequest?) {
         if let next = nextValue() { value = next }
     }
 }
 
-/// The window root presents the modal, so a wide background layout cannot
-/// enlarge its coordinate space.
-private struct BernModalLayer<Content: View>: View {
-    let width: CGFloat
-    let height: CGFloat?
-    /// The whole window, edge to edge, as a phone's full-screen flow.
-    var covers = false
-    /// The scale of the scene the modal was declared in.
-    var scale: CGFloat = 1
-    var modalScheme: ColorScheme = .dark
-    var dismiss: (() -> Void)? = nil
-    let content: Content
-    let presentation: (AnyView) -> AnyView
-    @Environment(\.bernReduceMotion) private var reduceMotion
+/// Window-level single-owner presenter for `BernModal`.
+/// Owns open/close spring animations so floating modals never double-gate
+/// visibility through `BernEntrance` and always collapse back to their
+/// live trigger anchor even when dismissed from inside the modal.
+struct BernModalHost: View {
+    @MainActor final class Cache {
+        var last: BernModalRequest? = nil
+        var activeId: String? = nil
+        var windowBounds: CGRect = .zero
+        var generation: UInt64 = 0
+        var justDismissedId: String? = nil
+    }
+
+    let request: BernModalRequest?
+    @Environment(\.bernAnchors) private var anchors
+    @BernReducedMotion private var hostReduceMotion
+    @State private var cache = Cache()
+    @State private var closingSnapshot: BernModalRequest? = nil
     @State private var expanded = false
     @State private var closing = false
+    @State private var originRect: CGRect? = nil
     @State private var cardRect = CGRect.zero
+    @State private var measuredSize = CGSize.zero
+
+    private var displayed: BernModalRequest? {
+        if let closingSnapshot { return closingSnapshot }
+        if let request, cache.justDismissedId == request.id { return nil }
+        return request
+    }
+
+    private func resolveOrigin(for req: BernModalRequest) -> CGRect? {
+        guard !req.covers, let name = req.from, let anchors else { return nil }
+        return anchors.resolve(name, in: cache.windowBounds)
+    }
+
+    private func beginOpen(_ req: BernModalRequest) {
+        cache.generation &+= 1
+        let gen = cache.generation
+        cache.justDismissedId = nil
+        cache.last = req
+        closingSnapshot = nil
+        closing = false
+        measuredSize = .zero
+        cardRect = .zero
+        originRect = resolveOrigin(for: req)
+        let reduce = req.reduceMotion || hostReduceMotion
+        if originRect != nil {
+            expanded = false
+            DispatchQueue.main.async {
+                guard cache.generation == gen else { return }
+                withAnimation(reduce ? .easeOut(duration: 0.1) : .spring(response: 0.48, dampingFraction: 0.86)) {
+                    expanded = true
+                }
+            }
+        } else if reduce {
+            expanded = true
+        } else {
+            expanded = false
+            withAnimation(.easeOut(duration: 0.14)) {
+                expanded = true
+            }
+        }
+    }
+
+    private func beginExternalClose(_ last: BernModalRequest) {
+        guard !last.covers else {
+            closingSnapshot = nil
+            closing = false
+            expanded = false
+            originRect = nil
+            return
+        }
+        cache.generation &+= 1
+        let gen = cache.generation
+        originRect = resolveOrigin(for: last)
+        let reduce = last.reduceMotion || hostReduceMotion
+        if originRect == nil, reduce {
+            closingSnapshot = nil
+            closing = false
+            expanded = false
+            originRect = nil
+            return
+        }
+        closingSnapshot = last
+        closing = true
+        let finish = {
+            guard cache.generation == gen else { return }
+            closingSnapshot = nil
+            closing = false
+            originRect = nil
+        }
+        if originRect != nil {
+            withAnimation(reduce ? .easeOut(duration: 0.1) : .spring(response: 0.22, dampingFraction: 0.85)) {
+                expanded = false
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (reduce ? 0.1 : 0.22), execute: finish)
+        } else {
+            withAnimation(.easeOut(duration: 0.10)) {
+                expanded = false
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: finish)
+        }
+    }
+
+    private func handleRequestChange(_ newId: String?) {
+        let previousId = cache.activeId
+        if newId == previousId { return }
+        cache.activeId = newId
+        if let req = request, newId != nil {
+            if previousId == nil {
+                beginOpen(req)
+            } else {
+                cache.justDismissedId = nil
+                cache.last = req
+                closingSnapshot = nil
+                closing = false
+                measuredSize = .zero
+                cardRect = .zero
+                originRect = resolveOrigin(for: req)
+                if !expanded {
+                    beginOpen(req)
+                }
+            }
+        } else {
+            if let prev = previousId, cache.justDismissedId == prev {
+                cache.justDismissedId = nil
+                closingSnapshot = nil
+                closing = false
+                expanded = false
+                originRect = nil
+                return
+            }
+            if closing {
+                return
+            }
+            if let last = cache.last {
+                beginExternalClose(last)
+            }
+        }
+    }
 
     private func triggerDismiss() {
-        guard let dismiss, !closing else { return }
-        closing = true
-        if reduceMotion {
-            expanded = false
+        guard !closing, let active = request ?? closingSnapshot, let dismiss = active.dismiss else { return }
+        if active.covers {
             dismiss()
             return
         }
-        withAnimation(.easeOut(duration: 0.10)) {
+        cache.generation &+= 1
+        let gen = cache.generation
+        originRect = resolveOrigin(for: active)
+        let reduce = active.reduceMotion || hostReduceMotion
+        if originRect == nil, reduce {
             expanded = false
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+            cache.justDismissedId = active.id
+            closingSnapshot = nil
+            closing = false
+            originRect = nil
             dismiss()
+            return
+        }
+        closingSnapshot = active
+        closing = true
+        let finish = {
+            guard cache.generation == gen else { return }
+            cache.justDismissedId = active.id
+            closingSnapshot = nil
+            closing = false
+            originRect = nil
+            dismiss()
+        }
+        if originRect != nil {
+            withAnimation(reduce ? .easeOut(duration: 0.1) : .spring(response: 0.22, dampingFraction: 0.85)) {
+                expanded = false
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (reduce ? 0.1 : 0.22), execute: finish)
+        } else {
+            withAnimation(.easeOut(duration: 0.10)) {
+                expanded = false
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: finish)
         }
     }
 
     var body: some View {
-        if covers {
-            // Its background reaches the edges; its content keeps to the
-            // safe area as a window's does, unless a `Stack(under_bars:)`
-            // in it goes under the status bar and the home indicator.
-            presentation(AnyView(content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .environment(\.colorScheme, modalScheme)
-                .background {
-                    #if os(watchOS)
-                    SwiftUI.Rectangle().fill(SwiftUI.Color.black).ignoresSafeArea()
-                    #else
-                    SwiftUI.Rectangle().fill(.background).environment(\.colorScheme, modalScheme).ignoresSafeArea()
-                    #endif
+        let active = displayed
+        if let request, !closing, cache.justDismissedId != request.id {
+            cache.last = request
+        }
+        return SwiftUI.ZStack {
+            if let active {
+                if active.covers {
+                    fullScreen(active)
+                } else {
+                    floating(active)
                 }
-                .accessibilityAddTraits(.isModal)))
-        } else {
-            floating
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(active != nil && !closing)
+        .background {
+            SwiftUI.Color.clear
+                .ignoresSafeArea()
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    cache.windowBounds = $0
+                }
+        }
+        .onChange(of: request?.id, initial: true) { _, newId in
+            handleRequestChange(newId)
         }
     }
 
-    private var floating: some View {
-        let shown = expanded || (reduceMotion && !closing)
-        return GeometryReader { proxy in
-            BernModalStage(width: width, height: height, scale: scale, insets: proxy.safeAreaInsets) {
-                SwiftUI.Group {
-                    if #available(macOS 26.0, iOS 26.0, tvOS 26.0, watchOS 26.0, *) {
-                        SwiftUI.Color.clear
-                    } else {
-                        SwiftUI.Color.black.opacity(shown ? (modalScheme == .dark ? 0.32 : 0.2) : 0)
+    private func fullScreen(_ active: BernModalRequest) -> some View {
+        // Its background reaches the edges; its content keeps to the
+        // safe area as a window's does, unless a `Stack(under_bars:)`
+        // in it goes under the status bar and the home indicator.
+        active.presentation(AnyView(active.content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .environment(\.colorScheme, active.modalScheme)
+            .background {
+                #if os(watchOS)
+                SwiftUI.Rectangle().fill(SwiftUI.Color.black).ignoresSafeArea()
+                #else
+                SwiftUI.Rectangle().fill(.background).environment(\.colorScheme, active.modalScheme).ignoresSafeArea()
+                #endif
+            }
+            .accessibilityAddTraits(.isModal)))
+    }
+
+    @ViewBuilder
+    private func floating(_ active: BernModalRequest) -> some View {
+        if let origin = originRect {
+            anchoredFloating(active, origin: origin)
+        } else {
+            centeredFloating(active)
+        }
+    }
+
+    private func backdropView(scheme: ColorScheme, shown: Bool) -> some View {
+        SwiftUI.Group {
+            if #available(macOS 26.0, iOS 26.0, tvOS 26.0, watchOS 26.0, *) {
+                SwiftUI.Color.clear
+            } else {
+                SwiftUI.Color.black.opacity(shown ? (scheme == .dark ? 0.32 : 0.2) : 0)
+            }
+        }
+        .accessibilityHidden(true)
+        #if !os(macOS)
+        .contentShape(SwiftUI.Rectangle())
+        .onTapGesture {
+            triggerDismiss()
+        }
+        #endif
+    }
+
+    private func anchoredFloating(_ active: BernModalRequest, origin: CGRect) -> some View {
+        let reduce = active.reduceMotion || hostReduceMotion
+        let shown = expanded
+        let morphExpanded = reduce ? true : expanded
+        return GeometryReader { outerProxy in
+            let insets = outerProxy.safeAreaInsets
+            GeometryReader { proxy in
+                let global = proxy.frame(in: .global)
+                let size = proxy.size
+                #if os(macOS)
+                let safe = CGRect(origin: .zero, size: size)
+                #else
+                let safe = CGRect(
+                    x: insets.leading, y: insets.top,
+                    width: max(0, size.width - insets.leading - insets.trailing),
+                    height: max(0, size.height - insets.top - insets.bottom))
+                #endif
+                let cardWidth = min(active.width, max(0, safe.width / active.scale - 32))
+                let fallbackHeight = active.height.map { wanted -> CGFloat in
+                    #if os(macOS)
+                    let top: CGFloat = size.height < wanted + 32 ? 52 : 0
+                    let roomHeight = max(0, size.height - top)
+                    #else
+                    let roomHeight = safe.height
+                    #endif
+                    return min(wanted, max(0, roomHeight / active.scale - 32))
+                } ?? min(max(120, safe.height / active.scale - 32), 420)
+                let targetWidth = max(1, measuredSize.width > 0 ? measuredSize.width : cardWidth)
+                let targetHeight = max(1, measuredSize.height > 0 ? measuredSize.height : fallbackHeight)
+                #if os(macOS)
+                let top: CGFloat = size.height < targetHeight + 32 ? 52 : 0
+                let room = CGRect(x: 0, y: top, width: size.width, height: max(0, size.height - top))
+                #else
+                let room = safe
+                #endif
+                let targetMidX = room.midX
+                let targetMidY = room.midY
+                let targetRect = CGRect(
+                    x: targetMidX - (targetWidth * active.scale) / 2,
+                    y: targetMidY - (targetHeight * active.scale) / 2,
+                    width: targetWidth * active.scale,
+                    height: targetHeight * active.scale
+                )
+                let source = origin.offsetBy(dx: -global.minX, dy: -global.minY)
+                let sourceCorner = min(source.height / 2, 17)
+                SwiftUI.ZStack(alignment: .topLeading) {
+                    backdropView(scheme: active.modalScheme, shown: shown)
+                        .frame(width: size.width, height: size.height)
+                    BernModalContentFit(
+                        cardWidth: cardWidth,
+                        declaredHeight: active.height,
+                        windowHeight: size.height,
+                        safeHeight: safe.height,
+                        scale: active.scale
+                    ) {
+                        SwiftUI.ZStack(alignment: .topLeading) { active.content }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { resolved in
+                        if resolved.width > 0, resolved.height > 0 {
+                            measuredSize = resolved
+                        }
+                    }
+                    .opacity(shown ? 1 : 0)
+                    .frame(
+                        width: morphExpanded ? targetWidth : max(1, source.width / active.scale),
+                        height: morphExpanded ? targetHeight : max(1, source.height / active.scale),
+                        alignment: .top
+                    )
+                    .modifier(BernPaletteGlassSurface(cornerRadius: morphExpanded ? 22 : sourceCorner / active.scale))
+                    .environment(\.colorScheme, active.modalScheme)
+                    .scaleEffect(active.scale)
+                    .position(
+                        x: morphExpanded ? targetMidX : source.midX,
+                        y: morphExpanded ? targetMidY : source.midY
+                    )
+                    .accessibilityAddTraits(.isModal)
+                    #if os(macOS)
+                    .onExitCommand { triggerDismiss() }
+                    #endif
+                }
+                .frame(width: size.width, height: size.height)
+                #if os(macOS)
+                .background {
+                    if active.dismiss != nil && !closing {
+                        BernPaletteOutsideClicks(panel: targetRect) { triggerDismiss() }
                     }
                 }
-                .accessibilityHidden(true)
-                #if !os(macOS)
-                .contentShape(SwiftUI.Rectangle())
-                .onTapGesture {
-                    triggerDismiss()
-                }
                 #endif
-                presentation(AnyView(SwiftUI.ZStack(alignment: .topLeading) { content }
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private func centeredFloating(_ active: BernModalRequest) -> some View {
+        let reduce = active.reduceMotion || hostReduceMotion
+        let shown = expanded
+        return GeometryReader { proxy in
+            BernModalStage(width: active.width, height: active.height, scale: active.scale, insets: proxy.safeAreaInsets) {
+                backdropView(scheme: active.modalScheme, shown: shown)
+                SwiftUI.ZStack(alignment: .topLeading) { active.content }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .modifier(BernPaletteGlassSurface(cornerRadius: 22))
-                    .environment(\.colorScheme, modalScheme)
+                    .environment(\.colorScheme, active.modalScheme)
                     .onGeometryChange(for: CGRect.self) {
                         $0.frame(in: .named("bern-modal-space"))
                     } action: {
                         cardRect = $0
                     }
                     .opacity(shown ? 1 : 0)
-                    .scaleEffect((shown ? 1.0 : 0.97) * scale)
-                    .offset(y: shown ? 0 : -4)
+                    .scaleEffect((reduce || shown ? 1.0 : 0.97) * active.scale)
+                    .offset(y: (reduce || shown) ? 0 : -4)
                     .accessibilityAddTraits(.isModal)
                     #if os(macOS)
                     .onExitCommand { triggerDismiss() }
                     #endif
-                ))
             }
             .coordinateSpace(name: "bern-modal-space")
-            .allowsHitTesting(!closing)
             #if os(macOS)
             .background {
-                if dismiss != nil && !closing {
+                if active.dismiss != nil && !closing {
                     BernPaletteOutsideClicks(panel: cardRect) { triggerDismiss() }
                 }
             }
             #endif
             .ignoresSafeArea()
-            .onAppear {
-                closing = false
-                if reduceMotion {
-                    expanded = true
-                } else {
-                    withAnimation(.easeOut(duration: 0.14)) {
-                        expanded = true
-                    }
-                }
-            }
         }
+    }
+}
+
+/// Measures a floating modal's content at `cardWidth` with an unspecified
+/// height (matching `BernModalStage`, so a `ScrollView` expands to its scrolled
+/// height until clamped) and keeps its inner layout fixed to that target size
+/// while the outer morph frame animates.
+private struct BernModalContentFit: Layout {
+    let cardWidth: CGFloat
+    let declaredHeight: CGFloat?
+    let windowHeight: CGFloat
+    let safeHeight: CGFloat
+    var scale: CGFloat = 1
+
+    private func resolvedHeight(for subview: LayoutSubview) -> CGFloat {
+        let wanted = declaredHeight ?? subview.sizeThatFits(ProposedViewSize(width: cardWidth, height: nil)).height
+        #if os(macOS)
+        let top: CGFloat = windowHeight < wanted + 32 ? 52 : 0
+        let roomHeight = max(0, windowHeight - top)
+        #else
+        let roomHeight = safeHeight
+        #endif
+        return min(wanted, max(0, roomHeight / scale - 32))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        return CGSize(width: cardWidth, height: resolvedHeight(for: subview))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let height = resolvedHeight(for: subview)
+        subview.place(
+            at: CGPoint(x: bounds.midX, y: bounds.midY),
+            anchor: .center,
+            proposal: ProposedViewSize(width: cardWidth, height: height)
+        )
     }
 }
 

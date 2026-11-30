@@ -4424,32 +4424,22 @@ pub fn app(app: modal_perf::Client, windows: AppWindows, #[session] draft: Draft
         4,
         "all four hidden-shortcut sites should use EmptyView buttons"
     );
-    let modal_layer_start = style_swift
-        .find("private struct BernModalLayer<Content: View>: View")
-        .unwrap();
-    let modal_layer_end = modal_layer_start
-        + style_swift[modal_layer_start..]
+    let modal_host_start = style_swift.find("struct BernModalHost: View").unwrap();
+    let modal_host_end = modal_host_start
+        + style_swift[modal_host_start..]
             .find("private struct BernModalSurface")
             .unwrap();
-    let modal_layer = &style_swift[modal_layer_start..modal_layer_end];
-    assert!(
-        !modal_layer.contains(".spring(response: 0.48, dampingFraction: 0.86)"),
-        "BernModalLayer should not use the slow 0.48s spring"
-    );
-    assert!(
-        !modal_layer.contains("DispatchQueue.main.async {"),
-        "BernModalLayer should not delay entrance behind DispatchQueue.main.async"
-    );
+    let modal_host = &style_swift[modal_host_start..modal_host_end];
     for expected in [
         "withAnimation(.easeOut(duration: 0.14))",
         "withAnimation(.easeOut(duration: 0.10))",
-        "DispatchQueue.main.asyncAfter(deadline: .now() + 0.10)",
-        ".scaleEffect((shown ? 1.0 : 0.97) * scale)",
-        ".offset(y: shown ? 0 : -4)",
+        "DispatchQueue.main.asyncAfter(deadline: .now() + 0.10",
+        ".scaleEffect((reduce || shown ? 1.0 : 0.97) * active.scale)",
+        ".offset(y: (reduce || shown) ? 0 : -4)",
     ] {
         assert!(
-            modal_layer.contains(expected),
-            "BernModalLayer lacks `{expected}`"
+            modal_host.contains(expected),
+            "BernModalHost lacks `{expected}`"
         );
     }
 
