@@ -1637,7 +1637,7 @@ inline void StyleButton(controls::Button const& button, xaml::UIElement const& m
     if (!style) return;
     if (style->draws) {
         auto resources = ButtonResources(*style, accent ? L"AccentButton" : L"Button");
-        if (!resources.empty()) Styles::Restyle(button, ThemedXaml(resources));
+        if (!resources.empty()) ApplyThemedPaints(button, resources);
     }
     if (style->corner) button.CornerRadius(xaml::CornerRadius{*style->corner, *style->corner, *style->corner, *style->corner});
     if (style->padding) button.Padding(xaml::Thickness{*style->padding, *style->padding, *style->padding, *style->padding});
@@ -2908,8 +2908,8 @@ inline void Switch(Parent const& p, Ctx const& ctx, SwitchProps props) {
         // The style's foreground is the knob while on, in every state.
         if (props.look && props.look->base.foreground) {
             auto knob = *props.look->base.foreground;
-            Styles::Restyle(toggle, ThemedXaml({{L"ToggleSwitchKnobFillOn", knob}, {L"ToggleSwitchKnobFillOnPointerOver", knob},
-                {L"ToggleSwitchKnobFillOnPressed", knob}}));
+            ApplyThemedPaints(toggle, {{L"ToggleSwitchKnobFillOn", knob}, {L"ToggleSwitchKnobFillOnPointerOver", knob},
+                {L"ToggleSwitchKnobFillOnPressed", knob}});
         }
         BindName(toggle, text);
         Reactive::Run([toggle, on, updating] {

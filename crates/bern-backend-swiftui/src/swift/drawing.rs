@@ -97,11 +97,15 @@ impl Generator<'_> {
     /// The drawing runs on values captured when the view is built, so state
     /// the drawing reads still updates the view.
     fn drawing_view(&self, out: &mut Out, element: &Element) {
-        let mut captures = Vec::new();
+        let mut captures = vec![
+            "BernThemeState.shared.palette".to_string(),
+            "BernThemeState.shared.accent".to_string(),
+        ];
         let mut body = Out {
             indent: out.indent + 1,
             ..Out::default()
         };
+        body.line("let _ = (v0, v1)");
         self.drawing(&mut body, &element.children, &mut captures);
         let list = if captures.is_empty() {
             String::new()

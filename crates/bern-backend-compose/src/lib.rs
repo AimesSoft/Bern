@@ -142,6 +142,7 @@ const FEATURES_BUILT: &[&str] = &[
     bern_target_api::feature::WATCH,
     bern_target_api::feature::LOGIN_SWITCH,
     bern_target_api::feature::PASTE,
+    bern_target_api::feature::RUNTIME_PALETTE,
     bern_target_api::feature::RUNTIME_THEME,
     bern_target_api::feature::BUTTON_CONTENT,
     bern_target_api::feature::TOOLBAR_SEARCH,

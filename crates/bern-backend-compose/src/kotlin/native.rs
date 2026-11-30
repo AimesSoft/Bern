@@ -56,6 +56,7 @@ pub fn compose_native_files(
         out.line(format!("package {sub_pkg}"));
         out.line("");
         out.line("import androidx.compose.ui.graphics.Color");
+        out.line("import dev.bern.runtime.BernPalette");
         for imp in user_imports {
             out.line(imp);
         }
@@ -108,7 +109,17 @@ fn emit_kotlin_types(out: &mut Out, info: &NativeViewInfo<'_>) {
     out.line("val textPrimary: Color,");
     out.line("val textSecondary: Color,");
     out.line("val border: Color,");
-    out.close(")");
+    out.line("private val palette: BernPalette? = null,");
+    out.close_open(") {");
+    out.open("fun role(name: String): Color = palette?.role(name) ?: when (name) {");
+    out.line("\"accent\" -> accent");
+    out.line("\"surface.canvas\" -> surface");
+    out.line("\"text.primary\", \"icon.primary\" -> textPrimary");
+    out.line("\"text.secondary\", \"icon.secondary\" -> textSecondary");
+    out.line("\"control.border\" -> border");
+    out.line("else -> textPrimary");
+    out.close("}");
+    out.close("}");
     out.line("");
 
     let mut prop_fields = Vec::new();
@@ -222,6 +233,7 @@ impl Generator<'_> {
         out.line("textPrimary = _bernNativePal.role(\"text.primary\"),");
         out.line("textSecondary = _bernNativePal.role(\"text.secondary\"),");
         out.line("border = _bernNativePal.role(\"control.border\"),");
+        out.line("palette = _bernNativePal,");
         out.close(")");
 
         out.open(format!("val _bernNativeProps = {fq}.Props("));

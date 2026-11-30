@@ -1803,6 +1803,7 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
                 // The caption buttons follow the window's appearance.
                 ShowCaptionTheme(*win);
 #endif
+                B::themeTick.Set(B::themeTick.Peek() + 1);
                 Snapshot::Schedule();
                 return 0;
             });
@@ -2140,8 +2141,12 @@ inline void ShowBare(Win& win, bool bare) {
 /// `root`; for every kind of window.
 inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, std::shared_ptr<Page> const& page) {
     auto const& def = win->Def();
+    if (def.palette) B::hasRuntimePalette = true;
     auto initialLang = Wide(bern::Text::PeekLanguage());
-    if (win->root) win->root.Language(initialLang);
+    if (win->root) {
+        win->root.Language(initialLang);
+        win->root.ActualThemeChanged([](auto&&, auto&&) { B::themeTick.Set(B::themeTick.Peek() + 1); });
+    }
     if (win->sheet) win->sheet.Language(initialLang);
     auto content = MakeFlex();
     controls::Grid body;

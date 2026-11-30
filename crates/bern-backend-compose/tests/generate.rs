@@ -2786,3 +2786,168 @@ pub mod shelf {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn runtime_palette_generates_for_android_and_wearos() {
+    let dir = workspace().join("target/bern-test/compose-runtime-palette");
+    let protocol = r#"
+#[bern::protocol(namespace = "theme_demo", version = 1)]
+pub mod theme_demo {
+    #[state]
+    pub struct State {
+        pub palette: String,
+    }
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use theme_demo_protocol::theme_demo;
+
+style! {
+    Stack.panel {
+        background: surface.panel,
+        border: border(control.border, width: 1),
+        corner: 12,
+    }
+    Button.action {
+        background: fill.subtle,
+        foreground: text.primary,
+        hover: background(fill.strong),
+        pressed: background(surface.raised),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+}
+
+#[component]
+pub fn app(app: theme_demo::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main, palette: app.palette) {
+            Window(id: main, title: tr! { "en" => "Palette" }, initial: open) {
+                Stack(variant: panel) {
+                    Column(gap: 8) {
+                        Button(id: ping, label: tr! { "en" => "Ping" }, variant: action) => app.ping()
+                        NativeView(id: preview, label: tr! { "en" => "Preview" }, compose: "preview.kt") {
+                            NativeAction(id: tap, label: tr! { "en" => "Tap" }) => app.ping()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let native_kt = r#"
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+
+@Composable
+fun NativeContent(props: Props, actions: Actions, theme: Theme) {
+    Box(Modifier.background(theme.role("surface.panel")))
+}
+"#;
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("theme-demo-protocol", protocol),
+        ("theme-ui", ui),
+        ("theme-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(dir.join("theme-ui/src/preview.kt"), native_kt).unwrap();
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"theme_demo\"\nbundle_id = \"dev.bern.themedemo\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Theme Demo\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"theme-demo-protocol\"\nsource = \"theme-demo-protocol/src/lib.rs\"\n[engine]\npackage = \"theme-core\"\ntype = \"theme_core::Engine\"\n[ui]\npackage = \"theme-ui\"\nsources = [\"theme-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.android]\nplatform = \"android\"\n[targets.wearos]\nplatform = \"wearos\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+
+    let android_target = android(&config);
+    let problems = ComposeAndroid.check(&compiled.app, &android_target);
+    assert!(problems.is_empty(), "android check failed: {problems:?}");
+    let files = ComposeAndroid
+        .generate(&compiled.app, &context(&config, &compiled))
+        .unwrap();
+    let generated = String::from_utf8(
+        files
+            .iter()
+            .find(|f| f.path.ends_with("BernGenerated.kt"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        generated.contains("BernThemeChoice(null, null, BernEngine.palette)"),
+        "expected palette binding in BernThemeChoice:\n{generated}"
+    );
+    assert!(
+        generated.contains("palette = _bernNativePal,"),
+        "expected NativeView theme palette forwarding:\n{generated}"
+    );
+    let native_src = String::from_utf8(
+        files
+            .iter()
+            .find(|f| f.path.to_string_lossy().contains("native_main_preview"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        native_src.contains("fun role(name: String): Color = palette?.role(name)"),
+        "expected Theme.role in Compose NativeView:\n{native_src}"
+    );
+    let features = String::from_utf8(
+        files
+            .iter()
+            .find(|f| f.path.ends_with("BernFeatures.kt"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    assert!(features.contains("object BernRuntimePalette"));
+    assert!(features.contains("BernRuntimePalette.update(palette)"));
+    assert!(features.contains("bernApplyPaletteScheme("));
+
+    let wear_target = config
+        .targets
+        .iter()
+        .find(|t| t.platform == "wearos")
+        .unwrap()
+        .clone();
+    let wear_problems = bern_backend_compose::ComposeWearos.check(&compiled.app, &wear_target);
+    assert!(
+        wear_problems.is_empty(),
+        "wear check failed: {wear_problems:?}"
+    );
+    let mut wear_ctx = context(&config, &compiled);
+    wear_ctx.target = wear_target;
+    let wear_files = bern_backend_compose::ComposeWearos
+        .generate(&compiled.app, &wear_ctx)
+        .unwrap();
+    let wear_root = String::from_utf8(
+        wear_files
+            .iter()
+            .find(|f| f.path.ends_with("BernWearRoot.kt"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    assert!(wear_root.contains("val paletteRoles = BernRuntimePalette.roles"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

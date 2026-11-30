@@ -120,48 +120,56 @@ sealed class BernColor {
     data class Fixed(val light: Long, val dark: Long) : BernColor()
 }
 
-/// Roles resolved against the Material color scheme in use.
-class BernPalette(private val scheme: ColorScheme, private val dark: Boolean) {
+/// Roles resolved against the Material color scheme in use and any active
+/// runtime semantic palette overrides (`WindowSet(palette:)`).
+data class BernPalette(
+    private val scheme: ColorScheme,
+    private val dark: Boolean,
+    private val overrides: Map<String, BernColor.Fixed> = emptyMap(),
+) {
     fun color(color: BernColor): Color = when (color) {
         is BernColor.Fixed -> Color(0xFF000000 or (if (dark) color.dark else color.light))
         is BernColor.Role -> role(color.role)
     }
 
-    fun role(role: String): Color = when (role) {
-        "accent", "focus.indicator" -> scheme.primary
-        "on_accent" -> scheme.onPrimary
-        "text.primary", "icon.primary" -> scheme.onSurface
-        "text.secondary", "icon.secondary" -> scheme.onSurfaceVariant
-        "text.placeholder" -> scheme.onSurfaceVariant.copy(alpha = 0.6f)
-        "status.success" -> if (dark) Color(0xFF81C784) else Color(0xFF2E7D32)
-        "status.warning" -> if (dark) Color(0xFFFFB74D) else Color(0xFFE65100)
-        "status.error" -> scheme.error
-        "fill.subtle", "disabled.surface" -> scheme.onSurface.copy(alpha = 0.06f)
-        "fill.strong", "control.track" -> scheme.onSurface.copy(alpha = 0.12f)
-        "control.thumb" -> Color.White
-        "surface.canvas" -> scheme.background
-        "surface.panel" -> scheme.surfaceContainer
-        "surface.raised" -> scheme.surfaceContainerHigh
-        "control.border" -> scheme.outlineVariant
-        "selection.background" -> scheme.secondaryContainer
-        "selection.foreground" -> scheme.onSecondaryContainer
-        "disabled.foreground" -> scheme.onSurface.copy(alpha = 0.38f)
-        else -> scheme.onSurface
+    fun role(role: String): Color {
+        overrides[role]?.let { return color(it) }
+        return when (role) {
+            "accent", "focus.indicator" -> scheme.primary
+            "on_accent" -> scheme.onPrimary
+            "text.primary", "icon.primary" -> scheme.onSurface
+            "text.secondary", "icon.secondary" -> scheme.onSurfaceVariant
+            "text.placeholder" -> scheme.onSurfaceVariant.copy(alpha = 0.6f)
+            "status.success" -> if (dark) Color(0xFF81C784) else Color(0xFF2E7D32)
+            "status.warning" -> if (dark) Color(0xFFFFB74D) else Color(0xFFE65100)
+            "status.error" -> scheme.error
+            "fill.subtle", "disabled.surface" -> scheme.onSurface.copy(alpha = 0.06f)
+            "fill.strong", "control.track" -> scheme.onSurface.copy(alpha = 0.12f)
+            "control.thumb" -> Color.White
+            "surface.canvas" -> scheme.background
+            "surface.panel" -> scheme.surfaceContainer
+            "surface.raised" -> scheme.surfaceContainerHigh
+            "control.border" -> scheme.outlineVariant
+            "selection.background" -> scheme.secondaryContainer
+            "selection.foreground" -> scheme.onSecondaryContainer
+            "disabled.foreground" -> scheme.onSurface.copy(alpha = 0.38f)
+            else -> scheme.onSurface
+        }
     }
 
     /// Text and icons drawn on this color: the paired role, or black or
     /// white, whichever reads better.
     fun onTop(color: BernColor): Color = when {
-        color == BernColor.Role("accent") -> scheme.onPrimary
-        color == BernColor.Role("selection.background") -> scheme.onSecondaryContainer
+        color == BernColor.Role("accent") -> role("on_accent")
+        color == BernColor.Role("selection.background") -> role("selection.foreground")
         color is BernColor.Role && color.role.startsWith("status.") -> Color.White
-        color is BernColor.Role -> scheme.onSurface
+        color is BernColor.Role -> role("text.primary")
         else -> if (color(color).luminance() > 0.4f) Color(0xFF111114) else Color.White
     }
 }
 
 @Composable
-fun bernPalette(): BernPalette = BernPalette(MaterialTheme.colorScheme, bernDark())
+fun bernPalette(): BernPalette = BernPalette(MaterialTheme.colorScheme, bernDark(), BernRuntimePalette.roles)
 
 // @bern:wear-skip-start
 @Composable

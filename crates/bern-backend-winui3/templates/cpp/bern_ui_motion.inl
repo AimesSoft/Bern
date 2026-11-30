@@ -797,6 +797,79 @@ inline std::shared_ptr<Probes> ProbesOf(Win* win) {
 }
 
 inline std::map<std::string, std::pair<uint32_t, uint32_t>> customPalette;
+inline bool hasRuntimePalette = false;
+/// Live per-(role, dark) solid brushes so mounted `Stack`, `Button`, `Sidebar`,
+/// and `Colored` controls repaint immediately when `ApplyPalette` updates them.
+inline std::map<std::pair<std::string, int>, media::SolidColorBrush> roleBrushes;
+/// Original system brush colors saved before `ApplyPalette` mutates them,
+/// keyed by `(resourceKey, dark)` so removed or cleared palette roles restore cleanly.
+inline std::map<std::pair<std::wstring, int>, std::pair<winrt::Windows::UI::Color, double>> savedSystemBrushes;
+
+inline std::optional<winrt::Windows::UI::Color> LookupSystemBrushColor(wchar_t const* key, bool dark) {
+    if (!key) return std::nullopt;
+    if (auto saved = savedSystemBrushes.find({std::wstring(key), dark ? 1 : 0}); saved != savedSystemBrushes.end()) {
+        auto color = saved->second.first;
+        color.A = static_cast<uint8_t>(std::lround(color.A * saved->second.second));
+        return color;
+    }
+    try {
+        auto resources = xaml::Application::Current().Resources();
+        auto boxedKey = winrt::box_value(key);
+        std::vector<std::wstring> names = dark ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"};
+        auto findIn = [&](auto&& self, xaml::ResourceDictionary const& dict, std::wstring const& theme, int depth) -> std::optional<winrt::Windows::UI::Color> {
+            if (!dict || depth > 8) return std::nullopt;
+            try {
+                auto themes = dict.ThemeDictionaries();
+                auto boxedTheme = winrt::box_value(theme);
+                if (themes.HasKey(boxedTheme)) {
+                    if (auto inner = themes.Lookup(boxedTheme).try_as<xaml::ResourceDictionary>()) {
+                        if (inner.HasKey(boxedKey))
+                            if (auto brush = inner.Lookup(boxedKey).try_as<media::SolidColorBrush>()) {
+                                auto color = brush.Color();
+                                color.A = static_cast<uint8_t>(std::lround(color.A * brush.Opacity()));
+                                return color;
+                            }
+                        if (auto hit = self(self, inner, theme, depth + 1)) return hit;
+                    }
+                }
+                for (auto merged : dict.MergedDictionaries())
+                    if (auto hit = self(self, merged, theme, depth + 1)) return hit;
+            } catch (winrt::hresult_error const&) {
+            }
+            return std::nullopt;
+        };
+        for (auto const& name : names)
+            if (auto hit = findIn(findIn, resources, name, 0)) return hit;
+    } catch (winrt::hresult_error const&) {
+    }
+    return std::nullopt;
+}
+
+inline winrt::Windows::UI::Color ResolvedRoleColor(std::string const& role, bool dark) {
+    if (auto it = customPalette.find(role); it != customPalette.end()) return Rgb(dark ? it->second.second : it->second.first);
+    if (auto key = RoleKey(role))
+        if (auto hit = LookupSystemBrushColor(key, dark)) return *hit;
+    if (auto fallback = RoleFallback(role)) return Rgb(dark ? fallback->second : fallback->first);
+    return Rgb(dark ? 0xFFFFFF : 0x000000);
+}
+
+inline media::SolidColorBrush RoleBrush(std::string const& role, bool dark) {
+    auto id = std::pair<std::string, int>{role, dark ? 1 : 0};
+    if (auto it = roleBrushes.find(id); it != roleBrushes.end()) return it->second;
+    media::SolidColorBrush brush(ResolvedRoleColor(role, dark));
+    roleBrushes.emplace(std::move(id), brush);
+    return brush;
+}
+
+inline void SyncRoleBrushes() {
+    for (auto& [id, brush] : roleBrushes) {
+        try {
+            brush.Color(ResolvedRoleColor(id.first, id.second != 0));
+            brush.Opacity(1.0);
+        } catch (winrt::hresult_error const&) {
+        }
+    }
+}
 
 /// The color of `paint` in the light or dark appearance, as `win` shows it.
 inline winrt::Windows::UI::Color ColorOf(Win* win, bool dark, Paint const& paint, double alpha = 1) {
@@ -828,36 +901,7 @@ inline winrt::Windows::UI::Color ColorOf(Win* win, bool dark, Paint const& paint
         return scaled(color);
     }
     // Before the probe border enters layout, read the theme dictionary directly.
-    try {
-        auto resources = xaml::Application::Current().Resources();
-        auto boxedKey = winrt::box_value(key);
-        std::vector<std::wstring> names = dark ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"};
-        auto findIn = [&](auto&& self, xaml::ResourceDictionary const& dict, std::wstring const& theme, int depth) -> std::optional<winrt::Windows::UI::Color> {
-            if (!dict || depth > 8) return std::nullopt;
-            try {
-                auto themes = dict.ThemeDictionaries();
-                auto boxedTheme = winrt::box_value(theme);
-                if (themes.HasKey(boxedTheme)) {
-                    if (auto inner = themes.Lookup(boxedTheme).try_as<xaml::ResourceDictionary>()) {
-                        if (inner.HasKey(boxedKey))
-                            if (auto brush = inner.Lookup(boxedKey).try_as<media::SolidColorBrush>()) {
-                                auto color = brush.Color();
-                                color.A = static_cast<uint8_t>(std::lround(color.A * brush.Opacity()));
-                                return color;
-                            }
-                        if (auto hit = self(self, inner, theme, depth + 1)) return hit;
-                    }
-                }
-                for (auto merged : dict.MergedDictionaries())
-                    if (auto hit = self(self, merged, theme, depth + 1)) return hit;
-            } catch (winrt::hresult_error const&) {
-            }
-            return std::nullopt;
-        };
-        for (auto const& name : names)
-            if (auto hit = findIn(findIn, resources, name, 0)) return scaled(*hit);
-    } catch (winrt::hresult_error const&) {
-    }
+    if (auto hit = LookupSystemBrushColor(key, dark)) return scaled(*hit);
     if (auto fallback = RoleFallback(role)) return scaled(Rgb(dark ? fallback->second : fallback->first));
     return scaled(Rgb(dark ? 0xFFFFFF : 0x000000));
 }
@@ -867,19 +911,32 @@ inline bool IsDark(xaml::FrameworkElement const& element) { return element.Actua
 
 /// Set `property` of `element` (a `target` such as `Border`) to `paint`,
 /// following the theme where it is used: theme resources through a style,
-/// a fixed pair by the element's theme.
+/// live role brushes when a runtime palette is bound or another style is
+/// already set on `element`, or a fixed pair by the element's theme.
 template <class T> void PaintWith(T const& element, wchar_t const* target, wchar_t const* property, B::Paint const& paint, void (*set)(T const&, media::Brush const&)) {
-    if (paint.role)
-        if (auto key = RoleKey(paint.role)) {
-            if (auto style = Styles::Themed(target, {{property, key}})) element.Style(style);
-            return;
+    if (paint.role) {
+        if (!hasRuntimePalette && !element.Style()) {
+            if (auto key = RoleKey(paint.role)) {
+                if (auto style = Styles::Themed(target, {{property, key}})) {
+                    element.Style(style);
+                    return;
+                }
+            }
         }
-    auto apply = [element, paint, set] {
-        bool dark = IsDark(element);
+        std::string role = paint.role;
+        auto apply = [weak = winrt::make_weak(element), role, set] {
+            if (auto el = weak.get()) set(el, RoleBrush(role, IsDark(el)));
+        };
+        apply();
+        element.ActualThemeChanged([apply](auto&&, auto&&) { apply(); });
+        return;
+    }
+    auto apply = [weak = winrt::make_weak(element), paint, set] {
+        auto el = weak.get();
+        if (!el) return;
+        bool dark = IsDark(el);
         uint32_t rgb = paint.fixed ? (dark ? paint.dark : paint.light) : 0;
-        if (!paint.fixed && paint.role)
-            if (auto fallback = RoleFallback(paint.role)) rgb = dark ? fallback->second : fallback->first;
-        set(element, media::SolidColorBrush(Rgb(rgb)));
+        set(el, media::SolidColorBrush(Rgb(rgb)));
     };
     apply();
     element.ActualThemeChanged([apply](auto&&, auto&&) { apply(); });
@@ -1140,47 +1197,89 @@ inline void ApplyAccent(uint32_t light, uint32_t dark) {
         }
     } catch (winrt::hresult_error const&) {
     }
+    SyncRoleBrushes();
     themeTick.Set(themeTick.Peek() + 1);
 }
 
 inline void ApplyPalette(std::string const& text) {
     using namespace winrt::Windows::Data::Json;
-    JsonObject object;
-    if (!JsonObject::TryParse(winrt::to_hstring(text), object)) return;
     std::map<std::string, std::pair<uint32_t, uint32_t>> colors;
-    auto hex = [](winrt::hstring const& value) -> std::optional<uint32_t> {
-        auto s = winrt::to_string(value);
-        if (s.size() != 7 || s[0] != '#') return std::nullopt;
-        uint32_t n = 0;
-        for (size_t i = 1; i < s.size(); ++i) {
-            char c = s[i];
-            int d = c >= '0' && c <= '9' ? c-'0' : c >= 'a' && c <= 'f' ? c-'a'+10 : c >= 'A' && c <= 'F' ? c-'A'+10 : -1;
-            if (d < 0) return std::nullopt;
-            n = (n << 4) | d;
+    JsonObject object;
+    if (!text.empty() && JsonObject::TryParse(winrt::to_hstring(text), object)) {
+        auto hex = [](winrt::hstring const& value) -> std::optional<uint32_t> {
+            auto s = winrt::to_string(value);
+            if (s.size() != 7 || s[0] != '#') return std::nullopt;
+            uint32_t n = 0;
+            for (size_t i = 1; i < s.size(); ++i) {
+                char c = s[i];
+                int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+                if (d < 0) return std::nullopt;
+                n = (n << 4) | d;
+            }
+            return n;
+        };
+        for (auto const& item : object) {
+            try {
+                auto pair = item.Value().GetObject();
+                auto light = hex(pair.GetNamedString(L"light")), dark = hex(pair.GetNamedString(L"dark"));
+                if (light && dark) colors[winrt::to_string(item.Key())] = {*light, *dark};
+            } catch (winrt::hresult_error const&) {
+            }
         }
-        return n;
-    };
-    for (auto const& item : object) {
-        try {
-            auto pair = item.Value().GetObject();
-            auto light = hex(pair.GetNamedString(L"light")), dark = hex(pair.GetNamedString(L"dark"));
-            if (light && dark) colors[winrt::to_string(item.Key())] = {*light, *dark};
-        } catch (winrt::hresult_error const&) {}
+    } else if (customPalette.empty() && savedSystemBrushes.empty()) {
+        return;
+    }
+    auto resources = xaml::Application::Current().Resources();
+    // Restore any previously mutated system brushes before applying the new
+    // palette, so removed roles or a cleared palette revert to platform defaults.
+    for (auto const& [id, orig] : savedSystemBrushes) {
+        std::vector<media::SolidColorBrush> brushes;
+        for (auto const& theme : id.second ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"}) {
+            FindThemeBrushes(resources, theme, id.first.c_str(), brushes);
+        }
+        for (auto& brush : brushes) {
+            try {
+                brush.Color(orig.first);
+                brush.Opacity(orig.second);
+            } catch (winrt::hresult_error const&) {
+            }
+        }
     }
     customPalette = colors;
     if (auto accent = colors.find("accent"); accent != colors.end()) ApplyAccent(accent->second.first, accent->second.second);
-    auto resources = xaml::Application::Current().Resources();
-    for (auto const& [role, pair] : colors) {
-        auto key = RoleKey(role);
-        if (!key) continue;
+    auto applyKey = [&](wchar_t const* key, std::pair<uint32_t, uint32_t> const& pair) {
+        if (!key) return;
         for (int dark = 0; dark < 2; ++dark) {
             std::vector<media::SolidColorBrush> brushes;
             for (auto const& theme : dark ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"}) {
                 FindThemeBrushes(resources, theme, key, brushes);
             }
-            for (auto const& brush : brushes) { try { brush.Color(Rgb(dark ? pair.second : pair.first)); } catch (...) {} }
+            auto saveKey = std::pair<std::wstring, int>{std::wstring(key), dark};
+            if (!brushes.empty() && savedSystemBrushes.find(saveKey) == savedSystemBrushes.end()) {
+                try {
+                    savedSystemBrushes.emplace(saveKey, std::pair{brushes.front().Color(), brushes.front().Opacity()});
+                } catch (winrt::hresult_error const&) {
+                }
+            }
+            auto color = Rgb(dark ? pair.second : pair.first);
+            for (auto& brush : brushes) {
+                try {
+                    brush.Color(color);
+                    brush.Opacity(1.0);
+                } catch (winrt::hresult_error const&) {
+                }
+            }
+        }
+    };
+    for (auto const& [role, pair] : colors) {
+        applyKey(RoleKey(role), pair);
+        if (role == "surface.canvas") applyKey(Keys::PageBackground, pair);
+        if (role == "on_accent") {
+            applyKey(L"AccentButtonForeground", pair);
+            applyKey(L"AccentButtonForegroundPointerOver", pair);
         }
     }
+    SyncRoleBrushes();
     themeTick.Set(themeTick.Peek() + 1);
 }
 
@@ -1250,6 +1349,42 @@ inline std::wstring ThemedXaml(std::vector<std::pair<std::wstring, Paint>> const
     }
     return LR"(<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><ResourceDictionary.ThemeDictionaries>)" +
         themes + L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary>";
+}
+
+/// Apply lightweight styling paints to `element`. When a runtime palette is
+/// bound, each semantic role binds directly to its shared live `RoleBrush` so
+/// mounted `Button`, `SidebarItem`, and `NavigationView` controls repaint
+/// immediately across normal, hover, pressed, and disabled states without
+/// clobbering shared system brushes.
+inline void ApplyThemedPaints(xaml::FrameworkElement const& element, std::vector<std::pair<std::wstring, Paint>> const& entries) {
+    if (entries.empty()) return;
+    if (!hasRuntimePalette) {
+        Styles::Restyle(element, ThemedXaml(entries));
+        return;
+    }
+    try {
+        xaml::ResourceDictionary dict;
+        for (auto [themeName, dark] : {std::pair{L"Default", true}, std::pair{L"Light", false}}) {
+            xaml::ResourceDictionary inner;
+            for (auto const& [key, paint] : entries) {
+                media::SolidColorBrush brush{nullptr};
+                if (paint.role && std::string_view(paint.role) == "transparent") {
+                    brush = media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
+                } else if (paint.role) {
+                    brush = RoleBrush(paint.role, dark);
+                } else if (paint.fixed) {
+                    brush = media::SolidColorBrush(Rgb(dark ? paint.dark : paint.light));
+                } else {
+                    brush = media::SolidColorBrush(Rgb(0));
+                }
+                inner.Insert(winrt::box_value(key), brush);
+            }
+            dict.ThemeDictionaries().Insert(winrt::box_value(themeName), inner);
+        }
+        element.Resources().MergedDictionaries().Append(dict);
+    } catch (winrt::hresult_error const& error) {
+        Report("styles: " + Utf8(error.message()));
+    }
 }
 
 /// The pointer and focus state a styled control shows, and what it does

@@ -26,7 +26,7 @@ The optional GPUI target (`ui = "gpui"`, macOS, Windows, Linux) now reaches desk
 | `shortcut_input` | `ShortcutInput` for rebinding by pressing a key combination | Supported | Supported (hardware keyboard) | Supported (display only) | Supported | Supported (hardware keyboard) | Supported | Supported |
 | `menu_bar` | App menu bar `MenuBar`, `CommandMenu`, `CommandItem`, `window.menu_bar` | Supported | Supported (iPadOS) | Not applicable | Not applicable | Not applicable | Supported | Supported |
 | `status_item` | Status bar item `StatusItem` (tray icon and menu, can add "Open at Login", the icon can be the app's own monochrome SVG); the app stays there after the last window is closed | Supported | Not applicable | Not applicable | Not applicable | Not applicable | Supported | Supported |
-| `runtime_palette` | Runtime semantic palette (`WindowSet(palette:)`); the light and dark colors of each semantic role can be replaced as a whole at runtime | Supported | Supported | Supported | — | — | Supported | Supported |
+| `runtime_palette` | Runtime semantic palette (`WindowSet(palette:)`); the light and dark colors of each semantic role can be replaced as a whole at runtime | Supported | Supported | Supported | — | Supported | Supported | Supported |
 | `runtime_theme` | Runtime theme selection | Supported | Supported | Supported | Supported | Supported | Supported | Supported |
 | `runtime_images` | Engine-provided images | Supported | Supported | Supported | Supported | Supported | Supported | Supported |
 | `picture_fills` | Color picking from images and fade fills | Supported | Supported | Supported | Supported | Supported | Supported | Supported |
