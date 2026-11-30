@@ -1884,11 +1884,11 @@ extension View {
 
 /// A sidebar destination the style draws: hover, press and selection
 /// follow the style instead of the system's highlight.
-struct BernSidebarRow<Value: Hashable>: View {
+struct BernSidebarRow: View {
     let label: String
     let systemImage: String?
-    let value: Value
-    @Binding var selection: Value
+    let isSelected: Bool
+    let onSelect: () -> Void
     let style: BernStyle
     var badge: Int = 0
     @Environment(\.bernAccent) private var accent
@@ -1897,7 +1897,6 @@ struct BernSidebarRow<Value: Hashable>: View {
     @State private var pressed = false
 
     var body: some View {
-        let isSelected = selection == value
         let (look, motion) = style.look(selected: isSelected, hover: hover, pressed: pressed, enabled: true)
         let fill = isSelected ? look.fill : nil
         let shape = RoundedRectangle(cornerRadius: style.corner ?? 6, style: .continuous)
@@ -1948,19 +1947,19 @@ struct BernSidebarRow<Value: Hashable>: View {
         // probe reports presses.
         .background(BernListRowProbe { updateInteraction(hover: hover, pressed: $0) })
         #else
-        .onTapGesture { selection = value }
+        .onTapGesture { onSelect() }
         .bernPressWatch { updateInteraction(hover: hover, pressed: $0) }
         #endif
         .listRowBackground(Color.clear)
         .bernListRowSeparatorHidden()
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { selection = value }
+        .accessibilityAction { onSelect() }
     }
 
     private func updateInteraction(hover nextHover: Bool, pressed nextPressed: Bool) {
         guard hover != nextHover || pressed != nextPressed else { return }
-        let (_, motion) = style.look(selected: selection == value, hover: nextHover, pressed: nextPressed, enabled: true)
+        let (_, motion) = style.look(selected: isSelected, hover: nextHover, pressed: nextPressed, enabled: true)
         let animation = reduce || bernForcedReduceMotion ? Animation.easeInOut(duration: 0.15) : motion.animation
         withAnimation(animation) {
             hover = nextHover
@@ -1977,49 +1976,113 @@ struct BernSidebarRow<Value: Hashable>: View {
 private struct BernListRowProbe: NSViewRepresentable {
     let pressed: (Bool) -> Void
     func makeNSView(context: Context) -> BernListRowProbeView { BernListRowProbeView() }
-    func updateNSView(_ view: BernListRowProbeView, context: Context) { view.pressed = pressed }
+    func updateNSView(_ view: BernListRowProbeView, context: Context) {
+        view.pressed = pressed
+        view.clearTableSelectionHighlight()
+    }
+    static func dismantleNSView(_ view: BernListRowProbeView, coordinator: ()) {
+        view.removeMonitor()
+    }
 }
 
 final class BernListRowProbeView: NSView {
     var pressed: (Bool) -> Void = { _ in }
-    private var monitor: Any?
+    nonisolated(unsafe) private var monitor: Any?
     private var down = false
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
+    deinit {
+        if let monitor {
+            nonisolated(unsafe) let token = monitor
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { NSEvent.removeMonitor(token) }
+            } else {
+                DispatchQueue.main.async { NSEvent.removeMonitor(token) }
+            }
+        }
+    }
+
+    func removeMonitor() {
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
         }
+        if down {
+            down = false
+            DispatchQueue.main.async { [weak self] in
+                self?.pressed(false)
+            }
+        }
+    }
+
+    private func enclosingTableView() -> NSTableView? {
+        var view = superview
+        while let current = view {
+            if let table = current as? NSTableView {
+                return table
+            }
+            view = current.superview
+        }
+        return nil
+    }
+
+    func clearTableSelectionHighlight() {
+        if let table = enclosingTableView(), table.selectionHighlightStyle != .none {
+            table.selectionHighlightStyle = .none
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            removeMonitor()
+        }
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        clearTableSelectionHighlight()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        removeMonitor()
         guard window != nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
             self?.watch(event)
             return event
         }
-        // The row's cell joins the table after the row joins the window.
+        clearTableSelectionHighlight()
+        // The row's cell may join the table after the row joins the window.
         DispatchQueue.main.async { [weak self] in
-            var view = self?.superview
-            while let current = view {
-                if let table = current as? NSTableView {
-                    table.selectionHighlightStyle = .none
-                    return
-                }
-                view = current.superview
-            }
+            self?.clearTableSelectionHighlight()
         }
     }
 
     private func watch(_ event: NSEvent) {
         guard event.window === window else { return }
         if event.type == .leftMouseDown {
-            guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            guard !isHiddenOrHasHiddenAncestor,
+                  window?.attachedSheet == nil,
+                  bounds.contains(convert(event.locationInWindow, from: nil)),
+                  let contentView = window?.contentView,
+                  let table = enclosingTableView()
+            else { return }
+            let hitPoint = contentView.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+            guard let hit = contentView.hitTest(hitPoint), hit.isDescendant(of: table) else { return }
             down = true
-            pressed(true)
+            // Defer the press animation past NSOutlineView.mouseDown: so row
+            // state updates never re-enter AppKit's selection tracking.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.down else { return }
+                self.pressed(true)
+            }
         } else if down {
             down = false
-            pressed(false)
+            DispatchQueue.main.async { [weak self] in
+                self?.pressed(false)
+            }
         }
     }
 }
@@ -5143,6 +5206,7 @@ struct BernDetailContent<Content: View>: View {
 /// footer sits alongside the split view and reserves room via the environment).
 struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
     var collapsed: Binding<Bool>? = nil
+    var selectionID: AnyHashable? = nil
     let hasFooter: Bool
     @ViewBuilder let sidebar: () -> Sidebar
     @ViewBuilder let detail: () -> Detail
@@ -5162,11 +5226,13 @@ struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
 
     init(
         collapsed: Binding<Bool>? = nil,
+        selectionID: AnyHashable? = nil,
         @ViewBuilder sidebar: @escaping () -> Sidebar,
         @ViewBuilder detail: @escaping () -> Detail,
         @ViewBuilder footer: @escaping () -> Footer
     ) {
         self.collapsed = collapsed
+        self.selectionID = selectionID
         self.hasFooter = true
         self.sidebar = sidebar
         self.detail = detail
@@ -5180,10 +5246,12 @@ struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
 
     init(
         collapsed: Binding<Bool>? = nil,
+        selectionID: AnyHashable? = nil,
         @ViewBuilder sidebar: @escaping () -> Sidebar,
         @ViewBuilder detail: @escaping () -> Detail
     ) where Footer == EmptyView {
         self.collapsed = collapsed
+        self.selectionID = selectionID
         self.hasFooter = false
         self.sidebar = sidebar
         self.detail = detail
