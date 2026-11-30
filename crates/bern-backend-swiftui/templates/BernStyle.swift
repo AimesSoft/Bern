@@ -252,7 +252,8 @@ extension View {
         #else
         background {
             if let shortcut {
-                Button("", action: action)
+                Button(action: action) { EmptyView() }
+                    .buttonStyle(.plain)
                     .keyboardShortcut(shortcut)
                     .opacity(0)
                     .frame(width: 0, height: 0)
@@ -1914,7 +1915,7 @@ struct BernSidebarRow: View {
             Text(verbatim: label)
                 .fontWeight(isSelected ? .bold : nil)
             Spacer(minLength: 0)
-            if badge > 0 { Text(String(badge)).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary) }
+            if badge > 0 { Text(verbatim: String(badge)).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary) }
         }
         .padding(.vertical, (style.padding ?? 8) * 0.6)
         .padding(.horizontal, style.padding ?? 8)
@@ -6663,7 +6664,7 @@ struct BernPreviewList<Item, ID: Hashable, Content: View>: View {
                     content(item).frame(height: itemHeight)
                 }
                 if count < items.count && geometry.size.height >= moreHeight {
-                    Text("+\(items.count - count)")
+                    Text(verbatim: "+\(items.count - count)")
                         .font(.caption).foregroundStyle(.secondary)
                         .padding(.horizontal, 6).frame(height: max(0, moreHeight))
                         .background(.quaternary, in: Capsule())
@@ -7287,10 +7288,10 @@ struct BernSearchPaletteHost<Content: View>: View {
                                  submit: { palette.activate() }, cancel: { palette.close() })
                     .frame(height: 28)
                 Button { palette.close() } label: {
-                    Text("esc").font(.system(size: 11.5, weight: .medium)).foregroundStyle(.tertiary)
+                    Text(verbatim: "esc").font(.system(size: 11.5, weight: .medium)).foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close search")
+                .accessibilityLabel(Text(verbatim: "Close search"))
             }
             .padding(.horizontal, 18)
             .frame(height: 56)
@@ -8093,10 +8094,15 @@ private struct BernModalLayer<Content: View>: View {
     private func triggerDismiss() {
         guard let dismiss, !closing else { return }
         closing = true
-        withAnimation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.22, dampingFraction: 0.85)) {
+        if reduceMotion {
+            expanded = false
+            dismiss()
+            return
+        }
+        withAnimation(.easeOut(duration: 0.10)) {
             expanded = false
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.1 : 0.22)) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
             dismiss()
         }
     }
@@ -8150,8 +8156,8 @@ private struct BernModalLayer<Content: View>: View {
                         cardRect = $0
                     }
                     .opacity(shown ? 1 : 0)
-                    .scaleEffect((shown ? 1.0 : 0.92) * scale)
-                    .offset(y: shown ? 0 : -12)
+                    .scaleEffect((shown ? 1.0 : 0.97) * scale)
+                    .offset(y: shown ? 0 : -4)
                     .accessibilityAddTraits(.isModal)
                     #if os(macOS)
                     .onExitCommand { triggerDismiss() }
@@ -8170,9 +8176,10 @@ private struct BernModalLayer<Content: View>: View {
             .ignoresSafeArea()
             .onAppear {
                 closing = false
-                expanded = false
-                DispatchQueue.main.async {
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.48, dampingFraction: 0.86)) {
+                if reduceMotion {
+                    expanded = true
+                } else {
+                    withAnimation(.easeOut(duration: 0.14)) {
                         expanded = true
                     }
                 }
@@ -8911,7 +8918,8 @@ struct BernKeyShortcut: View {
         #elseif os(watchOS)
         EmptyView()
         #elseif os(macOS)
-        Button("", action: action)
+        Button(action: action) { EmptyView() }
+            .buttonStyle(.plain)
             .keyboardShortcut(shortcut)
             .disabled(!enabled || shortcut == nil)
             .opacity(0)
@@ -8923,7 +8931,8 @@ struct BernKeyShortcut: View {
             .onChange(of: shortcut?.key) { _, _ in syncQuiet(mounted: true) }
             .onChange(of: shortcut?.modifiers.rawValue) { _, _ in syncQuiet(mounted: true) }
         #else
-        Button("", action: action)
+        Button(action: action) { EmptyView() }
+            .buttonStyle(.plain)
             .keyboardShortcut(shortcut)
             .disabled(!enabled || shortcut == nil)
             .opacity(0)
@@ -8994,7 +9003,8 @@ struct BernHoldKeyShortcut: View {
             .onChange(of: shortcut?.modifiers.rawValue) { _, _ in sync(mounted: true) }
             .onChange(of: holdAfter) { _, _ in sync(mounted: true) }
         #elseif os(iOS)
-        Button("", action: action)
+        Button(action: action) { EmptyView() }
+            .buttonStyle(.plain)
             .keyboardShortcut(shortcut)
             .disabled(!enabled || shortcut == nil)
             .opacity(0)
@@ -9935,7 +9945,7 @@ struct BernNumberInput: View {
     @ViewBuilder
     private var editor: some View {
         HStack(spacing: 6) {
-            TextField("", text: $text)
+            TextField(text: $text) { EmptyView() }
                 .focused($focused)
                 .multilineTextAlignment(.trailing)
                 #if os(macOS) || os(iOS)
@@ -9956,7 +9966,7 @@ struct BernNumberInput: View {
             Button { bump(step) } label: { Image(systemName: "plus") }
                 .disabled(maximum.map { value >= $0 } ?? false)
             #else
-            Stepper("", onIncrement: { bump(step) }, onDecrement: { bump(-step) })
+            Stepper(onIncrement: { bump(step) }, onDecrement: { bump(-step) }) { EmptyView() }
                 .labelsHidden()
             #endif
         }
