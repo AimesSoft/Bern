@@ -116,7 +116,7 @@
 | `default_focus` | `Button` / `IconButton` 出现时取得焦点，六个目标生成：tvOS 是焦点区域的首选焦点（模拟器实测），macOS / iOS 用 `FocusState`，Web 调用 `focus()`，Compose 用 `FocusRequester`，GTK 与 WinUI 3 在控件显示后请求焦点；tvOS 以外未实测；GTK 在 Ubuntu 24.04 虚拟机上编译并通过 Clippy 与生成应用的类型检查，WinUI 3 在 Windows PC 上用 MSVC 编译生成的 gallery |
 | 默认骨架图 | `Query`（省略 `loading:` 时默认启用）、`skeleton: <bool>` 容器与显式 `Skeleton` 原语在全部六个后端于编译期直接从真实界面树投影骨架图，自带 120 ms 防闪烁、轻柔呼吸脉冲、减少动态效果适配与统一无障碍播报。见[默认骨架图](UI.md#默认骨架图) |
 | 内置窗口截图（`window.screenshot`） | 内置会话命令 `window screenshot --output <路径>`，在桌面、移动、手表与 Web 后端经应用 CLI 直接截取当前窗口 PNG，不依赖外部录屏权限 |
-| 进程内 JavaScript 与 `bern.cli` | 按目标配置 `javascript = true` 启用：全部原生目标（含 GPUI 与手表端）统一在进程内运行 Boa，不拉起隐藏 WebView；`web_mode = "app"` 使用浏览器 Worker。每个上下文注入 `globalThis.bern.cli(...)` 直通命令目录，并由 Rust 侧 `CliPolicy` 黑白名单控制权限（默认全开）。见[JavaScript 与 `bern.cli`](../Topics/JavaScript.md) |
+| 进程内 JavaScript 与 `bern.cli` | 按目标配置 `javascript = true` 启用：全部原生目标（含 GPUI、手表端与独立 `web_mode = "ui"` `<app>-host`）统一在进程内运行 Boa，不拉起隐藏 WebView；`web_mode = "app"` 使用浏览器 Worker。每个上下文注入 `globalThis.bern.cli(...)` 直通命令目录，并由 Rust 侧 `CliPolicy` 黑白名单控制权限（默认全开）。见[JavaScript 与 `bern.cli`](../Topics/JavaScript.md) |
 
 ## 最近新增能力的验证
 

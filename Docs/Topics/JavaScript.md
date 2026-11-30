@@ -29,6 +29,7 @@ javascript = true
 | macOS / iOS / tvOS / watchOS | Boa 0.22, pure Rust compiled in process |
 | Windows / Linux / Android / Wear OS | Boa 0.22, pure Rust compiled in process |
 | Desktop GPUI (macOS / Windows / Linux) | Boa 0.22, pure Rust compiled in process |
+| WebUI (`web_mode = "ui"`, standalone `<app>-host`) | Boa 0.22, pure Rust compiled in process |
 | Web (`web_mode = "app"`) | Browser Web Worker |
 
 Key build rules:
@@ -119,8 +120,8 @@ let plugin = Context::with_policy(
 
 ## Execution model and timeouts
 
-- **Native targets (Boa)**: each context runs on a lightweight worker thread with an event loop and enforces loop iteration and recursion limits. It supports plain expressions, JSON, chained `await bern.cli(...)` calls and async callbacks scheduled during evaluation; Promises that depend on an uninstalled external host return an error.
-- **Web (`platform = "browser"`)**: each context uses a dedicated Web Worker and exchanges asynchronous results (including `bern.cli` requests) over the host bridge. Script evaluations time out after 30 seconds, `bern.cli` calls follow `CliPolicy::with_timeout_ms` (default 10 seconds), and dropping a context or stopping the host cancels pending requests. The browser host supplies a monotonic clock so WebAssembly does not depend on `std::time::Instant`.
+- **Native targets and `web_mode = "ui"` `<app>-host` (Boa)**: each context runs on a lightweight worker thread with an event loop and enforces loop iteration and recursion limits. It supports plain expressions, JSON, chained `await bern.cli(...)` calls and async callbacks scheduled during evaluation; Promises that depend on an uninstalled external host return an error.
+- **Web (`web_mode = "app"`)**: each context uses a dedicated Web Worker and exchanges asynchronous results (including `bern.cli` requests) over the host bridge. Script evaluations time out after 30 seconds, `bern.cli` calls follow `CliPolicy::with_timeout_ms` (default 10 seconds), and dropping a context or stopping the host cancels pending requests. The browser host supplies a monotonic clock so WebAssembly does not depend on `std::time::Instant`.
 
 ## Compile-time `window.webview` branches
 

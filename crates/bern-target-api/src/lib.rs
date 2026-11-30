@@ -550,7 +550,7 @@ impl TargetConfig {
 
     pub fn javascript_backend(&self) -> Option<&'static str> {
         self.javascript.then(|| {
-            if self.platform == "browser" {
+            if self.platform == "browser" && self.web_mode.as_deref() != Some("ui") {
                 "browser"
             } else {
                 "boa"
@@ -956,6 +956,24 @@ mod tests {
         assert!(error.message.contains("gtk + linux"), "{}", error.message);
         assert!(registry.resolve(&config("macos", Some("flutter"))).is_err());
         assert!(registry.resolve(&config("amiga", None)).is_err());
+    }
+
+    #[test]
+    fn javascript_backend_selects_boa_for_native_and_web_ui() {
+        let mut web_app = config("browser", Some("web"));
+        web_app.web_mode = Some("app".into());
+        assert_eq!(web_app.javascript_backend(), None);
+        web_app.javascript = true;
+        assert_eq!(web_app.javascript_backend(), Some("browser"));
+
+        let mut web_ui = config("browser", Some("web"));
+        web_ui.web_mode = Some("ui".into());
+        web_ui.javascript = true;
+        assert_eq!(web_ui.javascript_backend(), Some("boa"));
+
+        let mut macos = config("macos", None);
+        macos.javascript = true;
+        assert_eq!(macos.javascript_backend(), Some("boa"));
     }
 
     #[test]

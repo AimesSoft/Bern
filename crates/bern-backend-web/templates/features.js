@@ -1825,23 +1825,65 @@ function writeFilter(node) {
   node.style.filter = [node.bernShadow, node.bernBlur, node.bernSaturation].filter(Boolean).join(" ");
 }
 
-/// `blur`: the node's picture blurred with `radius` points and cut to its
-/// box and corners, so the blur does not spread past them. A radius bound
-/// to state springs with `motion`. A style's shadow adds its filter to
-/// this one.
+/// `blur`: blurs `node` by `radius` points. Pictures and bounded surfaces are
+/// clipped to their box and corners so the blur does not bleed past them, while
+/// dynamic or unstyled text/layout containers stay unclipped and keep a stable
+/// compositor layer for smooth spring animation. A radius bound to state
+/// springs with `motion`. A style's shadow adds its filter to this one.
 export function blur(node, radius, motion) {
+  const dynamic = typeof radius === "function";
+  const tag = String(node.tagName ?? "").toUpperCase();
+  const isImage = tag === "IMG" || node.classList.contains("bern-image-wrap");
+  if (dynamic) {
+    // Keep a persistent GPU layer for animated blur so Safari does not tear
+    // down and reallocate CAFilter backing stores across blur(0) <-> blur(>0).
+    // Never touch `transform`, which belongs to scale/offset spring layers.
+    const current = (node.style.willChange || "").trim();
+    if (!current || current === "auto") {
+      node.style.willChange = "filter";
+    } else if (!current.split(",").map((part) => part.trim()).includes("filter")) {
+      node.style.willChange = `${current}, filter`;
+    }
+    if (!node.style.isolation) node.style.isolation = "isolate";
+  }
   bindNumber(radius, motion, (value) => {
     // Kept apart from the style's shadow, which the browser's own copy of
-    // the filter no longer spells out the same way.
-    node.bernBlur = value > 0.01 ? `blur(${value}px)` : "";
+    // the filter no longer spells out the same way. Quantize to 0.05px steps
+    // so tiny spring-tail changes do not churn filter backing buffers.
+    const q = Math.round(value * 20) / 20;
+    const next = q > 0.01 ? `blur(${q}px)` : "";
+    if (node.bernBlur === next) return;
+    node.bernBlur = next;
     writeFilter(node);
   });
-  const clip = () => {
-    node.style.clipPath = `inset(0 round ${getComputedStyle(node).borderRadius || "0px"})`;
-  };
-  const observer = new ResizeObserver(clip);
-  observer.observe(node);
-  onCleanup(() => observer.disconnect());
+  const hasNonZeroRadius = (value) => Boolean(value) && value !== "0px" && value !== "0";
+  const hasOwnBox = () => (
+    node.classList.contains("bern-styled-look")
+    || hasNonZeroRadius(node.style.borderRadius)
+    || Boolean(node.style.background || node.style.backgroundColor || node.style.border)
+  );
+  const isTextOrLayout = (
+    node.classList.contains("bern-stack")
+    || node.classList.contains("bern-layers")
+    || node.classList.contains("bern-text")
+    || node.classList.contains("bern-label")
+  );
+  // Clip blur bleed on images and bounded static surfaces, but do not mix
+  // `clip-path: inset(...)` onto unstyled layout/text containers or dynamically
+  // blurred non-image elements (which triggers Safari CAFilter edge artifacts).
+  const shouldClip = isImage || (!dynamic && (!isTextOrLayout || hasOwnBox()));
+  if (shouldClip) {
+    let lastClip = null;
+    const clip = () => {
+      const nextClip = `inset(0 round ${getComputedStyle(node).borderRadius || node.style.borderRadius || "0px"})`;
+      if (nextClip === lastClip) return;
+      lastClip = nextClip;
+      node.style.clipPath = nextClip;
+    };
+    const observer = new ResizeObserver(clip);
+    observer.observe(node);
+    onCleanup(() => observer.disconnect());
+  }
 }
 
 /// `opacity`: a node's opacity in 0…1, springing with `motion` when bound to

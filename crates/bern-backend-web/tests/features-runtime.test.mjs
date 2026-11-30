@@ -636,10 +636,99 @@ test("a blurred element keeps its style's shadow and is cut to its box", () => {
   const node = new Element("div");
   // As a style leaves it: the shadow in the filter and kept apart for the blur.
   node.bernShadow = node.style.filter = "drop-shadow(0 2px 6px rgb(0 0 0 / 0.2))";
+  let clipWrites = 0;
+  let clipValue = "";
+  Object.defineProperty(node.style, "clipPath", {
+    get() { return clipValue; },
+    set(v) { clipWrites += 1; clipValue = v; },
+    configurable: true,
+    enumerable: true,
+  });
   B.within(scope, () => F.blur(node, 28));
   assert.equal(node.style.filter, "drop-shadow(0 2px 6px rgb(0 0 0 / 0.2)) blur(28px)");
-  resizeObservers.at(-1).callback([]);
+  const observer = resizeObservers.at(-1);
+  observer.callback([]);
   assert.equal(node.style.clipPath, "inset(0 round 0px)");
+  assert.equal(clipWrites, 1);
+  // Repeated ResizeObserver ticks with unchanged corner radius do not rewrite clipPath.
+  observer.callback([]);
+  assert.equal(clipWrites, 1);
+  node.style.borderRadius = "12px";
+  observer.callback([]);
+  assert.equal(node.style.clipPath, "inset(0 round 12px)");
+  assert.equal(clipWrites, 2);
+  scope.dispose();
+});
+
+test("dynamic blur on layout containers avoids clip-path, stabilizes compositor layer, and quantizes radius", () => {
+  const { B, F, Element, resizeObservers } = runtime();
+  const scope = new B.Scope();
+  const stack = new Element("div");
+  stack.className = "bern-stack bern-vstack";
+  stack.style.transform = "scale(1.05)";
+  const radius = B.cell(1.23);
+  const observersBefore = resizeObservers.length;
+  let filterWrites = 0;
+  let filterValue = "";
+  Object.defineProperty(stack.style, "filter", {
+    get() { return filterValue; },
+    set(v) { filterWrites += 1; filterValue = v; },
+    configurable: true,
+    enumerable: true,
+  });
+  B.within(scope, () => F.blur(stack, () => radius.get()));
+  assert.equal(resizeObservers.length, observersBefore, "dynamic layout blur does not register a clip-path ResizeObserver");
+  assert.equal(stack.style.clipPath, undefined);
+  assert.equal(stack.style.willChange, "filter");
+  assert.equal(stack.style.isolation, "isolate");
+  assert.equal(stack.style.transform, "scale(1.05)", "blur never overwrites transform");
+  assert.equal(stack.style.filter, "blur(1.25px)", "radius quantizes to 0.05px steps");
+  assert.equal(filterWrites, 1);
+
+  // Tiny sub-step delta that quantizes to the same value does not rewrite filter.
+  radius.set(1.24);
+  assert.equal(stack.style.filter, "blur(1.25px)");
+  assert.equal(filterWrites, 1);
+
+  // Near-zero radius clears the blur term while preserving compositor hints.
+  radius.set(0.01);
+  assert.equal(stack.style.filter, "");
+  assert.equal(stack.style.willChange, "filter");
+  assert.equal(filterWrites, 2);
+
+  // Existing willChange hints are preserved rather than replaced.
+  const preserved = new Element("div");
+  preserved.className = "bern-layers";
+  preserved.style.willChange = "transform";
+  preserved.style.isolation = "auto";
+  B.within(scope, () => F.blur(preserved, () => 2));
+  assert.equal(preserved.style.willChange, "transform, filter");
+  assert.equal(preserved.style.isolation, "auto", "existing isolation is preserved");
+  assert.equal(preserved.style.clipPath, undefined);
+
+  // Static unstyled layout containers skip clip-path; bounded cards and images keep it.
+  const unstyledStatic = new Element("div");
+  unstyledStatic.className = "bern-stack bern-vstack";
+  const beforeStatic = resizeObservers.length;
+  B.within(scope, () => F.blur(unstyledStatic, 6));
+  assert.equal(resizeObservers.length, beforeStatic);
+  assert.equal(unstyledStatic.style.clipPath, undefined);
+
+  const styledCard = new Element("div");
+  styledCard.className = "bern-stack bern-styled-look";
+  styledCard.style.borderRadius = "10px";
+  B.within(scope, () => F.blur(styledCard, 6));
+  assert.equal(resizeObservers.length, beforeStatic + 1);
+  resizeObservers.at(-1).callback([]);
+  assert.equal(styledCard.style.clipPath, "inset(0 round 10px)");
+
+  const img = new Element("img");
+  B.within(scope, () => F.blur(img, () => 4));
+  assert.equal(resizeObservers.length, beforeStatic + 2, "dynamic blur on images still clips blur bleed");
+  assert.equal(img.style.willChange, "filter");
+  resizeObservers.at(-1).callback([]);
+  assert.equal(img.style.clipPath, "inset(0 round 0px)");
+
   scope.dispose();
 });
 
@@ -4111,4 +4200,25 @@ test("stylesheets include layer isolation, transparent stack pass-through, trans
   assert.ok(featuresCss.includes(".bern-popover-panel {\n  padding: 0;\n  overflow: hidden;\n}"));
   assert.ok(featuresCss.includes(".bern-popover-body {\n  flex: 1 1 auto;\n  min-height: 0;\n  max-height: inherit;\n  padding: 12px;\n  overflow: auto;"));
   assert.ok(featuresCss.includes(".bern-popover-panel.bern-glass"));
+});
+
+test("bern.css semantic text styles use unitless proportional line-height so overridden fontSize scales cleanly", () => {
+  const bernCss = readFileSync(new URL("../templates/bern.css", import.meta.url), "utf8");
+  const expected = [
+    ["html,\\s*body", "1.4286"],
+    ["\\.bern-large-title", "1.2143"],
+    ["\\.bern-title", "1.3333"],
+    ["\\.bern-title2", "1.4"],
+    ["\\.bern-title3", "1.4118"],
+    ["\\.bern-callout", "1.5385"],
+    ["\\.bern-subheadline", "1.3846"],
+    ["\\.bern-footnote,\\s*\\.bern-caption", "1.3333"],
+    ["\\.bern-caption2", "1.4545"],
+    ["\\.bern-code", "1.5"],
+  ];
+  for (const [selectorPattern, ratio] of expected) {
+    const matches = [...bernCss.matchAll(new RegExp(`^${selectorPattern}\\s*\\{([^}]*)\\}`, "gm"))];
+    const lineHeight = matches.map((m) => m[1].match(/line-height:\s*([^;]+);/)?.[1]?.trim()).find(Boolean);
+    assert.equal(lineHeight, ratio, `${selectorPattern} should use unitless line-height ${ratio}`);
+  }
 });

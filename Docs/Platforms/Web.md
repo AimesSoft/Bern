@@ -46,6 +46,7 @@ web_mode = "app"
 platform = "browser"
 ui = "web"
 web_mode = "ui"
+# javascript = true              # Optional: runs bern::script on Boa inside <app>-host
 ```
 
 ### Embedding WebUI inside a native app
@@ -102,7 +103,7 @@ For `web_mode = "ui"`, the standalone native host (`<app>-host`) listens on `127
 - **Windows and dialogs**: Secondary windows and `Dialog` views render as accessible virtual dialogs inside the viewport.
 - **Files and storage**: Local persistence uses same-origin `localStorage` in `web_mode = "app"` and native file storage in `web_mode = "ui"`. Browser file pickers expose `blob:` URLs that plug straight into `MediaSource`.
 - **Orientation & TV**: `Window(landscape: true)` calls the Screen Orientation API where supported by mobile browsers; TV browsers activate `Layout(size: tv)` and `font(tv:)`.
-- **Animated SVG & JavaScript**: Animated `Svg` compiles to `BSVG` bytecode rendered by pure-Rust `bern-svg` (no heavy runtime library). `javascript = true` is supported on `web_mode = "app"` via an isolated Web Worker.
+- **Animated SVG & JavaScript**: Animated `Svg` compiles to `BSVG` bytecode rendered by pure-Rust `bern-svg` (no heavy runtime library). `javascript = true` runs `bern::script` in an isolated Web Worker on `web_mode = "app"`, and in-process on Boa inside the native `<app>-host` process on `web_mode = "ui"` (skipping the WASM page crate).
 - **Web extensions & native views**: Mount custom DOM/Web Component views via `NativeView(web: "...")` ([Native views](../Topics/Native-Views.md)), or bundle third-party JS/WASM assets with `web_extension` ([Web extensions](../Topics/Web-Extensions.md)).
 - **Not applicable**: `MenuBar`, `StatusItem`, and `Switch(login_item: true)` are accepted cleanly as no-ops.
 
