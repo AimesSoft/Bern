@@ -354,6 +354,7 @@ Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Impo
 - `bern::platform::reveal_path(path)` (and `bern::platform::reveal_in_file_manager(path)`) highlights a local file or folder in the desktop file manager (Finder on macOS, File Explorer on Windows, `org.freedesktop.FileManager1` / desktop file manager on Linux; mobile and browser targets return `platform_unavailable`).
 - `bern::platform::open_https(url)` and `bern::platform::can_open_https(url)` open or probe absolute `https://` links in the system's browser or URL handler.
 - `bern::platform::open_local_http(url)` and `bern::platform::can_open_local_http(url)` open or probe absolute loopback `http://` links pointing strictly to `127.0.0.1`, `localhost`, or `[::1]` (with an optional port `1`–`65535`) in the system browser across macOS, iOS, Windows, Linux, Android, and GPUI; non-loopback HTTP URLs are rejected with `invalid_url`, and watch, TV, and browser targets return `platform_unavailable`.
+- `bern::platform::external_files_dir()` returns Android's app-specific external files folder (`<shared>/Android/data/<package>/files`) via `Context.getExternalFilesDir(null)`, letting the system create it when missing with no runtime storage permission required; returns `None` on other platforms or when external storage is unavailable.
 
 ## Progress rings
 
