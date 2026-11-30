@@ -14,7 +14,11 @@ function runtime(search = "") {
       this.attributes = {};
       this.dataset = {};
       this.events = {};
-      this.style = { setProperty(name, value) { this[name] = value; } };
+      this.style = {
+        setProperty(name, value) { this[name] = value; },
+        getPropertyValue(name) { return this[name] ?? ""; },
+        removeProperty(name) { delete this[name]; },
+      };
       this.classes = new Set();
       this.classList = {
         add: (...names) => names.forEach((name) => this.classes.add(name)),
@@ -40,7 +44,13 @@ function runtime(search = "") {
       return all.filter((child) => selector === "[data-bern-item]" && child.attributes["data-bern-item"] !== undefined);
     }
     closest(selector) {
-      if (selector === ".bern-scroll" && this.classes.has("bern-scroll")) return this;
+      const hit = selector.split(",").some((part) => {
+        const trimmed = part.trim();
+        if (trimmed.startsWith(".")) return this.classes.has(trimmed.slice(1));
+        if (trimmed === "[data-bern-tint]") return this.dataset.bernTint !== undefined;
+        return false;
+      });
+      if (hit) return this;
       return this.parentElement?.closest(selector) ?? null;
     }
     get clientWidth() { return this.rect?.width ?? 100; }
@@ -99,7 +109,12 @@ function runtime(search = "") {
     setPointerCapture(id) { this.captured = id; }
     hasPointerCapture(id) { return this.captured === id; }
     releasePointerCapture(id) { if (this.captured === id) this.captured = null; }
-    get isConnected() { return this.connected ?? !!this.parentNode; }
+    get isConnected() {
+      if (this.connected !== undefined) return this.connected;
+      if (!this.parentNode) return false;
+      for (let p = this.parentNode; p; p = p.parentNode) if (p.nodeType === 11) return false;
+      return true;
+    }
     set isConnected(value) { this.connected = value; }
     focus() { this.focused = true; }
     /// Runs this element's listeners for `name`; returns whether one
@@ -144,16 +159,40 @@ function runtime(search = "") {
     fetch: (url, options) => new Promise((resolve, reject) => fetches.push({ url, options, resolve, reject })),
     addEventListener(name, callback) { (listeners[name] ??= []).push(callback); },
     removeEventListener(name, callback) { listeners[name] = (listeners[name] ?? []).filter(one => one !== callback); },
-    TextEncoder, TextDecoder, URLSearchParams, performance, innerWidth: 1280, innerHeight: 800, HTMLElement: Element,
+    TextEncoder, TextDecoder, URLSearchParams, performance, innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, HTMLElement: Element,
     URL: { createObjectURL: () => `blob:page/${++blobs}`, revokeObjectURL() {} }, Blob: class {},
     navigator: { platform: "MacIntel" }, location: { search }, Image: Probe, screen: {},
     Node: { ELEMENT_NODE: 1, DOCUMENT_POSITION_FOLLOWING: 4 },
     document: {
       documentElement: new Element("html"),
+      body: new Element("body"),
       listeners: {},
       addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); },
       removeEventListener(name, callback) { this.listeners[name] = (this.listeners[name] ?? []).filter(one => one !== callback); },
-      querySelector: () => null,
+      getElementById(id) {
+        const walk = (node) => {
+          for (const child of node.children) {
+            if (child.attributes.id === id) return child;
+            const nested = walk(child);
+            if (nested) return nested;
+          }
+          return null;
+        };
+        return walk(this.body);
+      },
+      querySelector(selector) {
+        if (!selector.startsWith(".")) return null;
+        const name = selector.slice(1);
+        const walk = (node) => {
+          for (const child of node.children) {
+            if (child.classes.has(name)) return child;
+            const nested = walk(child);
+            if (nested) return nested;
+          }
+          return null;
+        };
+        return walk(this.body);
+      },
       createElement: (tag) => new Element(tag),
       createElementNS: (_, tag) => new Element(tag),
       createDocumentFragment: () => new Element("fragment", 11),
@@ -175,7 +214,13 @@ function runtime(search = "") {
       });
       return queries.get(query);
     },
-    getComputedStyle: (node) => ({ colorScheme: node.style.colorScheme ?? "light", direction: node.style.direction ?? "ltr", paddingTop: node.style.paddingBlock ?? "0px", paddingLeft: node.style.paddingInline ?? "0px" }),
+    getComputedStyle: (node) => ({
+      colorScheme: node.style.colorScheme ?? "light",
+      direction: node.style.direction ?? "ltr",
+      paddingTop: node.style.paddingBlock ?? "0px",
+      paddingLeft: node.style.paddingInline ?? "0px",
+      getPropertyValue: (name) => node.style[name] ?? (name.startsWith("--bern-") ? "#808080" : ""),
+    }),
     requestAnimationFrame: (callback) => { frames.push(callback); return frames.length; },
     cancelAnimationFrame() {},
     setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; },
@@ -1212,7 +1257,7 @@ test("opt-in glass marks controls and search palette dialogs while leaving trigg
 });
 
 test("a scroll view in a split button's or popover button's panel leaves the button its size", () => {
-  const { B, F, Element, mutationObservers } = runtime();
+  const { B, F, Element, document, mutationObservers } = runtime();
   const root = new Element("root");
   const scope = new B.Scope();
   // A scroll view across and down its panel.
@@ -1227,23 +1272,34 @@ test("a scroll view in a split button's or popover button's panel leaves the but
   }));
   const [row] = root.children;
   const [split, wrap] = row.children;
-  const panelOf = (node) => node.children.find((child) => child.hasAttribute("popover"));
+  const panelOf = (node) => {
+    const trigger = node.children.find((child) => child.hasAttribute("popovertarget"));
+    return document.getElementById(trigger.getAttribute("popovertarget"));
+  };
   const flexible = (node) => ["width", "height"].filter((dimension) => node.classes.has(`bern-layout-${dimension}`));
-  // The split button's panel holds its content from the start.
-  assert.equal(panelOf(split).children.length, 1);
+  // The split button's panel mounts on document.body with its body container.
+  const splitPanel = panelOf(split);
+  assert.equal(splitPanel.parentNode, document.body);
+  assert.equal(splitPanel.children[0].className, "bern-popover-body");
+  assert.equal(splitPanel.children[0].children.length, 1);
   assert.deepEqual(flexible(split), []);
   assert.deepEqual(flexible(row), []);
-  // The popover button's content mounts as its panel opens, and the row
-  // looks at its children again.
+  // The popover button's content mounts into `.bern-popover-body` as its panel opens.
   const panel = panelOf(wrap);
+  assert.equal(panel.parentNode, document.body);
+  assert.equal(panel.children[0].className, "bern-popover-body");
   panel.dispatch("beforetoggle", { newState: "open" });
-  assert.equal(panel.children.length, 1);
+  assert.equal(panel.children[0].children.length, 1);
   mutationObservers.find((observer) => observer.targets.has(row)).callback([{ addedNodes: panel.children, removedNodes: [] }]);
   assert.deepEqual(flexible(wrap), []);
   assert.deepEqual(flexible(row), []);
-  // In its panel the scroll view still fills the panel.
-  for (const holder of [panelOf(split), panel]) assert.deepEqual(flexible(holder.children[0]), ["width", "height"]);
+  // In its panel body the scroll view retains its fill classes.
+  for (const holder of [splitPanel, panel]) {
+    const view = holder.children[0].children[0];
+    assert.ok(view.classes.has("bern-fill-width") && view.classes.has("bern-fill-height"));
+  }
   scope.dispose();
+  assert.equal(document.body.children.length, 0);
 });
 
 test("popup surface follows the window theme without recoloring its dark trigger", () => {
@@ -1254,7 +1310,8 @@ test("popup surface follows the window theme without recoloring its dark trigger
     id: "rate", label: () => "Rate", windowTheme: true,
     style: { base: { background: { light: "#F2F2F2", dark: "#1E1E1E" }, foreground: { role: "text.primary" } } },
   }, () => {}));
-  const [trigger, panel] = player.children[0].children;
+  const [trigger] = player.children[0].children;
+  const panel = document.getElementById(trigger.getAttribute("popovertarget"));
   assert.equal(panel.classList.contains("bern-appearance-light"), true);
   assert.equal(panel.style.background, "light-dark(#F2F2F2, #1E1E1E)");
   assert.equal(panel.style.color, "var(--bern-text-primary)");
@@ -1271,7 +1328,7 @@ test("popup surface follows the window theme without recoloring its dark trigger
 });
 
 test("controlled popovers publish native changes before deferred toggle and release every content scope", () => {
-  const { B, F, Element, flushMicrotasks } = runtime();
+  const { B, F, Element, document, flushMicrotasks } = runtime();
   const root = new Element("root"), scope = new B.Scope();
   const state = B.cell({ open: false, tick: 0 });
   const writes = [];
@@ -1287,7 +1344,9 @@ test("controlled popovers publish native changes before deferred toggle and rele
     B.onCleanup(() => released++);
     panel.append(new Element("content"));
   }));
-  const [trigger, panel] = root.children[0].children;
+  const [trigger] = root.children[0].children;
+  const panel = document.getElementById(trigger.getAttribute("popovertarget"));
+  const body = panel.children[0];
   panel.isConnected = true;
   let showing = false;
   let transitioning = false;
@@ -1310,15 +1369,15 @@ test("controlled popovers publish native changes before deferred toggle and rele
   for (let tick = 1; tick <= 3; tick++) {
     panel.hidePopover();
     assert.equal(state.peek().open, false, "native dismissal publishes synchronously");
-    assert.equal(panel.children.length, 0);
+    assert.equal(body.children.length, 0);
     state.set({ ...state.peek(), tick });
     assert.equal(showing, false, "a player tick must not reopen dismissed settings");
     state.set({ ...state.peek(), open: true });
-    assert.equal(panel.children.length, 1);
+    assert.equal(body.children.length, 1);
     assert.equal(mounted - released, 1);
     // Browsers may coalesce close/reopen into one delayed toggle event.
     panel.dispatch("toggle", { oldState: "open", newState: "open" });
-    assert.equal(panel.children.length, 1);
+    assert.equal(body.children.length, 1);
   }
   assert.equal(trigger.attributes["aria-expanded"], "true");
   assert.deepEqual(writes, [true, false, false, false]);
@@ -1330,7 +1389,7 @@ test("controlled popovers publish native changes before deferred toggle and rele
 });
 
 test("engine popovers keep the latest native intent until its command completes", () => {
-  const { B, F, Element, flushMicrotasks } = runtime();
+  const { B, F, Element, document, flushMicrotasks } = runtime();
   const root = new Element("root"), scope = new B.Scope();
   const state = B.cell({ open: false, tick: 0 });
   const requests = [];
@@ -1344,7 +1403,8 @@ test("engine popovers keep the latest native intent until its command completes"
     B.onCleanup(() => released++);
     panel.append(new Element("content"));
   }));
-  const [trigger, panel] = root.children[0].children;
+  const [trigger] = root.children[0].children;
+  const panel = document.getElementById(trigger.getAttribute("popovertarget"));
   let showing = false;
   panel.isConnected = true;
   panel.matches = () => showing;
@@ -1441,7 +1501,10 @@ test(`${kind} outside dismissal consumes a complete press and leaves the next pr
     ], style: "menu", labelHidden: true });
   });
   const children = root.children[0].children;
-  const trigger = children.at(-2), panel = children.at(-1);
+  const trigger = kind === "popover" || kind === "split" ? children.at(-1) : children.at(-2);
+  const panel = kind === "popover" || kind === "split"
+    ? document.getElementById(trigger.getAttribute("popovertarget"))
+    : children.at(-1);
   const otherTrigger = new Element("button"), otherPanel = new Element("div");
   const otherIcon = new Element("svg");
   otherTrigger.append(otherIcon);
@@ -3810,4 +3873,242 @@ test("ScrollView dragScroll drags horizontally with threshold, restores snap, an
 
   for (const timer of timers.splice(0)) if (!timer.cancelled) timer.callback();
   scope.dispose();
+});
+
+test("NavLink propagates width fill intent through columns and card stacks", () => {
+  const { B, Element } = runtime();
+  const root = new Element("root");
+  const scope = new B.Scope();
+  const path = B.cell([]);
+  B.within(scope, () => {
+    B.Layers(root, { comp: "demo", path }, {}, (card, ctx) => {
+      B.Stack(card, ctx, { axis: "column" }, (column, colCtx) => {
+        B.NavLink(column, colCtx, { id: "row", route: () => "detail", label: () => "Detail" }, (p) => {
+          p.append(new Element("span"));
+        });
+      });
+    });
+  });
+  const layers = root.children[0];
+  const column = layers.children[0];
+  const link = column.children[0];
+  assert.equal(link.classes.has("bern-navlink"), true);
+  assert.equal(link.classes.has("bern-fill-width"), true);
+  assert.equal(column.classes.has("bern-layout-width"), true);
+  assert.equal(layers.classes.has("bern-layout-width"), true);
+  scope.dispose();
+});
+
+test("Navigation root and top pages carry explicit width and height fill classes", () => {
+  const { B, Element } = runtime();
+  const root = new Element("root");
+  const scope = new B.Scope();
+  const path = B.cell([]);
+  B.within(scope, () => {
+    B.Navigation(root, { comp: "demo" }, { id: "nav", path }, (p) => p.append(new Element("div")), (p) => p.append(new Element("div")));
+  });
+  assert.equal(root.children.length, 2);
+  for (const page of root.children) {
+    assert.equal(page.classes.has("bern-nav-page"), true);
+    assert.equal(page.classes.has("bern-fill-width"), true);
+    assert.equal(page.classes.has("bern-fill-height"), true);
+  }
+  scope.dispose();
+});
+
+test("Canvas drawShape with fillFrom: null and no explicit fill does not fall back to fill.strong", () => {
+  const env = runtime();
+  const { B, F, Element, resizeObservers } = env;
+  const fills = [];
+  const origCreate = env.document.createElement;
+  env.document.createElement = (tag) => {
+    const node = origCreate(tag);
+    if (tag === "canvas") {
+      node.getContext = () => ({
+        setTransform() {},
+        clearRect() {},
+        beginPath() {},
+        roundRect() {},
+        fill() { fills.push(this.fillStyle); },
+        stroke() {},
+        setLineDash() {},
+        fillStyle: "",
+        globalAlpha: 1,
+      });
+    }
+    return node;
+  };
+  const root = new Element("root");
+  const scope = new B.Scope();
+  const sample = B.cell(null);
+  B.within(scope, () => {
+    F.Canvas(root, {}, { width: 100, height: 100 }, () => [
+      { shape: "rect", fillFrom: sample.get() },
+      { shape: "rect", fillFrom: sample.get(), fill: { role: "accent" } },
+      { shape: "rect" },
+    ]);
+  });
+  const canvasBox = root.children[0];
+  canvasBox.rect = { left: 0, top: 0, width: 100, height: 100 };
+  resizeObservers[0].callback([{ contentRect: { width: 100, height: 100 } }]);
+  // First op has fillFrom: null and no fill -> skipped; second uses explicit fill; third uses default fill.strong.
+  assert.equal(fills.length, 2);
+  fills.length = 0;
+  sample.set("rgb(12 34 56)");
+  assert.equal(fills.length, 3);
+  assert.equal(fills[0], "rgb(12 34 56)");
+  scope.dispose();
+});
+
+test("Image normalizes file:// URLs with servedFile so unchanged ticks never reload or flicker", () => {
+  const env = runtime();
+  const { B, F, Element } = env;
+  const srcWrites = [];
+  const srcRemovals = [];
+  const origCreate = env.document.createElement;
+  env.document.createElement = (tag) => {
+    const node = origCreate(tag);
+    if (tag === "img") {
+      Object.defineProperty(node, "src", {
+        set(value) {
+          srcWrites.push(value);
+          this.attributes.src = value;
+        },
+        get() { return this.attributes.src; },
+      });
+      const origRemove = node.removeAttribute.bind(node);
+      node.removeAttribute = (name) => {
+        if (name === "src") srcRemovals.push(true);
+        return origRemove(name);
+      };
+    }
+    return node;
+  };
+  const root = new Element("root");
+  const scope = new B.Scope();
+  const state = B.cell({ url: "file:///tmp/artwork.jpg", tick: 0 });
+  B.within(scope, () => {
+    F.Image(root, {}, { url: () => state.get().url });
+  });
+  const img = root.children[0];
+  assert.equal(srcWrites.length, 1);
+  assert.equal(srcWrites[0], "__bern/file?url=file%3A%2F%2F%2Ftmp%2Fartwork.jpg");
+  img.dispatch("load");
+  assert.equal(img.style.visibility, "");
+  assert.equal(img.classes.has("bern-image-loading"), false);
+
+  // Unrelated reactive ticks returning the exact same file:// URL must not remove src, hide, or reload.
+  const removalsBefore = srcRemovals.length;
+  state.set({ url: "file:///tmp/artwork.jpg", tick: 1 });
+  state.set({ url: "file:///tmp/artwork.jpg", tick: 2 });
+  assert.equal(srcWrites.length, 1);
+  assert.equal(srcRemovals.length, removalsBefore);
+  assert.equal(img.style.visibility, "");
+  assert.equal(img.classes.has("bern-image-loading"), false);
+  assert.equal(img.hidden, false);
+
+  // Switching to a different file:// URL reloads normally.
+  state.set({ url: "file:///tmp/other.jpg", tick: 3 });
+  assert.equal(srcWrites.length, 2);
+  assert.equal(srcWrites[1], "__bern/file?url=file%3A%2F%2F%2Ftmp%2Fother.jpg");
+  scope.dispose();
+});
+
+test("PointerEvents marks target class and sheet move appear waits until node is connected", () => {
+  const { B, F, Element, flushMicrotasks } = runtime();
+  const root = new Element("root");
+  const scope = new B.Scope();
+  B.within(scope, () => {
+    F.PointerEvents(root, {}, { doubleTap: () => {} }, (p) => p.append(new Element("div")));
+  });
+  assert.equal(root.children[0].classes.has("bern-pointer-target"), true);
+
+  // A move-appear node built into a detached fragment measures offsetHeight once connected.
+  const host = new Element("host");
+  const sheet = new Element("div");
+  Object.defineProperty(sheet, "offsetHeight", { get() { return this.isConnected ? 600 : 0; } });
+  Object.defineProperty(sheet, "offsetWidth", { get() { return this.isConnected ? 800 : 0; } });
+  const detached = new Element("fragment", 11);
+  B.within(scope, () => {
+    B.structural(true, () => {
+      F.Decorate(detached, {}, { appear: { kind: "move", edge: "bottom", motion: [0.3, 0.9] } }, (p) => {
+        p.append(sheet);
+      });
+    });
+  });
+  assert.equal(sheet.bernLayers, undefined, "does not read offsetHeight === 0 while detached");
+  host.append(detached);
+  flushMicrotasks();
+  assert.ok(sheet.bernLayers, "starts move entrance once connected");
+  const enter = sheet.bernLayers.layers.get("enter");
+  assert.equal(enter.y.value, 600);
+  assert.equal(enter.y.target, 0);
+  scope.dispose();
+});
+
+test("PopoverButton mounts on document.body, separates scrolling body, and syncs glass, appearance, and tint", () => {
+  const { B, F, Element, document } = runtime();
+  const host = new Element("div");
+  host.classList.add("bern-glass", "bern-appearance-dark");
+  host.dataset.bernTint = "accent";
+  host.style.setProperty("--bern-accent", "var(--bern-accent)");
+  host.style.setProperty("--bern-focus-indicator", "var(--bern-accent)");
+  const scope = new B.Scope();
+  B.within(scope, () => {
+    F.PopoverButton(host, { comp: "demo" }, { id: "queue", label: () => "Queue" }, (body) => {
+      const item = new Element("div");
+      item.classList.add("bern-text");
+      body.append(item);
+    });
+  });
+  const wrap = host.children[0];
+  assert.equal(wrap.children.length, 1, "popover panel does not live inside the clipped wrap");
+  const panel = document.querySelector(".bern-popover-panel");
+  assert.ok(panel, "popover panel is discoverable from document.body");
+  assert.equal(panel.parentNode, document.body);
+  assert.equal(panel.children.length, 1);
+  assert.equal(panel.children[0].className, "bern-popover-body");
+
+  panel.dispatch("beforetoggle", { newState: "open" });
+  assert.equal(panel.classes.has("bern-glass"), true);
+  assert.equal(panel.classes.has("bern-appearance-dark"), true);
+  assert.equal(panel.classes.has("bern-appearance-light"), false);
+  assert.equal(panel.style.getPropertyValue("--bern-accent"), "var(--bern-accent)");
+  assert.equal(panel.children[0].children.length, 1);
+
+  panel.dispatch("beforetoggle", { newState: "closed" });
+  assert.equal(panel.children[0].children.length, 0);
+
+  scope.dispose();
+  assert.equal(document.querySelector(".bern-popover-panel"), null, "panel removed on cleanup");
+});
+
+test("stylesheets include layer isolation, transparent stack pass-through, transparent detail, and Safari glass popover rules", () => {
+  const bernCss = readFileSync(new URL("../templates/bern.css", import.meta.url), "utf8");
+  const featuresCss = readFileSync(new URL("../templates/features.css", import.meta.url), "utf8");
+
+  // Item 2: nav-page stretches in .bern-layers and height-filling .bern-layers constrains grid tracks.
+  assert.ok(bernCss.includes(".bern-layers > .bern-nav-page"));
+  assert.ok(featuresCss.includes(":is(.bern-detail-body, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height)"));
+
+  // Item 3: capsule dropdown does not force width: 100%; non-fill buttons keep shrink 0 and ellipsis span.
+  assert.equal(bernCss.includes(".bern-dropdown-wrap:has(> .bern-control-capsule) { width: 100%; }"), false);
+  assert.ok(bernCss.includes(".bern-button:not(.bern-button-fill) {\n  flex-shrink: 0;\n}"));
+  assert.ok(bernCss.includes(".bern-button > span {\n  overflow: hidden;\n  text-overflow: ellipsis;\n}"));
+
+  // Item 4: .bern-detail has no opaque canvas background blocking under_bars backdrops.
+  const detailBlock = bernCss.match(/\.bern-detail\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.equal(detailBlock.includes("background:"), false);
+
+  // Item 5: layer stacking context isolation + zero-specificity pass-through before explicit pointer-events: none rules.
+  assert.ok(featuresCss.includes(".bern-layers > * {\n  position: relative;\n  isolation: isolate;\n}"));
+  const passThroughAt = featuresCss.indexOf(":where(.bern-layers :is(.bern-stack, .bern-layers, .bern-spacer)");
+  const glowAt = featuresCss.indexOf(".bern-glow-light {");
+  const railAt = featuresCss.indexOf(".bern-rail {");
+  assert.ok(passThroughAt > 0 && passThroughAt < glowAt && passThroughAt < railAt);
+
+  // Item 6: frosted-glass popover shell separated from scrolling body and supports top-level .bern-popover-panel.bern-glass.
+  assert.ok(featuresCss.includes(".bern-popover-panel {\n  padding: 0;\n  overflow: hidden;\n}"));
+  assert.ok(featuresCss.includes(".bern-popover-body {\n  flex: 1 1 auto;\n  min-height: 0;\n  max-height: inherit;\n  padding: 12px;\n  overflow: auto;"));
+  assert.ok(featuresCss.includes(".bern-popover-panel.bern-glass"));
 });

@@ -83,6 +83,14 @@
   grid-template-rows: minmax(0, 100%);
 }
 
+/* A flexible stack filling a page host constrains its grid tracks to the
+   host's box so overflowing layers stay bounded inside their own scroll
+   views instead of expanding an implicit auto track around a centered cell. */
+:is(.bern-detail-body, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {
+  grid-template-columns: minmax(0, 100%);
+  grid-template-rows: minmax(0, 100%);
+}
+
 /* A stack with a backdrop (a drawing without a size) fills across the
    column or grid cell it stands in, as a block does, and keeps the height
    its other layers give. */
@@ -114,7 +122,7 @@
    page's own room (a navigation page, a tab's page, the layout an
    `Adaptive` chose) is such a column: a stack holding a form or a scroll
    view fills it, as on the native targets. */
-:is(.bern-vstack, .bern-detail-body, .bern-detail-footer, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-inspector, .bern-popover-panel, .bern-search-results) > :is(.bern-fill-width, .bern-layout-width):not(.bern-inspector, .bern-sized-width) {
+:is(.bern-vstack, .bern-detail-body, .bern-detail-footer, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-inspector, .bern-popover-panel, .bern-popover-body, .bern-search-results) > :is(.bern-fill-width, .bern-layout-width):not(.bern-inspector, .bern-sized-width) {
   align-self: stretch;
   width: auto;
 }
@@ -134,7 +142,7 @@
   width: auto;
 }
 
-:is(.bern-detail-body, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content, .bern-query, .bern-query-content, .bern-drop, .bern-gesture) > :is(.bern-fill-height, .bern-layout-height):not(.bern-inspector, .bern-sized-height) {
+:is(.bern-detail-body, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-popover-body) > :is(.bern-fill-height, .bern-layout-height):not(.bern-inspector, .bern-sized-height) {
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -168,6 +176,22 @@
   width: 100%;
   height: 100%;
   display: block;
+}
+
+/* Transparent layout containers inside a `Stack` pass pointer hits through to
+   lower layers, matching native hit testing, while painted surfaces, explicit
+   pointer targets, and actual controls/content keep receiving events. Using
+   zero specificity (`:where`) lets explicit `pointer-events: none` rules
+   (glow lights, rails, icon glyphs, placeholders, skeletons) win. */
+:where(.bern-layers :is(.bern-stack, .bern-layers, .bern-spacer):not(.bern-styled-look, .bern-pointer-target, [tabindex], [role="button"])) {
+  pointer-events: none;
+}
+
+:where(
+  .bern-layers :is(.bern-stack, .bern-layers, .bern-spacer):not(.bern-styled-look, .bern-pointer-target, [tabindex], [role="button"]) > :not(.bern-stack, .bern-layers, .bern-spacer),
+  .bern-layers :is(.bern-stack, .bern-layers, .bern-spacer):is(.bern-styled-look, .bern-pointer-target, [tabindex], [role="button"])
+):where(:not([inert], [inert] *)) {
+  pointer-events: auto;
 }
 
 /* MARK: - Text marks */
@@ -386,16 +410,31 @@
   position: fixed;
   inset: auto;
   margin: 0;
-  padding: 12px;
   min-width: 240px;
-  overflow: auto;
-  overscroll-behavior: contain;
   border: 1px solid var(--bern-separator);
   border-radius: var(--bern-radius-card);
   background: var(--bern-surface-raised);
   color: var(--bern-text-primary);
   box-shadow: 0 12px 32px -12px var(--bern-scrim);
   display: none;
+  flex-direction: column;
+}
+
+/* Keep the frosted-glass shell non-scrolling (`overflow: hidden`) so WebKit
+   composites `backdrop-filter` cleanly, and scroll inside `.bern-popover-body`. */
+.bern-popover-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
+.bern-popover-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: inherit;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
   flex-direction: column;
   gap: 12px;
 }
@@ -413,6 +452,8 @@
 .bern-search-results {
   padding: 4px;
   gap: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .bern-search {
@@ -572,9 +613,12 @@
 
 /* Layers of a `Stack` paint in the order they are written, also while one
    of them is scaled or moved, which would otherwise lift it above the
-   layers after it. */
+   layers after it. Isolating each layer keeps positive z-index descendants
+   (split handles, sticky headers, inspectors) from punching through later
+   overlay layers. */
 .bern-layers > * {
   position: relative;
+  isolation: isolate;
 }
 
 /* A horizontal scroll view's content is as wide as it needs to be, and an
@@ -802,7 +846,8 @@ body:has(.bern-window-page.bern-immersive) .bern-appbar { display: none; }
 
 /* Opt-in frosted-glass search palette dialog and popover panels. */
 .bern-search-palette.bern-glass,
-.bern-glass .bern-popover-panel {
+.bern-glass .bern-popover-panel,
+.bern-popover-panel.bern-glass {
   border: 1px solid var(--bern-glass-border);
   background: var(--bern-glass-panel-bg);
   box-shadow: var(--bern-glass-panel-shadow);

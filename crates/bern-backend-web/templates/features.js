@@ -576,7 +576,9 @@ function drawShape(context, node, op, w, h) {
     }
   };
   context.globalAlpha = op.opacity ?? 1;
-  const filled = op.fillFrom ?? (op.fill || !op.stroke ? color(node, op.fill ?? { role: "fill.strong" }) : null);
+  const filled = "fillFrom" in op
+    ? (op.fillFrom ?? (op.fill ? color(node, op.fill) : null))
+    : (op.fill || !op.stroke ? color(node, op.fill ?? { role: "fill.strong" }) : null);
   if (filled) {
     if (op.fade) {
       const [x0, y0, x1, y1] = {
@@ -1444,6 +1446,7 @@ export function Decorate(p, ctx, spec, build) {
     }
     if (spec.tint) {
       const tint = `var(--bern-${spec.tint.replace(/[._]/g, "-")})`;
+      node.dataset.bernTint = spec.tint;
       node.style.setProperty("--bern-accent", tint);
       node.style.setProperty("--bern-focus-indicator", tint);
       node.style.setProperty("--bern-selection-background", tint);
@@ -1460,7 +1463,19 @@ export function Decorate(p, ctx, spec, build) {
     }
     if (spec.disappear) node.bernDisappear = spec.disappear;
     if (spec.appear && (animated || turns?.play || spec.appearDelay !== undefined)) {
-      playTransition(node, spec.appear, true, null, (turns ? turn(turns) : 0) + (spec.appearDelay ?? 0));
+      const delay = (turns ? turn(turns) : 0) + (spec.appearDelay ?? 0);
+      if (spec.appear.kind === "move" && !node.isConnected) {
+        const start = () => {
+          if (!node.isConnected || node.bernExiting) return;
+          playTransition(node, spec.appear, true, null, delay);
+        };
+        queueMicrotask(() => {
+          if (node.isConnected) start();
+          else requestAnimationFrame(start);
+        });
+      } else {
+        playTransition(node, spec.appear, true, null, delay);
+      }
     }
     if (spec.hero) {
       const key = spec.hero;
@@ -1514,6 +1529,7 @@ export function PointerEvents(p, ctx, { doubleTap, label, menu, wheelUp, wheelDo
       const pressed = event.target?.closest?.(CONTROL_PRESS);
       return Boolean(pressed && pressed !== node && node.contains(pressed));
     };
+    if (doubleTap || menu || wheelUp || wheelDown || hover) node.classList.add("bern-pointer-target");
     if (doubleTap) doubleTapOn(node, doubleTap, inControl);
     if (menu) B.contextMenu(node, ctx, label ?? (() => null), menu);
     if (wheelUp || wheelDown) wheelOn(node, wheelUp, wheelDown);
@@ -2295,21 +2311,26 @@ export function SplitButton(p, ctx, { id, label, icon: glyph, field, more, shape
   }, B.icon("chevron.down", 14));
   B.bindAttr(chevron, "aria-label", more ?? (() => B.tr("bern.split.more")));
   const panel = el("div", { class: "bern-popover-panel", id: panelId, popover: "auto", role: "dialog" });
+  const body = el("div", { class: "bern-popover-body" });
+  panel.append(body);
   B.bindAttr(panel, "aria-label", label);
   B.dismissPopoverOnOutsidePress(panel, chevron);
-  content(panel, ctx);
+  content(body, ctx);
   panel.addEventListener("beforetoggle", (event) => {
     const open = event.newState === "open";
     chevron.setAttribute("aria-expanded", open ? "true" : "false");
     if (open) {
+      syncPopoverHost(panel, chevron);
       B.placePopover(panel, node);
       panel.style.minWidth = `${Math.max(240, node.getBoundingClientRect().width)}px`;
     }
   });
   onCleanup(() => {
     if (panel.matches(":popover-open")) panel.hidePopover();
+    panel.remove();
   });
-  const node = el("div", { class: "bern-split-button", role: "group" }, toggle, chevron, panel);
+  const node = el("div", { class: "bern-split-button", role: "group" }, toggle, chevron);
+  mountPopoverPanel(panel, node);
   // The web's split button is the standard one, at the standard height.
   if (shape === "capsule") {
     node.classList.add("bern-split-capsule");
@@ -3289,7 +3310,12 @@ export function Image(p, ctx, { source, darkSource, url, label, width, height, f
     // come, never the stale picture before it.
     effect(() => {
       const value = url();
-      const changing = !template && value && value !== node.getAttribute("src");
+      const resolved = value ? servedFile(value) : null;
+      if (resolved && resolved === activeSource) {
+        node.hidden = false;
+        return;
+      }
+      const changing = !template && Boolean(resolved) && resolved !== (activeSource ?? node.getAttribute("src"));
       if (slot) {
         if (changing) node.removeAttribute("src");
         setSource(value);
@@ -3665,6 +3691,36 @@ export function Place(p, ctx, { at, from, to, motion }, build) {
 
 // MARK: - Popover buttons
 
+/// Syncs opt-in glass, scoped light/dark appearance, and ancestor tint from
+/// `trigger`'s subtree onto a top-level popover mounted on `document.body`.
+function syncPopoverHost(panel, trigger, { windowTheme = false } = {}) {
+  panel.classList.toggle("bern-glass", Boolean(trigger.closest?.(".bern-glass")));
+  if (!windowTheme) {
+    const scoped = trigger.closest?.(".bern-appearance-dark, .bern-appearance-light");
+    panel.classList.toggle("bern-appearance-dark", Boolean(scoped?.classList.contains("bern-appearance-dark")));
+    panel.classList.toggle("bern-appearance-light", Boolean(scoped?.classList.contains("bern-appearance-light")));
+  }
+  const tinted = trigger.closest?.("[data-bern-tint]");
+  for (const prop of [
+    "--bern-accent",
+    "--bern-focus-indicator",
+    "--bern-selection-background",
+    "--bern-on-accent",
+    "--bern-selection-foreground",
+  ]) {
+    const value = tinted?.style?.getPropertyValue?.(prop) || tinted?.style?.[prop];
+    if (value) panel.style.setProperty(prop, value);
+    else panel.style.removeProperty?.(prop);
+  }
+}
+
+/// Mounts a popover panel directly on `document.body` so clipping and
+/// container-query ancestors never disable Safari's `backdrop-filter`.
+function mountPopoverPanel(panel, fallbackParent) {
+  if (document.body?.append) document.body.append(panel);
+  else fallbackParent.append(panel);
+}
+
 /// A button that shows its children in a popover, such as a volume slider.
 /// The children mount while the popover shows. `presented`, when given,
 /// follows the popover and opens or closes it; external entries open it
@@ -3696,6 +3752,8 @@ export function PopoverButton(p, ctx, { id, label, icon: glyph, prominence, font
   B.bindAttr(trigger, "aria-label", label);
   B.bindAttr(trigger, "title", label);
   const panel = el("div", { class: "bern-popover-panel", id: panelId, popover: "auto", role: "dialog" });
+  const body = el("div", { class: "bern-popover-body" });
+  panel.append(body);
   B.bindAttr(panel, "aria-label", label);
   if (windowTheme) effect(() => {
     themeTick.get();
@@ -3721,7 +3779,7 @@ export function PopoverButton(p, ctx, { id, label, icon: glyph, prominence, font
   const clear = () => {
     owner?.dispose();
     owner = null;
-    panel.replaceChildren();
+    body.replaceChildren();
   };
   panel.addEventListener("beforetoggle", (event) => {
     if (disposed) return;
@@ -3731,11 +3789,12 @@ export function PopoverButton(p, ctx, { id, label, icon: glyph, prominence, font
     try {
       trigger.setAttribute("aria-expanded", showing ? "true" : "false");
       if (showing) {
+        syncPopoverHost(panel, trigger, { windowTheme });
         // Native toggle events can be coalesced across a close and reopen.
         // Mount once and release synchronously, not in the deferred toggle.
         if (!owner) {
           owner = new B.Scope(null);
-          untrack(() => B.within(owner, () => content(panel, ctx)));
+          untrack(() => B.within(owner, () => content(body, ctx)));
         }
         B.placePopover(panel, trigger, placement);
         panel.style.minWidth = `${Math.max(240, trigger.getBoundingClientRect().width)}px`;
@@ -3775,8 +3834,10 @@ export function PopoverButton(p, ctx, { id, label, icon: glyph, prominence, font
     disposed = true;
     if (panel.matches(":popover-open")) panel.hidePopover();
     clear();
+    panel.remove();
   });
-  const node = el("div", { class: "bern-popover-wrap" }, trigger, panel);
+  const node = el("div", { class: "bern-popover-wrap" }, trigger);
+  mountPopoverPanel(panel, node);
   B.mark(trigger, ctx, id);
   B.control(ctx, {
     target: () => B.target(ctx, id), role: "popover_button", label,

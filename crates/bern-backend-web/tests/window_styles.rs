@@ -557,7 +557,26 @@ fn nav_link_stretches_inside_leading_columns_and_stacks() {
     for expected in [
         ".bern-vstack > .bern-navlink {\n  align-self: stretch;\n  width: 100%;\n}",
         ".bern-layers > .bern-navlink {\n  justify-self: stretch;\n  width: 100%;\n}",
+        ".bern-layers > .bern-nav-page",
+        ".bern-button:not(.bern-button-fill) {\n  flex-shrink: 0;\n}",
     ] {
         assert!(css.contains(expected), "missing `{expected}` in bern.css");
+    }
+    assert!(
+        !css.contains(".bern-dropdown-wrap:has(> .bern-control-capsule) { width: 100%; }"),
+        "capsule dropdown wrap must not force width: 100% outside sized containers"
+    );
+
+    let features = include_str!("../templates/features.css");
+    for expected in [
+        "isolation: isolate;",
+        ".bern-popover-panel {\n  padding: 0;\n  overflow: hidden;\n}",
+        ".bern-popover-body {",
+        ".bern-popover-panel.bern-glass",
+    ] {
+        assert!(
+            features.contains(expected),
+            "missing `{expected}` in features.css"
+        );
     }
 }
