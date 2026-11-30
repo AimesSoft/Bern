@@ -1165,13 +1165,15 @@ struct Parent {
         // width (a button) at its leading edge, as on the other targets:
         // the control's style gives it that alignment only once it is on
         // screen. So does a window for its content.
+        bool rowDivider = IsHorizontal() && RoleOf(Unwrapped(element)) == L"bern-row-divider";
         if (auto framework = element.try_as<xaml::FrameworkElement>()) {
             bool stretching = crossH ? *crossH == xaml::HorizontalAlignment::Stretch : window;
             bool keepsH = crossH == xaml::HorizontalAlignment::Stretch && framework.HorizontalAlignment() != xaml::HorizontalAlignment::Stretch;
             bool keepsV = crossV == xaml::VerticalAlignment::Stretch && framework.VerticalAlignment() != xaml::VerticalAlignment::Stretch;
             if (stretching && !across && RoleOf(Unwrapped(element)) == L"bern-own-width") framework.HorizontalAlignment(xaml::HorizontalAlignment::Left);
             else if (crossH && (across || !keepsH)) framework.HorizontalAlignment(across ? xaml::HorizontalAlignment::Stretch : *crossH);
-            if (crossV && (down || !keepsV)) framework.VerticalAlignment(down ? xaml::VerticalAlignment::Stretch : *crossV);
+            if (rowDivider) framework.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+            else if (crossV && (down || !keepsV)) framework.VerticalAlignment(down ? xaml::VerticalAlignment::Stretch : *crossV);
         }
         // A horizontal rail holding something that fills its height fills
         // the height it is given, and a vertical one holding something that
@@ -1395,7 +1397,7 @@ inline std::wstring LightweightXaml(std::initializer_list<std::pair<wchar_t cons
     for (auto const& [key, value] : resources)
         entries += std::wstring(L"<StaticResource x:Key=\"") + key + L"\" ResourceKey=\"" + value + L"\" />";
     std::wstring themes;
-    for (auto theme : {L"Default", L"Light"}) themes += std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\">" + entries + L"</ResourceDictionary>";
+    for (auto theme : {L"Default", L"Dark", L"Light"}) themes += std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\">" + entries + L"</ResourceDictionary>";
     return LR"(<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><ResourceDictionary.ThemeDictionaries>)" +
         themes + L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary>";
 }
@@ -1734,8 +1736,13 @@ struct Win {
     /// stands on them. `barLook` counts their changes.
     std::vector<std::pair<uint64_t, std::string>> barAppearances;
     Cell<int> barLook{0};
-    /// Whether a unified window's title bar currently owns a page header.
+    /// Whether a unified window's title bar currently hosts a page header or
+    /// merged menu bar and therefore follows the appearance underneath it.
     Cell<bool> unifiedHasHeader{false};
+    /// Whether a unified window's title bar currently hosts page header
+    /// content or trailing tools and therefore uses WinUI 3's tall (48 DIP)
+    /// caption height rather than the compact standard (32 DIP) height.
+    Cell<bool> unifiedTall{false};
     /// The page header in the title bar opens with a text, which names the
     /// window in place of the title bar's own icon and title.
     Cell<bool> headerNames{false};

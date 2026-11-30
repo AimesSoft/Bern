@@ -6432,13 +6432,18 @@ inline void Divider(Parent const& p, Ctx const& ctx) {
         p.Add(line);
         return;
     }
-    if (p.IsHorizontal()) line.Width(1);
-    else {
+    if (p.IsHorizontal()) {
+        // A vertical separator stretches to its row's height without forcing
+        // the row itself to fill a parent column.
+        line.Width(1);
+        line.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+        SetRole(line, L"bern-row-divider");
+    } else {
         // A line across what holds it, in a column or a stack alike.
         line.Height(1);
         SetRole(line, L"bern-fill-width");
+        line.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     }
-    line.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     if (auto style = Styles::Themed(L"Border", {{L"Background", Keys::Divider}})) line.Style(style);
     Place(p, line);
 }

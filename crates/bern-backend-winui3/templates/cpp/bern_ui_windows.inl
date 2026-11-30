@@ -1850,13 +1850,14 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
 inline bool UnifiedHeader(Win const& win) { return win.titleBar && !win.owner && win.Def().unified; }
 
 /// The caption buttons as tall as the title bar, which is taller while it
-/// holds a page header.
+/// holds page header content or trailing tools, and standard (32 DIP) when
+/// it holds only the window title or a merged menu bar.
 inline void FitCaptionHeight(Win& win) {
     if (!win.window || !UnifiedHeader(win)) return;
     using winrt::Microsoft::UI::Windowing::TitleBarHeightOption;
     try {
         auto bar = win.window.AppWindow().TitleBar();
-        auto wanted = win.unifiedHasHeader.Peek() ? TitleBarHeightOption::Tall : TitleBarHeightOption::Standard;
+        auto wanted = win.unifiedTall.Peek() ? TitleBarHeightOption::Tall : TitleBarHeightOption::Standard;
         if (bar.PreferredHeightOption() != wanted) bar.PreferredHeightOption(wanted);
     } catch (winrt::hresult_error const&) {
     }
@@ -1899,7 +1900,16 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
         bool hasTrailing = !hidden && page->HasTools();
         Reactive::Untrack([&] {
             bool hasHeader = hasContent || hasTrailing || raw->unifiedMenuBar;
+            bool tall = hasContent || hasTrailing;
             bool shown = !covered && hasHeader;
+            double barHeight = tall ? 48.0 : kTitleBarButtonHeight;
+            bar.Resources().Insert(winrt::box_value(L"TitleBarExpandedHeight"), winrt::box_value(barHeight));
+            if (media::VisualTreeHelper::GetChildrenCount(bar) > 0) {
+                if (auto layoutRoot = media::VisualTreeHelper::GetChild(bar, 0).try_as<controls::Grid>()) {
+                    double wantedHeight = (shown || (covered && hasHeader)) ? barHeight : kTitleBarButtonHeight;
+                    if (layoutRoot.Height() != wantedHeight) layoutRoot.Height(wantedHeight);
+                }
+            }
             xaml::UIElement content = nullptr;
             if (shown) {
                 if (raw->unifiedMenuBar && raw->menuBar) {
@@ -1925,7 +1935,7 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
             xaml::UIElement trailing = shown && hasTrailing ? xaml::UIElement(tools) : nullptr;
             if (bar.Content() != content) bar.Content(content);
             if (bar.RightHeader() != trailing) bar.RightHeader(trailing);
-            double minHeight = covered && hasHeader ? 48.0 : 0.0;
+            double minHeight = covered && hasHeader ? barHeight : 0.0;
             if (bar.MinHeight() != minHeight) bar.MinHeight(minHeight);
             if (*refreshing != shown) {
                 *refreshing = shown;
@@ -1937,6 +1947,7 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
                 }
             }
             if (raw->unifiedHasHeader.Peek() != hasHeader) raw->unifiedHasHeader.Set(hasHeader);
+            if (raw->unifiedTall.Peek() != tall) raw->unifiedTall.Set(tall);
             FitCaptionHeight(*raw);
             // A text the header opens with (with no back button before it)
             // names the window.
@@ -2496,7 +2507,10 @@ inline std::string Open(std::string const& kindId) {
         controls::MenuBar menuBar;
         menuBar.HorizontalAlignment(xaml::HorizontalAlignment::Left);
         menuBar.VerticalAlignment(xaml::VerticalAlignment::Center);
+        menuBar.MinHeight(kTitleBarButtonHeight);
+        menuBar.Height(kTitleBarButtonHeight);
         menuBar.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+        titleBar.Resources().Insert(winrt::box_value(L"TitleBarExpandedHeight"), winrt::box_value(kTitleBarButtonHeight));
         win->menuBar = menuBar;
         win->unifiedMenuBar = true;
     } else if (hasMenuBar) {
@@ -3683,6 +3697,14 @@ struct Builder {
     std::vector<xaml::Input::KeyboardAccelerator>* accelerators = nullptr;
     std::map<std::string, controls::MenuBarItem> byRole;
 
+    void CompactItem(controls::MenuBarItem const& item) const {
+        if (win && win->unifiedMenuBar) {
+            item.Height(kTitleBarButtonHeight - 2.0);
+            item.Margin(xaml::Thickness{4, 1, 4, 1});
+            item.VerticalAlignment(xaml::VerticalAlignment::Center);
+        }
+    }
+
     void Menu(char const* role, winrt::hstring const& label, std::function<void(MenuBarArea::Menu&)> const& fill) {
         auto lang = Wide(bern::Text::PeekLanguage());
         if (role) {
@@ -3696,6 +3718,7 @@ struct Builder {
             controls::MenuBarItem item;
             item.Language(lang);
             item.Title(title);
+            CompactItem(item);
             MenuBarArea::Menu menu{item.Items(), win, accelerators, false};
             fill(menu);
             if (item.Items().Size() == 0) return;
@@ -3706,6 +3729,7 @@ struct Builder {
         controls::MenuBarItem item;
         item.Language(lang);
         item.Title(label);
+        CompactItem(item);
         MenuBarArea::Menu menu{item.Items(), win, accelerators, false};
         fill(menu);
         if (item.Items().Size() == 0) return;
