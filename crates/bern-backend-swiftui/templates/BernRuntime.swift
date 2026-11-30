@@ -1130,6 +1130,35 @@ private func bernPlatformRequest(
         DispatchQueue.main.async { MainActor.assumeIsolated { UIApplication.shared.open(url) } }
         return 0
         #endif
+    case "can_open_local_http", "open_local_http":
+        let raw = text(first, firstLength)
+        guard raw.hasPrefix("http://"),
+              !raw.contains("\\"),
+              !raw.contains("\0"),
+              let url = URL(string: raw),
+              url.scheme?.lowercased() == "http",
+              url.user == nil,
+              url.password == nil,
+              let host = url.host?.lowercased(),
+              host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+        else { return 1 }
+        if let port = url.port, !(1...65535).contains(port) { return 1 }
+        #if os(macOS)
+        guard NSWorkspace.shared.urlForApplication(toOpen: url) != nil else { return 1 }
+        if name == "open_local_http" {
+            DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+        }
+        return 0
+        #else
+        if name == "can_open_local_http" {
+            if Thread.isMainThread {
+                return MainActor.assumeIsolated { UIApplication.shared.canOpenURL(url) ? 0 : 1 }
+            }
+            return 0
+        }
+        DispatchQueue.main.async { MainActor.assumeIsolated { UIApplication.shared.open(url) } }
+        return 0
+        #endif
     case "system_fonts":
         let families = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
         var entries: [[String: Any]] = []

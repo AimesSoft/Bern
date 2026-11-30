@@ -4496,3 +4496,19 @@ pub fn app(app: modal_perf::Client, windows: AppWindows, #[session] draft: Draft
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&output);
 }
+
+#[test]
+fn runtime_handles_local_http_platform_requests() {
+    let runtime = include_str!("../templates/BernRuntime.swift");
+    for expected in [
+        r#"case "can_open_local_http", "open_local_http":"#,
+        r#"host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]""#,
+        r#"if name == "open_local_http""#,
+        r#"if name == "can_open_local_http""#,
+    ] {
+        assert!(
+            runtime.contains(expected),
+            "BernRuntime.swift should contain `{expected}`"
+        );
+    }
+}

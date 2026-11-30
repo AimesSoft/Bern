@@ -75,6 +75,8 @@ let status = web_ui::status();
 web_ui::set(None);
 ```
 
+Once running, the native app can open the local WebUI address in the system browser with `bern::platform::open_local_http(&format!("http://127.0.0.1:{port}/"))` (checking availability first with `bern::platform::can_open_local_http`).
+
 ## Build, run, and debug
 
 ```bash

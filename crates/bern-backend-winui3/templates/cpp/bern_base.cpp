@@ -1316,9 +1316,56 @@ static std::optional<std::string> EnumerateSystemFontsJson() {
     return json;
 }
 
-/// The engine's platform requests, from any of its threads: clipboard text and
-/// PNG images, DirectWrite system font enumeration, file reveal/open, and
-/// `make_default_opener`.
+static bool IsLoopbackHttpUrl(std::string_view url) {
+    for (char c : url) {
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (uc <= 0x20 || uc == 0x7f || c == '\\') return false;
+    }
+    if (!url.starts_with("http://")) return false;
+    auto rest = url.substr(7);
+    auto end = rest.find_first_of("/?#");
+    auto authority = (end == std::string_view::npos) ? rest : rest.substr(0, end);
+    if (authority.empty() || authority.find('@') != std::string_view::npos) return false;
+    std::string_view host;
+    std::string_view port;
+    if (authority.starts_with("[::1]")) {
+        host = authority.substr(0, 5);
+        port = authority.substr(5);
+    } else {
+        auto colon = authority.find(':');
+        if (colon == std::string_view::npos) {
+            host = authority;
+        } else {
+            host = authority.substr(0, colon);
+            port = authority.substr(colon);
+        }
+    }
+    auto isLocalhost = [](std::string_view h) {
+        if (h.size() != 9) return false;
+        constexpr std::string_view target = "localhost";
+        for (size_t i = 0; i < 9; ++i) {
+            unsigned char c = static_cast<unsigned char>(h[i]);
+            if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+            if (c != static_cast<unsigned char>(target[i])) return false;
+        }
+        return true;
+    };
+    if (host != "127.0.0.1" && host != "[::1]" && !isLocalhost(host)) return false;
+    if (port.empty()) return true;
+    if (port.size() < 2 || port[0] != ':') return false;
+    uint32_t value = 0;
+    for (size_t i = 1; i < port.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(port[i]);
+        if (c < '0' || c > '9') return false;
+        value = value * 10 + (c - '0');
+        if (value > 65535) return false;
+    }
+    return value >= 1;
+}
+
+/// The engine's platform requests, from any of its threads: HTTPS and loopback
+/// HTTP links, clipboard text and PNG images, DirectWrite system font
+/// enumeration, file reveal/open, and `make_default_opener`.
 static int32_t OnPlatformRequest(
     void*, uint8_t const* operation, size_t operationLen,
     uint8_t const* first, size_t firstLen, uint8_t const*, size_t,
@@ -1339,6 +1386,23 @@ static int32_t OnPlatformRequest(
         if (name == "can_open_https") return 0;
         // Run ShellExecuteExW on the UI STA thread so it never executes on an
         // uninitialized engine thread or stalls engine commands.
+        Post([url = std::wstring(Wide(text))] {
+            SHELLEXECUTEINFOW open{sizeof(open)};
+            open.fMask = SEE_MASK_FLAG_NO_UI;
+            open.lpVerb = L"open";
+            open.lpFile = url.c_str();
+            open.nShow = SW_SHOWNORMAL;
+            ShellExecuteExW(&open);
+        });
+        return 0;
+    }
+    if (name == "can_open_local_http" || name == "open_local_http") {
+        auto text = std::string(reinterpret_cast<char const*>(first), firstLen);
+        if (!IsLoopbackHttpUrl(text)) return 1;
+        DWORD length = 0;
+        AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, L"http", nullptr, nullptr, &length);
+        if (length <= 1) return 1;
+        if (name == "can_open_local_http") return 0;
         Post([url = std::wstring(Wide(text))] {
             SHELLEXECUTEINFOW open{sizeof(open)};
             open.fMask = SEE_MASK_FLAG_NO_UI;
