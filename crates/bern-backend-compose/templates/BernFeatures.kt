@@ -2386,8 +2386,8 @@ fun BernDrop(
 /// report their bounds; a fling comes to rest with the item nearest the
 /// anchor (the start or the center) at it, and `position` follows the item
 /// there.
-class BernScrollState(val horizontal: Boolean, val center: Boolean, val anchor: Float = 0f) {
-    val scroll = ScrollState(0)
+class BernScrollState(val horizontal: Boolean, val center: Boolean, val anchor: Float = 0f, initialScroll: Int = 0) {
+    val scroll = ScrollState(initialScroll)
     /// The visible area, in the window.
     var viewport by mutableStateOf(Rect.Zero)
     /// The scrolled content, which items are measured against.
@@ -2584,9 +2584,21 @@ fun BernScroll(
     anchor: Float = 0f,
     onBrowsing: ((Boolean) -> Unit)? = null,
     page: Long? = null,
+    restoreKey: String? = null,
     content: @Composable () -> Unit,
 ) {
-    val state = remember(horizontal, anchor) { BernScrollState(horizontal, snap == "center", anchor) }
+    val window = LocalBernWindow.current
+    val state = remember(horizontal, anchor) {
+        val initial = restoreKey?.takeIf { it.isNotEmpty() }?.let { window.scrollOffsets[it] } ?: 0
+        BernScrollState(horizontal, snap == "center", anchor, initial)
+    }
+    if (restoreKey != null) {
+        BernScrollRestoreEffect(
+            state = state.scroll,
+            restoreKey = restoreKey,
+            hasExternalScroll = { state.scrolling },
+        )
+    }
     val decay = rememberSplineBasedDecay<Float>()
     val fling = remember(state, decay) { BernSnapFling(state, decay) }
     val density = LocalDensity.current
@@ -4297,6 +4309,139 @@ fun rememberBernCenterScroll(at: Float): ScrollState {
         val port = snapshotFlow { state.viewportSize }.first { it > 0 }
         val middle = fraction * (most + port) - port / 2f
         state.scrollTo(middle.roundToInt().coerceIn(0, most))
+    }
+    return state
+}
+
+private class BernScrollRestoreHolder {
+    var activeKey: String = ""
+    var initialized: Boolean = false
+    var pendingTarget: Int? = null
+    var lastApplied: Int? = null
+    var applying: Boolean = false
+    var userInteracted: Boolean = false
+}
+
+/// Persists and restores `state`'s scroll offset along the scroll axis for
+/// non-empty `restoreKey` values within the enclosing window.
+@Composable
+internal fun BernScrollRestoreEffect(
+    state: ScrollState,
+    restoreKey: String,
+    hasExternalScroll: () -> Boolean = { false },
+) {
+    val window = LocalBernWindow.current
+    val holder = remember(state) { BernScrollRestoreHolder() }
+    val external by rememberUpdatedState(hasExternalScroll)
+
+    LaunchedEffect(state, restoreKey) {
+        if (!holder.initialized || holder.activeKey != restoreKey) {
+            if (holder.initialized && holder.activeKey.isNotEmpty() && holder.pendingTarget == null) {
+                window.scrollOffsets[holder.activeKey] = state.value.coerceAtLeast(0)
+            }
+            val hadKey = holder.initialized && holder.activeKey.isNotEmpty()
+            holder.initialized = true
+            holder.activeKey = restoreKey
+            holder.userInteracted = false
+            holder.lastApplied = null
+            val saved = if (restoreKey.isNotEmpty()) window.scrollOffsets[restoreKey] else null
+            holder.pendingTarget = when {
+                saved != null -> saved.coerceAtLeast(0)
+                hadKey && restoreKey.isNotEmpty() -> 0
+                else -> null
+            }
+        }
+        if (holder.pendingTarget == null) return@LaunchedEffect
+        snapshotFlow { state.maxValue }.collect { max ->
+            val target = holder.pendingTarget ?: return@collect
+            if (holder.userInteracted || max == Int.MAX_VALUE) return@collect
+            if (target <= 0) {
+                holder.applying = true
+                try {
+                    state.scrollTo(0)
+                } finally {
+                    holder.applying = false
+                }
+                holder.pendingTarget = null
+                holder.lastApplied = null
+                return@collect
+            }
+            if (max <= 0) return@collect
+            val clamped = target.coerceAtMost(max)
+            holder.lastApplied = clamped
+            holder.applying = true
+            try {
+                state.scrollTo(clamped)
+            } finally {
+                holder.applying = false
+            }
+            if (max >= target) {
+                holder.pendingTarget = null
+                holder.lastApplied = null
+            }
+        }
+    }
+
+    LaunchedEffect(state) {
+        snapshotFlow { Triple(state.value, state.isScrollInProgress, external()) }
+            .collect { (value, inProgress, ext) ->
+                if (holder.applying) return@collect
+                val currentKey = holder.activeKey
+                if (currentKey.isEmpty()) return@collect
+                if (holder.pendingTarget != null) {
+                    val last = holder.lastApplied
+                    val userMoved = (inProgress && !ext) ||
+                        (last != null && kotlin.math.abs(value - last) > 2 && (value > 1 || last > 2))
+                    if (userMoved) {
+                        holder.userInteracted = true
+                        holder.pendingTarget = null
+                        holder.lastApplied = null
+                        window.scrollOffsets[currentKey] = value.coerceAtLeast(0)
+                    }
+                } else {
+                    window.scrollOffsets[currentKey] = value.coerceAtLeast(0)
+                }
+            }
+    }
+
+    androidx.compose.runtime.DisposableEffect(state) {
+        onDispose {
+            if (holder.activeKey.isNotEmpty() && holder.pendingTarget == null) {
+                window.scrollOffsets[holder.activeKey] = state.value.coerceAtLeast(0)
+            }
+        }
+    }
+}
+
+/// A scroll state that persists and restores its offset under `restoreKey`
+/// within the enclosing window, falling back to `openAt` or `openCenter` when
+/// no saved offset exists yet.
+@Composable
+fun rememberBernRestoredScroll(
+    restoreKey: String,
+    openAt: Float? = null,
+    openCenter: Float? = null,
+): ScrollState {
+    val window = LocalBernWindow.current
+    val initial = remember { if (restoreKey.isNotEmpty()) window.scrollOffsets[restoreKey] ?: 0 else 0 }
+    val hasInitialSaved = remember { restoreKey.isNotEmpty() && window.scrollOffsets.containsKey(restoreKey) }
+    val state = rememberScrollState(initial = initial)
+    BernScrollRestoreEffect(state = state, restoreKey = restoreKey)
+    if (!hasInitialSaved) {
+        if (openAt != null) {
+            LaunchedEffect(Unit) {
+                val most = snapshotFlow { state.maxValue }.first { it in 1 until Int.MAX_VALUE }
+                state.scrollTo((openAt.coerceIn(0f, 1f) * most).roundToInt())
+            }
+        } else if (openCenter != null) {
+            val fraction = remember { openCenter.coerceIn(0f, 1f) }
+            LaunchedEffect(Unit) {
+                val most = snapshotFlow { state.maxValue }.first { it in 1 until Int.MAX_VALUE }
+                val port = snapshotFlow { state.viewportSize }.first { it > 0 }
+                val middle = fraction * (most + port) - port / 2f
+                state.scrollTo(middle.roundToInt().coerceIn(0, most))
+            }
+        }
     }
     return state
 }

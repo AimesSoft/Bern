@@ -142,6 +142,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "page",
             "wheel",
             "drag_scroll",
+            "restore_key",
         ],
     ),
     ("Spacer", &[]),
@@ -3168,6 +3169,10 @@ pub fn app() -> b::AppDef {{
                     Some(expr) => self.condition(expr),
                     None => "false".into(),
                 };
+                let restore_key = match element.expr("restore_key") {
+                    Some(expr) => format!("Some(rt::key_text(&{}))", self.expr(expr, at)),
+                    None => "None".into(),
+                };
                 if snap == "None"
                     && position.is_none()
                     && open_at == "None"
@@ -3176,6 +3181,7 @@ pub fn app() -> b::AppDef {{
                     && page == "None"
                     && !cross_wheel
                     && element.prop("drag_scroll").is_none()
+                    && restore_key == "None"
                 {
                     // What follows scrolling inside measures itself against
                     // the view.
@@ -3186,7 +3192,7 @@ pub fn app() -> b::AppDef {{
                 } else {
                     // The rows of the first lists inside are its items.
                     format!(
-                        "{{ let items = b::scroll_key(c, {path}); let content = {{ let c = &c.in_scroll(Some(items.clone())).within_scroll(items, {horizontal}); {children} }}; b::scroll_view(c, {path}, b::ScrollProps {{ horizontal: {horizontal}, snap: b::Snap::{snap}, position: {}, open_at: {open_at}, open_center: {open_center}, arrival: {arrival}, anchor: {anchor}, browsing: {browsing}, page: {page}, cross_wheel: {cross_wheel}, drag_scroll: {drag_scroll} }}, content) }}",
+                        "{{ let items = b::scroll_key(c, {path}); let content = {{ let c = &c.in_scroll(Some(items.clone())).within_scroll(items, {horizontal}); {children} }}; b::scroll_view(c, {path}, b::ScrollProps {{ horizontal: {horizontal}, snap: b::Snap::{snap}, position: {}, open_at: {open_at}, open_center: {open_center}, arrival: {arrival}, anchor: {anchor}, browsing: {browsing}, page: {page}, cross_wheel: {cross_wheel}, drag_scroll: {drag_scroll}, restore_key: {restore_key} }}, content) }}",
                         match position {
                             Some(field) => format!(
                                 "Some({})",

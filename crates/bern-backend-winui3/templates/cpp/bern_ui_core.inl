@@ -1608,6 +1608,8 @@ struct Win {
     uint64_t generation = 0;
     std::string id;
     std::unordered_map<int, std::vector<Cell<Value>>> cells;
+    /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`.
+    std::unordered_map<std::string, double> scrollOffsets;
     HWND hwnd = nullptr;
     controls::Grid root{nullptr};
     /// The failure bar: an InfoBar in WinUI 3, a plain bar in the system XAML.

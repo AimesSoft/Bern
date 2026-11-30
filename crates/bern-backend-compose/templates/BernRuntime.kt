@@ -633,6 +633,8 @@ class BernWindowContext(
     /// The close confirmation shown as this window's dialog. While it is
     /// pending, the window's controls are blocked for every entry.
     var pendingClose by mutableStateOf<BernPendingClose?>(null)
+    /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`.
+    val scrollOffsets: MutableMap<String, Int> = HashMap()
     /// Whether the window had no input for its `idle_after` seconds.
     val fullscreen = true
     var idle by mutableStateOf(false)

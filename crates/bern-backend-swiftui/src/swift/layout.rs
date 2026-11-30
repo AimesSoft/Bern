@@ -643,6 +643,13 @@ impl Generator<'_> {
         let position = self.field(element, "position");
         let browsing = self.field(element, "browsing");
         let page = self.field(element, "page");
+        let restore_key = element.expr("restore_key").map(|expr| {
+            if expr.ty == Type::Text {
+                self.expr(expr)
+            } else {
+                format!("String(describing: {})", self.expr(expr))
+            }
+        });
         let wheel_cross = horizontal && element.keyword("wheel") == Some("cross");
         let drag_scroll = element.expr("drag_scroll").filter(|expr| {
             !matches!(
@@ -659,6 +666,9 @@ impl Generator<'_> {
             .keyword("appear")
             .and_then(|_| self.transition_line(element, true));
         out.open(format!("SwiftUI.ScrollView({axis}) {{"));
+        if restore_key.is_some() {
+            out.open("SwiftUI.Group {");
+        }
         if browsing.is_some() {
             // A background inside the content can find its nearest native
             // scroll ancestor, including in nested scroll views. Group adds
@@ -746,7 +756,17 @@ impl Generator<'_> {
             out.close("}");
             out.line(".bernScrollBrowsingContent()");
         }
+        if restore_key.is_some() {
+            out.close("}");
+            out.line(".bernScrollRestoreContent()");
+        }
         out.close("}");
+        if let Some(key) = &restore_key {
+            out.line(format!(
+                ".bernScrollRestore({key}, axis: {axis}, hasPosition: {})",
+                position.is_some()
+            ));
+        }
         if let Some(drag) = drag_scroll {
             out.line(format!(
                 ".bernScrollDrag({}, axis: {axis})",

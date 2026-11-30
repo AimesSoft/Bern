@@ -602,6 +602,8 @@ final class BernWindowContext {
     /// the previous binding so SwiftUI cannot reopen it after dismissal.
     @ObservationIgnored var popoverOwner: UUID?
     @ObservationIgnored var dismissPopover: (() -> Void)?
+    /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`.
+    @ObservationIgnored var scrollOffsets: [String: Double] = [:]
     /// The window's declared close check, set by the generated window root.
     @ObservationIgnored var closeCheck: BernCloseCheck? {
         didSet { closeCheckChanged() }

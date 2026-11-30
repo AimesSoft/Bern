@@ -3543,15 +3543,161 @@ export function Divider(p) {
   p.append(el("hr", { class: "bern-divider" }));
 }
 
-export function ScrollView(p, ctx, { axis, hideIndicators, mouseIndicators, openAt, openCenter }, children) {
+const fallbackScrollOffsets = new Map();
+
+export function ScrollView(p, ctx, { axis, hideIndicators, mouseIndicators, openAt, openCenter, restoreKey }, children) {
   // A scroll view takes the room it gets, as on the native targets.
+  const horizontal = axis === "horizontal";
   const node = el("div", { class: `bern-scroll bern-scroll-${axis ?? "vertical"} bern-fill-width bern-fill-height` });
   if (hideIndicators) node.classList.add("bern-scroll-indicators-hidden");
   if (mouseIndicators) followPointer(node);
   children(node, ctx);
   p.append(node);
-  if (openAt !== undefined) openScroll(node, axis === "horizontal", openAt);
-  if (openCenter !== undefined) centerScroll(node, axis === "horizontal", openCenter);
+  const restored = restoreKey !== undefined ? restoreScroll(node, ctx, horizontal, restoreKey) : false;
+  if (!restored) {
+    if (openAt !== undefined) openScroll(node, horizontal, openAt);
+    if (openCenter !== undefined) centerScroll(node, horizontal, openCenter);
+  }
+}
+
+/// Persists and restores the scroll offset along the scroll axis for non-empty
+/// keys within the enclosing window. Returns `true` when the initial key
+/// already has a saved offset.
+export function restoreScroll(node, ctx, horizontal, restoreKey) {
+  const store = ctx?.win ? (ctx.win.scrollOffsets ??= new Map()) : fallbackScrollOffsets;
+  const readKey = () => String((typeof restoreKey === "function" ? restoreKey() : restoreKey) ?? "");
+  const getOffset = () => Math.max(0, horizontal ? (node.scrollLeft ?? 0) : (node.scrollTop ?? 0));
+  const getMax = () => Math.max(0, horizontal
+    ? ((node.scrollWidth ?? 0) - (node.clientWidth ?? 0))
+    : ((node.scrollHeight ?? 0) - (node.clientHeight ?? 0)));
+  const getPort = () => (horizontal ? (node.clientWidth ?? 0) : (node.clientHeight ?? 0));
+  const saveOffset = (key, value) => {
+    if (!key || !Number.isFinite(value)) return;
+    store.set(key, Math.max(0, value));
+  };
+
+  const initialKey = untrack(readKey);
+  const hasInitialSaved = initialKey !== "" && store.has(initialKey);
+
+  let activeKey = "";
+  let initialized = false;
+  let pendingTarget = null;
+  let lastApplied = null;
+  let applying = false;
+  let userInteracted = false;
+  let live = true;
+
+  const setOffset = (value) => {
+    applying = true;
+    if (horizontal) node.scrollLeft = value;
+    else node.scrollTop = value;
+    applying = false;
+  };
+
+  const applyPending = () => {
+    if (!live || pendingTarget === null || userInteracted) return;
+    if (getPort() <= 0) return;
+    const target = pendingTarget;
+    if (target <= 0) {
+      setOffset(0);
+      pendingTarget = null;
+      lastApplied = null;
+      return;
+    }
+    const max = getMax();
+    if (max <= 0) return;
+    const clamped = Math.min(target, max);
+    lastApplied = clamped;
+    setOffset(clamped);
+    if (max >= target - 0.5) {
+      pendingTarget = null;
+      lastApplied = null;
+    }
+  };
+
+  const cancelPending = () => {
+    if (!live || pendingTarget === null) return;
+    userInteracted = true;
+    pendingTarget = null;
+    lastApplied = null;
+  };
+
+  const onScroll = () => {
+    if (!live || applying || activeKey === "") return;
+    const now = getOffset();
+    if (pendingTarget !== null) {
+      const diverged = lastApplied !== null && Math.abs(now - lastApplied) > 2 && (now > 1 || lastApplied > 2);
+      if (userInteracted || diverged) {
+        userInteracted = true;
+        pendingTarget = null;
+        lastApplied = null;
+        saveOffset(activeKey, now);
+      }
+      return;
+    }
+    saveOffset(activeKey, now);
+  };
+
+  node.addEventListener("scroll", onScroll, { passive: true });
+  node.addEventListener("wheel", cancelPending, { passive: true });
+  node.addEventListener("touchmove", cancelPending, { passive: true });
+
+  const resize = typeof ResizeObserver === "function" ? new ResizeObserver(applyPending) : null;
+  if (resize) {
+    resize.observe(node);
+    for (const child of node.children) resize.observe(child);
+  }
+  const mutation = typeof MutationObserver === "function"
+    ? new MutationObserver(() => {
+      if (resize) {
+        for (const child of node.children) resize.observe(child);
+      }
+      applyPending();
+    })
+    : null;
+  mutation?.observe(node, { childList: true, subtree: true });
+
+  effect(() => {
+    const nextKey = readKey();
+    untrack(() => {
+      if (!live) return;
+      if (initialized && nextKey === activeKey) return;
+      if (initialized && activeKey !== "" && pendingTarget === null) {
+        saveOffset(activeKey, getOffset());
+      }
+      const hadKey = initialized && activeKey !== "";
+      initialized = true;
+      activeKey = nextKey;
+      userInteracted = false;
+      lastApplied = null;
+      if (nextKey !== "") {
+        if (store.has(nextKey)) {
+          pendingTarget = Math.max(0, Number(store.get(nextKey)) || 0);
+        } else if (hadKey) {
+          pendingTarget = 0;
+        } else {
+          pendingTarget = null;
+        }
+        applyPending();
+      } else {
+        pendingTarget = null;
+      }
+    });
+  });
+
+  onCleanup(() => {
+    if (live && activeKey !== "" && pendingTarget === null) {
+      saveOffset(activeKey, getOffset());
+    }
+    live = false;
+    node.removeEventListener("scroll", onScroll);
+    node.removeEventListener("wheel", cancelPending);
+    node.removeEventListener("touchmove", cancelPending);
+    resize?.disconnect();
+    mutation?.disconnect();
+  });
+
+  return hasInitialSaved;
 }
 
 /// The scroll bar follows the device in use: a mouse shows it, touch and

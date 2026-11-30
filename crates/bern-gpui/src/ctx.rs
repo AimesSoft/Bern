@@ -9,6 +9,7 @@ use crate::session::Control;
 use crate::theme::Theme;
 use gpui::Rgba;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// A draft field of the window's sessions: the session's index in the
@@ -115,6 +116,10 @@ pub(crate) struct Win {
     pub(crate) allow_close: Cell<bool>,
     /// Last reported platform window facts, to avoid redundant FFI calls.
     pub(crate) last_facts: Cell<Option<crate::native::WindowFacts>>,
+    /// Render frame counter used to detect unmounted/remounted scroll views.
+    pub(crate) frame_seq: Cell<u64>,
+    /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`.
+    pub(crate) scroll_offsets: RefCell<HashMap<String, f32>>,
 }
 
 impl Win {
@@ -153,6 +158,8 @@ impl Win {
             pending_close: RefCell::new(None),
             allow_close: Cell::new(false),
             last_facts: Cell::new(None),
+            frame_seq: Cell::new(0),
+            scroll_offsets: RefCell::new(HashMap::new()),
         })
     }
 

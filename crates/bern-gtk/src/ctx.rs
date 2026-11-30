@@ -8,7 +8,12 @@ use crate::windows::Win;
 use crate::{Get, host};
 use gtk::prelude::*;
 use std::cell::{Cell as StdCell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
+
+thread_local! {
+    static FALLBACK_SCROLL_OFFSETS: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
+}
 
 /// A writable session field bound to a control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +213,28 @@ impl Ctx {
 
     pub(crate) fn scroll(&self) -> Option<&Rc<crate::features::ScrollScope>> {
         self.0.scroll.as_ref()
+    }
+
+    pub(crate) fn scroll_offset(&self, key: &str) -> Option<f64> {
+        if let Some(win) = &self.0.win {
+            win.scroll_offsets.borrow().get(key).copied()
+        } else {
+            FALLBACK_SCROLL_OFFSETS.with(|map| map.borrow().get(key).copied())
+        }
+    }
+
+    pub(crate) fn set_scroll_offset(&self, key: String, offset: f64) {
+        if key.is_empty() || !offset.is_finite() {
+            return;
+        }
+        let clamped = offset.max(0.0);
+        if let Some(win) = &self.0.win {
+            win.scroll_offsets.borrow_mut().insert(key, clamped);
+        } else {
+            FALLBACK_SCROLL_OFFSETS.with(|map| {
+                map.borrow_mut().insert(key, clamped);
+            });
+        }
     }
 
     /// The content of a modal as tall as its content.

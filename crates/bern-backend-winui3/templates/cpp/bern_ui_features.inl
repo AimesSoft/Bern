@@ -134,6 +134,8 @@ struct ScrollProps {
     bool crossWheel = false;
     /// `drag_scroll`: let desktop left-button pointer dragging scroll content.
     Get dragScroll;
+    /// `restore_key`: persist and restore the scroll offset along the scroll axis.
+    Get restoreKey;
 };
 
 struct ScrollSpan {
@@ -1192,7 +1194,162 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
     inner.scroll = scroll;
     children(Parent::Of(panel), inner);
     p.Add(scroller);
-    if (props.openAt) {
+    bool hasInitialSavedRestore = false;
+    if (props.restoreKey) {
+        static std::unordered_map<std::string, double> fallbackScrollOffsets;
+        auto win = ctx.win;
+        std::weak_ptr<bool> winAlive = win ? std::weak_ptr<bool>(win->life) : std::weak_ptr<bool>();
+        auto loadSaved = [win, winAlive](std::string const& key) -> std::optional<double> {
+            std::unordered_map<std::string, double> const* store = nullptr;
+            if (win) {
+                if (winAlive.expired()) return std::nullopt;
+                store = &win->scrollOffsets;
+            } else {
+                store = &fallbackScrollOffsets;
+            }
+            auto it = store->find(key);
+            if (it == store->end()) return std::nullopt;
+            return it->second;
+        };
+        auto saveOffset = [win, winAlive](std::string const& key, double offset) {
+            if (key.empty() || !std::isfinite(offset)) return;
+            std::unordered_map<std::string, double>* store = nullptr;
+            if (win) {
+                if (winAlive.expired()) return;
+                store = &win->scrollOffsets;
+            } else {
+                store = &fallbackScrollOffsets;
+            }
+            (*store)[key] = (std::max)(0.0, offset);
+        };
+        std::string initialKey = R::KeyText(Reactive::Untrack([&] { return props.restoreKey(ctx); }));
+        if (!initialKey.empty() && loadSaved(initialKey).has_value()) {
+            hasInitialSavedRestore = true;
+        }
+        struct RestoreState {
+            std::string activeKey;
+            bool initialized = false;
+            std::optional<double> pendingTarget;
+            std::optional<double> lastApplied;
+            bool applying = false;
+            bool userInteracted = false;
+            bool live = true;
+            winrt::event_token layoutToken{};
+            winrt::event_token viewToken{};
+        };
+        auto restore = std::make_shared<RestoreState>();
+        auto weak = winrt::make_weak(scroller);
+        auto currentOffset = [horizontal](controls::ScrollViewer const& viewer) -> double {
+            return (std::max)(0.0, horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset());
+        };
+        auto applyPending = [restore, scroll, horizontal](controls::ScrollViewer const& viewer) {
+            if (!restore->live || !restore->pendingTarget || restore->userInteracted) return;
+            double port = horizontal ? viewer.ViewportWidth() : viewer.ViewportHeight();
+            if (port <= 0.0) return;
+            double target = *restore->pendingTarget;
+            if (target <= 0.0) {
+                restore->applying = true;
+                scroll->byCode = true;
+                if (horizontal) viewer.ChangeView(0.0, nullptr, nullptr, true);
+                else viewer.ChangeView(nullptr, 0.0, nullptr, true);
+                restore->applying = false;
+                restore->pendingTarget.reset();
+                restore->lastApplied.reset();
+                return;
+            }
+            double room = (std::max)(0.0, horizontal ? viewer.ScrollableWidth() : viewer.ScrollableHeight());
+            if (room <= 0.0) return;
+            double clamped = (std::min)(target, room);
+            restore->applying = true;
+            restore->lastApplied = clamped;
+            scroll->byCode = true;
+            if (horizontal) viewer.ChangeView(clamped, nullptr, nullptr, true);
+            else viewer.ChangeView(nullptr, clamped, nullptr, true);
+            restore->applying = false;
+            if (room >= target - 0.5) {
+                restore->pendingTarget.reset();
+                restore->lastApplied.reset();
+            }
+        };
+        restore->layoutToken = scroller.LayoutUpdated([weak, restore, applyPending](auto&&, auto&&) {
+            if (!restore->live || !restore->pendingTarget) return;
+            if (auto viewer = weak.get()) applyPending(viewer);
+        });
+        restore->viewToken = scroller.ViewChanged([weak, restore, scroll, currentOffset, saveOffset](auto&&, controls::ScrollViewerViewChangedEventArgs const& args) {
+            if (!restore->live || restore->applying || restore->activeKey.empty()) return;
+            auto viewer = weak.get();
+            if (!viewer) return;
+            double now = currentOffset(viewer);
+            if (restore->pendingTarget) {
+                bool userMoved = scroll->dragging || (args.IsIntermediate() && !scroll->byCode);
+                if (!userMoved && restore->lastApplied && std::abs(now - *restore->lastApplied) > 2.0 && (now > 1.0 || *restore->lastApplied > 2.0)) {
+                    userMoved = true;
+                }
+                if (userMoved) {
+                    restore->userInteracted = true;
+                    restore->pendingTarget.reset();
+                    restore->lastApplied.reset();
+                    saveOffset(restore->activeKey, now);
+                }
+                return;
+            }
+            saveOffset(restore->activeKey, now);
+        });
+        auto wheelCancel = xaml::Input::PointerEventHandler([restore](IInspectable const&, xaml::Input::PointerRoutedEventArgs const&) {
+            if (!restore->live || !restore->pendingTarget) return;
+            restore->userInteracted = true;
+            restore->pendingTarget.reset();
+            restore->lastApplied.reset();
+        });
+        scroller.AddHandler(xaml::UIElement::PointerWheelChangedEvent(), winrt::box_value(wheelCancel), true);
+        auto getKey = props.restoreKey;
+        Reactive::Run([ctx, getKey, restore, weak, currentOffset, loadSaved, saveOffset, applyPending] {
+            std::string nextKey = R::KeyText(getKey(ctx));
+            Reactive::Untrack([&] {
+                if (!restore->live) return 0;
+                if (restore->initialized && nextKey == restore->activeKey) return 0;
+                if (restore->initialized && !restore->activeKey.empty() && !restore->pendingTarget) {
+                    if (auto viewer = weak.get()) saveOffset(restore->activeKey, currentOffset(viewer));
+                }
+                bool hadKey = restore->initialized && !restore->activeKey.empty();
+                restore->initialized = true;
+                restore->activeKey = nextKey;
+                restore->userInteracted = false;
+                restore->lastApplied.reset();
+                if (!nextKey.empty()) {
+                    if (auto saved = loadSaved(nextKey)) {
+                        restore->pendingTarget = (std::max)(0.0, *saved);
+                    } else if (hadKey) {
+                        restore->pendingTarget = 0.0;
+                    } else {
+                        restore->pendingTarget.reset();
+                    }
+                    if (auto viewer = weak.get()) applyPending(viewer);
+                } else {
+                    restore->pendingTarget.reset();
+                }
+                return 0;
+            });
+        });
+        Reactive::OnCleanup([weak, restore, currentOffset, saveOffset, wheelCancel] {
+            if (restore->live && !restore->activeKey.empty() && !restore->pendingTarget) {
+                if (auto viewer = weak.get()) saveOffset(restore->activeKey, currentOffset(viewer));
+            }
+            restore->live = false;
+            if (auto viewer = weak.get()) {
+                if (restore->layoutToken.value) {
+                    viewer.LayoutUpdated(restore->layoutToken);
+                    restore->layoutToken = {};
+                }
+                if (restore->viewToken.value) {
+                    viewer.ViewChanged(restore->viewToken);
+                    restore->viewToken = {};
+                }
+                viewer.RemoveHandler(xaml::UIElement::PointerWheelChangedEvent(), winrt::box_value(wheelCancel));
+            }
+        });
+    }
+    if (props.openAt && !hasInitialSavedRestore) {
         // Once it first knows how far it scrolls, it stands at that
         // fraction of it, then disconnects its layout listener.
         double at = (std::clamp)(*props.openAt, 0.0, 1.0);
@@ -1216,7 +1373,7 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
                 if (auto viewer = weak.get()) viewer.LayoutUpdated(*token);
         });
     }
-    if (props.openCenter.Given()) {
+    if (props.openCenter.Given() && !hasInitialSavedRestore) {
         // Read once, untracked: the view opens there and then scrolls freely.
         double at = (std::clamp)(Reactive::Untrack([&] { return props.openCenter.Now(ctx); }), 0.0, 1.0);
         auto opened = std::make_shared<bool>(false);

@@ -3803,6 +3803,18 @@ extension View {
         modifier(BernScrollBrowsingContent())
     }
 
+    /// Persists and restores the scroll offset along `axis` for non-empty `key`
+    /// across mounts and key switches within the enclosing window.
+    func bernScrollRestore(_ key: String, axis: Axis, hasPosition: Bool) -> some View {
+        modifier(BernScrollRestore(key: key, axis: axis, hasPosition: hasPosition))
+    }
+
+    /// Placed inside the scroll content so native AppKit/UIKit scroll views can
+    /// attach directly to the enclosing scroll view.
+    func bernScrollRestoreContent() -> some View {
+        modifier(BernScrollRestoreContent())
+    }
+
     /// Coordinates paging, cross-axis mouse wheel, and desktop pointer-drag
     /// scrolling for one scroll view.
     func bernScrollInteraction(axis: Axis, hasSnap: Bool, hasPosition: Bool, hasBrowsing: Bool) -> some View {
@@ -4436,6 +4448,15 @@ struct BernOpenCenter<Content: View>: View {
     let at: Double
     let horizontal: Bool
     @ViewBuilder let content: () -> Content
+    #if !os(watchOS)
+    @Environment(\.bernScrollRestore) private var restoreSession
+    #endif
+
+    init(at: Double, horizontal: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.at = at
+        self.horizontal = horizontal
+        self.content = content
+    }
 
     var body: some View {
         #if os(watchOS)
@@ -4445,8 +4466,12 @@ struct BernOpenCenter<Content: View>: View {
                     x: horizontal ? min(max(at, 0), 1) : 0.5,
                     y: horizontal ? 0.5 : min(max(at, 0), 1)))
         #else
-        content()
-            .background(BernOpenCenterProbe(at: min(max(at, 0), 1), horizontal: horizontal))
+        if restoreSession?.hasSavedTarget == true {
+            content()
+        } else {
+            content()
+                .background(BernOpenCenterProbe(at: min(max(at, 0), 1), horizontal: horizontal))
+        }
         #endif
     }
 }
@@ -5905,6 +5930,742 @@ private struct BernKeyedNudge<Key: Equatable>: ViewModifier {
             }
     }
 }
+
+// MARK: - Scroll offset restoration
+
+@MainActor
+private var bernFallbackScrollOffsets: [String: Double] = [:]
+
+@MainActor
+private func bernLoadScrollOffset(_ key: String, window: BernWindowContext?) -> Double? {
+    if let window {
+        return window.scrollOffsets[key]
+    }
+    return bernFallbackScrollOffsets[key]
+}
+
+@MainActor
+private func bernSaveScrollOffset(_ key: String, offset: Double, window: BernWindowContext?) {
+    guard !key.isEmpty, offset.isFinite else { return }
+    let clamped = max(0, offset)
+    if let window {
+        window.scrollOffsets[key] = clamped
+    } else {
+        bernFallbackScrollOffsets[key] = clamped
+    }
+}
+
+#if os(watchOS)
+private struct BernWatchScrollMetrics: Equatable, Sendable {
+    let offset: Double
+    let maxOffset: Double
+    let viewLength: Double
+}
+
+private struct BernScrollRestore: ViewModifier {
+    let key: String
+    let axis: Axis
+    let hasPosition: Bool
+    @Environment(BernWindowContext.self) private var window: BernWindowContext?
+    @State private var scrollPosition = ScrollPosition(edge: .top)
+    @State private var activeKey = ""
+    @State private var initialized = false
+    @State private var pendingTarget: Double?
+    @State private var lastApplied: Double?
+    @State private var userInteracting = false
+    @State private var lastOffset: Double = 0
+
+    func body(content: Content) -> some View {
+        let horizontal = axis == .horizontal
+        let base = content
+            .onScrollPhaseChange { _, phase in
+                let byHand = phase == .tracking || phase == .interacting || phase == .decelerating
+                userInteracting = byHand
+                if byHand, pendingTarget != nil {
+                    pendingTarget = nil
+                    lastApplied = nil
+                }
+            }
+            .onScrollGeometryChange(for: BernWatchScrollMetrics.self) { geometry in
+                let offset = horizontal
+                    ? geometry.contentOffset.x + geometry.contentInsets.leading
+                    : geometry.contentOffset.y + geometry.contentInsets.top
+                let contentLen = horizontal ? geometry.contentSize.width : geometry.contentSize.height
+                let viewLen = horizontal ? geometry.containerSize.width : geometry.containerSize.height
+                let maxOffset = max(0, contentLen - viewLen)
+                return BernWatchScrollMetrics(offset: max(0, offset), maxOffset: maxOffset, viewLength: viewLen)
+            } action: { _, metrics in
+                lastOffset = metrics.offset
+                if let target = pendingTarget {
+                    if userInteracting {
+                        pendingTarget = nil
+                        lastApplied = nil
+                        if !activeKey.isEmpty {
+                            bernSaveScrollOffset(activeKey, offset: metrics.offset, window: window)
+                        }
+                    } else {
+                        applyPending(target: target, metrics: metrics, horizontal: horizontal)
+                    }
+                } else if !activeKey.isEmpty {
+                    bernSaveScrollOffset(activeKey, offset: metrics.offset, window: window)
+                }
+            }
+            .onAppear { switchKey(to: key) }
+            .onChange(of: key) { _, next in switchKey(to: next) }
+            .onDisappear {
+                if !activeKey.isEmpty, pendingTarget == nil {
+                    bernSaveScrollOffset(activeKey, offset: lastOffset, window: window)
+                }
+            }
+        if hasPosition {
+            base
+        } else {
+            base.scrollPosition($scrollPosition)
+        }
+    }
+
+    private func switchKey(to next: String) {
+        if initialized, next == activeKey { return }
+        if initialized, !activeKey.isEmpty, pendingTarget == nil {
+            bernSaveScrollOffset(activeKey, offset: lastOffset, window: window)
+        }
+        let hadKey = initialized && !activeKey.isEmpty
+        initialized = true
+        activeKey = next
+        userInteracting = false
+        lastApplied = nil
+        if !next.isEmpty {
+            if let saved = bernLoadScrollOffset(next, window: window) {
+                pendingTarget = max(0, saved)
+            } else if hadKey {
+                pendingTarget = 0
+            } else {
+                pendingTarget = nil
+            }
+        } else {
+            pendingTarget = nil
+        }
+    }
+
+    private func applyPending(target: Double, metrics: BernWatchScrollMetrics, horizontal: Bool) {
+        guard !hasPosition, metrics.viewLength > 0 else { return }
+        if target <= 0 {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                if horizontal { scrollPosition.scrollTo(x: 0) } else { scrollPosition.scrollTo(y: 0) }
+            }
+            pendingTarget = nil
+            lastApplied = nil
+            return
+        }
+        guard metrics.maxOffset > 0 else { return }
+        let clamped = min(target, metrics.maxOffset)
+        if lastApplied != clamped {
+            lastApplied = clamped
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                if horizontal { scrollPosition.scrollTo(x: clamped) } else { scrollPosition.scrollTo(y: clamped) }
+            }
+        }
+        if metrics.maxOffset >= target - 0.5 && abs(metrics.offset - clamped) <= 2.0 {
+            pendingTarget = nil
+            lastApplied = nil
+        }
+    }
+}
+
+private struct BernScrollRestoreContent: ViewModifier {
+    func body(content: Content) -> some View { content }
+}
+#else
+#if os(macOS)
+private typealias BernRestoreScrollView = NSScrollView
+#else
+private typealias BernRestoreScrollView = UIScrollView
+#endif
+
+private struct BernScrollRestoreKey: EnvironmentKey {
+    static let defaultValue: BernScrollRestoreSession? = nil
+}
+
+private extension EnvironmentValues {
+    var bernScrollRestore: BernScrollRestoreSession? {
+        get { self[BernScrollRestoreKey.self] }
+        set { self[BernScrollRestoreKey.self] = newValue }
+    }
+}
+
+private struct BernScrollRestore: ViewModifier {
+    let key: String
+    let axis: Axis
+    let hasPosition: Bool
+    @Environment(BernWindowContext.self) private var window: BernWindowContext?
+    @StateObject private var session = BernScrollRestoreSession()
+
+    func body(content: Content) -> some View {
+        let _ = hasPosition
+        session.configure(key: key, axis: axis, window: window)
+        return content
+            .environment(\.bernScrollRestore, session)
+            .onChange(of: key) { _, next in
+                session.configure(key: next, axis: axis, window: window)
+            }
+            .onDisappear {
+                session.flush()
+            }
+    }
+}
+
+private struct BernScrollRestoreContent: ViewModifier {
+    @Environment(\.bernScrollRestore) private var session
+
+    func body(content: Content) -> some View {
+        content.background {
+            if let session {
+                BernScrollRestoreProbe(session: session)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+@MainActor
+private final class BernScrollRestoreSession: ObservableObject {
+    private weak var window: BernWindowContext?
+    private var axis: Axis = .vertical
+    private var activeKey = ""
+    private var initialized = false
+    private var pendingTarget: Double?
+    private var lastApplied: Double?
+    private var applying = false
+    private var userInteracting = false
+    private var restoreToken = 0
+    private var observers: [ObjectIdentifier: BernNativeScrollRestoreObserver] = [:]
+
+    var hasSavedTarget: Bool { pendingTarget != nil }
+
+    func configure(key: String, axis: Axis, window: BernWindowContext?) {
+        self.window = window
+        let axisChanged = self.axis != axis
+        self.axis = axis
+        if initialized && key == activeKey && !axisChanged {
+            return
+        }
+        if initialized && !activeKey.isEmpty && pendingTarget == nil {
+            flush()
+        }
+        let hadKey = initialized && !activeKey.isEmpty
+        initialized = true
+        activeKey = key
+        userInteracting = false
+        lastApplied = nil
+        restoreToken += 1
+        if !key.isEmpty {
+            if let saved = bernLoadScrollOffset(key, window: window) {
+                pendingTarget = max(0, saved)
+            } else if hadKey {
+                pendingTarget = 0
+            } else {
+                pendingTarget = nil
+            }
+        } else {
+            pendingTarget = nil
+        }
+        for observer in observers.values {
+            observer.horizontal = axis == .horizontal
+        }
+        applyPendingIfReady()
+    }
+
+    func flush() {
+        guard !activeKey.isEmpty, pendingTarget == nil else { return }
+        if let observer = observers.values.first, let logical = observer.logicalOffset() {
+            bernSaveScrollOffset(activeKey, offset: logical, window: window)
+        }
+    }
+
+    func attach(to scroll: BernRestoreScrollView, owner: UUID) {
+        let key = ObjectIdentifier(scroll)
+        if let observer = observers[key], observer.scrollView === scroll {
+            observer.owners.insert(owner)
+            observer.horizontal = axis == .horizontal
+            applyPendingIfReady()
+            return
+        }
+        if let old = observers.removeValue(forKey: key) {
+            old.stop()
+        }
+        let observer = BernNativeScrollRestoreObserver(
+            scrollView: scroll,
+            horizontal: axis == .horizontal,
+            session: self
+        )
+        observer.owners.insert(owner)
+        observers[key] = observer
+        observer.start()
+        applyPendingIfReady()
+        let token = restoreToken
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.restoreToken == token else { return }
+            self.applyPendingIfReady()
+        }
+    }
+
+    func detach(from key: ObjectIdentifier, owner: UUID) {
+        guard let observer = observers[key], observer.owners.remove(owner) != nil,
+              observer.owners.isEmpty else { return }
+        if !activeKey.isEmpty, pendingTarget == nil, let logical = observer.logicalOffset() {
+            bernSaveScrollOffset(activeKey, offset: logical, window: window)
+        }
+        observer.stop()
+        observers.removeValue(forKey: key)
+    }
+
+    func userScrollBegan() {
+        userInteracting = true
+        if pendingTarget != nil {
+            pendingTarget = nil
+            lastApplied = nil
+            restoreToken += 1
+        }
+    }
+
+    func userScrollEnded() {
+        userInteracting = false
+    }
+
+    func handleLayoutChange() {
+        if pendingTarget != nil {
+            applyPendingIfReady()
+        }
+    }
+
+    func handleOffsetChange(logical: Double, isUserActive: Bool) {
+        guard !applying, !activeKey.isEmpty else { return }
+        if pendingTarget != nil {
+            let diverged: Bool
+            if let applied = lastApplied {
+                diverged = abs(logical - applied) > 2.0 && (logical > 1.0 || applied > 2.0)
+            } else {
+                diverged = false
+            }
+            if userInteracting || isUserActive || diverged {
+                userInteracting = isUserActive
+                pendingTarget = nil
+                lastApplied = nil
+                restoreToken += 1
+                bernSaveScrollOffset(activeKey, offset: logical, window: window)
+            }
+            return
+        }
+        bernSaveScrollOffset(activeKey, offset: logical, window: window)
+    }
+
+    private func applyPendingIfReady() {
+        guard let target = pendingTarget, !userInteracting else { return }
+        guard let observer = observers.values.first,
+              let metrics = observer.metrics(),
+              metrics.viewLength > 0 else { return }
+        let maxScroll = max(0, metrics.maxOffset - metrics.minOffset)
+        if target <= 0 {
+            applying = true
+            observer.scrollImmediate(to: metrics.minOffset)
+            applying = false
+            pendingTarget = nil
+            lastApplied = nil
+            return
+        }
+        guard maxScroll > 0 else { return }
+        let clampedLogical = min(target, maxScroll)
+        let rawTarget = metrics.minOffset + clampedLogical
+        if abs(metrics.currentOffset - rawTarget) > 0.5 || lastApplied == nil {
+            applying = true
+            lastApplied = clampedLogical
+            observer.scrollImmediate(to: rawTarget)
+            applying = false
+        }
+        if maxScroll >= target - 0.5 {
+            let token = restoreToken
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.restoreToken == token, let stillTarget = self.pendingTarget, !self.userInteracting else { return }
+                guard let obs = self.observers.values.first, let now = obs.metrics() else { return }
+                let nowMax = max(0, now.maxOffset - now.minOffset)
+                let nowLogical = max(0, now.currentOffset - now.minOffset)
+                if nowMax >= stillTarget - 0.5 && abs(nowLogical - stillTarget) <= 2.0 {
+                    self.pendingTarget = nil
+                    self.lastApplied = nil
+                } else {
+                    self.applyPendingIfReady()
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+private final class BernScrollRestoreAttachment {
+    private let owner = UUID()
+    private var session: BernScrollRestoreSession?
+    private var scroll: ObjectIdentifier?
+    private var dismantled = false
+
+    func update(_ session: BernScrollRestoreSession) {
+        guard !dismantled else { return }
+        if self.session !== session { connect(to: nil) }
+        self.session = session
+    }
+
+    func connect(to view: BernRestoreScrollView?) {
+        guard !dismantled else { return }
+        let key = view.map(ObjectIdentifier.init)
+        guard key != scroll else { return }
+        if let scroll { session?.detach(from: scroll, owner: owner) }
+        scroll = key
+        if let view { session?.attach(to: view, owner: owner) }
+    }
+
+    func dismantle() {
+        connect(to: nil)
+        session = nil
+        dismantled = true
+    }
+}
+
+private struct BernScrollRestoreMetrics {
+    let minOffset: Double
+    let maxOffset: Double
+    let viewLength: Double
+    let currentOffset: Double
+}
+
+#if os(macOS)
+private struct BernScrollRestoreProbe: NSViewRepresentable {
+    let session: BernScrollRestoreSession
+
+    func makeNSView(context: Context) -> BernScrollRestoreProbeView { BernScrollRestoreProbeView() }
+    func updateNSView(_ view: BernScrollRestoreProbeView, context: Context) {
+        view.attachment.update(session)
+        view.connect()
+    }
+    static func dismantleNSView(_ view: BernScrollRestoreProbeView, coordinator: ()) {
+        view.attachment.dismantle()
+    }
+}
+
+@MainActor
+private final class BernScrollRestoreProbeView: NSView {
+    let attachment = BernScrollRestoreAttachment()
+
+    override var intrinsicContentSize: NSSize { .zero }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window { attachment.connect(to: nil) }
+        super.viewWillMove(toWindow: newWindow)
+    }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); connect() }
+    override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); connect() }
+    override func layout() { super.layout(); connect() }
+
+    func connect() {
+        attachment.connect(to: window == nil ? nil : enclosingScrollView)
+    }
+}
+
+@MainActor
+private final class BernNativeScrollRestoreObserver: NSObject {
+    weak var scrollView: NSScrollView?
+    weak var observedDocument: NSView?
+    var horizontal: Bool
+    var owners: Set<UUID> = []
+    private weak var session: BernScrollRestoreSession?
+    private var observing = false
+
+    init(scrollView: NSScrollView, horizontal: Bool, session: BernScrollRestoreSession) {
+        self.scrollView = scrollView
+        self.horizontal = horizontal
+        self.session = session
+        super.init()
+    }
+
+    func start() {
+        guard !observing, let scrollView else { return }
+        observing = true
+        let clipView = scrollView.contentView
+        clipView.postsBoundsChangedNotifications = true
+        clipView.postsFrameChangedNotifications = true
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(boundsChanged(_:)), name: NSView.boundsDidChangeNotification, object: clipView)
+        center.addObserver(self, selector: #selector(frameChanged(_:)), name: NSView.frameDidChangeNotification, object: clipView)
+        center.addObserver(self, selector: #selector(liveBegan(_:)), name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+        center.addObserver(self, selector: #selector(liveChanged(_:)), name: NSScrollView.didLiveScrollNotification, object: scrollView)
+        center.addObserver(self, selector: #selector(liveEnded(_:)), name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+        observeDocumentIfNeeded()
+    }
+
+    func stop() {
+        observing = false
+        observedDocument = nil
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func observeDocumentIfNeeded() {
+        guard observing, let document = scrollView?.documentView else { return }
+        if observedDocument === document { return }
+        let center = NotificationCenter.default
+        if let prev = observedDocument {
+            center.removeObserver(self, name: NSView.frameDidChangeNotification, object: prev)
+        }
+        observedDocument = document
+        document.postsFrameChangedNotifications = true
+        center.addObserver(self, selector: #selector(frameChanged(_:)), name: NSView.frameDidChangeNotification, object: document)
+    }
+
+    func metrics() -> BernScrollRestoreMetrics? {
+        guard let scroll = scrollView else { return nil }
+        observeDocumentIfNeeded()
+        let clipView = scroll.contentView
+        let insets = clipView.contentInsets
+        if horizontal {
+            let minOffset = Double(-insets.left)
+            let docLen = Double(scroll.documentView?.frame.width ?? 0)
+            let viewLen = Double(clipView.bounds.width)
+            let maxOffset = max(minOffset, docLen - viewLen + Double(insets.right))
+            return BernScrollRestoreMetrics(
+                minOffset: minOffset,
+                maxOffset: maxOffset,
+                viewLength: viewLen,
+                currentOffset: Double(clipView.bounds.origin.x)
+            )
+        } else {
+            let minOffset = Double(-insets.top)
+            let docLen = Double(scroll.documentView?.frame.height ?? 0)
+            let viewLen = Double(clipView.bounds.height)
+            let maxOffset = max(minOffset, docLen - viewLen + Double(insets.bottom))
+            return BernScrollRestoreMetrics(
+                minOffset: minOffset,
+                maxOffset: maxOffset,
+                viewLength: viewLen,
+                currentOffset: Double(clipView.bounds.origin.y)
+            )
+        }
+    }
+
+    func logicalOffset() -> Double? {
+        guard let m = metrics() else { return nil }
+        return max(0, m.currentOffset - m.minOffset)
+    }
+
+    func scrollImmediate(to rawOffset: Double) {
+        guard let scroll = scrollView else { return }
+        let clipView = scroll.contentView
+        let origin = clipView.bounds.origin
+        let next = horizontal
+            ? NSPoint(x: CGFloat(rawOffset), y: origin.y)
+            : NSPoint(x: origin.x, y: CGFloat(rawOffset))
+        clipView.scroll(to: next)
+        scroll.reflectScrolledClipView(clipView)
+    }
+
+    @objc private func boundsChanged(_ note: Notification) {
+        guard observing, let logical = logicalOffset() else { return }
+        session?.handleOffsetChange(logical: logical, isUserActive: false)
+    }
+
+    @objc private func frameChanged(_ note: Notification) {
+        guard observing else { return }
+        session?.handleLayoutChange()
+    }
+
+    @objc private func liveBegan(_ note: Notification) {
+        guard observing else { return }
+        session?.userScrollBegan()
+    }
+
+    @objc private func liveChanged(_ note: Notification) {
+        guard observing else { return }
+        session?.userScrollBegan()
+        if let logical = logicalOffset() {
+            session?.handleOffsetChange(logical: logical, isUserActive: true)
+        }
+    }
+
+    @objc private func liveEnded(_ note: Notification) {
+        guard observing else { return }
+        session?.userScrollEnded()
+    }
+}
+#else
+private struct BernScrollRestoreProbe: UIViewRepresentable {
+    let session: BernScrollRestoreSession
+
+    func makeUIView(context: Context) -> BernScrollRestoreProbeView { BernScrollRestoreProbeView() }
+    func updateUIView(_ view: BernScrollRestoreProbeView, context: Context) {
+        view.attachment.update(session)
+        view.connect()
+    }
+    static func dismantleUIView(_ view: BernScrollRestoreProbeView, coordinator: ()) {
+        view.attachment.dismantle()
+    }
+}
+
+@MainActor
+private final class BernScrollRestoreProbeView: UIView {
+    let attachment = BernScrollRestoreAttachment()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+    }
+    required init?(coder: NSCoder) { nil }
+    override var intrinsicContentSize: CGSize { .zero }
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow !== window { attachment.connect(to: nil) }
+        super.willMove(toWindow: newWindow)
+    }
+    override func didMoveToWindow() { super.didMoveToWindow(); connect() }
+    override func didMoveToSuperview() { super.didMoveToSuperview(); connect() }
+    override func layoutSubviews() { super.layoutSubviews(); connect() }
+
+    func connect() {
+        let scroll = window == nil ? nil : sequence(first: superview, next: { $0?.superview })
+            .lazy.compactMap { $0 as? UIScrollView }.first
+        attachment.connect(to: scroll)
+    }
+}
+
+@MainActor
+private final class BernNativeScrollRestoreObserver: NSObject {
+    weak var scrollView: UIScrollView?
+    var horizontal: Bool
+    var owners: Set<UUID> = []
+    private weak var session: BernScrollRestoreSession?
+    private weak var pan: UIPanGestureRecognizer?
+    private var offsetObs: NSKeyValueObservation?
+    private var contentSizeObs: NSKeyValueObservation?
+    private var boundsObs: NSKeyValueObservation?
+    private var observing = false
+
+    init(scrollView: UIScrollView, horizontal: Bool, session: BernScrollRestoreSession) {
+        self.scrollView = scrollView
+        self.horizontal = horizontal
+        self.session = session
+        super.init()
+    }
+
+    func start() {
+        guard !observing, let scrollView else { return }
+        observing = true
+        pan = scrollView.panGestureRecognizer
+        pan?.addTarget(self, action: #selector(panChanged(_:)))
+        offsetObs = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.onOffsetChanged() }
+            } else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.onOffsetChanged() } }
+            }
+        }
+        contentSizeObs = scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.onLayoutChanged() }
+            } else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.onLayoutChanged() } }
+            }
+        }
+        boundsObs = scrollView.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.onLayoutChanged() }
+            } else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.onLayoutChanged() } }
+            }
+        }
+    }
+
+    func stop() {
+        observing = false
+        pan?.removeTarget(self, action: #selector(panChanged(_:)))
+        pan = nil
+        offsetObs?.invalidate()
+        offsetObs = nil
+        contentSizeObs?.invalidate()
+        contentSizeObs = nil
+        boundsObs?.invalidate()
+        boundsObs = nil
+    }
+
+    func metrics() -> BernScrollRestoreMetrics? {
+        guard let scroll = scrollView else { return nil }
+        let inset = scroll.adjustedContentInset
+        if horizontal {
+            let minOffset = Double(-inset.left)
+            let docLen = Double(scroll.contentSize.width)
+            let viewLen = Double(scroll.bounds.width)
+            let maxOffset = max(minOffset, docLen - viewLen + Double(inset.right))
+            return BernScrollRestoreMetrics(
+                minOffset: minOffset,
+                maxOffset: maxOffset,
+                viewLength: viewLen,
+                currentOffset: Double(scroll.contentOffset.x)
+            )
+        } else {
+            let minOffset = Double(-inset.top)
+            let docLen = Double(scroll.contentSize.height)
+            let viewLen = Double(scroll.bounds.height)
+            let maxOffset = max(minOffset, docLen - viewLen + Double(inset.bottom))
+            return BernScrollRestoreMetrics(
+                minOffset: minOffset,
+                maxOffset: maxOffset,
+                viewLength: viewLen,
+                currentOffset: Double(scroll.contentOffset.y)
+            )
+        }
+    }
+
+    func logicalOffset() -> Double? {
+        guard let m = metrics() else { return nil }
+        return max(0, m.currentOffset - m.minOffset)
+    }
+
+    func scrollImmediate(to rawOffset: Double) {
+        guard let scroll = scrollView else { return }
+        var offset = scroll.contentOffset
+        if horizontal {
+            offset.x = CGFloat(rawOffset)
+        } else {
+            offset.y = CGFloat(rawOffset)
+        }
+        scroll.setContentOffset(offset, animated: false)
+    }
+
+    @objc private func panChanged(_ sender: UIPanGestureRecognizer) {
+        guard observing, sender === pan else { return }
+        switch sender.state {
+        case .began, .changed:
+            session?.userScrollBegan()
+        case .ended, .cancelled, .failed:
+            session?.userScrollEnded()
+        default:
+            break
+        }
+    }
+
+    private func onOffsetChanged() {
+        guard observing, let scroll = scrollView, let logical = logicalOffset() else { return }
+        let active = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+        session?.handleOffsetChange(logical: logical, isUserActive: active)
+    }
+
+    private func onLayoutChanged() {
+        guard observing else { return }
+        session?.handleLayoutChange()
+    }
+}
+#endif
+#endif
 
 // MARK: - Glow
 

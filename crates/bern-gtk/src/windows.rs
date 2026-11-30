@@ -123,6 +123,8 @@ pub(crate) struct Win {
     pub(crate) generation: u64,
     pub(crate) id: String,
     cells: HashMap<usize, Vec<Cell<Value>>>,
+    /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`.
+    pub(crate) scroll_offsets: RefCell<HashMap<String, f64>>,
     pub(crate) window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
     pub(crate) pending: Cell<Option<PendingClose>>,
@@ -1281,6 +1283,7 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         generation,
         id: id.clone(),
         cells,
+        scroll_offsets: RefCell::new(HashMap::new()),
         window: window.clone(),
         toasts: toasts.clone(),
         pending: Cell::new(None),

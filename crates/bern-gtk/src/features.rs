@@ -1681,6 +1681,8 @@ pub struct ScrollProps {
     pub cross_wheel: bool,
     /// `drag_scroll`: let desktop left-button pointer dragging scroll content.
     pub drag_scroll: Option<Get>,
+    /// `restore_key`: persist and restore the scroll offset along the scroll axis.
+    pub restore_key: Option<Str>,
 }
 
 #[allow(non_snake_case)]
@@ -1738,11 +1740,17 @@ pub fn ScrollView(p: &Parent, ctx: &Ctx, props: ScrollProps, children: Build) {
         &ctx.with_scroll(Rc::clone(&scope)),
     );
     place(p, &view);
-    if let Some(at) = props.open_at {
-        open_at(&view, horizontal, at);
-    }
-    if let Some(at) = &props.open_center {
-        open_center(&view, horizontal, at.peek(ctx));
+    let has_saved_restore = props
+        .restore_key
+        .as_ref()
+        .is_some_and(|key| restore_scroll(&view, &scope, ctx, horizontal, Rc::clone(key)));
+    if !has_saved_restore {
+        if let Some(at) = props.open_at {
+            open_at(&view, horizontal, at);
+        }
+        if let Some(at) = &props.open_center {
+            open_center(&view, horizontal, at.peek(ctx));
+        }
     }
     if props.snap.is_some()
         || props.position.is_some()
@@ -1852,6 +1860,236 @@ fn open_center(view: &gtk::ScrolledWindow, horizontal: bool, at: f64) {
         }
     });
     handler.replace(Some(id));
+}
+
+/// Persist and restore the scroll offset along the scroll axis for non-empty
+/// keys within the enclosing window. Returns `true` when the initial key
+/// already has a saved offset.
+fn restore_scroll(
+    view: &gtk::ScrolledWindow,
+    scope: &Rc<ScrollScope>,
+    ctx: &Ctx,
+    horizontal: bool,
+    restore_key: Str,
+) -> bool {
+    let adjustment = if horizontal {
+        view.hadjustment()
+    } else {
+        view.vadjustment()
+    };
+    let initial_key = untrack(|| restore_key(ctx));
+    let has_initial_saved = !initial_key.is_empty() && ctx.scroll_offset(&initial_key).is_some();
+
+    #[derive(Default)]
+    struct RestoreState {
+        active_key: String,
+        initialized: bool,
+        pending_target: Option<f64>,
+        last_applied: Option<f64>,
+        user_interacted: bool,
+        live: bool,
+    }
+
+    let state = Rc::new(RefCell::new(RestoreState {
+        live: true,
+        ..RestoreState::default()
+    }));
+    let applying = Rc::new(Cell::new(false));
+
+    let apply_pending: Rc<dyn Fn(&gtk::Adjustment)> = {
+        let state = Rc::clone(&state);
+        let applying = Rc::clone(&applying);
+        let scope = Rc::clone(scope);
+        Rc::new(move |adj: &gtk::Adjustment| {
+            let target = {
+                let st = state.borrow();
+                if !st.live || st.user_interacted {
+                    return;
+                }
+                match st.pending_target {
+                    Some(target) => target,
+                    None => return,
+                }
+            };
+            let lower = adj.lower();
+            let page = adj.page_size();
+            let room = (adj.upper() - lower - page).max(0.0);
+            if target <= 0.0 {
+                applying.set(true);
+                scope.by_code.set(true);
+                adj.set_value(lower);
+                applying.set(false);
+                scope.by_code.set(false);
+                let mut st = state.borrow_mut();
+                st.pending_target = None;
+                st.last_applied = None;
+                return;
+            }
+            if room <= 0.0 {
+                return;
+            }
+            let clamped = target.min(room);
+            {
+                let mut st = state.borrow_mut();
+                st.last_applied = Some(clamped);
+            }
+            applying.set(true);
+            scope.by_code.set(true);
+            adj.set_value(lower + clamped);
+            applying.set(false);
+            scope.by_code.set(false);
+            if room >= target - 0.5 {
+                let mut st = state.borrow_mut();
+                st.pending_target = None;
+                st.last_applied = None;
+            }
+        })
+    };
+
+    let changed_id: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+    {
+        let apply = Rc::clone(&apply_pending);
+        let id = adjustment.connect_changed(move |adj| {
+            apply(adj);
+        });
+        changed_id.replace(Some(id));
+    }
+
+    let value_id: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+    {
+        let state = Rc::clone(&state);
+        let applying = Rc::clone(&applying);
+        let scope = Rc::clone(scope);
+        let ctx = ctx.clone();
+        let id = adjustment.connect_value_changed(move |adj| {
+            if applying.get() {
+                return;
+            }
+            let logical = (adj.value() - adj.lower()).max(0.0);
+            let save_key = {
+                let mut st = state.borrow_mut();
+                if !st.live || st.active_key.is_empty() {
+                    return;
+                }
+                if st.pending_target.is_some() {
+                    let diverged = st.last_applied.is_some_and(|applied| {
+                        (logical - applied).abs() > 2.0 && (logical > 1.0 || applied > 2.0)
+                    });
+                    if st.user_interacted || (!scope.by_code.get() && diverged) {
+                        st.user_interacted = true;
+                        st.pending_target = None;
+                        st.last_applied = None;
+                        st.active_key.clone()
+                    } else {
+                        return;
+                    }
+                } else {
+                    st.active_key.clone()
+                }
+            };
+            ctx.set_scroll_offset(save_key, logical);
+        });
+        value_id.replace(Some(id));
+    }
+
+    // Wheel/trackpad input immediately cancels pending restoration.
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let state = Rc::clone(&state);
+        wheel.connect_scroll(move |_, _, _| {
+            let mut st = state.borrow_mut();
+            if st.live && st.pending_target.is_some() {
+                st.user_interacted = true;
+                st.pending_target = None;
+                st.last_applied = None;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    view.add_controller(wheel);
+
+    {
+        let ctx = ctx.clone();
+        let state = Rc::clone(&state);
+        let adjustment = adjustment.clone();
+        let apply = Rc::clone(&apply_pending);
+        effect(move || {
+            let next_key = restore_key(&ctx);
+            untrack(|| {
+                let flush = {
+                    let mut st = state.borrow_mut();
+                    if !st.live || (st.initialized && st.active_key == next_key) {
+                        return;
+                    }
+                    let prev_flush = if st.initialized
+                        && !st.active_key.is_empty()
+                        && st.pending_target.is_none()
+                    {
+                        Some((
+                            st.active_key.clone(),
+                            (adjustment.value() - adjustment.lower()).max(0.0),
+                        ))
+                    } else {
+                        None
+                    };
+                    let had_key = st.initialized && !st.active_key.is_empty();
+                    st.initialized = true;
+                    st.active_key = next_key.clone();
+                    st.user_interacted = false;
+                    st.last_applied = None;
+                    if !next_key.is_empty() {
+                        if let Some(saved) = ctx.scroll_offset(&next_key) {
+                            st.pending_target = Some(saved.max(0.0));
+                        } else if had_key {
+                            st.pending_target = Some(0.0);
+                        } else {
+                            st.pending_target = None;
+                        }
+                    } else {
+                        st.pending_target = None;
+                    }
+                    prev_flush
+                };
+                if let Some((old_key, old_offset)) = flush {
+                    ctx.set_scroll_offset(old_key, old_offset);
+                }
+                apply(&adjustment);
+            });
+        });
+    }
+
+    {
+        let ctx = ctx.clone();
+        let state = Rc::clone(&state);
+        let adjustment = adjustment.clone();
+        on_cleanup(move || {
+            let flush = {
+                let mut st = state.borrow_mut();
+                let flush = if st.live && !st.active_key.is_empty() && st.pending_target.is_none() {
+                    Some((
+                        st.active_key.clone(),
+                        (adjustment.value() - adjustment.lower()).max(0.0),
+                    ))
+                } else {
+                    None
+                };
+                st.live = false;
+                flush
+            };
+            if let Some((old_key, old_offset)) = flush {
+                ctx.set_scroll_offset(old_key, old_offset);
+            }
+            if let Some(id) = changed_id.borrow_mut().take() {
+                adjustment.disconnect(id);
+            }
+            if let Some(id) = value_id.borrow_mut().take() {
+                adjustment.disconnect(id);
+            }
+        });
+    }
+
+    has_initial_saved
 }
 
 /// Scrolling comes to rest with an item at the anchor; `position` follows

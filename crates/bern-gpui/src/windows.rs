@@ -628,6 +628,9 @@ fn close_dialog_overlay(
 impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame_t0 = crate::trace::enabled().then(crate::trace::now);
+        self.win
+            .frame_seq
+            .set(self.win.frame_seq.get().wrapping_add(1));
         crate::host::menus_follow_language(cx);
         let viewport = window.viewport_size();
         self.win.fullscreen.set(window.is_fullscreen());
