@@ -213,7 +213,8 @@ fn check_rails(trees: &[&ir::Node], diagnostics: &mut Vec<Diagnostic>) {
             };
             let on_rail = items.iter().any(|item| std::ptr::eq(*item, element));
             let at = element.prop("at").is_some();
-            let from = element.prop("from").is_some();
+            // `Modal(from:)` names a trigger anchor rather than a `Rail` span.
+            let from = element.kind != "Modal" && element.prop("from").is_some();
             let to = element.prop("to").is_some();
             let message = if on_rail {
                 match (at, from, to) {

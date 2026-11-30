@@ -111,6 +111,7 @@ pub(crate) const MOTION: &[&str] = &[
     "disappear",
     "reflow",
     "hero",
+    "anchor",
     "animate",
     "scroll_scale",
     "scroll_opacity",

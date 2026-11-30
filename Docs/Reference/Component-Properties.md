@@ -82,7 +82,7 @@ Fixed enums list the allowed keywords directly. The table does not repeat every 
 | `Marquee` | **`duration: Length`**<br>`phase: Number`<br>`paused: Bool`<br>`opacity: NumberValue` | May contain children; no action |
 | `ScaleBox` | **`width: Length`**<br>**`height: Length`** | May contain children; no action |
 | `Positioned` | **`x: Length`**<br>**`y: Length`**<br>**`width: Length`**<br>**`height: Length`**<br>`bleed: Bool` | May contain children; no action; `bleed` lets a layer in a `ScaleBox` scene extend to the edge of the box on the canvas edges it reaches |
-| `Modal` | `width: Length`<br>`height: Length`<br>`cover: compact` | May contain children; optional action (runs when clicking outside or pressing Escape); without `height` it is as tall as its content (a `ScrollView` inside it is as tall as the content it scrolls), and it stops at the window edge when the window cannot fit it |
+| `Modal` | `width: Length`<br>`height: Length`<br>`cover: compact`<br>`from: HeroName` | May contain children; optional action (runs when clicking outside or pressing Escape); without `height` it is as tall as its content (a `ScrollView` inside it is as tall as the content it scrolls), and it stops at the window edge when the window cannot fit it; with `from`, a floating modal expands from and collapses back to the matching `anchor` element (falling back to centered presentation if no visible anchor is mounted) |
 | `Flow` | `gap: Length` | May contain children; no action; the children in each line are vertically centered, and `Spacer` takes the rest of the width of its line |
 | `Timer` | **`interval: Number`**<br>`enabled: Bool` | No children; must bind an action |
 | `Watch` | **`value: Watched`** | No children; must bind an action; runs on mount and when the value changes |
@@ -263,6 +263,7 @@ The following properties are open only to layout elements for which `ComponentSp
 | `reflow` | `MotionToken` |
 | `hero` | `HeroName` |
 | `hero_key` | `KeyValue` |
+| `anchor` | `HeroName`: registers this element as a named window-local geometry anchor (multiple adaptive branches may share one name) so a `Modal(from:)` expands from and collapses back to it |
 | `reveal` | `hover` |
 | `animate` | `MotionToken` |
 | `appearance` | `light / dark` |

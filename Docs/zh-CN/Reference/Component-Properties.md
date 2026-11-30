@@ -82,7 +82,7 @@
 | `Marquee` | **`duration: Length`**<br>`phase: Number`<br>`paused: Bool`<br>`opacity: NumberValue` | 可含子内容；无动作 |
 | `ScaleBox` | **`width: Length`**<br>**`height: Length`** | 可含子内容；无动作 |
 | `Positioned` | **`x: Length`**<br>**`y: Length`**<br>**`width: Length`**<br>**`height: Length`**<br>`bleed: Bool` | 可含子内容；无动作；`bleed` 让 `ScaleBox` 场景里的图层在到达的画布边上延伸到盒子边缘 |
-| `Modal` | `width: Length`<br>`height: Length`<br>`cover: compact` | 可含子内容；可选动作（点击弹窗外或按 Escape 时执行）；不写 `height` 时与内容一样高（其中的 `ScrollView` 与它滚动的内容一样高），窗口放不下时到窗口边缘为止 |
+| `Modal` | `width: Length`<br>`height: Length`<br>`cover: compact`<br>`from: HeroName` | 可含子内容；可选动作（点击弹窗外或按 Escape 时执行）；不写 `height` 时与内容一样高（其中的 `ScrollView` 与它滚动的内容一样高），窗口放不下时到窗口边缘为止；指定 `from` 时，浮动弹窗从同名的 `anchor` 元素位置弹性展开并在关闭时缩回该元素最新位置（若当前无可见锚点则退化为居中呈现） |
 | `Flow` | `gap: Length` | 可含子内容；无动作；每行的子项竖直居中，`Spacer` 占满所在行余下的宽度 |
 | `Timer` | **`interval: Number`**<br>`enabled: Bool` | 不含子节点；必须绑定动作 |
 | `Watch` | **`value: Watched`** | 不含子节点；必须绑定动作；挂载时与值变化时运行 |
@@ -263,6 +263,7 @@ Query(id: results, query: app.search(draft.text, 20), presented: draft.show_resu
 | `reflow` | `MotionToken` |
 | `hero` | `HeroName` |
 | `hero_key` | `KeyValue` |
+| `anchor` | `HeroName`：将当前元素注册为窗口级具名几何锚点（多个自适应分支可共用同一逻辑名），供 `Modal(from:)` 从其位置弹性展开与收回 |
 | `reveal` | `hover` |
 | `animate` | `MotionToken` |
 | `appearance` | `light / dark` |

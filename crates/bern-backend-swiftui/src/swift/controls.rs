@@ -112,8 +112,28 @@ impl Generator<'_> {
     }
 
     pub(super) fn button(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
+        let anchor = element.keyword("anchor");
+        if let Some(name) = anchor {
+            out.open(format!(
+                "BernAnchorTrigger(name: {}, trackOuter: {}) {{ bernActivateAnchor, bernAnchorToken in",
+                string(name),
+                !ctx.toolbar
+            ));
+        }
+        self.button_inner(out, element, ctx, anchor);
+        if anchor.is_some() {
+            out.close("}");
+        }
+    }
+
+    fn button_inner(&self, out: &mut Out, element: &Element, ctx: &Ctx, anchor: Option<&str>) {
         let label = self.text_prop(element, "label").unwrap_or_default();
-        let (action, file) = self.pressed(element);
+        let (raw_action, file) = self.pressed(element);
+        let action = if anchor.is_some() {
+            format!("bernActivateAnchor(); {raw_action}")
+        } else {
+            raw_action
+        };
         let role = match element.keyword("role") {
             Some("destructive") => "role: .destructive, ",
             Some("cancel") => "role: .cancel, ",
@@ -126,9 +146,24 @@ impl Generator<'_> {
         let enabled = element.expr("enabled").map(|expr| self.expr(expr));
         if element.kind == "Button" && element.has_content() {
             // The content is what the button shows; the label names it.
-            self.nodes(out, &element.children, ctx);
-            if element.keyword("width") == Some("fill") {
-                out.line(".frame(maxWidth: .infinity)");
+            if ctx.toolbar
+                && let Some(name) = anchor
+            {
+                out.open("SwiftUI.Group {");
+                self.nodes(out, &element.children, ctx);
+                if element.keyword("width") == Some("fill") {
+                    out.line(".frame(maxWidth: .infinity)");
+                }
+                out.close("}");
+                out.line(format!(
+                    ".bernAnchor({}, token: bernAnchorToken)",
+                    string(name)
+                ));
+            } else {
+                self.nodes(out, &element.children, ctx);
+                if element.keyword("width") == Some("fill") {
+                    out.line(".frame(maxWidth: .infinity)");
+                }
             }
             out.close("}");
             let style = self.style_of(element);
@@ -268,6 +303,14 @@ impl Generator<'_> {
         // The system button grows with its label.
         if element.keyword("width") == Some("fill") {
             out.line(".frame(maxWidth: .infinity)");
+        }
+        if ctx.toolbar
+            && let Some(name) = anchor
+        {
+            out.line(format!(
+                ".bernAnchor({}, token: bernAnchorToken)",
+                string(name)
+            ));
         }
         out.close("}");
         let style = self.style_of(element);

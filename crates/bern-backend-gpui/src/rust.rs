@@ -40,6 +40,7 @@ const COMMON: &[&str] = &[
     "reflow",
     "hero",
     "hero_key",
+    "anchor",
     "animate",
     "scroll_scale",
     "scroll_opacity",
@@ -321,7 +322,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "shortcut",
         ],
     ),
-    ("Modal", &["width", "height", "cover"]),
+    ("Modal", &["width", "height", "cover", "from"]),
     (
         "Form",
         &[

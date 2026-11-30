@@ -96,6 +96,12 @@ impl Generator<'_> {
     /// with `on_appear`, the entrance runs when the element appears rather
     /// than as an inserting transition.
     pub(super) fn transition_line(&self, element: &Element, on_appear: bool) -> Option<String> {
+        // A modal anchored to a trigger (`from:`) owns its morphing transition
+        // in `BernModalHost`; skip `BernEntrance` so it never double-gates
+        // visibility.
+        if element.kind == "Modal" && element.keyword("from").is_some() {
+            return None;
+        }
         let appear = element
             .keyword("appear")
             .and_then(|name| crate::style::transition(self.app, name));
@@ -156,7 +162,7 @@ impl Generator<'_> {
     }
 
     /// The motion properties other than `appear` and `disappear`.
-    fn later_motion(&self, out: &mut Out, element: &Element) {
+    pub(super) fn later_motion(&self, out: &mut Out, element: &Element) {
         if let Some(hero) = element.keyword("hero").filter(|_| element.kind != "Image") {
             let motion = crate::style::motion(self.app, "hero");
             match element.expr("hero_key") {
@@ -166,6 +172,14 @@ impl Generator<'_> {
                 )),
                 None => out.line(format!(".bernHero({}, motion: {motion})", string(hero))),
             }
+        }
+        // `Button` and `IconButton` register via `BernAnchorTrigger` so clicks
+        // activate their token without extra gestures; `Rail`'s `anchor` prop
+        // is rail alignment, not a modal anchor.
+        if !matches!(element.kind.as_str(), "Button" | "IconButton" | "Rail")
+            && let Some(anchor) = element.keyword("anchor")
+        {
+            out.line(format!(".bernAnchor({})", string(anchor)));
         }
         if let Some(token) = element.keyword("animate") {
             let bound: Vec<String> = element
