@@ -821,7 +821,7 @@ impl<'a> Generator<'a> {
                                 format!("Some({}.into())", string(value))
                             }
                             Some(Prop::Expr { expr }) => {
-                                format!("Some(rt::as_text({}))", self.expr(expr))
+                                format!("Some(rt::as_text(&{}))", self.expr(expr))
                             }
                             _ => "None".into(),
                         };

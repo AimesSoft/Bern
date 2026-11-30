@@ -2449,7 +2449,7 @@ platform = "linux"
         "m.menu(Some(\"file\"), String::new(), |m| {",
         "m.menu(Some(\"about\"), String::new(), |m| {",
         "Some(\"cmd+t\".into())",
-        "Some(rt::as_text(c.engine(2)))",
+        "Some(rt::as_text(&c.engine(2)))",
         "m.divider();",
         "m.sub(",
         "b::Text(p, c, b::TextProps {",
@@ -2522,4 +2522,64 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] shelf: Shelf) -> 
             "GTK ScrollView lacks `{expected}`:\n{generated}"
         );
     }
+}
+
+/// Dynamic `shortcut` expressions on `CommandItem` borrow the evaluated
+/// `Value` when calling `rt::as_text`.
+#[test]
+fn command_item_dynamic_shortcut_borrows_value() {
+    let ui = r#"
+use bern::prelude::*;
+use stage_protocol::stage;
+
+#[bern::session]
+pub struct Keys {
+    pub open_key: String,
+    pub alt_key: String,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] keys: Keys) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Keys" }, initial: open) {
+                Button(id: add, label: tr! { "en" => "Add" }) => app.add()
+            }
+            MenuBar {
+                CommandMenu(role: file) {
+                    CommandItem(id: open_item, label: tr! { "en" => "Open" }, shortcut: keys.open_key) => app.add()
+                    CommandItem(id: alt_item, label: tr! { "en" => "Alt" }, shortcut: if app.count > 0 { keys.open_key } else { keys.alt_key }) => app.add()
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let (config, compiled) = stage_project(&root.join("target/bern-test/gtk-cmd-key-src"), ui);
+    let app = compiled.app.on_platform("linux");
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-cmd-key");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    for file in GtkLinux.generate(&app, &context).unwrap() {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    let generated = std::fs::read_to_string(output.join("app/src/ui.rs")).unwrap();
+    for expected in [
+        "Some(rt::as_text(&c.session(0, 0)))",
+        "Some(rt::as_text(&(if rt::truthy(&rt::gt(c.engine(0), V::Int(0))) { c.session(0, 0) } else { c.session(0, 1) })))",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GTK CommandItem dynamic shortcut lacks `{expected}`:\n{generated}"
+        );
+    }
+    assert!(
+        !generated.contains("Some(rt::as_text(c.") && !generated.contains("Some(rt::as_text(("),
+        "GTK CommandItem dynamic shortcut must borrow its value:\n{generated}"
+    );
 }
