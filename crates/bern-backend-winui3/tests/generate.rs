@@ -462,10 +462,10 @@ fn a_unified_window_keeps_its_page_header_in_the_title_bar() {
         "bool hasTrailing = !hidden && page->HasTools();",
         "bar.Content(content)",
         "bar.RightHeader(trailing)",
-        "double minHeight = covered && hasHeader ? 48.0 : 0.0;",
+        "double minHeight = covered && hasHeader ? barHeight : 0.0;",
         "bar.AutoRefreshDragRegions(shown);",
         "TitleBarHeightOption::Tall",
-        "win.unifiedHasHeader.Peek()",
+        "win.unifiedTall.Peek()",
         "if (unified) PlaceUnifiedHeader(*win, header, page);",
         "if (raw->header) controls::Canvas::SetZIndex(raw->header",
     ] {
@@ -3898,12 +3898,18 @@ fn unified_window_merges_native_menu_bar_into_title_bar() {
     let core_inl = include_str!("../templates/cpp/bern_ui_core.inl");
     let windows_inl = include_str!("../templates/cpp/bern_ui_windows.inl");
     assert!(core_inl.contains("bool unifiedMenuBar = false;"));
+    assert!(core_inl.contains("Cell<bool> unifiedTall{false};"));
     assert!(core_inl.contains("controls::StackPanel unifiedBarBox{nullptr};"));
     for needle in [
         "bool unifiedMenuBar = def.unified && hasMenuBar;",
         "win->unifiedMenuBar = true;",
         "win->hostRow = (hasMenuBar && !unifiedMenuBar) ? 2 : 1;",
         "bool hasHeader = hasContent || hasTrailing || raw->unifiedMenuBar;",
+        "bool tall = hasContent || hasTrailing;",
+        "auto wanted = win.unifiedTall.Peek() ? TitleBarHeightOption::Tall : TitleBarHeightOption::Standard;",
+        "TitleBarExpandedHeight",
+        "menuBar.Height(kTitleBarButtonHeight);",
+        "CompactItem(item);",
         "if (raw->unifiedMenuBar && raw->menuBar)",
         "if (raw->menuBar && !raw->unifiedMenuBar) controls::Canvas::SetZIndex(raw->menuBar, under ? 1 : 0);",
         "titleBar.Title((raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring() : winrt::hstring(title));",
@@ -4353,6 +4359,27 @@ inline xaml::UIElement build(Props const&, Actions const&, Theme const& theme) {
     assert!(
         windows.contains("if (def.palette) B::hasRuntimePalette = true;"),
         "Mount should enable runtime palette brushes before building the tree"
+    );
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    assert!(
+        core.contains(r#"for (auto theme : {L"Default", L"Dark", L"Light"})"#),
+        "LightweightXaml must include explicit Dark theme dictionary"
+    );
+    assert!(
+        motion.contains(r#"for (auto [theme, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}})"#),
+        "ThemedXaml must include explicit Dark theme dictionary"
+    );
+    assert!(
+        motion.contains(r#"for (auto [themeName, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}})"#),
+        "ApplyThemedPaints must include explicit Dark theme dictionary"
+    );
+    assert!(
+        widgets.contains(r#"SetRole(line, L"bern-row-divider");"#),
+        "Horizontal Divider must tag itself as bern-row-divider"
+    );
+    assert!(
+        core.contains(r#"bool rowDivider = IsHorizontal() && RoleOf(Unwrapped(element)) == L"bern-row-divider";"#),
+        "Parent::Add must stretch horizontal row dividers vertically without making the row fill a column"
     );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&output);

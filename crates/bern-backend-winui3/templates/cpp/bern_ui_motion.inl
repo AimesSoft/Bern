@@ -1342,7 +1342,7 @@ inline std::wstring BrushEntry(wchar_t const* key, Paint const& paint, bool dark
 /// Lightweight styling resources, `key → paint` in each theme.
 inline std::wstring ThemedXaml(std::vector<std::pair<std::wstring, Paint>> const& entries) {
     std::wstring themes;
-    for (auto [theme, dark] : {std::pair{L"Default", true}, std::pair{L"Light", false}}) {
+    for (auto [theme, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}}) {
         themes += std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\">";
         for (auto const& [key, paint] : entries) themes += BrushEntry(key.c_str(), paint, dark);
         themes += L"</ResourceDictionary>";
@@ -1364,7 +1364,7 @@ inline void ApplyThemedPaints(xaml::FrameworkElement const& element, std::vector
     }
     try {
         xaml::ResourceDictionary dict;
-        for (auto [themeName, dark] : {std::pair{L"Default", true}, std::pair{L"Light", false}}) {
+        for (auto [themeName, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}}) {
             xaml::ResourceDictionary inner;
             for (auto const& [key, paint] : entries) {
                 media::SolidColorBrush brush{nullptr};
