@@ -3908,8 +3908,16 @@ fn unified_window_merges_native_menu_bar_into_title_bar() {
         "bool tall = hasContent || hasTrailing;",
         "auto wanted = win.unifiedTall.Peek() ? TitleBarHeightOption::Tall : TitleBarHeightOption::Standard;",
         "TitleBarExpandedHeight",
+        "TitleBarLeftHeaderPaddingWidth",
+        "TitleBarIconMaxWidth",
+        "TitleBarIconMaxHeight",
+        "TitleBarIconMargin",
+        "inline void FitTitleIcon(controls::TitleBar const& titleBar)",
+        "el.Width(16.0);",
+        "el.Height(16.0);",
         "menuBar.Height(kTitleBarButtonHeight);",
         "CompactItem(item);",
+        "item.Margin(xaml::Thickness{1, 1, 1, 1});",
         "if (raw->unifiedMenuBar && raw->menuBar)",
         "if (raw->menuBar && !raw->unifiedMenuBar) controls::Canvas::SetZIndex(raw->menuBar, under ? 1 : 0);",
         "titleBar.Title((raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring() : winrt::hstring(title));",
@@ -4360,6 +4368,18 @@ inline xaml::UIElement build(Props const&, Actions const&, Theme const& theme) {
         windows.contains("if (def.palette) B::hasRuntimePalette = true;"),
         "Mount should enable runtime palette brushes before building the tree"
     );
+    for needle in [
+        "bool themedBar = B::hasRuntimePalette && (hasPanel || hasCanvas)",
+        "B::RoleBrush(hasPanel ? \"surface.panel\" : \"surface.canvas\", dark)",
+        "bar.ButtonBackgroundColor(transparent);",
+        "bar.ButtonInactiveBackgroundColor(transparent);",
+        "if (w && !w->closed) ShowCaptionTheme(*w);",
+    ] {
+        assert!(
+            windows.contains(needle),
+            "bern_ui_windows.inl lacks `{needle}` for runtime palette title bar theming"
+        );
+    }
     let core = include_str!("../templates/cpp/bern_ui_core.inl");
     assert!(
         core.contains(r#"for (auto theme : {L"Default", L"Dark", L"Light"})"#),
