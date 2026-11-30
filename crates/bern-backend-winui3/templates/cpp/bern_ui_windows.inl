@@ -848,6 +848,16 @@ inline std::vector<uint8_t> ReadIconImageBytes(std::wstring const& file, int sid
     return bytes;
 }
 
+inline void FitTitleIcon(controls::TitleBar const& titleBar) {
+    if (!titleBar) return;
+    if (auto ts = titleBar.TemplateSettings()) {
+        if (auto el = ts.IconElement()) {
+            el.Width(16.0);
+            el.Height(16.0);
+        }
+    }
+}
+
 inline winrt::fire_and_forget ShowTitleIcon(controls::TitleBar titleBar, int side, std::wstring file = {}, std::weak_ptr<Win> weakWin = {}, uint64_t generation = 0) {
     auto bytes = ReadIconImageBytes(file, side);
     if (bytes.empty()) co_return;
@@ -867,7 +877,10 @@ inline winrt::fire_and_forget ShowTitleIcon(controls::TitleBar titleBar, int sid
         controls::ImageIconSource icon;
         icon.ImageSource(bitmap);
         win->titleIcon = icon;
-        if (!win->headerNames.Peek()) titleBar.IconSource(icon);
+        if (!win->headerNames.Peek()) {
+            titleBar.IconSource(icon);
+            FitTitleIcon(titleBar);
+        }
         Snapshot::Schedule();
     } catch (winrt::hresult_error const& error) {
         Report("title bar icon: " + Utf8(error.message()));
@@ -1571,11 +1584,23 @@ inline void ShowCaptionTheme(Win& win) {
         mode = under;
     }
     bool dark = mode == "dark" ? true : mode == "light" ? false : (win.root && B::IsDark(win.root));
-    if (win.titleBar) win.titleBar.RequestedTheme(dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light);
+    if (win.titleBar) {
+        win.titleBar.RequestedTheme(dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light);
+        bool hasPanel = B::customPalette.find("surface.panel") != B::customPalette.end();
+        bool hasCanvas = B::customPalette.find("surface.canvas") != B::customPalette.end();
+        bool themedBar = B::hasRuntimePalette && (hasPanel || hasCanvas)
+            && win.covering.Peek() == 0 && win.underBars.Peek() == 0;
+        win.titleBar.Background(themedBar
+            ? media::Brush(B::RoleBrush(hasPanel ? "surface.panel" : "surface.canvas", dark))
+            : media::Brush(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
+    }
     try {
         using winrt::Microsoft::UI::Windowing::TitleBarTheme;
         auto bar = win.window.AppWindow().TitleBar();
+        auto transparent = winrt::Windows::UI::Colors::Transparent();
         bar.PreferredTheme(dark ? TitleBarTheme::Dark : TitleBarTheme::Light);
+        bar.ButtonBackgroundColor(transparent);
+        bar.ButtonInactiveBackgroundColor(transparent);
         if (dark) {
             bar.ButtonForegroundColor(winrt::Windows::UI::Color{255, 255, 255, 255});
             bar.ButtonHoverForegroundColor(winrt::Windows::UI::Color{255, 255, 255, 255});
@@ -1826,7 +1851,16 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
         auto palette = def.palette;
         Reactive::Run([palette, ctx] {
             auto value = palette(ctx);
-            Reactive::Untrack([&] { B::ApplyPalette(value); Snapshot::Schedule(); return 0; });
+            Reactive::Untrack([&] {
+                B::ApplyPalette(value);
+#if BERN_WINUI
+                for (auto const& w : all) {
+                    if (w && !w->closed) ShowCaptionTheme(*w);
+                }
+#endif
+                Snapshot::Schedule();
+                return 0;
+            });
         });
     }
     if (def.accent) {
@@ -1978,6 +2012,7 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
             if (names != raw->headerNames.Peek()) {
                 raw->headerNames.Set(names);
                 bar.IconSource(names ? nullptr : raw->titleIcon);
+                if (!names) FitTitleIcon(bar);
             }
             return 0;
         });
@@ -2225,6 +2260,9 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
                     if (raw->menuBar && !raw->unifiedMenuBar) controls::Canvas::SetZIndex(raw->menuBar, under ? 1 : 0);
                 }
                 PlaceHeader(*raw);
+#if BERN_WINUI
+                ShowCaptionTheme(*raw);
+#endif
                 return 0;
             });
         });
@@ -2511,6 +2549,10 @@ inline std::string Open(std::string const& kindId) {
         menuBar.Height(kTitleBarButtonHeight);
         menuBar.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
         titleBar.Resources().Insert(winrt::box_value(L"TitleBarExpandedHeight"), winrt::box_value(kTitleBarButtonHeight));
+        titleBar.Resources().Insert(winrt::box_value(L"TitleBarLeftHeaderPaddingWidth"), winrt::box_value(10.0));
+        titleBar.Resources().Insert(winrt::box_value(L"TitleBarIconMaxWidth"), winrt::box_value(16.0));
+        titleBar.Resources().Insert(winrt::box_value(L"TitleBarIconMaxHeight"), winrt::box_value(16.0));
+        titleBar.Resources().Insert(winrt::box_value(L"TitleBarIconMargin"), winrt::box_value(xaml::Thickness{0, 0, 6, 0}));
         win->menuBar = menuBar;
         win->unifiedMenuBar = true;
     } else if (hasMenuBar) {
@@ -3700,7 +3742,7 @@ struct Builder {
     void CompactItem(controls::MenuBarItem const& item) const {
         if (win && win->unifiedMenuBar) {
             item.Height(kTitleBarButtonHeight - 2.0);
-            item.Margin(xaml::Thickness{4, 1, 4, 1});
+            item.Margin(xaml::Thickness{1, 1, 1, 1});
             item.VerticalAlignment(xaml::VerticalAlignment::Center);
         }
     }
