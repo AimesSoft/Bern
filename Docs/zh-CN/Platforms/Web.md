@@ -75,6 +75,8 @@ let status = web_ui::status();
 web_ui::set(None);
 ```
 
+服务启动后，原生应用可以调用 `bern::platform::open_local_http(&format!("http://127.0.0.1:{port}/"))` 在系统浏览器中打开本地 WebUI（可先用 `bern::platform::can_open_local_http` 检查当前平台是否支持）。
+
 ## 构建、运行与调试
 
 ```bash

@@ -1284,6 +1284,19 @@ class BernBridge(context: Context) {
                 if (excluded) error("HTTPS links are not supported on watch or TV devices")
                 onMain { application.startActivity(httpsIntent(first)); "" }
             }
+            "can_open_local_http" -> {
+                val pm = application.packageManager
+                val excluded = pm.hasSystemFeature(PackageManager.FEATURE_WATCH) ||
+                    pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                if (!excluded && localHttpIntent(first).resolveActivity(pm) != null) "yes" else "no"
+            }
+            "open_local_http" -> {
+                val pm = application.packageManager
+                val excluded = pm.hasSystemFeature(PackageManager.FEATURE_WATCH) ||
+                    pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                if (excluded) error("Local HTTP links are not supported on watch or TV devices")
+                onMain { application.startActivity(localHttpIntent(first)); "" }
+            }
             "save_image" -> { saveImage(File(first)); "" }
             "now_playing" -> onMain { BernNowPlaying.update(application, first); "" }
             "ui_language" -> BernLanguage.current
@@ -1306,6 +1319,22 @@ class BernBridge(context: Context) {
     private fun httpsIntent(url: String): android.content.Intent {
         val uri = Uri.parse(url).normalizeScheme()
         require(uri.scheme == "https" && !uri.host.isNullOrEmpty())
+        return android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
+            .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    private fun localHttpIntent(url: String): android.content.Intent {
+        require(url.startsWith("http://") && !url.any { it.isWhitespace() || it.isISOControl() || it == '\\' })
+        val uri = Uri.parse(url).normalizeScheme()
+        val host = uri.host?.lowercase()
+        val port = uri.port
+        require(
+            uri.scheme == "http" &&
+                uri.userInfo == null &&
+                (host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]") &&
+                (port == -1 || port in 1..65535)
+        )
         return android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
             .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)

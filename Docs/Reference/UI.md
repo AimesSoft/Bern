@@ -348,10 +348,12 @@ Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Impo
 
 `[app].photos = true` lets the engine save a picture where the system keeps the user's photos with `bern::platform::save_image(path)`, a PNG or a JPEG, for other apps to pick from. iOS asks the user the first time, with the reason in each supported language; Android 10 and later need no permission. The call waits for the system's answer, so the engine makes it on a worker thread; `refused` means the user did not allow it, and other platforms answer `platform_unavailable`.
 
-## System fonts and file reveal
+## System fonts, external links, and file reveal
 
 - `bern::platform::system_fonts()` returns installed system font families as `Vec<SystemFont>` (`family: String`, `path: Option<String>`), sorted and deduplicated by family name (via CoreText on macOS/iOS, DirectWrite on Windows, Fontconfig/system font directories on Linux, and `SystemFonts` on Android; browsers return `platform_unavailable`).
 - `bern::platform::reveal_path(path)` (and `bern::platform::reveal_in_file_manager(path)`) highlights a local file or folder in the desktop file manager (Finder on macOS, File Explorer on Windows, `org.freedesktop.FileManager1` / desktop file manager on Linux; mobile and browser targets return `platform_unavailable`).
+- `bern::platform::open_https(url)` and `bern::platform::can_open_https(url)` open or probe absolute `https://` links in the system's browser or URL handler.
+- `bern::platform::open_local_http(url)` and `bern::platform::can_open_local_http(url)` open or probe absolute loopback `http://` links pointing strictly to `127.0.0.1`, `localhost`, or `[::1]` (with an optional port `1`–`65535`) in the system browser across macOS, iOS, Windows, Linux, Android, and GPUI; non-loopback HTTP URLs are rejected with `invalid_url`, and watch, TV, and browser targets return `platform_unavailable`.
 
 ## Progress rings
 

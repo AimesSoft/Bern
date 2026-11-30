@@ -4357,3 +4357,87 @@ inline xaml::UIElement build(Props const&, Actions const&, Theme const& theme) {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&output);
 }
+
+#[test]
+fn runtime_handles_local_http_platform_requests() {
+    let base = include_str!("../templates/cpp/bern_base.cpp");
+    for expected in [
+        "static bool IsLoopbackHttpUrl(std::string_view url)",
+        r#"if (name == "can_open_local_http" || name == "open_local_http")"#,
+        "if (!IsLoopbackHttpUrl(text)) return 1;",
+        r#"AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, L"http""#,
+    ] {
+        assert!(
+            base.contains(expected),
+            "bern_base.cpp should contain `{expected}`"
+        );
+    }
+
+    #[cfg(not(windows))]
+    {
+        let helper = base
+            .split_once("static bool IsLoopbackHttpUrl(std::string_view url)")
+            .unwrap()
+            .1
+            .split_once("/// The engine's platform requests")
+            .unwrap()
+            .0;
+        let code = format!(
+            r#"
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+static bool IsLoopbackHttpUrl(std::string_view url){helper}
+int main() {{
+    assert(IsLoopbackHttpUrl("http://127.0.0.1:8787/"));
+    assert(IsLoopbackHttpUrl("http://localhost:8787/path?a=1"));
+    assert(IsLoopbackHttpUrl("http://LOCALHOST:8787/path#frag"));
+    assert(IsLoopbackHttpUrl("http://[::1]:8787"));
+    assert(IsLoopbackHttpUrl("http://127.0.0.1"));
+    assert(IsLoopbackHttpUrl("http://127.0.0.1:65535"));
+    assert(!IsLoopbackHttpUrl("http://192.168.1.1:8787"));
+    assert(!IsLoopbackHttpUrl("http://example.com"));
+    assert(!IsLoopbackHttpUrl("http://localhost.evil.com"));
+    assert(!IsLoopbackHttpUrl("http://127.0.0.1.evil.com"));
+    assert(!IsLoopbackHttpUrl("http://[::1]evil.com"));
+    assert(!IsLoopbackHttpUrl("http://127.0.0.1@evil.com"));
+    assert(!IsLoopbackHttpUrl("http://127.0.0.1:0"));
+    assert(!IsLoopbackHttpUrl("http://127.0.0.1:99999"));
+    assert(!IsLoopbackHttpUrl("http://127.0.0.1:+80"));
+    assert(!IsLoopbackHttpUrl("https://127.0.0.1"));
+    assert(!IsLoopbackHttpUrl("file:///etc/passwd"));
+    assert(!IsLoopbackHttpUrl("javascript:alert(1)"));
+    assert(!IsLoopbackHttpUrl("http://127.0.0.1:8787/a\\b"));
+    assert(!IsLoopbackHttpUrl("http://127.0.0.1:8787/a b"));
+    return 0;
+}}
+"#
+        );
+        let dir =
+            std::env::temp_dir().join(format!("bern-local-http-winui3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("local_http.cpp");
+        let binary = dir.join("local_http");
+        std::fs::write(&source, code).unwrap();
+        let compiled = std::process::Command::new("c++")
+            .arg("-std=c++20")
+            .arg(&source)
+            .arg("-o")
+            .arg(&binary)
+            .output()
+            .expect("C++ compiler is required for the loopback URL test");
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        let result = std::process::Command::new(&binary).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

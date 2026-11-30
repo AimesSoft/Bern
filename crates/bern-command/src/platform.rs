@@ -98,6 +98,44 @@ fn https_url(url: &str) -> bool {
             .is_some_and(|authority| !authority.is_empty() && !authority.contains('@'))
 }
 
+/// Whether `url` is an absolute `http://` link pointing strictly to a loopback
+/// host (`127.0.0.1`, `localhost`, or `[::1]`) with an optional valid TCP port.
+pub fn is_loopback_http_url(url: &str) -> bool {
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port) = if let Some(after_ipv6) = authority.strip_prefix("[::1]") {
+        ("[::1]", after_ipv6)
+    } else if let Some(colon) = authority.find(':') {
+        (&authority[..colon], &authority[colon..])
+    } else {
+        (authority, "")
+    };
+    let host_ok = host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") || host == "[::1]";
+    if !host_ok {
+        return false;
+    }
+    if port.is_empty() {
+        return true;
+    }
+    let Some(port_digits) = port.strip_prefix(':') else {
+        return false;
+    };
+    !port_digits.is_empty()
+        && port_digits.bytes().all(|b| b.is_ascii_digit())
+        && port_digits.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
 /// Whether the host can hand an HTTPS URL to an external browser or handler.
 pub fn can_open_https(url: &str) -> bool {
     https_url(url) && request("can_open_https", url, "").is_ok_and(|s| s.is_empty() || s == "yes")
@@ -112,6 +150,25 @@ pub fn open_https(url: &str) -> Result<(), CommandError> {
         ));
     }
     request("open_https", url, "").map(|_| ())
+}
+
+/// Whether the host can hand a loopback HTTP URL (`127.0.0.1`, `localhost`, or
+/// `[::1]`) to an external browser or handler.
+pub fn can_open_local_http(url: &str) -> bool {
+    is_loopback_http_url(url)
+        && request("can_open_local_http", url, "").is_ok_and(|s| s.is_empty() || s == "yes")
+}
+
+/// Hand a loopback HTTP URL (`127.0.0.1`, `localhost`, or `[::1]`) to the
+/// system's chosen application after a user action.
+pub fn open_local_http(url: &str) -> Result<(), CommandError> {
+    if !is_loopback_http_url(url) {
+        return Err(CommandError::new(
+            "invalid_url",
+            "expected an absolute loopback HTTP link",
+        ));
+    }
+    request("open_local_http", url, "").map(|_| ())
 }
 
 /// Copy text using the system clipboard on the UI thread.
@@ -418,8 +475,120 @@ mod tests {
         assert!(decode_base64("****").is_err());
     }
 
+    static SERVICES_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn loopback_http_url_validation() {
+        for valid in [
+            "http://127.0.0.1:8787/",
+            "http://localhost:8787/path?a=1",
+            "http://LOCALHOST:8787/path#frag",
+            "http://[::1]:8787",
+            "http://[::1]:8787/ui?k=v#top",
+            "http://[::1]",
+            "http://127.0.0.1",
+            "http://127.0.0.1?a=1",
+            "http://127.0.0.1#frag",
+            "http://127.0.0.1:1",
+            "http://127.0.0.1:65535",
+            "http://localhost",
+        ] {
+            assert!(is_loopback_http_url(valid), "expected valid: {valid}");
+        }
+
+        for invalid in [
+            "",
+            "http://",
+            "http://192.168.1.1:8787",
+            "http://example.com",
+            "http://localhost.evil.com",
+            "http://127.0.0.1.evil.com",
+            "http://[::1]evil.com",
+            "http://127.0.0.1@evil.com",
+            "http://user@127.0.0.1:8787",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1:+8787",
+            "http://127.0.0.1:-8787",
+            "http://127.0.0.1:87a",
+            "http://[::1]:0",
+            "http://[::1]:99999",
+            "https://127.0.0.1",
+            "https://127.0.0.1:8787/",
+            "HTTP://127.0.0.1:8787/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://127.0.0.1:8787/foo bar",
+            "http://127.0.0.1:8787/foo\\bar",
+            "http://127.0.0.1:8787/\n",
+        ] {
+            assert!(
+                !is_loopback_http_url(invalid),
+                "expected invalid: {invalid}"
+            );
+            let err = open_local_http(invalid).unwrap_err();
+            assert_eq!(
+                err.code, "invalid_url",
+                "expected invalid_url for {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_http_uses_platform_services() {
+        let _guard = SERVICES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct Mock {
+            can_reply: Mutex<String>,
+            opened: Mutex<Option<String>>,
+        }
+        impl Services for Mock {
+            fn request(
+                &self,
+                operation: &str,
+                first: &str,
+                _second: &str,
+            ) -> Result<String, CommandError> {
+                match operation {
+                    "can_open_local_http" => Ok(self.can_reply.lock().unwrap().clone()),
+                    "open_local_http" => {
+                        *self.opened.lock().unwrap() = Some(first.to_string());
+                        Ok(String::new())
+                    }
+                    _ => Err(CommandError::new("platform_unavailable", "unsupported")),
+                }
+            }
+        }
+        struct Forward(Arc<Mock>);
+        impl Services for Forward {
+            fn request(&self, op: &str, first: &str, second: &str) -> Result<String, CommandError> {
+                self.0.request(op, first, second)
+            }
+        }
+        let mock = Arc::new(Mock {
+            can_reply: Mutex::new("yes".into()),
+            opened: Mutex::new(None),
+        });
+        install(Forward(Arc::clone(&mock)));
+
+        assert!(can_open_local_http("http://127.0.0.1:8787/"));
+        assert!(!can_open_local_http("http://example.com"));
+        *mock.can_reply.lock().unwrap() = String::new();
+        assert!(can_open_local_http("http://localhost:8787/"));
+        *mock.can_reply.lock().unwrap() = "no".into();
+        assert!(!can_open_local_http("http://[::1]:8787"));
+
+        open_local_http("http://127.0.0.1:8787/ui").unwrap();
+        assert_eq!(
+            mock.opened.lock().unwrap().as_deref(),
+            Some("http://127.0.0.1:8787/ui")
+        );
+    }
+
     #[test]
     fn bitmap_clipboard_fonts_and_reveal_use_platform_services() {
+        let _guard = SERVICES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         struct Mock {
             copied: Mutex<Option<String>>,
             clipboard_reply: Mutex<String>,

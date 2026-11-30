@@ -348,10 +348,12 @@ Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Impo
 
 `[app].photos = true` 让引擎用 `bern::platform::save_image(path)` 把一张 PNG 或 JPEG 存到系统保存用户照片的地方，供其他应用选用。iOS 第一次会询问用户，原因按每种支持的语言写好；Android 10 及以上不需要权限。调用会等系统的回答，引擎应在工作线程上调用；`refused` 表示用户没有允许，其他平台回答 `platform_unavailable`。
 
-## 系统字体与文件定位
+## 系统字体、外部链接与文件定位
 
 - `bern::platform::system_fonts()` 枚举系统已安装字体家族并返回按家族名排序去重后的 `Vec<SystemFont>`（含 `family: String` 与可选本地路径 `path: Option<String>`；macOS/iOS 使用 CoreText，Windows 使用 DirectWrite，Linux 使用 Fontconfig / 系统字体目录，Android 使用 `SystemFonts`，浏览器返回 `platform_unavailable`）。
 - `bern::platform::reveal_path(path)`（以及 `bern::platform::reveal_in_file_manager(path)`）在桌面文件管理器中选中显示指定本地文件或目录（macOS Finder、Windows 资源管理器、Linux `org.freedesktop.FileManager1` / 文件管理器；移动端与浏览器返回 `platform_unavailable`）。
+- `bern::platform::open_https(url)` 与 `bern::platform::can_open_https(url)` 用于通过系统默认浏览器或链接处理器打开与探测绝对 `https://` 链接。
+- `bern::platform::open_local_http(url)` 与 `bern::platform::can_open_local_http(url)` 用于在系统浏览器中打开或探测本地回环 `http://` 链接，仅允许指向 `127.0.0.1`、`localhost` 或 `[::1]`（可带 `1`–`65535` 端口号），覆盖 macOS、iOS、Windows、Linux、Android 与 GPUI；非回环 HTTP 链接会返回 `invalid_url`，手表、电视与浏览器目标返回 `platform_unavailable`。
 
 ## 进度环
 

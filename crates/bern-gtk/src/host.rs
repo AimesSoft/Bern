@@ -672,6 +672,24 @@ impl bern_ffi::platform::Services for Services {
                         )
                     })
             }
+            "can_open_local_http" if bern_ffi::platform::is_loopback_http_url(first) => {
+                Ok(if gio::AppInfo::default_for_uri_scheme("http").is_some() {
+                    "yes"
+                } else {
+                    "no"
+                }
+                .into())
+            }
+            "open_local_http" if bern_ffi::platform::is_loopback_http_url(first) => {
+                gio::AppInfo::launch_default_for_uri(first, None::<&gio::AppLaunchContext>)
+                    .map(|()| String::new())
+                    .map_err(|error| {
+                        bern_ffi::protocol::CommandError::new(
+                            "platform_unavailable",
+                            error.to_string(),
+                        )
+                    })
+            }
             "copy_text" => {
                 let text = first.to_string();
                 glib::MainContext::default().invoke(move || {

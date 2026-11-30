@@ -1825,7 +1825,7 @@ pub fn ColorPicker(p: &Parent, ctx: &Ctx, props: ColorPickerProps, commit: Optio
                 gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
             );
             let cleanup = provider.clone();
-            on_cleanup(move || {
+            crate::reactive::on_cleanup(move || {
                 gtk::style_context_remove_provider_for_display(&display, &cleanup);
             });
         }

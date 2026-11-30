@@ -2951,3 +2951,19 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     assert!(wear_root.contains("val paletteRoles = BernRuntimePalette.roles"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn runtime_handles_local_http_platform_requests() {
+    let runtime = include_str!("../templates/BernRuntime.kt");
+    for expected in [
+        r#""can_open_local_http" ->"#,
+        r#""open_local_http" ->"#,
+        "private fun localHttpIntent(url: String)",
+        r#"host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]""#,
+    ] {
+        assert!(
+            runtime.contains(expected),
+            "BernRuntime.kt should contain `{expected}`"
+        );
+    }
+}

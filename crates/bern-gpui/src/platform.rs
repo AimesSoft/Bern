@@ -1,7 +1,7 @@
 //! Host platform services for GPUI (`bern::platform`): text & PNG clipboard,
 //! system font enumeration, URL launching, and file open/reveal.
 
-use bern_ffi::platform::{SystemFont, decode_base64, encode_base64};
+use bern_ffi::platform::{SystemFont, decode_base64, encode_base64, is_loopback_http_url};
 use bern_ffi::protocol::CommandError;
 use std::path::Path;
 
@@ -11,10 +11,16 @@ impl bern_ffi::platform::Services for Services {
     fn request(&self, operation: &str, first: &str, _second: &str) -> Result<String, CommandError> {
         match operation {
             "can_open_https" if first.starts_with("https://") => {
-                Ok(if can_open_https(first) { "yes" } else { "no" }.into())
+                Ok(if can_open_url(first) { "yes" } else { "no" }.into())
             }
             "open_https" if first.starts_with("https://") => {
-                open_https(first).map(|()| String::new())
+                open_url(first).map(|()| String::new())
+            }
+            "can_open_local_http" if is_loopback_http_url(first) => {
+                Ok(if can_open_url(first) { "yes" } else { "no" }.into())
+            }
+            "open_local_http" if is_loopback_http_url(first) => {
+                open_url(first).map(|()| String::new())
             }
             "copy_text" => copy_text(first).map(|()| String::new()),
             "copy_image" => {
@@ -119,7 +125,7 @@ mod imp {
         String::from_utf8(buf).ok()
     }
 
-    pub(super) fn can_open_https(url: &str) -> bool {
+    pub(super) fn can_open_url(url: &str) -> bool {
         let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(url)) else {
             return false;
         };
@@ -128,16 +134,13 @@ mod imp {
             .is_some()
     }
 
-    pub(super) fn open_https(url: &str) -> Result<(), CommandError> {
+    pub(super) fn open_url(url: &str) -> Result<(), CommandError> {
         let ns_url = NSURL::URLWithString(&NSString::from_str(url))
-            .ok_or_else(|| CommandError::new("invalid_url", "invalid HTTPS URL"))?;
+            .ok_or_else(|| CommandError::new("invalid_url", "invalid URL"))?;
         if NSWorkspace::sharedWorkspace().openURL(&ns_url) {
             Ok(())
         } else {
-            Err(CommandError::new(
-                "platform_failed",
-                "could not open HTTPS URL",
-            ))
+            Err(CommandError::new("platform_failed", "could not open URL"))
         }
     }
 
@@ -328,11 +331,11 @@ mod imp {
             .collect()
     }
 
-    pub(super) fn can_open_https(_url: &str) -> bool {
+    pub(super) fn can_open_url(_url: &str) -> bool {
         true
     }
 
-    pub(super) fn open_https(url: &str) -> Result<(), CommandError> {
+    pub(super) fn open_url(url: &str) -> Result<(), CommandError> {
         std::process::Command::new("cmd")
             .args(["/C", "start", "", url])
             .spawn()
@@ -488,11 +491,11 @@ mod imp {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    pub(super) fn can_open_https(_url: &str) -> bool {
+    pub(super) fn can_open_url(_url: &str) -> bool {
         true
     }
 
-    pub(super) fn open_https(url: &str) -> Result<(), CommandError> {
+    pub(super) fn open_url(url: &str) -> Result<(), CommandError> {
         Command::new("xdg-open")
             .arg(url)
             .spawn()
@@ -673,6 +676,32 @@ mod imp {
 }
 
 use imp::{
-    can_open_https, copy_image, copy_text, open_https, open_path, read_clipboard_image,
-    reveal_path, system_fonts,
+    can_open_url, copy_image, copy_text, open_path, open_url, read_clipboard_image, reveal_path,
+    system_fonts,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bern_ffi::platform::Services as _;
+
+    #[test]
+    fn local_http_dispatch_accepts_loopback_and_rejects_remote() {
+        let services = Services;
+        let reply = services
+            .request("can_open_local_http", "http://127.0.0.1:8787/", "")
+            .unwrap();
+        assert!(matches!(reply.as_str(), "yes" | "no"));
+
+        for bad in [
+            "http://example.com/",
+            "http://192.168.1.1:8787/",
+            "http://localhost.evil.com/",
+            "https://127.0.0.1:8787/",
+            "file:///etc/passwd",
+        ] {
+            assert!(services.request("can_open_local_http", bad, "").is_err());
+            assert!(services.request("open_local_http", bad, "").is_err());
+        }
+    }
+}
