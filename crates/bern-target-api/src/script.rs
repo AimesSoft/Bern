@@ -27,9 +27,14 @@ pub fn configure(files: &mut [crate::GeneratedFile], context: &BuildContext) {
     let Some(backend) = context.target.javascript_backend() else {
         return;
     };
+    let web_ui =
+        context.target.platform == "browser" && context.target.web_mode.as_deref() == Some("ui");
     for file in files {
         let path = file.path.to_string_lossy();
         if path.ends_with("Cargo.toml") {
+            if web_ui && !file.path.ends_with(std::path::Path::new("host/Cargo.toml")) {
+                continue;
+            }
             let source = String::from_utf8_lossy(&file.contents);
             file.contents = source
                 .replacen(

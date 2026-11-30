@@ -1146,11 +1146,6 @@ fn target_config(name: String, target: RawTarget, errors: &mut Vec<Diagnostic>) 
             "target `{name}`: watchOS has no WebView; omit webview or set it to false"
         )));
     }
-    if target.javascript && target.web_mode.as_deref() == Some("ui") {
-        errors.push(Diagnostic::error(format!(
-            "target `{name}`: JavaScript hosting currently requires web_mode = \"app\""
-        )));
-    }
     if target.web_extension.is_some() && target.platform != "browser" {
         errors.push(Diagnostic::error(format!(
             "target `{name}`: web_extension requires a browser target"
@@ -2060,6 +2055,19 @@ mod tests {
             1
         );
         assert_eq!(target("platform = 'macos'\nabis = ['x86_64']").1, 1);
+    }
+
+    #[test]
+    fn web_ui_target_accepts_javascript_with_boa_backend() {
+        let mut errors = Vec::new();
+        let raw: RawTarget =
+            toml::from_str("platform = 'browser'\nui = 'web'\nweb_mode = 'ui'\njavascript = true")
+                .unwrap();
+        let target = target_config("web_ui".into(), raw, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(target.javascript);
+        assert_eq!(target.web_mode.as_deref(), Some("ui"));
+        assert_eq!(target.javascript_backend(), Some("boa"));
     }
 
     #[test]

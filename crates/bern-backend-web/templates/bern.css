@@ -83,7 +83,7 @@ body {
   color: var(--bern-text-primary);
   font-family: var(--bern-font);
   font-size: calc(14px + var(--bern-text-up));
-  line-height: 20px;
+  line-height: 1.4286;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -697,23 +697,23 @@ button:disabled {
 
 .bern-large-title {
   font-size: 28px;
-  line-height: 34px;
+  line-height: 1.2143;
   font-weight: 700;
 }
 
 .bern-title {
   font-size: 24px;
-  line-height: 32px;
+  line-height: 1.3333;
 }
 
 .bern-title2 {
   font-size: 20px;
-  line-height: 28px;
+  line-height: 1.4;
 }
 
 .bern-title3 {
   font-size: 17px;
-  line-height: 24px;
+  line-height: 1.4118;
 }
 
 .bern-headline {
@@ -726,18 +726,18 @@ button:disabled {
 
 .bern-callout {
   font-size: calc(13px + var(--bern-text-up));
-  line-height: 20px;
+  line-height: 1.5385;
 }
 
 .bern-subheadline {
   font-size: calc(13px + var(--bern-text-up));
-  line-height: 18px;
+  line-height: 1.3846;
 }
 
 .bern-footnote,
 .bern-caption {
   font-size: calc(12px + var(--bern-text-up));
-  line-height: 16px;
+  line-height: 1.3333;
 }
 
 .bern-caption {
@@ -746,7 +746,7 @@ button:disabled {
 
 .bern-caption2 {
   font-size: calc(11px + var(--bern-text-up));
-  line-height: 16px;
+  line-height: 1.4545;
   font-weight: 500;
 }
 
@@ -759,7 +759,7 @@ button:disabled {
 .bern-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   font-size: calc(12px + var(--bern-text-up));
-  line-height: 18px;
+  line-height: 1.5;
 }
 
 .bern-emphasis-secondary {
