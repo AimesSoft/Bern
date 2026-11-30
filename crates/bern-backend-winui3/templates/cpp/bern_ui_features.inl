@@ -2644,7 +2644,7 @@ inline media::Brush InAppAcrylic(bool dark) {
 
 inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool windowTheme = false, StyleDef const* style = nullptr) {
     auto popover = std::make_shared<Popover>();
-    auto inner = ctx;
+    auto inner = ctx.WithoutTooltip();
     inner.inTitleBar = false;
     inner.shadows.clear();
     inner.foreground.reset();
@@ -2785,6 +2785,7 @@ inline void PopoverButton(Parent const& p, Ctx const& ctx, PopoverButtonProps pr
             : Icons::Shadowed(ctx, props.icon, size, ctx.shadows, ctx.foreground ? *ctx.foreground : Paint{"icon.primary"});
         button.Content(glyph);
         Styles::MakeSubtle(button);
+        button.BorderThickness(xaml::Thickness{0, 0, 0, 0});
         auto square = [button](double d) {
             double side = (std::max)(0.0, d);
             button.Width(side);
@@ -2807,13 +2808,16 @@ inline void PopoverButton(Parent const& p, Ctx const& ctx, PopoverButtonProps pr
         }
     } else {
         button.Content(TextOf(text));
-        if (props.plain) Styles::MakeSubtle(button);
+        if (props.plain) {
+            Styles::MakeSubtle(button);
+            button.BorderThickness(xaml::Thickness{0, 0, 0, 0});
+        }
         ShapeControl(ctx, button, props.shape);
     }
     if (text)
-        Reactive::Run([button, text] {
+        Reactive::Run([button, text, hasTooltip = ctx.hasTooltip] {
             auto name = text();
-            controls::ToolTipService::SetToolTip(button, winrt::box_value(name));
+            if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));
             xaml::Automation::AutomationProperties::SetName(button, name);
         });
     auto popover = MakePopover(ctx, content, props.windowTheme, props.style);
@@ -2881,9 +2885,9 @@ inline void SplitButton(Parent const& p, Ctx const& ctx, SplitButtonProps props,
     if (props.icon && ctx.toolbar) button.Content(Icons::Icon(props.icon));
     else button.Content(Content(text, props.icon));
     if (text)
-        Reactive::Run([button, text] {
+        Reactive::Run([button, text, hasTooltip = ctx.hasTooltip] {
             auto name = text();
-            controls::ToolTipService::SetToolTip(button, winrt::box_value(name));
+            if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));
             xaml::Automation::AutomationProperties::SetName(button, name);
         });
     auto updating = std::make_shared<bool>(false);

@@ -1088,10 +1088,10 @@ inline void Label(Parent const& p, Ctx const& ctx, LabelProps props) {
             ? Icons::Shadowed(ctx, props.icon, props.fontSize.value_or(16), ctx.shadows, IconForeground(ctx, props.color))
             : xaml::FrameworkElement(Icons::Icon(props.icon, props.fontSize.value_or(16)));
         if (title)
-            Reactive::Run([icon, title] {
+            Reactive::Run([icon, title, hasTooltip = ctx.hasTooltip] {
                 auto name = title();
                 xaml::Automation::AutomationProperties::SetName(icon, name);
-                controls::ToolTipService::SetToolTip(icon, winrt::box_value(name));
+                if (!hasTooltip) controls::ToolTipService::SetToolTip(icon, winrt::box_value(name));
             });
         Place(p, shadowed ? icon : Colored(icon, props.color));
         return;
@@ -1814,6 +1814,14 @@ inline void ApplyButtonCursor(controls::Button const& button, char const* cursor
 #endif
 }
 
+/// The widest border a style draws in any state; 0 when it draws none.
+inline double BorderWidth(StyleDef const& style) {
+    double width = 0;
+    for (auto look : {std::optional<Look>(style.base), style.hover, style.pressed, style.selected, style.focus, style.disabled})
+        if (look && look->border) width = (std::max)(width, look->borderWidth.value_or(1.0));
+    return width;
+}
+
 inline void Button(Parent const& p, Ctx const& ctx, ButtonProps props) {
     controls::Button button;
     ApplyButtonCursor(button, props.cursor);
@@ -1822,13 +1830,16 @@ inline void Button(Parent const& p, Ctx const& ctx, ButtonProps props) {
     std::string_view prominence = props.prominence ? props.prominence : "";
     std::string_view role = props.role ? props.role : "";
     bool accentStyle = false;
+    bool plain = prominence == "plain";
     if (prominence == "prominent") {
         if (auto accent = Styles::Named(L"AccentButtonStyle")) {
             button.Style(accent);
             accentStyle = true;
         }
-    } else if (prominence == "plain") {
+    } else if (plain) {
         Styles::MakeSubtle(button);
+        double border = props.style ? BorderWidth(*props.style) : 0;
+        button.BorderThickness(xaml::Thickness{border, border, border, border});
     } else if (role == "destructive") {
         Styles::MakeCritical(button);
     }
@@ -1840,6 +1851,7 @@ inline void Button(Parent const& p, Ctx const& ctx, ButtonProps props) {
     Controls::Register(ctx, props.id, "button", text, isEnabled, Actions{.activate = run.activate, .focus = FocusOf(button), .setFile = run.give, .files = props.files});
     if (!props.menu.empty()) ContextMenuOn(ctx, button, props.menu);
     xaml::UIElement shown = button;
+    bool sized = props.shape && props.shape->height.Given();
     ShapeControl(ctx, button, props.shape);
     if (props.fill || p.fillRows) {
         button.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
@@ -1853,18 +1865,15 @@ inline void Button(Parent const& p, Ctx const& ctx, ButtonProps props) {
         std::shared_ptr<ContentShadow> cast;
         auto wrapper = Shadowed(button, props.style, shadow, cast);
         StyleButton(button, wrapper, props.style, shadow, cast, nullptr, Paint{"icon.primary"}, accentStyle);
+        if (!plain) {
+            if (double border = BorderWidth(*props.style); border > 0)
+                button.BorderThickness(xaml::Thickness{border, border, border, border});
+        }
+        if (sized) button.MinHeight(0);
         shown = wrapper;
     }
     if (p.isList && !ctx.toolbar) p.Add(Card(shown));
     else p.Add(shown);
-}
-
-/// The widest border a style draws in any state; 0 when it draws none.
-inline double BorderWidth(StyleDef const& style) {
-    double width = 0;
-    for (auto look : {std::optional<Look>(style.base), style.hover, style.pressed, style.selected, style.focus, style.disabled})
-        if (look && look->border) width = (std::max)(width, look->borderWidth.value_or(1.0));
-    return width;
 }
 
 /// A button showing its content instead of a label: no frame of its own,
@@ -2079,6 +2088,11 @@ inline void IconButton(Parent const& p, Ctx const& ctx, IconButtonProps props) {
         }
     } else if (plain || !drawsSurface) {
         Styles::MakeSubtle(button);
+        double border = props.style ? BorderWidth(*props.style) : 0;
+        button.BorderThickness(xaml::Thickness{border, border, border, border});
+    } else if (props.style) {
+        double border = BorderWidth(*props.style);
+        button.BorderThickness(xaml::Thickness{border, border, border, border});
     }
     // A square around the icon: `height`, a style's control size, title-bar
     // caption-button geometry when sitting beside Windows' caption buttons,
@@ -2109,9 +2123,9 @@ inline void IconButton(Parent const& p, Ctx const& ctx, IconButtonProps props) {
     }
     auto text = Bound(ctx, props.label);
     if (text)
-        Reactive::Run([button, text] {
+        Reactive::Run([button, text, hasTooltip = ctx.hasTooltip] {
             auto name = text();
-            controls::ToolTipService::SetToolTip(button, winrt::box_value(name));
+            if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));
             xaml::Automation::AutomationProperties::SetName(button, name);
         });
     auto isEnabled = Enabled(ctx, props.enabled);
@@ -2125,8 +2139,15 @@ inline void IconButton(Parent const& p, Ctx const& ctx, IconButtonProps props) {
         std::shared_ptr<ContentShadow> cast;
         auto wrapper = (ownSelfShadow && selfShadowedIcon) ? Wrap(button) : Shadowed(button, props.style, shadow, cast);
         StyleButton(button, wrapper, props.style, shadow, cast, selfShadowedIcon, baseFg, accentStyle);
-        // The style's size is the square's, not a text button's padding.
-        if (!sized && props.style->size && !props.style->padding) button.Padding(xaml::Thickness{0, 0, 0, 0});
+        // An explicit `height` or style size owns the square bounds, not a text
+        // button's padding or minimum height.
+        if (sized) {
+            button.MinWidth(0);
+            button.MinHeight(0);
+            button.Padding(xaml::Thickness{0, 0, 0, 0});
+        } else if (props.style->size && !props.style->padding) {
+            button.Padding(xaml::Thickness{0, 0, 0, 0});
+        }
         shown = wrapper;
     }
     KeepWidth(button);
@@ -2885,9 +2906,9 @@ inline void Switch(Parent const& p, Ctx const& ctx, SwitchProps props) {
         if (iconOnly) toggle.Content(Icons::Icon(props.icon));
         else toggle.Content(Content(text, props.icon));
         if (text)
-            Reactive::Run([toggle, text] {
+            Reactive::Run([toggle, text, hasTooltip = ctx.hasTooltip] {
                 auto name = text();
-                controls::ToolTipService::SetToolTip(toggle, winrt::box_value(name));
+                if (!hasTooltip) controls::ToolTipService::SetToolTip(toggle, winrt::box_value(name));
                 xaml::Automation::AutomationProperties::SetName(toggle, name);
             });
         Reactive::Run([toggle, on, updating] {
@@ -4056,9 +4077,9 @@ inline xaml::UIElement TooltipContent(winrt::hstring const& text, char const* ke
 /// above or below the child.
 inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build const& children) {
     if (!p.region) return children(p, ctx);
-    auto before = p.region->items.size();
-    children(p, ctx);
     auto text = Bound(ctx, props.content);
+    auto before = p.region->items.size();
+    children(p, text ? ctx.WithTooltip() : ctx);
     if (!text) return;
     std::string_view placement = props.placement ? props.placement : "";
     std::string literalKeys = props.keys ? props.keys : "";
@@ -6980,7 +7001,7 @@ inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& lab
             });
         else if (look.shape && look.shape->capsule)
             plain.CornerRadius(xaml::CornerRadius{999, 999, 999, 999});
-        if (text && icon) Reactive::Run([plain, text] { controls::ToolTipService::SetToolTip(plain, winrt::box_value(text())); });
+        if (text && icon && !ctx.hasTooltip) Reactive::Run([plain, text] { controls::ToolTipService::SetToolTip(plain, winrt::box_value(text())); });
         button = plain;
     } else {
         controls::DropDownButton drop;

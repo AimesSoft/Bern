@@ -684,6 +684,7 @@ fn toggle_widget(
     bound: Bound,
     icon: Option<&'static str>,
     icon_only: bool,
+    in_tooltip: bool,
 ) -> gtk::ToggleButton {
     let button = gtk::ToggleButton::new();
     match (icon, label.clone()) {
@@ -707,7 +708,9 @@ fn toggle_widget(
         let named = button.clone();
         effect(move || {
             let text = label();
-            named.set_tooltip_text(Some(&text));
+            if !in_tooltip {
+                named.set_tooltip_text(Some(&text));
+            }
             named.update_property(&[gtk::accessible::Property::Label(&text)]);
         });
     }
@@ -753,7 +756,13 @@ pub(crate) fn toggle_button(p: &Parent, ctx: &Ctx, props: ToggleProps) {
     let label = props.label.as_ref().map(|label| bound_text(ctx, label));
     let icon_only = props.icon.is_some() && ctx.in_toolbar();
     let bound = Bound::model(ctx, props.model);
-    let button = toggle_widget(label.clone(), bound.clone(), props.icon, icon_only);
+    let button = toggle_widget(
+        label.clone(),
+        bound.clone(),
+        props.icon,
+        icon_only,
+        ctx.in_tooltip(),
+    );
     if ctx.in_toolbar() {
         button.add_css_class("flat");
     }
@@ -842,6 +851,7 @@ pub fn SplitButton(p: &Parent, ctx: &Ctx, props: SplitButtonProps, content: Buil
         bound.clone(),
         props.icon,
         props.icon.is_some(),
+        ctx.in_tooltip(),
     );
     group.append(&toggle);
     let more = gtk::MenuButton::new();
@@ -851,13 +861,19 @@ pub fn SplitButton(p: &Parent, ctx: &Ctx, props: SplitButtonProps, content: Buil
         None => Rc::new(|| crate::text::tr("bern.split.more")),
     };
     let named = more.clone();
+    let in_tooltip = ctx.in_tooltip();
     effect(move || {
         let text = more_label();
-        named.set_tooltip_text(Some(&text));
+        if !in_tooltip {
+            named.set_tooltip_text(Some(&text));
+        }
         named.update_property(&[gtk::accessible::Property::Label(&text)]);
     });
     let (popover, column) = popover_content();
-    content(&Parent::of_box(&column), &ctx.outside_toolbar());
+    content(
+        &Parent::of_box(&column),
+        &ctx.outside_toolbar().without_tooltip(),
+    );
     more.set_popover(Some(&popover));
     group.append(&more);
     crate::widgets::shape(ctx, group.upcast_ref(), &props.shape);
@@ -1000,9 +1016,12 @@ pub fn PopoverButton(p: &Parent, ctx: &Ctx, props: PopoverButtonProps, content: 
     button.set_valign(gtk::Align::Center);
     if let Some(label) = label.clone() {
         let named = button.clone();
+        let in_tooltip = ctx.in_tooltip();
         effect(move || {
             let text = label();
-            named.set_tooltip_text(Some(&text));
+            if !in_tooltip {
+                named.set_tooltip_text(Some(&text));
+            }
             named.update_property(&[gtk::accessible::Property::Label(&text)]);
         });
     }
@@ -1018,7 +1037,7 @@ pub fn PopoverButton(p: &Parent, ctx: &Ctx, props: PopoverButtonProps, content: 
     let owner: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
     {
         let owner = Rc::clone(&owner);
-        let at = ctx.outside_toolbar();
+        let at = ctx.outside_toolbar().without_tooltip();
         let column = column.clone();
         let open = open.clone();
         let presented = presented.clone();
