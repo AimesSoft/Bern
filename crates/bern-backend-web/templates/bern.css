@@ -1044,7 +1044,8 @@ button:disabled {
 /* A split view fills the stack it stands in, as it fills a window; the
    stack's alignment places the other layers. */
 .bern-layers > .bern-split,
-.bern-layers > .bern-native-view {
+.bern-layers > .bern-native-view,
+.bern-layers > .bern-nav-page {
   justify-self: stretch;
   align-self: stretch;
   width: 100%;
@@ -1437,6 +1438,15 @@ button:disabled {
     border-color var(--bern-motion) ease-out;
 }
 
+.bern-button:not(.bern-button-fill) {
+  flex-shrink: 0;
+}
+
+.bern-button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* A button's symbol is a little smaller than an icon button's. */
 .bern-button .bern-icon {
   width: 16px;
@@ -1591,7 +1601,6 @@ button:disabled {
  * the text, 10 after the chevron). A switch shown as a button is a chip. */
 .bern-dropdown.bern-control-capsule {
   min-width: 0;
-  width: 100%;
   padding: 0 10px 0 12px;
   gap: 6px;
   border-color: var(--bern-separator);
@@ -1607,7 +1616,6 @@ button:disabled {
   padding: 0 10px 0 12px;
 }
 .bern-control-capsule > .bern-icon:last-child { width: 12px; height: 12px; color: var(--bern-text-secondary); }
-.bern-dropdown-wrap:has(> .bern-control-capsule) { width: 100%; }
 .bern-chip-button,
 .bern-toggle-button.bern-control-capsule {
   min-width: 0;
@@ -2622,7 +2630,6 @@ button.bern-menu-item:disabled .bern-icon {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: var(--bern-surface-canvas);
 }
 
 .bern-detail-body {

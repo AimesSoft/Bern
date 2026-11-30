@@ -20,10 +20,11 @@ use bern_protocol::{
     session_catalog,
 };
 use bern_runtime::{SessionHandler, Sessions};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 /// Sends one message to the page.
@@ -31,6 +32,147 @@ pub type Outbound = Arc<dyn Fn(&ServerMessage) + Send + Sync>;
 
 /// How long an external session command waits for the page.
 const SESSION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Upper bound on pending (not-yet-on-disk) `file://` paths remembered for
+/// asynchronous file creation after state publication.
+const MAX_PENDING_FILES: usize = 4096;
+
+/// Canonical local file paths the engine has explicitly published to the UI.
+///
+/// The hot path (`seen_urls`) caches raw `file://` URL strings already
+/// processed so high-frequency state/progress updates never repeat
+/// `fs::canonicalize` or `stat` calls.
+#[derive(Default)]
+struct ExposedFiles {
+    paths: RwLock<HashSet<PathBuf>>,
+    pending: RwLock<HashSet<PathBuf>>,
+    seen_urls: RwLock<HashSet<String>>,
+}
+
+fn is_file_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+}
+
+fn normalize_missing_path(raw: &Path) -> PathBuf {
+    if let (Some(parent), Some(name)) = (raw.parent(), raw.file_name())
+        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+    {
+        return canon_parent.join(name);
+    }
+    raw.to_path_buf()
+}
+
+impl ExposedFiles {
+    fn record_url(&self, url: &str) {
+        if !is_file_url(url) {
+            return;
+        }
+        if self
+            .seen_urls
+            .read()
+            .expect("exposed url cache lock")
+            .contains(url)
+        {
+            return;
+        }
+        let Some(raw) = crate::file_path(url) else {
+            return;
+        };
+        if let Ok(canon) = std::fs::canonicalize(&raw) {
+            if canon.is_file() {
+                self.paths
+                    .write()
+                    .expect("exposed files lock")
+                    .insert(canon);
+            }
+            self.seen_urls
+                .write()
+                .expect("exposed url cache lock")
+                .insert(url.to_string());
+            return;
+        }
+        let normalized = normalize_missing_path(&raw);
+        {
+            let mut pending = self.pending.write().expect("pending files lock");
+            if pending.len() < MAX_PENDING_FILES {
+                pending.insert(normalized);
+            }
+        }
+        self.seen_urls
+            .write()
+            .expect("exposed url cache lock")
+            .insert(url.to_string());
+    }
+
+    fn scan_json(&self, value: &serde_json::Value) {
+        match value {
+            serde_json::Value::String(text) => self.record_url(text),
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    self.scan_json(item);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for item in map.values() {
+                    self.scan_json(item);
+                }
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            }
+        }
+    }
+
+    fn scan_value(&self, value: &Value) {
+        match value {
+            Value::Text(text) => self.record_url(text),
+            Value::Enum { fields, .. } | Value::Record(fields) | Value::List(fields) => {
+                for item in fields {
+                    self.scan_value(item);
+                }
+            }
+            Value::Optional(Some(inner)) => self.scan_value(inner),
+            Value::Unit
+            | Value::Bool(_)
+            | Value::Int(_)
+            | Value::Float(_)
+            | Value::Optional(None) => {}
+        }
+    }
+
+    fn is_allowed(&self, raw: &Path, canon: &Path) -> bool {
+        if self
+            .paths
+            .read()
+            .expect("exposed files lock")
+            .contains(canon)
+        {
+            return true;
+        }
+        let has_pending = !self.pending.read().expect("pending files lock").is_empty();
+        if !has_pending {
+            return false;
+        }
+        let normalized = normalize_missing_path(raw);
+        let matched = {
+            let pending = self.pending.read().expect("pending files lock");
+            pending.contains(canon) || pending.contains(&normalized) || pending.contains(raw)
+        };
+        if matched {
+            let mut pending = self.pending.write().expect("pending files lock");
+            pending.remove(canon);
+            pending.remove(&normalized);
+            pending.remove(raw);
+            drop(pending);
+            self.paths
+                .write()
+                .expect("exposed files lock")
+                .insert(canon.to_path_buf());
+            return true;
+        }
+        false
+    }
+}
 
 /// What every connection of one engine host shares.
 pub struct Env {
@@ -40,6 +182,7 @@ pub struct Env {
     /// What a page must present; `None` for a server open to any page.
     pub token: Option<String>,
     router: Arc<Router>,
+    exposed_files: ExposedFiles,
     next: AtomicU64,
 }
 
@@ -50,14 +193,80 @@ impl Env {
         media: MediaHub,
         token: Option<String>,
     ) -> Arc<Self> {
+        let exposed_files = ExposedFiles::default();
+        for value in &host.snapshot().1 {
+            exposed_files.scan_value(value);
+        }
+        for value in &media.snapshot().1 {
+            exposed_files.scan_value(value);
+        }
         Arc::new(Self {
             host,
             sessions,
             media,
             token,
             router: Arc::new(Router::default()),
+            exposed_files,
             next: AtomicU64::new(1),
         })
+    }
+
+    /// Record any `file://` URLs carried in a message before it is sent to the
+    /// browser so subsequent `/__bern/file` requests are already authorized.
+    pub(crate) fn record_server_message(&self, message: &ServerMessage) {
+        match message {
+            ServerMessage::State { values, .. } => {
+                for value in values.values() {
+                    self.exposed_files.scan_json(value);
+                }
+            }
+            ServerMessage::Update { changes, .. } => {
+                for value in changes.values() {
+                    self.exposed_files.scan_json(value);
+                }
+            }
+            ServerMessage::Result {
+                result: Some(value),
+                ..
+            } => {
+                self.exposed_files.scan_json(value);
+            }
+            ServerMessage::Media { players, .. } => {
+                for player in players {
+                    self.exposed_files.scan_json(player);
+                }
+            }
+            ServerMessage::MediaRequest(request) => {
+                if let Some(url) = &request.url {
+                    self.exposed_files.record_url(url);
+                }
+            }
+            ServerMessage::SessionRequest { params, .. } => {
+                for value in params.values() {
+                    self.exposed_files.scan_json(value);
+                }
+            }
+            ServerMessage::Welcome { .. }
+            | ServerMessage::Result { result: None, .. }
+            | ServerMessage::Catalog { .. }
+            | ServerMessage::Sessions { .. }
+            | ServerMessage::Error { .. }
+            | ServerMessage::SessionOpened { .. } => {}
+        }
+    }
+
+    /// Whether the engine has published this file to the UI.
+    pub(crate) fn is_exposed_file(&self, raw: &Path, canon: &Path) -> bool {
+        self.exposed_files.is_allowed(raw, canon)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn exposed_url_cache_len(&self) -> usize {
+        self.exposed_files
+            .seen_urls
+            .read()
+            .expect("exposed url cache lock")
+            .len()
     }
 }
 
@@ -344,6 +553,11 @@ fn error(request_id: Option<String>, code: &str, message: impl Into<String>) -> 
 impl Connection {
     pub fn new(env: Arc<Env>, out: Outbound) -> Arc<Self> {
         let id = env.next.fetch_add(1, Ordering::Relaxed);
+        let tracked = Arc::clone(&env);
+        let out: Outbound = Arc::new(move |message: &ServerMessage| {
+            tracked.record_server_message(message);
+            out(message);
+        });
         Arc::new(Self {
             id,
             env,

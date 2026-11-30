@@ -237,14 +237,17 @@ fn serve(
         return websocket(reader, writer, env);
     }
     if request.path == FILES {
-        return match app_file(&request.query) {
-            Some(file) => http::serve_file(
-                &mut writer,
-                &file,
-                request.header("Range"),
-                request.method == "HEAD",
-            ),
-            None => http::error(&mut writer, "404 Not Found"),
+        return match request.method.as_str() {
+            "GET" | "HEAD" => match app_file(&request.query, &env) {
+                Some(file) => http::serve_file(
+                    &mut writer,
+                    &file,
+                    request.header("Range"),
+                    request.method == "HEAD",
+                ),
+                None => http::error(&mut writer, "404 Not Found"),
+            },
+            _ => http::error(&mut writer, "405 Method Not Allowed"),
         };
     }
     if let Some(routes) = &policy.routes {
@@ -263,17 +266,36 @@ fn serve(
     serve_files(&mut writer, &request, root)
 }
 
-/// The file `url=` names, if it is in the app's own folders: a page sees what
-/// the app keeps, and nothing else of the device.
-fn app_file(query: &str) -> Option<PathBuf> {
-    let url = query
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("url="))
-        .map(web_ui::decode)?;
-    let path = web_ui::decode(&url.strip_prefix("file://")?.replace('+', "%2B"));
+/// Decode a `file://` URL into a local filesystem path.
+pub(crate) fn file_path(url: &str) -> Option<PathBuf> {
+    let rest = url
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("file://"))
+        .and_then(|_| url.get(7..))?;
+    let rest = if let Some(after) = rest
+        .get(..10)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("localhost/"))
+        .and_then(|_| rest.get(9..))
+    {
+        after
+    } else {
+        rest
+    };
+    let rest = rest.split_once('#').map_or(rest, |(path, _)| path);
+    let rest = rest.split_once('?').map_or(rest, |(path, _)| path);
+    if rest.is_empty() {
+        return None;
+    }
+    let decoded = web_ui::decode(&rest.replace('+', "%2B"));
     #[cfg(windows)]
-    let path = path.trim_start_matches('/').to_string();
-    let file = std::fs::canonicalize(path).ok()?;
+    let decoded = decoded.trim_start_matches('/').to_string();
+    if decoded.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(decoded))
+}
+
+fn in_app_storage(file: &std::path::Path) -> bool {
     [
         bern_command::storage::cache_dir(),
         bern_command::storage::data_dir(),
@@ -282,7 +304,22 @@ fn app_file(query: &str) -> Option<PathBuf> {
     .flatten()
     .filter_map(|folder| std::fs::canonicalize(folder).ok())
     .any(|folder| file.starts_with(folder))
-    .then_some(file)
+}
+
+/// The file `url=` names, if it was published to the UI by the engine or lives
+/// inside the app's own storage folders: a page sees what the engine exposed
+/// and nothing else on the device.
+fn app_file(query: &str, env: &Env) -> Option<PathBuf> {
+    let url = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("url="))
+        .map(web_ui::decode)?;
+    let raw = file_path(&url)?;
+    let file = std::fs::canonicalize(&raw).ok()?;
+    if !file.is_file() {
+        return None;
+    }
+    (env.is_exposed_file(&raw, &file) || in_app_storage(&file)).then_some(file)
 }
 
 /// Answer a request for a file below `root`.

@@ -4477,8 +4477,8 @@ export function Navigation(p, ctx, { id, path, reset }, content, destination) {
   const inner = { ...ctx, path };
   // The root page stays mounted under pushed destinations, so its
   // subscriptions, players and scroll position survive going back.
-  const root = el("div", { class: "bern-nav-page", tabindex: "-1" });
-  const top = el("div", { class: "bern-nav-page", tabindex: "-1" });
+  const root = el("div", { class: "bern-nav-page bern-fill-width bern-fill-height", tabindex: "-1" });
+  const top = el("div", { class: "bern-nav-page bern-fill-width bern-fill-height", tabindex: "-1" });
   top.addEventListener("keydown", (event) => {
     const escape = event.key === "Escape" && !event.isComposing;
     if ((escape || (event.altKey && event.key === "ArrowLeft")) && !event.defaultPrevented && back()) {
@@ -4539,7 +4539,7 @@ export function Navigation(p, ctx, { id, path, reset }, content, destination) {
 }
 
 export function NavLink(p, ctx, { id, route, label }, children) {
-  const node = el("a", { class: "bern-navlink", href: "#", role: "link" });
+  const node = el("a", { class: "bern-navlink bern-fill-width", href: "#", role: "link" });
   const content = el("span", { class: "bern-navlink-content" });
   children(content, ctx);
   node.append(content, icon("chevron.right", 14));

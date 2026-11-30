@@ -188,22 +188,41 @@ pub fn error(stream: &mut TcpStream, status: &str) -> io::Result<()> {
 }
 
 fn content_type(path: &Path) -> &'static str {
-    match path.extension().and_then(|extension| extension.to_str()) {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js") => "text/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json") => "application/json",
-        Some("wasm") => "application/wasm",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("ico") => "image/x-icon",
-        Some("webmanifest") => "application/manifest+json",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("mp4" | "m4v") => "video/mp4",
-        Some("webm") => "video/webm",
-        Some("m3u8") => "application/vnd.apple.mpegurl",
-        Some("ts") => "video/mp2t",
-        Some("vtt") => "text/vtt",
+    let Some(extension) = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+    else {
+        return "application/octet-stream";
+    };
+    match extension.as_str() {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "wasm" => "application/wasm",
+        "webmanifest" => "application/manifest+json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "mp3" => "audio/mpeg",
+        "flac" => "audio/flac",
+        "wav" => "audio/wav",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "m3u8" => "application/vnd.apple.mpegurl",
+        "ts" => "video/mp2t",
+        "vtt" => "text/vtt",
         _ => "application/octet-stream",
     }
 }
@@ -240,10 +259,11 @@ pub fn serve_file(
     let Ok(mut handle) = std::fs::File::open(file) else {
         return error(stream, "404 Not Found");
     };
-    let length = handle.metadata()?.len();
-    if !handle.metadata()?.is_file() {
+    let metadata = handle.metadata()?;
+    if !metadata.is_file() {
         return error(stream, "404 Not Found");
     }
+    let length = metadata.len();
     let kind = content_type(file);
     let mut headers = vec![
         ("Content-Type", kind.to_string()),
@@ -279,7 +299,10 @@ pub fn serve_file(
 }
 
 fn parse_range(range: &str, length: u64) -> Option<(u64, u64)> {
-    let spec = range.strip_prefix("bytes=")?;
+    let spec = range
+        .get(..6)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("bytes="))
+        .and_then(|_| range.get(6..))?;
     if spec.contains(',') || length == 0 {
         return None;
     }
@@ -328,5 +351,28 @@ mod tests {
         assert_eq!(parse_range("bytes=5-1", 1000), None);
         assert_eq!(parse_range("bytes=0-1,5-6", 1000), None);
         assert_eq!(parse_range("items=0-1", 1000), None);
+        assert_eq!(parse_range("BYTES=0-9", 1000), Some((0, 9)));
+        assert_eq!(parse_range("bytes=-0", 1000), None);
+    }
+
+    #[test]
+    fn content_types_cover_images_audio_and_uppercase_extensions() {
+        assert_eq!(content_type(Path::new("cover.webp")), "image/webp");
+        assert_eq!(content_type(Path::new("COVER.WEBP")), "image/webp");
+        assert_eq!(content_type(Path::new("anim.gif")), "image/gif");
+        assert_eq!(content_type(Path::new("photo.AVIF")), "image/avif");
+        assert_eq!(content_type(Path::new("icon.bmp")), "image/bmp");
+        assert_eq!(content_type(Path::new("favicon.ICO")), "image/x-icon");
+        assert_eq!(content_type(Path::new("pic.JPG")), "image/jpeg");
+        assert_eq!(content_type(Path::new("pic.PNG")), "image/png");
+        assert_eq!(content_type(Path::new("track.mp3")), "audio/mpeg");
+        assert_eq!(content_type(Path::new("track.FLAC")), "audio/flac");
+        assert_eq!(content_type(Path::new("track.m4a")), "audio/mp4");
+        assert_eq!(content_type(Path::new("track.ogg")), "audio/ogg");
+        assert_eq!(content_type(Path::new("track.wav")), "audio/wav");
+        assert_eq!(
+            content_type(Path::new("unknown.bin")),
+            "application/octet-stream"
+        );
     }
 }
