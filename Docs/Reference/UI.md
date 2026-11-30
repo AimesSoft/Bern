@@ -482,7 +482,7 @@ FocusRegion {
 
 ### Runtime semantic palette
 
-`WindowSet(palette: app.palette)` binds a text field whose content is a JSON object mapping semantic roles to light and dark `#RRGGBB` values, for example `{"accent":{"light":"#006A60","dark":"#4FDAC8"},"surface.canvas":{"light":"#F4FBF8","dark":"#101815"}}`. The palette can be replaced at runtime, and roles that are not written keep the platform default. Both appearances must be given, and foreground and background must be readable as pairs. The `accent` pair also tints native controls. SwiftUI (macOS, iOS, tvOS), GTK and WinUI 3 support `runtime_palette`; on other targets, using this property fails the build. Without a palette, the existing `accent:` and `appearance:` work as before.
+`WindowSet(palette: app.palette)` binds a text field whose content is a JSON object mapping semantic roles to light and dark `#RRGGBB` values, for example `{"accent":{"light":"#006A60","dark":"#4FDAC8"},"surface.canvas":{"light":"#F4FBF8","dark":"#101815"}}`. The palette can be replaced at runtime, and roles that are not written keep the platform default. Both appearances must be given, and foreground and background must be readable as pairs. The `accent` pair also tints native controls. SwiftUI (macOS, iOS, tvOS, watchOS), Compose (Android, Wear OS), GTK, WinUI 3 and GPUI support `runtime_palette`; on other targets, using this property fails the build. Without a palette, the existing `accent:` and `appearance:` work as before.
 
 ## Automatic skeleton screens
 

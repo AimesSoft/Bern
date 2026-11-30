@@ -3917,3 +3917,167 @@ pub fn app(app: opt_proto::Client, windows: AppWindows, #[session] draft: Draft)
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn runtime_palette_and_native_theme_role_typecheck() {
+    let root = workspace();
+    let dir = root.join("target/bern-test/swiftui-runtime-palette-src");
+    let output = root.join("target/bern-test/swiftui-runtime-palette");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+    let protocol = r#"
+#[bern::protocol(namespace = "palette_demo", version = 1)]
+pub mod palette_demo {
+    #[state]
+    pub struct State {
+        pub palette: String,
+    }
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use palette_demo_protocol::palette_demo;
+
+style! {
+    Stack.card {
+        background: surface.panel,
+        border: border(control.border, width: 1),
+        corner: 10,
+    }
+    Button.chip {
+        background: fill.subtle,
+        foreground: text.primary,
+        hover: background(fill.strong),
+        pressed: background(surface.raised),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+}
+
+#[component]
+pub fn app(app: palette_demo::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main, palette: app.palette) {
+            Window(id: main, title: tr! { "en" => "Palette" }, initial: open) {
+                Stack(variant: card) {
+                    Column(gap: 8) {
+                        Button(id: ping, label: tr! { "en" => "Ping" }, variant: chip) => app.ping()
+                        Canvas(width: 80, height: 24) {
+                            Shape(kind: rounded, fill: surface.raised, stroke: control.border)
+                        }
+                        NativeView(id: preview, label: tr! { "en" => "Preview" }, swiftui: "preview.swift") {
+                            NativeAction(id: tap, label: tr! { "en" => "Tap" }) => app.ping()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let native_swift = r#"
+import SwiftUI
+
+struct PreviewNativeView: View {
+    let props: PreviewNativeProps
+    let actions: PreviewNativeActions
+    let theme: BernNativeTheme
+
+    var body: some View {
+        Rectangle()
+            .fill(theme.role("surface.panel"))
+            .overlay(theme.surface.opacity(0.1))
+    }
+}
+"#;
+    for (package, source) in [
+        ("palette-demo-protocol", protocol),
+        ("palette-ui", ui),
+        ("palette-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(dir.join("palette-ui/src/preview.swift"), native_swift).unwrap();
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"palette_demo\"\nbundle_id = \"dev.bern.palettedemo\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Palette Demo\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"palette-demo-protocol\"\nsource = \"palette-demo-protocol/src/lib.rs\"\n[engine]\npackage = \"palette-core\"\ntype = \"palette_core::Engine\"\n[ui]\npackage = \"palette-ui\"\nsources = [\"palette-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let target = config.targets[0].clone();
+    let problems = SwiftUiMacos.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
+    for file in &files {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &file.contents).unwrap();
+    }
+    let sources = output.join("Sources");
+    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    assert!(
+        generated.contains("func role(_ name: String) -> Color { BernColor.role(name).color }"),
+        "expected BernNativeTheme.role:\n{generated}"
+    );
+    assert!(
+        generated.contains("v0 = BernThemeState.shared.palette, v1 = BernThemeState.shared.accent"),
+        "expected Canvas to capture palette/accent:\n{generated}"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("xcrun");
+        cmd.args([
+            "swiftc",
+            "-typecheck",
+            "-swift-version",
+            "6",
+            "-parse-as-library",
+        ])
+        .arg("-target")
+        .arg(format!("arm64-apple-macos{MINIMUM_MACOS}"))
+        .arg("-module-cache-path")
+        .arg(cache::module_cache(&root))
+        .arg("-import-objc-header")
+        .arg(sources.join("bern.h"))
+        .arg(sources.join("BernRuntime.swift"))
+        .arg(sources.join("BernMedia.swift"))
+        .arg(sources.join("BernStyle.swift"))
+        .arg(sources.join("BernAppKit.swift"))
+        .arg(sources.join("BernGenerated.swift"))
+        .arg(dir.join("palette-ui/src/preview.swift"));
+        let result = cmd.output().unwrap();
+        assert!(
+            result.status.success(),
+            "swiftc rejected generated code:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+}

@@ -365,8 +365,8 @@ impl Generator<'_> {
         }
 
         out.line(format!("{ns}::Theme _theme;"));
-        out.line("_theme.is_dark = [c]() { return c.win && c.win->root ? B::IsDark(c.win->root) : false; };");
-        out.line("_theme.role = [c](char const* role) { bool dark = c.win && c.win->root ? B::IsDark(c.win->root) : false; return B::ColorOf(c.win, dark, B::Paint(role)); };");
+        out.line("_theme.is_dark = [c]() { B::themeTick.Get(); return c.win && c.win->root ? B::IsDark(c.win->root) : false; };");
+        out.line("_theme.role = [c](char const* role) { B::themeTick.Get(); bool dark = c.win && c.win->root ? B::IsDark(c.win->root) : false; return B::ColorOf(c.win, dark, B::Paint(role)); };");
 
         out.line(format!("auto _el = {ns}::build(_props, _actions, _theme);"));
         match (

@@ -51,6 +51,12 @@ impl Out {
         self.line(text);
     }
 
+    pub fn close_open(&mut self, text: impl AsRef<str>) {
+        self.indent = self.indent.saturating_sub(1);
+        self.line(text);
+        self.indent += 1;
+    }
+
     pub fn finish(self) -> String {
         let mut text = self.lines.join("\n");
         text.push('\n');

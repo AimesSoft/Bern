@@ -38,8 +38,9 @@ fun bernSurfaceVariant(): Color = MaterialTheme.colorScheme.surfaceContainerHigh
 fun BernScheme(dark: Boolean, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val accent = BernThemeState.accent
-    val colors = remember(configuration, dark, accent) {
+    val paletteRoles = BernRuntimePalette.roles
+    val accent = paletteRoles["accent"] ?: BernThemeState.accent
+    val colors = remember(configuration, dark, accent, paletteRoles) {
         val base = dynamicColorScheme(context) ?: ColorScheme()
         val appearance = if (dark) base else base.copy(
             background = Color(0xFFFAFAFA), onBackground = Color(0xFF171717),
@@ -47,7 +48,7 @@ fun BernScheme(dark: Boolean, content: @Composable () -> Unit) {
             surfaceContainerHigh = Color(0xFFDDDDDD), onSurface = Color(0xFF171717),
             onSurfaceVariant = Color(0xFF454545), outline = Color(0xFF777777), outlineVariant = Color(0xFFBBBBBB),
         )
-        if (accent == null) appearance else {
+        val accented = if (accent == null) appearance else {
             val color = BernPalette(appearance, dark).color(accent)
             val on = if (color.luminance() > 0.179f) Color.Black else Color.White
             val surface = appearance.surfaceContainer
@@ -64,6 +65,25 @@ fun BernScheme(dark: Boolean, content: @Composable () -> Unit) {
                 secondaryContainer = mix(if (dark) 0.18f else 0.12f), onSecondaryContainer = onContainer,
                 tertiary = color, tertiaryDim = color.copy(alpha = 0.8f), onTertiary = on,
                 tertiaryContainer = mix(if (dark) 0.14f else 0.09f), onTertiaryContainer = onContainer)
+        }
+        if (paletteRoles.isEmpty()) accented else {
+            fun pick(role: String): Color? = paletteRoles[role]?.let { Color(0xFF000000 or if (dark) it.dark else it.light) }
+            val textPrimary = pick("text.primary")
+            accented.copy(
+                primary = pick("accent") ?: accented.primary,
+                onPrimary = pick("on_accent") ?: accented.onPrimary,
+                background = pick("surface.canvas") ?: accented.background,
+                onBackground = textPrimary ?: accented.onBackground,
+                surfaceContainer = pick("surface.panel") ?: accented.surfaceContainer,
+                surfaceContainerHigh = pick("surface.raised") ?: accented.surfaceContainerHigh,
+                onSurface = textPrimary ?: accented.onSurface,
+                onSurfaceVariant = pick("text.secondary") ?: accented.onSurfaceVariant,
+                outlineVariant = pick("control.border") ?: accented.outlineVariant,
+                error = pick("status.error") ?: accented.error,
+                onError = pick("on_error") ?: accented.onError,
+                secondaryContainer = pick("selection.background") ?: accented.secondaryContainer,
+                onSecondaryContainer = pick("selection.foreground") ?: accented.onSecondaryContainer,
+            )
         }
     }
     CompositionLocalProvider(LocalBernDark provides dark) {

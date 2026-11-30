@@ -407,13 +407,13 @@ enum BernColor: Equatable, Sendable {
     var onTop: Color {
         switch self {
         case .role("accent"):
-            return Self.contrasting(MainActor.assumeIsolated { Self.accentColor })
+            return BernColor.role("on_accent").color
         case .role("selection.background"):
-            return Self.system("selection.foreground")
+            return BernColor.role("selection.foreground").color
         case .role(let role) where role.hasPrefix("status."):
             return .white
         case .role:
-            return .primary
+            return BernColor.role("text.primary").color
         case .fixed(let light, let dark):
             return Self.dynamic(
                 light: Self.luminance(light) > 0.4 ? 0x111114 : 0xFFFFFF,
@@ -750,7 +750,7 @@ private struct BernStyledButton: View {
         let pressed = configuration.isPressed
         let (look, motion) = style.look(selected: false, hover: hover, pressed: pressed, enabled: enabled)
         let shape = RoundedRectangle(cornerRadius: style.corner ?? 6, style: .continuous)
-        let foreground = look.foreground?.color ?? look.background?.onTop ?? Color.primary
+        let foreground = look.foreground?.color ?? look.background?.onTop ?? BernColor.role("text.primary").color
         configuration.label
             .padding(style.insets)
             .foregroundStyle(foreground)

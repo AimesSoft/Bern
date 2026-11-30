@@ -4214,3 +4214,146 @@ inline xaml::UIElement build(Props const&, Actions const&, Theme const&) {
         );
     }
 }
+
+#[test]
+fn runtime_palette_wires_live_role_brushes_and_native_theme_tick() {
+    let protocol = r#"
+#[bern::protocol(namespace = "palette_win", version = 1)]
+pub mod palette_win {
+    #[state]
+    pub struct State {
+        pub palette: String,
+    }
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use palette_win_protocol::palette_win;
+
+style! {
+    Stack.panel {
+        background: surface.panel,
+        border: border(control.border, width: 1),
+        corner: 8,
+    }
+    Button.chip {
+        background: fill.subtle,
+        foreground: text.primary,
+        hover: background(fill.strong),
+        pressed: background(surface.raised),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+}
+
+#[component]
+pub fn app(app: palette_win::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main, palette: app.palette) {
+            Window(id: main, title: tr! { "en" => "Palette" }, initial: open) {
+                Stack(variant: panel) {
+                    Column(gap: 8) {
+                        Button(id: ping, label: tr! { "en" => "Ping" }, variant: chip) => app.ping()
+                        NativeView(id: preview, label: tr! { "en" => "Preview" }, winui3: "preview.cpp") {
+                            NativeAction(id: tap, label: tr! { "en" => "Tap" }) => app.ping()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let native_cpp = r#"
+#include <winrt/Microsoft.UI.Xaml.Controls.h>
+inline xaml::UIElement build(Props const&, Actions const&, Theme const& theme) {
+    auto panel = controls::Grid();
+    panel.Background(media::SolidColorBrush(theme.role("surface.panel")));
+    return panel;
+}
+"#;
+    let root = workspace();
+    let dir = root.join("target/bern-test/winui3-runtime-palette-src");
+    let output = root.join("target/bern-test/winui3-runtime-palette");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+    for (package, source) in [
+        ("palette-win-protocol", protocol),
+        ("palette-win-ui", ui),
+        ("palette-win-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(dir.join("palette-win-ui/src/preview.cpp"), native_cpp).unwrap();
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"palette_win\"\nbundle_id = \"dev.bern.palettewin\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Palette\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"palette-win-protocol\"\nsource = \"palette-win-protocol/src/lib.rs\"\n[engine]\npackage = \"palette-win-core\"\ntype = \"palette_win_core::Engine\"\n[ui]\npackage = \"palette-win-ui\"\nsources = [\"palette-win-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.windows]\nplatform = \"windows\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let target = windows_target(&config);
+    let problems = WinUi3Windows.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = WinUi3Windows.generate(&compiled.app, &context).unwrap();
+    let generated = generated_text(&files, "app/app_ui.inl");
+    for expected in [
+        "w.palette = [](Ctx const& c) { return R::AsText(",
+        "_theme.is_dark = [c]() { B::themeTick.Get();",
+        "_theme.role = [c](char const* role) { B::themeTick.Get();",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "WinUI 3 generated UI lacks `{expected}`:\n{generated}"
+        );
+    }
+
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    for part in [
+        "inline bool hasRuntimePalette = false;",
+        "inline media::SolidColorBrush RoleBrush(std::string const& role, bool dark)",
+        "inline void SyncRoleBrushes()",
+        "inline void ApplyThemedPaints(",
+        "if (role == \"surface.canvas\") applyKey(Keys::PageBackground, pair);",
+    ] {
+        assert!(motion.contains(part), "bern_ui_motion.inl lacks `{part}`");
+    }
+
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    assert!(
+        widgets.contains("if (!resources.empty()) ApplyThemedPaints(button, resources);"),
+        "StyleButton should bind live palette brushes via ApplyThemedPaints"
+    );
+
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    assert!(
+        windows.contains("if (def.palette) B::hasRuntimePalette = true;"),
+        "Mount should enable runtime palette brushes before building the tree"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+}

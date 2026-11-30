@@ -40,6 +40,7 @@ impl Generator<'_> {
         out.line("let textPrimary: Color");
         out.line("let textSecondary: Color");
         out.line("let border: Color");
+        out.line("func role(_ name: String) -> Color { BernColor.role(name).color }");
         out.close("}");
         out.line("");
         out.open("struct BernNativeHost<Content: View>: View {");

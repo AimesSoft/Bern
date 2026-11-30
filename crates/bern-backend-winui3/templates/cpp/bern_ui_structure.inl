@@ -592,7 +592,7 @@ inline void SidebarItem(Parent const& p, Ctx const& ctx, SidebarItemProps props)
     SidebarRegistry::Entry entry{registry->next++, value, name, label, item};
     if (auto style = props.style) {
         auto resources = SidebarResources(*style);
-        if (!resources.empty()) Styles::Restyle(item, ThemedXaml(resources));
+        if (!resources.empty()) ApplyThemedPaints(item, resources);
         if (style->corner) item.CornerRadius(xaml::CornerRadius{*style->corner, *style->corner, *style->corner, *style->corner});
         if (style->padding) item.Padding(xaml::Thickness{*style->padding, *style->padding, *style->padding, *style->padding});
         auto state = std::make_shared<StyleState>();
@@ -832,11 +832,11 @@ inline void SplitView(Parent const& p, Ctx const& ctx, SplitViewProps props, Bui
     MarkFill(view);
     if (props.sidebarStyle && props.sidebarStyle->base.background) {
         auto const& bg = *props.sidebarStyle->base.background;
-        Styles::Restyle(view, ThemedXaml({
+        ApplyThemedPaints(view, {
             {L"NavigationViewExpandedPaneBackground", bg},
             {L"NavigationViewDefaultPaneBackground", bg},
             {L"NavigationViewTopPaneBackground", bg},
-        }));
+        });
     }
     auto registry = std::make_shared<SidebarRegistry>();
     registry->view = view;

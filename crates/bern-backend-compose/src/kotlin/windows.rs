@@ -83,7 +83,11 @@ impl Generator<'_> {
         }
         let windows = &self.app.windows;
         let brand = bern_target_api::style::brand_accent(self.app);
-        if windows.accent.is_some() || windows.appearance.is_some() || brand.is_some() {
+        if windows.accent.is_some()
+            || windows.appearance.is_some()
+            || windows.palette.is_some()
+            || brand.is_some()
+        {
             let accent = windows
                 .accent
                 .as_ref()
@@ -95,7 +99,14 @@ impl Generator<'_> {
                 .as_ref()
                 .map(|expr| format!("({}).bernName", self.expr(expr)))
                 .unwrap_or_else(|| "null".into());
-            out.line(format!("BernThemeChoice({accent}, {appearance})"));
+            if let Some(palette) = &windows.palette {
+                out.line(format!(
+                    "BernThemeChoice({accent}, {appearance}, {})",
+                    self.expr(palette)
+                ));
+            } else {
+                out.line(format!("BernThemeChoice({accent}, {appearance})"));
+            }
         }
         // The application icon, chosen at run time: the launcher alias of
         // the variant's icon, the `Default` one first as the manifest has it.

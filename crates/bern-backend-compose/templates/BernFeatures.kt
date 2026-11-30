@@ -222,6 +222,46 @@ object BernThemeState {
     var appearance by mutableStateOf<String?>(null)
 }
 
+/// Runtime semantic palette (`WindowSet(palette:)`), parsed from a JSON object
+/// mapping semantic roles to `{ "light": "#RRGGBB", "dark": "#RRGGBB" }`.
+/// Reading `roles` inside a Composable subscribes it to live updates.
+object BernRuntimePalette {
+    var roles by mutableStateOf<Map<String, BernColor.Fixed>>(emptyMap())
+        private set
+
+    private var raw: String = ""
+
+    fun update(json: String) {
+        if (json == raw) return
+        raw = json
+        roles = parse(json)
+    }
+
+    fun parse(text: String): Map<String, BernColor.Fixed> {
+        if (text.isBlank()) return emptyMap()
+        return try {
+            val root = org.json.JSONObject(text)
+            val out = LinkedHashMap<String, BernColor.Fixed>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val role = keys.next()
+                val pair = root.optJSONObject(role) ?: continue
+                val light = hex(pair.optString("light", "")) ?: continue
+                val dark = hex(pair.optString("dark", "")) ?: continue
+                out[role] = BernColor.Fixed(light, dark)
+            }
+            out
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+    }
+
+    private fun hex(value: String): Long? {
+        if (value.length != 7 || value[0] != '#') return null
+        return value.substring(1).toLongOrNull(16)
+    }
+}
+
 /// Whether what is drawn here is dark: a part fixed to one appearance,
 /// the application's choice, or the system's.
 val LocalBernDark = compositionLocalOf<Boolean?> { null }
@@ -230,12 +270,18 @@ val LocalBernDark = compositionLocalOf<Boolean?> { null }
 fun bernDark(): Boolean = LocalBernDark.current ?: isSystemInDarkTheme()
 
 // @bern:wear-skip-start
-/// Material colors for `dark`, with complete containers for a fixed accent.
+/// Material colors for `dark`, with complete containers for a fixed accent
+/// and any active runtime semantic palette overrides.
 @Composable
 fun BernScheme(dark: Boolean, content: @Composable () -> Unit) {
-    val colors = BernSchemes.get(
-        LocalContext.current, androidx.compose.ui.platform.LocalConfiguration.current, dark, BernThemeState.accent,
+    val paletteRoles = BernRuntimePalette.roles
+    val effectiveAccent = paletteRoles["accent"] ?: BernThemeState.accent
+    val base = BernSchemes.get(
+        LocalContext.current, androidx.compose.ui.platform.LocalConfiguration.current, dark, effectiveAccent,
     )
+    val colors = remember(base, dark, paletteRoles) {
+        if (paletteRoles.isEmpty()) base else bernApplyPaletteScheme(base, dark, paletteRoles)
+    }
     CompositionLocalProvider(LocalBernDark provides dark) {
         MaterialTheme(colorScheme = colors) {
             CompositionLocalProvider(
@@ -246,6 +292,32 @@ fun BernScheme(dark: Boolean, content: @Composable () -> Unit) {
             )
         }
     }
+}
+
+internal fun bernApplyPaletteScheme(
+    base: androidx.compose.material3.ColorScheme,
+    dark: Boolean,
+    roles: Map<String, BernColor.Fixed>,
+): androidx.compose.material3.ColorScheme {
+    fun pick(role: String): Color? = roles[role]?.let { Color(0xFF000000 or if (dark) it.dark else it.light) }
+    val canvas = pick("surface.canvas")
+    val textPrimary = pick("text.primary")
+    return base.copy(
+        primary = pick("accent") ?: base.primary,
+        onPrimary = pick("on_accent") ?: base.onPrimary,
+        background = canvas ?: base.background,
+        surface = canvas ?: base.surface,
+        onBackground = textPrimary ?: base.onBackground,
+        onSurface = textPrimary ?: base.onSurface,
+        onSurfaceVariant = pick("text.secondary") ?: base.onSurfaceVariant,
+        surfaceContainer = pick("surface.panel") ?: base.surfaceContainer,
+        surfaceContainerHigh = pick("surface.raised") ?: base.surfaceContainerHigh,
+        outlineVariant = pick("control.border") ?: base.outlineVariant,
+        error = pick("status.error") ?: base.error,
+        onError = pick("on_error") ?: base.onError,
+        secondaryContainer = pick("selection.background") ?: base.secondaryContainer,
+        onSecondaryContainer = pick("selection.foreground") ?: base.onSecondaryContainer,
+    )
 }
 
 /// The schemes made for the current configuration, by appearance and
@@ -369,12 +441,13 @@ fun BernTint(role: String, content: @Composable () -> Unit) {
     }
 }
 
-/// The `WindowSet`'s accent and appearance, applied to every window.
+/// The `WindowSet`'s accent, appearance, and runtime palette, applied to every window.
 @Composable
-fun BernThemeChoice(accent: BernColor?, appearance: String?) {
+fun BernThemeChoice(accent: BernColor?, appearance: String?, palette: String = "") {
     SideEffect {
         BernThemeState.accent = accent
         BernThemeState.appearance = appearance
+        BernRuntimePalette.update(palette)
     }
 }
 
