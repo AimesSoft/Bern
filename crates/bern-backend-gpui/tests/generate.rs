@@ -102,7 +102,13 @@ fn hello_generates_a_gpui_application() {
     let cargo = file("app/Cargo.toml");
     assert!(cargo.contains("bern-gpui = { path = "), "{cargo}");
     assert!(cargo.contains("[patch.crates-io]"));
-    for name in ["gpui-pre", "gpui-pre-linux", "gpui-pre-windows"] {
+    for name in [
+        "gpui-pre",
+        "gpui-pre-apple",
+        "gpui-pre-linux",
+        "gpui-pre-wgpu",
+        "gpui-pre-windows",
+    ] {
         let expected = format!(
             "{name} = {{ path = {} }}",
             bern_target_api::toml_string(&bern_target_api::glue::path(
@@ -126,7 +132,13 @@ fn hello_generates_a_gpui_application() {
             .clone(),
     )
     .unwrap();
-    for name in ["gpui-pre", "gpui-pre-linux", "gpui-pre-windows"] {
+    for name in [
+        "gpui-pre",
+        "gpui-pre-apple",
+        "gpui-pre-linux",
+        "gpui-pre-wgpu",
+        "gpui-pre-windows",
+    ] {
         assert!(git_manifest.contains(&format!(
             "{name} = {{ git = \"https://example.invalid/bern.git\", rev = \"0123456789abcdef\" }}"
         )), "{git_manifest}");

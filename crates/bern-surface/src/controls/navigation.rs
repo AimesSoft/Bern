@@ -3,9 +3,9 @@
 //! and `Inspector`.
 
 use crate::ir::{
-    Align, AriaRole, Axis, Border, BorderSides, BoxNode, ColorValue, Corners, Cursor, Edges,
-    IconNode, Justify, Layout, Length, Overflow, Shadow, SlotId, StateOverrides, SurfaceNode,
-    TextNode, Typography, VisualStyle,
+    Align, AriaRole, Axis, BackdropBlur, Border, BorderSides, BoxNode, ColorValue, Corners, Cursor,
+    Edges, IconNode, Justify, Layout, Length, Overflow, Shadow, SlotId, StateOverrides,
+    SurfaceNode, TextNode, Typography, VisualStyle,
 };
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 232.0;
@@ -554,6 +554,7 @@ pub fn tab_accessory(_spec: TabAccessorySpec) -> SurfaceNode {
             border: Some(Border::all(1.0, ColorValue::Role("popup.border"))),
             corners: Some(Corners::all(24.0)),
             shadows: vec![Shadow::drop(8.0, 24.0, ColorValue::Role("scrim"))],
+            backdrop_blur: Some(BackdropBlur::POPUP),
             ..VisualStyle::default()
         })
         .child(SurfaceNode::Slot(SlotId("accessory")))

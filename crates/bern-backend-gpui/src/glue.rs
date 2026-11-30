@@ -108,7 +108,13 @@ bern-ffi = {{ {ffi}{ipc} }}
 /// platform crates on the exact same patched GPUI in the generated root.
 fn gpui_patches(context: &BuildContext) -> String {
     let mut patches = String::from("[patch.crates-io]\n");
-    for name in ["gpui-pre", "gpui-pre-linux", "gpui-pre-windows"] {
+    for name in [
+        "gpui-pre",
+        "gpui-pre-apple",
+        "gpui-pre-linux",
+        "gpui-pre-wgpu",
+        "gpui-pre-windows",
+    ] {
         let dependency = match &context.framework {
             Framework::Path(crates) => format!(
                 "path = {}",

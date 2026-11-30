@@ -73,9 +73,12 @@ gpui_windows = { package = "gpui-pre-windows", version = "=0.3.10", optional = t
 # the pointer, tray icon, Media Foundation, WebView2 and the animation setting.
 win32 = { package = "windows", version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_Registry", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
-# Bern's raw-touch dispatch and desktop contact delivery. The application
-# workspace must carry these overrides too; the GPUI generator emits them.
+# Bern's raw-touch dispatch, desktop contact delivery, and per-element
+# backdrop blur rendering pipeline. The application workspace must carry
+# these overrides too; the GPUI generator emits them.
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }

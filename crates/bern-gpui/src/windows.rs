@@ -605,6 +605,7 @@ fn close_dialog_overlay(
                 .rounded(px(12.0))
                 .border_1()
                 .border_color(popup_border)
+                .backdrop_filter(px(24.0), 1.6)
                 .bg(ctx.color("popup.surface"))
                 .child(
                     div()

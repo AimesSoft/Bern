@@ -25,8 +25,9 @@ pub const SIDEBAR_LIGHT_ALPHA: u8 = 9; // ~3.5%
 pub const SIDEBAR_DARK_ALPHA: u8 = 12; // ~4.7%
 
 /// Translucent glass-like surface tokens for inline controls, fields, cards,
-/// and floating popups. Designed to let blurred backdrops bleed softly through
-/// without an extra blur pass while remaining crisp on plain canvases.
+/// and floating popups. Inline surfaces remain crisp on plain canvases, while
+/// `popup` uses a more transparent tint tuned to pair with real-time Gaussian
+/// [`crate::BackdropBlur`] behind floating overlays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TranslucentSurfaces {
     pub control: Rgba8,
@@ -48,7 +49,7 @@ pub const TRANSLUCENT_SURFACES_LIGHT: TranslucentSurfaces = TranslucentSurfaces 
     field: Rgba8::new(255, 255, 255, 150),           // ~58.8%
     card: Rgba8::new(255, 255, 255, 156),            // ~61.2%
     card_selected: Rgba8::new(255, 255, 255, 232),   // ~91.0%
-    popup: Rgba8::new(250, 250, 253, 232),           // ~91.0%
+    popup: Rgba8::new(250, 250, 253, 194),           // ~76.1%, paired with real-time backdrop blur
     popup_border: Rgba8::new(0, 0, 0, 32),           // ~12.5%
 };
 
@@ -60,7 +61,7 @@ pub const TRANSLUCENT_SURFACES_DARK: TranslucentSurfaces = TranslucentSurfaces {
     field: Rgba8::new(255, 255, 255, 18),           // ~7.1%
     card: Rgba8::new(255, 255, 255, 16),            // ~6.3%
     card_selected: Rgba8::new(255, 255, 255, 38),   // ~14.9%
-    popup: Rgba8::new(26, 26, 32, 226),             // ~88.6%
+    popup: Rgba8::new(26, 26, 32, 184),             // ~72.2%, paired with real-time backdrop blur
     popup_border: Rgba8::new(255, 255, 255, 42),    // ~16.5%
 };
 

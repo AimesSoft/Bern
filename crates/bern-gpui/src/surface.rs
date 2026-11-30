@@ -298,6 +298,9 @@ pub(crate) fn apply_visual<E: Styled>(c: &Ctx, el: E, style: &VisualStyle) -> E 
         let shadows: Vec<BoxShadow> = style.shadows.iter().map(|s| box_shadow(c, s)).collect();
         el = el.shadow(shadows);
     }
+    if let Some(blur) = style.backdrop_blur {
+        el = el.backdrop_filter(px(blur.radius), blur.saturation);
+    }
     if let Some(opacity) = style.opacity {
         el = el.opacity(opacity);
     }
@@ -344,6 +347,9 @@ pub(crate) fn apply_refinement(
     if !state.shadows.is_empty() {
         let shadows: Vec<BoxShadow> = state.shadows.iter().map(|s| box_shadow(c, s)).collect();
         style = style.shadow(shadows);
+    }
+    if let Some(blur) = state.backdrop_blur {
+        style = style.backdrop_filter(px(blur.radius), blur.saturation);
     }
     if let Some(opacity) = state.opacity {
         style = style.opacity(opacity);

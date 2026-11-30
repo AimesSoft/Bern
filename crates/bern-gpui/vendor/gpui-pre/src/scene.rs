@@ -43,6 +43,7 @@ pub struct Scene {
     primitive_bounds: BoundsTree<ScaledPixels>,
     layer_stack: Vec<DrawOrder>,
     pub shadows: Vec<Shadow>,
+    pub backdrop_blurs: Vec<BackdropBlur>,
     pub quads: Vec<Quad>,
     pub paths: Vec<Path<ScaledPixels>>,
     pub underlines: Vec<Underline>,
@@ -60,6 +61,7 @@ impl Scene {
         self.layer_stack.clear();
         self.paths.clear();
         self.shadows.clear();
+        self.backdrop_blurs.clear();
         self.quads.clear();
         self.underlines.clear();
         self.monochrome_sprites.clear();
@@ -94,15 +96,26 @@ impl Scene {
             return;
         }
 
+        let bounds_for_order = match &primitive {
+            Primitive::BackdropBlur(blur) => {
+                let margin = ScaledPixels((blur.blur_radius.0 * 2.0).max(0.0));
+                clipped_bounds.dilate(margin)
+            }
+            _ => clipped_bounds,
+        };
         let order = self
             .layer_stack
             .last()
             .copied()
-            .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
+            .unwrap_or_else(|| self.primitive_bounds.insert(bounds_for_order));
         match &mut primitive {
             Primitive::Shadow(shadow) => {
                 shadow.order = order;
                 self.shadows.push(*shadow);
+            }
+            Primitive::BackdropBlur(blur) => {
+                blur.order = order;
+                self.backdrop_blurs.push(*blur);
             }
             Primitive::Quad(quad) => {
                 quad.order = order;
@@ -150,6 +163,7 @@ impl Scene {
 
     pub fn finish(&mut self) {
         self.shadows.sort_by_key(|shadow| shadow.order);
+        self.backdrop_blurs.sort_by_key(|blur| blur.order);
         self.quads.sort_by_key(|quad| quad.order);
         self.paths.sort_by_key(|path| path.order);
         self.underlines.sort_by_key(|underline| underline.order);
@@ -173,6 +187,8 @@ impl Scene {
         BatchIterator {
             shadows_start: 0,
             shadows_iter: self.shadows.iter().peekable(),
+            backdrop_blurs_start: 0,
+            backdrop_blurs_iter: self.backdrop_blurs.iter().peekable(),
             quads_start: 0,
             quads_iter: self.quads.iter().peekable(),
             paths_start: 0,
@@ -201,6 +217,7 @@ impl Scene {
 )]
 pub(crate) enum PrimitiveKind {
     Shadow,
+    BackdropBlur,
     #[default]
     Quad,
     Path,
@@ -221,6 +238,7 @@ pub(crate) enum PaintOperation {
 #[expect(missing_docs)]
 pub enum Primitive {
     Shadow(Shadow),
+    BackdropBlur(BackdropBlur),
     Quad(Quad),
     Path(Path<ScaledPixels>),
     Underline(Underline),
@@ -235,6 +253,7 @@ impl Primitive {
     pub fn bounds(&self) -> &Bounds<ScaledPixels> {
         match self {
             Primitive::Shadow(shadow) => &shadow.bounds,
+            Primitive::BackdropBlur(blur) => &blur.bounds,
             Primitive::Quad(quad) => &quad.bounds,
             Primitive::Path(path) => &path.bounds,
             Primitive::Underline(underline) => &underline.bounds,
@@ -248,6 +267,7 @@ impl Primitive {
     pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
         match self {
             Primitive::Shadow(shadow) => &shadow.content_mask,
+            Primitive::BackdropBlur(blur) => &blur.content_mask,
             Primitive::Quad(quad) => &quad.content_mask,
             Primitive::Path(path) => &path.content_mask,
             Primitive::Underline(underline) => &underline.content_mask,
@@ -269,6 +289,8 @@ impl Primitive {
 struct BatchIterator<'a> {
     shadows_start: usize,
     shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
+    backdrop_blurs_start: usize,
+    backdrop_blurs_iter: Peekable<slice::Iter<'a, BackdropBlur>>,
     quads_start: usize,
     quads_iter: Peekable<slice::Iter<'a, Quad>>,
     paths_start: usize,
@@ -293,6 +315,10 @@ impl<'a> Iterator for BatchIterator<'a> {
             (
                 self.shadows_iter.peek().map(|s| s.order),
                 PrimitiveKind::Shadow,
+            ),
+            (
+                self.backdrop_blurs_iter.peek().map(|b| b.order),
+                PrimitiveKind::BackdropBlur,
             ),
             (self.quads_iter.peek().map(|q| q.order), PrimitiveKind::Quad),
             (self.paths_iter.peek().map(|q| q.order), PrimitiveKind::Path),
@@ -341,6 +367,22 @@ impl<'a> Iterator for BatchIterator<'a> {
                 }
                 self.shadows_start = shadows_end;
                 Some(PrimitiveBatch::Shadows(shadows_start..shadows_end))
+            }
+            PrimitiveKind::BackdropBlur => {
+                let backdrop_blurs_start = self.backdrop_blurs_start;
+                let mut backdrop_blurs_end = backdrop_blurs_start + 1;
+                self.backdrop_blurs_iter.next();
+                while self
+                    .backdrop_blurs_iter
+                    .next_if(|blur| (blur.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    backdrop_blurs_end += 1;
+                }
+                self.backdrop_blurs_start = backdrop_blurs_end;
+                Some(PrimitiveBatch::BackdropBlurs(
+                    backdrop_blurs_start..backdrop_blurs_end,
+                ))
             }
             PrimitiveKind::Quad => {
                 let quads_start = self.quads_start;
@@ -476,6 +518,7 @@ impl<'a> Iterator for BatchIterator<'a> {
 #[allow(missing_docs)]
 pub enum PrimitiveBatch {
     Shadows(Range<usize>),
+    BackdropBlurs(Range<usize>),
     Quads(Range<usize>),
     Paths(Range<usize>),
     Underlines(Range<usize>),
@@ -500,6 +543,7 @@ impl PrimitiveBatch {
     pub fn label(&self) -> String {
         match self {
             Self::Shadows(range) => format!("shadows ({})", range.len()),
+            Self::BackdropBlurs(range) => format!("backdrop blurs ({})", range.len()),
             Self::Quads(range) => format!("quads ({})", range.len()),
             Self::Paths(range) => format!("paths ({})", range.len()),
             Self::Underlines(range) => format!("underlines ({})", range.len()),
@@ -588,6 +632,25 @@ pub struct Shadow {
 impl From<Shadow> for Primitive {
     fn from(shadow: Shadow) -> Self {
         Primitive::Shadow(shadow)
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+#[repr(C)]
+#[expect(missing_docs)]
+pub struct BackdropBlur {
+    pub order: DrawOrder,
+    pub blur_radius: ScaledPixels,
+    pub saturation: f32,
+    pub pad: u32,
+    pub bounds: Bounds<ScaledPixels>,
+    pub corner_radii: Corners<ScaledPixels>,
+    pub content_mask: ContentMask<ScaledPixels>,
+}
+
+impl From<BackdropBlur> for Primitive {
+    fn from(blur: BackdropBlur) -> Self {
+        Primitive::BackdropBlur(blur)
     }
 }
 
@@ -945,5 +1008,89 @@ impl PathVertex<Pixels> {
             st_position: self.st_position,
             content_mask: self.content_mask.scale(factor),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::size;
+
+    fn scaled_bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
+        Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(y)),
+            size: size(ScaledPixels(width), ScaledPixels(height)),
+        }
+    }
+
+    fn test_quad(bounds: Bounds<ScaledPixels>, mask: ContentMask<ScaledPixels>) -> Quad {
+        Quad {
+            bounds,
+            content_mask: mask,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn backdrop_blur_orders_after_dilated_background_and_before_panel_quad() {
+        assert_eq!(std::mem::size_of::<BackdropBlur>(), 64);
+        assert_eq!(std::mem::size_of::<BackdropBlur>() % 16, 0);
+
+        let mut scene = Scene::default();
+        let mask = ContentMask {
+            bounds: scaled_bounds(0.0, 0.0, 1000.0, 1000.0),
+        };
+
+        // Background quad directly behind the panel.
+        scene.insert_primitive(test_quad(scaled_bounds(100.0, 100.0, 200.0, 200.0), mask));
+        // Nearby background quad outside panel bounds (150..250) but inside
+        // dilated blur sampling margin (radius=20 => 2*radius=40 => 110..290).
+        // Stacked on top of another quad so its order is higher than the first background quad.
+        scene.insert_primitive(test_quad(scaled_bounds(260.0, 150.0, 50.0, 50.0), mask));
+        scene.insert_primitive(test_quad(scaled_bounds(260.0, 150.0, 50.0, 50.0), mask));
+
+        // Backdrop blur for a floating panel at 150..250.
+        scene.insert_primitive(BackdropBlur {
+            order: 0,
+            blur_radius: ScaledPixels(20.0),
+            saturation: 1.6,
+            pad: 0,
+            bounds: scaled_bounds(150.0, 150.0, 100.0, 100.0),
+            corner_radii: Corners::all(ScaledPixels(12.0)),
+            content_mask: mask,
+        });
+
+        // The panel's own translucent background quad.
+        scene.insert_primitive(test_quad(scaled_bounds(150.0, 150.0, 100.0, 100.0), mask));
+
+        scene.finish();
+
+        assert_eq!(scene.backdrop_blurs.len(), 1);
+        assert_eq!(scene.quads.len(), 4);
+
+        let blur_order = scene.backdrop_blurs[0].order;
+        let bg_direct_order = scene.quads[0].order;
+        let bg_nearby_top_order = scene.quads[2].order;
+        let panel_quad_order = scene.quads[3].order;
+
+        assert!(
+            bg_direct_order < blur_order,
+            "direct background quad ({bg_direct_order}) must precede backdrop blur ({blur_order})"
+        );
+        assert!(
+            bg_nearby_top_order < blur_order,
+            "nearby dilated background quad ({bg_nearby_top_order}) must precede backdrop blur ({blur_order})"
+        );
+        assert!(
+            blur_order < panel_quad_order,
+            "backdrop blur ({blur_order}) must precede panel quad ({panel_quad_order})"
+        );
+
+        // Batches should emit background quads, then backdrop blur, then panel quad.
+        let batches: Vec<_> = scene.batches().collect();
+        assert_eq!(batches.len(), 3);
+        assert!(matches!(batches[0], PrimitiveBatch::Quads(ref r) if *r == (0..3)));
+        assert!(matches!(batches[1], PrimitiveBatch::BackdropBlurs(ref r) if *r == (0..1)));
+        assert!(matches!(batches[2], PrimitiveBatch::Quads(ref r) if *r == (3..4)));
     }
 }

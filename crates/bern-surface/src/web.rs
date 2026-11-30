@@ -138,6 +138,17 @@ fn emit_border(out: &mut String, border: Border) {
     }
 }
 
+fn format_percent(v: f32) -> String {
+    let pct = v * 100.0;
+    if (pct - pct.round()).abs() < 1e-4 {
+        format!("{}%", pct.round() as i32)
+    } else {
+        let s = format!("{pct:.2}");
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        format!("{trimmed}%")
+    }
+}
+
 fn emit_visual_style(out: &mut String, style: &VisualStyle) {
     if let Some(bg) = style.background {
         let _ = writeln!(out, "  background: {};", css_color(bg));
@@ -154,6 +165,15 @@ fn emit_visual_style(out: &mut String, style: &VisualStyle) {
     if !style.shadows.is_empty() {
         let list: Vec<String> = style.shadows.iter().map(format_shadow).collect();
         let _ = writeln!(out, "  box-shadow: {};", list.join(", "));
+    }
+    if let Some(blur) = style.backdrop_blur {
+        let filter = format!(
+            "blur({}) saturate({})",
+            px(blur.radius),
+            format_percent(blur.saturation)
+        );
+        let _ = writeln!(out, "  backdrop-filter: {filter};");
+        let _ = writeln!(out, "  -webkit-backdrop-filter: {filter};");
     }
     if let Some(opacity) = style.opacity {
         let _ = writeln!(out, "  opacity: {opacity};");

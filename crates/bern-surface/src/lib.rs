@@ -20,9 +20,9 @@ pub mod web;
 mod tests;
 
 pub use ir::{
-    Align, AriaRole, Axis, Border, BorderSides, BoxNode, ColorValue, Corners, Cursor, Display,
-    Edges, IconNode, Justify, Layout, Length, Overflow, Position, Rgba8, RingNode, Shadow, SlotId,
-    StateOverrides, SurfaceNode, SurfaceTree, TextNode, TrackNode, Typography, VisualStyle,
+    Align, AriaRole, Axis, BackdropBlur, Border, BorderSides, BoxNode, ColorValue, Corners, Cursor,
+    Display, Edges, IconNode, Justify, Layout, Length, Overflow, Position, Rgba8, RingNode, Shadow,
+    SlotId, StateOverrides, SurfaceNode, SurfaceTree, TextNode, TrackNode, Typography, VisualStyle,
 };
 pub use palette::{DEFAULT_GLASS_DARK, DEFAULT_GLASS_LIGHT, GlassTokens, SurfacePalette};
 

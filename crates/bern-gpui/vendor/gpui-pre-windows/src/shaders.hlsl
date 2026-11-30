@@ -1266,3 +1266,139 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= sprite.opacity * saturate(0.5 - distance);
     return color;
 }
+
+/*
+**
+**              Backdrop Blur (Dual Kawase)
+**
+*/
+
+cbuffer BackdropBlurPassUniforms : register(b2) {
+    float4 blur_pass_dst_rect;      // (u0, v0, u1, v1) normalized dst quad
+    float4 blur_pass_uv_bounds;     // (u_min, v_min, u_max, v_max) valid src UV range
+    float4 blur_pass_texel_offset;  // (offset / src_w, offset / src_h, 0, 0)
+    float4 blur_pass_reserved;
+};
+
+cbuffer BackdropBlurCompositeUniforms : register(b3) {
+    float4 blur_composite_bounds;           // (origin.x, origin.y, size.x, size.y)
+    float4 blur_composite_content_mask;     // (origin.x, origin.y, size.x, size.y)
+    float4 blur_composite_corner_radii;     // (top_left, top_right, bottom_right, bottom_left)
+    float4 blur_composite_uv_bounds;        // (u_min, v_min, u_max, v_max) valid pyramid[0] UV range
+    float4 blur_composite_viewport_params;  // (viewport_w, viewport_h, saturation, 0)
+};
+
+static const float2 BACKDROP_BLUR_UNIT_VERTICES[6] = {
+    float2(0.0f, 0.0f),
+    float2(1.0f, 0.0f),
+    float2(0.0f, 1.0f),
+    float2(1.0f, 0.0f),
+    float2(1.0f, 1.0f),
+    float2(0.0f, 1.0f),
+};
+
+struct BackdropBlurPassVertexOutput {
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+BackdropBlurPassVertexOutput backdrop_blur_pass_vertex_impl(uint vertex_id) {
+    float2 unit_vertex = BACKDROP_BLUR_UNIT_VERTICES[vertex_id];
+    float2 uv = lerp(blur_pass_dst_rect.xy, blur_pass_dst_rect.zw, unit_vertex);
+    float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+
+    BackdropBlurPassVertexOutput output;
+    output.position = float4(ndc, 0.0f, 1.0f);
+    output.uv = uv;
+    return output;
+}
+
+BackdropBlurPassVertexOutput backdrop_blur_downsample_vertex(uint vertex_id : SV_VertexID) {
+    return backdrop_blur_pass_vertex_impl(vertex_id);
+}
+
+float4 backdrop_blur_downsample_fragment(BackdropBlurPassVertexOutput input) : SV_Target {
+    float2 uv = input.uv;
+    float2 d = blur_pass_texel_offset.xy;
+    float2 uv_min = blur_pass_uv_bounds.xy;
+    float2 uv_max = blur_pass_uv_bounds.zw;
+
+    float4 sum = t_sprite.SampleLevel(s_sprite, clamp(uv, uv_min, uv_max), 0.0f) * 4.0f;
+    sum += t_sprite.SampleLevel(s_sprite, clamp(uv + float2(-d.x, -d.y), uv_min, uv_max), 0.0f);
+    sum += t_sprite.SampleLevel(s_sprite, clamp(uv + float2( d.x, -d.y), uv_min, uv_max), 0.0f);
+    sum += t_sprite.SampleLevel(s_sprite, clamp(uv + float2(-d.x,  d.y), uv_min, uv_max), 0.0f);
+    sum += t_sprite.SampleLevel(s_sprite, clamp(uv + float2( d.x,  d.y), uv_min, uv_max), 0.0f);
+    return sum * (1.0f / 8.0f);
+}
+
+BackdropBlurPassVertexOutput backdrop_blur_upsample_vertex(uint vertex_id : SV_VertexID) {
+    return backdrop_blur_pass_vertex_impl(vertex_id);
+}
+
+float4 backdrop_blur_upsample_fragment(BackdropBlurPassVertexOutput input) : SV_Target {
+    float2 uv = input.uv;
+    float2 d = blur_pass_texel_offset.xy;
+    float2 uv_min = blur_pass_uv_bounds.xy;
+    float2 uv_max = blur_pass_uv_bounds.zw;
+
+    float4 sum = t_sprite.SampleLevel(s_sprite, clamp(uv + float2(-2.0f * d.x, 0.0f), uv_min, uv_max), 0.0f);
+    sum += t_sprite.SampleLevel(s_sprite, clamp(uv + float2( 2.0f * d.x, 0.0f), uv_min, uv_max), 0.0f);
+    sum += t_sprite.SampleLevel(s_sprite, clamp(uv + float2(0.0f, -2.0f * d.y), uv_min, uv_max), 0.0f);
+    sum += t_sprite.SampleLevel(s_sprite, clamp(uv + float2(0.0f,  2.0f * d.y), uv_min, uv_max), 0.0f);
+    sum += t_sprite.SampleLevel(s_sprite, clamp(uv + float2(-d.x, -d.y), uv_min, uv_max), 0.0f) * 2.0f;
+    sum += t_sprite.SampleLevel(s_sprite, clamp(uv + float2( d.x, -d.y), uv_min, uv_max), 0.0f) * 2.0f;
+    sum += t_sprite.SampleLevel(s_sprite, clamp(uv + float2(-d.x,  d.y), uv_min, uv_max), 0.0f) * 2.0f;
+    sum += t_sprite.SampleLevel(s_sprite, clamp(uv + float2( d.x,  d.y), uv_min, uv_max), 0.0f) * 2.0f;
+    return sum * (1.0f / 12.0f);
+}
+
+struct BackdropBlurCompositeVertexOutput {
+    float4 position : SV_Position;
+};
+
+BackdropBlurCompositeVertexOutput backdrop_blur_composite_vertex(uint vertex_id : SV_VertexID) {
+    float2 unit_vertex = BACKDROP_BLUR_UNIT_VERTICES[vertex_id];
+    float2 b_min = blur_composite_bounds.xy;
+    float2 b_max = b_min + blur_composite_bounds.zw;
+    float2 m_min = blur_composite_content_mask.xy;
+    float2 m_max = m_min + blur_composite_content_mask.zw;
+    float2 q_min = floor(max(b_min, m_min));
+    float2 q_max = ceil(min(b_max, m_max));
+    float2 pos = lerp(q_min, q_max, unit_vertex);
+    float2 viewport = blur_composite_viewport_params.xy;
+    float2 ndc = pos / viewport * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f);
+
+    BackdropBlurCompositeVertexOutput output;
+    output.position = float4(ndc, 0.0f, 1.0f);
+    return output;
+}
+
+float4 backdrop_blur_composite_fragment(BackdropBlurCompositeVertexOutput input) : SV_Target {
+    Bounds bounds;
+    bounds.origin = blur_composite_bounds.xy;
+    bounds.size = blur_composite_bounds.zw;
+
+    Bounds content_mask;
+    content_mask.origin = blur_composite_content_mask.xy;
+    content_mask.size = blur_composite_content_mask.zw;
+
+    Corners corner_radii;
+    corner_radii.top_left = blur_composite_corner_radii.x;
+    corner_radii.top_right = blur_composite_corner_radii.y;
+    corner_radii.bottom_right = blur_composite_corner_radii.z;
+    corner_radii.bottom_left = blur_composite_corner_radii.w;
+
+    float sdf = quad_sdf(input.position.xy, bounds, corner_radii);
+    float4 clip_edges = distance_from_clip_rect_impl(input.position.xy, content_mask);
+    float clip_dist = -min(min(clip_edges.x, clip_edges.y), min(clip_edges.z, clip_edges.w));
+    float alpha = saturate(0.5f - max(sdf, clip_dist));
+    clip(alpha - 1e-4f);
+
+    float2 uv = input.position.xy / blur_composite_viewport_params.xy;
+    uv = clamp(uv, blur_composite_uv_bounds.xy, blur_composite_uv_bounds.zw);
+    float3 rgb = t_sprite.SampleLevel(s_sprite, uv, 0.0f).rgb;
+
+    float luma = dot(rgb, GRAYSCALE_FACTORS);
+    rgb = saturate(lerp(float3(luma, luma, luma), rgb, blur_composite_viewport_params.z));
+    return float4(rgb, alpha);
+}
