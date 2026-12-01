@@ -4145,6 +4145,7 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                     detailBlock.Style(style);
                 }
                 detailBlock.TextWrapping(xaml::TextWrapping::Wrap);
+                detailBlock.MaxLines(0);
                 detailBlock.MaxWidth(280);
                 detailBlock.Visibility(xaml::Visibility::Collapsed);
                 body.Children().Append(detailBlock);
@@ -4152,9 +4153,18 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                 tip.Content(body);
                 controls::ToolTipService::SetToolTip(element, tip);
 
+                auto relayoutTip = [tip, body, detailBlock] {
+                    detailBlock.InvalidateMeasure();
+                    body.InvalidateMeasure();
+                    tip.InvalidateMeasure();
+                    if (tip.IsOpen()) {
+                        tip.UpdateLayout();
+                    }
+                };
+
                 auto hasDetailText = std::make_shared<bool>(false);
                 auto expanded = std::make_shared<bool>(false);
-                Reactive::Run([tip, titleBlock, keysHost, detailBlock, text, detail, literalKeys, boundKeys, ctx, hasDetailText, expanded] {
+                Reactive::Run([tip, titleBlock, keysHost, detailBlock, text, detail, literalKeys, boundKeys, ctx, hasDetailText, expanded, relayoutTip] {
                     auto label = text();
                     auto detailText = detail();
                     titleBlock.Text(label);
@@ -4169,6 +4179,7 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                     detailBlock.Text(detailText);
                     *hasDetailText = !detailText.empty();
                     detailBlock.Visibility((*expanded && *hasDetailText) ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
+                    relayoutTip();
                     auto accessible = detailText.empty() ? label : winrt::hstring(std::wstring(label) + L"\n" + std::wstring(detailText));
                     xaml::Automation::AutomationProperties::SetName(tip, accessible);
                 });
@@ -4197,7 +4208,7 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                 });
 
                 using PointerHandler = xaml::Input::PointerEventHandler;
-                element.AddHandler(xaml::UIElement::PointerEnteredEvent(), winrt::box_value(PointerHandler([live, tip, detailBlock, detailDelay, hasDetailText, inside, expanded, timer, token, stopAndHide](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const&) {
+                element.AddHandler(xaml::UIElement::PointerEnteredEvent(), winrt::box_value(PointerHandler([live, tip, detailBlock, detailDelay, hasDetailText, inside, expanded, timer, token, stopAndHide, relayoutTip](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const&) {
                     if (!*live || *inside) return;
                     stopAndHide();
                     *inside = true;
@@ -4209,6 +4220,7 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                         detailBlock.Visibility(xaml::Visibility::Collapsed);
                     }
                     tip.IsOpen(true);
+                    relayoutTip();
                     if (detailDelay <= 0.0 || !*hasDetailText) return;
                     dispatching::DispatcherQueue queue{ nullptr };
 #if BERN_WINUI
@@ -4221,7 +4233,7 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                     auto ms = static_cast<int64_t>((std::max)(1.0, std::round(detailDelay)));
                     t.Interval(std::chrono::milliseconds(ms));
                     *timer = t;
-                    *token = t.Tick([live, inside, expanded, hasDetailText, detailBlock, timer, token](auto&&, auto&&) {
+                    *token = t.Tick([live, inside, expanded, hasDetailText, detailBlock, timer, token, relayoutTip](auto&&, auto&&) {
                         if (*timer) {
                             timer->Stop();
                             if (token->value) {
@@ -4233,6 +4245,7 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                         if (*live && *inside && *hasDetailText) {
                             *expanded = true;
                             detailBlock.Visibility(xaml::Visibility::Visible);
+                            relayoutTip();
                         }
                     });
                     t.Start();
