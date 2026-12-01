@@ -223,7 +223,7 @@ pub fn tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El
                     if still_valid
                         && TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(expand_key))
                     {
-                        let _ = cx.update(|_| crate::host::redraw());
+                        cx.update(|_| crate::host::redraw());
                     }
                 })
                 .detach();
