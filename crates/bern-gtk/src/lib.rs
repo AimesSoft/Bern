@@ -269,7 +269,7 @@ pub struct AppDef {
     pub file_menus: &'static [&'static [(&'static str, &'static str)]],
     /// The `StatusItem` in the desktop's status area.
     pub status_item: Option<StatusItemDef>,
-    /// The `MenuBar` shown at the top of application windows.
+    /// The `MenuBar` shown at the top of the primary window.
     pub menu_bar: Option<MenuBarFn>,
 }
 

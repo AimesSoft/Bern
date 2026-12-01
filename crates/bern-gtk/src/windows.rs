@@ -1200,6 +1200,13 @@ fn decode_instance(bytes: &[u8]) -> Result<Instance, Failure> {
     Ok((generation, id, cells))
 }
 
+/// Whether a window kind mounts the `WindowSet`'s `MenuBar`. Only the primary
+/// standard window carries the window-hosted menu bar; secondary, dialog,
+/// utility, and settings windows do not.
+fn window_has_menu_bar(app: &crate::AppDef, def: &crate::WindowDef) -> bool {
+    app.menu_bar.is_some() && def.id == app.primary && !def.dialog && !def.utility && !def.settings
+}
+
 /// Open a window of `kind`, or show the one already open. Returns the
 /// instance id.
 pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
@@ -1337,7 +1344,7 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         }
     });
     content.append(&probe);
-    let has_menu_bar = host.def.menu_bar.is_some() && !def.dialog && !def.utility && !def.settings;
+    let has_menu_bar = window_has_menu_bar(host.def, def);
     let unified_menu_bar = def.unified && has_menu_bar;
     let header_menu_slot = unified_menu_bar.then(|| gtk::Box::new(gtk::Orientation::Horizontal, 0));
     let fallback_menu_slot = unified_menu_bar.then(|| {
@@ -2616,5 +2623,62 @@ mod tests {
             decode_instance(&refused.bytes).err(),
             Some(Failure::new("window_limit", "Only one editor can be open"))
         );
+    }
+
+    #[test]
+    fn menu_bar_mounts_only_on_the_primary_standard_window() {
+        fn empty_render(_: &Parent, _: &Ctx) {}
+        fn empty_menu_bar(_: &Ctx, _: &mut crate::MenuBarBuilder) {}
+
+        let window = |id: &'static str| crate::WindowDef {
+            id,
+            title: "title",
+            settings: false,
+            width: None,
+            height: None,
+            min_width: None,
+            min_height: None,
+            initial_open: false,
+            sessions: Vec::new(),
+            render: empty_render,
+            close: None,
+            dialog: false,
+            utility: false,
+            overlay: None,
+            unified: false,
+            idle_after: None,
+            immersive: None,
+            idle_enabled: None,
+        };
+
+        let mut def = app();
+        let primary = window("main");
+        assert!(!window_has_menu_bar(&def, &primary));
+
+        def.menu_bar = Some(empty_menu_bar);
+        assert!(window_has_menu_bar(&def, &primary));
+
+        let mut primary_unified = window("main");
+        primary_unified.unified = true;
+        assert!(window_has_menu_bar(&def, &primary_unified));
+
+        let secondary = window("secondary");
+        assert!(!window_has_menu_bar(&def, &secondary));
+
+        let mut secondary_unified = window("secondary");
+        secondary_unified.unified = true;
+        assert!(!window_has_menu_bar(&def, &secondary_unified));
+
+        let mut dialog = window("main");
+        dialog.dialog = true;
+        assert!(!window_has_menu_bar(&def, &dialog));
+
+        let mut utility = window("main");
+        utility.utility = true;
+        assert!(!window_has_menu_bar(&def, &utility));
+
+        let mut settings = window("main");
+        settings.settings = true;
+        assert!(!window_has_menu_bar(&def, &settings));
     }
 }

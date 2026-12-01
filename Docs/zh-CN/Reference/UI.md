@@ -259,7 +259,7 @@ Tabs(id: tv_tabs, selection: draft.page) {
 - `ShortcutInput(id:, label:, current: app.keys.x) => app.set_key(app.keys.x)` 是改键的按钮：显示当前快捷键（没有时显示 `empty`），按下后等待新的组合键（显示 `prompt`），Esc 保持原样，单独按 Delete 清空；等待时按键不触发其他快捷键。冲突、保存与恢复默认由应用的引擎处理。
 - `WindowSet` 里的 `MenuBar` 是应用的菜单：`CommandMenu(label:)` 是自己的菜单，`CommandMenu(role: file)` 等把项加进系统的同名菜单，嵌套的 `CommandMenu` 是子菜单，`Divider` 分组；`CommandItem` 有动作、`shortcut`、`enabled`（变灰）、`checked`（打勾）与 `pick`。菜单项读写的草稿属于主窗口，根组件用 `#[session]` 参数声明。
 - macOS、iPadOS（原生 SwiftUI `.commands` 顶部菜单栏与外接键盘快捷键 HUD）、Windows（WinUI 3 / XAML Islands 原生 `MenuBar`）和 Linux（GTK 4 原生 `PopoverMenuBar` 与 `gio::Menu`）均原生显示菜单栏；iPhone、tvOS、watchOS、Android 与网页接受声明但不显示（能力 `menu_bar` 不适用，不警告）。`window.menu_bar` 在 macOS、Windows 与 Linux 上于构建期折叠为 `true`，在 tvOS、watchOS、Android 与网页上折叠为 `false`，在 iOS 上保留至运行时求值（iPad 为 `true`，iPhone 为 `false`）。
-- 当普通 `Window` 同时声明 `chrome: unified` 与 `MenuBar` 时，Windows（WinUI 3）将原生 `MenuBar` 融合进 `TitleBar` 单层显示，与窗口图标、页面工具栏、拖拽区及原生最小化/最大化/关闭按钮并排（省略重复标题文字，同时保留系统窗口标题）；Linux（GTK 4）将原生 `PopoverMenuBar` 放入 `adw::HeaderBar` 起始侧，在页面未声明自身标题时隐藏重复的居中窗口标题（若 `SplitView` 隐藏外层顶栏则回落到内容区顶部）。XAML Islands 仍在系统标题栏下方独立显示原生 `MenuBar`，macOS 保持系统屏幕顶部菜单栏不变。
+- 在 Windows 与 Linux 上，窗口内嵌的 `MenuBar` 仅挂载到主标准窗口（不会挂载到次级、对话框、工具或设置窗口）。当主 `Window` 同时声明 `chrome: unified` 与 `MenuBar` 时，Windows（WinUI 3）将原生 `MenuBar` 融合进 `TitleBar` 单层显示，与窗口图标、页面工具栏、拖拽区及原生最小化/最大化/关闭按钮并排（省略重复标题文字，同时保留系统窗口标题）；Linux（GTK 4）将原生 `PopoverMenuBar` 放入 `adw::HeaderBar` 起始侧，在页面未声明自身标题时隐藏重复的居中窗口标题（若 `SplitView` 隐藏外层顶栏则回落到内容区顶部）。XAML Islands 仍在系统标题栏下方独立显示原生 `MenuBar`，macOS 保持系统屏幕顶部菜单栏不变。
 
 ```rust
 WindowSet(handle: AppWindows, primary: main) {

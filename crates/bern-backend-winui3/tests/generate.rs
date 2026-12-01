@@ -3883,6 +3883,10 @@ platform = "windows"
         (windows_inl, "controls::MenuFlyoutItem entry;"),
         (windows_inl, "controls::MenuFlyoutSubItem sub;"),
         (windows_inl, "controls::MenuFlyoutSeparator()"),
+        (
+            windows_inl,
+            "bool hasMenuBar = app->menuBar.has_value() && def.id == app->catalog.primary && !def.dialog && !def.utility && !def.settings;",
+        ),
         (windows_inl, "MenuBarArea::Mount(*win, win->menuBar);"),
         (winui_cpp, "bern::winui::MenuBar()"),
         (islands_cpp, "bern::islands::MenuBar()"),

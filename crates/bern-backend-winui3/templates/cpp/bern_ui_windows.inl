@@ -2516,7 +2516,7 @@ inline std::string Open(std::string const& kindId) {
     controls::Grid root;
     win->root = root;
     auto host = controls::Grid();
-    bool hasMenuBar = app->menuBar.has_value() && !def.dialog && !def.utility && !def.settings;
+    bool hasMenuBar = app->menuBar.has_value() && def.id == app->catalog.primary && !def.dialog && !def.utility && !def.settings;
 #if BERN_WINUI
     xaml::Window window;
     win->window = window;
