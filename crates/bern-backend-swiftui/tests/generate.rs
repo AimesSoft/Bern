@@ -4651,6 +4651,13 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
         "private final class BernMacProgressiveTooltipView: NSView",
         "NSEvent.addLocalMonitorForEvents",
         "panel.orderFront(nil)",
+        "guard tooltipText != text else { return }",
+        "private enum BernThemePaletteCache",
+        "private static var lastRuntimePaletteJson: String?",
+        "if lastRuntimePaletteJson == text {",
+        "let colors = BernThemePaletteCache.parse(palette)",
+        "if BernThemeState.shared.palette != colors {",
+        "if BernThemeState.shared.accent != chosen {",
     ] {
         assert!(
             style_swift.contains(expected),
@@ -4672,6 +4679,31 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
     assert!(
         !tooltip_section.contains("fittingSize"),
         "progressive tooltip controller must measure with sizeThatFits(in:) instead of unconstrained fittingSize"
+    );
+    let progressive_view_section = style_swift
+        .split("private final class BernMacProgressiveTooltipView: NSView")
+        .nth(1)
+        .and_then(|rest| rest.split("#endif").next())
+        .expect("BernMacProgressiveTooltipView section missing");
+    for expected in [
+        "guard trackingArea == nil else { return }",
+        "rect: .zero,",
+        "options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],",
+        "guard tooltipTitle != title",
+        "|| tooltipKeys != keys",
+        "|| tooltipDetail != detail",
+        "|| tooltipPlacement != placement",
+        "|| self.detailDelayMs != detailDelayMs",
+        "BernMacProgressiveTooltipController.updateIfActive(for: self)",
+    ] {
+        assert!(
+            progressive_view_section.contains(expected),
+            "BernMacProgressiveTooltipView lacks `{expected}`"
+        );
+    }
+    assert!(
+        !progressive_view_section.contains("removeTrackingArea("),
+        "BernMacProgressiveTooltipView with .inVisibleRect must not tear down and rebuild its tracking area on layout"
     );
 
     #[cfg(target_os = "macos")]

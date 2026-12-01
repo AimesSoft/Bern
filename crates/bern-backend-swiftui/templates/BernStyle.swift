@@ -1461,7 +1461,8 @@ final class BernThemeState {
 
 /// Malformed values never reach a platform color constructor.
 private func bernPalette(_ text: String) -> [String: BernColor] {
-    guard let data = text.data(using: .utf8),
+    guard !text.isEmpty,
+          let data = text.data(using: .utf8),
           let input = try? JSONSerialization.jsonObject(with: data) as? [String: [String: String]] else { return [:] }
     func hex(_ value: String?) -> UInt32? {
         guard let value, value.count == 7, value.first == "#" else { return nil }
@@ -1471,6 +1472,22 @@ private func bernPalette(_ text: String) -> [String: BernColor] {
         if let light = hex(item.value["light"]), let dark = hex(item.value["dark"]) {
             result[item.key] = .fixed(light: light, dark: dark)
         }
+    }
+}
+
+@MainActor
+private enum BernThemePaletteCache {
+    private static var lastRuntimePaletteJson: String?
+    private static var parsedPalette: [String: BernColor] = [:]
+
+    static func parse(_ text: String) -> [String: BernColor] {
+        if lastRuntimePaletteJson == text {
+            return parsedPalette
+        }
+        let colors = bernPalette(text)
+        lastRuntimePaletteJson = text
+        parsedPalette = colors
+        return colors
     }
 }
 
@@ -1498,14 +1515,16 @@ struct BernThemeChoice: ViewModifier {
     var palette: String = ""
 
     func body(content: Content) -> some View {
-        let colors = bernPalette(palette)
+        let colors = BernThemePaletteCache.parse(palette)
         let chosen = colors["accent"] ?? accent
         content
             .environment(\.bernWindowScheme, appearance?.lowercased() == "dark" ? .dark : appearance?.lowercased() == "light" ? .light : scheme)
             .environment(\.bernAccent, chosen?.color)
             .tint(chosen?.color)
             .onChange(of: chosen, initial: true) {
-                BernThemeState.shared.accent = chosen
+                if BernThemeState.shared.accent != chosen {
+                    BernThemeState.shared.accent = chosen
+                }
                 #if canImport(UIKit) && !os(watchOS)
                 let tint = chosen.map { UIColor($0.color) }
                 for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
@@ -1513,7 +1532,11 @@ struct BernThemeChoice: ViewModifier {
                 }
                 #endif
             }
-            .onChange(of: palette, initial: true) { BernThemeState.shared.palette = colors }
+            .onChange(of: palette, initial: true) {
+                if BernThemeState.shared.palette != colors {
+                    BernThemeState.shared.palette = colors
+                }
+            }
         #if os(macOS)
             .onChange(of: appearance, initial: true) {
                 switch appearance?.lowercased() {
@@ -10863,9 +10886,9 @@ private final class BernMacTooltipView: NSView, NSViewToolTipOwner {
     }
 
     func update(text: String) {
-        let changed = tooltipText != text
+        guard tooltipText != text else { return }
         tooltipText = text
-        syncToolTip(force: changed)
+        syncToolTip(force: true)
     }
 
     private func syncToolTip(force: Bool = false) {
@@ -10951,7 +10974,23 @@ private struct BernMacProgressiveTooltipContent: View {
 
 @MainActor
 private final class BernMacProgressiveTooltipController {
-    static let shared = BernMacProgressiveTooltipController()
+    private static var instance: BernMacProgressiveTooltipController?
+    static var shared: BernMacProgressiveTooltipController {
+        if let existing = instance {
+            return existing
+        }
+        let created = BernMacProgressiveTooltipController()
+        instance = created
+        return created
+    }
+
+    static func updateIfActive(for view: BernMacProgressiveTooltipView) {
+        instance?.updateIfActive(for: view)
+    }
+
+    static func hideIfActive(for view: BernMacProgressiveTooltipView?) {
+        instance?.hide(for: view)
+    }
 
     private let panel: BernMacProgressiveTooltipPanel
     private let effectView: NSVisualEffectView
@@ -11184,17 +11223,24 @@ private final class BernMacProgressiveTooltipView: NSView {
     var detailDelayMs: Double = 500
     private var trackingArea: NSTrackingArea?
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        installTrackingAreaIfNeeded()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        installTrackingAreaIfNeeded()
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = trackingArea {
-            removeTrackingArea(existing)
-        }
+    private func installTrackingAreaIfNeeded() {
+        guard trackingArea == nil else { return }
         let area = NSTrackingArea(
-            rect: bounds,
+            rect: .zero,
             options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
             owner: self,
             userInfo: nil
@@ -11203,20 +11249,31 @@ private final class BernMacProgressiveTooltipView: NSView {
         trackingArea = area
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        installTrackingAreaIfNeeded()
+    }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            BernMacProgressiveTooltipController.shared.hide(for: self)
+            BernMacProgressiveTooltipController.hideIfActive(for: self)
         }
     }
 
     func update(title: String, keys: String, detail: String, placement: String?, detailDelayMs: Double) {
+        guard tooltipTitle != title
+            || tooltipKeys != keys
+            || tooltipDetail != detail
+            || tooltipPlacement != placement
+            || self.detailDelayMs != detailDelayMs
+        else { return }
         tooltipTitle = title
         tooltipKeys = keys
         tooltipDetail = detail
         tooltipPlacement = placement
         self.detailDelayMs = detailDelayMs
-        BernMacProgressiveTooltipController.shared.updateIfActive(for: self)
+        BernMacProgressiveTooltipController.updateIfActive(for: self)
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -11227,7 +11284,7 @@ private final class BernMacProgressiveTooltipView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        BernMacProgressiveTooltipController.shared.hide(for: self)
+        BernMacProgressiveTooltipController.hideIfActive(for: self)
     }
 }
 #endif
