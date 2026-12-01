@@ -217,22 +217,15 @@ impl Generator<'_> {
                 self.expr(reduce)
             ));
         }
+        if let Some(tint) = element.keyword("tint") {
+            out.line(format!(".bernTint(role: {})", crate::names::string(tint)));
+        }
         if let Some(appearance) = element.keyword("appearance") {
             out.line(format!(".environment(\\.colorScheme, .{appearance})"));
             // Menus opened over the part take its appearance too.
             out.line(format!(
                 ".background(BernAppearanceRegion(dark: {}))",
                 appearance == "dark"
-            ));
-        }
-        if let Some(tint) = element.keyword("tint") {
-            out.line(format!(
-                ".environment(\\.bernAccent, BernColor.role({}).color)",
-                crate::names::string(tint)
-            ));
-            out.line(format!(
-                ".tint(BernColor.role({}).color)",
-                crate::names::string(tint)
             ));
         }
         // Blurred first, so the light on top stays sharp; both inside the

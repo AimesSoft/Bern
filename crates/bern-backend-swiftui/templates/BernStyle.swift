@@ -422,6 +422,49 @@ enum BernColor: Equatable, Sendable {
         }
     }
 
+    /// Resolves `onTop` with local accent/on-accent context when applicable.
+    func onTop(accent: Color?, onAccent: Color?, scheme: ColorScheme) -> Color {
+        switch self {
+        case .role("accent"), .role("focus.indicator"):
+            return Self.onAccent(accent: accent, onAccent: onAccent, scheme: scheme)
+        default:
+            return onTop
+        }
+    }
+
+    /// Resolves this color with local tint and on-accent context when applicable.
+    func resolved(accent: Color?, onAccent: Color?, scheme: ColorScheme) -> Color {
+        switch self {
+        case .role("accent"), .role("focus.indicator"):
+            return accent ?? color
+        case .role("on_accent"):
+            return Self.onAccent(accent: accent, onAccent: onAccent, scheme: scheme)
+        default:
+            return color
+        }
+    }
+
+    /// Resolves a semantic role used as a local control tint.
+    static func tintColor(role: String, scheme: ColorScheme) -> Color {
+        switch role {
+        case "text.primary", "icon.primary":
+            return scheme == .dark ? .white : Color(red: 0.067, green: 0.067, blue: 0.078)
+        default:
+            return BernColor.role(role).color
+        }
+    }
+
+    /// Contrasting foreground for controls drawn on the active accent.
+    static func onAccent(accent: Color?, onAccent: Color? = nil, scheme: ColorScheme) -> Color {
+        if let onAccent {
+            return onAccent
+        }
+        if let accent {
+            return contrasting(accent, scheme: scheme)
+        }
+        return contrasting(MainActor.assumeIsolated { accentColor }, scheme: scheme)
+    }
+
     private static func rgb(_ value: UInt32) -> (Double, Double, Double) {
         (Double((value >> 16) & 0xFF) / 255, Double((value >> 8) & 0xFF) / 255, Double(value & 0xFF) / 255)
     }
@@ -457,18 +500,47 @@ enum BernColor: Equatable, Sendable {
     }
 
     /// Black or white, whichever contrasts more with `color` as the system
-    /// resolves it now.
-    private static func contrasting(_ color: Color) -> Color {
+    /// resolves it in `scheme` (or the current appearance when `scheme` is nil).
+    static func contrasting(_ color: Color, scheme: ColorScheme? = nil) -> Color {
         #if os(macOS)
-        let resolved = NSColor(color).usingColorSpace(.sRGB)
-        let red = Double(resolved?.redComponent ?? 0)
-        let green = Double(resolved?.greenComponent ?? 0)
-        let blue = Double(resolved?.blueComponent ?? 0)
+        let resolve: () -> NSColor? = {
+            NSColor(color).usingColorSpace(.sRGB)
+        }
+        let resolved: NSColor?
+        if let scheme, let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua) {
+            var matched: NSColor?
+            appearance.performAsCurrentDrawingAppearance {
+                matched = resolve()
+            }
+            resolved = matched
+        } else {
+            resolved = resolve()
+        }
+        let red = min(max(Double(resolved?.redComponent ?? 0), 0), 1)
+        let green = min(max(Double(resolved?.greenComponent ?? 0), 0), 1)
+        let blue = min(max(Double(resolved?.blueComponent ?? 0), 0), 1)
+        #elseif os(watchOS)
+        let _ = scheme
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let red = min(max(Double(r), 0), 1)
+        let green = min(max(Double(g), 0), 1)
+        let blue = min(max(Double(b), 0), 1)
         #else
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let uiColor: UIColor
+        if let scheme {
+            let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
+            uiColor = UIColor(color).resolvedColor(with: traits)
+        } else {
+            uiColor = UIColor(color)
+        }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let red = min(max(Double(r), 0), 1)
+        let green = min(max(Double(g), 0), 1)
+        let blue = min(max(Double(b), 0), 1)
         #endif
-        let value = (UInt32(red * 255) << 16) | (UInt32(green * 255) << 8) | UInt32(blue * 255)
+        let value = (UInt32((red * 255).rounded()) << 16) | (UInt32((green * 255).rounded()) << 8) | UInt32((blue * 255).rounded())
         return luminance(value) > 0.4 ? Color(red: 0.067, green: 0.067, blue: 0.078) : .white
     }
 
@@ -744,6 +816,9 @@ private struct BernStyledButton: View {
     let configuration: ButtonStyle.Configuration
     let style: BernStyle
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.bernAccent) private var accent
+    @Environment(\.bernOnAccent) private var onAccent
+    @Environment(\.colorScheme) private var scheme
     @BernReducedMotion private var reduce
     @State private var hover = false
 
@@ -751,12 +826,14 @@ private struct BernStyledButton: View {
         let pressed = configuration.isPressed
         let (look, motion) = style.look(selected: false, hover: hover, pressed: pressed, enabled: enabled)
         let shape = RoundedRectangle(cornerRadius: style.corner ?? 6, style: .continuous)
-        let foreground = look.foreground?.color ?? look.background?.onTop ?? BernColor.role("text.primary").color
+        let foreground = look.foreground?.resolved(accent: accent, onAccent: onAccent, scheme: scheme)
+            ?? look.background?.onTop(accent: accent, onAccent: onAccent, scheme: scheme)
+            ?? BernColor.role("text.primary").color
         configuration.label
             .padding(style.insets)
             .foregroundStyle(foreground)
-            .background(shape.fill(look.background?.color ?? Color.clear))
-            .overlay(shape.strokeBorder(look.border?.color ?? Color.clear, lineWidth: look.borderWidth))
+            .background(shape.fill(look.background?.resolved(accent: accent, onAccent: onAccent, scheme: scheme) ?? Color.clear))
+            .overlay(shape.strokeBorder(look.border?.resolved(accent: accent, onAccent: onAccent, scheme: scheme) ?? Color.clear, lineWidth: look.borderWidth))
             .contentShape(shape)
             .bernTransform(look, motion, key: bernStateKey(false, hover, pressed, enabled), reduce: reduce)
             .bernHover { hover = $0 }
@@ -890,7 +967,9 @@ extension View {
     @ViewBuilder
     func bernForeground(_ color: Color?) -> some View {
         if let color {
-            self.foregroundStyle(color)
+            self
+                .foregroundStyle(color)
+                .environment(\.bernForeground, color)
         } else {
             self
         }
@@ -903,11 +982,47 @@ private struct BernAccentKey: EnvironmentKey {
     static let defaultValue: Color? = nil
 }
 
+private struct BernOnAccentKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+
+private struct BernForegroundKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+
 extension EnvironmentValues {
     /// The accent the application chose, for the controls that show one.
     var bernAccent: Color? {
         get { self[BernAccentKey.self] }
         set { self[BernAccentKey.self] = newValue }
+    }
+
+    /// The contrasting foreground paired with the local accent, if set.
+    var bernOnAccent: Color? {
+        get { self[BernOnAccentKey.self] }
+        set { self[BernOnAccentKey.self] = newValue }
+    }
+
+    /// The explicit foreground color set by an ancestor surface, if any.
+    var bernForeground: Color? {
+        get { self[BernForegroundKey.self] }
+        set { self[BernForegroundKey.self] = newValue }
+    }
+}
+
+/// Applies a local semantic tint and its contrasting on-accent foreground,
+/// resolved against the active `colorScheme`.
+struct BernTintModifier: ViewModifier {
+    let role: String
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let resolved = BernColor.tintColor(role: role, scheme: scheme)
+        let onTint = BernColor.contrasting(resolved, scheme: scheme)
+        content
+            .environment(\.bernAccent, resolved)
+            .environment(\.bernOnAccent, onTint)
+            .tint(resolved)
     }
 }
 
@@ -934,6 +1049,11 @@ enum BernButtonLook {
 }
 
 extension View {
+    /// Sets a local semantic accent tint and its contrasting foreground.
+    func bernTint(role: String) -> some View {
+        modifier(BernTintModifier(role: role))
+    }
+
     /// Takes the application's accent: the main button, switches, sliders,
     /// progress and sidebar icons.
     func bernAccentTint() -> some View {
@@ -1197,7 +1317,23 @@ private struct BernSystemButtonLook: ViewModifier {
     @Environment(\.bernInForm) private var inForm
     @Environment(\.bernSceneScaled) private var scaled
     @Environment(\.bernAccent) private var accent
+    @Environment(\.bernOnAccent) private var onAccent
+    @Environment(\.bernForeground) private var foreground
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.controlSize) private var controlSize
+
+    private var prominentForeground: Color? {
+        guard accent != nil || onAccent != nil else { return nil }
+        return BernColor.onAccent(accent: accent, onAccent: onAccent, scheme: scheme)
+    }
+
+    @ViewBuilder private func applyProminentForeground<V: View>(_ view: V) -> some View {
+        if let fg = prominentForeground {
+            view.foregroundStyle(fg)
+        } else {
+            view
+        }
+    }
 
     @ViewBuilder func body(content: Content) -> some View {
         #if os(tvOS)
@@ -1238,9 +1374,13 @@ private struct BernSystemButtonLook: ViewModifier {
                 content.bernPrimaryLabel()
             case .prominent:
                 if #available(watchOS 26.0, *) {
-                    content.buttonStyle(.glassProminent).bernAccentTint().listRowBackground(Color.clear)
+                    applyProminentForeground(
+                        content.buttonStyle(.glassProminent).bernAccentTint()
+                    ).listRowBackground(Color.clear)
                 } else {
-                    content.buttonStyle(.borderedProminent).bernAccentTint().listRowBackground(Color.clear)
+                    applyProminentForeground(
+                        content.buttonStyle(.borderedProminent).bernAccentTint()
+                    ).listRowBackground(Color.clear)
                 }
             case .icon:
                 if #available(watchOS 26.0, *) {
@@ -1261,20 +1401,20 @@ private struct BernSystemButtonLook: ViewModifier {
 
     @ViewBuilder private func standard(_ content: Content) -> some View {
         if let groupHeight {
-            content.buttonStyle(BernGroupedButtonStyle(height: groupHeight)).foregroundStyle(.primary)
+            content.buttonStyle(BernGroupedButtonStyle(height: groupHeight)).foregroundStyle(foreground ?? Color.primary)
         } else if onBar && (look == .icon || look == .flat) {
-            content.buttonStyle(BernGroupedButtonStyle(height: 0)).foregroundStyle(.primary)
+            content.buttonStyle(BernGroupedButtonStyle(height: 0)).foregroundStyle(foreground ?? Color.primary)
         } else if #available(macOS 26.0, iOS 26.0, tvOS 26.0, watchOS 26.0, *) {
             switch look {
             case .secondary: content.buttonStyle(.glass).bernPrimaryLabel()
-            case .prominent: content.buttonStyle(.glassProminent).bernAccentTint()
+            case .prominent: applyProminentForeground(content.buttonStyle(.glassProminent).bernAccentTint())
             case .icon: content.buttonStyle(.glass).buttonBorderShape(.circle).bernPrimaryLabel()
             case .flat: content.buttonStyle(.borderless).foregroundStyle(.secondary)
             }
         } else {
             switch look {
             case .secondary: content.buttonStyle(.bordered).bernPrimaryLabel()
-            case .prominent: content.buttonStyle(.borderedProminent).bernAccentTint()
+            case .prominent: applyProminentForeground(content.buttonStyle(.borderedProminent).bernAccentTint())
             case .icon: content.buttonStyle(.bordered).buttonBorderShape(.circle).bernPrimaryLabel()
             case .flat: content.buttonStyle(.borderless).foregroundStyle(.secondary)
             }
@@ -1316,18 +1456,23 @@ struct BernControlGroup<Content: View>: View {
 private struct BernGlassCapsule: ViewModifier {
     var prominent = false
     @Environment(\.bernAccent) private var accent
+    @Environment(\.bernOnAccent) private var onAccent
+    @Environment(\.bernForeground) private var foreground
+    @Environment(\.colorScheme) private var scheme
     @ViewBuilder func body(content: Content) -> some View {
+        let onAccentColor = BernColor.onAccent(accent: accent, onAccent: onAccent, scheme: scheme)
+        let neutralForeground = foreground ?? Color.primary
         if #available(macOS 26.0, iOS 26.0, tvOS 26.0, watchOS 26.0, *) {
             if prominent {
-                content.foregroundStyle(BernColor.role("on_accent").color)
+                content.foregroundStyle(onAccentColor)
                     .background(accent ?? .accentColor, in: Capsule())
                     .glassEffect(.regular.tint(accent ?? .accentColor).interactive(), in: Capsule())
             } else {
-                content.foregroundStyle(.primary)
+                content.foregroundStyle(neutralForeground)
                     .glassEffect(.regular.interactive(), in: Capsule())
             }
         } else {
-            content.foregroundStyle(prominent ? BernColor.role("on_accent").color : Color.primary)
+            content.foregroundStyle(prominent ? onAccentColor : neutralForeground)
                 .background(prominent ? AnyShapeStyle(accent ?? .accentColor) : AnyShapeStyle(.regularMaterial), in: Capsule())
         }
     }
@@ -7802,6 +7947,7 @@ struct BernPopoverButton<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.bernWindowScheme) private var windowScheme
     @Environment(\.bernControlGroupHeight) private var groupHeight
+    @Environment(\.bernForeground) private var foreground
     @State private var local = false
 
     private var isPresented: Binding<Bool> {
@@ -7843,7 +7989,7 @@ struct BernPopoverButton<Content: View>: View {
             }
             .symbolVariant(isOpen ? .fill : .none)
             .fontWeight(isOpen && !hasFill ? .bold : nil)
-            .foregroundStyle(isOpen ? openFg : SwiftUI.Color.primary)
+            .foregroundStyle(isOpen ? openFg : (foreground ?? SwiftUI.Color.primary))
             .frame(minWidth: groupHeight, minHeight: groupHeight)
             .animation(.snappy(duration: 0.18), value: isOpen)
         }
@@ -7859,6 +8005,7 @@ struct BernPopoverButton<Content: View>: View {
             .tint(nil)
             .bernPopoverBackground(style?.base.background, scheme: panelScheme)
             .foregroundStyle(style?.base.foreground?.color ?? Color.primary)
+            .environment(\.bernForeground, style?.base.foreground?.color)
             .environment(\.colorScheme, panelScheme)
             .environment(\.bernControlGroupHeight, nil)
             .environment(\.bernHasTooltip, false)
@@ -7869,6 +8016,7 @@ struct BernPopoverButton<Content: View>: View {
                 .presentationCompactAdaptation(.popover)
                 .bernPopoverBackground(style?.base.background, scheme: panelScheme)
                 .foregroundStyle(style?.base.foreground?.color ?? Color.primary)
+                .environment(\.bernForeground, style?.base.foreground?.color)
                 .environment(\.colorScheme, panelScheme)
                 .environment(\.bernControlGroupHeight, nil)
                 .environment(\.bernHasTooltip, false)
@@ -8562,6 +8710,9 @@ struct BernPaletteInput: View {
 /// A decorative surface keeps its children as native controls.
 struct BernSurface: ViewModifier {
     let style: BernStyle
+    @Environment(\.bernAccent) private var accent
+    @Environment(\.bernOnAccent) private var onAccent
+    @Environment(\.colorScheme) private var scheme
     @BernReducedMotion private var reduce
     @State private var hover = false
 
@@ -8581,32 +8732,65 @@ struct BernSurface: ViewModifier {
 
     @ViewBuilder
     private func surface(_ content: Content, look: BernLook) -> some View {
+        let fg = look.foreground?.resolved(accent: accent, onAccent: onAccent, scheme: scheme)
+        let bg = look.background?.resolved(accent: accent, onAccent: onAccent, scheme: scheme) ?? Color.clear
+        let border = look.border?.resolved(accent: accent, onAccent: onAccent, scheme: scheme)
         if let corner = style.corner {
             let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
             content
-                .bernForeground(look.foreground?.color)
-                .background(shape.fill(look.background?.color ?? Color.clear))
+                .bernForeground(fg)
+                .background(shape.fill(bg))
                 .clipShape(shape)
                 .overlay {
-                    if let border = look.border {
-                        shape.strokeBorder(border.color, lineWidth: look.borderWidth)
+                    if let border {
+                        shape.strokeBorder(border, lineWidth: look.borderWidth)
                     }
                 }
         } else {
             // A square surface, such as a page's, also fills the safe areas
             // around it: under the status bar and the bars of the window.
             content
-                .bernForeground(look.foreground?.color)
-                .background(look.background?.color ?? Color.clear)
+                .bernForeground(fg)
+                .background(bg)
                 .overlay {
-                    if let border = look.border {
-                        Rectangle().strokeBorder(border.color, lineWidth: look.borderWidth)
+                    if let border {
+                        Rectangle().strokeBorder(border, lineWidth: look.borderWidth)
                     }
                 }
         }
     }
 }
 
+
+/// Keeps a native button toggle's selected label legible under local accents.
+struct BernButtonToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        BernButtonToggle(configuration: configuration)
+    }
+}
+
+private struct BernButtonToggle: View {
+    let configuration: ToggleStyle.Configuration
+    @Environment(\.bernAccent) private var accent
+    @Environment(\.bernOnAccent) private var onAccent
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        SwiftUI.Toggle(isOn: configuration.$isOn) {
+            if configuration.isOn, accent != nil || onAccent != nil {
+                configuration.label
+                    .foregroundStyle(BernColor.onAccent(accent: accent, onAccent: onAccent, scheme: scheme))
+            } else {
+                configuration.label
+            }
+        }
+        #if os(tvOS)
+        .toggleStyle(.automatic)
+        #else
+        .toggleStyle(.button)
+        #endif
+    }
+}
 
 /// Keeps a chip's off state neutral and its selected label legible,
 /// using the same native glass surface as neighboring capsule controls.
@@ -8629,6 +8813,9 @@ extension View {
 
 private struct BernCircleControl: ViewModifier {
     @Environment(\.bernAccent) private var accent
+    @Environment(\.bernOnAccent) private var onAccent
+    @Environment(\.bernForeground) private var foreground
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.bernOnBar) private var onBar
     let diameter: CGFloat
     let prominent: Bool
@@ -8642,8 +8829,8 @@ private struct BernCircleControl: ViewModifier {
         let control = content.buttonStyle(.plain)
             .foregroundStyle(
                 prominent
-                    ? BernColor.role("on_accent").color
-                    : (plain && !onBar ? Color.secondary : Color.primary)
+                    ? BernColor.onAccent(accent: accent, onAccent: onAccent, scheme: scheme)
+                    : (plain && !onBar ? Color.secondary : (foreground ?? Color.primary))
             )
             .frame(width: diameter, height: diameter)
             .contentShape(Circle())
@@ -8694,6 +8881,8 @@ private struct BernFocusShape: View {
     let style: BernFocusShapeStyle
     @Environment(\.isFocused) private var focused
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.bernOnAccent) private var onAccent
+    @Environment(\.colorScheme) private var scheme
     @BernReducedMotion private var reduce
 
     var body: some View {
@@ -8728,7 +8917,13 @@ private struct BernFocusShape: View {
         return configuration.label
             .padding(.horizontal, style.padding)
             .frame(width: style.circle ? style.height : nil, height: style.height)
-            .foregroundStyle(focused ? Color.black : style.prominent ? BernColor.role("on_accent").color : Color.primary)
+            .foregroundStyle(
+                focused
+                    ? Color.black
+                    : style.prominent
+                        ? BernColor.onAccent(accent: style.accent, onAccent: onAccent, scheme: scheme)
+                        : Color.primary
+            )
             .background {
                 if focused {
                     shape.fill(Color.white)
@@ -8755,6 +8950,9 @@ private struct BernFocusShape: View {
 
 private struct BernCapsuleControl: ViewModifier {
     @Environment(\.bernAccent) private var accent
+    @Environment(\.bernOnAccent) private var onAccent
+    @Environment(\.bernForeground) private var foreground
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var enabled
     @BernReducedMotion private var reduce
     @State private var hover = false
@@ -8776,10 +8974,11 @@ private struct BernCapsuleControl: ViewModifier {
             .font(height >= 40 ? .system(size: 15, weight: .semibold) : .system(size: 13, weight: .medium))
         #else
         let resolved = style?.look(selected: false, hover: hover, pressed: pressed, enabled: enabled)
-        let customBg = resolved?.0.background?.color
-        let customFg = resolved?.0.foreground?.color
-        let defaultFg = prominent ? BernColor.role("on_accent").color : SwiftUI.Color.primary
-        let defaultTint = prominent ? accent ?? .accentColor : SwiftUI.Color.primary
+        let customBg = resolved?.0.background?.resolved(accent: accent, onAccent: onAccent, scheme: scheme)
+        let customFg = resolved?.0.foreground?.resolved(accent: accent, onAccent: onAccent, scheme: scheme)
+        let resolvedOnAccent = BernColor.onAccent(accent: accent, onAccent: onAccent, scheme: scheme)
+        let defaultFg = prominent ? resolvedOnAccent : (foreground ?? SwiftUI.Color.primary)
+        let defaultTint = prominent ? resolvedOnAccent : (foreground ?? SwiftUI.Color.primary)
         let control = content.buttonStyle(.plain)
             .font(filled ? .system(size: 15) : height >= 40 ? .system(size: 15, weight: .semibold) : .system(size: 13, weight: .medium))
             .foregroundStyle(customFg ?? defaultFg)

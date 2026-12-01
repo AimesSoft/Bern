@@ -731,5 +731,20 @@ platform = "macos"
         "conditional ControlGroup inside Toolbar must emit ToolbarItem with hidden shared background:\n{conditional}"
     );
 
+    let windows = swift
+        .split_once("// MARK: - Windows")
+        .expect("Windows section missing")
+        .1;
+    let tint_pos = windows
+        .find(".bernTint(role: \"text.primary\")")
+        .unwrap_or_else(|| panic!("missing .bernTint(role: \"text.primary\"):\n{windows}"));
+    let scheme_pos = windows
+        .find(".environment(\\.colorScheme, .dark)")
+        .unwrap_or_else(|| panic!("missing .environment(\\.colorScheme, .dark):\n{windows}"));
+    assert!(
+        tint_pos < scheme_pos,
+        ".bernTint(role:) must precede .environment(\\.colorScheme, .dark) so BernTintModifier reads the local colorScheme:\n{windows}"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
