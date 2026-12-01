@@ -735,7 +735,7 @@ fn swipe_generates_session_binding_and_separate_commit() {
         let code = bern_backend_gpui::Generator::new(&app, "macos").generate(0, "{}");
         assert!(code.contains("b::swipe(c,"));
         assert!(code.contains(&format!(
-            "horizontal: {horizontal}, distance: 300.0, continuous: false, active: None"
+            "horizontal: {horizontal}, distance: 300.0, track: false, continuous: false, active: None"
         )));
         assert!(code.contains("}, Some(b::act("));
         assert!(!code.contains("b::on_commit("));

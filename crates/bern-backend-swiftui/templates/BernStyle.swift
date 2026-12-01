@@ -210,9 +210,19 @@ extension View {
     /// Content shown over the view from it: a popover, or on tvOS, which
     /// has none, a sheet over the screen, as tvOS shows such content.
     @ViewBuilder func bernPopover<Content: View>(
-        isPresented: Binding<Bool>, placement: String? = nil, @ViewBuilder content: @escaping () -> Content
+        isPresented: Binding<Bool>,
+        placement: String? = nil,
+        scheme: ColorScheme? = nil,
+        background: BernColor? = nil,
+        @ViewBuilder content: @escaping () -> Content
     ) -> some View {
-        modifier(BernPopoverPresentation(requested: isPresented, placement: placement, panel: content))
+        modifier(BernPopoverPresentation(
+            requested: isPresented,
+            placement: placement,
+            scheme: scheme,
+            background: background,
+            panel: content
+        ))
     }
 
     /// A toggle shown as a button that stays down while on: the platform's
@@ -269,12 +279,27 @@ extension View {
 private struct BernPopoverPresentation<Panel: View>: ViewModifier {
     @Binding var requested: Bool
     var placement: String? = nil
+    var scheme: ColorScheme? = nil
+    var background: BernColor? = nil
     @ViewBuilder let panel: () -> Panel
     @Environment(BernWindowContext.self) private var window
+    #if os(macOS)
+    @Environment(\.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
+    #endif
     @State private var id = UUID()
+    #if !os(macOS)
     @State private var presented = false
+    #endif
 
     func body(content: Content) -> some View {
+        #if os(macOS)
+        presentation(content)
+            .onDisappear {
+                if requested { requested = false }
+                release()
+            }
+        #else
         presentation(content)
             .onChange(of: requested, initial: true) {
                 if requested {
@@ -298,31 +323,38 @@ private struct BernPopoverPresentation<Panel: View>: ViewModifier {
                 if requested { requested = false }
                 release()
             }
+        #endif
     }
 
     @ViewBuilder private func presentation(_ content: Content) -> some View {
         #if os(tvOS) || os(watchOS)
         content.sheet(isPresented: $presented, content: panel)
         #elseif os(macOS)
-        let edge: Edge = switch placement {
-        case "above": .top
-        case "below": .bottom
-        default: .bottom
-        }
-        content.popover(isPresented: $presented, arrowEdge: edge) {
-            panel()
-                .environment(\.bernDetailFooter, nil)
-                .onExitCommand {
-                presented = false
-                requested = false
-                release()
-            }
-        }
-            .background(BernPopoverOutsidePress(active: presented) {
-                presented = false
-                requested = false
-                release()
-            }.allowsHitTesting(false))
+        let effectiveDark = (scheme ?? colorScheme) == .dark
+        content
+            .background(
+                BernAppKitPopoverAnchor(
+                    requested: $requested,
+                    placement: placement,
+                    dark: effectiveDark,
+                    background: background,
+                    windowContext: window,
+                    ownerId: id,
+                    environment: environment,
+                    panel: panel
+                )
+                .allowsHitTesting(false)
+            )
+            .background(
+                BernPopoverOutsidePress(active: requested) {
+                    if window.popoverOwner == id {
+                        window.dismissPopover?()
+                    } else if requested {
+                        requested = false
+                    }
+                }
+                .allowsHitTesting(false)
+            )
         #else
         // iOS takes the arrow's edge as asked from iOS 18 on, where it
         // ignored it before: one asked of a button near the top of the
@@ -4041,14 +4073,15 @@ extension View {
     }
 
     /// Dragging along `axis` moves `value` within `range`: up or right
-    /// raises it, and `distance` points cross the whole range.
+    /// raises it, and `distance` points cross the whole range. With `track`,
+    /// pressing or dragging maps the pointer directly across the view's bounds.
     func bernSwipe(
         _ value: Binding<Double>, in range: ClosedRange<Double>, axis: Axis, distance: Double,
-        continuous: Bool = false, active: Binding<Bool>? = nil,
+        track: Bool = false, continuous: Bool = false, active: Binding<Bool>? = nil,
         change: @escaping @MainActor () -> Void, commit: @escaping @MainActor () -> Void = {}
     ) -> some View {
         modifier(BernSwipe(value: value, range: range, axis: axis, distance: distance,
-                           continuous: continuous, active: active, change: change, commit: commit))
+                           track: track, continuous: continuous, active: active, change: change, commit: commit))
     }
 }
 
@@ -7225,6 +7258,7 @@ private struct BernSwipe: ViewModifier {
     let range: ClosedRange<Double>
     let axis: Axis
     let distance: Double
+    let track: Bool
     let continuous: Bool
     let active: Binding<Bool>?
     let change: @MainActor () -> Void
@@ -7232,20 +7266,41 @@ private struct BernSwipe: ViewModifier {
     @State private var start: Double?
     @State private var rejected = false
     @State private var finishing = false
+    @State private var size: CGSize = .zero
     @GestureState private var tracking = false
     @Environment(\.scenePhase) private var phase
+    @Environment(\.layoutDirection) private var direction
 
     func body(content: Content) -> some View {
         #if os(tvOS)
         content.accessibilityAdjustableAction { direction in adjust(direction) }
         #else
         content
+            .background {
+                if track {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { size = proxy.size }
+                            .onChange(of: proxy.size) { _, next in size = next }
+                    }
+                }
+            }
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 10)
+                DragGesture(minimumDistance: track ? 0 : 10, coordinateSpace: .local)
                     .updating($tracking) { _, state, _ in state = true }
                     .onChanged { drag in
-                        guard !finishing, !rejected, distance.isFinite, distance > 0 else { return }
+                        guard !finishing else { return }
+                        if track {
+                            let isFirst = start == nil
+                            if isFirst {
+                                start = value.wrappedValue
+                                active?.wrappedValue = true
+                            }
+                            updateTrack(location: drag.location, force: isFirst)
+                            return
+                        }
+                        guard !rejected, distance.isFinite, distance > 0 else { return }
                         let dx = drag.translation.width, dy = drag.translation.height
                         if start == nil {
                             guard axis == .vertical ? abs(dy) > abs(dx) : abs(dx) > abs(dy) else {
@@ -7260,6 +7315,23 @@ private struct BernSwipe: ViewModifier {
                     }
                     .onEnded { drag in
                         guard !finishing else { return }
+                        if track {
+                            let wasStarted = start != nil
+                            if !wasStarted {
+                                active?.wrappedValue = true
+                            }
+                            finishing = true
+                            start = nil
+                            bernCommitSwipe(update: {
+                                updateTrack(location: drag.location, force: !wasStarted)
+                            }, change: {
+                                if !continuous { change() }
+                            }, commit: commit, clear: {
+                                finishing = false
+                                cancel()
+                            })
+                            return
+                        }
                         guard let from = start else { cancel(); return }
                         // Detach the drag before invoking observers, but retain
                         // its active binding until both actions have read it.
@@ -7280,6 +7352,23 @@ private struct BernSwipe: ViewModifier {
             .onDisappear { cancel() }
             .accessibilityAdjustableAction { direction in adjust(direction) }
         #endif
+    }
+
+    private func updateTrack(location: CGPoint, force: Bool) {
+        let next = bernSwipeTrackValue(
+            x: Double(location.x),
+            y: Double(location.y),
+            width: Double(size.width),
+            height: Double(size.height),
+            vertical: axis == .vertical,
+            rtl: direction == .rightToLeft,
+            range: range
+        )
+        guard next.isFinite else { return }
+        if force || next != value.wrappedValue {
+            value.wrappedValue = next
+            if continuous { change() }
+        }
     }
 
     private func update(from: Double, translation: CGSize) {
@@ -7309,6 +7398,28 @@ private struct BernSwipe: ViewModifier {
             cancel()
         })
     }
+}
+
+/// Maps a local pointer coordinate across a `Swipe(track: true)` element's bounds
+/// directly onto `range` (horizontal LTR left-to-right, RTL right-to-left, vertical bottom-to-top).
+func bernSwipeTrackValue(
+    x: Double, y: Double, width: Double, height: Double,
+    vertical: Bool, rtl: Bool, range: ClosedRange<Double>
+) -> Double {
+    let span = vertical ? height : width
+    let fraction: Double
+    if span.isFinite, span > 0 {
+        if vertical {
+            fraction = min(max(1.0 - y / span, 0.0), 1.0)
+        } else {
+            let raw = min(max(x / span, 0.0), 1.0)
+            fraction = rtl ? 1.0 - raw : raw
+        }
+    } else {
+        fraction = 0.0
+    }
+    return min(max(range.lowerBound + fraction * (range.upperBound - range.lowerBound),
+                   range.lowerBound), range.upperBound)
 }
 
 /// Publish the idle state only after actions have consumed the final value.
@@ -7929,6 +8040,31 @@ extension View {
     }
 }
 
+@MainActor
+private enum BernSymbolFillCache {
+    private static var cache: [String: Bool] = [:]
+
+    static func hasFill(_ systemImage: String?) -> Bool {
+        guard let systemImage, !systemImage.hasSuffix(".fill") else { return true }
+        if let cached = cache[systemImage] { return cached }
+        let result: Bool
+        if BernAppIcons.path(systemImage) != nil {
+            result = true
+        } else {
+            let resolved = BernAppIcons.systemName(systemImage)
+            #if canImport(AppKit)
+            result = NSImage(systemSymbolName: resolved + ".fill", accessibilityDescription: nil) != nil
+            #elseif canImport(UIKit)
+            result = UIImage(systemName: resolved + ".fill") != nil
+            #else
+            result = true
+            #endif
+        }
+        cache[systemImage] = result
+        return result
+    }
+}
+
 /// A button that shows its content in a popover, such as a volume slider.
 /// The content exists while the popover shows. `presented`, when given,
 /// opens and closes it and follows it; external entries open it with
@@ -7959,18 +8095,7 @@ struct BernPopoverButton<Content: View>: View {
         let isOpen = showing.wrappedValue
         let panelScheme = windowTheme ? (windowScheme ?? scheme) : scheme
         let openFg = scheme == .dark ? SwiftUI.Color.white : SwiftUI.Color.black
-        let hasFill: Bool = {
-            guard let systemImage, !systemImage.hasSuffix(".fill") else { return true }
-            if BernAppIcons.path(systemImage) != nil { return true }
-            let resolved = BernAppIcons.systemName(systemImage)
-            #if canImport(AppKit)
-            return NSImage(systemSymbolName: resolved + ".fill", accessibilityDescription: nil) != nil
-            #elseif canImport(UIKit)
-            return UIImage(systemName: resolved + ".fill") != nil
-            #else
-            return true
-            #endif
-        }()
+        let hasFill = BernSymbolFillCache.hasFill(systemImage)
         SwiftUI.Button {
             showing.wrappedValue.toggle()
         } label: {
@@ -7994,7 +8119,12 @@ struct BernPopoverButton<Content: View>: View {
             .animation(.snappy(duration: 0.18), value: isOpen)
         }
         .bernDefaultTooltip(label)
-        .bernPopover(isPresented: showing, placement: placement) {
+        .bernPopover(
+            isPresented: showing,
+            placement: placement,
+            scheme: panelScheme,
+            background: style?.base.background
+        ) {
             #if os(watchOS)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) { content() }
@@ -8020,9 +8150,6 @@ struct BernPopoverButton<Content: View>: View {
                 .environment(\.colorScheme, panelScheme)
                 .environment(\.bernControlGroupHeight, nil)
                 .environment(\.bernHasTooltip, false)
-                #if os(macOS)
-                .background(BernPopoverWindowAppearance(dark: panelScheme == .dark))
-                #endif
             #endif
         }
         .bernControl(
@@ -11169,6 +11296,11 @@ private struct BernMacProgressiveTooltipContent: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
     }
+}
+
+@MainActor
+func bernHideActiveMacProgressiveTooltip() {
+    BernMacProgressiveTooltipController.hideIfActive(for: nil)
 }
 
 @MainActor

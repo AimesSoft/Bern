@@ -2695,6 +2695,61 @@ test("Swipe cancellation, capture loss, blur and disposal clear active without e
   }
 });
 
+test("Swipe track mode jumps on press, drags with clamping, commits pure click, supports vertical and RTL, and cancels cleanly", () => {
+  const f = gestureFixture({ min: 0, max: 100, track: true, continuous: true });
+  f.node.getBoundingClientRect = () => ({ left: 10, top: 20, width: 200, height: 40 });
+  // Pure click without movement: press sets active, value, continuous action; release runs OnCommit and clears active.
+  f.event("pointerdown", 60, 30);
+  assert.equal(f.active.peek(), true);
+  assert.equal(f.field.peek(), 25);
+  assert.equal(f.node.captured, 1);
+  assert.deepEqual(f.calls, [25]);
+  f.event("pointerup", 60, 30);
+  assert.equal(f.active.peek(), false);
+  assert.equal(f.node.captured, null);
+  assert.deepEqual(f.calls, [25, "commit"]);
+
+  // Dragging across and outside bounds clamps to [min, max].
+  f.calls.length = 0;
+  f.event("pointerdown", 110, 30);
+  f.event("pointermove", 260, 30);
+  f.event("pointermove", 300, 30);
+  f.event("pointermove", -50, 30);
+  f.event("pointerup", -50, 30);
+  assert.deepEqual(f.calls, [50, 100, 0, "commit"]);
+  assert.equal(f.active.peek(), false);
+
+  // Non-continuous pure click triggers action once on release plus OnCommit; cancel triggers neither.
+  const nc = gestureFixture({ min: 0, max: 100, track: true, continuous: false });
+  nc.node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 40 });
+  nc.event("pointerdown", 50, 10);
+  assert.equal(nc.active.peek(), true);
+  assert.equal(nc.field.peek(), 25);
+  assert.deepEqual(nc.calls, []);
+  nc.event("pointerup", 50, 10);
+  assert.deepEqual(nc.calls, [25, "commit"]);
+  nc.calls.length = 0;
+  nc.event("pointerdown", 150, 10);
+  nc.event("pointercancel", 150, 10);
+  assert.equal(nc.active.peek(), false);
+  assert.deepEqual(nc.calls, []);
+
+  // Vertical track maps bottom=min, top=max.
+  const vert = gestureFixture({ axis: "vertical", min: 0, max: 100, track: true, continuous: false });
+  vert.node.getBoundingClientRect = () => ({ left: 0, top: 10, width: 40, height: 100 });
+  vert.event("pointerdown", 20, 35);
+  vert.event("pointerup", 20, 35);
+  assert.deepEqual(vert.calls, [75, "commit"]);
+
+  // RTL horizontal track mirrors fraction.
+  const rtl = gestureFixture({ axis: "horizontal", min: 0, max: 100, track: true, continuous: false });
+  rtl.node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 40 });
+  rtl.node.dir = "rtl";
+  rtl.event("pointerdown", 50, 10);
+  rtl.event("pointerup", 50, 10);
+  assert.deepEqual(rtl.calls, [75, "commit"]);
+});
+
 function buttonFixture(content = false) {
   const env = runtime();
   const { B, F, Element } = env;

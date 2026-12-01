@@ -131,8 +131,18 @@ fn action_children_are_extracted_and_never_rendered() {
     swipe.props.remove("continuous");
     swipe.props.remove("active");
     swipe.children.pop();
+    swipe.props.insert(
+        "track".into(),
+        Prop::Keyword {
+            value: "true".into(),
+        },
+    );
+    let tracked = generate(swipe.clone());
+    assert!(tracked.contains("track: true"), "{tracked}");
+    swipe.props.remove("track");
     let old = generate(swipe);
     assert!(!old.contains("continuous: true"));
+    assert!(old.contains("track: false"));
 }
 
 // Compile and execute the exact GTK-independent state used by the adapter.

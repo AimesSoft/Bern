@@ -4349,10 +4349,27 @@ struct BernControlledSlider: View {
     @State private var lastSubmitted: Double?
     @State private var lastCommitAt = -Double.infinity
     @State private var pendingCommit: Task<Void, Never>?
+    @State private var awaitingValue: Double?
+    @State private var awaitingUntil = -Double.infinity
+    @State private var awaitingClearTask: Task<Void, Never>?
+
+    private func snap(_ raw: Double) -> Double {
+        var next = min(maximum, max(minimum, raw))
+        if let step, step.isFinite, step > 0 {
+            next = minimum + ((next - minimum) / step).rounded() * step
+            next = min(maximum, max(minimum, next))
+        }
+        return next
+    }
 
     private var previewBinding: Binding<Double> {
         Binding(get: { preview }, set: { next in
-            preview = next
+            #if os(macOS)
+            let snapped = snap(next)
+            #else
+            let snapped = next
+            #endif
+            preview = snapped
             if continuous { scheduleCommit() }
         })
     }
@@ -4361,6 +4378,13 @@ struct BernControlledSlider: View {
         Group {
             #if os(tvOS)
             BernFocusSlider(value: previewBinding, minimum: minimum, maximum: maximum, step: step, label: label, labelHidden: labelHidden, onEditingChanged: edit)
+            #elseif os(macOS)
+            // Omit `step:` from macOS `SwiftUI.Slider` so AppKit's `NSSlider`
+            // never draws hundreds of tick marks along the track; `previewBinding`
+            // quantizes to `step` directly while keeping the track smooth.
+            BernSliderInteraction(value: previewBinding, minimum: minimum, maximum: maximum, step: step, onEditingChanged: edit) { binding, editing in
+                Slider(value: binding, in: minimum...maximum, onEditingChanged: editing) { Text(verbatim: label) }
+            }
             #else
             BernSliderInteraction(value: previewBinding, minimum: minimum, maximum: maximum, step: step, onEditingChanged: edit) { binding, editing in
                 if let step {
@@ -4375,19 +4399,36 @@ struct BernControlledSlider: View {
         .bernAccentTint()
         .onAppear { preview = value; lastSubmitted = value }
         .onChange(of: value) { _, newValue in
-            if !editing && pendingCommit == nil { preview = newValue; lastSubmitted = newValue }
+            guard !editing, pendingCommit == nil else { return }
+            if let target = awaitingValue {
+                if abs(newValue - target) <= 1e-6 {
+                    clearAwaiting()
+                    preview = newValue
+                    lastSubmitted = newValue
+                } else if ProcessInfo.processInfo.systemUptime < awaitingUntil {
+                    return
+                } else {
+                    clearAwaiting()
+                    preview = newValue
+                    lastSubmitted = newValue
+                }
+            } else {
+                preview = newValue
+                lastSubmitted = newValue
+            }
         }
         .onDisappear {
             pendingCommit?.cancel()
             pendingCommit = nil
+            clearAwaiting()
             if continuous && editing { submit() }
         }
     }
 
-    // Coalesce pointer events, including the trailing value when the pointer
-    // stops while still held. Engine snapshots never feed this binding back.
+    // Coalesce pointer events at 60 Hz, including the trailing value when the
+    // pointer stops while still held. Engine snapshots never feed this binding back.
     private func scheduleCommit() {
-        let remaining = 1.0 / 30.0 - (ProcessInfo.processInfo.systemUptime - lastCommitAt)
+        let remaining = 1.0 / 60.0 - (ProcessInfo.processInfo.systemUptime - lastCommitAt)
         if remaining <= 0 {
             pendingCommit?.cancel()
             pendingCommit = nil
@@ -4409,12 +4450,43 @@ struct BernControlledSlider: View {
         commit(preview)
     }
 
+    private func armAwaiting(_ target: Double) {
+        clearAwaiting()
+        guard abs(value - target) > 1e-6 else { return }
+        awaitingValue = target
+        awaitingUntil = ProcessInfo.processInfo.systemUptime + 0.35
+        awaitingClearTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, !editing, pendingCommit == nil, awaitingValue != nil else { return }
+            clearAwaiting()
+            preview = value
+            lastSubmitted = value
+        }
+    }
+
+    private func clearAwaiting() {
+        awaitingClearTask?.cancel()
+        awaitingClearTask = nil
+        awaitingValue = nil
+        awaitingUntil = -Double.infinity
+    }
+
     private func edit(_ active: Bool) {
         editing = active
-        if !active {
+        if active {
+            clearAwaiting()
+        } else {
             pendingCommit?.cancel()
             pendingCommit = nil
-            if continuous { submit() } else { commit(preview) }
+            let target = preview
+            if continuous {
+                submit()
+            } else {
+                lastSubmitted = target
+                lastCommitAt = ProcessInfo.processInfo.systemUptime
+                commit(target)
+            }
+            armAwaiting(target)
         }
     }
 }
@@ -4644,6 +4716,9 @@ struct BernControlledVerticalSlider: View {
     @State private var lastSubmitted: Double?
     @State private var lastCommitAt = -Double.infinity
     @State private var pendingCommit: Task<Void, Never>?
+    @State private var awaitingValue: Double?
+    @State private var awaitingUntil = -Double.infinity
+    @State private var awaitingClearTask: Task<Void, Never>?
 
     private var previewBinding: Binding<Double> {
         Binding(get: { preview }, set: { next in
@@ -4667,17 +4742,34 @@ struct BernControlledVerticalSlider: View {
         .bernAccentTint()
         .onAppear { preview = value; lastSubmitted = value }
         .onChange(of: value) { _, newValue in
-            if !editing && pendingCommit == nil { preview = newValue; lastSubmitted = newValue }
+            guard !editing, pendingCommit == nil else { return }
+            if let target = awaitingValue {
+                if abs(newValue - target) <= 1e-6 {
+                    clearAwaiting()
+                    preview = newValue
+                    lastSubmitted = newValue
+                } else if ProcessInfo.processInfo.systemUptime < awaitingUntil {
+                    return
+                } else {
+                    clearAwaiting()
+                    preview = newValue
+                    lastSubmitted = newValue
+                }
+            } else {
+                preview = newValue
+                lastSubmitted = newValue
+            }
         }
         .onDisappear {
             pendingCommit?.cancel()
             pendingCommit = nil
+            clearAwaiting()
             if continuous && editing { submit() }
         }
     }
 
     private func scheduleCommit() {
-        let remaining = 1.0 / 30.0 - (ProcessInfo.processInfo.systemUptime - lastCommitAt)
+        let remaining = 1.0 / 60.0 - (ProcessInfo.processInfo.systemUptime - lastCommitAt)
         if remaining <= 0 {
             pendingCommit?.cancel()
             pendingCommit = nil
@@ -4699,12 +4791,43 @@ struct BernControlledVerticalSlider: View {
         commit(preview)
     }
 
+    private func armAwaiting(_ target: Double) {
+        clearAwaiting()
+        guard abs(value - target) > 1e-6 else { return }
+        awaitingValue = target
+        awaitingUntil = ProcessInfo.processInfo.systemUptime + 0.35
+        awaitingClearTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, !editing, pendingCommit == nil, awaitingValue != nil else { return }
+            clearAwaiting()
+            preview = value
+            lastSubmitted = value
+        }
+    }
+
+    private func clearAwaiting() {
+        awaitingClearTask?.cancel()
+        awaitingClearTask = nil
+        awaitingValue = nil
+        awaitingUntil = -Double.infinity
+    }
+
     private func edit(_ active: Bool) {
         editing = active
-        if !active {
+        if active {
+            clearAwaiting()
+        } else {
             pendingCommit?.cancel()
             pendingCommit = nil
-            if continuous { submit() } else { commit(preview) }
+            let target = preview
+            if continuous {
+                submit()
+            } else {
+                lastSubmitted = target
+                lastCommitAt = ProcessInfo.processInfo.systemUptime
+                commit(target)
+            }
+            armAwaiting(target)
         }
     }
 }

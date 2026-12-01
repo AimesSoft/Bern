@@ -117,7 +117,7 @@
 | `Inspector` | **`presented: BoolField`**<br>`width: Number` | 可含子内容；无动作 |
 | `Toast` | **`content: DisplayText`**<br>`icon: Icon`<br>`key: KeyValue`<br>`duration: Number` | 不含子节点；无动作 |
 | `Pinch` | **`id: Id`**<br>**`label: DisplayText`**<br>**`value: NumberField`**<br>**`min: Number`**<br>**`max: Number`**<br>`feature: Feature` | 恰好一个子节点；动作可选 |
-| `Swipe` | **`id: Id`**<br>**`label: DisplayText`**<br>**`value: NumberField`**<br>**`min: Number`**<br>**`max: Number`**<br>`axis: vertical / horizontal`<br>`distance: Number`<br>`continuous: Flag`<br>`active: BoolField`<br>`feature: Feature` | 恰好一个可视子节点外加可选 `OnCommit`；动作可选 |
+| `Swipe` | **`id: Id`**<br>**`label: DisplayText`**<br>**`value: NumberField`**<br>**`min: Number`**<br>**`max: Number`**<br>`axis: vertical / horizontal`<br>`distance: Number`<br>`track: Flag`<br>`continuous: Flag`<br>`active: BoolField`<br>`feature: Feature` | 恰好一个可视子节点外加可选 `OnCommit`；动作可选 |
 | `OnCommit` | 无 | 不含子节点；必须绑定动作；直接位于 ["Swipe"]，最多一个；在 `Swipe` 完成松手后运行一次，取消时不运行 |
 | `ScreenBrightness` | **`value: NumberField`**<br>**`available: BoolField`** | 不含子节点；无动作；挂载期间临时覆盖宿主亮度（0..1）；`available` 表示宿主是否支持该覆盖 |
 | `Drop` | **`id: Id`**<br>**`label: DisplayText`**<br>**`value: FileField`**<br>`files: FileKinds`<br>`over: BoolField`<br>`opens: Flag`<br>`feature: Feature` | 恰好一个子节点；必须绑定动作 |

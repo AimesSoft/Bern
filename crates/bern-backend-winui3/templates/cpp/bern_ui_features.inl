@@ -2612,6 +2612,9 @@ struct Popover {
     std::unique_ptr<Scope> owner;
     controls::Panel content{nullptr};
     bool open = false;
+    uint64_t generation = 0;
+    xaml::Style cachedStyle{nullptr};
+    std::optional<bool> cachedDark;
 
     void Mount(Build const& build, Ctx const& ctx) {
         Unmount();
@@ -2675,7 +2678,7 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
 #if BERN_WINUI
         , backdrop, useAcrylic
 #endif
-    ] {
+    ](bool force = false) {
         auto popover = weak.lock();
         if (!popover || (!windowTheme && !style && !material)) return;
         bool dark = inner.appearance.empty() ? IsDark(ctx.win->root) : inner.appearance == "dark";
@@ -2683,55 +2686,73 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
         if (backdrop) backdrop->SetDark(dark);
 #endif
         auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
-        auto look = xaml::Markup::XamlReader::Load(LR"(<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="FlyoutPresenter" />)").as<xaml::Style>();
-        // The platform's material (acrylic) in the bubble's own appearance:
-        // the default style would take it from the window's.
-        if (auto themed = PresenterTheme(L"FlyoutPresenter", dark ? "dark" : "light")) look.BasedOn(themed);
-        look.Setters().Append(xaml::Setter(xaml::FrameworkElement::RequestedThemeProperty(), winrt::box_value(theme)));
-        if (style && style->base.background) {
-            look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.background))));
-        } else {
+        bool needStyle = force || !popover->cachedStyle || !popover->cachedDark || *popover->cachedDark != dark;
+        if (needStyle) {
+            auto look = xaml::Markup::XamlReader::Load(LR"(<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="FlyoutPresenter" />)").as<xaml::Style>();
+            // The platform's material (acrylic) in the bubble's own appearance:
+            // the default style would take it from the window's.
+            if (auto themed = PresenterTheme(L"FlyoutPresenter", dark ? "dark" : "light")) look.BasedOn(themed);
+            look.Setters().Append(xaml::Setter(xaml::FrameworkElement::RequestedThemeProperty(), winrt::box_value(theme)));
+            if (style && style->base.background) {
+                look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.background))));
+            } else {
 #if BERN_WINUI
-            if (useAcrylic) {
-                look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
-            } else if (auto acrylic = InAppAcrylic(dark)) {
-                look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), acrylic));
-            }
+                if (useAcrylic) {
+                    look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
+                } else if (auto acrylic = InAppAcrylic(dark)) {
+                    look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), acrylic));
+                }
 #else
-            if (auto acrylic = InAppAcrylic(dark)) look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), acrylic));
+                if (auto acrylic = InAppAcrylic(dark)) look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), acrylic));
 #endif
+            }
+            if (style && style->base.foreground) look.Setters().Append(xaml::Setter(controls::Control::ForegroundProperty(), media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.foreground))));
+            popover->cachedStyle = look;
+            popover->cachedDark = dark;
+            popover->flyout.FlyoutPresenterStyle(look);
         }
-        if (style && style->base.foreground) look.Setters().Append(xaml::Setter(controls::Control::ForegroundProperty(), media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.foreground))));
-        popover->flyout.FlyoutPresenterStyle(look);
         if (popover->content) {
             popover->content.RequestedTheme(theme);
-            // Already-open flyouts must change alongside their window.
-            auto node = media::VisualTreeHelper::GetParent(popover->content);
-            while (node) {
-                if (auto presenter = node.try_as<controls::FlyoutPresenter>()) { presenter.Style(look); break; }
-                node = media::VisualTreeHelper::GetParent(node);
+            if (needStyle && popover->cachedStyle) {
+                // Already-open flyouts must change alongside their window.
+                auto node = media::VisualTreeHelper::GetParent(popover->content);
+                while (node) {
+                    if (auto presenter = node.try_as<controls::FlyoutPresenter>()) { presenter.Style(popover->cachedStyle); break; }
+                    node = media::VisualTreeHelper::GetParent(node);
+                }
             }
         }
     };
-    apply();
+    apply(true);
     if (ctx.win && ctx.win->root) {
         auto root = ctx.win->root;
-        auto token = root.ActualThemeChanged([apply](auto&&, auto&&) { apply(); });
+        auto token = root.ActualThemeChanged([apply](auto&&, auto&&) { apply(true); });
         Reactive::OnCleanup([root, token] { root.ActualThemeChanged(token); });
     }
     popover->flyout.Opening([weak, content, inner, apply](auto&&, auto&&) {
-        if (auto popover = weak.lock()) { popover->Mount(content, inner); apply(); }
+        if (auto popover = weak.lock()) {
+            ++popover->generation;
+            popover->open = true;
+            popover->Mount(content, inner);
+            apply(false);
+        }
     });
     popover->flyout.Opened([weak](auto&&, auto&&) {
         if (auto popover = weak.lock()) popover->open = true;
         Snapshot::Schedule();
     });
+    popover->flyout.Closing([weak](auto&&, controls::Primitives::FlyoutBaseClosingEventArgs const& args) {
+        if (args.Cancel()) return;
+        if (auto popover = weak.lock()) popover->open = false;
+    });
     popover->flyout.Closed([weak, win = ctx.win, alive = ctx.win ? std::weak_ptr<bool>(ctx.win->life) : std::weak_ptr<bool>()](auto&&, auto&&) {
         if (auto popover = weak.lock()) {
             popover->open = false;
-            // After the closing animation has used the content.
-            Host::Post([weak] {
-                if (auto popover = weak.lock(); popover && !popover->open) popover->Unmount();
+            uint64_t gen = popover->generation;
+            // After the closing animation has used the content; guard against
+            // rapid reopen incrementing `generation` before this post runs.
+            Host::Post([weak, gen] {
+                if (auto popover = weak.lock(); popover && !popover->open && popover->generation == gen) popover->Unmount();
             });
         }
 #if BERN_WINUI
@@ -2828,8 +2849,11 @@ inline void PopoverButton(Parent const& p, Ctx const& ctx, PopoverButtonProps pr
         popover->flyout.Opened([model](auto&&, auto&&) {
             if (model.peek() != Value::Bool(true)) model.write(Value::Bool(true));
         });
-        popover->flyout.Closed([model](auto&&, auto&&) {
-            if (model.peek() != Value::Bool(false)) model.write(Value::Bool(false));
+        popover->flyout.Closing([model](auto&&, controls::Primitives::FlyoutBaseClosingEventArgs const& args) {
+            if (!args.Cancel() && model.peek() != Value::Bool(false)) model.write(Value::Bool(false));
+        });
+        popover->flyout.Closed([model, popover](auto&&, auto&&) {
+            if (!popover->open && model.peek() != Value::Bool(false)) model.write(Value::Bool(false));
         });
         Reactive::Run([model, popover, weak = winrt::make_weak(button)] {
             bool want = model.read() == Value::Bool(true);
@@ -3247,6 +3271,7 @@ struct GestureProps {
     double min = 0, max = 1;
     char const* axis = nullptr;
     std::optional<double> distance;
+    bool track = false;
     Act action;
     bool continuous = false;
     std::optional<Field> active;
@@ -3324,6 +3349,7 @@ inline void Swipe(Parent const& p, Ctx const& ctx, GestureProps props, Build con
     double low = props.min, high = props.max;
     bool vertical = !props.axis || std::string_view(props.axis) == "vertical";
     double reach = props.distance.value_or(300);
+    bool track = props.track;
     auto run = Run(ctx, props.action);
     auto commit = Run(ctx, props.onCommit);
     auto set = [ctx, field, low, high](double value) { SetDraft(ctx, field, Value::Float((std::clamp)(value, low, high))); };
@@ -3339,11 +3365,20 @@ inline void Swipe(Parent const& p, Ctx const& ctx, GestureProps props, Build con
         if (captured) if (auto element = weak.get()) element.ReleasePointerCaptures();
     };
     using PointerHandler = xaml::Input::PointerEventHandler;
-    auto move = [drag, live, weak, vertical, reach, set, low, high, active, run, continuous = props.continuous, cancel](xaml::Input::PointerRoutedEventArgs const& args) {
+    auto move = [drag, live, weak, vertical, reach, track, set, low, high, active, run, continuous = props.continuous, cancel](xaml::Input::PointerRoutedEventArgs const& args) {
         if (!*live || !drag->down || args.Pointer().PointerId() != drag->pointer) return;
         auto element = weak.get();
         if (!element) { cancel(); return; }
         auto at = args.GetCurrentPoint(element).Position();
+        if (track) {
+            auto value = drag->MoveTrack(at.X, at.Y, element.ActualWidth(), element.ActualHeight(), vertical, low, high);
+            args.Handled(true);
+            if (value && *live) {
+                set(*value);
+                if (continuous && *live && run) run();
+            }
+            return;
+        }
         bool wasMoving = drag->moving;
         auto value = drag->Move(at.X, at.Y, vertical, GestureMetric(element, vertical ? SM_CYDRAG : SM_CXDRAG), reach, low, high);
         if (drag->moving && !wasMoving) {
@@ -3375,10 +3410,32 @@ inline void Swipe(Parent const& p, Ctx const& ctx, GestureProps props, Build con
                 if (auto element = weak.get()) element.ReleasePointerCapture(args.Pointer());
             });
     };
-    area.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([drag, live, ctx, field, active](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+    area.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([drag, live, ctx, field, track, vertical, low, high, set, run, continuous = props.continuous, active, cancel](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
         if (!*live || drag->down) return;
-        auto point = args.GetCurrentPoint(sender.as<xaml::UIElement>());
+        auto element = sender.as<xaml::FrameworkElement>();
+        auto point = args.GetCurrentPoint(element);
         if (!point.Properties().IsLeftButtonPressed()) return;
+        if (track) {
+            CancelButtonCaptures(element);
+            if (!element.CapturePointer(args.Pointer())) { cancel(); return; }
+            // GetCurrentPoint(element) already mirrors X in RTL layouts.
+            double value = drag->BeginTrack(
+                args.Pointer().PointerId(),
+                point.Position().X,
+                point.Position().Y,
+                element.ActualWidth(),
+                element.ActualHeight(),
+                vertical,
+                low,
+                high);
+            args.Handled(true);
+            active(true);
+            if (*live) {
+                set(value);
+                if (continuous && *live && run) run();
+            }
+            return;
+        }
         drag->Begin(args.Pointer().PointerId(), point.Position().X, point.Position().Y, R::AsDouble(ctx.Peek(field)));
         active(false);
     })), true);

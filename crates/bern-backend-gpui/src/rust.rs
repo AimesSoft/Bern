@@ -3355,7 +3355,7 @@ pub fn app() -> b::AppDef {{
                     })
                     .unwrap_or_else(|| "None".into());
                 format!(
-                    "b::swipe(c, {}, {}, {}, b::SwipeProps {{ min: {}, max: {}, horizontal: {}, distance: {}, continuous: {}, active: {} }}, {}, {}, {})",
+                    "b::swipe(c, {}, {}, {}, b::SwipeProps {{ min: {}, max: {}, horizontal: {}, distance: {}, track: {}, continuous: {}, active: {} }}, {}, {}, {})",
                     id(),
                     text("label"),
                     field_ref(self.session_index(&field.session), field.field),
@@ -3363,6 +3363,7 @@ pub fn app() -> b::AppDef {{
                     self.number(element, "max", 1.0),
                     element.keyword("axis") == Some("horizontal"),
                     self.number(element, "distance", 300.0),
+                    element.keyword("track") == Some("true"),
                     element.prop("continuous").is_some(),
                     active,
                     self.action(element),

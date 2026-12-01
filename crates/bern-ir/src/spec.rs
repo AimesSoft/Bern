@@ -1197,12 +1197,13 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 req("max", PropKind::Number),
                 opt("axis", PropKind::Keyword(&["vertical", "horizontal"])),
                 opt("distance", PropKind::Number),
+                opt("track", PropKind::Flag),
                 opt("continuous", PropKind::Flag),
                 opt("active", PropKind::BoolField),
                 FEATURE,
             ],
             Children::One,
-            "Dragging across its content moves `value` within `min` and `max`: up or right raises it, and `distance` points (300 unless given) cross the whole range; the action runs when the finger lifts, or on value changes with `continuous: true`; optional `OnCommit` runs on release, and `active` tracks a recognized drag",
+            "Dragging across its content moves `value` within `min` and `max`: up or right raises it, and `distance` points (300 unless given) cross the whole range; with `track: true`, pressing or dragging maps the pointer position directly across the element's bounds (cannot be combined with `distance`); the action runs when the finger lifts, or on value changes with `continuous: true`; optional `OnCommit` runs on release, and `active` tracks a recognized drag",
         )
     },
     ComponentSpec {
@@ -2957,6 +2958,12 @@ pub fn check_shape(shape: &ElementShape<'_>) -> Vec<ShapeError> {
             message: "a `Swipe` has at most one `OnCommit`".into(),
         });
     }
+    if spec.name == "Swipe" && shape.props.contains(&"track") && shape.props.contains(&"distance") {
+        errors.push(ShapeError {
+            prop: Some("distance".into()),
+            message: "`Swipe` with `track: true` maps the pointer across its own bounds and cannot also set `distance`".into(),
+        });
+    }
     for event in POINTER_EVENTS {
         if events && count(event) > 1 {
             errors.push(ShapeError {
@@ -3291,5 +3298,29 @@ mod icon_decoration_tests {
         );
         shape.props.push("badge_icon");
         assert!(check_shape(&shape).is_empty());
+    }
+
+    #[test]
+    fn swipe_track_flag_is_accepted_and_rejects_distance() {
+        let mut shape = ElementShape {
+            name: "Swipe",
+            props: vec!["id", "label", "value", "min", "max", "track"],
+            keywords: Vec::new(),
+            has_template: false,
+            children: Some(vec![ChildShape::Element("Canvas")]),
+            has_action: true,
+            parent: None,
+            is_root: false,
+        };
+        assert!(check_shape(&shape).is_empty());
+        shape.props.push("distance");
+        let errors = check_shape(&shape);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.prop.as_deref() == Some("distance")
+                    && error.message.contains("track: true")),
+            "expected track+distance conflict error, got: {errors:?}"
+        );
     }
 }
