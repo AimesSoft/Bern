@@ -4939,18 +4939,49 @@ inline bool UnderBars(xaml::UIElement element) {
     return false;
 }
 
-/// How far the title bar reaches over the window's content, while the
-/// content reaches up under it or into its place.
+/// How far the title bar and any standalone menu bar reach over the window's
+/// content while an `under_bars` layer spans up to the window's top edge.
 inline double TitleBarHeight(Win const& win) {
+    if (win.underBars.Peek() <= 0 || win.owner) return 0.0;
+    double height = 0.0;
 #if BERN_WINUI
-    return win.underBars.Peek() > 0 && !win.owner && win.titleBar ? win.titleBar.ActualHeight() : 0.0;
+    if (win.titleBar && win.titleBar.Visibility() == xaml::Visibility::Visible) {
+        height += win.titleBar.ActualHeight();
+    }
 #else
-    if (!win.bare) return 0;
-    UINT dpi = GetDpiForWindow(win.hwnd);
-    int caption = GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
-    if (!IsZoomed(win.hwnd)) caption += GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-    return caption / win.Scale();
+    if (win.unifiedTitleBar) {
+        if (!win.fullscreen.Peek() && !win.chromeHidden) {
+            double barH = win.unifiedTitleBar.ActualHeight();
+            if (barH <= 0.0 && win.unifiedTitleBar.Visibility() == xaml::Visibility::Visible) {
+                barH = win.captionHeight.Peek();
+            }
+            height += barH;
+        }
+    } else if (win.bare) {
+        UINT dpi = GetDpiForWindow(win.hwnd);
+        int caption = GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
+        if (!IsZoomed(win.hwnd)) caption += GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        height += caption / win.Scale();
+    }
 #endif
+    if (win.menuBar && !win.unifiedMenuBar && win.menuBar.Visibility() == xaml::Visibility::Visible) {
+        height += win.menuBar.ActualHeight();
+    }
+    return height;
+}
+
+/// Whether an enclosing `KeepBelowBars` has already shifted an ancestor of
+/// `element` down by a positive top-bar offset.
+inline bool HasAncestorBarOffset(xaml::DependencyObject element, IInspectable const& key) {
+    auto node = media::VisualTreeHelper::GetParent(element);
+    for (int depth = 0; node && depth < 16; ++depth) {
+        if (auto fe = node.try_as<xaml::FrameworkElement>()) {
+            auto resources = fe.Resources();
+            if (resources.HasKey(key) && winrt::unbox_value<double>(resources.Lookup(key)) > 0.0) return true;
+        }
+        node = media::VisualTreeHelper::GetParent(node);
+    }
+    return false;
 }
 
 /// While a layer under the bars has the window's content reach up under
@@ -4963,7 +4994,7 @@ inline void KeepBelowBars(controls::Grid const& layers, Win& win) {
     auto apply = [weak = winrt::make_weak(layers), raw, added] {
         auto grid = weak.get();
         if (!grid) return;
-        double top = TitleBarHeight(*raw);
+        double top = HasAncestorBarOffset(grid, added) ? 0.0 : TitleBarHeight(*raw);
         for (auto const& child : grid.Children()) {
             auto framework = child.try_as<xaml::FrameworkElement>();
             if (!framework) continue;
@@ -4982,12 +5013,16 @@ inline void KeepBelowBars(controls::Grid const& layers, Win& win) {
     };
     Reactive::Run([raw, apply] {
         raw->underBars.Get();
+        raw->covering.Get();
+        raw->fullscreen.Get();
+        raw->captionHeight.Get();
+        raw->barLayoutTick.Get();
         Reactive::Untrack([&] {
             apply();
             return 0;
         });
     });
-    // Layers shown later, and a title bar that changes height.
+    // Layers shown later, and a title bar or menu bar that changes height.
     layers.LayoutUpdated([apply](auto&&, auto&&) { apply(); });
 }
 
@@ -5092,6 +5127,8 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
             }
 #if BERN_WINUI
             WindowManager::QueueTitleBarPassthrough(win);
+#else
+            WindowManager::QueueDragBarSync(win);
 #endif
         });
         layers.Children().Append(bar);
@@ -8353,14 +8390,12 @@ struct RefreshableProps {
 
 inline void Refreshable(Parent const& p, Ctx const& ctx, RefreshableProps props, Build children) {
     auto onRefresh = Run(ctx, props.action);
-    controls::StackPanel box;
-    box.Orientation(controls::Orientation::Vertical);
-    box.Spacing(4);
-    box.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    auto box = MakeFlex(false, 4);
 
     controls::ProgressBar bar;
     bar.IsIndeterminate(true);
     bar.Height(3);
+    bar.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     bar.Visibility(xaml::Visibility::Collapsed);
     if (props.refreshing) {
         Reactive::Run([bar, ctx, refreshing = props.refreshing] {
@@ -8370,7 +8405,6 @@ inline void Refreshable(Parent const& p, Ctx const& ctx, RefreshableProps props,
     }
     box.Children().Append(bar);
     children(Parent::Of(box), ctx);
-    SetRole(box, L"bern-fill-width");
     p.Add(box);
 
     std::string idName = props.id ? props.id : "";

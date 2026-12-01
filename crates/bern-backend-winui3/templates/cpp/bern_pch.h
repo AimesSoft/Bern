@@ -25,7 +25,7 @@
 #include <dxgi1_6.h>
 #include <shlwapi.h>
 #include <shellapi.h>
-#include <shobjidl_core.h>
+#include <shobjidl.h>
 #include <wincodec.h>
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <winrt/Windows.Data.Json.h>
@@ -54,6 +54,7 @@
 // Drawings and the average color of pictures: Direct2D on WIC bitmaps.
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "uuid.lib")
 
 // The native interfaces of the two SwapChainPanels. The WinUI 3 and the
 // Windows SDK headers both call theirs ISwapChainPanelNative, with

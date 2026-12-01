@@ -628,6 +628,8 @@ void After(std::chrono::milliseconds delay, std::function<void()> work);
 /// instance can find it. False when another instance owns it: that one is
 /// told to show itself and runs `onActivate`.
 bool Claim(std::string const& bundleId);
+/// The UI thread's message-only host window, if claimed.
+HWND Window();
 inline std::function<void()> onActivate;
 /// Whether the system started this process at logon, with `--at-login`
 /// (“Open at Login” of the status item): the application then opens no

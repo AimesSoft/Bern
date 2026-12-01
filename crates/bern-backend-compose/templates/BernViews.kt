@@ -1789,6 +1789,7 @@ fun BernAdaptive(
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
+      CompositionLocalProvider(LocalBernFlex provides null) {
         // A watch or television shows its own layout where there is one;
         // elsewhere the width chooses.
         val size = if (BernHost.watch && watch != null) "watch"
@@ -1805,6 +1806,7 @@ fun BernAdaptive(
             val shown = (layouts.drop(at) + layouts.take(at).reversed()).firstOrNull { it.second != null }
             if (shown != null) key(shown.first) { shown.second?.invoke() }
         }
+      }
     }
 }
 
@@ -2582,6 +2584,7 @@ fun <T, S> BernQueryView(
     shown: (T) -> S?,
     skeleton: (@Composable () -> Unit)? = null,
     wrappedSkeleton: Boolean = true,
+    skeletonModifier: Modifier = Modifier,
     content: @Composable (S) -> Unit,
 ) {
     val searchEmpty = LocalBernSearchEmpty.current
@@ -2608,6 +2611,7 @@ fun <T, S> BernQueryView(
             active = isLoading,
             loadingLabel = loading,
             wrapped = wrappedSkeleton,
+            modifier = skeletonModifier,
             skeleton = skeleton,
         ) {
             when (phase) {
@@ -2724,6 +2728,7 @@ fun BernSkeletonHost(
     active: Boolean,
     loadingLabel: String,
     wrapped: Boolean = true,
+    modifier: Modifier = Modifier,
     skeleton: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -2751,16 +2756,22 @@ fun BernSkeletonHost(
     if (active) {
         if (showSkeleton) {
             if (wrapped) {
-                Box(Modifier.clearAndSetSemantics { contentDescription = loadingLabel }) {
-                    skeleton()
+                Box(
+                    modifier.clearAndSetSemantics { contentDescription = loadingLabel },
+                    propagateMinConstraints = modifier != Modifier,
+                ) {
+                    CompositionLocalProvider(LocalBernFlex provides null) { skeleton() }
                 }
             } else {
                 skeleton()
             }
         } else if (hadContent) {
             if (wrapped) {
-                Box(Modifier.graphicsLayer { alpha = contentAlpha }) {
-                    content()
+                Box(
+                    modifier.graphicsLayer { alpha = contentAlpha },
+                    propagateMinConstraints = modifier != Modifier,
+                ) {
+                    CompositionLocalProvider(LocalBernFlex provides null) { content() }
                 }
             } else {
                 content()
@@ -2768,8 +2779,11 @@ fun BernSkeletonHost(
         }
     } else {
         if (wrapped) {
-            Box(Modifier.graphicsLayer { alpha = contentAlpha }) {
-                content()
+            Box(
+                modifier.graphicsLayer { alpha = contentAlpha },
+                propagateMinConstraints = modifier != Modifier,
+            ) {
+                CompositionLocalProvider(LocalBernFlex provides null) { content() }
             }
         } else {
             content()
@@ -4029,7 +4043,9 @@ fun BernSplitPane(
         }
         if (vertical) {
             Column(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxWidth().weight(frac)) { first() }
+                Box(Modifier.fillMaxWidth().weight(frac)) {
+                    CompositionLocalProvider(LocalBernFlex provides null) { first() }
+                }
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -4037,11 +4053,15 @@ fun BernSplitPane(
                         .then(dragMod),
                     contentAlignment = Alignment.Center,
                 ) { HorizontalDivider() }
-                Box(Modifier.fillMaxWidth().weight(1f - frac)) { second() }
+                Box(Modifier.fillMaxWidth().weight(1f - frac)) {
+                    CompositionLocalProvider(LocalBernFlex provides null) { second() }
+                }
             }
         } else {
             Row(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxHeight().weight(frac)) { first() }
+                Box(Modifier.fillMaxHeight().weight(frac)) {
+                    CompositionLocalProvider(LocalBernFlex provides null) { first() }
+                }
                 Box(
                     Modifier
                         .fillMaxHeight()
@@ -4049,7 +4069,9 @@ fun BernSplitPane(
                         .then(dragMod),
                     contentAlignment = Alignment.Center,
                 ) { VerticalDivider() }
-                Box(Modifier.fillMaxHeight().weight(1f - frac)) { second() }
+                Box(Modifier.fillMaxHeight().weight(1f - frac)) {
+                    CompositionLocalProvider(LocalBernFlex provides null) { second() }
+                }
             }
         }
     }
@@ -4200,6 +4222,7 @@ fun BernRefreshable(
     target: String,
     refreshing: Boolean,
     onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     BernControl(
@@ -4214,9 +4237,9 @@ fun BernRefreshable(
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = onRefresh,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
-        content()
+        CompositionLocalProvider(LocalBernFlex provides null) { content() }
     }
 }
 // @bern:wear-skip-end

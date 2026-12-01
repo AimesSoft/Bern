@@ -944,7 +944,13 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
         Drain();
         return 0;
     case kActivate:
-        Post([] { if (onActivate) onActivate(); });
+        if ((InSendMessageEx(nullptr) & ISMEX_SEND) == 0) {
+            if (onActivate) {
+                try { onActivate(); } catch (...) { ReportCurrent("activate"); }
+            }
+        } else {
+            Post([] { if (onActivate) onActivate(); });
+        }
         return 0;
     case WM_COPYDATA: {
         auto data = reinterpret_cast<COPYDATASTRUCT const*>(lparam);
@@ -1037,7 +1043,7 @@ bool Claim(std::string const& bundleId) {
             if (HWND other = FindWindowExW(HWND_MESSAGE, nullptr, className.c_str(), nullptr)) {
                 DWORD process = 0;
                 GetWindowThreadProcessId(other, &process);
-                AllowSetForegroundWindow(process);
+                if (process) AllowSetForegroundWindow(process);
                 if (!openedFiles.empty()) {
                     std::string text;
                     for (auto const& url : openedFiles) text += url + "\n";
@@ -1059,6 +1065,8 @@ bool Claim(std::string const& bundleId) {
     window = CreateWindowExW(0, className.c_str(), L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, type.hInstance, nullptr);
     return true;
 }
+
+HWND Window() { return window; }
 
 void Post(std::function<void()> work) {
     {

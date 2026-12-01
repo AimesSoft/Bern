@@ -114,17 +114,47 @@ impl Generator<'_> {
         }
         out.line(format!("val bernEnters = listOf({})", enters.join(", ")));
         out.line(format!("val bernExits = listOf({})", exits.join(", ")));
+        let fills_h = !ctx.scroll_content
+            && bodies
+                .iter()
+                .any(|body| self.fills_height(body, &mut std::collections::HashSet::new()));
+        let fills_w = bodies
+            .iter()
+            .any(|body| self.fills_width(body, &mut std::collections::HashSet::new()));
+        let animated_flex = if ctx.layer {
+            ""
+        } else {
+            match ctx.scope {
+                Scope::Column if fills_h => ".weight(1f)",
+                Scope::Row if fills_w && fills_h => ".weight(1f).fillMaxHeight()",
+                Scope::Row if fills_w => ".weight(1f)",
+                Scope::Row if fills_h => ".fillMaxHeight()",
+                Scope::Other | Scope::Flow if fills_h && fills_w => {
+                    ".bernFlexible().fillMaxHeight()"
+                }
+                Scope::Other | Scope::Flow if fills_h => {
+                    ".bernFlexible(row = false).fillMaxHeight()"
+                }
+                _ => "",
+            }
+        };
         out.open("AnimatedContent(");
         out.line("targetState = bernBranch,");
+        if !animated_flex.is_empty() {
+            out.line(format!("modifier = Modifier{animated_flex},"));
+        }
         out.line("transitionSpec = { (bernEnters[targetState] togetherWith bernExits[initialState]).using(SizeTransform(clip = false)) },");
         out.line("label = \"branch\",");
         out.close(") { bernShown ->");
         out.indent += 1;
+        // `AnimatedContent` owns its layout scope: outer row/column weights
+        // were lifted onto it above, and branches receive `Scope::Other`.
         let inner = Ctx {
             animated: true,
-            ..ctx.clone()
+            scroll_content: ctx.scroll_content,
+            ..ctx.within(Scope::Other)
         };
-        out.open("CompositionLocalProvider(LocalBernVisibility provides this) {");
+        out.open("CompositionLocalProvider(LocalBernVisibility provides this, LocalBernFlex provides null) {");
         out.open("when (bernShown) {");
         for (index, body) in bodies.iter().enumerate() {
             if body.is_empty() {
@@ -136,6 +166,8 @@ impl Generator<'_> {
             let placed = body
                 .iter()
                 .any(|node| matches!(node, Node::Element(element) if element.kind == "Positioned"));
+            let body_fills_h = !ctx.scroll_content
+                && self.fills_height(body, &mut std::collections::HashSet::new());
             if ctx.layer {
                 // AnimatedContent owns a new layout scope. Keep a stack's
                 // branch layered, including a single backdrop, and bind
@@ -162,11 +194,19 @@ impl Generator<'_> {
                 out.close("}");
             } else if body.len() > 1 {
                 let row = ctx.scope == Scope::Row;
-                out.open(if row { "BernRow {" } else { "Column {" });
+                out.open(match (row, body_fills_h) {
+                    (true, true) => "BernRow(Modifier.fillMaxHeight()) {",
+                    (true, false) => "BernRow {",
+                    (false, true) => "Column(Modifier.fillMaxHeight()) {",
+                    (false, false) => "Column {",
+                });
                 self.nodes(
                     out,
                     body,
-                    &inner.within(if row { Scope::Row } else { Scope::Column }),
+                    &Ctx {
+                        scroll_content: ctx.scroll_content,
+                        ..inner.within(if row { Scope::Row } else { Scope::Column })
+                    },
                 );
                 out.close("}");
             } else {

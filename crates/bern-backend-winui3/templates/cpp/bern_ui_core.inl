@@ -74,6 +74,7 @@ struct WindowDef {
 /// Everything the runtime needs to know about a generated application.
 namespace StatusArea {
 struct Menu;
+inline HWND hwnd = nullptr;
 inline void SetAppIcon(std::wstring const& file);
 }
 
@@ -1093,6 +1094,11 @@ inline void Refill(xaml::FrameworkElement element) {
             if (across) element.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
         } else if (role == L"bern-row") {
             if (down) element.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+        } else if (parent.try_as<controls::ScrollViewer>() || parent.try_as<controls::NavigationView>()) {
+            // A scroll view or navigation view owns its own fill role;
+            // dynamically mounted content inside it must not overwrite it via
+            // `ContentControl` mirroring.
+            return;
         } else if (parent.try_as<controls::ContentControl>() || parent.try_as<controls::Border>()) {
             // A holder fills the way what it holds does.
             if (across) element.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
@@ -1657,12 +1663,27 @@ struct Win {
     /// Where the window was before it filled the screen, and its style.
     WINDOWPLACEMENT restorePlacement{sizeof(WINDOWPLACEMENT)};
     LONG_PTR restoreStyle = 0;
-    /// While a page covers the window, its content reaches the window's top
-    /// edge: the title bar is gone, and these stand in for it on the page.
+    /// While a page covers a non-unified window, its content reaches the
+    /// window's top edge: the system title bar is removed and caption buttons
+    /// stand in for it on the page.
     bool bare = false;
     HWND dragBar = nullptr;
+    HWND topResizeBar = nullptr;
+    RECT lastDragRect{};
+    bool lastDragVisible = false;
+    RECT lastTopRect{};
+    bool lastTopVisible = false;
+    bool dragBarQueued = false;
     controls::StackPanel captionButtons{nullptr};
     controls::Button zoomButton{nullptr};
+    /// Unified title bar row (`chrome: unified` on XAML Islands).
+    controls::Grid unifiedTitleBar{nullptr};
+    controls::StackPanel unifiedLeading{nullptr};
+    controls::Image unifiedTitleIcon{nullptr};
+    controls::TextBlock unifiedTitleText{nullptr};
+    controls::Border unifiedDragSpacer{nullptr};
+    controls::ContentPresenter unifiedTrailing{nullptr};
+    controls::ColumnDefinition unifiedCaptionCol{nullptr};
 #endif
 
     /// `window.idle`: no input for the window's `idle_after` seconds.
@@ -1773,6 +1794,9 @@ struct Win {
     Cell<double> rightInset{0.0};
     /// Native caption-button strip height in DIPs (32 Standard, 48 Tall).
     Cell<double> captionHeight{kTitleBarButtonHeight};
+    /// Bumped when top-bar elements (`titleBar`, `unifiedTitleBar`, `menuBar`)
+    /// change size or visibility so `KeepBelowBars` refreshes margins.
+    Cell<int> barLayoutTick{0};
     /// Whether the window is currently maximized (switches caption shadow mask
     /// between Maximize and Restore).
     Cell<bool> maximized{false};
@@ -1893,5 +1917,9 @@ inline controls::Grid Header(std::shared_ptr<Page> page, TextFn fallback, bool s
 #if BERN_WINUI
 namespace WindowManager {
 inline void QueueTitleBarPassthrough(Win* win);
+}
+#else
+namespace WindowManager {
+inline void QueueDragBarSync(Win* win);
 }
 #endif

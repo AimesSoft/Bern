@@ -2426,7 +2426,7 @@ fun BernDrop(
             },
             target = target,
         ),
-    ) { content() }
+    ) { CompositionLocalProvider(LocalBernFlex provides null) { content() } }
 }
 
 // MARK: - Scrolling that rests on items
@@ -2842,7 +2842,7 @@ val LocalBernHorizontalViewport = compositionLocalOf<BernViewport?> { null }
 @Composable
 fun BernScrollRow(modifier: Modifier, state: ScrollState, gap: Dp = 8.dp, content: @Composable RowScope.() -> Unit) {
     val viewport = remember { BernViewport() }
-    CompositionLocalProvider(LocalBernHorizontalViewport provides viewport) {
+    CompositionLocalProvider(LocalBernHorizontalViewport provides viewport, LocalBernFlex provides null) {
         BernRow(
             modifier.onGloballyPositioned { viewport.bounds = it.boundsInRoot() }.horizontalScroll(state),
             gap = gap,
@@ -2858,7 +2858,7 @@ fun BernScrollRow(modifier: Modifier, state: ScrollState, gap: Dp = 8.dp, conten
 fun BernScrollColumn(modifier: Modifier, state: ScrollState, content: @Composable ColumnScope.() -> Unit) {
     val viewport = remember { BernViewport() }
     val room = remember { BernScrollRoom() }
-    CompositionLocalProvider(LocalBernViewport provides viewport, LocalBernScrollRoom provides room) {
+    CompositionLocalProvider(LocalBernViewport provides viewport, LocalBernScrollRoom provides room, LocalBernFlex provides null) {
         Column(
             modifier.onGloballyPositioned { viewport.bounds = it.boundsInRoot() }
                 .bernScrollRoom(room, state)

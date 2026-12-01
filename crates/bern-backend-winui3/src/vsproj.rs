@@ -344,7 +344,7 @@ fn generate_vcxproj(spec: &VsProjSpec) -> String {
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalLibraryDirectories>$(ProjectDir).sdk-cache\webview2\build\native\$(BernArch);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>{engine_lib}{bootstrap_lib}windowsapp.lib;kernel32.lib;user32.lib;gdi32.lib;opengl32.lib;ole32.lib;oleaut32.lib;advapi32.lib;shell32.lib;shlwapi.lib;dwmapi.lib;ntdll.lib;userenv.lib;ws2_32.lib;bcrypt.lib;dbghelp.lib;secur32.lib;crypt32.lib;ncrypt.lib;iphlpapi.lib;synchronization.lib;propsys.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>{engine_lib}{bootstrap_lib}windowsapp.lib;kernel32.lib;user32.lib;gdi32.lib;opengl32.lib;ole32.lib;oleaut32.lib;advapi32.lib;shell32.lib;shlwapi.lib;dwmapi.lib;ntdll.lib;userenv.lib;ws2_32.lib;bcrypt.lib;dbghelp.lib;secur32.lib;crypt32.lib;ncrypt.lib;iphlpapi.lib;synchronization.lib;propsys.lib;uuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
 {post_build_block}  </ItemDefinitionGroup>
 "#
