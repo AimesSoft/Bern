@@ -648,7 +648,10 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     ("SidebarFooter", &[]),
     ("Detail", &["titled"]),
     ("DetailFooter", &[]),
-    ("Tooltip", &["content", "keys", "placement"]),
+    (
+        "Tooltip",
+        &["content", "keys", "placement", "detail", "detail_delay"],
+    ),
     (
         "Banner",
         &[
@@ -4059,8 +4062,16 @@ pub fn app() -> b::AppDef {{
                     Some(side) => format!("Some({})", string(side)),
                     None => "None".into(),
                 };
+                let detail = element
+                    .text("detail")
+                    .map(|t| format!("Some({})", self.text(t, at)))
+                    .unwrap_or_else(|| "None".into());
+                let detail_delay = match element.number("detail_delay") {
+                    Some(ms) => format!("Some({})", float(ms)),
+                    None => "None".into(),
+                };
                 format!(
-                    "b::tooltip(c, {}, b::TooltipProps {{ content: {}, keys: {keys}, placement: {placement} }}, ({children}).into_iter().next().unwrap_or_else(|| b::column(c, b::Flex::default(), vec![])))",
+                    "b::tooltip(c, {}, b::TooltipProps {{ content: {}, keys: {keys}, placement: {placement}, detail: {detail}, detail_delay: {detail_delay} }}, ({children}).into_iter().next().unwrap_or_else(|| b::column(c, b::Flex::default(), vec![])))",
                     string(&element.path),
                     text("content"),
                 )

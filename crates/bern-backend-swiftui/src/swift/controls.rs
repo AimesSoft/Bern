@@ -1127,16 +1127,29 @@ impl Generator<'_> {
             Some(Prop::Expr { expr }) => Some(self.expr(expr)),
             _ => None,
         };
+        let placement = element.keyword("placement").map(string);
+        let detail = self.text_prop(element, "detail");
+        let detail_delay = element.number("detail_delay").map(double);
         if element.children.is_empty() {
             return;
         }
         out.open("SwiftUI.Group {");
         self.nodes(out, &element.children, ctx);
         out.close("}");
-        match keys {
-            Some(keys) => out.line(format!(".bernTooltip({content}, keys: {keys})")),
-            None => out.line(format!(".bernTooltip({content})")),
+        let mut args = vec![content];
+        if let Some(keys) = keys {
+            args.push(format!("keys: {keys}"));
         }
+        if let Some(placement) = placement {
+            args.push(format!("placement: {placement}"));
+        }
+        if let Some(detail) = detail {
+            args.push(format!("detail: {detail}"));
+        }
+        if let Some(detail_delay) = detail_delay {
+            args.push(format!("detailDelay: {detail_delay}"));
+        }
+        out.line(format!(".bernTooltip({})", args.join(", ")));
     }
 
     pub(super) fn banner(&self, out: &mut Out, element: &Element, ctx: &Ctx) {

@@ -2105,9 +2105,11 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             req("content", PropKind::DisplayText),
             opt("keys", PropKind::Shortcut),
             opt("placement", PropKind::Keyword(PLACEMENTS)),
+            opt("detail", PropKind::DisplayText),
+            opt("detail_delay", PropKind::Number),
         ],
         Children::One,
-        "Native hover or long-press help text attached to its single child; `keys` shows a shortcut after the text in key caps, as the platform writes it (it does not register the shortcut); `placement: above` shows the tip above the child, `below` under it",
+        "Native hover or long-press help text attached to its single child; `keys` shows a shortcut after the text in key caps, as the platform writes it (it does not register the shortcut); `placement: above` shows the tip above the child, `below` under it; `detail` enables a progressive two-stage tip that shows `content` (and `keys`) immediately on hover and expands `detail` beneath it after `detail_delay` milliseconds (default `500`)",
     ),
     ComponentSpec {
         action: ActionRule::Optional,

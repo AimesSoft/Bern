@@ -2698,24 +2698,198 @@ pub struct TooltipProps {
     pub keys: Option<&'static str>,
     pub bound_keys: Option<Str>,
     pub placement: Option<&'static str>,
+    pub detail: Option<Str>,
+    pub detail_delay: Option<f64>,
 }
 
 #[allow(non_snake_case)]
 pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
     let region = p.region();
-    let _ = props.placement;
     let text = props.content.as_ref().map(|c| bound_text(ctx, c));
+    let detail_fn = props.detail.as_ref().map(|d| bound_text(ctx, d));
     let keys_fn: Option<Rc<dyn Fn() -> String>> = match (&props.bound_keys, props.keys) {
         (Some(bound), _) => Some(bound_text(ctx, bound)),
         (None, Some(lit)) => Some(Rc::new(move || lit.to_string())),
         (None, None) => None,
     };
-    let child_ctx = if text.is_some() || keys_fn.is_some() {
+    let child_ctx = if text.is_some() || keys_fn.is_some() || detail_fn.is_some() {
         ctx.with_tooltip()
     } else {
         ctx.clone()
     };
     build(&region, &child_ctx);
+    if let Some(detail_fn) = detail_fn {
+        let delay_ms = props.detail_delay.unwrap_or(500.0).max(0.0).round() as u64;
+        let position = if props.placement == Some("below") {
+            gtk::PositionType::Bottom
+        } else {
+            gtk::PositionType::Top
+        };
+        for widget in region.widgets() {
+            let popover = gtk::Popover::new();
+            popover.set_autohide(false);
+            popover.set_can_focus(false);
+            popover.set_focusable(false);
+            popover.set_has_arrow(false);
+            popover.set_position(position);
+            popover.add_css_class("tooltip");
+
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            header.set_valign(gtk::Align::Center);
+            let title_lbl = gtk::Label::new(None);
+            title_lbl.set_xalign(0.0);
+            header.append(&title_lbl);
+            let caps_box = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+            caps_box.set_valign(gtk::Align::Center);
+            caps_box.set_visible(false);
+            header.append(&caps_box);
+            body.append(&header);
+
+            let detail_lbl = gtk::Label::new(None);
+            detail_lbl.set_xalign(0.0);
+            detail_lbl.set_wrap(true);
+            detail_lbl.set_max_width_chars(38);
+            detail_lbl.add_css_class("dim-label");
+            detail_lbl.add_css_class("caption");
+            detail_lbl.set_visible(false);
+            body.append(&detail_lbl);
+
+            popover.set_child(Some(&body));
+            popover.set_parent(&widget);
+
+            let has_detail = Rc::new(Cell::new(false));
+            let expanded = Rc::new(Cell::new(false));
+            {
+                let t = text.clone();
+                let k = keys_fn.clone();
+                let d = Rc::clone(&detail_fn);
+                let title_lbl = title_lbl.clone();
+                let caps_box = caps_box.clone();
+                let detail_lbl = detail_lbl.clone();
+                let has_detail = Rc::clone(&has_detail);
+                let expanded = Rc::clone(&expanded);
+                effect(move || {
+                    let headline = t.as_ref().map(|f| f()).unwrap_or_default();
+                    title_lbl.set_text(&headline);
+                    title_lbl.set_visible(!headline.is_empty());
+                    while let Some(child) = caps_box.first_child() {
+                        caps_box.remove(&child);
+                    }
+                    let formatted = k
+                        .as_ref()
+                        .map(|f| crate::windows::shortcut_text(&f()))
+                        .unwrap_or_default();
+                    if formatted.is_empty() {
+                        caps_box.set_visible(false);
+                    } else {
+                        for part in formatted.split('+') {
+                            let cap = gtk::Label::new(Some(part));
+                            cap.add_css_class("bern-keycap");
+                            caps_box.append(&cap);
+                        }
+                        caps_box.set_visible(true);
+                    }
+                    let extra = d();
+                    let non_empty = !extra.trim().is_empty();
+                    detail_lbl.set_text(&extra);
+                    has_detail.set(non_empty);
+                    detail_lbl.set_visible(expanded.get() && non_empty);
+                });
+            }
+
+            let timer: Rc<std::cell::RefCell<Option<gtk::glib::SourceId>>> =
+                Rc::new(std::cell::RefCell::new(None));
+            let hovering = Rc::new(Cell::new(false));
+
+            let dismiss = {
+                let timer = Rc::clone(&timer);
+                let hovering = Rc::clone(&hovering);
+                let expanded = Rc::clone(&expanded);
+                let detail_lbl = detail_lbl.clone();
+                let popover = popover.clone();
+                Rc::new(move || {
+                    hovering.set(false);
+                    expanded.set(false);
+                    if let Some(id) = timer.borrow_mut().take() {
+                        id.remove();
+                    }
+                    detail_lbl.set_visible(false);
+                    popover.popdown();
+                })
+            };
+
+            let motion = gtk::EventControllerMotion::new();
+            {
+                let timer = Rc::clone(&timer);
+                let hovering = Rc::clone(&hovering);
+                let expanded = Rc::clone(&expanded);
+                let has_detail = Rc::clone(&has_detail);
+                let detail_lbl = detail_lbl.clone();
+                let popover = popover.clone();
+                motion.connect_enter(move |_, _, _| {
+                    if let Some(id) = timer.borrow_mut().take() {
+                        id.remove();
+                    }
+                    hovering.set(true);
+                    if delay_ms == 0 && has_detail.get() {
+                        expanded.set(true);
+                        detail_lbl.set_visible(true);
+                    } else {
+                        expanded.set(false);
+                        detail_lbl.set_visible(false);
+                    }
+                    popover.popup();
+                    if delay_ms > 0 && has_detail.get() {
+                        let timer_slot = Rc::clone(&timer);
+                        let hovering = Rc::clone(&hovering);
+                        let expanded = Rc::clone(&expanded);
+                        let has_detail = Rc::clone(&has_detail);
+                        let detail_lbl = detail_lbl.clone();
+                        *timer.borrow_mut() = Some(gtk::glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(delay_ms),
+                            move || {
+                                *timer_slot.borrow_mut() = None;
+                                if hovering.get() && has_detail.get() {
+                                    expanded.set(true);
+                                    detail_lbl.set_visible(true);
+                                }
+                            },
+                        ));
+                    }
+                });
+            }
+            {
+                let dismiss = Rc::clone(&dismiss);
+                motion.connect_leave(move |_| {
+                    dismiss();
+                });
+            }
+            widget.add_controller(motion);
+
+            let click = gtk::GestureClick::new();
+            click.set_propagation_phase(gtk::PropagationPhase::Capture);
+            {
+                let dismiss = Rc::clone(&dismiss);
+                click.connect_pressed(move |_, _, _, _| {
+                    dismiss();
+                });
+            }
+            widget.add_controller(click);
+
+            {
+                let dismiss = Rc::clone(&dismiss);
+                let popover = popover.clone();
+                widget.connect_destroy(move |_| {
+                    dismiss();
+                    if popover.parent().is_some() {
+                        popover.unparent();
+                    }
+                });
+            }
+        }
+        return;
+    }
     if let Some(keys_fn) = keys_fn {
         for widget in region.widgets() {
             widget.set_has_tooltip(true);

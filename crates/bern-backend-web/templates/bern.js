@@ -7050,7 +7050,7 @@ export function Marquee(p, ctx, { duration, phase = 0, paused, opacity }, childr
   });
 }
 
-export function Tooltip(p, ctx, { content, keys, placement }, children) {
+export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay }, children) {
   const before = p.childNodes.length;
   children(p, ctx);
   if (!content) return;
@@ -7060,7 +7060,8 @@ export function Tooltip(p, ctx, { content, keys, placement }, children) {
     if (child && child.nodeType === 1) targets.push(child);
   }
   if (!targets.length) return;
-  const custom = keys !== undefined || placement !== undefined;
+  const progressive = detail !== undefined;
+  const custom = keys !== undefined || placement !== undefined || progressive;
   if (!custom) {
     effect(() => {
       const text = readValue(content) ?? "";
@@ -7074,9 +7075,28 @@ export function Tooltip(p, ctx, { content, keys, placement }, children) {
   const tipId = `bern-tooltip-${++fieldSequence}`;
   const labelSpan = el("span");
   const kbdEl = el("kbd", { class: "bern-tooltip-kbd" });
-  const tip = el("div", { class: "bern-tooltip", id: tipId, role: "tooltip", popover: "manual" }, labelSpan, kbdEl);
+  const detailEl = progressive ? el("div", { class: "bern-tooltip-detail" }) : null;
+  if (detailEl) detailEl.hidden = true;
+  const tip = progressive
+    ? el(
+        "div",
+        { class: "bern-tooltip bern-tooltip-progressive", id: tipId, role: "tooltip", popover: "manual" },
+        el("div", { class: "bern-tooltip-header" }, labelSpan, kbdEl),
+        detailEl,
+      )
+    : el("div", { class: "bern-tooltip", id: tipId, role: "tooltip", popover: "manual" }, labelSpan, kbdEl);
   let anchor = null;
   let open = false;
+  let expanded = false;
+  let hasDetailText = false;
+  let expandTimer = null;
+  const delayMs = Math.max(0, Number(detailDelay ?? 500));
+  const clearExpandTimer = () => {
+    if (expandTimer !== null) {
+      clearTimeout(expandTimer);
+      expandTimer = null;
+    }
+  };
   const position = () => {
     if (!anchor?.getBoundingClientRect) return;
     const rect = anchor.getBoundingClientRect();
@@ -7091,14 +7111,29 @@ export function Tooltip(p, ctx, { content, keys, placement }, children) {
   };
   const show = (node) => {
     anchor = node;
+    clearExpandTimer();
+    expanded = progressive && hasDetailText && delayMs === 0;
+    if (detailEl) detailEl.hidden = !expanded;
     if (!tip.isConnected && document.body?.append) document.body.append(tip);
     if (!open && tip.showPopover) {
       try { tip.showPopover(); } catch {}
     }
     open = true;
     position();
+    if (progressive && hasDetailText && delayMs > 0) {
+      expandTimer = setTimeout(() => {
+        expandTimer = null;
+        if (!open || !hasDetailText) return;
+        expanded = true;
+        if (detailEl) detailEl.hidden = false;
+        position();
+      }, delayMs);
+    }
   };
   const hide = () => {
+    clearExpandTimer();
+    expanded = false;
+    if (detailEl) detailEl.hidden = true;
     if (!open) return;
     open = false;
     if (tip.hidePopover) {
@@ -7108,14 +7143,21 @@ export function Tooltip(p, ctx, { content, keys, placement }, children) {
   effect(() => {
     const text = readValue(content) ?? "";
     const formatted = keys === undefined ? "" : shortcutText(readValue(keys) ?? "");
+    const extra = progressive ? String(readValue(detail) ?? "").trim() : "";
+    hasDetailText = extra.length > 0;
     labelSpan.textContent = text;
     kbdEl.textContent = formatted;
     kbdEl.hidden = !formatted;
+    if (detailEl) {
+      detailEl.textContent = extra;
+      detailEl.hidden = !(expanded && hasDetailText);
+    }
     for (const node of targets) {
       node.removeAttribute?.("title");
       node.dataset.bernTooltip = text;
       node.dataset.bernTooltipKeys = formatted;
       node.dataset.bernTooltipPlacement = placement ?? "above";
+      if (progressive) node.dataset.bernTooltipDetail = extra;
       node.setAttribute?.("aria-describedby", tipId);
     }
     if (open) position();

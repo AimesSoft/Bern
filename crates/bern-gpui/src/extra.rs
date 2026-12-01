@@ -34,6 +34,8 @@ thread_local! {
     static TREE_EXPANDED: RefCell<HashMap<String, Vec<Value>>> = RefCell::new(HashMap::new());
     static SPLIT_RATIO: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
     static TOOLTIP_HOVERED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static TOOLTIP_EXPANDED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static TOOLTIP_GENERATIONS: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
     static TOOLTIP_BOUNDS: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
     static REORDER_DRAG: RefCell<Option<(String, usize, usize)>> = const { RefCell::new(None) };
 }
@@ -54,6 +56,8 @@ pub struct TooltipProps {
     pub content: String,
     pub keys: Option<String>,
     pub placement: Option<&'static str>,
+    pub detail: Option<String>,
+    pub detail_delay: Option<f64>,
 }
 
 fn format_shortcut_keys(spec: &str) -> String {
@@ -113,6 +117,7 @@ struct TooltipBubble {
     c: Ctx,
     text: String,
     keys: Option<String>,
+    detail: Option<String>,
 }
 
 impl TooltipBubble {
@@ -120,6 +125,7 @@ impl TooltipBubble {
         let ir = ir_tooltip(TooltipSpec {
             content: self.text.clone(),
             keys: self.keys.clone(),
+            detail: self.detail.clone(),
         });
         GpuiRenderer::new(&self.c).render(&ir)
     }
@@ -131,45 +137,63 @@ impl Render for TooltipBubble {
     }
 }
 
-/// `Tooltip`: attaches a hover tooltip (with optional formatted shortcut keys
-/// and `above` / `below` placement) to its single child.
+/// `Tooltip`: attaches a hover tooltip (with optional formatted shortcut keys,
+/// `above` / `below` placement, and progressive `detail`) to its single child.
 pub fn tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
     let formatted_keys = props
         .keys
         .as_deref()
         .map(format_shortcut_keys)
         .filter(|s| !s.is_empty());
-    let bubble = TooltipBubble {
-        c: c.clone(),
-        text: props.content,
-        keys: formatted_keys,
-    };
-    let Some(placement) = props.placement else {
+    let detail = props.detail.filter(|d| !d.trim().is_empty());
+    let has_detail = detail.is_some();
+    if props.placement.is_none() && !has_detail {
         let c = c.clone();
-        let text = bubble.text;
-        let keys = bubble.keys;
+        let text = props.content;
+        let keys = formatted_keys;
         return div()
             .id(c.element_id(key))
             .tooltip(move |_window, cx: &mut App| {
                 let c = c.clone();
                 let text = text.clone();
                 let keys = keys.clone();
-                cx.new(move |_| TooltipBubble { c, text, keys }).into()
+                cx.new(move |_| TooltipBubble {
+                    c,
+                    text,
+                    keys,
+                    detail: None,
+                })
+                .into()
             })
             .child(child)
             .into_any_element();
-    };
+    }
     let target = c.key(key);
     let hovered = TOOLTIP_HOVERED.with(|set| set.borrow().contains(&target));
+    let expanded = has_detail && TOOLTIP_EXPANDED.with(|set| set.borrow().contains(&target));
+    let bubble = TooltipBubble {
+        c: c.clone(),
+        text: props.content,
+        keys: formatted_keys,
+        detail: if expanded { detail } else { None },
+    };
+    let delay_ms = props.detail_delay.unwrap_or(500.0).max(0.0);
     let target_hover = target.clone();
+    let target_down = target.clone();
     let target_bounds = target.clone();
-    let above = placement != "below";
+    let above = props.placement != Some("below");
     let bounds = TOOLTIP_BOUNDS.with(|map| map.borrow().get(&target).copied());
     div()
         .id(c.element_id(key))
         .relative()
-        .on_hover(move |inside, _, _| {
-            let changed = TOOLTIP_HOVERED.with(|set| {
+        .on_hover(move |inside, _window, cx| {
+            let token = TOOLTIP_GENERATIONS.with(|gens| {
+                let mut map = gens.borrow_mut();
+                let entry = map.entry(target_hover.clone()).or_insert(0);
+                *entry = entry.wrapping_add(1);
+                *entry
+            });
+            let mut changed = TOOLTIP_HOVERED.with(|set| {
                 let mut set = set.borrow_mut();
                 if *inside {
                     set.insert(target_hover.clone())
@@ -177,7 +201,46 @@ pub fn tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El
                     set.remove(&target_hover)
                 }
             });
+            if !*inside || !has_detail {
+                if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(&target_hover)) {
+                    changed = true;
+                }
+            } else if delay_ms <= 0.0 {
+                if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(target_hover.clone())) {
+                    changed = true;
+                }
+            } else {
+                if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(&target_hover)) {
+                    changed = true;
+                }
+                let expand_key = target_hover.clone();
+                let dur = std::time::Duration::from_secs_f64(delay_ms / 1000.0);
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(dur).await;
+                    let still_valid = TOOLTIP_GENERATIONS
+                        .with(|gens| gens.borrow().get(&expand_key).copied() == Some(token))
+                        && TOOLTIP_HOVERED.with(|set| set.borrow().contains(&expand_key));
+                    if still_valid
+                        && TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(expand_key))
+                    {
+                        let _ = cx.update(|_| crate::host::redraw());
+                    }
+                })
+                .detach();
+            }
             if changed {
+                crate::host::redraw();
+            }
+        })
+        .capture_any_mouse_down(move |_, _, _| {
+            TOOLTIP_GENERATIONS.with(|gens| {
+                let mut map = gens.borrow_mut();
+                let entry = map.entry(target_down.clone()).or_insert(0);
+                *entry = entry.wrapping_add(1);
+            });
+            let hid = TOOLTIP_HOVERED.with(|set| set.borrow_mut().remove(&target_down));
+            let collapsed = TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(&target_down));
+            if hid || collapsed {
                 crate::host::redraw();
             }
         })

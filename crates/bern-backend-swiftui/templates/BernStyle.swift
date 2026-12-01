@@ -10897,6 +10897,322 @@ private final class BernMacTooltipView: NSView, NSViewToolTipOwner {
         tooltipText
     }
 }
+
+private final class BernMacProgressiveTooltipPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+@MainActor
+private final class BernMacProgressiveTooltipModel: ObservableObject {
+    @Published var title = ""
+    @Published var keys = ""
+    @Published var detail = ""
+    @Published var expanded = false
+}
+
+private struct BernMacProgressiveTooltipContent: View {
+    @ObservedObject var model: BernMacProgressiveTooltipModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 6) {
+                if !model.title.isEmpty {
+                    Text(verbatim: model.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                if !model.keys.isEmpty {
+                    Text(verbatim: model.keys)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(0.08))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5)
+                        )
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            if model.expanded && !model.detail.isEmpty {
+                Text(verbatim: model.detail)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 280, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .fixedSize()
+    }
+}
+
+@MainActor
+private final class BernMacProgressiveTooltipController {
+    static let shared = BernMacProgressiveTooltipController()
+
+    private let model = BernMacProgressiveTooltipModel()
+    private let panel: BernMacProgressiveTooltipPanel
+    private let effectView: NSVisualEffectView
+    private let hostingView: NSHostingView<BernMacProgressiveTooltipContent>
+    private weak var owner: BernMacProgressiveTooltipView?
+    private var expandWork: DispatchWorkItem?
+    private var eventMonitor: Any?
+    private var resignObserver: NSObjectProtocol?
+
+    private init() {
+        let panel = BernMacProgressiveTooltipPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 120, height: 28),
+            styleMask: [.nonactivatingPanel, .borderless],
+            backing: .buffered,
+            defer: true
+        )
+        panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.hidesOnDeactivate = true
+        panel.ignoresMouseEvents = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+        panel.animationBehavior = .none
+
+        let effect = NSVisualEffectView(frame: panel.contentRect(forFrameRect: panel.frame))
+        effect.material = .toolTip
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = 7
+        effect.layer?.masksToBounds = true
+        effect.layer?.borderWidth = 0.5
+        effect.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        let hosting = NSHostingView(rootView: BernMacProgressiveTooltipContent(model: model))
+        hosting.translatesAutoresizingMaskIntoConstraints = true
+        hosting.frame = effect.bounds
+        hosting.autoresizingMask = [.width, .height]
+        effect.addSubview(hosting)
+        panel.contentView = effect
+
+        self.panel = panel
+        self.effectView = effect
+        self.hostingView = hosting
+    }
+
+    func show(for view: BernMacProgressiveTooltipView) {
+        guard view.window != nil else { return }
+        expandWork?.cancel()
+        expandWork = nil
+        owner = view
+
+        model.title = view.tooltipTitle
+        model.keys = view.tooltipKeys
+        model.detail = view.tooltipDetail
+        let immediate = view.detailDelayMs <= 0 && !view.tooltipDetail.isEmpty
+        model.expanded = immediate
+
+        panel.appearance = view.window?.effectiveAppearance
+        effectView.layer?.borderColor = NSColor.separatorColor.cgColor
+        reposition(for: view)
+        installDismissMonitors()
+        panel.orderFront(nil)
+
+        if !immediate && !view.tooltipDetail.isEmpty {
+            let work = DispatchWorkItem { [weak self, weak view] in
+                Task { @MainActor in
+                    guard let self, let view, self.owner === view, view.window != nil else { return }
+                    guard !view.tooltipDetail.isEmpty else { return }
+                    self.model.expanded = true
+                    self.reposition(for: view)
+                }
+            }
+            expandWork = work
+            let delaySeconds = max(0.0, view.detailDelayMs) / 1000.0
+            DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds, execute: work)
+        }
+    }
+
+    func updateIfActive(for view: BernMacProgressiveTooltipView) {
+        guard owner === view else { return }
+        model.title = view.tooltipTitle
+        model.keys = view.tooltipKeys
+        model.detail = view.tooltipDetail
+        if view.tooltipDetail.isEmpty {
+            model.expanded = false
+        }
+        panel.appearance = view.window?.effectiveAppearance
+        reposition(for: view)
+    }
+
+    func hide(for view: BernMacProgressiveTooltipView?) {
+        if let view, owner !== view {
+            return
+        }
+        expandWork?.cancel()
+        expandWork = nil
+        removeDismissMonitors()
+        owner = nil
+        model.expanded = false
+        panel.orderOut(nil)
+    }
+
+    private func installDismissMonitors() {
+        if eventMonitor == nil {
+            eventMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+            ) { [weak self] event in
+                Task { @MainActor in
+                    self?.hide(for: nil)
+                }
+                return event
+            }
+        }
+        if resignObserver == nil {
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.hide(for: nil)
+                }
+            }
+        }
+    }
+
+    private func removeDismissMonitors() {
+        if let monitor = eventMonitor {
+            NSEvent.removeMonitor(monitor)
+            eventMonitor = nil
+        }
+        if let observer = resignObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignObserver = nil
+        }
+    }
+
+    private func reposition(for view: BernMacProgressiveTooltipView) {
+        guard let hostWindow = view.window else { return }
+        hostingView.layoutSubtreeIfNeeded()
+        let rawSize = hostingView.fittingSize
+        let size = NSSize(width: max(1, ceil(rawSize.width)), height: max(1, ceil(rawSize.height)))
+        effectView.frame = NSRect(origin: .zero, size: size)
+        hostingView.frame = effectView.bounds
+
+        let rectInWindow = view.convert(view.bounds, to: nil)
+        let anchorScreen = hostWindow.convertToScreen(rectInWindow)
+        let visible = (hostWindow.screen ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let margin: CGFloat = 8
+        let gap: CGFloat = 6
+
+        var x = anchorScreen.midX - size.width / 2
+        x = min(max(x, visible.minX + margin), max(visible.minX + margin, visible.maxX - size.width - margin))
+
+        let aboveY = anchorScreen.maxY + gap
+        let belowY = anchorScreen.minY - gap - size.height
+        let fitsAbove = aboveY + size.height <= visible.maxY - margin
+        let fitsBelow = belowY >= visible.minY + margin
+
+        let preferAbove = view.tooltipPlacement == "above"
+        var y: CGFloat
+        if preferAbove {
+            y = fitsAbove || !fitsBelow ? aboveY : belowY
+        } else {
+            y = fitsBelow || !fitsAbove ? belowY : aboveY
+        }
+        y = min(max(y, visible.minY + margin), max(visible.minY + margin, visible.maxY - size.height - margin))
+
+        panel.setFrame(NSRect(x: floor(x), y: floor(y), width: size.width, height: size.height), display: true)
+    }
+}
+
+private struct BernMacProgressiveTooltipOverlay: NSViewRepresentable {
+    let title: String
+    let keys: String
+    let detail: String
+    let placement: String?
+    let detailDelayMs: Double
+
+    func makeNSView(context: Context) -> BernMacProgressiveTooltipView {
+        let view = BernMacProgressiveTooltipView()
+        view.update(title: title, keys: keys, detail: detail, placement: placement, detailDelayMs: detailDelayMs)
+        return view
+    }
+
+    func updateNSView(_ nsView: BernMacProgressiveTooltipView, context: Context) {
+        nsView.update(title: title, keys: keys, detail: detail, placement: placement, detailDelayMs: detailDelayMs)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: BernMacProgressiveTooltipView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
+@MainActor
+private final class BernMacProgressiveTooltipView: NSView {
+    var tooltipTitle = ""
+    var tooltipKeys = ""
+    var tooltipDetail = ""
+    var tooltipPlacement: String?
+    var detailDelayMs: Double = 500
+    private var trackingArea: NSTrackingArea?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            BernMacProgressiveTooltipController.shared.hide(for: self)
+        }
+    }
+
+    func update(title: String, keys: String, detail: String, placement: String?, detailDelayMs: Double) {
+        tooltipTitle = title
+        tooltipKeys = keys
+        tooltipDetail = detail
+        tooltipPlacement = placement
+        self.detailDelayMs = detailDelayMs
+        BernMacProgressiveTooltipController.shared.updateIfActive(for: self)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        guard !tooltipTitle.isEmpty || !tooltipKeys.isEmpty else { return }
+        BernMacProgressiveTooltipController.shared.show(for: self)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        BernMacProgressiveTooltipController.shared.hide(for: self)
+    }
+}
 #endif
 
 private struct BernDefaultTooltipModifier: ViewModifier {
@@ -10924,29 +11240,64 @@ private struct BernDefaultTooltipModifier: ViewModifier {
 
 extension View {
     @ViewBuilder
-    func bernTooltip(_ text: String, keys: String? = nil) -> some View {
+    func bernTooltip(
+        _ text: String,
+        keys: String? = nil,
+        placement: String? = nil,
+        detail: String? = nil,
+        detailDelay: Double? = nil
+    ) -> some View {
         #if os(macOS)
-        let shown: String = {
-            guard let keys, !keys.isEmpty else { return text }
-            let formatted = BernShortcuts.display(keys)
-            guard !formatted.isEmpty else { return text }
-            return text.isEmpty ? formatted : "\(text) (\(formatted))"
+        let formattedKeys: String = {
+            guard let keys, !keys.isEmpty else { return "" }
+            return BernShortcuts.display(keys)
         }()
-        self
-            .environment(\.bernHasTooltip, true)
-            .overlay {
-                if !shown.isEmpty {
-                    BernMacTooltipOverlay(text: shown)
-                        .allowsHitTesting(false)
-                }
-            }
-            .accessibilityHint(Text(verbatim: shown))
-        #elseif os(iOS)
         let shown: String = {
-            guard let keys, !keys.isEmpty else { return text }
-            let formatted = BernShortcuts.display(keys)
-            guard !formatted.isEmpty else { return text }
-            return text.isEmpty ? formatted : "\(text) (\(formatted))"
+            guard !formattedKeys.isEmpty else { return text }
+            return text.isEmpty ? formattedKeys : "\(text) (\(formattedKeys))"
+        }()
+        let trimmedDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedDetail.isEmpty {
+            let hint = shown.isEmpty ? trimmedDetail : "\(shown)\n\(trimmedDetail)"
+            self
+                .environment(\.bernHasTooltip, true)
+                .overlay {
+                    if !text.isEmpty || !formattedKeys.isEmpty {
+                        BernMacProgressiveTooltipOverlay(
+                            title: text,
+                            keys: formattedKeys,
+                            detail: trimmedDetail,
+                            placement: placement,
+                            detailDelayMs: detailDelay ?? 500
+                        )
+                        .allowsHitTesting(false)
+                    }
+                }
+                .accessibilityHint(Text(verbatim: hint))
+        } else {
+            self
+                .environment(\.bernHasTooltip, true)
+                .overlay {
+                    if !shown.isEmpty {
+                        BernMacTooltipOverlay(text: shown)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .accessibilityHint(Text(verbatim: shown))
+        }
+        #elseif os(iOS)
+        let formattedKeys: String = {
+            guard let keys, !keys.isEmpty else { return "" }
+            return BernShortcuts.display(keys)
+        }()
+        let headline: String = {
+            guard !formattedKeys.isEmpty else { return text }
+            return text.isEmpty ? formattedKeys : "\(text) (\(formattedKeys))"
+        }()
+        let trimmedDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let shown: String = {
+            if trimmedDetail.isEmpty { return headline }
+            return headline.isEmpty ? trimmedDetail : "\(headline)\n\(trimmedDetail)"
         }()
         self
             .environment(\.bernHasTooltip, true)

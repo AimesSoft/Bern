@@ -332,8 +332,16 @@ fun BernSearchItem(target: String, label: String, icon: ImageVector?, detail: St
     }
 }
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
-fun BernTooltip(content: String, keys: String? = null, placement: String? = null, child: @Composable () -> Unit) {
+fun BernTooltip(
+    content: String,
+    keys: String? = null,
+    placement: String? = null,
+    detail: String? = null,
+    detailDelay: Double? = null,
+    child: @Composable () -> Unit,
+) {
     child()
 }
 

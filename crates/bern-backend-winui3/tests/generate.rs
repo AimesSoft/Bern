@@ -4710,3 +4710,60 @@ fn sized_button_avoids_clipping_and_outer_tooltip_suppresses_inner_default_tips(
         "PopoverButton and SplitButton should both guard default tooltips with !hasTooltip"
     );
 }
+
+#[test]
+fn tooltip_progressive_detail_uses_native_winui_tooltip() {
+    let ui = r#"
+use bern::prelude::*;
+use inline_app_protocol::inline_app;
+
+#[component]
+pub fn app(app: inline_app::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Tooltip Detail" }, initial: open) {
+                Column {
+                    Tooltip(content: tr! { "en" => "Plain" }) {
+                        Button(id: plain, label: tr! { "en" => "Plain" }) => app.bump()
+                    }
+                    Tooltip(
+                        content: tr! { "en" => "Brush" },
+                        keys: "b",
+                        placement: below,
+                        detail: tr! { "en" => "Paint smooth strokes." },
+                        detail_delay: 400,
+                    ) {
+                        Button(id: brush, label: tr! { "en" => "Brush" }) => app.bump()
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let (problems, files) = generate_inline("tooltip-detail", ui, "", &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let generated = generated_text(&files, "app/app_ui.inl");
+    assert!(generated.contains(".detail ="), "{generated}");
+    assert!(generated.contains(".detailDelay = 400"), "{generated}");
+    assert!(generated.contains(".placement = \"below\""), "{generated}");
+
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    for expected in [
+        "Str detail;",
+        "double detailDelay = 500.0;",
+        "tip.PlacementTarget(element);",
+        "detailBlock.MaxWidth(280);",
+        "detailBlock.Visibility(xaml::Visibility::Collapsed);",
+        "tip.IsOpen(true);",
+        "xaml::UIElement::PointerEnteredEvent()",
+        "xaml::UIElement::PointerExitedEvent()",
+        "xaml::UIElement::PointerPressedEvent()",
+        "detailBlock.Visibility(xaml::Visibility::Visible);",
+    ] {
+        assert!(
+            widgets.contains(expected),
+            "bern_ui_widgets.inl should contain `{expected}`"
+        );
+    }
+}

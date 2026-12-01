@@ -3150,11 +3150,14 @@ data class BernAlertActionSpec(
 
 // @bern:wear-skip-start
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun BernTooltip(
     content: String,
     keys: String? = null,
     placement: String? = null,
+    detail: String? = null,
+    detailDelay: Double? = null,
     child: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -3165,31 +3168,48 @@ fun BernTooltip(
         TooltipDefaults.rememberPlainTooltipPositionProvider()
     }
     val keyText = keys?.let { BernShortcuts.display(it) }.orEmpty()
+    val extra = detail?.trim().orEmpty()
     TooltipBox(
         positionProvider = provider,
         tooltip = {
             PlainTooltip {
-                if (keyText.isEmpty()) {
-                    Text(content)
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                @Composable
+                fun Header() {
+                    if (keyText.isEmpty()) {
                         Text(content)
-                        for (cap in keyText.split("+")) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = LocalContentColor.current.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, LocalContentColor.current.copy(alpha = 0.28f)),
-                            ) {
-                                Text(
-                                    cap,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(content)
+                            for (cap in keyText.split("+")) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = LocalContentColor.current.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, LocalContentColor.current.copy(alpha = 0.28f)),
+                                ) {
+                                    Text(
+                                        cap,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                    )
+                                }
                             }
                         }
+                    }
+                }
+                if (extra.isEmpty()) {
+                    Header()
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Header()
+                        Text(
+                            extra,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalContentColor.current.copy(alpha = 0.78f),
+                            modifier = Modifier.widthIn(max = 280.dp),
+                        )
                     }
                 }
             }

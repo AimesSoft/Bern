@@ -188,11 +188,13 @@ impl Generator<'_> {
         self.children(
             out,
             &format!(
-                "b::Tooltip(p, c, b::TooltipProps {{ content: {}, keys: {}, bound_keys: {}, placement: {} }}, ",
+                "b::Tooltip(p, c, b::TooltipProps {{ content: {}, keys: {}, bound_keys: {}, placement: {}, detail: {}, detail_delay: {} }}, ",
                 some(self.text_prop(element, "content")),
                 Self::keyword(element, "keys"),
                 some(self.bound_keys(element, "keys")),
                 Self::keyword(element, "placement"),
+                some(self.text_prop(element, "detail")),
+                Self::number(element, "detail_delay"),
             ),
             &element.children,
             ");",
