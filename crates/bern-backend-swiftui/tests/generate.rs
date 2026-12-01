@@ -4238,6 +4238,11 @@ pub fn app(app: tooltip_demo::Client, windows: AppWindows) -> impl View {
         generated.contains("keys: \"cmd+b\""),
         "expected shortcut keys on Tooltip:\n{generated}"
     );
+    assert!(
+        generated.contains(".toggleStyle(BernButtonToggleStyle())")
+            && !generated.contains(".toggleStyle(.button)"),
+        "button-style Switch should use BernButtonToggleStyle:\n{generated}"
+    );
     for expected in [
         "var bernHasTooltip: Bool",
         "func bernDefaultTooltip(_ text: String)",
@@ -4247,6 +4252,10 @@ pub fn app(app: tooltip_demo::Client, windows: AppWindows) -> impl View {
         "addToolTip(rect, owner: self, userData: nil)",
         ".environment(\\.bernHasTooltip, true)",
         ".accessibilityHint(Text(verbatim: shown))",
+        "var bernOnAccent: Color?",
+        "var bernForeground: Color?",
+        "struct BernTintModifier: ViewModifier",
+        "struct BernButtonToggleStyle: ToggleStyle",
     ] {
         assert!(
             style_swift.contains(expected),

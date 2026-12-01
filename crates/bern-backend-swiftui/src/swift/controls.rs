@@ -868,7 +868,7 @@ impl Generator<'_> {
                     ));
                 } else if self.platform != Platform::Tvos {
                     // tvOS's toggles are buttons already.
-                    out.line(".toggleStyle(.button)");
+                    out.line(".toggleStyle(BernButtonToggleStyle())");
                 }
                 out.line(format!(".bernDefaultTooltip({label})"));
             }
