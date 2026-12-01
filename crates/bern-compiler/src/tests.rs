@@ -5919,6 +5919,14 @@ fn m2_controls_and_dynamic_picker_validation() {
             Tooltip(content: tr! { "en" => "Tip", "ja" => "Tip" }) {
                 Button(id: btn, label: tr! { "en" => "Go", "ja" => "Go" }) => app.add(1)
             }
+            Tooltip(
+                content: tr! { "en" => "Progressive", "ja" => "Progressive" },
+                keys: "cmd+k",
+                detail: tr! { "en" => "Detailed description", "ja" => "詳細な説明" },
+                detail_delay: 350,
+            ) {
+                Button(id: btn_detail, label: tr! { "en" => "Inspect", "ja" => "Inspect" }) => app.add(1)
+            }
             Banner(
                 id: notice,
                 severity: warning,
@@ -5968,6 +5976,16 @@ fn m2_controls_and_dynamic_picker_validation() {
 
     let msg = errors(r#"Tooltip(content: tr! { "en" => "Tip", "ja" => "Tip" }) { }"#);
     assert!(msg.contains("one child"), "{msg}");
+
+    let msg = errors(
+        r#"Tooltip(content: tr! { "en" => "Tip", "ja" => "Tip" }, detail: tr! { "en" => "Only en" }) { Button(id: b, label: tr! { "en" => "Go", "ja" => "Go" }) => app.add(1) }"#,
+    );
+    assert!(msg.contains("ja"), "{msg}");
+
+    let msg = errors(
+        r#"Tooltip(content: tr! { "en" => "Tip", "ja" => "Tip" }, detail: tr! { "en" => "Detail", "ja" => "詳細" }, detail_delay: -10) { Button(id: b, label: tr! { "en" => "Go", "ja" => "Go" }) => app.add(1) }"#,
+    );
+    assert!(msg.contains("detail_delay"), "{msg}");
 
     let msg = errors(
         r#"Disclosure(id: d, label: tr! { "en" => "D", "ja" => "D" }, open: app.count > 0) { Text(content: app.title) }"#,

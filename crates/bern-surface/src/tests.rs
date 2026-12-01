@@ -215,6 +215,7 @@ fn sample_node(kind: ControlKind) -> SurfaceNode {
         ControlKind::Tooltip => controls::tooltip(controls::TooltipSpec {
             content: "Play".into(),
             keys: Some("Space".into()),
+            detail: None,
         }),
         ControlKind::Toast => controls::toast(controls::ToastSpec {
             content: "Saved".into(),

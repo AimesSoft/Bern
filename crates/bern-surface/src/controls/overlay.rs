@@ -484,9 +484,116 @@ pub fn bottom_sheet(spec: BottomSheetSpec) -> SurfaceNode {
 pub struct TooltipSpec {
     pub content: String,
     pub keys: Option<String>,
+    pub detail: Option<String>,
 }
 
 pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
+    let detail = spec.detail.filter(|d| !d.trim().is_empty());
+    let keys = spec.keys.filter(|k| !k.is_empty());
+    let keycap = |keys: String| {
+        BoxNode::new("bern-tooltip-kbd")
+            .with_layout(Layout {
+                direction: Axis::Horizontal,
+                align: Align::Center,
+                padding: Edges::xy(5.0, 1.0),
+                ..Layout::default()
+            })
+            .with_style(VisualStyle {
+                background: Some(ColorValue::Role("control.surface")),
+                foreground: Some(ColorValue::Role("text.secondary")),
+                border: Some(Border::all(1.0, ColorValue::Role("control.surface.border"))),
+                corners: Some(Corners::all(4.0)),
+                ..VisualStyle::default()
+            })
+            .child(SurfaceNode::Text(TextNode {
+                content: keys,
+                typography: Typography {
+                    size: 11.0,
+                    line_height: Some(14.0),
+                    weight: 500,
+                    ..Typography::default()
+                },
+                color: ColorValue::Role("text.secondary"),
+                lines: Some(1),
+                truncate: false,
+                selectable: false,
+            }))
+            .into_node()
+    };
+    let bubble_style = VisualStyle {
+        background: Some(ColorValue::Role("popup.surface")),
+        foreground: Some(ColorValue::Role("text.primary")),
+        border: Some(Border::all(1.0, ColorValue::Role("popup.border"))),
+        corners: Some(Corners::all(6.0)),
+        shadows: vec![Shadow::drop(6.0, 20.0, ColorValue::Role("scrim"))],
+        backdrop_blur: Some(BackdropBlur::TOOLTIP),
+        typography: Some(Typography {
+            size: 12.0,
+            line_height: Some(16.0),
+            weight: 400,
+            ..Typography::default()
+        }),
+        ..VisualStyle::default()
+    };
+    if let Some(detail) = detail {
+        let mut header = BoxNode::new("bern-tooltip-header")
+            .with_layout(Layout {
+                direction: Axis::Horizontal,
+                align: Align::Center,
+                gap: 6.0,
+                ..Layout::default()
+            })
+            .child(SurfaceNode::Text(TextNode {
+                content: spec.content,
+                typography: Typography {
+                    size: 12.0,
+                    line_height: Some(16.0),
+                    weight: 500,
+                    ..Typography::default()
+                },
+                color: ColorValue::Role("text.primary"),
+                lines: Some(1),
+                truncate: false,
+                selectable: false,
+            }));
+        if let Some(keys) = keys {
+            header = header.child(keycap(keys));
+        }
+        return BoxNode::new("bern-tooltip")
+            .with_role(AriaRole::Tooltip)
+            .with_layout(Layout {
+                direction: Axis::Vertical,
+                align: Align::Start,
+                gap: 4.0,
+                padding: Edges::xy(9.0, 6.0),
+                max_width: Some(Length::Px(280.0)),
+                ..Layout::default()
+            })
+            .with_style(bubble_style)
+            .child(header.into_node())
+            .child(
+                BoxNode::new("bern-tooltip-detail")
+                    .with_layout(Layout {
+                        max_width: Some(Length::Px(280.0)),
+                        ..Layout::default()
+                    })
+                    .child(SurfaceNode::Text(TextNode {
+                        content: detail,
+                        typography: Typography {
+                            size: 11.5,
+                            line_height: Some(15.0),
+                            weight: 400,
+                            ..Typography::default()
+                        },
+                        color: ColorValue::Role("text.secondary"),
+                        lines: None,
+                        truncate: false,
+                        selectable: false,
+                    }))
+                    .into_node(),
+            )
+            .into_node();
+    }
     let mut node = BoxNode::new("bern-tooltip")
         .with_role(AriaRole::Tooltip)
         .with_layout(Layout {
@@ -496,21 +603,7 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
             padding: Edges::xy(8.0, 4.0),
             ..Layout::default()
         })
-        .with_style(VisualStyle {
-            background: Some(ColorValue::Role("popup.surface")),
-            foreground: Some(ColorValue::Role("text.primary")),
-            border: Some(Border::all(1.0, ColorValue::Role("popup.border"))),
-            corners: Some(Corners::all(6.0)),
-            shadows: vec![Shadow::drop(6.0, 20.0, ColorValue::Role("scrim"))],
-            backdrop_blur: Some(BackdropBlur::TOOLTIP),
-            typography: Some(Typography {
-                size: 12.0,
-                line_height: Some(16.0),
-                weight: 400,
-                ..Typography::default()
-            }),
-            ..VisualStyle::default()
-        })
+        .with_style(bubble_style)
         .child(SurfaceNode::Text(TextNode {
             content: spec.content,
             typography: Typography {
@@ -524,37 +617,8 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
             truncate: false,
             selectable: false,
         }));
-    if let Some(keys) = spec.keys.filter(|k| !k.is_empty()) {
-        node = node.child(
-            BoxNode::new("bern-tooltip-kbd")
-                .with_layout(Layout {
-                    direction: Axis::Horizontal,
-                    align: Align::Center,
-                    padding: Edges::xy(5.0, 1.0),
-                    ..Layout::default()
-                })
-                .with_style(VisualStyle {
-                    background: Some(ColorValue::Role("control.surface")),
-                    foreground: Some(ColorValue::Role("text.secondary")),
-                    border: Some(Border::all(1.0, ColorValue::Role("control.surface.border"))),
-                    corners: Some(Corners::all(4.0)),
-                    ..VisualStyle::default()
-                })
-                .child(SurfaceNode::Text(TextNode {
-                    content: keys,
-                    typography: Typography {
-                        size: 11.0,
-                        line_height: Some(14.0),
-                        weight: 500,
-                        ..Typography::default()
-                    },
-                    color: ColorValue::Role("text.secondary"),
-                    lines: Some(1),
-                    truncate: false,
-                    selectable: false,
-                }))
-                .into_node(),
-        );
+    if let Some(keys) = keys {
+        node = node.child(keycap(keys));
     }
     node.into_node()
 }

@@ -349,6 +349,8 @@ impl Generator<'_> {
             ("keys", Self::keyword(element, "keys")),
             ("boundKeys", self.shortcut_keys(element, "keys")),
             ("placement", Self::keyword(element, "placement")),
+            ("detail", self.text_prop(element, "detail")),
+            ("detailDelay", Self::number(element, "detail_delay")),
         ])
         .replacen('{', "B::TooltipProps{", 1);
         self.call(

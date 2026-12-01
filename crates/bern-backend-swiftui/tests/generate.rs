@@ -4512,3 +4512,175 @@ fn runtime_handles_local_http_platform_requests() {
         );
     }
 }
+
+#[test]
+fn tooltip_progressive_detail_generates_and_compiles() {
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!(
+        "bern-swiftui-tooltip-detail-{}",
+        std::process::id()
+    ));
+    let output = std::env::temp_dir().join(format!(
+        "bern-swiftui-tooltip-detail-out-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+
+    let protocol = r#"
+#[bern::protocol(namespace = "tooltip_detail", version = 1)]
+pub mod tooltip_detail {
+    #[state]
+    pub struct State {
+        pub active: bool,
+    }
+    #[commands]
+    pub trait Commands {
+        fn toggle(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use tooltip_detail_protocol::tooltip_detail;
+
+#[component]
+pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Tooltip Detail" }, initial: open) {
+                Column(gap: 8) {
+                    Tooltip(content: tr! { "en" => "Plain tip" }, keys: "cmd+p") {
+                        IconButton(id: plain_btn, icon: "paintbrush", label: tr! { "en" => "Plain" }) => app.toggle()
+                    }
+                    Tooltip(
+                        content: tr! { "en" => "Brush" },
+                        keys: "b",
+                        placement: below,
+                        detail: tr! { "en" => "Paint smooth strokes along the pointer path." },
+                        detail_delay: 400,
+                    ) {
+                        IconButton(id: detail_btn, icon: "pencil", label: tr! { "en" => "Brush" }) => app.toggle()
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("tooltip-detail-protocol", protocol),
+        ("tooltip-detail-ui", ui),
+        ("tooltip-detail-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"tooltip_detail\"\nbundle_id = \"dev.bern.tooltipdetail\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Tooltip Detail\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"tooltip-detail-protocol\"\nsource = \"tooltip-detail-protocol/src/lib.rs\"\n[engine]\npackage = \"tooltip-detail-core\"\ntype = \"tooltip_detail_core::Engine\"\n[ui]\npackage = \"tooltip-detail-ui\"\nsources = [\"tooltip-detail-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\n",
+    )
+    .unwrap();
+
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let target = config.targets[0].clone();
+    let problems = SwiftUiMacos.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
+    for file in &files {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &file.contents).unwrap();
+    }
+
+    let sources = output.join("Sources");
+    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let style_swift = std::fs::read_to_string(sources.join("BernStyle.swift")).unwrap();
+
+    assert!(
+        generated.contains("keys: \"cmd+p\")"),
+        "plain tooltip without detail should keep its signature:\n{generated}"
+    );
+    assert!(
+        generated.contains("placement: \"below\", detail: ")
+            && generated.contains("detailDelay: 400"),
+        "progressive tooltip should emit placement, detail, and detailDelay:\n{generated}"
+    );
+    for expected in [
+        "private final class BernMacProgressiveTooltipPanel: NSPanel",
+        "override var canBecomeKey: Bool { false }",
+        "panel.ignoresMouseEvents = true",
+        "effect.material = .toolTip",
+        "private final class BernMacProgressiveTooltipView: NSView",
+        "NSEvent.addLocalMonitorForEvents",
+        "panel.orderFront(nil)",
+    ] {
+        assert!(
+            style_swift.contains(expected),
+            "BernStyle.swift lacks `{expected}`"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("xcrun");
+        cmd.args([
+            "swiftc",
+            "-typecheck",
+            "-swift-version",
+            "6",
+            "-parse-as-library",
+        ])
+        .arg("-target")
+        .arg(format!("arm64-apple-macos{MINIMUM_MACOS}"))
+        .arg("-module-cache-path")
+        .arg(cache::module_cache(&root))
+        .arg("-import-objc-header")
+        .arg(sources.join("bern.h"))
+        .arg(sources.join("BernRuntime.swift"))
+        .arg(sources.join("BernMedia.swift"))
+        .arg(sources.join("BernStyle.swift"))
+        .arg(sources.join("BernAppKit.swift"))
+        .arg(sources.join("BernGenerated.swift"));
+        let result = cmd.output().unwrap();
+        assert!(
+            result.status.success(),
+            "swiftc rejected generated progressive tooltip code:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+}

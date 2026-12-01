@@ -4015,6 +4015,10 @@ struct TooltipProps {
     Str boundKeys;
     /// `placement`: `above` or `below` the child; else where Windows puts it.
     char const* placement = nullptr;
+    /// `detail`: secondary description revealed after `detailDelay` ms.
+    Str detail;
+    /// `detailDelay`: delay in milliseconds before expanding `detail`.
+    double detailDelay = 500.0;
 };
 
 /// Each key of the shortcut `keys` in a cap of its own, as keyboards
@@ -4074,10 +4078,11 @@ inline xaml::UIElement TooltipContent(winrt::hstring const& text, char const* ke
 
 /// `Tooltip`: attaches a native tip to its single child without extra
 /// wrapper panels: its text, the key caps of `keys` after it, `placement`
-/// above or below the child.
+/// above or below the child, and optional progressive `detail`.
 inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build const& children) {
     if (!p.region) return children(p, ctx);
     auto text = Bound(ctx, props.content);
+    auto detail = Bound(ctx, props.detail);
     auto before = p.region->items.size();
     children(p, text ? ctx.WithTooltip() : ctx);
     if (!text) return;
@@ -4085,27 +4090,159 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
     std::string literalKeys = props.keys ? props.keys : "";
     auto boundKeys = props.boundKeys;
     bool hasKeys = !literalKeys.empty() || static_cast<bool>(boundKeys);
+    double detailDelay = props.detailDelay;
     for (auto i = before; i < p.region->items.size(); ++i) {
         if (auto const& element = p.region->items[i].element) {
             if (placement == "above") controls::ToolTipService::SetPlacement(element, controls::Primitives::PlacementMode::Top);
             else if (placement == "below") controls::ToolTipService::SetPlacement(element, controls::Primitives::PlacementMode::Bottom);
-            if (!hasKeys) {
-                Reactive::Run([element, text] {
-                    controls::ToolTipService::SetToolTip(element, winrt::box_value(text()));
-                });
+            if (!detail) {
+                if (!hasKeys) {
+                    Reactive::Run([element, text] {
+                        controls::ToolTipService::SetToolTip(element, winrt::box_value(text()));
+                    });
+                } else {
+                    controls::ToolTip tip;
+                    controls::ToolTipService::SetToolTip(element, tip);
+                    Reactive::Run([tip, text, literalKeys, boundKeys, ctx] {
+                        auto label = text();
+                        std::string keys = boundKeys ? Utf8(boundKeys(ctx)) : literalKeys;
+                        if (keys.empty() || ShortcutText(keys.c_str()).empty()) {
+                            tip.Content(winrt::box_value(label));
+                        } else {
+                            tip.Content(TooltipContent(label, keys.c_str()));
+                        }
+                        xaml::Automation::AutomationProperties::SetName(tip, label);
+                    });
+                }
             } else {
                 controls::ToolTip tip;
+                tip.PlacementTarget(element);
+                if (placement == "below") tip.Placement(controls::Primitives::PlacementMode::Bottom);
+                else tip.Placement(controls::Primitives::PlacementMode::Top);
+
+                controls::StackPanel body;
+                body.Orientation(controls::Orientation::Vertical);
+                body.Spacing(4);
+
+                controls::StackPanel header;
+                header.Orientation(controls::Orientation::Horizontal);
+                header.Spacing(8);
+
+                controls::TextBlock titleBlock;
+                titleBlock.VerticalAlignment(xaml::VerticalAlignment::Center);
+                header.Children().Append(titleBlock);
+
+                controls::StackPanel keysHost;
+                keysHost.Orientation(controls::Orientation::Horizontal);
+                keysHost.VerticalAlignment(xaml::VerticalAlignment::Center);
+                keysHost.Visibility(xaml::Visibility::Collapsed);
+                header.Children().Append(keysHost);
+                body.Children().Append(header);
+
+                controls::TextBlock detailBlock;
+                detailBlock.FontSize(11);
+                if (auto style = Styles::Themed(L"TextBlock", {{L"Foreground", RoleKey("text.secondary")}})) {
+                    detailBlock.Style(style);
+                }
+                detailBlock.TextWrapping(xaml::TextWrapping::Wrap);
+                detailBlock.MaxWidth(280);
+                detailBlock.Visibility(xaml::Visibility::Collapsed);
+                body.Children().Append(detailBlock);
+
+                tip.Content(body);
                 controls::ToolTipService::SetToolTip(element, tip);
-                Reactive::Run([tip, text, literalKeys, boundKeys, ctx] {
+
+                auto hasDetailText = std::make_shared<bool>(false);
+                auto expanded = std::make_shared<bool>(false);
+                Reactive::Run([tip, titleBlock, keysHost, detailBlock, text, detail, literalKeys, boundKeys, ctx, hasDetailText, expanded] {
                     auto label = text();
+                    auto detailText = detail();
+                    titleBlock.Text(label);
+                    keysHost.Children().Clear();
                     std::string keys = boundKeys ? Utf8(boundKeys(ctx)) : literalKeys;
-                    if (keys.empty() || ShortcutText(keys.c_str()).empty()) {
-                        tip.Content(winrt::box_value(label));
+                    if (!keys.empty() && !ShortcutText(keys.c_str()).empty()) {
+                        keysHost.Children().Append(KeyCaps(keys.c_str()));
+                        keysHost.Visibility(xaml::Visibility::Visible);
                     } else {
-                        tip.Content(TooltipContent(label, keys.c_str()));
+                        keysHost.Visibility(xaml::Visibility::Collapsed);
                     }
-                    xaml::Automation::AutomationProperties::SetName(tip, label);
+                    detailBlock.Text(detailText);
+                    *hasDetailText = !detailText.empty();
+                    detailBlock.Visibility((*expanded && *hasDetailText) ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
+                    auto accessible = detailText.empty() ? label : winrt::hstring(std::wstring(label) + L"\n" + std::wstring(detailText));
+                    xaml::Automation::AutomationProperties::SetName(tip, accessible);
                 });
+
+                auto live = std::make_shared<bool>(true);
+                auto inside = std::make_shared<bool>(false);
+                auto timer = std::make_shared<dispatching::DispatcherQueueTimer>(nullptr);
+                auto token = std::make_shared<winrt::event_token>();
+                auto stopAndHide = [tip, detailBlock, timer, token, inside, expanded] {
+                    *inside = false;
+                    *expanded = false;
+                    if (*timer) {
+                        timer->Stop();
+                        if (token->value) {
+                            timer->Tick(*token);
+                            *token = {};
+                        }
+                        *timer = nullptr;
+                    }
+                    detailBlock.Visibility(xaml::Visibility::Collapsed);
+                    if (tip.IsOpen()) tip.IsOpen(false);
+                };
+                Reactive::OnCleanup([live, stopAndHide] {
+                    *live = false;
+                    stopAndHide();
+                });
+
+                using PointerHandler = xaml::Input::PointerEventHandler;
+                element.AddHandler(xaml::UIElement::PointerEnteredEvent(), winrt::box_value(PointerHandler([live, tip, detailBlock, detailDelay, hasDetailText, inside, expanded, timer, token, stopAndHide](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const&) {
+                    if (!*live || *inside) return;
+                    stopAndHide();
+                    *inside = true;
+                    if (detailDelay <= 0.0 && *hasDetailText) {
+                        *expanded = true;
+                        detailBlock.Visibility(xaml::Visibility::Visible);
+                    } else {
+                        *expanded = false;
+                        detailBlock.Visibility(xaml::Visibility::Collapsed);
+                    }
+                    tip.IsOpen(true);
+                    if (detailDelay <= 0.0 || !*hasDetailText) return;
+                    dispatching::DispatcherQueue queue{ nullptr };
+#if BERN_WINUI
+                    if (auto el = sender.try_as<xaml::UIElement>()) queue = el.DispatcherQueue();
+#endif
+                    if (!queue) queue = dispatching::DispatcherQueue::GetForCurrentThread();
+                    if (!queue) return;
+                    auto t = queue.CreateTimer();
+                    t.IsRepeating(false);
+                    auto ms = static_cast<int64_t>((std::max)(1.0, std::round(detailDelay)));
+                    t.Interval(std::chrono::milliseconds(ms));
+                    *timer = t;
+                    *token = t.Tick([live, inside, expanded, hasDetailText, detailBlock, timer, token](auto&&, auto&&) {
+                        if (*timer) {
+                            timer->Stop();
+                            if (token->value) {
+                                timer->Tick(*token);
+                                *token = {};
+                            }
+                            *timer = nullptr;
+                        }
+                        if (*live && *inside && *hasDetailText) {
+                            *expanded = true;
+                            detailBlock.Visibility(xaml::Visibility::Visible);
+                        }
+                    });
+                    t.Start();
+                })), true);
+                element.AddHandler(xaml::UIElement::PointerExitedEvent(), winrt::box_value(PointerHandler([stopAndHide](auto&&, auto&&) { stopAndHide(); })), true);
+                element.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([stopAndHide](auto&&, auto&&) { stopAndHide(); })), true);
+                element.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler([stopAndHide](auto&&, auto&&) { stopAndHide(); })), true);
+                if (auto fe = element.try_as<xaml::FrameworkElement>()) {
+                    fe.Unloaded([stopAndHide](auto&&, auto&&) { stopAndHide(); });
+                }
             }
         }
     }

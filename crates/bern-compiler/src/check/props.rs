@@ -614,6 +614,16 @@ impl Checker<'_> {
                 );
                 return None;
             }
+            if element == "Tooltip"
+                && prop_name == "detail_delay"
+                && (!value.is_finite() || value < 0.0)
+            {
+                self.error(
+                    expr.span(),
+                    "`detail_delay` must be a finite, nonnegative number of milliseconds",
+                );
+                return None;
+            }
             if prop_name == "stagger" && !(0.0..=1.0).contains(&value) {
                 self.error(
                     expr.span(),

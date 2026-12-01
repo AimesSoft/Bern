@@ -511,7 +511,7 @@ Grid(min_width: 160, gap: 16, skeleton: app.loading, skeleton_count: 6) {
 
 ## 反馈提示、折叠面板、数字输入与动态选择器
 
-- **`Tooltip(content:)`**：为单个子控件附加悬停/聚焦提示，不改变布局。`keys: app.keys.play` 在文字后面用按键框写出这个快捷键（不注册快捷键），`placement: above` / `below` 让提示出现在子控件上方或下方；`Menu(placement:)`、`PopoverButton(placement:)` 也这样决定菜单和弹出层往哪边开，例如播放器底栏要往上弹。全部六个后端均支持（SwiftUI 保持系统原生 `.help(...)` 并在提示文字后附上格式化按键文本，`PopoverButton` 通过 `arrowEdge` 控制弹出方向，`Menu` 由系统管理位置）。
+- **`Tooltip(content:)`**：为单个子控件附加悬停/聚焦提示，不改变布局。`keys: app.keys.play` 在文字后面用按键框写出这个快捷键（不注册快捷键），`placement: above` / `below` 让提示出现在子控件上方或下方；`Menu(placement:)`、`PopoverButton(placement:)` 也这样决定菜单和弹出层往哪边开，例如播放器底栏要往上弹。传入 `detail:` 时启用两段式渐进提示：指针移入立即显示 `content`（及同行右侧键帽），持续悬停 `detail_delay` 毫秒（默认 `500`）后在下方展开次要说明 `detail`，移出或点击时立即隐藏且不抢占焦点。全部六个后端均支持（不传 `detail` 时 SwiftUI 保持系统原生提示并附上格式化按键文本；传入 `detail` 时 macOS 使用无焦点原生悬浮提示面板，iOS/iPadOS 将 `content`、`keys` 与 `detail` 拼接进 `.help(...)`；`PopoverButton` 通过 `arrowEdge` 控制弹出方向，`Menu` 由系统管理位置）。
 - **应用自己的图标**：`icon:` 写一个声明了的 `.svg` 资源，例如 `icon: "icons/play.svg"`，代替 Bern 图标集里的名字。构建时把它的填充、描线和文字转成一个填充轮廓，像系统图标一样按控件的前景色画。全部六个后端均支持（功能 `app_icons`）。
 - **`Slider(axis: vertical)`** 让滑块竖着放，`min` 在下面，高度跟着容器，例如弹出层里的音量滑块。全部六个后端均支持（功能 `vertical_sliders`）。
 - **`Banner(severity:, title:, content:, icon:, dismiss_label:) { … } => dismiss`**：行内状态横幅（`info`、`success`、`warning`、`error`），使用各平台原生容器（WinUI 3 的 `InfoBar`，SwiftUI/GTK/Compose/Web/GPUI 的语义横幅），支持尾部操作按钮，绑定动作后自动显示关闭按钮。

@@ -291,6 +291,8 @@ impl Generator<'_> {
                     ("content", self.text_prop(element, "content")),
                     ("keys", self.shortcut_keys(element, "keys")),
                     ("placement", Self::keyword(element, "placement")),
+                    ("detail", self.text_prop(element, "detail")),
+                    ("detailDelay", element.number("detail_delay").map(number)),
                 ]),
             ),
             &element.children,

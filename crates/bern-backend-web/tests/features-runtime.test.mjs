@@ -4222,3 +4222,50 @@ test("bern.css semantic text styles use unitless proportional line-height so ove
     assert.equal(lineHeight, ratio, `${selectorPattern} should use unitless line-height ${ratio}`);
   }
 });
+
+test("Tooltip(detail:) shows title immediately on pointerenter, expands detail after detailDelay, and hides on leave/press", () => {
+  const { B, Element, document, timers } = runtime();
+  const root = new Element("div");
+  const ctx = { win: "main", comp: "demo" };
+  const scope = new B.Scope();
+
+  B.within(scope, () => {
+    B.Tooltip(
+      root,
+      ctx,
+      {
+        content: () => "Brush",
+        keys: () => "b",
+        placement: "below",
+        detail: () => "Paint smooth strokes along the pointer path.",
+        detailDelay: 400,
+      },
+      (p) => {
+        p.append(new Element("button"));
+      },
+    );
+  });
+
+  const btn = root.children[0];
+  assert.equal(btn.dataset.bernTooltip, "Brush");
+  assert.equal(btn.dataset.bernTooltipDetail, "Paint smooth strokes along the pointer path.");
+
+  btn.dispatch("pointerenter", {});
+  const tip = document.body.children.find((n) => n.attributes?.role === "tooltip");
+  assert.ok(tip, "expected progressive tooltip popover in document.body");
+  assert.equal(tip.classes.has("bern-tooltip-progressive"), true);
+  const detailNode = tip.children[1];
+  assert.equal(detailNode.hidden, true, "detail should stay collapsed at 0ms");
+
+  // Fire scheduled timer to expand detail.
+  const pending = timers.filter((t) => !t.cancelled);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].delay, 400);
+  pending[0].callback();
+  assert.equal(detailNode.hidden, false, "detail should expand after detailDelay");
+
+  // Pressing pointer hides and collapses detail immediately.
+  btn.dispatch("pointerdown", {});
+  assert.equal(detailNode.hidden, true);
+  scope.dispose();
+});

@@ -2288,6 +2288,31 @@ textarea.bern-field {
   font-weight: 500;
 }
 
+.bern-tooltip-progressive {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 6px 9px;
+  white-space: normal;
+  max-width: 280px;
+}
+
+.bern-tooltip-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.bern-tooltip-detail {
+  color: var(--bern-text-secondary);
+  font-size: calc(11px + var(--bern-text-up));
+  line-height: 1.35;
+  white-space: normal;
+  word-break: break-word;
+}
+
 button.bern-menu-item {
   width: 100%;
   justify-content: flex-start;

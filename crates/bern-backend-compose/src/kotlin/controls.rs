@@ -567,7 +567,17 @@ impl Generator<'_> {
             .keyword("placement")
             .map(|place| format!(", placement = {}", string(place)))
             .unwrap_or_default();
-        out.open(format!("BernTooltip({content}{keys}{placement}) {{"));
+        let detail = self
+            .text_prop(element, "detail")
+            .map(|detail| format!(", detail = {detail}"))
+            .unwrap_or_default();
+        let detail_delay = element
+            .number("detail_delay")
+            .map(|ms| format!(", detailDelay = {}", double(ms)))
+            .unwrap_or_default();
+        out.open(format!(
+            "BernTooltip({content}{keys}{placement}{detail}{detail_delay}) {{"
+        ));
         self.nodes(out, &element.children, ctx);
         out.close("}");
     }
