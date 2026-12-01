@@ -1204,11 +1204,7 @@ fn decode_instance(bytes: &[u8]) -> Result<Instance, Failure> {
 /// standard window carries the window-hosted menu bar; secondary, dialog,
 /// utility, and settings windows do not.
 fn window_has_menu_bar(app: &crate::AppDef, def: &crate::WindowDef) -> bool {
-    app.menu_bar.is_some()
-        && def.id == app.primary
-        && !def.dialog
-        && !def.utility
-        && !def.settings
+    app.menu_bar.is_some() && def.id == app.primary && !def.dialog && !def.utility && !def.settings
 }
 
 /// Open a window of `kind`, or show the one already open. Returns the
