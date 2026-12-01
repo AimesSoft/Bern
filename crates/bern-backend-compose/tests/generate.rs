@@ -1813,6 +1813,7 @@ fn touch_gestures_extract_actions_instead_of_rendering_them() {
     let code = bern_backend_compose::Generator::new(app).generate("test.touch", 0);
     assert!(code.contains("BernSwipe("), "{code}");
     assert!(code.contains("300.0"), "{code}");
+    assert!(code.contains("track = false"), "{code}");
     assert!(code.contains("continuous = true"), "{code}");
     assert!(
         code.contains("onActive = { session_Touch.active = it }"),

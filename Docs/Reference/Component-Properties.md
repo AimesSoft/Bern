@@ -117,7 +117,7 @@ Fixed enums list the allowed keywords directly. The table does not repeat every 
 | `Inspector` | **`presented: BoolField`**<br>`width: Number` | May contain children; no action |
 | `Toast` | **`content: DisplayText`**<br>`icon: Icon`<br>`key: KeyValue`<br>`duration: Number` | No children; no action |
 | `Pinch` | **`id: Id`**<br>**`label: DisplayText`**<br>**`value: NumberField`**<br>**`min: Number`**<br>**`max: Number`**<br>`feature: Feature` | Exactly one child; action optional |
-| `Swipe` | **`id: Id`**<br>**`label: DisplayText`**<br>**`value: NumberField`**<br>**`min: Number`**<br>**`max: Number`**<br>`axis: vertical / horizontal`<br>`distance: Number`<br>`continuous: Flag`<br>`active: BoolField`<br>`feature: Feature` | Exactly one visual child plus an optional `OnCommit`; action optional |
+| `Swipe` | **`id: Id`**<br>**`label: DisplayText`**<br>**`value: NumberField`**<br>**`min: Number`**<br>**`max: Number`**<br>`axis: vertical / horizontal`<br>`distance: Number`<br>`track: Flag`<br>`continuous: Flag`<br>`active: BoolField`<br>`feature: Feature` | Exactly one visual child plus an optional `OnCommit`; action optional |
 | `OnCommit` | None | No children; must bind an action; directly inside ["Swipe"], at most one; runs once after its `Swipe` finishes, never on cancel |
 | `ScreenBrightness` | **`value: NumberField`**<br>**`available: BoolField`** | No children; no action; scoped host brightness override while mounted (0..1); `available` reports whether the host supports it |
 | `Drop` | **`id: Id`**<br>**`label: DisplayText`**<br>**`value: FileField`**<br>`files: FileKinds`<br>`over: BoolField`<br>`opens: Flag`<br>`feature: Feature` | Exactly one child; must bind an action |

@@ -54,6 +54,10 @@ pub fn app(app: lines::Client, windows: AppWindows, #[session] draft: Draft) -> 
                         } => draft.active.set(false)
                         OnCommit => app.wave()
                     } => app.wave()
+                    Swipe(id: seek, label: tr! { "en" => "Seek" }, value: draft.amount, min: 0, max: 100, axis: horizontal, track: true, continuous: true, active: draft.active) {
+                        Canvas(width: 200, height: 24)
+                        OnCommit => app.wave()
+                    } => app.wave()
                     if window.touch { Text(content: tr! { "en" => "Touch" }) }
                 }
             }
@@ -189,7 +193,7 @@ fn touch_gestures_compile_for_both_ios_frontends() {
 fn swipe_commit_and_scoped_brightness_preserve_observer_order_and_ownership() {
     use std::process::Command;
     let style = include_str!("../templates/BernStyle.swift");
-    let start = style.find("@MainActor\nfunc bernCommitSwipe(").unwrap();
+    let start = style.find("func bernSwipeTrackValue(").unwrap();
     let end = start + style[start..].find("\n/// One step").unwrap();
     let output = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -211,6 +215,12 @@ fn swipe_commit_and_scoped_brightness_preserve_observer_order_and_ownership() {
         var active = true
         var seen: [Double] = []
         var order: [String] = []
+        precondition(abs(bernSwipeTrackValue(x: 50, y: 10, width: 200, height: 40, vertical: false, rtl: false, range: 0...100) - 25) < 1e-9)
+        precondition(abs(bernSwipeTrackValue(x: 50, y: 10, width: 200, height: 40, vertical: false, rtl: true, range: 0...100) - 75) < 1e-9)
+        precondition(abs(bernSwipeTrackValue(x: 50, y: 10, width: 200, height: 40, vertical: true, rtl: false, range: 0...100) - 75) < 1e-9)
+        precondition(bernSwipeTrackValue(x: -20, y: 100, width: 200, height: 40, vertical: false, rtl: false, range: 10...20) == 10)
+        precondition(bernSwipeTrackValue(x: 300, y: -10, width: 200, height: 40, vertical: false, rtl: false, range: 10...20) == 20)
+        precondition(bernSwipeTrackValue(x: 50, y: 10, width: 0, height: 0, vertical: false, rtl: false, range: 10...20) == 10)
         bernCommitSwipe(update: {
             value = 0.8
             order.append("update")

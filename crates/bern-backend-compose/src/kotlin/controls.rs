@@ -1170,9 +1170,10 @@ impl Generator<'_> {
             ));
         } else {
             out.open(format!(
-                "BernSwipe({label}, {field}, {{ {field} = it }}, {min}, {max}, {}, {}, {{ {action} }}, continuous = {}, onActive = {active}, onCommit = {{ {on_commit} }}) {{",
+                "BernSwipe({label}, {field}, {{ {field} = it }}, {min}, {max}, {}, {}, {{ {action} }}, track = {}, continuous = {}, onActive = {active}, onCommit = {{ {on_commit} }}) {{",
                 element.keyword("axis") == Some("horizontal"),
                 double(element.number("distance").unwrap_or(300.0)),
+                element.keyword("track") == Some("true"),
                 element.keyword("continuous") == Some("true")
             ));
         }

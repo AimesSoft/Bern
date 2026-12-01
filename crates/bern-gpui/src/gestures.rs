@@ -257,6 +257,7 @@ pub struct SwipeProps {
     pub max: f64,
     pub horizontal: bool,
     pub distance: f64,
+    pub track: bool,
     pub continuous: bool,
     pub active: Option<Field>,
 }
@@ -264,22 +265,70 @@ pub struct SwipeProps {
 struct SwipeState {
     down: Option<Position>,
     start: f64,
+    bounds: Option<(Position, (f64, f64))>,
+    last: Option<f64>,
     claimed: bool,
     moved: bool,
     cancelled: bool,
     touch: Option<TouchId>,
 }
 impl SwipeState {
+    fn track_value(at: Position, origin: Position, size: (f64, f64), props: SwipeProps) -> f64 {
+        let (width, height) = size;
+        let span = if props.horizontal { width } else { height };
+        let fraction = if span.is_finite() && span > 0.0 {
+            if props.horizontal {
+                ((at.0 - origin.0) / span).clamp(0.0, 1.0)
+            } else {
+                (1.0 - (at.1 - origin.1) / span).clamp(0.0, 1.0)
+            }
+        } else {
+            0.0
+        };
+        (props.min + fraction * (props.max - props.min)).clamp(props.min, props.max)
+    }
     fn begin(&mut self, at: Position, value: f64) {
         self.down = Some(at);
         self.start = value;
+        self.bounds = None;
+        self.last = None;
         self.claimed = false;
         self.moved = false;
         self.cancelled = false;
         self.touch = None;
     }
+    fn begin_track(
+        &mut self,
+        at: Position,
+        origin: Position,
+        size: (f64, f64),
+        props: SwipeProps,
+    ) -> f64 {
+        let value = Self::track_value(at, origin, size, props);
+        self.down = Some(at);
+        self.start = value;
+        self.bounds = Some((origin, size));
+        self.last = Some(value);
+        self.claimed = true;
+        self.moved = true;
+        self.cancelled = false;
+        self.touch = None;
+        value
+    }
     fn change(&mut self, at: Position, props: SwipeProps) -> Option<f64> {
         let down = self.down?;
+        if props.track {
+            let (origin, size) = self.bounds?;
+            if !self.claimed {
+                return None;
+            }
+            let value = Self::track_value(at, origin, size, props);
+            if self.last == Some(value) {
+                return None;
+            }
+            self.last = Some(value);
+            return Some(value);
+        }
         self.moved |= moved(down, at);
         let (main, cross) = if props.horizontal {
             (at.0 - down.0, at.1 - down.1)
@@ -300,6 +349,8 @@ impl SwipeState {
     }
     fn end(&mut self) -> bool {
         self.down = None;
+        self.bounds = None;
+        self.last = None;
         std::mem::take(&mut self.claimed)
     }
 }
@@ -356,6 +407,14 @@ impl SwipeBinding {
         let old = self.c.read(self.field);
         let value = crate::behaviors::like(&old, value);
         if old != value && self.c.write(self.field, value) && self.props.continuous {
+            self.action();
+        }
+    }
+    fn preview_initial(&self, value: f64) {
+        let old = self.c.read(self.field);
+        let value = crate::behaviors::like(&old, value);
+        let _ = self.c.write(self.field, value);
+        if self.props.continuous {
             self.action();
         }
     }
@@ -427,10 +486,12 @@ impl RenderOnce for Swipe {
         let enabled = binding.c.enabled();
         let listeners = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |_, hitbox, window, _| {
+            move |bounds, hitbox, window, _| {
                 if !enabled {
                     return;
                 }
+                let origin = (f64::from(bounds.origin.x), f64::from(bounds.origin.y));
+                let size = (f64::from(bounds.size.width), f64::from(bounds.size.height));
                 let touch_state = state.clone();
                 let touch_binding = binding.clone();
                 let touch_hitbox = hitbox.clone();
@@ -440,6 +501,24 @@ impl RenderOnce for Swipe {
                     }
                     if event.phase == TouchPhase::Started {
                         if touch_state.borrow().touch.is_none() && touch_hitbox.is_hovered(window) {
+                            if touch_binding.props.track {
+                                let v0 = {
+                                    let mut drag = touch_state.borrow_mut();
+                                    let value = drag.begin_track(
+                                        position(event.position),
+                                        origin,
+                                        size,
+                                        touch_binding.props,
+                                    );
+                                    drag.touch = Some(event.id);
+                                    value
+                                };
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                touch_binding.active(true);
+                                touch_binding.preview_initial(v0);
+                                return;
+                            }
                             let mut drag = touch_state.borrow_mut();
                             drag.begin(
                                 position(event.position),
@@ -504,7 +583,7 @@ impl RenderOnce for Swipe {
                     binding.clone(),
                     binding.clone(),
                 );
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                         return;
                     }
@@ -513,10 +592,22 @@ impl RenderOnce for Swipe {
                     }
                     down.borrow_mut().cancelled = false;
                     if hitbox.is_hovered(window) {
-                        down.borrow_mut().begin(
-                            position(event.position),
-                            crate::value::as_f64(&on_down.c.read(on_down.field)),
-                        );
+                        if on_down.props.track {
+                            let v0 = down.borrow_mut().begin_track(
+                                position(event.position),
+                                origin,
+                                size,
+                                on_down.props,
+                            );
+                            cx.stop_propagation();
+                            on_down.active(true);
+                            on_down.preview_initial(v0);
+                        } else {
+                            down.borrow_mut().begin(
+                                position(event.position),
+                                crate::value::as_f64(&on_down.c.read(on_down.field)),
+                            );
+                        }
                     }
                 });
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -652,6 +743,7 @@ mod tests {
             max: 100.0,
             distance: 300.0,
             horizontal: false,
+            track: false,
             continuous: false,
             active: None,
         }
@@ -714,6 +806,34 @@ mod tests {
         assert_eq!(drag.change((100.0, 0.0), props()), None);
         drag.begin((0.0, 0.0), 70.0);
         assert!(!drag.end(), "an unrecognized touch never commits");
+    }
+    #[test]
+    fn swipe_track_claims_on_press_maps_bounds_and_commits_pure_clicks() {
+        let horizontal = SwipeProps {
+            horizontal: true,
+            track: true,
+            ..props()
+        };
+        let vertical = SwipeProps {
+            horizontal: false,
+            track: true,
+            ..props()
+        };
+        let mut drag = SwipeState::default();
+        let v0 = drag.begin_track((60.0, 20.0), (10.0, 10.0), (200.0, 40.0), horizontal);
+        assert!((v0 - 25.0).abs() < 1e-9);
+        assert!(drag.claimed);
+        // Pure click without movement still ends as claimed.
+        assert!(drag.end());
+        assert!(!drag.end());
+
+        let v1 = drag.begin_track((60.0, 20.0), (10.0, 10.0), (200.0, 40.0), vertical);
+        assert!((v1 - 75.0).abs() < 1e-9);
+        assert_eq!(drag.change((60.0, 50.0), vertical), Some(0.0));
+        assert_eq!(drag.change((60.0, -40.0), vertical), Some(100.0));
+        assert_eq!(drag.change((60.0, -80.0), vertical), None);
+        assert!(drag.cancel());
+        assert!(!drag.end());
     }
     #[test]
     fn commit_policy_keeps_continuous_end_separate_from_direct_edits() {

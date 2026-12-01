@@ -919,6 +919,10 @@ impl Generator<'_> {
             ("axis", Self::keyword(element, "axis")),
             ("distance", element.number("distance").map(number)),
             (
+                "track",
+                (element.keyword("track") == Some("true")).then(|| "true".into()),
+            ),
+            (
                 "continuous",
                 (element.keyword("continuous") == Some("true")).then(|| "true".into()),
             ),

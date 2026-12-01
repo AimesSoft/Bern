@@ -762,19 +762,50 @@ final class BernCloseGuard: NSObject, NSWindowDelegate {
 /// too. Apply before window updates so controls added after launch are covered.
 @MainActor
 enum BernFocusAppearance {
-    private static var observer: NSObjectProtocol?
+    private static var observers: [NSObjectProtocol] = []
+    private static let seenWindows = NSHashTable<NSWindow>.weakObjects()
 
     static func install() {
-        guard observer == nil else { return }
-        observer = NotificationCenter.default.addObserver(
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        // Sweep each window's NSView hierarchy once when it first becomes visible;
+        // on steady-state updates only check its active firstResponder in O(1).
+        observers.append(center.addObserver(
             forName: NSApplication.willUpdateNotification, object: nil, queue: .main
         ) { _ in
             MainActor.assumeIsolated {
                 for window in NSApplication.shared.windows where window.isVisible {
-                    apply(to: window)
+                    if !seenWindows.contains(window) {
+                        seenWindows.add(window)
+                        apply(to: window)
+                    } else {
+                        suppressResponder(in: window)
+                    }
                 }
             }
-        }
+        })
+        observers.append(center.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { note in
+            nonisolated(unsafe) let window = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                guard let window else { return }
+                if !seenWindows.contains(window) {
+                    seenWindows.add(window)
+                    apply(to: window)
+                } else {
+                    suppressResponder(in: window)
+                }
+            }
+        })
+        observers.append(center.addObserver(
+            forName: NSWindow.willCloseNotification, object: nil, queue: .main
+        ) { note in
+            nonisolated(unsafe) let window = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                if let window { seenWindows.remove(window) }
+            }
+        })
     }
 
     static func apply(to window: NSWindow) {
@@ -782,11 +813,26 @@ enum BernFocusAppearance {
         suppress(in: root)
     }
 
-    private static func suppress(in view: NSView) {
+    private static func suppressResponder(in window: NSWindow) {
+        guard let responder = window.firstResponder as? NSView else { return }
+        suppressSingle(responder)
+        if let text = responder as? NSText, let delegateView = text.delegate as? NSView {
+            suppressSingle(delegateView)
+        }
+        if let superview = responder.superview {
+            suppressSingle(superview)
+        }
+    }
+
+    private static func suppressSingle(_ view: NSView) {
         if view.focusRingType != .none { view.focusRingType = .none }
         if let cell = (view as? NSControl)?.cell, cell.focusRingType != .none {
             cell.focusRingType = .none
         }
+    }
+
+    private static func suppress(in view: NSView) {
+        suppressSingle(view)
         for child in view.subviews { suppress(in: child) }
     }
 }
@@ -2323,6 +2369,308 @@ struct BernPopoverWindowAppearance: NSViewRepresentable {
         func apply() {
             guard let window, window.className.contains("Popover") else { return }
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        }
+    }
+}
+
+/// Native AppKit `NSPopover` bridge for macOS popovers.
+/// Keeps the system popover window, material, and arrow while avoiding
+/// SwiftUI `.popover`'s closing cooldown lock and extra state beat:
+/// - `sessionToken` guards `popoverWillClose` / `popoverDidClose` so an old
+///   popover finishing dismissal can never overwrite a newly opened one.
+/// - Reopening while a previous popover is closing immediately cancels the
+///   old close animation and presents a fresh `NSPopover`.
+/// - `appearance` is configured before `show(relativeTo:of:preferredEdge:)`
+///   to avoid post-mount `window.appearance` repaints.
+struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
+    @Binding var requested: Bool
+    let placement: String?
+    let dark: Bool
+    let background: BernColor?
+    let windowContext: BernWindowContext
+    let ownerId: UUID
+    let environment: EnvironmentValues
+    let panel: () -> Panel
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            requested: $requested,
+            placement: placement,
+            dark: dark,
+            background: background,
+            windowContext: windowContext,
+            ownerId: ownerId,
+            environment: environment,
+            panel: panel
+        )
+    }
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.onWindowAttach = { [weak coordinator = context.coordinator] anchor in
+            coordinator?.anchorDidAttach(anchor)
+        }
+        return view
+    }
+
+    func updateNSView(_ view: AnchorView, context: Context) {
+        context.coordinator.update(
+            anchor: view,
+            requested: $requested,
+            placement: placement,
+            dark: dark,
+            background: background,
+            windowContext: windowContext,
+            ownerId: ownerId,
+            environment: environment,
+            panel: panel
+        )
+    }
+
+    static func dismantleNSView(_ view: AnchorView, coordinator: Coordinator) {
+        view.onWindowAttach = nil
+        coordinator.teardown()
+    }
+
+    @MainActor final class AnchorView: NSView {
+        var onWindowAttach: ((AnchorView) -> Void)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                onWindowAttach?(self)
+            }
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject, NSPopoverDelegate {
+        private var requested: Binding<Bool>
+        private var placement: String?
+        private var dark: Bool
+        private var background: BernColor?
+        private var windowContext: BernWindowContext
+        private var ownerId: UUID
+        private var environment: EnvironmentValues
+        private var panel: () -> Panel
+
+        private weak var anchor: AnchorView?
+        private var popover: NSPopover?
+        private var hostingController: NSHostingController<AnyView>?
+        private var sessionToken: UInt64 = 0
+        private var activeToken: UInt64?
+        private var appliedDark: Bool?
+        private var isUpdatingView = false
+
+        init(
+            requested: Binding<Bool>,
+            placement: String?,
+            dark: Bool,
+            background: BernColor?,
+            windowContext: BernWindowContext,
+            ownerId: UUID,
+            environment: EnvironmentValues,
+            panel: @escaping () -> Panel
+        ) {
+            self.requested = requested
+            self.placement = placement
+            self.dark = dark
+            self.background = background
+            self.windowContext = windowContext
+            self.ownerId = ownerId
+            self.environment = environment
+            self.panel = panel
+        }
+
+        private var preferredEdge: NSRectEdge {
+            switch placement {
+            case "above": .maxY
+            case "below": .minY
+            default: .minY
+            }
+        }
+
+        private func makeRootView() -> AnyView {
+            let captured = environment
+            let fill = background
+            let view = panel()
+                .environment(\.bernDetailFooter, nil)
+                .onExitCommand { [weak self] in
+                    self?.dismiss(animated: true)
+                }
+                .background {
+                    if let fill {
+                        fill.color
+                    }
+                }
+                .transformEnvironment(\.self) { $0 = captured }
+            return AnyView(view)
+        }
+
+        func anchorDidAttach(_ anchor: AnchorView) {
+            self.anchor = anchor
+            if requested.wrappedValue && activeToken == nil {
+                show(from: anchor)
+            }
+        }
+
+        func update(
+            anchor: AnchorView,
+            requested: Binding<Bool>,
+            placement: String?,
+            dark: Bool,
+            background: BernColor?,
+            windowContext: BernWindowContext,
+            ownerId: UUID,
+            environment: EnvironmentValues,
+            panel: @escaping () -> Panel
+        ) {
+            isUpdatingView = true
+            defer { isUpdatingView = false }
+            self.anchor = anchor
+            self.requested = requested
+            self.placement = placement
+            self.dark = dark
+            self.background = background
+            self.windowContext = windowContext
+            self.ownerId = ownerId
+            self.environment = environment
+            self.panel = panel
+
+            if requested.wrappedValue {
+                if activeToken == nil {
+                    if anchor.window != nil {
+                        show(from: anchor)
+                    }
+                } else {
+                    hostingController?.rootView = makeRootView()
+                    if appliedDark != dark, let popover {
+                        popover.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                        appliedDark = dark
+                    }
+                }
+            } else if activeToken != nil {
+                dismiss(animated: true)
+            }
+        }
+
+        private func show(from anchor: AnchorView) {
+            guard anchor.window != nil else { return }
+            if windowContext.popoverOwner != ownerId {
+                windowContext.dismissPopover?()
+            }
+            if let old = popover {
+                old.delegate = nil
+                old.animates = false
+                old.close()
+                popover = nil
+                hostingController = nil
+                appliedDark = nil
+            }
+            bernHideActiveMacProgressiveTooltip()
+
+            sessionToken &+= 1
+            let token = sessionToken
+            activeToken = token
+            windowContext.popoverOwner = ownerId
+            windowContext.dismissPopover = { [weak self] in
+                self?.dismiss(animated: false)
+            }
+
+            let host = NSHostingController(rootView: makeRootView())
+            host.sizingOptions = [.preferredContentSize]
+
+            let next = NSPopover()
+            next.behavior = .transient
+            next.animates = true
+            next.delegate = self
+            next.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            next.contentViewController = host
+
+            self.hostingController = host
+            self.popover = next
+            self.appliedDark = dark
+
+            let rect = anchor.bounds.isEmpty ? NSRect(x: 0, y: 0, width: 1, height: 1) : anchor.bounds
+            next.show(relativeTo: rect, of: anchor, preferredEdge: preferredEdge)
+            if let popWindow = host.view.window {
+                BernFocusAppearance.apply(to: popWindow)
+            }
+        }
+
+        func dismiss(animated: Bool) {
+            let token = sessionToken
+            activeToken = nil
+            releaseOwner()
+            syncRequestedFalse(for: token)
+            guard let current = popover else { return }
+            if !animated {
+                current.delegate = nil
+                current.animates = false
+                current.close()
+                popover = nil
+                hostingController = nil
+                appliedDark = nil
+            } else {
+                current.close()
+            }
+        }
+
+        func teardown() {
+            activeToken = nil
+            releaseOwner()
+            if let current = popover {
+                current.delegate = nil
+                current.animates = false
+                current.close()
+            }
+            popover = nil
+            hostingController = nil
+            appliedDark = nil
+        }
+
+        private func releaseOwner() {
+            if windowContext.popoverOwner == ownerId {
+                windowContext.popoverOwner = nil
+                windowContext.dismissPopover = nil
+            }
+        }
+
+        private func syncRequestedFalse(for token: UInt64) {
+            guard sessionToken == token, requested.wrappedValue else { return }
+            if isUpdatingView {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.sessionToken == token, self.activeToken == nil,
+                          self.requested.wrappedValue else { return }
+                    self.requested.wrappedValue = false
+                }
+            } else {
+                requested.wrappedValue = false
+            }
+        }
+
+        func popoverWillClose(_ notification: Notification) {
+            guard let closing = notification.object as? NSPopover, closing === popover else { return }
+            let token = sessionToken
+            if activeToken == token {
+                activeToken = nil
+            }
+            releaseOwner()
+            syncRequestedFalse(for: token)
+        }
+
+        func popoverDidClose(_ notification: Notification) {
+            guard let closing = notification.object as? NSPopover, closing === popover else { return }
+            let token = sessionToken
+            popover = nil
+            hostingController = nil
+            appliedDark = nil
+            if activeToken == token {
+                activeToken = nil
+            }
+            releaseOwner()
+            syncRequestedFalse(for: token)
         }
     }
 }

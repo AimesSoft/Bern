@@ -80,16 +80,87 @@ impl Taps {
 pub(crate) struct Drag {
     pub moving: bool,
     tracking: bool,
+    start_pos: (f64, f64),
     from: f64,
     last: f64,
+}
+
+pub(crate) fn swipe_track_value(
+    pos: (f64, f64),
+    size: (f64, f64),
+    vertical: bool,
+    rtl: bool,
+    min: f64,
+    max: f64,
+) -> f64 {
+    let (x, y) = pos;
+    let (width, height) = size;
+    let span = if vertical { height } else { width };
+    let fraction = if span.is_finite() && span > 0.0 {
+        if vertical {
+            (1.0 - y / span).clamp(0.0, 1.0)
+        } else {
+            let raw = (x / span).clamp(0.0, 1.0);
+            if rtl { 1.0 - raw } else { raw }
+        }
+    } else {
+        0.0
+    };
+    (min + fraction * (max - min)).clamp(min, max)
 }
 
 impl Drag {
     pub fn begin(&mut self, value: f64) {
         self.tracking = true;
         self.moving = false;
+        self.start_pos = (0.0, 0.0);
         self.from = value;
         self.last = value;
+    }
+
+    pub fn begin_track(
+        &mut self,
+        start: (f64, f64),
+        size: (f64, f64),
+        vertical: bool,
+        rtl: bool,
+        min: f64,
+        max: f64,
+    ) -> f64 {
+        let value = swipe_track_value(start, size, vertical, rtl, min, max);
+        self.tracking = true;
+        self.moving = true;
+        self.start_pos = start;
+        self.from = value;
+        self.last = value;
+        value
+    }
+
+    pub fn update_track(
+        &mut self,
+        offset: (f64, f64),
+        size: (f64, f64),
+        vertical: bool,
+        rtl: bool,
+        min: f64,
+        max: f64,
+    ) -> Option<f64> {
+        if !self.tracking || !self.moving {
+            return None;
+        }
+        let value = swipe_track_value(
+            (self.start_pos.0 + offset.0, self.start_pos.1 + offset.1),
+            size,
+            vertical,
+            rtl,
+            min,
+            max,
+        );
+        if value == self.last {
+            return None;
+        }
+        self.last = value;
+        Some(value)
     }
 
     pub fn update(
@@ -446,6 +517,58 @@ mod tests {
         assert_eq!(
             d.update((0.0, -30.0), true, 8.0, 300.0, 0.0, 1.0),
             Some(0.2 + 0.1)
+        );
+        d.cancel();
+        assert!(!d.end());
+    }
+
+    #[test]
+    fn swipe_track_claims_immediately_maps_bounds_rtl_vertical_and_cancels() {
+        assert!(
+            (swipe_track_value((50.0, 10.0), (200.0, 40.0), false, false, 0.0, 100.0) - 25.0).abs()
+                < 1e-9
+        );
+        assert!(
+            (swipe_track_value((50.0, 10.0), (200.0, 40.0), false, true, 0.0, 100.0) - 75.0).abs()
+                < 1e-9
+        );
+        assert!(
+            (swipe_track_value((50.0, 10.0), (200.0, 40.0), true, false, 0.0, 100.0) - 75.0).abs()
+                < 1e-9
+        );
+        assert_eq!(
+            swipe_track_value((-50.0, 0.0), (200.0, 40.0), false, false, 10.0, 20.0),
+            10.0
+        );
+        assert_eq!(
+            swipe_track_value((250.0, 0.0), (200.0, 40.0), false, false, 10.0, 20.0),
+            20.0
+        );
+        assert_eq!(
+            swipe_track_value((50.0, 10.0), (0.0, 0.0), false, false, 10.0, 20.0),
+            10.0
+        );
+
+        let mut d = Drag::default();
+        let v0 = d.begin_track((50.0, 10.0), (200.0, 40.0), false, false, 0.0, 100.0);
+        assert!((v0 - 25.0).abs() < 1e-9 && d.moving);
+        // Pure click without drag still completes.
+        assert!(d.end());
+        assert!(!d.end());
+
+        let v1 = d.begin_track((50.0, 10.0), (200.0, 40.0), false, false, 0.0, 100.0);
+        assert!((v1 - 25.0).abs() < 1e-9);
+        assert_eq!(
+            d.update_track((50.0, 0.0), (200.0, 40.0), false, false, 0.0, 100.0),
+            Some(50.0)
+        );
+        assert_eq!(
+            d.update_track((50.0, 0.0), (200.0, 40.0), false, false, 0.0, 100.0),
+            None
+        );
+        assert_eq!(
+            d.update_track((400.0, 0.0), (200.0, 40.0), false, false, 0.0, 100.0),
+            Some(100.0)
         );
         d.cancel();
         assert!(!d.end());

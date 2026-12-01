@@ -1012,6 +1012,10 @@ impl Generator<'_> {
                     ("max", Self::number(element, "max")),
                     ("axis", Self::keyword(element, "axis")),
                     ("distance", Self::number(element, "distance")),
+                    (
+                        "track",
+                        (element.keyword("track") == Some("true")).then(|| "true".into())
+                    ),
                     ("action", self.action(element)),
                     (
                         "continuous",

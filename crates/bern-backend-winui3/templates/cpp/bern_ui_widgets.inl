@@ -1286,8 +1286,22 @@ struct SwipeDrag {
     bool down = false, moving = false, denied = false;
     uint32_t pointer = 0;
     double x = 0, y = 0, from = 0, last = 0;
+    static double TrackValue(double px, double py, double width, double height, bool vertical, double low, double high) {
+        double span = vertical ? height : width;
+        double fraction = 0.0;
+        if (span > 0.0) {
+            fraction = vertical ? (1.0 - py / span) : (px / span);
+            fraction = (std::clamp)(fraction, 0.0, 1.0);
+        }
+        return (std::clamp)(low + fraction * (high - low), low, high);
+    }
     void Begin(uint32_t id, double px, double py, double value) {
         down = true; moving = denied = false; pointer = id; x = px; y = py; from = last = value;
+    }
+    double BeginTrack(uint32_t id, double px, double py, double width, double height, bool vertical, double low, double high) {
+        double value = TrackValue(px, py, width, height, vertical, low, high);
+        down = true; moving = true; denied = false; pointer = id; x = px; y = py; from = last = value;
+        return value;
     }
     std::optional<double> Move(double px, double py, bool vertical, double threshold, double reach, double low, double high) {
         if (!down || denied) return std::nullopt;
@@ -1299,6 +1313,13 @@ struct SwipeDrag {
             moving = true;
         }
         double value = (std::clamp)(from + along / (std::max)(1.0, reach) * (high - low), low, high);
+        if (value == last) return std::nullopt;
+        last = value;
+        return value;
+    }
+    std::optional<double> MoveTrack(double px, double py, double width, double height, bool vertical, double low, double high) {
+        if (!down || !moving) return std::nullopt;
+        double value = TrackValue(px, py, width, height, vertical, low, high);
         if (value == last) return std::nullopt;
         last = value;
         return value;
@@ -3069,8 +3090,21 @@ inline void Slider(Parent const& p, Ctx const& ctx, SliderProps props) {
         if (explicitStep && *explicitStep > 0) value = low + std::round((value - low) / *explicitStep) * *explicitStep;
         return (std::clamp)(value, low, high);
     };
-    auto updating = std::make_shared<bool>(false);
-    auto dragging = std::make_shared<bool>(false);
+    struct SliderState {
+        bool updating = false;
+        bool dragging = false;
+        bool alive = true;
+        bool pendingCommit = false;
+        bool hasCommitted = false;
+        uint64_t pendingGen = 0;
+        uint64_t awaitingGen = 0;
+        double latest = 0.0;
+        std::optional<double> lastSubmitted;
+        std::optional<double> awaitingValue;
+        std::chrono::steady_clock::time_point lastCommitAt{};
+        std::chrono::steady_clock::time_point awaitingUntil{};
+    };
+    auto state = std::make_shared<SliderState>();
     auto field = props.field;
     auto current = props.current;
     auto change = props.change;
@@ -3085,26 +3119,116 @@ inline void Slider(Parent const& p, Ctx const& ctx, SliderProps props) {
             change(ctx, Value::Float(value));
         }
     };
-    Reactive::Run([slider, read, updating, dragging] {
+    auto submit = [state, give](double value, bool force) {
+        if (!state->alive) return;
+        if (!force && state->lastSubmitted && std::abs(*state->lastSubmitted - value) <= 1e-12) return;
+        state->lastSubmitted = value;
+        state->lastCommitAt = std::chrono::steady_clock::now();
+        state->hasCommitted = true;
+        give(value, true);
+    };
+    auto scheduleContinuous = [state, submit](double value) {
+        state->latest = value;
+        auto now = std::chrono::steady_clock::now();
+        constexpr auto kInterval = std::chrono::milliseconds(16);
+        if (!state->hasCommitted || now - state->lastCommitAt >= kInterval) {
+            ++state->pendingGen;
+            state->pendingCommit = false;
+            submit(value, false);
+        } else if (!state->pendingCommit) {
+            state->pendingCommit = true;
+            uint64_t gen = ++state->pendingGen;
+            auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(kInterval - (now - state->lastCommitAt));
+            if (wait.count() < 1) wait = std::chrono::milliseconds(1);
+            Host::After(wait, [state, gen, submit] {
+                if (!state->alive || !state->pendingCommit || state->pendingGen != gen) return;
+                state->pendingCommit = false;
+                submit(state->latest, false);
+            });
+        }
+    };
+    auto armAwait = [state, peek, weak = winrt::make_weak(slider)](double target) {
+        double currentVal = R::AsDouble(peek());
+        if (std::abs(currentVal - target) <= 1e-6) {
+            state->awaitingValue.reset();
+            ++state->awaitingGen;
+            return;
+        }
+        state->awaitingValue = target;
+        state->awaitingUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
+        uint64_t gen = ++state->awaitingGen;
+        Host::After(std::chrono::milliseconds(350), [state, gen, peek, weak] {
+            if (!state->alive || state->dragging || state->pendingCommit || state->awaitingGen != gen || !state->awaitingValue) return;
+            state->awaitingValue.reset();
+            double settled = R::AsDouble(peek());
+            state->lastSubmitted = settled;
+            if (auto slider = weak.get(); slider && std::abs(slider.Value() - settled) > 1e-12) {
+                state->updating = true;
+                slider.Value(settled);
+                state->updating = false;
+            }
+        });
+    };
+    Reactive::Run([slider, read, state] {
         double value = R::AsDouble(read());
-        if (*dragging) return;
+        if (!state->alive || state->dragging || state->pendingCommit) return;
+        if (state->awaitingValue) {
+            if (std::abs(value - *state->awaitingValue) <= 1e-6) {
+                state->awaitingValue.reset();
+                ++state->awaitingGen;
+            } else if (std::chrono::steady_clock::now() < state->awaitingUntil) {
+                return;
+            } else {
+                state->awaitingValue.reset();
+                ++state->awaitingGen;
+            }
+        }
+        state->lastSubmitted = value;
         if (std::abs(slider.Value() - value) > 1e-12) {
-            *updating = true;
+            state->updating = true;
             slider.Value(value);
-            *updating = false;
+            state->updating = false;
         }
     });
-    slider.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(xaml::Input::PointerEventHandler([dragging](auto&&, auto&&) { *dragging = true; })), true);
-    auto release = [dragging, give, weak = winrt::make_weak(slider), snap](auto&&, auto&&) {
-        if (!*dragging) return;
-        *dragging = false;
-        if (auto slider = weak.get()) give(snap(slider.Value()), true);
+    slider.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(xaml::Input::PointerEventHandler([state](auto&&, auto&&) {
+        state->dragging = true;
+        state->awaitingValue.reset();
+        ++state->awaitingGen;
+    })), true);
+    auto release = [state, submit, armAwait, weak = winrt::make_weak(slider), snap, continuous = props.continuous](auto&&, auto&&) {
+        if (!state->dragging) return;
+        state->dragging = false;
+        ++state->pendingGen;
+        state->pendingCommit = false;
+        if (auto slider = weak.get()) {
+            double finalVal = snap(slider.Value());
+            submit(finalVal, !continuous);
+            armAwait(finalVal);
+        }
     };
     slider.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(xaml::Input::PointerEventHandler(release)), true);
     slider.AddHandler(xaml::UIElement::PointerCaptureLostEvent(), winrt::box_value(xaml::Input::PointerEventHandler(release)), true);
-    slider.ValueChanged([updating, dragging, give, snap, continuous = props.continuous](auto&&, controls::Primitives::RangeBaseValueChangedEventArgs const& args) {
-        if (*updating) return;
-        give(snap(args.NewValue()), !*dragging || continuous);
+    slider.ValueChanged([state, give, submit, scheduleContinuous, armAwait, snap, continuous = props.continuous](auto&&, controls::Primitives::RangeBaseValueChangedEventArgs const& args) {
+        if (state->updating || !state->alive) return;
+        double next = snap(args.NewValue());
+        if (state->dragging) {
+            if (continuous) scheduleContinuous(next);
+            else give(next, false);
+        } else {
+            ++state->pendingGen;
+            state->pendingCommit = false;
+            submit(next, !continuous);
+            armAwait(next);
+        }
+    });
+    Reactive::OnCleanup([state, submit, continuous = props.continuous] {
+        if (continuous && state->dragging && state->pendingCommit) {
+            state->pendingCommit = false;
+            submit(state->latest, false);
+        }
+        state->alive = false;
+        ++state->pendingGen;
+        ++state->awaitingGen;
     });
     BindName(slider, text);
     if (props.hover) {

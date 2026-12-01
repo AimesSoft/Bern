@@ -2621,7 +2621,7 @@ export function Pinch(p, ctx, { id, label, field, min, max }, commit, content) {
 /// Dragging over the content along `axis` moves `field` through its range
 /// over `distance` pixels (up and right increase it); `commit` runs when
 /// the pointer lifts.
-export function Swipe(p, ctx, { id, label, field, min = 0, max = 1, axis, distance = 300, continuous = false, active, onCommit }, action, content) {
+export function Swipe(p, ctx, { id, label, field, min = 0, max = 1, axis, distance = 300, track = false, continuous = false, active, onCommit }, action, content) {
   const vertical = (axis ?? "vertical") === "vertical";
   const node = el("div", { class: `bern-gesture bern-swipe bern-swipe-${vertical ? "vertical" : "horizontal"}` });
   active?.set(false);
@@ -2665,10 +2665,26 @@ export function Swipe(p, ctx, { id, label, field, min = 0, max = 1, axis, distan
       clear(old);
     }
   };
-  const update = (event, state = drag) => {
-    const moved = vertical ? state.y - event.clientY : event.clientX - state.x;
-    const value = clamp(state.from + moved / distance * (max - min), min, max);
-    if (value !== field.peek()) {
+  const trackValue = (event) => {
+    const rect = node.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 };
+    const span = vertical ? rect.height : rect.width;
+    let fraction = 0;
+    if (span > 0) {
+      if (vertical) {
+        fraction = clamp(1 - (event.clientY - rect.top) / span, 0, 1);
+      } else {
+        const raw = clamp((event.clientX - rect.left) / span, 0, 1);
+        const dir = node.dir || globalThis.getComputedStyle?.(node)?.direction || document?.dir || "ltr";
+        fraction = dir === "rtl" ? 1 - raw : raw;
+      }
+    }
+    return clamp(min + fraction * (max - min), min, max);
+  };
+  const update = (event, state = drag, force = false) => {
+    const value = track
+      ? trackValue(event)
+      : clamp(state.from + (vertical ? state.y - event.clientY : event.clientX - state.x) / distance * (max - min), min, max);
+    if (force || value !== field.peek()) {
       field.set(value);
       if (continuous) action?.();
     }
@@ -2676,9 +2692,9 @@ export function Swipe(p, ctx, { id, label, field, min = 0, max = 1, axis, distan
   const move = (event) => {
     if (!drag || event.pointerId !== drag.pointer) return;
     if (event.defaultPrevented) { reset(); return; }
-    const primary = Math.abs(vertical ? event.clientY - drag.y : event.clientX - drag.x);
-    const cross = Math.abs(vertical ? event.clientX - drag.x : event.clientY - drag.y);
     if (!drag.moving) {
+      const primary = Math.abs(vertical ? event.clientY - drag.y : event.clientX - drag.x);
+      const cross = Math.abs(vertical ? event.clientX - drag.x : event.clientY - drag.y);
       if (Math.max(primary, cross) <= 10) return;
       // Decide once. A cross-axis intent belongs to the surrounding scroll.
       if (primary <= cross) { reset(); return; }
@@ -2701,6 +2717,17 @@ export function Swipe(p, ctx, { id, label, field, min = 0, max = 1, axis, distan
   node.addEventListener("pointerdown", (event) => {
     if (ending || event.button !== 0 || event.defaultPrevented) return;
     if (drag) { reset(); return; }
+    if (track) {
+      event.preventDefault();
+      drag = { x: event.clientX, y: event.clientY, from: field.peek(), moving: true, pointer: event.pointerId };
+      node.setPointerCapture?.(event.pointerId);
+      document.addEventListener("pointermove", move, true);
+      document.addEventListener("pointerup", end, true);
+      document.addEventListener("pointercancel", cancel, true);
+      active?.set(true);
+      update(event, drag, true);
+      return;
+    }
     drag = { x: event.clientX, y: event.clientY, from: field.peek(), moving: false, pointer: event.pointerId };
     document.addEventListener("pointermove", move, true);
     document.addEventListener("pointerup", end, true);

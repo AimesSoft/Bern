@@ -537,7 +537,7 @@ impl Generator<'_> {
         self.children(
             out,
             &format!(
-                "b::{}(p, c, b::GestureProps {{ id: {}, label: {}, field: {}, min: {}, max: {}, vertical: {}, distance: {}, continuous: {}, active: {}, on_commit: {} }}, {}, ",
+                "b::{}(p, c, b::GestureProps {{ id: {}, label: {}, field: {}, min: {}, max: {}, vertical: {}, distance: {}, track: {}, continuous: {}, active: {}, on_commit: {} }}, {}, ",
                 element.kind,
                 self.id(element),
                 some(self.text_prop(element, "label")),
@@ -547,6 +547,7 @@ impl Generator<'_> {
                 float(element.number("max").unwrap_or(1.0)),
                 element.keyword("axis") != Some("horizontal"),
                 Self::number(element, "distance"),
+                element.keyword("track") == Some("true"),
                 element.keyword("continuous") == Some("true"),
                 some(self.field(element, "active")),
                 self.child_action(element, "OnCommit"),

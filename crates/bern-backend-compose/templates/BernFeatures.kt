@@ -3642,6 +3642,30 @@ internal class BernSwipeTrack(
     }
 }
 
+internal fun bernSwipeTrackValue(
+    x: Float,
+    y: Float,
+    width: Int,
+    height: Int,
+    horizontal: Boolean,
+    rtl: Boolean,
+    min: Double,
+    max: Double,
+): Double {
+    val span = (if (horizontal) width else height).toDouble()
+    val fraction = if (span > 0.0) {
+        if (horizontal) {
+            val raw = (x.toDouble() / span).coerceIn(0.0, 1.0)
+            if (rtl) 1.0 - raw else raw
+        } else {
+            (1.0 - y.toDouble() / span).coerceIn(0.0, 1.0)
+        }
+    } else {
+        0.0
+    }
+    return (min + fraction * (max - min)).coerceIn(min, max)
+}
+
 /// Completion is one phase: callbacks read the final draft before clearing
 /// active can wake a Watch that synchronizes it from external state.
 internal fun bernCommitSwipe(update: () -> Unit, action: () -> Unit, onCommit: () -> Unit, clear: () -> Unit) {
@@ -3668,24 +3692,56 @@ fun BernSwipe(
     horizontal: Boolean,
     distance: Double,
     commit: () -> Unit,
+    track: Boolean = false,
     continuous: Boolean = false,
     onActive: (Boolean) -> Unit = {},
     onCommit: () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val accepting = bernGestureActive()
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val current by rememberUpdatedState(value)
     val change by rememberUpdatedState(onValue)
     val action by rememberUpdatedState(commit)
     val active by rememberUpdatedState(onActive)
     val finished by rememberUpdatedState(onCommit)
     DisposableEffect(Unit) { active(false); onDispose { active(false) } }
-    val gestures = Modifier.pointerInput(min, max, horizontal, distance, continuous, accepting) {
+    val gestures = Modifier.pointerInput(min, max, horizontal, distance, track, rtl, continuous, accepting) {
         if (!accepting) { active(false); return@pointerInput }
         try {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                val track = BernSwipeTrack(current, horizontal, distance.dp.toPx().toDouble(), min, max, viewConfiguration.touchSlop)
+                if (track) {
+                    down.consume()
+                    val v0 = bernSwipeTrackValue(down.position.x, down.position.y, size.width, size.height, horizontal, rtl, min, max)
+                    var last = v0
+                    try {
+                        active(true)
+                        change(v0)
+                        if (continuous) action()
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (pointer.isConsumed || event.changes.count { it.pressed } > 1) break
+                            if (!pointer.pressed) {
+                                val next = bernSwipeTrackValue(pointer.position.x, pointer.position.y, size.width, size.height, horizontal, rtl, min, max)
+                                pointer.consume()
+                                bernCommitSwipe(
+                                    update = { if (next != last) { last = next; change(next); if (continuous) action() } },
+                                    action = { if (!continuous) action() },
+                                    onCommit = { finished() },
+                                    clear = { active(false) },
+                                )
+                                break
+                            }
+                            pointer.consume()
+                            val next = bernSwipeTrackValue(pointer.position.x, pointer.position.y, size.width, size.height, horizontal, rtl, min, max)
+                            if (next != last) { last = next; change(next); if (continuous) action() }
+                        }
+                    } finally { active(false) }
+                    return@awaitEachGesture
+                }
+                val trackDrag = BernSwipeTrack(current, horizontal, distance.dp.toPx().toDouble(), min, max, viewConfiguration.touchSlop)
                 var last = current
                 try {
                     while (true) {
@@ -3693,9 +3749,9 @@ fun BernSwipe(
                         val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (pointer.isConsumed || event.changes.count { it.pressed } > 1) break
                         if (!pointer.pressed) {
-                            if (track.accepted) {
+                            if (trackDrag.accepted) {
                                 val delta = pointer.position - down.position
-                                val next = track.move(delta.x, delta.y)
+                                val next = trackDrag.move(delta.x, delta.y)
                                 pointer.consume()
                                 bernCommitSwipe(
                                     update = { if (next != null && next != last) { change(next); if (continuous) action() } },
@@ -3707,9 +3763,9 @@ fun BernSwipe(
                             break
                         }
                         val delta = pointer.position - down.position
-                        val wasAccepted = track.accepted
-                        val next = track.move(delta.x, delta.y)
-                        if (track.rejected) break
+                        val wasAccepted = trackDrag.accepted
+                        val next = trackDrag.move(delta.x, delta.y)
+                        if (trackDrag.rejected) break
                         if (next != null) {
                             if (!wasAccepted) active(true)
                             pointer.consume()

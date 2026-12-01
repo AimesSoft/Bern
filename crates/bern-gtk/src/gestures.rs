@@ -255,9 +255,62 @@ pub(crate) fn swipe(area: &gtk::Box, ctx: &Ctx, props: &GestureProps, action: Ru
             set_active(false);
         })
     };
+    fn deny_ancestors(area: &gtk::Box) {
+        // Claiming cancels descendant buttons. For a Swipe *inside*
+        // a Button also revoke the ancestor's native press.
+        let mut parent = area.parent();
+        while let Some(widget) = parent {
+            if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+                deny_button(button);
+            }
+            parent = widget.parent();
+        }
+    }
     {
-        let (state, bound, set_active) = (state.clone(), bound.clone(), set_active.clone());
-        gesture.connect_drag_begin(move |_, _, _| {
+        let (state, bound, set_active, live, cancel) = (
+            state.clone(),
+            bound.clone(),
+            set_active.clone(),
+            live.clone(),
+            cancel.clone(),
+        );
+        let (track, vertical, min, max, continuous) = (
+            props.track,
+            props.vertical,
+            props.min,
+            props.max,
+            props.continuous,
+        );
+        let weak = area.downgrade();
+        let action = action.clone();
+        gesture.connect_drag_begin(move |gesture, start_x, start_y| {
+            if !live.get() {
+                return;
+            }
+            if track {
+                let Some(area) = weak.upgrade() else {
+                    return;
+                };
+                if !gesture.set_state(gtk::EventSequenceState::Claimed) {
+                    cancel();
+                    return;
+                }
+                deny_ancestors(&area);
+                let size = (area.width() as f64, area.height() as f64);
+                let rtl = area.direction() == gtk::TextDirection::Rtl;
+                let value = state
+                    .borrow_mut()
+                    .begin_track((start_x, start_y), size, vertical, rtl, min, max);
+                set_active(true);
+                if !live.get() {
+                    return;
+                }
+                bound.set(Value::Float(value));
+                if continuous && live.get() {
+                    run(&action);
+                }
+                return;
+            }
             state
                 .borrow_mut()
                 .begin(crate::value::as_f64(&bound.peek()));
@@ -271,7 +324,8 @@ pub(crate) fn swipe(area: &gtk::Box, ctx: &Ctx, props: &GestureProps, action: Ru
             set_active.clone(),
             cancel.clone(),
         );
-        let (vertical, reach, min, max, continuous) = (
+        let (track, vertical, reach, min, max, continuous) = (
+            props.track,
             props.vertical,
             props.distance.unwrap_or(300.0),
             props.min,
@@ -287,6 +341,23 @@ pub(crate) fn swipe(area: &gtk::Box, ctx: &Ctx, props: &GestureProps, action: Ru
             let Some(area) = weak.upgrade() else {
                 return;
             };
+            if track {
+                let size = (area.width() as f64, area.height() as f64);
+                let rtl = area.direction() == gtk::TextDirection::Rtl;
+                let value = state
+                    .borrow_mut()
+                    .update_track((x, y), size, vertical, rtl, min, max);
+                if let Some(value) = value {
+                    if !live.get() {
+                        return;
+                    }
+                    bound.set(Value::Float(value));
+                    if continuous && live.get() {
+                        run(&action);
+                    }
+                }
+                return;
+            }
             let was_moving = state.borrow().moving;
             let value = state.borrow_mut().update(
                 (x, y),
@@ -302,15 +373,7 @@ pub(crate) fn swipe(area: &gtk::Box, ctx: &Ctx, props: &GestureProps, action: Ru
                     cancel();
                     return;
                 }
-                // Claiming cancels descendant buttons. For a Swipe *inside*
-                // a Button also revoke the ancestor's native press.
-                let mut parent = area.parent();
-                while let Some(widget) = parent {
-                    if let Some(button) = widget.downcast_ref::<gtk::Button>() {
-                        deny_button(button);
-                    }
-                    parent = widget.parent();
-                }
+                deny_ancestors(&area);
                 set_active(true);
             }
             if let Some(value) = value {

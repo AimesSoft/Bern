@@ -92,6 +92,12 @@ fun main() {
     val vertical = BernSwipeTrack(0.5, false, 300.0, 0.0, 1.0, 10f)
     check(vertical.move(0f, -60f) == 0.7)
     check(vertical.move(0f, 300f) == 0.0)
+    check(kotlin.math.abs(bernSwipeTrackValue(50f, 10f, 200, 40, true, false, 0.0, 100.0) - 25.0) < 1e-9)
+    check(kotlin.math.abs(bernSwipeTrackValue(50f, 10f, 200, 40, true, true, 0.0, 100.0) - 75.0) < 1e-9)
+    check(kotlin.math.abs(bernSwipeTrackValue(50f, 10f, 200, 40, false, false, 0.0, 100.0) - 75.0) < 1e-9)
+    check(bernSwipeTrackValue(-20f, 10f, 200, 40, true, false, 10.0, 20.0) == 10.0)
+    check(bernSwipeTrackValue(260f, 10f, 200, 40, true, false, 10.0, 20.0) == 20.0)
+    check(bernSwipeTrackValue(50f, 10f, 0, 0, true, false, 10.0, 20.0) == 10.0)
     var draftAtEnd = 0.5
     var dragging = true
     val completion = mutableListOf<String>()

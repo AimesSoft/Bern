@@ -2157,9 +2157,10 @@ impl Generator<'_> {
                 .map(|field| self.binding_of(&field))
                 .unwrap_or_else(|| "nil".into());
             out.line(format!(
-                ".bernSwipe({}, in: {min}...{max}, axis: {axis}, distance: {}, continuous: {}, active: {active}, change: {{ {action} }}, commit: {{ {finish} }})",
+                ".bernSwipe({}, in: {min}...{max}, axis: {axis}, distance: {}, track: {}, continuous: {}, active: {active}, change: {{ {action} }}, commit: {{ {finish} }})",
                 self.binding_of(&field),
                 double(element.number("distance").unwrap_or(300.0)),
+                element.keyword("track") == Some("true"),
                 element.keyword("continuous") == Some("true")
             ));
         }

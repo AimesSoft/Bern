@@ -63,9 +63,18 @@ fn focus_rings_stay_hidden_for_new_controls_and_windows_while_editing_works() {
 
         // A native control may be restyled while SwiftUI updates its content.
         field.focusRingType = .exterior
+        // An unfocused sibling control must not trigger a full-tree DFS on steady-state updates.
+        let idle = NSButton(title: "Idle", target: nil, action: nil)
+        idle.focusRingType = .exterior
+        main.contentView!.addSubview(idle)
         update()
         assertNoRing(field)
+        precondition(idle.focusRingType == .exterior, "steady-state updates must avoid full-tree DFS")
         precondition(main.firstResponder === editor, "updates must not resign keyboard focus")
+        // Once the newly added control actually gains focus, its ring is suppressed in O(1).
+        precondition(main.makeFirstResponder(idle))
+        update()
+        assertNoRing(idle)
         panel.orderOut(nil)
         main.orderOut(nil)
     }

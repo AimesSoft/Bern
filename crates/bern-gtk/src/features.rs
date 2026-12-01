@@ -1375,6 +1375,7 @@ pub struct GestureProps {
     pub max: f64,
     pub vertical: bool,
     pub distance: Option<f64>,
+    pub track: bool,
     pub continuous: bool,
     pub active: Option<Field>,
     pub on_commit: Option<Act>,

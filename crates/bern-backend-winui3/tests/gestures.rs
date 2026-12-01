@@ -274,6 +274,28 @@ int main() {
         if (drag.End()) { ++actions; ++commits; }
         assert(commits == 1 && !drag.down && !drag.moving);
     }
+
+    // Track mode: 0-threshold immediate claim, absolute mapping, clamping, pure click commit, cancel.
+    assert(std::abs(SwipeDrag::TrackValue(50, 10, 200, 40, false, 0, 100) - 25.0) < 1e-10);
+    assert(std::abs(SwipeDrag::TrackValue(50, 10, 200, 40, true, 0, 100) - 75.0) < 1e-10);
+    assert(SwipeDrag::TrackValue(-20, 10, 200, 40, false, 10, 20) == 10.0);
+    assert(SwipeDrag::TrackValue(260, 10, 200, 40, false, 10, 20) == 20.0);
+    assert(SwipeDrag::TrackValue(10, 10, 0, 0, false, 10, 20) == 10.0);
+    {
+        double v0 = drag.BeginTrack(7, 50, 10, 200, 40, false, 0, 100);
+        assert(std::abs(v0 - 25.0) < 1e-10 && drag.down && drag.moving);
+        // Pure click without movement still commits.
+        assert(drag.End());
+        assert(!drag.down && !drag.moving);
+        drag.BeginTrack(8, 100, 20, 200, 40, false, 0, 100);
+        auto moved = drag.MoveTrack(150, 20, 200, 40, false, 0, 100);
+        assert(moved && std::abs(*moved - 75.0) < 1e-10);
+        assert(!drag.MoveTrack(150, 20, 200, 40, false, 0, 100));
+        auto clamped = drag.MoveTrack(500, 20, 200, 40, false, 0, 100);
+        assert(clamped && *clamped == 100.0);
+        drag.Cancel();
+        assert(!drag.End());
+    }
 }
 "#;
     let source = format!(
