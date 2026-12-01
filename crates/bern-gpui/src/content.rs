@@ -960,54 +960,156 @@ fn tinted(path: &std::path::Path, color: gpui::Rgba) -> Option<std::sync::Arc<gp
     Some(rendered)
 }
 
-struct FadeState {
-    sync_hit: bool,
-    ready_since: Option<std::time::Instant>,
+#[derive(Default)]
+struct ImageSlotState {
+    current_url: String,
+    shown: Option<std::sync::Arc<gpui::RenderImage>>,
+    shown_url: String,
+    pending_fade: bool,
+    fade_since: Option<std::time::Instant>,
+    watch: Option<crate::pictures::Watch>,
 }
 
 #[derive(gpui::IntoElement)]
-struct FadeImage {
+struct ClearImageSlot {
     key: gpui::ElementId,
-    url: String,
-    resource: gpui::Resource,
-    reduced: bool,
-    build: Box<dyn FnOnce(Option<f32>) -> El>,
+    child: El,
 }
 
-impl gpui::RenderOnce for FadeImage {
+impl gpui::RenderOnce for ClearImageSlot {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.key, cx, |_, _| ImageSlotState::default());
+        state.update(cx, |s, _| {
+            s.current_url.clear();
+            s.shown = None;
+            s.shown_url.clear();
+            s.pending_fade = false;
+            s.fade_since = None;
+            s.watch = None;
+        });
+        self.child
+    }
+}
+
+#[derive(gpui::IntoElement)]
+struct ImageSlot {
+    key: gpui::ElementId,
+    url: String,
+    is_remote: bool,
+    resource: Option<gpui::Resource>,
+    tinted: Option<std::sync::Arc<gpui::RenderImage>>,
+    reduced: bool,
+    build: Box<dyn FnOnce(gpui::ImageSource, crate::filters::Picture, Option<f32>) -> El>,
+}
+
+impl gpui::RenderOnce for ImageSlot {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
         const FADE_DURATION: f32 = 0.25;
-        let ready = matches!(
-            window.use_asset::<gpui::ImgResourceLoader>(&self.resource, cx),
-            Some(Ok(_))
-        );
-        let mem_hit = crate::pictures::is_memory_cached(&self.url);
-        let state = window.use_keyed_state(self.key, cx, |_, _| FadeState {
-            sync_hit: mem_hit || ready,
-            ready_since: None,
-        });
-        let opacity = if self.reduced || !ready {
-            None
-        } else {
-            let mut elapsed = None;
-            state.update(cx, |s, _| {
-                if s.sync_hit {
-                    return;
-                }
-                let since = *s.ready_since.get_or_insert_with(std::time::Instant::now);
-                elapsed = Some(since.elapsed().as_secs_f32());
-            });
-            elapsed.and_then(|secs| {
-                let t = secs / FADE_DURATION;
-                if t >= 1.0 {
-                    None
+        let state = window.use_keyed_state(self.key, cx, |_, _| ImageSlotState::default());
+        state.update(cx, |s, _| {
+            if s.current_url != self.url {
+                s.current_url = self.url.clone();
+                s.watch = self
+                    .is_remote
+                    .then(|| crate::pictures::Watch::new(&self.url));
+                if s.shown.is_none() {
+                    let mem_hit = self.is_remote && crate::pictures::is_memory_cached(&self.url);
+                    s.pending_fade = self.is_remote && !mem_hit && !self.reduced;
                 } else {
-                    window.request_animation_frame();
-                    Some(t.clamp(0.0, 1.0))
+                    s.pending_fade = false;
+                    s.fade_since = None;
                 }
-            })
+            }
+        });
+        let loaded = match (self.tinted, &self.resource) {
+            (Some(rendered), _) => Some(Ok(rendered)),
+            (None, Some(resource)) => window.use_asset::<gpui::ImgResourceLoader>(resource, cx),
+            (None, None) => None,
         };
-        (self.build)(opacity)
+        let (source, picture, opacity) = match loaded {
+            Some(Ok(image)) => {
+                let mut elapsed = None;
+                state.update(cx, |s, _| {
+                    if s.shown_url != self.url {
+                        if s.shown.is_none() && s.pending_fade && !self.reduced {
+                            s.fade_since = Some(std::time::Instant::now());
+                        } else {
+                            s.fade_since = None;
+                        }
+                        s.pending_fade = false;
+                        s.shown = Some(image.clone());
+                        s.shown_url = self.url.clone();
+                    }
+                    if let Some(since) = s.fade_since {
+                        let secs = since.elapsed().as_secs_f32();
+                        if secs >= FADE_DURATION {
+                            s.fade_since = None;
+                        } else {
+                            elapsed = Some(secs);
+                        }
+                    }
+                });
+                let opacity = elapsed.map(|secs| {
+                    window.request_animation_frame();
+                    (secs / FADE_DURATION).clamp(0.0, 1.0)
+                });
+                (
+                    gpui::ImageSource::Render(image.clone()),
+                    crate::filters::Picture::Rendered(image),
+                    opacity,
+                )
+            }
+            None => {
+                // Stale-while-revalidate: keep the last decoded image visible while
+                // the new non-empty URL loads asynchronously.
+                let stale = state.read(cx).shown.clone();
+                if let Some(prev) = stale {
+                    (
+                        gpui::ImageSource::Render(prev.clone()),
+                        crate::filters::Picture::Rendered(prev),
+                        None,
+                    )
+                } else {
+                    let picture = self
+                        .resource
+                        .map(crate::filters::Picture::Source)
+                        .unwrap_or_else(|| {
+                            crate::filters::Picture::Source(gpui::Resource::Uri(
+                                self.url.clone().into(),
+                            ))
+                        });
+                    (
+                        gpui::ImageSource::Custom(std::sync::Arc::new(|_, _| None)),
+                        picture,
+                        None,
+                    )
+                }
+            }
+            Some(Err(err)) => {
+                state.update(cx, |s, _| {
+                    s.shown = None;
+                    s.shown_url.clear();
+                    s.pending_fade = false;
+                    s.fade_since = None;
+                });
+                let picture = self
+                    .resource
+                    .map(crate::filters::Picture::Source)
+                    .unwrap_or_else(|| {
+                        crate::filters::Picture::Source(gpui::Resource::Uri(
+                            self.url.clone().into(),
+                        ))
+                    });
+                (
+                    gpui::ImageSource::Custom(std::sync::Arc::new(move |_, _| {
+                        Some(Err(err.clone()))
+                    })),
+                    picture,
+                    None,
+                )
+            }
+        };
+        (self.build)(source, picture, opacity)
     }
 }
 
@@ -1026,7 +1128,9 @@ pub fn image_url(
     saturation: Option<f32>,
     covers: bool,
     placeholder: Option<std::rc::Rc<dyn Fn() -> Vec<El>>>,
+    element_id: &str,
 ) -> El {
+    let slot_key = gpui::ElementId::Name(format!("{}#image-slot", c.key(element_id)).into());
     let sized = |element: gpui::Div| {
         let element = match width {
             Some(width) => element.w(px(width)),
@@ -1054,18 +1158,24 @@ pub fn image_url(
         } else {
             c.grow().apply(sized(div()).flex_none())
         };
-        return match placeholder {
+        let child = match placeholder {
             Some(placeholder) => empty
                 .child(render_placeholder(&*placeholder))
                 .into_any_element(),
             None => empty.into_any_element(),
         };
+        return ClearImageSlot {
+            key: slot_key,
+            child,
+        }
+        .into_any_element();
     }
     let file = url::Url::parse(&url)
         .ok()
         .filter(|parsed| parsed.scheme() == "file")
         .and_then(|parsed| parsed.to_file_path().ok());
-    if file.is_none() {
+    let is_remote = file.is_none();
+    if is_remote {
         let priority = if covers || width.is_some_and(|w| w >= 180.0) {
             crate::pictures::Priority::High
         } else {
@@ -1077,100 +1187,74 @@ pub fn image_url(
         .as_ref()
         .filter(|_| template)
         .and_then(|path| tinted(path, c.color("text.primary")));
-    let key = url.clone();
-    let remote_resource =
-        (tinted.is_none() && file.is_none()).then(|| gpui::Resource::Uri(url.clone().into()));
-    let (source, picture): (gpui::ImageSource, crate::filters::Picture) = match (tinted, file) {
-        (Some(rendered), _) => (
-            rendered.clone().into(),
-            crate::filters::Picture::Rendered(rendered),
-        ),
-        (None, Some(path)) => (
-            path.clone().into(),
-            crate::filters::Picture::Source(gpui::Resource::Path(path.into())),
-        ),
-        (None, None) => (
-            crate::pictures::source(&url),
-            crate::filters::Picture::Source(gpui::Resource::Uri(url.clone().into())),
-        ),
-    };
-    let element = img(source).object_fit(match fit {
-        Fit::Contain => ObjectFit::Contain,
-        Fit::Cover => ObjectFit::Cover,
-        Fit::Fill => ObjectFit::Fill,
-    });
-    let element = if let Some(placeholder) = placeholder {
-        element.with_loading(move || render_placeholder(&*placeholder))
-    } else if !covers {
-        let fg = c.color("text.primary");
-        let reduced = crate::motion::reduced(c);
-        let r = corner.unwrap_or(0.0);
-        element.with_loading(move || crate::skeleton::media_placeholder(fg, reduced, r))
+    let resource = if tinted.is_some() {
+        None
+    } else if let Some(path) = file {
+        Some(gpui::Resource::Path(path.into()))
     } else {
-        element
+        Some(gpui::Resource::Uri(url.clone().into()))
     };
-    let element = match width {
-        Some(width) => element.w(px(width)),
-        None => element,
-    };
-    let element = match height {
-        Some(height) => element.h(px(height)),
-        None => element,
-    };
-    let element = match corner {
-        Some(corner) => element.rounded(px(corner)),
-        None => crate::look::round_corners(element, c.round()),
-    };
-    // With one side given, the other follows the shape; with neither, it
-    // is as wide as its container.
-    let element = match aspect {
-        Some(aspect) if width.is_none() && height.is_none() => {
-            element.aspect_ratio(aspect).w_full().min_w(px(0.0))
-        }
-        Some(aspect) => element.aspect_ratio(aspect),
-        None => element,
-    };
+    let c_owned = c.clone();
+    let reduced = crate::motion::reduced(c);
+    let fg = c.color("text.primary");
     let saturation = saturation.unwrap_or(1.0).clamp(0.0, 1.0);
-    if let Some(resource) = remote_resource {
-        let c_owned = c.clone();
-        let reduced = crate::motion::reduced(c);
-        let fade_key = gpui::ElementId::Name(format!("{}#fade#{url}", c.key("image")).into());
-        return FadeImage {
-            key: fade_key,
-            url,
-            resource,
-            reduced,
-            build: Box::new(move |opacity| {
-                framed(
-                    &c_owned,
-                    element,
-                    covers,
-                    Filtered {
-                        key: &key,
-                        picture,
-                        fit,
-                        corner,
-                        saturation,
-                    },
-                    opacity,
-                )
-            }),
-        }
-        .into_any_element();
+    let filter_key = element_id.to_string();
+    ImageSlot {
+        key: slot_key,
+        url,
+        is_remote: is_remote && tinted.is_none(),
+        resource,
+        tinted,
+        reduced,
+        build: Box::new(move |source, picture, opacity| {
+            let element = img(source).object_fit(match fit {
+                Fit::Contain => ObjectFit::Contain,
+                Fit::Cover => ObjectFit::Cover,
+                Fit::Fill => ObjectFit::Fill,
+            });
+            let element = if let Some(placeholder) = placeholder {
+                element.with_loading(move || render_placeholder(&*placeholder))
+            } else if !covers {
+                let r = corner.unwrap_or(0.0);
+                element.with_loading(move || crate::skeleton::media_placeholder(fg, reduced, r))
+            } else {
+                element
+            };
+            let element = match width {
+                Some(width) => element.w(px(width)),
+                None => element,
+            };
+            let element = match height {
+                Some(height) => element.h(px(height)),
+                None => element,
+            };
+            let element = match corner {
+                Some(corner) => element.rounded(px(corner)),
+                None => crate::look::round_corners(element, c_owned.round()),
+            };
+            let element = match aspect {
+                Some(aspect) if width.is_none() && height.is_none() => {
+                    element.aspect_ratio(aspect).w_full().min_w(px(0.0))
+                }
+                Some(aspect) => element.aspect_ratio(aspect),
+                None => element,
+            };
+            framed(
+                &c_owned,
+                element,
+                covers,
+                Filtered {
+                    key: &filter_key,
+                    picture,
+                    fit,
+                    corner,
+                    saturation,
+                },
+                opacity,
+            )
+        }),
     }
-    framed(
-        c,
-        element,
-        covers,
-        Filtered {
-            key: &key,
-            picture,
-            fit,
-            corner,
-            saturation,
-        },
-        None,
-    )
+    .into_any_element()
 }
 
 /// How a picture fills its frame (`Image.fit`).

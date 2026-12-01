@@ -2779,10 +2779,12 @@ struct BernImage: View {
     var blur: Double = 0
     private let hasPlaceholder: Bool
     private let placeholder: () -> AnyView
-    /// The picture loaded last, with what it was loaded for: once the
-    /// source changes it is no longer shown, so the old picture does not
-    /// stand in for the new one while that loads.
+    /// The picture loaded last, with what it was loaded for: retained on screen
+    /// while a new non-empty URL decodes so switching sources never flashes.
     @State private var fetched: (request: BernPictures.Request, picture: Picture)?
+    /// The latest URL request currently being loaded by `.task(id:)`, used to
+    /// discard out-of-order completions.
+    @State private var activeRequest: BernPictures.Request?
     /// The last URL request whose async fetch completed (whether it yielded
     /// an image or failed), so failed URLs do not pulse forever.
     @State private var finishedRequest: BernPictures.Request?
@@ -3169,17 +3171,26 @@ struct BernImage: View {
         let request = url.map {
             BernPictures.Request(url: $0, width: decodeWidth, height: decodeHeight, fit: fit, scale: samples ? decodeScale : 0)
         }
+        let activeURL = request.flatMap { $0.url.isEmpty ? nil : $0 }
+        let cachedPicture = activeURL.flatMap { BernPictures.shared.cached($0) }
+        let matchedFetched = activeURL.flatMap { req in
+            fetched.flatMap { $0.request.url == req.url ? $0.picture : nil }
+        }
+        // Stale-while-revalidate: keep the last decoded picture visible while
+        // a new non-empty URL decodes off-thread so updates swap atomically
+        // without flashing a placeholder or blank frame.
+        let staleFetched: Picture? = (activeURL != nil && finishedRequest != activeURL)
+            ? fetched?.picture
+            : nil
         let picture = declared
-            ?? request.flatMap { BernPictures.shared.cached($0) }
-            ?? request.flatMap { req in fetched.flatMap { $0.request.url == req.url ? $0.picture : nil } }
-            // Its source changed: a file on this device is read at once, so
-            // its place is not left empty for a frame in between.
-            ?? (fetched != nil ? request.flatMap { BernPictures.shared.local($0) } : nil)
+            ?? cachedPicture
+            ?? matchedFetched
+            ?? staleFetched
         let ratio = picture?.ratio ?? 1
-        let isLoading = request.map { !$0.url.isEmpty } == true
+        let isLoading = activeURL != nil
             && picture == nil
-            && finishedRequest != request
-        let fading = request != nil && fadingRequest == request
+            && finishedRequest != activeURL
+        let fading = activeURL != nil && fadingRequest == activeURL
         let shown = Group {
             if covers {
                 Color.clear
@@ -3220,33 +3231,32 @@ struct BernImage: View {
             }
         }
         .task(id: request) {
-            let wasMissing = picture == nil
-            guard let request else {
+            guard let request, !request.url.isEmpty else {
+                activeRequest = nil
+                fetched = nil
                 finishedRequest = nil
                 fadingRequest = nil
                 fadeOpacity = 1
                 return
             }
+            activeRequest = request
+            let wasMissing = picture == nil
             if wasMissing && !reduceMotion {
                 fadingRequest = request
                 fadeOpacity = 0
             } else {
-                if fadingRequest == request {
-                    fadingRequest = nil
-                }
+                fadingRequest = nil
                 fadeOpacity = 1
             }
             let priority: BernPictures.Priority = (hero != nil || covers || (width ?? 0) >= 180) ? .high : .normal
             let result = await BernPictures.shared.load(request, priority: priority)
-            if !Task.isCancelled {
+            if !Task.isCancelled && activeRequest == request {
                 if let image = result, wasMissing && !reduceMotion {
                     fadingRequest = request
                     fetched = (request, image)
                     finishedRequest = request
                 } else {
-                    if fadingRequest == request {
-                        fadingRequest = nil
-                    }
+                    fadingRequest = nil
                     fadeOpacity = 1
                     fetched = result.map { (request, $0) }
                     finishedRequest = request
@@ -3526,6 +3536,10 @@ final class BernPictures {
     private static let maxPictureBytes = 96 * 1024 * 1024
     /// In-memory encoded byte cache cap (32 MiB), evicting least-recently-used entries.
     private static let maxRawBytes = 32 * 1024 * 1024
+    /// Cap on cached per-URL average colors so versioned URLs never grow unboundedly.
+    private static let maxAverages = 512
+    /// Cap on refused URL entries per network session.
+    private static let maxRefused = 1024
     private nonisolated static let remoteGate = RemoteGate(limit: 8)
     private nonisolated static let disk = DiskCache()
 
@@ -3535,6 +3549,7 @@ final class BernPictures {
     @ObservationIgnored private var rawBytes: [String: Data] = [:]
     @ObservationIgnored private var rawByteOrder: [String] = []
     @ObservationIgnored private var rawByteCount = 0
+    @ObservationIgnored private var averageOrder: [String] = []
     @ObservationIgnored private var loading: [Request: Task<DecodeReading, Never>] = [:]
     @ObservationIgnored private var downloading: [String: Task<RawReading, Never>] = [:]
     @ObservationIgnored private var downloadWaiters: [String: Set<UUID>] = [:]
@@ -3623,6 +3638,25 @@ final class BernPictures {
             rawByteCount -= existing.count
             rawByteOrder.removeAll { $0 == url }
         }
+    }
+
+    private func rememberAverage(_ url: String, _ value: UInt32) {
+        if averages[url] != nil {
+            averageOrder.removeAll { $0 == url }
+        }
+        averages[url] = value
+        averageOrder.append(url)
+        while averageOrder.count > Self.maxAverages {
+            let oldest = averageOrder.removeFirst()
+            averages.removeValue(forKey: oldest)
+        }
+    }
+
+    private func rememberRefused(_ url: String) {
+        if refused.count >= Self.maxRefused {
+            refused.removeAll(keepingCapacity: true)
+        }
+        refused.insert(url)
     }
 
     func cached(_ request: Request) -> BernImage.Picture? { pictures[request] }
@@ -3774,7 +3808,7 @@ final class BernPictures {
             case let .picture(picture, average):
                 remember(request, picture)
                 if averages[request.url] == nil, let average {
-                    averages[request.url] = average
+                    rememberAverage(request.url, average)
                 }
                 return picture
             case let .silent(used):
@@ -3791,7 +3825,7 @@ final class BernPictures {
                 await pause(wait.map { $0 * .random(in: 0.75...1.25) })
                 tries = wait == nil ? 0 : tries + 1
             case .refused:
-                refused.insert(request.url)
+                rememberRefused(request.url)
             case .absent:
                 return nil
             }

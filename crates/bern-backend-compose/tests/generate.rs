@@ -2600,11 +2600,15 @@ pub mod stage {
     let styled = bern_target_api::style::for_platforms(&compiled.app, &["android"]);
     let prepared = bern_target_api::svg::prepare(&styled, &android(&config));
     let kotlin = bern_backend_compose::Generator::new(&prepared).generate("dev.bern.stage", 0);
-    // 1. Placeholder trailing lambda on Image.
+    // 1. Placeholder trailing lambda on Image, plus stale-while-revalidate retention in template.
     assert!(
         kotlin.contains("BernImageURL((BernEngine.poster).url, null, 180f.dp, 120f.dp, ContentScale.Crop, twice = true) {\n"),
         "{kotlin}"
     );
+    let compose_features = include_str!("../templates/BernFeatures.kt");
+    assert!(!compose_features.contains("var picture by remember(url)"));
+    assert!(compose_features.contains("var picture by remember { mutableStateOf(syncCached) }"));
+    assert!(compose_features.contains("android.util.LruCache<String, Float>(512)"));
     assert!(
         kotlin.contains("BernSkeleton(corner = 8f.dp, baseOpacity = 0.07f)"),
         "{kotlin}"
@@ -2648,7 +2652,8 @@ pub mod stage {
     // 5. Runtime templates implement fade-in, boxBlur3Pass, bernHover, BernLazyRow, PriorityGate.
     let features = include_str!("../templates/BernFeatures.kt");
     for symbol in [
-        "val wasCached = remember(url) { picture != null }",
+        "var picture by remember { mutableStateOf(syncCached) }",
+        "val hadPicture = picture != null",
         "alpha.animateTo(1f, tween(250))",
         "boxBlur3Pass(",
         "fun Modifier.bernHover(",

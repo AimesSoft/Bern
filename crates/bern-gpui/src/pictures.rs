@@ -952,18 +952,6 @@ impl Drop for Watch {
     }
 }
 
-/// The picture at the http(s) address `url`, kept as long as a view is.
-pub(crate) fn source(url: &str) -> gpui::ImageSource {
-    let url = url.to_string();
-    let resource = gpui::Resource::Uri(url.clone().into());
-    gpui::ImageSource::Custom(Arc::new(move |window, cx| {
-        window.use_keyed_state(gpui::ElementId::Name(url.clone().into()), cx, |_, _| {
-            Watch::new(&url)
-        });
-        window.use_asset::<gpui::ImgResourceLoader>(&resource, cx)
-    }))
-}
-
 /// The network's addresses, in an order to compare.
 fn addresses() -> Vec<String> {
     let mut addresses: Vec<String> = if_addrs::get_if_addrs()

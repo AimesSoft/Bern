@@ -3608,20 +3608,44 @@ test("Image with placeholder fades in over 250ms on async load and reveals cache
   assert.equal(img.style.opacity, "1");
   assert.equal(slot.hidden, true);
 
-  // Switching to an uncached URL restores placeholder and opacity 0.
+  // Switching to an uncached non-empty URL retains the previous image (stale-while-revalidate)
+  // without flashing the placeholder or dropping opacity back to 0.
   url.set("https://pictures.test/second.png");
-  assert.equal(slot.hidden, false);
-  assert.equal(img.style.opacity, "0");
+  assert.equal(slot.hidden, true);
+  assert.equal(img.style.opacity, "1");
   assert.equal(img.style.transition, "");
 
-  // Reduced motion skips the transition on load.
-  const reduce = queries.get("(prefers-reduced-motion: reduce)");
-  reduce.matches = true;
-  reduce.change({ matches: true });
+  // When the replacement finishes loading, it swaps cleanly without re-fading.
   img.dispatch("load");
   assert.equal(img.style.transition, "");
   assert.equal(img.style.opacity, "1");
   assert.equal(slot.hidden, true);
+
+  // Explicit load failure clears the stale image and restores the placeholder.
+  url.set("https://pictures.test/broken.png");
+  assert.equal(slot.hidden, true);
+  assert.equal(img.style.opacity, "1");
+  img.dispatch("error");
+  assert.equal(slot.hidden, false);
+  assert.equal(img.style.opacity, "0");
+
+  // Reduced motion skips the transition when loading from empty/failed state.
+  const reduce = queries.get("(prefers-reduced-motion: reduce)");
+  reduce.matches = true;
+  reduce.change({ matches: true });
+  url.set("https://pictures.test/recovered.png");
+  assert.equal(slot.hidden, false);
+  assert.equal(img.style.opacity, "0");
+  img.dispatch("load");
+  assert.equal(img.style.transition, "");
+  assert.equal(img.style.opacity, "1");
+  assert.equal(slot.hidden, true);
+
+  // Switching to an empty URL clears the image and restores the placeholder immediately.
+  url.set("");
+  assert.equal(slot.hidden, false);
+  assert.equal(img.style.opacity, "0");
+  assert.equal(img.hidden, true);
 
   // A second Image pointing at a previously loaded URL reveals synchronously at opacity 1 without transition.
   const secondRoot = new Element("root");
@@ -4096,10 +4120,27 @@ test("Image normalizes file:// URLs with servedFile so unchanged ticks never rel
   assert.equal(img.classes.has("bern-image-loading"), false);
   assert.equal(img.hidden, false);
 
-  // Switching to a different file:// URL reloads normally.
+  // Switching to a different file:// URL reloads without removing src or flashing skeleton.
   state.set({ url: "file:///tmp/other.jpg", tick: 3 });
   assert.equal(srcWrites.length, 2);
   assert.equal(srcWrites[1], "__bern/file?url=file%3A%2F%2F%2Ftmp%2Fother.jpg");
+  assert.equal(srcRemovals.length, removalsBefore);
+  assert.equal(img.classes.has("bern-image-loading"), false);
+  assert.equal(img.style.visibility, "");
+  assert.equal(img.hidden, false);
+
+  // Explicit error clears stale src and hides the image.
+  img.dispatch("error");
+  assert.equal(srcRemovals.length, removalsBefore + 1);
+  assert.equal(img.style.visibility, "hidden");
+
+  // Reloading after failure shows loading state until load fires, then clears on empty URL.
+  state.set({ url: "file:///tmp/third.jpg", tick: 4 });
+  assert.equal(img.classes.has("bern-image-loading"), true);
+  img.dispatch("load");
+  assert.equal(img.classes.has("bern-image-loading"), false);
+  state.set({ url: "", tick: 5 });
+  assert.equal(img.hidden, true);
   scope.dispose();
 });
 
