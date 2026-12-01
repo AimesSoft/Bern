@@ -10903,28 +10903,23 @@ private final class BernMacProgressiveTooltipPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-@MainActor
-private final class BernMacProgressiveTooltipModel: ObservableObject {
-    @Published var title = ""
-    @Published var keys = ""
-    @Published var detail = ""
-    @Published var expanded = false
-}
-
 private struct BernMacProgressiveTooltipContent: View {
-    @ObservedObject var model: BernMacProgressiveTooltipModel
+    let title: String
+    let keys: String
+    let detail: String
+    let expanded: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 6) {
-                if !model.title.isEmpty {
-                    Text(verbatim: model.title)
+                if !title.isEmpty {
+                    Text(verbatim: title)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                if !model.keys.isEmpty {
-                    Text(verbatim: model.keys)
+                if !keys.isEmpty {
+                    Text(verbatim: keys)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
@@ -10940,18 +10935,17 @@ private struct BernMacProgressiveTooltipContent: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            if model.expanded && !model.detail.isEmpty {
-                Text(verbatim: model.detail)
+            if expanded && !detail.isEmpty {
+                Text(verbatim: detail)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
+                    .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 280, alignment: .leading)
             }
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .fixedSize()
     }
 }
 
@@ -10959,10 +10953,10 @@ private struct BernMacProgressiveTooltipContent: View {
 private final class BernMacProgressiveTooltipController {
     static let shared = BernMacProgressiveTooltipController()
 
-    private let model = BernMacProgressiveTooltipModel()
     private let panel: BernMacProgressiveTooltipPanel
     private let effectView: NSVisualEffectView
-    private let hostingView: NSHostingView<BernMacProgressiveTooltipContent>
+    private let hostingController: NSHostingController<BernMacProgressiveTooltipContent>
+    private var expanded = false
     private weak var owner: BernMacProgressiveTooltipView?
     private var expandWork: DispatchWorkItem?
     private var eventMonitor: Any?
@@ -10996,16 +10990,25 @@ private final class BernMacProgressiveTooltipController {
         effect.layer?.borderWidth = 0.5
         effect.layer?.borderColor = NSColor.separatorColor.cgColor
 
-        let hosting = NSHostingView(rootView: BernMacProgressiveTooltipContent(model: model))
-        hosting.translatesAutoresizingMaskIntoConstraints = true
-        hosting.frame = effect.bounds
-        hosting.autoresizingMask = [.width, .height]
-        effect.addSubview(hosting)
+        let hostingController = NSHostingController(
+            rootView: BernMacProgressiveTooltipContent(
+                title: "",
+                keys: "",
+                detail: "",
+                expanded: false
+            )
+        )
+        hostingController.sizingOptions = []
+        let hostingView = hostingController.view
+        hostingView.translatesAutoresizingMaskIntoConstraints = true
+        hostingView.frame = effect.bounds
+        hostingView.autoresizingMask = [.width, .height]
+        effect.addSubview(hostingView)
         panel.contentView = effect
 
         self.panel = panel
         self.effectView = effect
-        self.hostingView = hosting
+        self.hostingController = hostingController
     }
 
     func show(for view: BernMacProgressiveTooltipView) {
@@ -11014,11 +11017,8 @@ private final class BernMacProgressiveTooltipController {
         expandWork = nil
         owner = view
 
-        model.title = view.tooltipTitle
-        model.keys = view.tooltipKeys
-        model.detail = view.tooltipDetail
         let immediate = view.detailDelayMs <= 0 && !view.tooltipDetail.isEmpty
-        model.expanded = immediate
+        expanded = immediate
 
         panel.appearance = view.window?.effectiveAppearance
         effectView.layer?.borderColor = NSColor.separatorColor.cgColor
@@ -11031,7 +11031,7 @@ private final class BernMacProgressiveTooltipController {
                 Task { @MainActor in
                     guard let self, let view, self.owner === view, view.window != nil else { return }
                     guard !view.tooltipDetail.isEmpty else { return }
-                    self.model.expanded = true
+                    self.expanded = true
                     self.reposition(for: view)
                 }
             }
@@ -11043,11 +11043,8 @@ private final class BernMacProgressiveTooltipController {
 
     func updateIfActive(for view: BernMacProgressiveTooltipView) {
         guard owner === view else { return }
-        model.title = view.tooltipTitle
-        model.keys = view.tooltipKeys
-        model.detail = view.tooltipDetail
         if view.tooltipDetail.isEmpty {
-            model.expanded = false
+            expanded = false
         }
         panel.appearance = view.window?.effectiveAppearance
         reposition(for: view)
@@ -11061,7 +11058,7 @@ private final class BernMacProgressiveTooltipController {
         expandWork = nil
         removeDismissMonitors()
         owner = nil
-        model.expanded = false
+        expanded = false
         panel.orderOut(nil)
     }
 
@@ -11102,18 +11099,33 @@ private final class BernMacProgressiveTooltipController {
 
     private func reposition(for view: BernMacProgressiveTooltipView) {
         guard let hostWindow = view.window else { return }
-        hostingView.layoutSubtreeIfNeeded()
-        let rawSize = hostingView.fittingSize
-        let size = NSSize(width: max(1, ceil(rawSize.width)), height: max(1, ceil(rawSize.height)))
-        effectView.frame = NSRect(origin: .zero, size: size)
-        hostingView.frame = effectView.bounds
-
-        let rectInWindow = view.convert(view.bounds, to: nil)
-        let anchorScreen = hostWindow.convertToScreen(rectInWindow)
         let visible = (hostWindow.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let margin: CGFloat = 8
         let gap: CGFloat = 6
+        let horizontalPadding: CGFloat = 9
+        let maxBubbleWidth = min(280 + horizontalPadding * 2, max(120, visible.width - margin * 2))
+
+        hostingController.rootView = BernMacProgressiveTooltipContent(
+            title: view.tooltipTitle,
+            keys: view.tooltipKeys,
+            detail: view.tooltipDetail,
+            expanded: expanded
+        )
+        let firstFit = hostingController.sizeThatFits(
+            in: CGSize(width: maxBubbleWidth, height: .greatestFiniteMagnitude)
+        )
+        let resolvedWidth = max(1, ceil(firstFit.width))
+        let exactFit = hostingController.sizeThatFits(
+            in: CGSize(width: resolvedWidth, height: .greatestFiniteMagnitude)
+        )
+        let size = NSSize(
+            width: max(resolvedWidth, ceil(exactFit.width)),
+            height: max(1, ceil(exactFit.height))
+        )
+
+        let rectInWindow = view.convert(view.bounds, to: nil)
+        let anchorScreen = hostWindow.convertToScreen(rectInWindow)
 
         var x = anchorScreen.midX - size.width / 2
         x = min(max(x, visible.minX + margin), max(visible.minX + margin, visible.maxX - size.width - margin))
@@ -11132,7 +11144,12 @@ private final class BernMacProgressiveTooltipController {
         }
         y = min(max(y, visible.minY + margin), max(visible.minY + margin, visible.maxY - size.height - margin))
 
-        panel.setFrame(NSRect(x: floor(x), y: floor(y), width: size.width, height: size.height), display: true)
+        panel.setFrame(NSRect(x: floor(x), y: floor(y), width: size.width, height: size.height), display: false)
+        effectView.frame = NSRect(origin: .zero, size: size)
+        hostingController.view.frame = effectView.bounds
+        hostingController.view.needsLayout = true
+        hostingController.view.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
     }
 }
 

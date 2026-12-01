@@ -4261,8 +4261,21 @@ test("Tooltip(detail:) shows title immediately on pointerenter, expands detail a
   const pending = timers.filter((t) => !t.cancelled);
   assert.equal(pending.length, 1);
   assert.equal(pending[0].delay, 400);
+
+  // Anchor near bottom-right of the 1280x800 viewport: positioning before expand
+  // must reset left/top before measuring so multiline detail does not measure at
+  // a narrow viewport edge, then clamp within the viewport.
+  btn.getBoundingClientRect = () => ({ left: 1216, right: 1272, top: 752, bottom: 788, width: 56, height: 36 });
+  let measuredAtOrigin = false;
+  tip.getBoundingClientRect = () => {
+    measuredAtOrigin = tip.style.left === "0px" && tip.style.top === "0px";
+    return { width: 282, height: 64 };
+  };
   pending[0].callback();
   assert.equal(detailNode.hidden, false, "detail should expand after detailDelay");
+  assert.equal(measuredAtOrigin, true, "position() should reset left/top to 0px before measuring");
+  assert.equal(tip.style.left, `${1280 - 282 - 8}px`);
+  assert.equal(tip.style.top, `${752 - 64 - 6}px`);
 
   // Pressing pointer hides and collapses detail immediately.
   btn.dispatch("pointerdown", {});

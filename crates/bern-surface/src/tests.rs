@@ -690,3 +690,37 @@ fn floating_overlays_carry_backdrop_blur_and_web_emits_backdrop_filter() {
         "missing toast -webkit-backdrop-filter in:\n{toast_rule}"
     );
 }
+
+#[test]
+fn progressive_tooltip_detail_wraps_within_padded_bubble_without_line_cap() {
+    let node = controls::tooltip(controls::TooltipSpec {
+        content: "Brush".into(),
+        keys: Some("B".into()),
+        detail: Some("Paint continuous strokes with pressure and streamline smoothing.".into()),
+    });
+    let SurfaceNode::Box(bubble) = node else {
+        panic!("tooltip should lower to BoxNode");
+    };
+    assert_eq!(bubble.part, "bern-tooltip");
+    assert_eq!(bubble.layout.max_width, Some(Length::Px(298.0)));
+    let detail_box = bubble
+        .children
+        .iter()
+        .find_map(|child| match child {
+            SurfaceNode::Box(b) if b.part == "bern-tooltip-detail" => Some(b),
+            _ => None,
+        })
+        .expect("missing bern-tooltip-detail container");
+    assert_eq!(detail_box.layout.min_width, Some(Length::Px(0.0)));
+    assert_eq!(detail_box.layout.max_width, Some(Length::Full));
+    let detail_text = detail_box
+        .children
+        .iter()
+        .find_map(|child| match child {
+            SurfaceNode::Text(t) => Some(t),
+            _ => None,
+        })
+        .expect("missing detail text node");
+    assert_eq!(detail_text.lines, None);
+    assert!(!detail_text.truncate);
+}

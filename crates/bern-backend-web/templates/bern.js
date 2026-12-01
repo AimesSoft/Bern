@@ -7100,14 +7100,20 @@ export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay 
   const position = () => {
     if (!anchor?.getBoundingClientRect) return;
     const rect = anchor.getBoundingClientRect();
+    tip.style.left = "0px";
+    tip.style.top = "0px";
     const tipRect = tip.getBoundingClientRect?.() ?? { width: 0, height: 28 };
-    const cx = Math.max(8, Math.min(rect.left + rect.width / 2 - tipRect.width / 2, (globalThis.innerWidth ?? 1024) - tipRect.width - 8));
-    const below = (globalThis.innerHeight ?? 768) - rect.bottom - 8;
+    const viewportW = globalThis.innerWidth ?? 1024;
+    const viewportH = globalThis.innerHeight ?? 768;
+    const cx = Math.max(8, Math.min(rect.left + rect.width / 2 - tipRect.width / 2, viewportW - tipRect.width - 8));
+    const below = viewportH - rect.bottom - 8;
     const above = rect.top - 8;
     const preferBelow = placement === "below";
     const placeAbove = preferBelow ? (below < tipRect.height + 6 && above > below) : (above >= tipRect.height + 6 || above >= below);
+    const rawTop = placeAbove ? rect.top - tipRect.height - 6 : rect.bottom + 6;
+    const clampedTop = Math.max(6, Math.min(rawTop, Math.max(6, viewportH - tipRect.height - 6)));
     tip.style.left = `${cx}px`;
-    tip.style.top = placeAbove ? `${Math.max(6, rect.top - tipRect.height - 6)}px` : `${rect.bottom + 6}px`;
+    tip.style.top = `${clampedTop}px`;
   };
   const show = (node) => {
     anchor = node;

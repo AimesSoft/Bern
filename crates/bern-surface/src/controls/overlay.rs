@@ -566,7 +566,7 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
                 align: Align::Start,
                 gap: 4.0,
                 padding: Edges::xy(9.0, 6.0),
-                max_width: Some(Length::Px(280.0)),
+                max_width: Some(Length::Px(298.0)),
                 ..Layout::default()
             })
             .with_style(bubble_style)
@@ -574,7 +574,8 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
             .child(
                 BoxNode::new("bern-tooltip-detail")
                     .with_layout(Layout {
-                        max_width: Some(Length::Px(280.0)),
+                        min_width: Some(Length::Px(0.0)),
+                        max_width: Some(Length::Full),
                         ..Layout::default()
                     })
                     .child(SurfaceNode::Text(TextNode {

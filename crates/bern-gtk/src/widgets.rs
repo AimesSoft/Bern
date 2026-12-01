@@ -2749,6 +2749,7 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
             let detail_lbl = gtk::Label::new(None);
             detail_lbl.set_xalign(0.0);
             detail_lbl.set_wrap(true);
+            detail_lbl.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             detail_lbl.set_max_width_chars(38);
             detail_lbl.add_css_class("dim-label");
             detail_lbl.add_css_class("caption");
@@ -2767,6 +2768,7 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
                 let title_lbl = title_lbl.clone();
                 let caps_box = caps_box.clone();
                 let detail_lbl = detail_lbl.clone();
+                let popover = popover.clone();
                 let has_detail = Rc::clone(&has_detail);
                 let expanded = Rc::clone(&expanded);
                 effect(move || {
@@ -2795,6 +2797,9 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
                     detail_lbl.set_text(&extra);
                     has_detail.set(non_empty);
                     detail_lbl.set_visible(expanded.get() && non_empty);
+                    if popover.is_visible() {
+                        popover.present();
+                    }
                 });
             }
 
@@ -2846,6 +2851,7 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
                         let expanded = Rc::clone(&expanded);
                         let has_detail = Rc::clone(&has_detail);
                         let detail_lbl = detail_lbl.clone();
+                        let popover = popover.clone();
                         *timer.borrow_mut() = Some(gtk::glib::timeout_add_local_once(
                             std::time::Duration::from_millis(delay_ms),
                             move || {
@@ -2853,6 +2859,9 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
                                 if hovering.get() && has_detail.get() {
                                     expanded.set(true);
                                     detail_lbl.set_visible(true);
+                                    if popover.is_visible() {
+                                        popover.present();
+                                    }
                                 }
                             },
                         ));

@@ -2289,12 +2289,13 @@ textarea.bern-field {
 }
 
 .bern-tooltip-progressive {
+  box-sizing: border-box;
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
   padding: 6px 9px;
   white-space: normal;
-  max-width: 280px;
+  max-width: min(298px, calc(100vw - 16px));
 }
 
 .bern-tooltip-header {

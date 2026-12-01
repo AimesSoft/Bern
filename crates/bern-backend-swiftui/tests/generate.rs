@@ -4642,6 +4642,12 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
         "override var canBecomeKey: Bool { false }",
         "panel.ignoresMouseEvents = true",
         "effect.material = .toolTip",
+        "private let hostingController: NSHostingController<BernMacProgressiveTooltipContent>",
+        "hostingController.sizingOptions = []",
+        ".lineLimit(nil)",
+        ".fixedSize(horizontal: false, vertical: true)",
+        "hostingController.sizeThatFits(",
+        "hostingController.view.layoutSubtreeIfNeeded()",
         "private final class BernMacProgressiveTooltipView: NSView",
         "NSEvent.addLocalMonitorForEvents",
         "panel.orderFront(nil)",
@@ -4651,6 +4657,22 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
             "BernStyle.swift lacks `{expected}`"
         );
     }
+    let tooltip_section = style_swift
+        .split("private struct BernMacProgressiveTooltipContent")
+        .nth(1)
+        .and_then(|rest| {
+            rest.split("private struct BernMacProgressiveTooltipOverlay")
+                .next()
+        })
+        .expect("BernMacProgressiveTooltipContent section missing");
+    assert!(
+        !tooltip_section.contains(".fixedSize()"),
+        "progressive tooltip view must not apply outer .fixedSize() that collapses multiline height"
+    );
+    assert!(
+        !tooltip_section.contains("fittingSize"),
+        "progressive tooltip controller must measure with sizeThatFits(in:) instead of unconstrained fittingSize"
+    );
 
     #[cfg(target_os = "macos")]
     {
