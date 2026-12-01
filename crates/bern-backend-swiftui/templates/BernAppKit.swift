@@ -1450,11 +1450,18 @@ struct BernWindowBehavior: ViewModifier {
     /// A phone's orientation; a Mac's window has none to turn.
     var landscape: Bool? = nil
     @State private var monitor = BernEventMonitor()
+    @State private var hasActiveToolbar = false
 
     private var hidePointer: Bool { immersive && context.idle }
 
     func body(content: Content) -> some View {
         content
+            .onPreferenceChange(BernHasActiveToolbar.self) { active in
+                if hasActiveToolbar != active {
+                    hasActiveToolbar = active
+                    apply(attempts: 5)
+                }
+            }
             .modifier(BernUnifiedBarAppearance(enabled: unified))
             .ignoresSafeArea(.all, edges: immersive ? .top : [])
             .modifier(BernPointerVisibility(hidden: hidePointer))
@@ -1524,8 +1531,16 @@ struct BernWindowBehavior: ViewModifier {
         window.titlebarAppearsTransparent = underTitle
         window.titleVisibility = underTitle ? .hidden : .visible
         window.titlebarSeparatorStyle = underTitle ? .none : .automatic
-        window.toolbar?.isVisible = !immersive
-        context.platform.toolbarBackdrop.follow(unified && !immersive ? window : nil)
+        // In windowed unified chrome, when an immersive layer yields all
+        // active toolbar items (leaving only the invisible height placeholder),
+        // keep the native NSToolbar visible so macOS holds the 52pt unified
+        // titlebar height and keeps the traffic lights vertically centered at
+        // 26pt instead of collapsing to the 32pt standard titlebar.
+        let inFullScreen = context.fullscreen || window.styleMask.contains(.fullScreen)
+        let keepUnifiedHeight = unified && immersive && !inFullScreen && !hasActiveToolbar
+        let toolbarVisible = !immersive || keepUnifiedHeight
+        window.toolbar?.isVisible = toolbarVisible
+        context.platform.toolbarBackdrop.follow(unified && toolbarVisible ? window : nil)
         for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             window.standardWindowButton(kind)?.isHidden = immersive && context.idle
         }
