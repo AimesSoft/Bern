@@ -1084,6 +1084,7 @@ pub fn avatar(c: &Ctx, props: AvatarProps) -> El {
                     None,
                     false,
                     None,
+                    "avatar.image",
                 ))
                 .into_any_element()
         })

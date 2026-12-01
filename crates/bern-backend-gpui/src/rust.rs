@@ -3760,12 +3760,13 @@ pub fn app() -> b::AppDef {{
                 let Some(source) = element.resource("source") else {
                     let source = element.expr("source")?;
                     return Some(format!(
-                        "b::image_url(c, rt::url(&{}), {}, {}, {}, b::Fit::{fit}, {template}, {aspect}, {}, {covers}, {placeholder})",
+                        "b::image_url(c, rt::url(&{}), {}, {}, {}, b::Fit::{fit}, {template}, {aspect}, {}, {covers}, {placeholder}, {})",
                         self.expr(source, at),
                         self.optional_length(element, "width"),
                         self.optional_length(element, "height"),
                         self.optional_length(element, "corner"),
                         self.optional_length(element, "saturation"),
+                        string(&element.path),
                     ));
                 };
                 // GPUI turns pictures of resources only (`check` warns of

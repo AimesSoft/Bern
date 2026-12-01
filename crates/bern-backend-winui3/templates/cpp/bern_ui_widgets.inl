@@ -5320,12 +5320,30 @@ inline void FadeInVisual(xaml::UIElement const& element) {
     }
 }
 
+inline bool HasPresentedPicture(controls::Grid const& frame) {
+    return frame && frame.Resources().HasKey(winrt::box_value(L"bern.presented")) && frame.Children().Size() > 0;
+}
+
+inline void SetPresentedPicture(controls::Grid const& frame, bool presented) {
+    if (!frame) return;
+    auto key = winrt::box_value(L"bern.presented");
+    if (presented) frame.Resources().Insert(key, winrt::box_value(true));
+    else frame.Resources().Remove(key);
+}
+
+inline void ClearPictureFrame(controls::Grid const& frame) {
+    SetPresentedPicture(frame, false);
+    DisposePlaceholder(frame);
+    frame.Children().Clear();
+}
+
 /// Atomically swap `frame`'s content once the replacement element is ready so
 /// switching sources never flashes an empty frame in between.
 inline void ReplaceFrame(controls::Grid const& frame, xaml::UIElement const& next, bool fadeIn = false) {
     DisposePlaceholder(frame);
     frame.Children().Clear();
     frame.Children().Append(next);
+    SetPresentedPicture(frame, true);
     if (fadeIn) FadeInVisual(next);
 }
 
@@ -5379,6 +5397,7 @@ inline winrt::fire_and_forget LoadPicture(winrt::weak_ref<controls::Grid> weakFr
         ReplaceFrame(frame, image, props.fadeIn);
     } catch (winrt::hresult_error const& error) {
         Report("image " + name + ": " + Utf8(error.message()));
+        if (auto f = weakFrame.get(); f && (!owner || !owner->disposed)) ClearPictureFrame(f);
     }
 }
 
@@ -5518,6 +5537,7 @@ inline winrt::fire_and_forget PresentSoftwareBitmap(winrt::weak_ref<controls::Gr
         ReplaceFrame(frame, image, props.fadeIn);
     } catch (winrt::hresult_error const& error) {
         Report("image " + name + ": " + Utf8(error.message()));
+        if (auto f = weakFrame.get(); f && (!owner || !owner->disposed)) ClearPictureFrame(f);
     }
 }
 
@@ -5542,6 +5562,7 @@ inline winrt::fire_and_forget DecodePicture(winrt::weak_ref<controls::Grid> weak
     co_await ui;
     if (!pixels) {
         Report("image " + name + ": " + failed);
+        if (auto f = weakFrame.get(); f && (!owner || !owner->disposed)) ClearPictureFrame(f);
         co_return;
     }
     PresentSoftwareBitmap(std::move(weakFrame), std::move(pixels), std::move(name), std::move(props), std::move(label), std::move(owner));
@@ -5552,7 +5573,8 @@ inline winrt::fire_and_forget DecodePicture(winrt::weak_ref<controls::Grid> weak
 inline void ShowSdr(controls::Grid const& frame, PictureProps const& props, std::shared_ptr<std::vector<uint8_t>> bytes, TextFn const& name,
     std::shared_ptr<Scope> owner = nullptr) {
     if (bytes->empty()) {
-        ReplaceFrame(frame, MakeSdrImage(props, name));
+        ClearPictureFrame(frame);
+        frame.Children().Append(MakeSdrImage(props, name));
         return;
     }
     if (!owner) owner = LaterScope();
@@ -5855,6 +5877,7 @@ struct View : std::enable_shared_from_this<View> {
             for (uint32_t i = frame.Children().Size(); i-- > 0;) {
                 if (frame.Children().GetAt(i) != panel) frame.Children().RemoveAt(i);
             }
+            SetPresentedPicture(frame, true);
             if (props.fadeIn && !fadedIn) {
                 fadedIn = true;
                 FadeInVisual(panel);
@@ -6219,6 +6242,7 @@ inline std::shared_ptr<Scope> LaterScope() {
 }
 
 inline void MountPlaceholder(controls::Grid const& frame, Ctx const& ctx, Build const& placeholder, bool covers) {
+    SetPresentedPicture(frame, false);
     DisposePlaceholder(frame);
     frame.Children().Clear();
     if (placeholder) {
@@ -6257,7 +6281,7 @@ inline void Keep(std::wstring const& key, std::shared_ptr<std::vector<uint8_t>> 
 /// picture). Reading a file can wait on the disk or on a virus scanner, which
 /// must not hold the window still while a page builds.
 inline winrt::fire_and_forget ShowLater(winrt::weak_ref<controls::Grid> weak, Ctx ctx, std::wstring key, std::function<std::vector<uint8_t>()> read,
-    std::string label, PictureProps picture, TextFn name, std::shared_ptr<Scope> owner) {
+    std::string label, PictureProps picture, TextFn name, std::shared_ptr<Scope> owner, Build placeholder = nullptr) {
     namespace imaging = winrt::Windows::Graphics::Imaging;
     winrt::apartment_context ui;
     co_await winrt::resume_background();
@@ -6279,12 +6303,15 @@ inline winrt::fire_and_forget ShowLater(winrt::weak_ref<controls::Grid> weak, Ct
     if (!frame || owner->disposed) co_return;
     if (bytes->empty()) {
         Report("image " + label + ": the picture cannot be read");
-        ReplaceFrame(frame, MakeSdrImage(picture, name));
+        if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
+        else ClearPictureFrame(frame);
         co_return;
     }
     if (decodeHere) {
         if (!pixels) {
             Report("image " + label + ": " + decodeFailed);
+            if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
+            else ClearPictureFrame(frame);
             co_return;
         }
         PresentSoftwareBitmap(std::move(weak), std::move(pixels), std::move(label), std::move(picture), std::move(name), std::move(owner));
@@ -6294,7 +6321,8 @@ inline winrt::fire_and_forget ShowLater(winrt::weak_ref<controls::Grid> weak, Ct
 }
 
 /// Show the picture `key` names: at once when it was read lately, else once
-/// it has been read.
+/// it has been read. Keeps any previously presented picture visible until the
+/// replacement finishes decoding (stale-while-revalidate).
 inline void ShowRead(controls::Grid const& frame, Ctx const& ctx, std::wstring key, std::function<std::vector<uint8_t>()> read, std::string label,
     PictureProps const& picture, TextFn const& name, Build const& placeholder = nullptr) {
     if (auto bytes = Recent::Find(key)) {
@@ -6304,18 +6332,21 @@ inline void ShowRead(controls::Grid const& frame, Ctx const& ctx, std::wstring k
         return;
     }
     PictureProps next = picture;
-    if (placeholder) {
+    bool hadPicture = HasPresentedPicture(frame);
+    if (!hadPicture && placeholder) {
         MountPlaceholder(frame, ctx, placeholder, true);
         next.fadeIn = true;
+    } else {
+        next.fadeIn = false;
     }
-    ShowLater(winrt::make_weak(frame), ctx, std::move(key), std::move(read), std::move(label), next, name, LaterScope());
+    ShowLater(winrt::make_weak(frame), ctx, std::move(key), std::move(read), std::move(label), next, name, LaterScope(), placeholder);
 }
 
 /// Download the picture at `url` and show it in the frame within `owner`,
 /// unless that has ended meanwhile. A view that leaves stops trying, and
 /// one that appears starts over.
 inline winrt::fire_and_forget ShowDownloaded(winrt::weak_ref<controls::Grid> weak, Ctx ctx, std::wstring key, std::string url, PictureProps picture, TextFn name, std::shared_ptr<Scope> owner,
-    bern::pictures::Priority priority = bern::pictures::Priority::Normal, bool fadeIn = true) {
+    bern::pictures::Priority priority = bern::pictures::Priority::Normal, bool fadeIn = true, Build placeholder = nullptr) {
     if (app && !app->catalog.bundleId.empty()) bern::pictures::SetBundleId(app->catalog.bundleId);
     picture.fadeIn = fadeIn;
     auto waiter = std::make_shared<bern::pictures::Waiter>();
@@ -6331,8 +6362,8 @@ inline winrt::fire_and_forget ShowDownloaded(winrt::weak_ref<controls::Grid> wea
     auto frame = weak.get();
     if (!frame || owner->disposed) co_return;
     if (!buffer) {
-        DisposePlaceholder(frame);
-        frame.Children().Clear();
+        if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
+        else ClearPictureFrame(frame);
         co_return;
     }
     auto bytes = Recent::Find(key);
@@ -6471,8 +6502,7 @@ inline void Image(Parent const& p, Ctx const& ctx, ImageProps props, Build place
             Reactive::Untrack([&] {
                 frame.Visibility(next ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
                 if (!next) {
-                    DisposePlaceholder(frame);
-                    frame.Children().Clear();
+                    ClearPictureFrame(frame);
                     return 0;
                 }
                 if (auto path = Host::FilePath(*next)) {
@@ -6489,8 +6519,9 @@ inline void Image(Parent const& p, Ctx const& ctx, ImageProps props, Build place
                         hit.fadeIn = false;
                         ShowPicture(frame, ctx, bytes, hit, name, LaterScope());
                     } else {
-                        MountPlaceholder(frame, ctx, ph, covers);
-                        ShowDownloaded(winrt::make_weak(frame), ctx, std::move(key), *next, picture, name, LaterScope(), priority, true);
+                        bool hadPicture = HasPresentedPicture(frame);
+                        if (!hadPicture) MountPlaceholder(frame, ctx, ph, covers);
+                        ShowDownloaded(winrt::make_weak(frame), ctx, std::move(key), *next, picture, name, LaterScope(), priority, !hadPicture, ph);
                     }
                 }
                 return 0;

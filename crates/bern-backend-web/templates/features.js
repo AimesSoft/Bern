@@ -365,7 +365,7 @@ async function pictureFailure(url) {
 /// An address the server answered without a picture is not asked again on
 /// the same network. `failed` hears of each failed try, `loaded` of the
 /// picture.
-function loadPicture(image, url, show, { failed, loaded } = {}) {
+function loadPicture(image, url, show, { failed, loaded, hadImage = false } = {}) {
   url = servedFile(url);
   listenForNetwork();
   let tries = 0;
@@ -388,8 +388,9 @@ function loadPicture(image, url, show, { failed, loaded } = {}) {
   };
   const watch = () => {
     timer = setTimeout(() => {
-      // Its size has come, so its data is coming.
-      if (image.naturalWidth) return;
+      // Its size has come, so its data is coming. When `hadImage` is true,
+      // `naturalWidth` may still belong to the previous image.
+      if (!hadImage && image.naturalWidth) return;
       trying = false;
       // Waits before asking again: a browser joins a new try to a read of
       // the same address that it has not let go of yet.
@@ -3203,6 +3204,17 @@ function nudgeOnce(node, motion) {
 // MARK: - Pictures
 
 const loadedPictures = new Set();
+const MAX_LOADED_PICTURES = 512;
+
+function rememberLoadedPicture(url) {
+  if (!url) return;
+  if (loadedPictures.has(url)) loadedPictures.delete(url);
+  loadedPictures.add(url);
+  if (loadedPictures.size > MAX_LOADED_PICTURES) {
+    const oldest = loadedPictures.values().next().value;
+    if (oldest !== undefined) loadedPictures.delete(oldest);
+  }
+}
 
 /// A picture from a declared resource or from a `MediaSource` the engine
 /// gives (a file the user chose, or an http(s) URL); with one side given,
@@ -3210,7 +3222,9 @@ const loadedPictures = new Set();
 /// application's or its part's appearance) it shows `darkSource` when
 /// given. A picture larger than it shows is drawn down by the browser's
 /// own image filter. When `placeholder` is given, it stays shown until the
-/// picture arrives (immediately if cached, otherwise with a 250ms fade-in).
+/// first picture arrives (immediately if cached, otherwise with a 250ms
+/// fade-in); subsequent non-empty source updates retain the previous frame
+/// until the replacement finishes loading.
 export function Image(p, ctx, { source, darkSource, url, label, width, height, fit, animate, corner, rendering, saturation, aspect, adaptive, covers }, placeholder) {
   const template = rendering === "template";
   const hasPlaceholder = typeof placeholder === "function";
@@ -3245,11 +3259,13 @@ export function Image(p, ctx, { source, darkSource, url, label, width, height, f
     node.style.webkitMaskImage = node.style.maskImage;
   };
   let activeSource = null;
-  const syncHit = (resolved, target = node) => Boolean(
-    resolved && ((target.complete && target.naturalWidth > 0) || loadedPictures.has(resolved))
+  let hasShown = false;
+  const syncReady = (resolved, target = node) => Boolean(
+    resolved && (loadedPictures.has(resolved) || (!hasShown && target.complete && target.naturalWidth > 0))
   );
   const showImmediate = (resolved) => {
-    if (resolved) loadedPictures.add(resolved);
+    if (resolved) rememberLoadedPicture(resolved);
+    hasShown = true;
     node.classList.remove("bern-image-loading");
     node.style.transition = "";
     node.style.opacity = "1";
@@ -3264,10 +3280,12 @@ export function Image(p, ctx, { source, darkSource, url, label, width, height, f
     if (slot) slot.hidden = false;
   };
   const revealLoaded = () => {
-    if (activeSource) loadedPictures.add(activeSource);
+    if (activeSource) rememberLoadedPicture(activeSource);
+    const wasShown = hasShown;
+    hasShown = true;
     node.classList.remove("bern-image-loading");
     node.style.visibility = "";
-    const isReduced = reduced || reduceQuery.matches;
+    const isReduced = reduced || reduceQuery.matches || wasShown;
     node.style.transition = isReduced ? "" : "opacity 250ms ease-out";
     node.style.opacity = "1";
     if (slot) slot.hidden = true;
@@ -3277,15 +3295,21 @@ export function Image(p, ctx, { source, darkSource, url, label, width, height, f
   onCleanup(() => stopLoading?.());
   if (!template) {
     node.addEventListener("load", () => {
-      if (activeSource) loadedPictures.add(activeSource);
+      if (!activeSource) return;
+      rememberLoadedPicture(activeSource);
       if (slot) {
         revealLoaded();
-      } else if (url) {
-        node.classList.remove("bern-image-loading");
-        node.style.visibility = "";
+      } else {
+        hasShown = true;
+        if (url) {
+          node.classList.remove("bern-image-loading");
+          node.style.visibility = "";
+        }
       }
     });
     node.addEventListener("error", () => {
+      hasShown = false;
+      node.removeAttribute("src");
       if (slot) {
         showPending();
       } else if (url) {
@@ -3299,41 +3323,56 @@ export function Image(p, ctx, { source, darkSource, url, label, width, height, f
     stopLoading = null;
     const resolved = value ? servedFile(value) : null;
     activeSource = resolved;
+    const keepCurrent = hasShown && Boolean(value);
     if (template) {
-      mask(value);
       node.style.maskSize = fit === "cover" ? "cover" : fit === "fill" ? "100% 100%" : "contain";
       // A mask that failed stays failed until it is set again.
       if (value) {
-        if (slot) {
-          if (syncHit(resolved, probe)) showImmediate(resolved);
-          else showPending();
+        if (!keepCurrent) {
+          mask(value);
+          if (slot) {
+            if (syncReady(resolved, probe)) showImmediate(resolved);
+            else showPending();
+          }
+        } else if (loadedPictures.has(resolved)) {
+          mask(resolved);
+          showImmediate(resolved);
         }
         stopLoading = loadPicture(probe, value, (shown) => { probe.src = shown; }, {
-          failed: () => { mask(null); if (slot) showPending(); },
+          hadImage: keepCurrent,
+          failed: () => { hasShown = false; mask(null); if (slot) showPending(); },
           loaded: (shown) => {
             mask(shown);
-            if (shown) loadedPictures.add(shown);
+            if (shown) rememberLoadedPicture(shown);
             if (slot) revealLoaded();
+            else hasShown = true;
           },
         });
-        if (slot && syncHit(resolved, probe)) showImmediate(resolved);
-      } else if (slot) {
-        showPending();
+        if (!keepCurrent && slot && syncReady(resolved, probe)) showImmediate(resolved);
+      } else {
+        hasShown = false;
+        mask(null);
+        if (slot) showPending();
       }
     } else if (value) {
       if (slot) {
-        if (syncHit(resolved)) {
+        if (keepCurrent) {
+          node.style.transition = "";
+          stopLoading = loadPicture(node, value, (shown) => { node.src = shown; }, { hadImage: true });
+          if (loadedPictures.has(resolved)) showImmediate(resolved);
+        } else if (syncReady(resolved)) {
           stopLoading = loadPicture(node, value, (shown) => { node.src = shown; });
           showImmediate(resolved);
         } else {
           showPending();
           stopLoading = loadPicture(node, value, (shown) => { node.src = shown; });
-          if (syncHit(resolved)) showImmediate(resolved);
+          if (syncReady(resolved)) showImmediate(resolved);
         }
       } else {
-        stopLoading = loadPicture(node, value, (shown) => { node.src = shown; });
+        stopLoading = loadPicture(node, value, (shown) => { node.src = shown; }, { hadImage: keepCurrent });
       }
     } else {
+      hasShown = false;
       node.removeAttribute("src");
       if (slot) showPending();
     }
@@ -3351,8 +3390,9 @@ export function Image(p, ctx, { source, darkSource, url, label, width, height, f
     });
   } else if (source) setSource(resource(source));
   if (url) {
-    // A new source shows a subtle pulsing placeholder until its picture has
-    // come, never the stale picture before it.
+    // Retain the previously loaded picture while a new non-empty source loads
+    // (stale-while-revalidate); only show the loading placeholder before the
+    // first picture arrives or after an empty/failed source.
     effect(() => {
       const value = url();
       const resolved = value ? servedFile(value) : null;
@@ -3362,12 +3402,12 @@ export function Image(p, ctx, { source, darkSource, url, label, width, height, f
       }
       const changing = !template && Boolean(resolved) && resolved !== (activeSource ?? node.getAttribute("src"));
       if (slot) {
-        if (changing) node.removeAttribute("src");
+        if (changing && !hasShown) node.removeAttribute("src");
         setSource(value);
         node.hidden = !value;
         return;
       }
-      if (changing) {
+      if (changing && !hasShown) {
         node.removeAttribute("src");
         if (!covers) {
           node.style.visibility = "";
@@ -3377,9 +3417,11 @@ export function Image(p, ctx, { source, darkSource, url, label, width, height, f
         }
       } else if (!value) {
         node.classList.remove("bern-image-loading");
+        node.style.visibility = "";
       }
       setSource(value);
-      if (!template && node.complete && node.naturalWidth) {
+      if (!template && !hasShown && value && node.complete && node.naturalWidth) {
+        hasShown = true;
         node.classList.remove("bern-image-loading");
         node.style.visibility = "";
       }

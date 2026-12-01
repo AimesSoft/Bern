@@ -1303,7 +1303,7 @@ object BernPictures {
         }
     }
     /// Each picture's proportion once known; 0 for a file that cannot be read.
-    private val ratios = ConcurrentHashMap<String, Float>()
+    private val ratios = android.util.LruCache<String, Float>(512)
     private val averages = mutableStateMapOf<String, Long>()
     private val averaging = HashSet<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -1341,16 +1341,16 @@ object BernPictures {
     fun cached(url: String): Picture? = kept.get(url)
 
     /// The proportion of the picture at `url` from an earlier read.
-    fun known(url: String): Float? = ratios[url]?.takeIf { it > 0f }
+    fun known(url: String): Float? = ratios.get(url)?.takeIf { it > 0f }
 
     /// The proportion of the picture in the file at `url`: from an earlier
     /// read, or else from the file's header alone, read now.
     fun ratio(url: String): Float? {
-        val ratio = ratios.getOrPut(url) {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            Uri.parse(url).path?.let { BitmapFactory.decodeFile(it, bounds) }
-            if (bounds.outWidth > 0 && bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else 0f
-        }
+        ratios.get(url)?.let { return it.takeIf { v -> v > 0f } }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        Uri.parse(url).path?.let { BitmapFactory.decodeFile(it, bounds) }
+        val ratio = if (bounds.outWidth > 0 && bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else 0f
+        ratios.put(url, ratio)
         return ratio.takeIf { it > 0f }
     }
 
@@ -1558,7 +1558,7 @@ object BernPictures {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
-        ratios[url] = bounds.outWidth.toFloat() / bounds.outHeight
+        ratios.put(url, bounds.outWidth.toFloat() / bounds.outHeight)
         return true
     }
 
@@ -1799,7 +1799,7 @@ object BernPictures {
         val width = bounds.outWidth
         val height = bounds.outHeight
         if (width <= 0 || height <= 0) return null
-        ratios[url] = width.toFloat() / height
+        ratios.put(url, width.toFloat() / height)
         val constrainedMode = isConstrained()
         val blurCap = if (constrainedMode) 64 else 96
         val target = if (blur > 0f) {
@@ -1956,43 +1956,78 @@ fun BernImageURL(
     val constrained = BernHost.lowRam || reducedMotion
     val doubleSample = (twice || maxSide != null) && !constrained
     // Double-sampled (`twice`), it is read for the size it is drawn at.
-    // Key state by `url` only so resizing the same URL keeps the previous
-    // frame on screen until the newly sampled bitmap finishes decoding.
-    val key = if (url == null) null else if (doubleSample) BernPictures.twiceKey(url, wide, tall, blur) else BernPictures.cacheKey(url, blur)
-    var picture by remember(url) { mutableStateOf(key?.let(BernPictures::cached)) }
-    val wasCached = remember(url) { picture != null }
-    var fading by remember(url) { mutableStateOf(!wasCached && !reducedMotion) }
-    val activeFade = fading && !reducedMotion
-    val alpha = remember(url, activeFade) { if (activeFade) Animatable(0f) else null }
-    if (picture != null && activeFade && alpha != null) {
-        LaunchedEffect(url) {
-            alpha.animateTo(1f, tween(250))
-            fading = false
-        }
-    }
-    var finished by remember(url) { mutableStateOf(picture != null) }
-    val proportion = aspect ?: picture?.ratio ?: ratio ?: url?.let(BernPictures::known)
+    // Retain the previously decoded bitmap while a new non-empty URL decodes
+    // (stale-while-revalidate) so switching sources never flashes blank.
+    val activeUrl = url?.takeIf { it.isNotEmpty() }
+    val key = if (activeUrl == null) null else if (doubleSample) BernPictures.twiceKey(activeUrl, wide, tall, blur) else BernPictures.cacheKey(activeUrl, blur)
+    val syncCached = key?.let(BernPictures::cached)
+    var picture by remember { mutableStateOf(syncCached) }
+    var pictureUrl by remember { mutableStateOf(if (syncCached != null) activeUrl else null) }
+    var finishedUrl by remember { mutableStateOf<String?>(if (syncCached != null) activeUrl else null) }
+    var fading by remember { mutableStateOf(false) }
+    val alpha = remember { Animatable(1f) }
+    val shown = if (activeUrl == null) null else syncCached ?: picture
+    val activeFade = fading && !reducedMotion && pictureUrl == activeUrl
+    val finished = finishedUrl == activeUrl
+    val proportion = aspect ?: shown?.ratio ?: ratio ?: activeUrl?.let(BernPictures::known)
     val frame = bernPictureFrame(width, height, proportion, corner, covers)
     val modifier = if (fills) frame.onSizeChanged { laid = it.width } else frame
     val priority = if (covers || (width != null && width >= 180.dp)) BernPictures.Priority.HIGH else BernPictures.Priority.NORMAL
-    if (url != null) {
-        val context = LocalContext.current
-        LaunchedEffect(url, wide, tall, doubleSample, blur.toInt()) {
-            if (fills && wide == 0) return@LaunchedEffect
-            if (doubleSample) {
-                BernPictures.twice(context, url, wide, tall, fit, blur, priority)?.let { picture = it }
-                finished = true
-                return@LaunchedEffect
+    val context = LocalContext.current
+    LaunchedEffect(activeUrl, wide, tall, doubleSample, blur.toInt()) {
+        if (activeUrl == null) {
+            fading = false
+            alpha.snapTo(1f)
+            picture = null
+            pictureUrl = null
+            finishedUrl = null
+            return@LaunchedEffect
+        }
+        if (syncCached != null) {
+            fading = false
+            alpha.snapTo(1f)
+            picture = syncCached
+            pictureUrl = activeUrl
+            finishedUrl = activeUrl
+            return@LaunchedEffect
+        }
+        if (fills && wide == 0) return@LaunchedEffect
+        val hadPicture = picture != null
+        if (!doubleSample && blur <= 0f && pictureUrl == activeUrl && picture?.let { BernPictures.enough(it, wide, tall) } == true) {
+            fading = false
+            alpha.snapTo(1f)
+            finishedUrl = activeUrl
+            return@LaunchedEffect
+        }
+        val loaded = if (doubleSample) {
+            BernPictures.twice(context, activeUrl, wide, tall, fit, blur, priority)
+        } else {
+            BernPictures.read(context, activeUrl, wide, tall, blur, priority)
+        }
+        if (loaded != null) {
+            if (!hadPicture && !reducedMotion) {
+                alpha.snapTo(0f)
+                fading = true
+                picture = loaded
+                pictureUrl = activeUrl
+                finishedUrl = activeUrl
+                alpha.animateTo(1f, tween(250))
+                fading = false
+            } else {
+                fading = false
+                alpha.snapTo(1f)
+                picture = loaded
+                pictureUrl = activeUrl
+                finishedUrl = activeUrl
             }
-            if (blur <= 0f && picture?.let { BernPictures.enough(it, wide, tall) } == true) {
-                finished = true
-                return@LaunchedEffect
-            }
-            BernPictures.read(context, url, wide, tall, blur, priority)?.let { picture = it }
-            finished = true
+        } else {
+            fading = false
+            alpha.snapTo(1f)
+            picture = null
+            pictureUrl = null
+            finishedUrl = activeUrl
         }
     }
-    val shown = picture
     if (shown != null) {
         val colorFilter = when {
             template -> androidx.compose.ui.graphics.ColorFilter.tint(LocalContentColor.current, androidx.compose.ui.graphics.BlendMode.SrcIn)
@@ -2001,7 +2036,7 @@ fun BernImageURL(
             )
             else -> null
         }
-        val imageModifier = if (activeFade && alpha != null) {
+        val imageModifier = if (activeFade) {
             modifier.graphicsLayer { this.alpha = alpha.value }
         } else {
             modifier
@@ -2018,7 +2053,7 @@ fun BernImageURL(
             modifier.semantics { if (label != null) contentDescription = label },
             contentAlignment = Alignment.Center,
         ) { placeholder() }
-    } else if (!url.isNullOrEmpty() && !finished && !covers) {
+    } else if (activeUrl != null && !finished && !covers) {
         val skeletonAlpha = bernSkeletonAlpha(0.07f, true)
         Box(
             modifier

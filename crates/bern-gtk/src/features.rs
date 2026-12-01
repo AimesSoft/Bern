@@ -3503,9 +3503,12 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
         }
         None => picture.update_state(&[gtk::accessible::State::Hidden(true)]),
     }
+    let has_custom_placeholder = props.placeholder.is_some();
     let fixed_ratio = props.aspect.is_some();
     // Shows what came, and tells whether anything is still to come.
     let shown = Rc::new(Cell::new(false));
+    let loaded_url: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let generation = Rc::new(Cell::new(0u64));
     let present = {
         let shown = Rc::clone(&shown);
         Rc::new(move |texture: Option<gtk::gdk::Texture>| {
@@ -3556,9 +3559,15 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
         let placeholder = placeholder.clone();
         let picture = picture.clone();
         let fade_tick = Rc::clone(&fade_tick);
+        let shown = Rc::clone(&shown);
+        let loaded_url = Rc::clone(&loaded_url);
+        let generation = Rc::clone(&generation);
         move |url: String| {
             stop();
-            if let Some(ph) = &placeholder {
+            let had_picture = shown.get();
+            let expected_gen = generation.get().wrapping_add(1);
+            generation.set(expected_gen);
+            if !had_picture && let Some(ph) = &placeholder {
                 ph.set_visible(true);
             }
             let present = Rc::clone(&present);
@@ -3566,8 +3575,13 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
             let placeholder = placeholder.clone();
             let picture = picture.clone();
             let fade_tick = Rc::clone(&fade_tick);
+            let loaded_url = Rc::clone(&loaded_url);
+            let generation = Rc::clone(&generation);
             let load = glib::spawn_future_local(async move {
                 let texture = load_texture(&url, decoded_at, blur, display_box, priority).await;
+                if generation.get() != expected_gen {
+                    return;
+                }
                 finished.take();
                 if let Some(ph) = &placeholder {
                     ph.set_visible(false);
@@ -3576,7 +3590,8 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
                     id.remove();
                 }
                 if let Some(texture) = texture {
-                    if crate::motion::reduced() {
+                    *loaded_url.borrow_mut() = Some(url);
+                    if had_picture || crate::motion::reduced() {
                         picture.set_opacity(1.0);
                         present(Some(texture));
                     } else {
@@ -3611,8 +3626,12 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
                         *fade_tick.borrow_mut() = Some(id);
                     }
                 } else {
+                    *loaded_url.borrow_mut() = None;
                     picture.set_opacity(1.0);
                     present(None);
+                    if has_custom_placeholder && let Some(ph) = &placeholder {
+                        ph.set_visible(true);
+                    }
                 }
             });
             *loading.borrow_mut() = Some(load);
@@ -3623,6 +3642,8 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
     let wanted = Rc::clone(&current);
     let begin = start.clone();
     let end = stop.clone();
+    let loaded_on_change = Rc::clone(&loaded_url);
+    let gen_on_change = Rc::clone(&generation);
     effect(move || {
         let url = crate::media::url_of(&(props.url)(&at));
         untrack(|| {
@@ -3630,17 +3651,20 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
                 return;
             }
             *wanted.borrow_mut() = url.clone();
+            gen_on_change.set(gen_on_change.get().wrapping_add(1));
             hidden.set_visible(url.is_some());
             end();
-            // Nothing until the new picture is read, not the one before.
-            present(None);
             let Some(url) = url else {
+                *loaded_on_change.borrow_mut() = None;
+                present(None);
                 return;
             };
-            // A view showing a picture read before shows it at once.
+            // Keep any previously shown texture visible while the new URL loads
+            // (stale-while-revalidate) so switching sources never flashes blank.
             match cached_texture(&texture_key(&url, decoded_at, blur)) {
                 Some(texture) => {
                     cancel_fade();
+                    *loaded_on_change.borrow_mut() = Some(url);
                     present(Some(texture));
                 }
                 None => begin(url),
@@ -3649,10 +3673,15 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
     });
     // A view that leaves stops trying, and one that appears starts over.
     let left = stop.clone();
+    let gen_on_unmap = Rc::clone(&generation);
+    let loaded_on_map = Rc::clone(&loaded_url);
     let handlers = [
-        outer.connect_unmap(move |_| left()),
+        outer.connect_unmap(move |_| {
+            gen_on_unmap.set(gen_on_unmap.get().wrapping_add(1));
+            left();
+        }),
         outer.connect_map(move |_| {
-            if !shown.get()
+            if *loaded_on_map.borrow() != *current.borrow()
                 && loading.borrow().is_none()
                 && let Some(url) = current.borrow().clone()
             {
