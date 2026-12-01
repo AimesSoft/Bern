@@ -8074,6 +8074,7 @@ export function Refreshable(p, ctx, { id, refreshing }, children, onRefresh) {
   const body = el("div", { class: "bern-refreshable-body" });
   children(body, ctx);
   root.append(bar, body);
+  trackLayout(root, "column");
 
   effect(() => {
     bar.hidden = !(refreshing ? !!refreshing() : false);

@@ -83,10 +83,12 @@
   grid-template-rows: minmax(0, 100%);
 }
 
-/* A flexible stack filling a page host constrains its grid tracks to the
-   host's box so overflowing layers stay bounded inside their own scroll
-   views instead of expanding an implicit auto track around a centered cell. */
-:is(.bern-detail-body, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {
+/* A flexible stack filling a page host or vertical container constrains its
+   grid tracks to the host's box so overflowing layers stay bounded inside
+   their own scroll views instead of expanding an implicit auto track around
+   a centered cell. */
+:is(.bern-detail-body, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height),
+:is(.bern-vstack, .bern-layers, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-refreshable-body) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {
   grid-template-columns: minmax(0, 100%);
   grid-template-rows: minmax(0, 100%);
 }
@@ -122,7 +124,7 @@
    page's own room (a navigation page, a tab's page, the layout an
    `Adaptive` chose) is such a column: a stack holding a form or a scroll
    view fills it, as on the native targets. */
-:is(.bern-vstack, .bern-detail-body, .bern-detail-footer, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-inspector, .bern-popover-panel, .bern-popover-body, .bern-search-results) > :is(.bern-fill-width, .bern-layout-width):not(.bern-inspector, .bern-sized-width) {
+:is(.bern-vstack, .bern-detail-body, .bern-detail-footer, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-refreshable, .bern-refreshable-body, .bern-inspector, .bern-popover-panel, .bern-popover-body, .bern-search-results) > :is(.bern-fill-width, .bern-layout-width):not(.bern-inspector, .bern-sized-width) {
   align-self: stretch;
   width: auto;
 }
@@ -142,7 +144,7 @@
   width: auto;
 }
 
-:is(.bern-detail-body, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-popover-body) > :is(.bern-fill-height, .bern-layout-height):not(.bern-inspector, .bern-sized-height) {
+:is(.bern-detail-body, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-refreshable-body, .bern-popover-body) > :is(.bern-fill-height, .bern-layout-height):not(.bern-inspector, .bern-sized-height) {
   flex: 1 1 auto;
   min-height: 0;
 }

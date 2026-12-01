@@ -343,8 +343,15 @@ inline std::shared_ptr<Win> OfHwnd(HWND hwnd) {
 void Show(Win& win);
 void RequestCloseSafely(std::shared_ptr<Win> const& win);
 void Ended(std::shared_ptr<Win> const& win);
+inline void PlaceHeader(Win& win);
 #if BERN_WINUI
 inline void SyncIdleCursor(Win& win);
+#else
+inline void UpdateUnifiedActive(Win& win, bool active);
+inline void PlaceDragBar(Win& win);
+inline void QueueDragBarSync(Win* win);
+inline void SyncUnifiedChrome(Win& win);
+inline void HideOrphanIslandsWindows();
 #endif
 
 /// The window messages both front ends handle the same way. True when the
@@ -387,6 +394,8 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
         }
 #if BERN_WINUI
         SyncIdleCursor(*win);
+#else
+        UpdateUnifiedActive(*win, active);
 #endif
         win->ScheduleReport();
         if (win->focused) {
@@ -563,9 +572,19 @@ inline LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
 #else
 inline wchar_t const* const kWindowClass = L"BernWindow";
 
+inline bool UsesUnifiedBar(Win const& win) {
+    return !win.owner && win.Def().unified && !win.Def().dialog && !win.Def().utility;
+}
+
+inline bool UsesCustomFrame(Win const& win) {
+    return !win.owner && !win.fullscreen.Peek() && (win.bare || UsesUnifiedBar(win));
+}
+
 inline void UpdateFrameTheme(Win const& win) {
     if (!win.hwnd || !win.root) return;
-    BOOL dark = win.root.ActualTheme() == xaml::ElementTheme::Dark;
+    BOOL dark = win.appearanceMode == "dark" ? TRUE
+        : win.appearanceMode == "light" ? FALSE
+        : (win.root.ActualTheme() == xaml::ElementTheme::Dark ? TRUE : FALSE);
     // DWMWA_USE_IMMERSIVE_DARK_MODE: 20 from Windows 10 20H1, 19 before.
     if (FAILED(DwmSetWindowAttribute(win.hwnd, 20, &dark, sizeof dark))) DwmSetWindowAttribute(win.hwnd, 19, &dark, sizeof dark);
 }
@@ -577,52 +596,90 @@ inline wchar_t const* const kDragBarClass = L"BernDragBar";
 /// Asks a window for the menu of its title bar, at a point on the screen.
 inline constexpr UINT kSystemMenuMessage = 0x0313;
 
+inline double CaptionStripWidth(Win const& win) {
+    int buttons = win.captionButtons ? static_cast<int>(win.captionButtons.Children().Size()) : 0;
+    return buttons * kCaptionButtonWidth;
+}
+
+inline void UpdateUnifiedActive(Win& win, bool active) {
+    double opacity = active ? 1.0 : 0.6;
+    if (win.unifiedLeading) win.unifiedLeading.Opacity(opacity);
+    if (win.unifiedTrailing) win.unifiedTrailing.Opacity(opacity);
+    if (win.captionButtons) win.captionButtons.Opacity(opacity);
+}
+
 /// What the title bar does, for the bar taking its place: the window moves
-/// by it, its top edge sizes the window, a double click zooms it and a
-/// right click shows the window's menu. A window of its own, because the
-/// island below takes every message of the client area.
+/// by it, its top edge and corners size the window, a double click zooms it
+/// and a right click shows the window's menu. A window of its own, because
+/// the island below takes every message of the client area.
 inline LRESULT CALLBACK DragBarProc(HWND bar, UINT message, WPARAM wparam, LPARAM lparam) {
     HWND window = GetParent(bar);
-    auto onEdge = [&](int y) { return !IsZoomed(window) && y < MulDiv(5, GetDpiForWindow(bar), 96); };
-    auto screen = [&] {
+    auto hitTest = [&](POINT screenPt) -> WPARAM {
+        bool resizable = (GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME) != 0;
+        RECT wr{};
+        if (resizable && !IsZoomed(window) && GetWindowRect(window, &wr)) {
+            UINT dpi = GetDpiForWindow(window);
+            int borderX = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            int cornerX = borderX + MulDiv(8, dpi, 96);
+            int borderY = (std::max)(MulDiv(5, dpi, 96), GetSystemMetricsForDpi(SM_CYFRAME, dpi));
+            if (screenPt.y - wr.top < borderY) {
+                if (screenPt.x - wr.left < cornerX) return HTTOPLEFT;
+                if (wr.right - screenPt.x < cornerX) return HTTOPRIGHT;
+                return HTTOP;
+            }
+        }
+        return HTCAPTION;
+    };
+    auto screenPoint = [&] {
         POINT at{static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam))};
         ClientToScreen(bar, &at);
-        return MAKELPARAM(at.x, at.y);
+        return at;
     };
     switch (message) {
     case WM_SETCURSOR: {
         POINT at{};
         GetCursorPos(&at);
-        ScreenToClient(bar, &at);
-        SetCursor(LoadCursorW(nullptr, onEdge(at.y) ? IDC_SIZENS : IDC_ARROW));
+        WPARAM part = hitTest(at);
+        wchar_t const* cursor = part == HTTOPLEFT ? IDC_SIZENWSE
+            : part == HTTOPRIGHT ? IDC_SIZENESW
+            : part == HTTOP ? IDC_SIZENS
+            : IDC_ARROW;
+        SetCursor(LoadCursorW(nullptr, cursor));
         return TRUE;
     }
     case WM_LBUTTONDOWN: {
-        WPARAM part = onEdge(static_cast<short>(HIWORD(lparam))) ? HTTOP : HTCAPTION;
+        POINT at = screenPoint();
+        WPARAM part = hitTest(at);
         ReleaseCapture();
-        SendMessageW(window, WM_NCLBUTTONDOWN, part, screen());
+        SendMessageW(window, WM_NCLBUTTONDOWN, part, MAKELPARAM(at.x, at.y));
         return 0;
     }
     case WM_LBUTTONDBLCLK:
         if (GetWindowLongPtrW(window, GWL_STYLE) & WS_MAXIMIZEBOX) PostMessageW(window, WM_SYSCOMMAND, IsZoomed(window) ? SC_RESTORE : SC_MAXIMIZE, 0);
         return 0;
-    case WM_RBUTTONUP:
-        SendMessageW(window, kSystemMenuMessage, 0, screen());
+    case WM_RBUTTONUP: {
+        POINT at = screenPoint();
+        SendMessageW(window, kSystemMenuMessage, 0, MAKELPARAM(at.x, at.y));
         return 0;
+    }
     }
     return DefWindowProcW(bar, message, wparam, lparam);
 }
 
-/// The bar along the window's top edge up to its caption buttons, or none
-/// while the window has its title bar.
-inline void PlaceDragBar(Win const& win) {
-    if (!win.dragBar) return;
-    RECT client{};
-    GetClientRect(win.hwnd, &client);
-    int buttons = win.captionButtons ? static_cast<int>(win.captionButtons.Children().Size()) : 0;
-    int width = client.right - static_cast<int>(std::lround(buttons * kCaptionButtonWidth * win.Scale()));
-    SetWindowPos(win.dragBar, HWND_TOP, 0, 0, (std::max)(0, width), static_cast<int>(std::lround(kCaptionButtonHeight * win.Scale())),
-        SWP_NOACTIVATE | (win.bare ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+inline void EnsureDragBars(Win& win) {
+    if (!win.hwnd) return;
+    auto instance = GetModuleHandleW(nullptr);
+    if (!win.dragBar) {
+        // Draws nothing: what is below shows through it.
+        win.dragBar = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP, kDragBarClass, L"", WS_CHILD, 0, 0, 0, 0, win.hwnd, nullptr,
+            instance, nullptr);
+        if (win.dragBar) SetLayeredWindowAttributes(win.dragBar, 0, 255, LWA_ALPHA);
+    }
+    if (!win.topResizeBar) {
+        win.topResizeBar = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP, kDragBarClass, L"", WS_CHILD, 0, 0, 0, 0, win.hwnd, nullptr,
+            instance, nullptr);
+        if (win.topResizeBar) SetLayeredWindowAttributes(win.topResizeBar, 0, 255, LWA_ALPHA);
+    }
 }
 
 /// What the system's menu calls `command`, without its access key and
@@ -660,11 +717,20 @@ inline LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             PlaceDragBar(*win);
             ShowZoom(*win);
             break;
+        case WM_DPICHANGED:
+            if (lparam) {
+                auto const* suggested = reinterpret_cast<RECT const*>(lparam);
+                SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                    suggested->right - suggested->left, suggested->bottom - suggested->top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            PlaceDragBar(*win);
+            return 0;
         case WM_NCCALCSIZE:
             // The client area keeps the frame's other sides and takes the
             // title bar's place; a maximized window's top edge lies past
             // the screen's by the frame.
-            if (wparam && win->bare) {
+            if (wparam && UsesCustomFrame(*win)) {
                 auto* sizes = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
                 LONG top = sizes->rgrc[0].top;
                 result = DefWindowProcW(hwnd, message, wparam, lparam);
@@ -676,8 +742,30 @@ inline LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
                 return result;
             }
             break;
+        case WM_NCHITTEST:
+            if (UsesCustomFrame(*win)) {
+                result = DefWindowProcW(hwnd, message, wparam, lparam);
+                if (result == HTCLIENT) {
+                    POINT pt{static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam))};
+                    RECT wr{};
+                    if (GetWindowRect(hwnd, &wr)) {
+                        UINT dpi = GetDpiForWindow(hwnd);
+                        bool resizable = (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME) != 0;
+                        int borderX = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                        int cornerX = borderX + MulDiv(8, dpi, 96);
+                        int borderY = (std::max)(MulDiv(5, dpi, 96), GetSystemMetricsForDpi(SM_CYFRAME, dpi));
+                        if (resizable && !IsZoomed(hwnd) && pt.y - wr.top < borderY) {
+                            if (pt.x - wr.left < cornerX) return HTTOPLEFT;
+                            if (wr.right - pt.x < cornerX) return HTTOPRIGHT;
+                            return HTTOP;
+                        }
+                    }
+                }
+                return result;
+            }
+            break;
         case WM_SETFOCUS:
-            if (win->island) SetFocus(win->island);
+            if (win->island && IsWindow(win->island)) SetFocus(win->island);
             return 0;
         case WM_SETTINGCHANGE:
         case WM_THEMECHANGED:
@@ -764,7 +852,6 @@ inline std::wstring ExeSiblingPath(std::wstring const& file) {
     return own.substr(0, own.find_last_of(L"\\/") + 1) + file;
 }
 
-#if BERN_WINUI
 /// Extract the closest-size icon entry from an `.ico` file on disk (or
 /// PE resource 1 when `file` is empty) and apply it to the XAML title bar.
 inline std::vector<uint8_t> ReadIconImageBytes(std::wstring const& file, int side) {
@@ -848,6 +935,7 @@ inline std::vector<uint8_t> ReadIconImageBytes(std::wstring const& file, int sid
     return bytes;
 }
 
+#if BERN_WINUI
 inline void FitTitleIcon(controls::TitleBar const& titleBar) {
     if (!titleBar) return;
     if (auto ts = titleBar.TemplateSettings()) {
@@ -881,6 +969,31 @@ inline winrt::fire_and_forget ShowTitleIcon(controls::TitleBar titleBar, int sid
             titleBar.IconSource(icon);
             FitTitleIcon(titleBar);
         }
+        Snapshot::Schedule();
+    } catch (winrt::hresult_error const& error) {
+        Report("title bar icon: " + Utf8(error.message()));
+    }
+}
+#else
+inline winrt::fire_and_forget ShowUnifiedTitleIcon(controls::Image iconImage, int side, std::wstring file = {}, std::weak_ptr<Win> weakWin = {}, uint64_t generation = 0) {
+    auto bytes = ReadIconImageBytes(file, side);
+    if (bytes.empty()) co_return;
+    try {
+        winrt::Windows::Storage::Streams::InMemoryRandomAccessStream stream;
+        winrt::Windows::Storage::Streams::DataWriter writer(stream);
+        writer.WriteBytes(bytes);
+        co_await writer.StoreAsync();
+        if (auto win = weakWin.lock(); !win || win->closed || (generation != 0 && win->iconGeneration != generation)) co_return;
+        writer.DetachStream();
+        stream.Seek(0);
+        media::Imaging::BitmapImage bitmap;
+        bitmap.DecodePixelWidth(side);
+        co_await bitmap.SetSourceAsync(stream);
+        auto win = weakWin.lock();
+        if (!win || win->closed || (generation != 0 && win->iconGeneration != generation)) co_return;
+        iconImage.Source(bitmap);
+        iconImage.Visibility(win->headerNames.Peek() ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
+        QueueDragBarSync(win.get());
         Snapshot::Schedule();
     } catch (winrt::hresult_error const& error) {
         Report("title bar icon: " + Utf8(error.message()));
@@ -933,6 +1046,14 @@ inline void SetWindowIcons(Win& win, std::wstring const& file = {}) {
             if (candidate.get() == &win) { weak = candidate; break; }
         }
         ShowTitleIcon(win.titleBar, static_cast<int>(std::lround(16 * win.Scale())), file, weak, ++win.iconGeneration);
+    }
+#else
+    if (win.unifiedTitleIcon) {
+        std::weak_ptr<Win> weak;
+        for (auto const& candidate : all) {
+            if (candidate.get() == &win) { weak = candidate; break; }
+        }
+        ShowUnifiedTitleIcon(win.unifiedTitleIcon, static_cast<int>(std::lround(16 * win.Scale())), file, weak, ++win.iconGeneration);
     }
 #endif
     if (oldBig && oldBig != large) DestroyIcon(oldBig);
@@ -1444,18 +1565,6 @@ inline void TrackIdle(std::shared_ptr<Win> const& win, double seconds, std::func
     }
 }
 
-#if BERN_WINUI
-/// Over a layer under the bars that is a page over the window, only the
-/// caption buttons stay, as macOS keeps only its window buttons: the title
-/// bar's icon, title and pane button fade out, and the bar still moves the
-/// window while interactive top-bar controls pass through via
-/// `InputNonClientPointerSource`.
-inline void ShowTitleBarContent(controls::TitleBar const& bar, bool shown) {
-    bar.Opacity(shown ? 1.0 : 0.0);
-    bar.IsHitTestVisible(shown);
-    bar.IsPaneToggleButtonVisible(shown && bar.Resources().HasKey(winrt::box_value(L"bern.paneToggle")));
-}
-
 /// The topmost visible covering layer's root element, if any.
 inline xaml::UIElement TopCoveringRoot(Win const& win) {
     for (auto it = win.coverings.rbegin(); it != win.coverings.rend(); ++it) {
@@ -1467,6 +1576,18 @@ inline xaml::UIElement TopCoveringRoot(Win const& win) {
         return elem;
     }
     return nullptr;
+}
+
+#if BERN_WINUI
+/// Over a layer under the bars that is a page over the window, only the
+/// caption buttons stay, as macOS keeps only its window buttons: the title
+/// bar's icon, title and pane button fade out, and the bar still moves the
+/// window while interactive top-bar controls pass through via
+/// `InputNonClientPointerSource`.
+inline void ShowTitleBarContent(controls::TitleBar const& bar, bool shown) {
+    bar.Opacity(shown ? 1.0 : 0.0);
+    bar.IsHitTestVisible(shown);
+    bar.IsPaneToggleButtonVisible(shown && bar.Resources().HasKey(winrt::box_value(L"bern.paneToggle")));
 }
 
 /// Keep interactive controls overlapping the top title-bar strip clickable
@@ -1562,6 +1683,147 @@ inline void QueueTitleBarPassthrough(Win* win) {
         SyncTitleBarPassthrough(*win);
     });
 }
+#else
+/// Position the transparent top-edge resize strip and empty caption drag bar
+/// above the XAML island so interactive controls (MenuBar, page header,
+/// covering overlay buttons, caption buttons) are never intercepted.
+inline void PlaceDragBar(Win& win) {
+    if (win.closed || !win.hwnd || win.owner) return;
+    bool custom = UsesCustomFrame(win);
+    bool showChrome = custom && !win.chromeHidden;
+    if (!showChrome && !win.dragBar && !win.topResizeBar) return;
+    if (showChrome) EnsureDragBars(win);
+
+    RECT client{};
+    GetClientRect(win.hwnd, &client);
+    double scale = win.Scale();
+    UINT dpi = GetDpiForWindow(win.hwnd);
+    bool zoomed = IsZoomed(win.hwnd) != 0;
+    bool resizable = (GetWindowLongPtrW(win.hwnd, GWL_STYLE) & WS_THICKFRAME) != 0;
+
+    double capH = win.captionHeight.Peek() > 0 ? win.captionHeight.Peek() : kCaptionButtonHeight;
+    int barHeightPx = static_cast<int>(std::lround(capH * scale));
+    if (win.unifiedTitleBar && win.covering.Peek() == 0 && win.unifiedTitleBar.ActualHeight() > 0) {
+        barHeightPx = static_cast<int>(std::lround(win.unifiedTitleBar.ActualHeight() * scale));
+    }
+    barHeightPx = (std::max)(1, (std::min)(barHeightPx, static_cast<int>(client.bottom)));
+
+    bool showTop = showChrome && resizable && !zoomed && client.right > 0;
+    int topH = showTop ? (std::min)(MulDiv(4, dpi, 96), barHeightPx) : 0;
+    RECT topRect{0, 0, showTop ? client.right : 0, topH};
+    if (win.topResizeBar) {
+        bool changed = showTop != win.lastTopVisible || !EqualRect(&topRect, &win.lastTopRect);
+        if (changed) {
+            win.lastTopVisible = showTop;
+            win.lastTopRect = topRect;
+            SetWindowPos(win.topResizeBar, HWND_TOP, topRect.left, topRect.top,
+                (std::max)(0L, topRect.right - topRect.left), (std::max)(0L, topRect.bottom - topRect.top),
+                SWP_NOACTIVATE | (showTop ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+        }
+    }
+
+    int captionPx = static_cast<int>(std::lround(CaptionStripWidth(win) * scale));
+    int maxX = (std::max)(0, static_cast<int>(client.right) - captionPx);
+    int dragLeft = 0;
+    int dragRight = maxX;
+    bool showDrag = showChrome && maxX > 0 && barHeightPx > topH;
+
+    if (showDrag && win.covering.Peek() > 0 && win.root && win.root.XamlRoot()) {
+        double barH = barHeightPx / scale;
+        std::vector<std::pair<int, int>> blocked;
+        std::function<void(xaml::DependencyObject const&)> walk = [&](xaml::DependencyObject const& node) {
+            if (!node) return;
+            if (auto control = node.try_as<controls::Control>(); control && !control.IsEnabled()) return;
+            auto fe = node.try_as<xaml::FrameworkElement>();
+            if (fe && (fe.Visibility() != xaml::Visibility::Visible || fe.Opacity() <= 0.01 || !fe.IsHitTestVisible())) return;
+            if (fe) {
+                double w = fe.ActualWidth(), h = fe.ActualHeight();
+                if (w > 0 && h > 0) {
+                    bool interactive = fe.try_as<controls::Primitives::ButtonBase>() || fe.try_as<controls::AutoSuggestBox>()
+                        || fe.try_as<controls::TextBox>() || fe.try_as<controls::PasswordBox>() || fe.try_as<controls::ComboBox>()
+                        || fe.try_as<controls::Primitives::RangeBase>() || fe.try_as<controls::ToggleSwitch>()
+                        || fe.try_as<controls::MenuBarItem>();
+                    if (interactive && h <= barH * 2.5) {
+                        try {
+                            auto box = fe.TransformToVisual(win.root)
+                                           .TransformBounds({0, 0, static_cast<float>(w), static_cast<float>(h)});
+                            if (box.Y < barH && box.Y + box.Height > 0 && box.Width > 0 && box.Height > 0) {
+                                int x0 = (std::max)(0, static_cast<int>(std::floor(box.X * scale)));
+                                int x1 = (std::min)(maxX, static_cast<int>(std::ceil((box.X + box.Width) * scale)));
+                                if (x1 > x0) blocked.emplace_back(x0, x1);
+                                return;
+                            }
+                        } catch (winrt::hresult_error const&) {
+                        }
+                    }
+                }
+            }
+            int32_t count = media::VisualTreeHelper::GetChildrenCount(node);
+            for (int32_t i = 0; i < count; ++i) walk(media::VisualTreeHelper::GetChild(node, i));
+        };
+        if (auto top = TopCoveringRoot(win)) walk(top);
+        if (!blocked.empty()) {
+            std::sort(blocked.begin(), blocked.end());
+            int cursor = 0, bestL = 0, bestR = 0;
+            for (auto [x0, x1] : blocked) {
+                if (x0 > cursor && (x0 - cursor) > (bestR - bestL)) {
+                    bestL = cursor;
+                    bestR = x0;
+                }
+                cursor = (std::max)(cursor, x1);
+            }
+            if (maxX > cursor && (maxX - cursor) > (bestR - bestL)) {
+                bestL = cursor;
+                bestR = maxX;
+            }
+            dragLeft = bestL;
+            dragRight = bestR;
+            if (dragRight - dragLeft < MulDiv(16, dpi, 96)) showDrag = false;
+        }
+    } else if (showDrag && win.unifiedTitleBar && win.unifiedDragSpacer && win.root && win.root.XamlRoot()) {
+        bool hasLeftInteractive = win.unifiedMenuBar || win.unifiedHasHeader.Peek();
+        double spacerW = win.unifiedDragSpacer.ActualWidth();
+        double spacerH = win.unifiedDragSpacer.ActualHeight();
+        if (spacerW > 0 && spacerH > 0) {
+            try {
+                auto box = win.unifiedDragSpacer.TransformToVisual(win.root)
+                               .TransformBounds({0, 0, static_cast<float>(spacerW), static_cast<float>(spacerH)});
+                int spacerL = (std::max)(0, static_cast<int>(std::ceil(box.X * scale)));
+                int spacerR = (std::min)(maxX, static_cast<int>(std::floor((box.X + box.Width) * scale)));
+                dragLeft = hasLeftInteractive ? spacerL : 0;
+                dragRight = spacerR;
+                if (dragRight <= dragLeft) showDrag = false;
+            } catch (winrt::hresult_error const&) {
+                if (hasLeftInteractive) showDrag = false;
+            }
+        } else if (hasLeftInteractive) {
+            showDrag = false;
+        }
+    }
+
+    RECT dragRect{dragLeft, topH, showDrag ? dragRight : dragLeft, showDrag ? barHeightPx : topH};
+    if (win.dragBar) {
+        bool changed = showDrag != win.lastDragVisible || !EqualRect(&dragRect, &win.lastDragRect);
+        if (changed) {
+            win.lastDragVisible = showDrag;
+            win.lastDragRect = dragRect;
+            SetWindowPos(win.dragBar, HWND_TOP, dragRect.left, dragRect.top,
+                (std::max)(0L, dragRect.right - dragRect.left), (std::max)(0L, dragRect.bottom - dragRect.top),
+                SWP_NOACTIVATE | (showDrag ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+        }
+    }
+}
+
+inline void QueueDragBarSync(Win* win) {
+    if (!win || win->closed || win->owner || win->dragBarQueued) return;
+    win->dragBarQueued = true;
+    std::weak_ptr<bool> alive = win->life;
+    Host::Post([win, alive] {
+        if (alive.expired() || win->closed) return;
+        win->dragBarQueued = false;
+        PlaceDragBar(*win);
+    });
+}
 #endif
 
 #if BERN_WINUI
@@ -1620,10 +1882,34 @@ inline void ShowCaptionTheme(Win& win) {
     }
 }
 #else
+inline std::string UnifiedLook(Win const& win) {
+    if (!win.unifiedTitleBar || win.owner || !UsesUnifiedBar(win) || win.barAppearances.empty() || win.covering.Peek() > 0) return "";
+    return win.barAppearances.back().second;
+}
+
 inline void ShowCaptionTheme(Win& win) {
-    if (!win.captionButtons) return;
-    std::string mode = !win.coverings.empty() ? win.coverings.back().appearance : "";
-    win.captionButtons.RequestedTheme(mode == "dark" ? xaml::ElementTheme::Dark : mode == "light" ? xaml::ElementTheme::Light : xaml::ElementTheme::Default);
+    if (win.owner) return;
+    std::string mode = win.appearanceMode;
+    if (win.covering.Peek() > 0) {
+        if (!win.coverings.empty() && !win.coverings.back().appearance.empty()) mode = win.coverings.back().appearance;
+    } else if (std::string under = UnifiedLook(win); !under.empty()) {
+        mode = under;
+    }
+    bool dark = mode == "dark" ? true : mode == "light" ? false : (win.root && B::IsDark(win.root));
+    auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+    if (win.captionButtons) {
+        win.captionButtons.RequestedTheme(theme);
+    }
+    if (win.unifiedTitleBar) {
+        win.unifiedTitleBar.RequestedTheme(theme);
+        bool hasPanel = B::customPalette.find("surface.panel") != B::customPalette.end();
+        bool hasCanvas = B::customPalette.find("surface.canvas") != B::customPalette.end();
+        bool themedBar = B::hasRuntimePalette && (hasPanel || hasCanvas)
+            && win.covering.Peek() == 0 && win.underBars.Peek() == 0;
+        win.unifiedTitleBar.Background(themedBar
+            ? media::Brush(B::RoleBrush(hasPanel ? "surface.panel" : "surface.canvas", dark))
+            : media::Brush(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
+    }
 }
 #endif
 
@@ -1730,10 +2016,22 @@ inline void QueueImmersiveDrag(Win* win) {
 }
 #endif
 
+/// Keep the window's `MenuBar` hidden while chrome is hidden, fullscreen, or
+/// (when standalone outside a unified title bar) occluded by a covering page.
+inline void SyncMenuBarVisibility(Win& win) {
+    if (!win.menuBar) return;
+    bool hidden = win.chromeHidden || win.fullscreen.Peek() || (!win.unifiedMenuBar && win.covering.Peek() > 0);
+    auto wanted = hidden ? xaml::Visibility::Collapsed : xaml::Visibility::Visible;
+    if (win.menuBar.Visibility() != wanted) {
+        win.menuBar.Visibility(wanted);
+        win.barLayoutTick.Set(win.barLayoutTick.Peek() + 1);
+    }
+}
+
 /// Show or hide the window's title bar for `immersive` idle chrome hiding.
 inline void ShowChrome(Win& win, bool hide) {
     win.chromeHidden = hide;
-    if (win.menuBar) win.menuBar.Visibility(hide ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
+    SyncMenuBarVisibility(win);
 #if BERN_WINUI
     if (win.fullscreen.Peek()) {
         if (win.titleBar) win.titleBar.Visibility(xaml::Visibility::Collapsed);
@@ -1769,12 +2067,19 @@ inline void ShowChrome(Win& win, bool hide) {
         });
     }
     if (win.titleBar) win.titleBar.InvalidateMeasure();
+    win.barLayoutTick.Set(win.barLayoutTick.Peek() + 1);
 #else
-    LONG_PTR style = GetWindowLongPtrW(win.hwnd, GWL_STYLE);
-    LONG_PTR next = hide ? (style & ~WS_CAPTION) | WS_THICKFRAME : style | WS_CAPTION;
-    if (next != style) {
-        SetWindowLongPtrW(win.hwnd, GWL_STYLE, next);
-        SetWindowPos(win.hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (UsesUnifiedBar(win)) {
+        SyncUnifiedChrome(win);
+    } else {
+        LONG_PTR style = GetWindowLongPtrW(win.hwnd, GWL_STYLE);
+        LONG_PTR next = hide ? (style & ~WS_CAPTION) | WS_THICKFRAME : style | WS_CAPTION;
+        if (next != style) {
+            SetWindowLongPtrW(win.hwnd, GWL_STYLE, next);
+            SetWindowPos(win.hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        win.barLayoutTick.Set(win.barLayoutTick.Peek() + 1);
+        PlaceHeader(win);
     }
 #endif
 }
@@ -1824,10 +2129,11 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
                 win->root.RequestedTheme(theme);
                 if (win->sheet) win->sheet.RequestedTheme(theme);
                 win->appearanceMode = mode;
-#if BERN_WINUI
-                // The caption buttons follow the window's appearance.
-                ShowCaptionTheme(*win);
+#if !BERN_WINUI
+                UpdateFrameTheme(*win);
 #endif
+                // The title bar and caption buttons follow the window's appearance.
+                ShowCaptionTheme(*win);
                 B::themeTick.Set(B::themeTick.Peek() + 1);
                 Snapshot::Schedule();
                 return 0;
@@ -1853,11 +2159,9 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
             auto value = palette(ctx);
             Reactive::Untrack([&] {
                 B::ApplyPalette(value);
-#if BERN_WINUI
                 for (auto const& w : all) {
                     if (w && !w->closed) ShowCaptionTheme(*w);
                 }
-#endif
                 Snapshot::Schedule();
                 return 0;
             });
@@ -2032,17 +2336,19 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
 #endif
 
 /// The page header's margins. While content is under the bars, the header
-/// stays below the title bar and its trailing end keeps clear of the
-/// caption buttons' column and 12 more, as a Fluent toolbar does over
-/// content that reaches the window's top.
+/// stays below the title bar and any standalone menu bar, and its trailing end
+/// keeps clear of the caption buttons' column and 12 more, as a Fluent toolbar
+/// does over content that reaches the window's top.
 inline void PlaceHeader(Win& win) {
     if (!win.header) return;
     double top = kWinUI || win.owner ? 0.0 : 12.0, trailing = 16;
 #if BERN_WINUI
-    if (win.underBars.Peek() > 0 && !win.owner && win.titleBar && win.window && win.titleBar.XamlRoot()) {
-        double scale = win.titleBar.XamlRoot().RasterizationScale();
-        top = win.titleBar.ActualHeight();
-        if (scale > 0) trailing = win.window.AppWindow().TitleBar().RightInset() / scale + 12;
+    if (win.underBars.Peek() > 0 && !win.owner) {
+        top = B::TitleBarHeight(win);
+        if (win.titleBar && win.window && win.titleBar.XamlRoot()) {
+            double scale = win.titleBar.XamlRoot().RasterizationScale();
+            if (scale > 0 && (!win.menuBar || win.unifiedMenuBar)) trailing = win.window.AppWindow().TitleBar().RightInset() / scale + 12;
+        }
     }
 #else
     top += B::TitleBarHeight(win);
@@ -2116,15 +2422,30 @@ inline void RestoreTitleBar(Win& win) {
 #endif
 
 #if !BERN_WINUI
-/// The caption buttons over a page that covers the window: the system's
-/// own stand only on the title bar, and the system XAML has none.
+inline void SyncCaptionButtonHeight(Win& win, double height) {
+    if (!win.captionButtons || height <= 0) return;
+    for (auto const& child : win.captionButtons.Children()) {
+        if (auto button = child.try_as<controls::Button>()) {
+            if (std::abs(button.Height() - height) > 0.5) button.Height(height);
+        }
+    }
+}
+
+/// The caption buttons for a unified title bar or over a covering page: the
+/// system's own stand only on the Win32 title bar, and the system XAML has none.
 inline void MakeCaptionButtons(Win& win) {
+    if (win.captionButtons) return;
     controls::StackPanel panel;
     panel.Orientation(controls::Orientation::Horizontal);
     panel.HorizontalAlignment(xaml::HorizontalAlignment::Right);
     panel.VerticalAlignment(xaml::VerticalAlignment::Top);
     panel.Visibility(xaml::Visibility::Collapsed);
+    controls::Canvas::SetZIndex(panel, 10);
+    if (win.root && win.root.RowDefinitions().Size() > 1) {
+        controls::Grid::SetRowSpan(panel, static_cast<int32_t>(win.root.RowDefinitions().Size()));
+    }
     HWND hwnd = win.hwnd;
+    double buttonHeight = win.captionHeight.Peek() > 0 ? win.captionHeight.Peek() : kCaptionButtonHeight;
     auto add = [&](wchar_t const* glyph, std::function<UINT()> command) {
         controls::FontIcon icon;
         icon.FontFamily(media::FontFamily(L"Segoe MDL2 Assets"));
@@ -2134,7 +2455,7 @@ inline void MakeCaptionButtons(Win& win) {
         button.Content(icon);
         Styles::MakeSubtle(button);
         button.Width(kCaptionButtonWidth);
-        button.Height(kCaptionButtonHeight);
+        button.Height(buttonHeight);
         button.MinWidth(0);
         button.MinHeight(0);
         button.Padding(xaml::Thickness{0, 0, 0, 0});
@@ -2160,26 +2481,251 @@ inline void MakeCaptionButtons(Win& win) {
     named(close, SC_CLOSE);
     win.root.Children().Append(panel);
     win.captionButtons = panel;
+    double stripW = CaptionStripWidth(win);
+    if (std::abs(win.rightInset.Peek() - stripW) > 0.5) win.rightInset.Set(stripW);
+    if (win.unifiedCaptionCol) win.unifiedCaptionCol.Width(xaml::GridLength{stripW, xaml::GridUnitType::Pixel});
     ShowZoom(win);
 }
 
-/// Take the title bar away while a page covers the window, or bring it
-/// back: the page reaches the window's top edge as it does under WinUI 3's
-/// title bar, and only the caption buttons stay, in the page's appearance.
+/// Build the unified title bar row for a `chrome: unified` XAML Islands window:
+/// app icon, optional window title or merged `MenuBar`, empty drag spacer,
+/// optional trailing tools, and reserved room for the caption buttons.
+inline void BuildUnifiedTitleBar(Win& win, controls::Grid const& host, bool hasMenuBar) {
+    controls::RowDefinition titleRow;
+    titleRow.Height(AutoLength());
+    controls::RowDefinition hostRow;
+    hostRow.Height(Star());
+    win.root.RowDefinitions().Append(titleRow);
+    win.root.RowDefinitions().Append(hostRow);
+
+    controls::Grid bar;
+    bar.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    bar.VerticalAlignment(xaml::VerticalAlignment::Top);
+    bar.Height(kCaptionButtonHeight);
+    bar.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+    bar.ColumnDefinitions().Append(Column(AutoLength()));
+    bar.ColumnDefinitions().Append(Column(Star()));
+    bar.ColumnDefinitions().Append(Column(AutoLength()));
+    auto captionCol = Column(xaml::GridLength{0, xaml::GridUnitType::Pixel});
+    bar.ColumnDefinitions().Append(captionCol);
+
+    controls::StackPanel leading;
+    leading.Orientation(controls::Orientation::Horizontal);
+    leading.HorizontalAlignment(xaml::HorizontalAlignment::Left);
+    leading.VerticalAlignment(xaml::VerticalAlignment::Center);
+    leading.Margin(xaml::Thickness{10, 0, 0, 0});
+    leading.Spacing(6);
+
+    controls::Image icon;
+    icon.Width(16.0);
+    icon.Height(16.0);
+    icon.Stretch(media::Stretch::Uniform);
+    icon.VerticalAlignment(xaml::VerticalAlignment::Center);
+    icon.IsHitTestVisible(false);
+    leading.Children().Append(icon);
+
+    controls::TextBlock title;
+    title.FontSize(12.0);
+    title.VerticalAlignment(xaml::VerticalAlignment::Center);
+    title.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
+    title.Margin(xaml::Thickness{2, 0, 8, 0});
+    title.IsHitTestVisible(false);
+    if (hasMenuBar) title.Visibility(xaml::Visibility::Collapsed);
+    leading.Children().Append(title);
+
+    if (hasMenuBar) {
+        controls::MenuBar menuBar;
+        menuBar.HorizontalAlignment(xaml::HorizontalAlignment::Left);
+        menuBar.VerticalAlignment(xaml::VerticalAlignment::Center);
+        menuBar.MinHeight(kTitleBarButtonHeight);
+        menuBar.Height(kTitleBarButtonHeight);
+        menuBar.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+        leading.Children().Append(menuBar);
+        win.menuBar = menuBar;
+        win.unifiedMenuBar = true;
+    }
+
+    controls::Grid::SetColumn(leading, 0);
+    bar.Children().Append(leading);
+
+    controls::Border spacer;
+    spacer.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+    spacer.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    spacer.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    controls::Grid::SetColumn(spacer, 1);
+    bar.Children().Append(spacer);
+
+    controls::ContentPresenter trailing;
+    trailing.VerticalAlignment(xaml::VerticalAlignment::Center);
+    controls::Grid::SetColumn(trailing, 2);
+    bar.Children().Append(trailing);
+
+    controls::Grid::SetRow(bar, 0);
+    win.root.Children().Append(bar);
+    win.hostRow = 1;
+    controls::Grid::SetRow(host, 1);
+    win.root.Children().Append(host);
+
+    win.unifiedTitleBar = bar;
+    win.unifiedLeading = leading;
+    win.unifiedTitleIcon = icon;
+    win.unifiedTitleText = title;
+    win.unifiedDragSpacer = spacer;
+    win.unifiedTrailing = trailing;
+    win.unifiedCaptionCol = captionCol;
+
+    MakeCaptionButtons(win);
+
+    Win* raw = &win;
+    std::weak_ptr<bool> alive = win.life;
+    spacer.SizeChanged([raw, alive](auto&&, auto&&) {
+        if (alive.expired() || raw->closed) return;
+        QueueDragBarSync(raw);
+    });
+    bar.SizeChanged([raw, alive](auto&&, auto&&) {
+        if (alive.expired() || raw->closed) return;
+        if (raw->unifiedTitleBar && !raw->fullscreen.Peek() && !raw->owner) {
+            double h = raw->unifiedTitleBar.ActualHeight();
+            if (h > 0 && std::abs(raw->captionHeight.Peek() - h) > 0.5) raw->captionHeight.Set(h);
+        }
+        raw->barLayoutTick.Set(raw->barLayoutTick.Peek() + 1);
+        PlaceHeader(*raw);
+        QueueDragBarSync(raw);
+    });
+}
+
+/// Take the title bar away while a page covers a non-unified window, or bring
+/// it back: the page reaches the window's top edge and only the caption
+/// buttons stay, in the page's appearance.
 inline void ShowBare(Win& win, bool bare) {
     if (win.bare == bare) return;
     win.bare = bare;
-    if (!win.dragBar) {
-        // Draws nothing: what is below shows through it.
-        win.dragBar = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP, kDragBarClass, L"", WS_CHILD, 0, 0, 0, 0, win.hwnd, nullptr,
-            GetModuleHandleW(nullptr), nullptr);
-        if (win.dragBar) SetLayeredWindowAttributes(win.dragBar, 0, 255, LWA_ALPHA);
+    if (bare) {
+        EnsureDragBars(win);
+        MakeCaptionButtons(win);
     }
-    if (!win.captionButtons) MakeCaptionButtons(win);
-    win.captionButtons.Visibility(bare ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
+    if (win.captionButtons) win.captionButtons.Visibility(bare ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
     SetWindowPos(win.hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    win.barLayoutTick.Set(win.barLayoutTick.Peek() + 1);
     PlaceDragBar(win);
     PlaceHeader(win);
+}
+
+/// Synchronize XAML Islands title bar, caption buttons, menu bar and drag bar
+/// across normal, unified, covering-overlay, immersive and fullscreen states.
+inline void SyncUnifiedChrome(Win& win) {
+    if (win.closed || win.owner || !win.hwnd) return;
+    bool unified = UsesUnifiedBar(win);
+    bool full = win.fullscreen.Peek();
+    bool hidden = win.chromeHidden || full;
+    bool covered = win.covering.Peek() > 0;
+    if (!unified) {
+        bool wantBare = covered && !full && !win.immersive.Peek();
+        ShowBare(win, wantBare);
+        SyncMenuBarVisibility(win);
+        ShowCaptionTheme(win);
+        PlaceDragBar(win);
+        return;
+    }
+    if (!win.captionButtons) MakeCaptionButtons(win);
+    if (win.unifiedTitleBar) {
+        win.unifiedTitleBar.Visibility(hidden ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
+        win.unifiedTitleBar.Opacity(covered ? 0.0 : 1.0);
+        win.unifiedTitleBar.IsHitTestVisible(!covered);
+    }
+    if (win.captionButtons) {
+        win.captionButtons.Visibility(hidden ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
+    }
+    SyncMenuBarVisibility(win);
+    UpdateUnifiedActive(win, win.focused);
+    ShowCaptionTheme(win);
+    win.barLayoutTick.Set(win.barLayoutTick.Peek() + 1);
+    PlaceHeader(win);
+    PlaceDragBar(win);
+}
+
+/// `chrome: unified` on XAML Islands: place the page header in the unified
+/// title bar row beside any merged `MenuBar`, and its trailing tools before
+/// the caption buttons.
+inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shared_ptr<Page> const& page) {
+    header.Margin(win.unifiedMenuBar ? xaml::Thickness{4, 0, 0, 0} : xaml::Thickness{10, 0, 0, 0});
+    auto tools = page->tools;
+    uint32_t at = 0;
+    if (header.Children().IndexOf(tools, at)) header.Children().RemoveAt(at);
+    tools.Margin(xaml::Thickness{8, 0, 8, 0});
+    struct NamedText {
+        winrt::weak_ref<controls::TextBlock> block;
+        xaml::Thickness original{};
+    };
+    auto namedText = std::make_shared<NamedText>();
+    Win* raw = &win;
+    std::weak_ptr<Page> weak = page;
+    Reactive::Run([raw, header, tools, weak, namedText] {
+        auto page = weak.lock();
+        if (!page || !raw->unifiedTitleBar) return;
+        page->version.Track();
+        bool covered = raw->covering.Get() > 0;
+        bool hidden = page->HeaderHidden();
+        bool hasContent = !hidden && page->HasHeaderContent();
+        bool hasTrailing = !hidden && page->HasTools();
+        Reactive::Untrack([&] {
+            bool hasHeader = hasContent || hasTrailing || raw->unifiedMenuBar;
+            bool tall = hasContent || hasTrailing;
+            bool shown = !covered && hasHeader;
+            double barHeight = tall ? 48.0 : kCaptionButtonHeight;
+            if (std::abs(raw->unifiedTitleBar.Height() - barHeight) > 0.5) raw->unifiedTitleBar.Height(barHeight);
+            if (std::abs(raw->captionHeight.Peek() - barHeight) > 0.5) raw->captionHeight.Set(barHeight);
+            SyncCaptionButtonHeight(*raw, barHeight);
+            if (raw->unifiedLeading) {
+                auto children = raw->unifiedLeading.Children();
+                uint32_t headerIndex = 0;
+                bool hasHeaderChild = children.IndexOf(header, headerIndex);
+                if (shown && hasContent && !hasHeaderChild) children.Append(header);
+                else if ((!shown || !hasContent) && hasHeaderChild) children.RemoveAt(headerIndex);
+            }
+            if (raw->unifiedTrailing) {
+                xaml::UIElement trailing = shown && hasTrailing ? xaml::UIElement(tools) : nullptr;
+                if (raw->unifiedTrailing.Content() != trailing) raw->unifiedTrailing.Content(trailing);
+            }
+            if (raw->unifiedHasHeader.Peek() != (hasContent || hasTrailing)) raw->unifiedHasHeader.Set(hasContent || hasTrailing);
+            if (raw->unifiedTall.Peek() != tall) raw->unifiedTall.Set(tall);
+            controls::TextBlock nameBlock{nullptr};
+            if (shown && hasContent && !page->Back()) {
+                for (auto const& child : page->leadingTools.Children()) {
+                    if (child.Visibility() != xaml::Visibility::Visible) continue;
+                    if (auto holder = child.try_as<controls::Panel>(); holder && holder.Children().Size() > 0) {
+                        nameBlock = Unwrapped(holder.Children().GetAt(0)).try_as<controls::TextBlock>();
+                        break;
+                    }
+                }
+            }
+            auto prev = namedText->block.get();
+            if (prev && prev != nameBlock) {
+                prev.Margin(namedText->original);
+                namedText->block = nullptr;
+            }
+            if (nameBlock && nameBlock != prev) {
+                namedText->original = nameBlock.Margin();
+                namedText->block = winrt::make_weak(nameBlock);
+                auto margin = namedText->original;
+                margin.Right = (std::max)(margin.Right, 20.0);
+                nameBlock.Margin(margin);
+            }
+            bool names = static_cast<bool>(nameBlock);
+            if (names != raw->headerNames.Peek()) {
+                raw->headerNames.Set(names);
+                if (raw->unifiedTitleIcon) {
+                    raw->unifiedTitleIcon.Visibility(names ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
+                }
+                if (raw->unifiedTitleText) {
+                    raw->unifiedTitleText.Visibility((names || raw->unifiedMenuBar) ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
+                }
+            }
+            raw->barLayoutTick.Set(raw->barLayoutTick.Peek() + 1);
+            QueueDragBarSync(raw);
+            return 0;
+        });
+    });
 }
 #endif
 
@@ -2227,8 +2773,10 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
         bool unified = false;
 #if BERN_WINUI
         unified = UnifiedHeader(*win);
-        if (unified) PlaceUnifiedHeader(*win, header, page);
+#else
+        unified = UsesUnifiedBar(*win);
 #endif
+        if (unified) PlaceUnifiedHeader(*win, header, page);
         if (!unified) {
             header.Margin(xaml::Thickness{16, kWinUI || win->owner ? 0.0 : 12.0, 16, 8});
             body.Children().Append(header);
@@ -2256,22 +2804,25 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
                     controls::Grid::SetRowSpan(raw->host, under ? totalRows : 1);
 #if BERN_WINUI
                     if (raw->titleBar) controls::Canvas::SetZIndex(raw->titleBar, under ? 1 : 0);
+#else
+                    if (raw->unifiedTitleBar) controls::Canvas::SetZIndex(raw->unifiedTitleBar, under ? 1 : 0);
 #endif
                     if (raw->menuBar && !raw->unifiedMenuBar) controls::Canvas::SetZIndex(raw->menuBar, under ? 1 : 0);
                 }
                 PlaceHeader(*raw);
-#if BERN_WINUI
                 ShowCaptionTheme(*raw);
-#endif
                 return 0;
             });
         });
 #if BERN_WINUI
         Reactive::Run([raw] {
             bool covered = raw->covering.Get() > 0;
+            (void)raw->fullscreen.Get();
             Reactive::Untrack([&] {
                 if (raw->titleBar && !raw->owner) ShowTitleBarContent(raw->titleBar, !covered);
+                SyncMenuBarVisibility(*raw);
                 ShowCaptionTheme(*raw);
+                PlaceHeader(*raw);
                 QueueTitleBarPassthrough(raw);
                 return 0;
             });
@@ -2281,13 +2832,18 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
         });
 #else
         Reactive::Run([raw] {
-            bool bare = raw->covering.Get() > 0 && !raw->fullscreen.Get() && !raw->immersive.Get();
+            (void)raw->covering.Get();
+            (void)raw->fullscreen.Get();
+            (void)raw->immersive.Get();
+            (void)raw->barLook.Get();
             Reactive::Untrack([&] {
                 if (raw->owner) return 0;
-                ShowBare(*raw, bare);
-                ShowCaptionTheme(*raw);
+                SyncUnifiedChrome(*raw);
                 return 0;
             });
+        });
+        host.LayoutUpdated([raw](auto&&, auto&&) {
+            if (!raw->closed && raw->covering.Peek() > 0) QueueDragBarSync(raw);
         });
 #endif
         Ctx ctx;
@@ -2590,6 +3146,7 @@ inline std::string Open(std::string const& kindId) {
             double h = raw->titleBar.ActualHeight();
             if (h > 0 && std::abs(raw->captionHeight.Peek() - h) > 0.5) raw->captionHeight.Set(h);
         }
+        raw->barLayoutTick.Set(raw->barLayoutTick.Peek() + 1);
         PlaceHeader(*raw);
     });
     root.ActualThemeChanged([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
@@ -2627,7 +3184,10 @@ inline std::string Open(std::string const& kindId) {
     winrt::check_hresult(native->AttachToWindow(win->hwnd));
     winrt::check_hresult(native->get_WindowHandle(&win->island));
     if (auto style = Styles::Themed(L"Grid", {{L"Background", Keys::PageBackground}})) root.Style(style);
-    if (hasMenuBar) {
+    bool unifiedBar = UsesUnifiedBar(*win);
+    if (unifiedBar) {
+        BuildUnifiedTitleBar(*win, host, hasMenuBar);
+    } else if (hasMenuBar) {
         controls::RowDefinition menuRow;
         menuRow.Height(AutoLength());
         controls::RowDefinition hostRow;
@@ -2641,14 +3201,18 @@ inline std::string Open(std::string const& kindId) {
         win->menuBar = menuBar;
         win->hostRow = 1;
         controls::Grid::SetRow(host, 1);
+        root.Children().Append(host);
     } else {
         win->hostRow = 0;
+        root.Children().Append(host);
     }
-    root.Children().Append(host);
     source.Content(root);
     std::weak_ptr<Win> weakTheme = win;
     root.ActualThemeChanged([weakTheme](auto&&, auto&&) {
-        if (auto win = weakTheme.lock()) UpdateFrameTheme(*win);
+        if (auto win = weakTheme.lock()) {
+            UpdateFrameTheme(*win);
+            ShowCaptionTheme(*win);
+        }
     });
 #endif
     SetWindowIcons(*win);
@@ -2657,6 +3221,7 @@ inline std::string Open(std::string const& kindId) {
     else if (appearance == "light") root.RequestedTheme(xaml::ElementTheme::Light);
 #if !BERN_WINUI
     UpdateFrameTheme(*win);
+    ShowCaptionTheme(*win);
 #endif
 
     auto page = std::make_shared<Page>();
@@ -2673,7 +3238,16 @@ inline std::string Open(std::string const& kindId) {
         });
 #else
         HWND hwnd = win->hwnd;
-        Reactive::Run([hwnd, titleKey] { SetWindowTextW(hwnd, bern::Text::Tr(titleKey).c_str()); });
+        Reactive::Run([raw = win.get(), hwnd, titleKey] {
+            auto title = bern::Text::Tr(titleKey);
+            SetWindowTextW(hwnd, title.c_str());
+            if (raw->unifiedTitleText) {
+                raw->unifiedTitleText.Text(title);
+                bool hideTitle = raw->headerNames.Get() || raw->unifiedMenuBar;
+                raw->unifiedTitleText.Visibility(hideTitle ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
+                QueueDragBarSync(raw);
+            }
+        });
 #endif
     });
     double width = def.width.value_or(def.utility ? 300 : (def.settings ? 640 : 960));
@@ -2681,6 +3255,16 @@ inline std::string Open(std::string const& kindId) {
     SizeBeforeLayout(*win, width, height);
     Mount(win, host, page);
     if (win->menuBar) {
+        Win* raw = win.get();
+        std::weak_ptr<bool> alive = win->life;
+        win->menuBar.SizeChanged([raw, alive](auto&&, auto&&) {
+            if (alive.expired() || raw->closed) return;
+            raw->barLayoutTick.Set(raw->barLayoutTick.Peek() + 1);
+            PlaceHeader(*raw);
+#if !BERN_WINUI
+            QueueDragBarSync(raw);
+#endif
+        });
         win->scope->Run([&] { MenuBarArea::Mount(*win, win->menuBar); });
     }
     SetOuterSize(*win, width, height);
@@ -2707,9 +3291,34 @@ inline std::string Open(std::string const& kindId) {
 #if BERN_WINUI
     window.Activate();
 #else
+    if (UsesUnifiedBar(*win)) {
+        SetWindowPos(win->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SyncUnifiedChrome(*win);
+    }
+    if (win->island && IsWindow(win->island)) {
+        RECT client{};
+        if (GetClientRect(win->hwnd, &client)) {
+            SetWindowPos(win->island, nullptr, 0, 0, client.right, client.bottom, SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
     ShowWindow(win->hwnd, SW_SHOWNORMAL);
     UpdateWindow(win->hwnd);
+    BringWindowToTop(win->hwnd);
     SetForegroundWindow(win->hwnd);
+    if (win->island && IsWindow(win->island)) SetFocus(win->island);
+    PlaceDragBar(*win);
+    {
+        Win* raw = win.get();
+        std::weak_ptr<bool> alive = win->life;
+        Host::Post([raw, alive] {
+            if (alive.expired() || raw->closed || !raw->hwnd) return;
+            PlaceDragBar(*raw);
+            if (GetForegroundWindow() == raw->hwnd && raw->island && IsWindow(raw->island)) {
+                HWND focused = GetFocus();
+                if (!focused || GetAncestor(focused, GA_ROOT) != raw->hwnd) SetFocus(raw->island);
+            }
+        });
+    }
 #endif
     KeepBelowOverlay(*win);
     win->ScheduleReport();
@@ -2727,8 +3336,19 @@ inline void Show(Win& win) {
     win.window.Activate();
 #else
     ShowWindow(win.hwnd, SW_SHOW);
+    BringWindowToTop(win.hwnd);
 #endif
     SetForegroundWindow(win.hwnd);
+#if !BERN_WINUI
+    if (win.island && IsWindow(win.island)) {
+        RECT client{};
+        if (GetClientRect(win.hwnd, &client)) {
+            SetWindowPos(win.island, nullptr, 0, 0, client.right, client.bottom, SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        SetFocus(win.island);
+    }
+    PlaceDragBar(win);
+#endif
     KeepBelowOverlay(win);
 }
 
@@ -2745,10 +3365,72 @@ inline void Quit() {
 /// The status item stands in the notification area now.
 inline bool statusShown = false;
 
+#if !BERN_WINUI
+/// Remove any lingering `WindowsXamlManager` top-level `CoreWindow` /
+/// `DesktopWindowXamlSource` ghost window from the Windows 10 taskbar and
+/// Alt+Tab when all application windows have closed while staying resident
+/// in the notification area.
+inline void HideOrphanIslandsWindows() {
+    struct Scan {
+        winrt::com_ptr<ITaskbarList> taskbar;
+        HWND hostHwnd = nullptr;
+        HWND statusHwnd = nullptr;
+
+        static BOOL CALLBACK Visit(HWND candidate, LPARAM param) {
+            if (!candidate || !IsWindow(candidate)) return TRUE;
+            auto* ctx = reinterpret_cast<Scan*>(param);
+            if (candidate == ctx->hostHwnd || candidate == ctx->statusHwnd) return TRUE;
+            for (auto const& open : all) {
+                if (open && open->hwnd == candidate) return TRUE;
+            }
+            wchar_t cls[128]{};
+            GetClassNameW(candidate, cls, 128);
+            if (wcscmp(cls, kWindowClass) == 0 || wcscmp(cls, kDragBarClass) == 0
+                || wcscmp(cls, L"BernStatusArea") == 0 || wcscmp(cls, L"BernOverlay") == 0
+                || wcscmp(cls, L"BernOverlayWake") == 0 || wcsncmp(cls, L"BernHost.", 9) == 0) {
+                return TRUE;
+            }
+            wchar_t title[256]{};
+            GetWindowTextW(candidate, title, 256);
+            bool isIslandsOrphan = wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0
+                || wcscmp(cls, L"ApplicationFrameWindow") == 0
+                || wcsstr(title, L"DesktopWindowXamlSource") != nullptr
+                || wcsstr(cls, L"DesktopWindowXamlSource") != nullptr
+                || wcscmp(cls, L"Xaml_WindowedPopupClass") == 0;
+            if (!isIslandsOrphan) return TRUE;
+            if (ctx->taskbar) ctx->taskbar->DeleteTab(candidate);
+            LONG_PTR ex = GetWindowLongPtrW(candidate, GWL_EXSTYLE);
+            LONG_PTR nextEx = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+            if (nextEx != ex) {
+                SetWindowLongPtrW(candidate, GWL_EXSTYLE, nextEx);
+            }
+            if (IsWindowVisible(candidate)) ShowWindow(candidate, SW_HIDE);
+            return TRUE;
+        }
+    };
+    Scan scan;
+    scan.hostHwnd = Host::Window();
+    scan.statusHwnd = StatusArea::hwnd;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_ITaskbarList, scan.taskbar.put_void())) && scan.taskbar) {
+        if (FAILED(scan.taskbar->HrInit())) scan.taskbar = nullptr;
+    }
+    EnumThreadWindows(GetCurrentThreadId(), &Scan::Visit, reinterpret_cast<LPARAM>(&scan));
+}
+#endif
+
 /// The application ends with its last window, as Windows applications do,
 /// unless its status item keeps it in the notification area.
 inline void ExitIfDone() {
-    if (!all.empty() || statusShown) return;
+    if (!all.empty()) return;
+    if (statusShown) {
+#if !BERN_WINUI
+        HideOrphanIslandsWindows();
+        Host::After(std::chrono::milliseconds(150), [] {
+            if (all.empty() && statusShown) HideOrphanIslandsWindows();
+        });
+#endif
+        return;
+    }
     Quit();
 }
 
@@ -2762,6 +3444,15 @@ inline void Ended(std::shared_ptr<Win> const& win) {
     if (win->cursorShield) {
         DestroyWindow(win->cursorShield);
         win->cursorShield = nullptr;
+    }
+#else
+    if (win->dragBar) {
+        DestroyWindow(win->dragBar);
+        win->dragBar = nullptr;
+    }
+    if (win->topResizeBar) {
+        DestroyWindow(win->topResizeBar);
+        win->topResizeBar = nullptr;
     }
 #endif
     if (win->movingOrSizing) {
@@ -2786,9 +3477,11 @@ inline void Ended(std::shared_ptr<Win> const& win) {
     if (Host::handle) bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
 #if !BERN_WINUI
     if (win->source) {
+        win->source.Content(nullptr);
         win->source.Close();
         win->source = nullptr;
     }
+    win->island = nullptr;
 #endif
     if (win->bigIcon) { DestroyIcon(win->bigIcon); win->bigIcon = nullptr; }
     if (win->smallIcon) { DestroyIcon(win->smallIcon); win->smallIcon = nullptr; }
@@ -2820,7 +3513,13 @@ inline void FinishClose(std::shared_ptr<Win> const& win) {
 #if BERN_WINUI
     win->window.Close();
 #else
-    DestroyWindow(win->hwnd);
+    HWND hwnd = win->hwnd;
+    if (all.empty() && statusShown) HideOrphanIslandsWindows();
+    if (hwnd && IsWindow(hwnd)) {
+        ShowWindow(hwnd, SW_HIDE);
+        DestroyWindow(hwnd);
+    }
+    if (all.empty() && statusShown) HideOrphanIslandsWindows();
 #endif
 }
 
@@ -3149,17 +3848,20 @@ inline void ToggleFullscreen(Ctx const& ctx, std::string const& kind) {
             GetWindowPlacement(hwnd, &win->restorePlacement);
             MONITORINFO info{sizeof(MONITORINFO)};
             GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info);
+            win->fullscreen.Set(true);
             SetWindowLongPtrW(hwnd, GWL_STYLE, win->restoreStyle & ~WS_OVERLAPPEDWINDOW);
             auto const& r = info.rcMonitor;
             SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
                 SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-            win->fullscreen.Set(true);
+            WindowManager::SyncUnifiedChrome(*win);
         } else {
+            win->fullscreen.Set(false);
             SetWindowLongPtrW(hwnd, GWL_STYLE, win->restoreStyle);
             SetWindowPlacement(hwnd, &win->restorePlacement);
             SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-            win->fullscreen.Set(false);
+            WindowManager::SyncUnifiedChrome(*win);
+            WindowManager::ShowZoom(*win);
         }
 #endif
     }
@@ -3844,6 +4546,11 @@ inline void Mount(Win& win, controls::MenuBar const& bar) {
         app->menuBar->build(c, builder);
 #if BERN_WINUI
         if (raw->unifiedMenuBar && raw->titleBar) raw->titleBar.InvalidateArrange();
+#else
+        if (raw->unifiedMenuBar && raw->unifiedTitleBar) {
+            raw->unifiedTitleBar.InvalidateArrange();
+            WindowManager::QueueDragBarSync(raw);
+        }
 #endif
     });
 }
@@ -3899,7 +4606,6 @@ private:
     }
 };
 
-inline HWND hwnd = nullptr;
 inline UINT taskbarCreated = 0;
 inline winrt::hstring tooltip;
 
@@ -4085,6 +4791,7 @@ inline LRESULT CALLBACK Proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         switch (LOWORD(lparam)) {
         case NIN_SELECT:
         case NIN_KEYSELECT:
+            SetForegroundWindow(window);
             WindowManager::ReopenPrimary();
             break;
         case WM_CONTEXTMENU:
@@ -4196,6 +4903,11 @@ inline bool Launch(xaml::ResourceDictionary const& resources) {
     if (GetEnvironmentVariableW(L"BERN_FRAME_RATE", nullptr, 0) != 0) xaml::Application::Current().DebugSettings().EnableFrameRateCounter(true);
     WindowManager::OpenInitial();
     StatusArea::Show();
+#if !BERN_WINUI
+    if (WindowManager::all.empty() && WindowManager::statusShown) {
+        WindowManager::HideOrphanIslandsWindows();
+    }
+#endif
     return true;
 }
 

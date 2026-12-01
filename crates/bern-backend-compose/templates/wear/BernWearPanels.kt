@@ -49,7 +49,7 @@ fun BernScrollColumn(modifier: Modifier, state: ScrollState, content: @Composabl
     val viewport = remember { BernViewport() }
     val room = remember { BernScrollRoom() }
     val focus = remember { FocusRequester() }
-    CompositionLocalProvider(LocalBernViewport provides viewport, LocalBernScrollRoom provides room) {
+    CompositionLocalProvider(LocalBernViewport provides viewport, LocalBernScrollRoom provides room, LocalBernFlex provides null) {
         ScreenScaffold(scrollState = state, contentPadding = PaddingValues(), modifier = modifier) { padding ->
             Column(Modifier.fillMaxSize().onGloballyPositioned { viewport.bounds = it.boundsInRoot() }
                 .bernScrollRoom(room, state)
@@ -782,6 +782,7 @@ fun BernRefreshable(
     target: String,
     refreshing: Boolean,
     onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     BernControl(
@@ -793,10 +794,10 @@ fun BernRefreshable(
             value = { if (refreshing) "refreshing" else "idle" },
         ),
     )
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (refreshing) {
             CircularProgressIndicator(modifier = Modifier.size(18.dp))
         }
-        content()
+        CompositionLocalProvider(LocalBernFlex provides null) { content() }
     }
 }

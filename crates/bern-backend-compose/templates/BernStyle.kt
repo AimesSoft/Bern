@@ -806,16 +806,24 @@ fun BernAppear(
     motion: BernMotion?,
     staggered: Boolean = false,
     delay: Double? = null,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val clock = if (staggered) LocalBernStagger.current else null
     val reduced = bernReduceMotion()
     val inner: @Composable () -> Unit = {
-        // The clock is only for the container's direct children.
-        if (clock != null) BernUnstaggered(content) else content()
+        // The clock is only for the container's direct children; this wrapper
+        // owns a layout node, so outer flex scopes stop here.
+        CompositionLocalProvider(LocalBernFlex provides null) {
+            if (clock != null) BernUnstaggered(content) else content()
+        }
     }
     if (reduced) {
-        inner()
+        if (modifier == Modifier) {
+            inner()
+        } else {
+            Box(modifier, propagateMinConstraints = true) { inner() }
+        }
         return
     }
     val settled = LocalBernSettled.current.value
@@ -831,10 +839,11 @@ fun BernAppear(
         }
         val horizontal = transition.edge == BernEdge.Leading || transition.edge == BernEdge.Trailing
         Box(
-            Modifier.graphicsLayer {
+            modifier.graphicsLayer {
                 transformOrigin = transition.edge.origin()
                 if (horizontal) scaleX = progress.value.coerceAtLeast(0f) else scaleY = progress.value.coerceAtLeast(0f)
             },
+            propagateMinConstraints = true,
         ) { inner() }
         return
     }
@@ -880,7 +889,7 @@ fun BernAppear(
     }
     // Laid out as `AnimatedVisibility` lays out its content: the same
     // constraints, as large as the largest child, each at the top left.
-    androidx.compose.ui.layout.Layout(inner, layer) { measurables, constraints ->
+    androidx.compose.ui.layout.Layout(inner, modifier.then(layer)) { measurables, constraints ->
         val placeables = measurables.map { it.measure(constraints) }
         layout(placeables.maxOfOrNull { it.width } ?: 0, placeables.maxOfOrNull { it.height } ?: 0) {
             placeables.forEach { it.place(0, 0) }

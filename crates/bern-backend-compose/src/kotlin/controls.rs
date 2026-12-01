@@ -945,8 +945,14 @@ impl Generator<'_> {
             .as_ref()
             .map(|a| self.action(a))
             .unwrap_or_else(|| "Unit".into());
+        let flex = self.element_flex(element, ctx);
+        let modifier_arg = if flex.is_empty() {
+            String::new()
+        } else {
+            format!(", modifier = Modifier{flex}")
+        };
         out.open(format!(
-            "BernRefreshable(target = {}, refreshing = {refreshing}, onRefresh = {{ {act} }}) {{",
+            "BernRefreshable(target = {}, refreshing = {refreshing}, onRefresh = {{ {act} }}{modifier_arg}) {{",
             self.target(element, ctx)
         ));
         self.nodes(out, &element.children, &ctx.within(Scope::Other));

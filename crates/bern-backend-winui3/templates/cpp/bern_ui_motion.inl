@@ -2124,6 +2124,8 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
     Parent target = Parent::Of(holder);
     target.isList = p.isList;
     target.fillRows = p.fillRows;
+    target.flow = p.flow;
+    target.window = p.window;
     {
         Structure::Scope quiet(false);
         build(target, inner);

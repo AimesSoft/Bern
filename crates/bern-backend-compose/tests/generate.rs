@@ -1217,9 +1217,17 @@ pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
 /// A project of the interface `ui` over a small protocol, compiled from
 /// sources written under `dir`.
 fn stage_project(dir: &Path, ui: &str) -> (bern_compiler::Config, bern_compiler::Compiled) {
+    stage_project_with(dir, STAGE_PROTOCOL, ui)
+}
+
+fn stage_project_with(
+    dir: &Path,
+    protocol: &str,
+    ui: &str,
+) -> (bern_compiler::Config, bern_compiler::Compiled) {
     let _ = std::fs::remove_dir_all(dir);
     for (package, source) in [
-        ("stage-protocol", STAGE_PROTOCOL),
+        ("stage-protocol", protocol),
         ("stage-ui", ui),
         ("stage-core", ""),
     ] {
@@ -2993,4 +3001,326 @@ fn runtime_handles_external_files_dir_platform_request() {
             "BernFeatures.kt should contain `{expected}`"
         );
     }
+}
+
+#[test]
+fn nested_columns_components_conditions_and_appear_stacks_preserve_scroll_height() {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| workspace().join("target"));
+    let dir = target.join(format!(
+        "bern-test/compose-scroll-chain-{}",
+        std::process::id()
+    ));
+    let protocol = r#"
+#[bern::protocol(namespace = "nested", version = 1)]
+pub mod nested {
+    use bern::prelude::*;
+    #[value]
+    pub enum SectionTab { First, Second }
+    #[state]
+    pub struct State {
+        pub ready: bool,
+        pub tab: SectionTab,
+        pub refreshing: bool,
+    }
+    #[commands]
+    pub trait Commands {
+        fn refresh(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: nested::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, initial: open, title: tr! { "en" => "Nested Scroll" }) {
+                Stack(appear: fade) {
+                    Column(gap: 8) {
+                        Text(content: tr! { "en" => "Header" })
+                        outer_section(app: app)
+                        Text(content: tr! { "en" => "Footer" })
+                    }
+                }
+            }
+            Window(id: direct, title: tr! { "en" => "Direct" }) {
+                Column(gap: 8) {
+                    Text(content: tr! { "en" => "Direct Header" })
+                    Column(gap: 4) {
+                        Text(content: tr! { "en" => "Subheader" })
+                        ScrollView {
+                            Text(content: tr! { "en" => "Direct Scroll Body" })
+                        }
+                    }
+                    Refreshable(id: pull_list, refreshing: app.refreshing) {
+                        ScrollView {
+                            Text(content: tr! { "en" => "Pull Body" })
+                        }
+                    } => app.refresh()
+                    ScrollView(appear: fade) {
+                        Text(content: tr! { "en" => "Appear Scroll Body" })
+                    }
+                    if app.ready {
+                        Column(gap: 4, appear: fade) {
+                            Text(content: tr! { "en" => "Animated Header" })
+                            ScrollView {
+                                Text(content: tr! { "en" => "Animated Body" })
+                            }
+                        }
+                    } else {
+                        Text(content: tr! { "en" => "Idle" })
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn outer_section(app: nested::Client) -> impl View {
+    ui! {
+        if app.ready {
+            Column(gap: 6) {
+                Text(content: tr! { "en" => "Tabs" })
+                tab_body(app: app)
+            }
+        } else {
+            Text(content: tr! { "en" => "Loading" })
+        }
+    }
+}
+
+#[component]
+pub fn tab_body(app: nested::Client) -> impl View {
+    ui! {
+        match app.tab {
+            SectionTab::First => {
+                ScrollView {
+                    Text(content: tr! { "en" => "Tab First List" })
+                }
+            }
+            SectionTab::Second => {
+                ScrollView {
+                    Text(content: tr! { "en" => "Tab Second List" })
+                }
+            }
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project_with(&dir, protocol, ui);
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let kotlin = bern_backend_compose::Generator::new(&compiled.app).generate("dev.bern.nested", 0);
+
+    // Window 0: Stack(appear: fade) lifts its vertical flex onto BernAppear and keeps
+    // Stack + outer Column filling height in Scope::Other, then passes LocalBernFlex to outer_section.
+    let win0 = kotlin
+        .split("fun BernWindow0()")
+        .nth(1)
+        .unwrap()
+        .split("fun BernWindow1()")
+        .next()
+        .unwrap();
+    assert!(
+        win0.contains("BernAppear(BernTransition.Fade, BernMotion(0.45, 1.0), modifier = Modifier.bernFlexible().fillMaxHeight())"),
+        "outer Stack(appear:) should lift vertical fill onto BernAppear:\n{win0}"
+    );
+    assert!(
+        win0.contains(
+            "Box(Modifier.bernFlexible().fillMaxHeight(), contentAlignment = Alignment.Center)"
+        ),
+        "Stack in Scope::Other around filling Column must fill height:\n{win0}"
+    );
+    assert!(
+        win0.contains("Column(Modifier.bernFlexible(row = false).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8f.dp)"),
+        "outer Column inside Stack must fill height:\n{win0}"
+    );
+    assert!(
+        win0.contains(
+            "CompositionLocalProvider(LocalBernFlex provides this) { AppView_outer_section() }"
+        ),
+        "outer_section must receive outer Column's LocalBernFlex:\n{win0}"
+    );
+
+    // ComponentA (outer_section): inner Column inside if/else in Scope::Other takes outer Column's
+    // weight via bernFlexible(row = false).fillMaxHeight() and passes its own LocalBernFlex to tab_body.
+    let outer_section = kotlin
+        .split("fun AppView_outer_section()")
+        .nth(1)
+        .unwrap()
+        .split("/// Generated from")
+        .next()
+        .unwrap();
+    assert!(
+        outer_section.contains("Column(Modifier.bernFlexible(row = false).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6f.dp)"),
+        "inner Column inside component branch must take outer Column weight and fill height:\n{outer_section}"
+    );
+    assert!(
+        outer_section.contains(
+            "CompositionLocalProvider(LocalBernFlex provides this) { AppView_tab_body() }"
+        ),
+        "tab_body must receive inner Column's LocalBernFlex:\n{outer_section}"
+    );
+
+    // ComponentB (tab_body): ScrollView inside match takes inner Column's weight via bernFlexible().fillMaxHeight().
+    let tab_body = kotlin
+        .split("fun AppView_tab_body()")
+        .nth(1)
+        .unwrap()
+        .split("// MARK: - Windows")
+        .next()
+        .unwrap();
+    assert!(
+        tab_body
+            .contains("BernScrollColumn(Modifier.bernFlexible().fillMaxHeight().fillMaxWidth()"),
+        "ScrollView inside match must take flexible height:\n{tab_body}"
+    );
+
+    // Window 1: direct nested Column, Refreshable, ScrollView(appear:), and animated_if all take `.weight(1f)`.
+    let win1 = kotlin.split("fun BernWindow1()").nth(1).unwrap();
+    assert!(
+        win1.contains(
+            "Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4f.dp)"
+        ),
+        "direct nested Column holding ScrollView must take .weight(1f):\n{win1}"
+    );
+    assert!(
+        win1.contains("BernRefreshable(target = \"direct.pull_list\", refreshing = BernEngine.refreshing, onRefresh = { BernEngine.refresh(bernWindow) }, modifier = Modifier.weight(1f))"),
+        "Refreshable holding ScrollView must take .weight(1f):\n{win1}"
+    );
+    assert!(
+        win1.contains(
+            "BernAppear(BernTransition.Fade, BernMotion(0.45, 1.0), modifier = Modifier.weight(1f))"
+        ),
+        "ScrollView(appear:) must lift .weight(1f) onto BernAppear:\n{win1}"
+    );
+    assert!(
+        win1.contains("AnimatedContent(\n                        targetState = bernBranch,\n                        modifier = Modifier.weight(1f),"),
+        "animated_if holding a filling Column must lift .weight(1f) onto AnimatedContent:\n{win1}"
+    );
+    assert!(
+        win1.contains("CompositionLocalProvider(LocalBernVisibility provides this, LocalBernFlex provides null)"),
+        "AnimatedContent must clear outer LocalBernFlex:\n{win1}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plain_auto_sized_columns_and_horizontal_scrolls_are_not_stretched() {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| workspace().join("target"));
+    let dir = target.join(format!(
+        "bern-test/compose-auto-column-{}",
+        std::process::id()
+    ));
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, initial: open, title: tr! { "en" => "Cards" }) {
+                Column(gap: 12) {
+                    plain_card()
+                    Column(gap: 4) {
+                        Text(content: tr! { "en" => "Inline Card Title" })
+                        Text(content: tr! { "en" => "Inline Card Body" })
+                    }
+                    Column(gap: 6) {
+                        Text(content: tr! { "en" => "Horizontal Strip" })
+                        ScrollView(axis: horizontal) {
+                            Row(gap: 8) {
+                                Text(content: tr! { "en" => "Chip A" })
+                                Text(content: tr! { "en" => "Chip B" })
+                            }
+                        }
+                    }
+                    Column(gap: 4, height: 180) {
+                        ScrollView {
+                            Text(content: tr! { "en" => "Bounded Box" })
+                        }
+                    }
+                    ScrollView {
+                        Column(gap: 8) {
+                            plain_card()
+                            Column(gap: 4) {
+                                Text(content: tr! { "en" => "Inside Scroll" })
+                                Spacer()
+                                Text(content: tr! { "en" => "Bottom" })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn plain_card() -> impl View {
+    ui! {
+        Column(gap: 4, padding: 12) {
+            Text(content: tr! { "en" => "Card Heading" })
+            Text(content: tr! { "en" => "Card Subtitle" })
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project(&dir, ui);
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let kotlin = bern_backend_compose::Generator::new(&compiled.app).generate("dev.bern.stage", 0);
+
+    // Component holding a plain auto-height Column must NOT get bernFlexible or fillMaxHeight.
+    let card = kotlin
+        .split("fun AppView_plain_card()")
+        .nth(1)
+        .unwrap()
+        .split("// MARK: - Windows")
+        .next()
+        .unwrap();
+    assert!(
+        card.contains(
+            "Column(Modifier.padding(12f.dp), verticalArrangement = Arrangement.spacedBy(4f.dp)"
+        ),
+        "plain auto-height Column must not be stretched:\n{card}"
+    );
+    assert!(!card.contains(".bernFlexible"), "{card}");
+    assert!(!card.contains(".fillMaxHeight"), "{card}");
+    assert!(!card.contains(".weight("), "{card}");
+
+    let win = kotlin.split("fun BernWindow0()").nth(1).unwrap();
+    // Plain inline card Column and horizontal-scroll Column must stay auto-sized.
+    assert!(
+        win.contains("Column(Modifier, verticalArrangement = Arrangement.spacedBy(4f.dp), horizontalAlignment = Alignment.Start) {\n                    BernText(BernText.string(\"app.0.0.0.1.0.content\")"),
+        "plain inline Column must not take .weight(1f):\n{win}"
+    );
+    assert!(
+        win.contains("Column(Modifier, verticalArrangement = Arrangement.spacedBy(6f.dp), horizontalAlignment = Alignment.Start) {\n                    BernText(BernText.string(\"app.0.0.0.2.0.content\")"),
+        "Column with horizontal ScrollView must not take .weight(1f):\n{win}"
+    );
+    // Explicitly height-sized Column keeps `.height(180f.dp)` without `.weight(1f)`.
+    assert!(
+        win.contains(
+            "Column(Modifier.height(180f.dp), verticalArrangement = Arrangement.spacedBy(4f.dp)"
+        ),
+        "fixed-height Column must not take .weight(1f):\n{win}"
+    );
+    // Inside a vertical ScrollView, nested Columns and components must not receive ColumnScope weight or LocalBernFlex.
+    let inside_scroll = win.split("BernScrollColumn(").nth(1).unwrap();
+    assert!(
+        !inside_scroll.contains("LocalBernFlex provides this"),
+        "components inside vertical ScrollView must not receive LocalBernFlex:\n{inside_scroll}"
+    );
+    assert!(
+        !inside_scroll.contains("Column(Modifier.weight(1f)"),
+        "nested Columns inside vertical ScrollView must not take .weight(1f):\n{inside_scroll}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

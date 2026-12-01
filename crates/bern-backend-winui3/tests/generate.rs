@@ -4780,3 +4780,215 @@ pub fn app(app: inline_app::Client, windows: AppWindows) -> impl View {
         );
     }
 }
+
+#[test]
+fn xaml_islands_unified_titlebar_and_drag_regions() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+
+    for expected in [
+        "HWND topResizeBar = nullptr;",
+        "controls::Grid unifiedTitleBar{nullptr};",
+        "controls::StackPanel unifiedLeading{nullptr};",
+        "controls::Image unifiedTitleIcon{nullptr};",
+        "controls::TextBlock unifiedTitleText{nullptr};",
+        "controls::Border unifiedDragSpacer{nullptr};",
+        "controls::ContentPresenter unifiedTrailing{nullptr};",
+        "controls::ColumnDefinition unifiedCaptionCol{nullptr};",
+        "inline void QueueDragBarSync(Win* win);",
+    ] {
+        assert!(
+            core.contains(expected),
+            "bern_ui_core.inl should contain `{expected}`"
+        );
+    }
+
+    for expected in [
+        "inline bool UsesUnifiedBar(Win const& win)",
+        "inline bool UsesCustomFrame(Win const& win)",
+        "inline void UpdateUnifiedActive(Win& win, bool active)",
+        "inline void BuildUnifiedTitleBar(Win& win, controls::Grid const& host, bool hasMenuBar)",
+        "inline void SyncUnifiedChrome(Win& win)",
+        "inline winrt::fire_and_forget ShowUnifiedTitleIcon(",
+        "if (wparam && UsesCustomFrame(*win))",
+        "case WM_NCHITTEST:",
+        "if (pt.x - wr.left < cornerX) return HTTOPLEFT;",
+        "if (wr.right - pt.x < cornerX) return HTTOPRIGHT;",
+        "return HTTOP;",
+        "case WM_DPICHANGED:",
+        "controls::Canvas::SetZIndex(panel, 10);",
+        "if (win.unifiedTitleBar) {",
+        "win.unifiedTitleBar.RequestedTheme(theme);",
+        "UpdateUnifiedActive(*win, active);",
+        "if (UsesUnifiedBar(*win)) {",
+        "WindowManager::SyncUnifiedChrome(*win);",
+        "WindowManager::ShowZoom(*win);",
+    ] {
+        assert!(
+            windows.contains(expected),
+            "bern_ui_windows.inl should contain `{expected}`"
+        );
+    }
+}
+
+#[test]
+fn titlebar_height_accounts_for_unified_bar_and_standalone_menubar() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let structure = include_str!("../templates/cpp/bern_ui_structure.inl");
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+
+    assert!(
+        core.contains("Cell<int> barLayoutTick{0};"),
+        "bern_ui_core.inl should track barLayoutTick"
+    );
+    for expected in [
+        "if (win.underBars.Peek() <= 0 || win.owner) return 0.0;",
+        "if (win.unifiedTitleBar) {",
+        "if (win.menuBar && !win.unifiedMenuBar && win.menuBar.Visibility() == xaml::Visibility::Visible) {",
+        "height += win.menuBar.ActualHeight();",
+        "inline bool HasAncestorBarOffset(xaml::DependencyObject element, IInspectable const& key)",
+        "double top = HasAncestorBarOffset(grid, added) ? 0.0 : TitleBarHeight(*raw);",
+        "raw->covering.Get();",
+        "raw->fullscreen.Get();",
+        "raw->captionHeight.Get();",
+        "raw->barLayoutTick.Get();",
+        "WindowManager::QueueDragBarSync(win);",
+    ] {
+        assert!(
+            widgets.contains(expected),
+            "bern_ui_widgets.inl should contain `{expected}`"
+        );
+    }
+    assert!(
+        structure.contains(
+            "view.AlwaysShowHeader(false);\n#if BERN_WINUI\n    view.IsTitleBarAutoPaddingEnabled(false);"
+        ),
+        "SplitView should disable NavigationView title-bar auto-padding on WinUI 3 (inbox UWP NavigationView lacks the property)"
+    );
+    for expected in [
+        "inline void SyncMenuBarVisibility(Win& win)",
+        "bool hidden = win.chromeHidden || win.fullscreen.Peek() || (!win.unifiedMenuBar && win.covering.Peek() > 0);",
+        "top = B::TitleBarHeight(win);",
+        "win->menuBar.SizeChanged([raw, alive](auto&&, auto&&) {",
+    ] {
+        assert!(
+            windows.contains(expected),
+            "bern_ui_windows.inl should contain `{expected}`"
+        );
+    }
+}
+
+#[test]
+fn xaml_islands_hides_orphan_taskbar_windows_and_restores_foreground_focus() {
+    let pch = include_str!("../templates/cpp/bern_pch.h");
+    let base_h = include_str!("../templates/cpp/bern_base.h");
+    let base_cpp = include_str!("../templates/cpp/bern_base.cpp");
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let glue = include_str!("../src/glue.rs");
+    let vsproj = include_str!("../src/vsproj.rs");
+
+    assert!(pch.contains("#include <shobjidl.h>"));
+    assert!(pch.contains("#pragma comment(lib, \"uuid.lib\")"));
+    assert!(glue.contains("uuid.lib"));
+    assert!(vsproj.contains("uuid.lib"));
+    assert!(base_h.contains("HWND Window();"));
+    assert!(base_cpp.contains("HWND Window() { return window; }"));
+    assert!(base_cpp.contains("if ((InSendMessageEx(nullptr) & ISMEX_SEND) == 0)"));
+    assert!(base_cpp.contains("if (process) AllowSetForegroundWindow(process);"));
+
+    for expected in [
+        "inline void HideOrphanIslandsWindows()",
+        "CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_ITaskbarList, scan.taskbar.put_void())",
+        "scan.taskbar->HrInit()",
+        "EnumThreadWindows(GetCurrentThreadId(), &Scan::Visit, reinterpret_cast<LPARAM>(&scan));",
+        "if (candidate == ctx->hostHwnd || candidate == ctx->statusHwnd) return TRUE;",
+        "wcscmp(cls, L\"BernOverlay\") == 0",
+        "wcscmp(cls, L\"Windows.UI.Core.CoreWindow\") == 0",
+        "wcsstr(title, L\"DesktopWindowXamlSource\") != nullptr",
+        "if (ctx->taskbar) ctx->taskbar->DeleteTab(candidate);",
+        "LONG_PTR nextEx = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;",
+        "if (IsWindowVisible(candidate)) ShowWindow(candidate, SW_HIDE);",
+        "win->source.Content(nullptr);",
+        "ShowWindow(hwnd, SW_HIDE);",
+        "if (all.empty() && statusShown) HideOrphanIslandsWindows();",
+        "BringWindowToTop(win->hwnd);",
+        "if (win->island && IsWindow(win->island)) SetFocus(win->island);",
+        "SetForegroundWindow(window);",
+    ] {
+        assert!(
+            windows.contains(expected),
+            "bern_ui_windows.inl should contain `{expected}`"
+        );
+    }
+}
+
+#[test]
+fn refreshable_uses_flex_column_so_filling_children_keep_bounded_height() {
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let start = widgets
+        .find("inline void Refreshable(")
+        .expect("bern_ui_widgets.inl should define Refreshable");
+    let body = &widgets[start..];
+    for expected in [
+        "auto box = MakeFlex(false, 4);",
+        "bar.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);",
+        "box.Children().Append(bar);",
+        "children(Parent::Of(box), ctx);",
+        "p.Add(box);",
+    ] {
+        assert!(
+            body.contains(expected),
+            "Refreshable should contain `{expected}`"
+        );
+    }
+    assert!(
+        !body.contains("controls::StackPanel box;"),
+        "Refreshable must not wrap children in StackPanel"
+    );
+    assert!(
+        !body.contains(r#"SetRole(box, L"bern-fill-width")"#),
+        "Refreshable should inherit FlexPanel bern-column sizing instead of bern-fill-width"
+    );
+}
+
+#[test]
+fn decorate_preserves_window_and_flow_parent_flags() {
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    let start = motion
+        .find("inline void Decorate(")
+        .expect("bern_ui_motion.inl should define Decorate");
+    let body = &motion[start..start + 1200];
+    assert!(
+        body.contains("target.window = p.window;"),
+        "Decorate must preserve p.window so decorated root stacks still attach KeepBelowBars"
+    );
+    assert!(
+        body.contains("target.flow = p.flow;"),
+        "Decorate must preserve p.flow"
+    );
+}
+
+#[test]
+fn refill_stops_at_scroll_viewer_and_navigation_view_boundaries() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let start = core
+        .find("inline void Refill(")
+        .expect("bern_ui_core.inl should define Refill");
+    let end = core[start..]
+        .find("struct Parent {")
+        .expect("bern_ui_core.inl should define Parent after Refill");
+    let body = &core[start..start + end];
+    let guard = body
+        .find(
+            "parent.try_as<controls::ScrollViewer>() || parent.try_as<controls::NavigationView>()",
+        )
+        .expect("Refill must stop at ScrollViewer and NavigationView boundaries");
+    let content_control = body
+        .find("parent.try_as<controls::ContentControl>()")
+        .expect("Refill should still handle plain ContentControl holders");
+    assert!(
+        guard < content_control,
+        "ScrollViewer/NavigationView boundary check must precede ContentControl mirroring"
+    );
+}

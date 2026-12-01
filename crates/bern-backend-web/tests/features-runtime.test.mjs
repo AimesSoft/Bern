@@ -4323,3 +4323,48 @@ test("Tooltip(detail:) shows title immediately on pointerenter, expands detail a
   assert.equal(detailNode.hidden, true);
   scope.dispose();
 });
+
+test("nested Column -> Stack -> Column -> ScrollView and Refreshable -> ScrollView propagate layout-height and track rules", () => {
+  const { B, Element } = runtime();
+  const featuresCss = readFileSync(new URL("../templates/features.css", import.meta.url), "utf8");
+
+  assert.ok(
+    featuresCss.includes(
+      ":is(.bern-vstack, .bern-layers, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-refreshable-body) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height)"
+    ),
+    "flexible .bern-layers inside .bern-vstack / nested containers must constrain grid tracks to minmax(0, 100%)"
+  );
+  assert.ok(
+    featuresCss.includes(".bern-refreshable-body, .bern-popover-body) > :is(.bern-fill-height, .bern-layout-height):not(.bern-inspector, .bern-sized-height)"),
+    ".bern-refreshable-body must flex-stretch height-filling children with min-height: 0"
+  );
+
+  const host = new Element("div");
+  const ctx = { win: "main", comp: "demo" };
+  const scope = new B.Scope();
+  B.within(scope, () => {
+    B.Stack(host, ctx, { axis: "column" }, (outer) => {
+      B.Text(outer, ctx, { content: () => "Header" });
+      B.Layers(outer, ctx, {}, (layers) => {
+        B.Stack(layers, ctx, { axis: "column" }, (inner) => {
+          B.Text(inner, ctx, { content: () => "Tabs" });
+          B.Refreshable(inner, ctx, { id: "pull", refreshing: () => false }, (body) => {
+            B.ScrollView(body, ctx, {}, (scroll) => {
+              B.Text(scroll, ctx, { content: () => "Item" });
+            });
+          }, () => {});
+        });
+      });
+    });
+  });
+
+  const outerCol = host.children[0];
+  const layersNode = outerCol.children[1];
+  const innerCol = layersNode.children[0];
+  const refreshable = innerCol.children[1];
+  assert.equal(outerCol.classes.has("bern-layout-height"), true);
+  assert.equal(layersNode.classes.has("bern-layout-height"), true);
+  assert.equal(innerCol.classes.has("bern-layout-height"), true);
+  assert.equal(refreshable.classes.has("bern-layout-height"), true);
+  scope.dispose();
+});

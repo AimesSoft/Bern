@@ -276,8 +276,18 @@ impl<'a> Generator<'a> {
                             ..ctx.clone()
                         }
                     };
+                    let skeleton_flex = if wrapped {
+                        self.element_flex(&real, ctx)
+                    } else {
+                        ""
+                    };
+                    let skeleton_modifier = if skeleton_flex.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", modifier = Modifier{skeleton_flex}")
+                    };
                     out.open(format!(
-                        "BernSkeletonHost(active = {active_expr}, loadingLabel = BernText.string(\"bern.query.loading\"), wrapped = {wrapped}, skeleton = {{"
+                        "BernSkeletonHost(active = {active_expr}, loadingLabel = BernText.string(\"bern.query.loading\"), wrapped = {wrapped}{skeleton_modifier}, skeleton = {{"
                     ));
                     self.nodes(out, skeleton_nodes, &inner_ctx);
                     out.close("}) {");
@@ -383,17 +393,37 @@ impl<'a> Generator<'a> {
                 if unstaggered {
                     out.open("BernUnstaggered {");
                 }
+                let appear_flex = if appear.is_some() {
+                    self.element_flex(element, &own)
+                } else {
+                    ""
+                };
                 if let Some(name) = appear {
                     let staggered = if turns { ", staggered = true" } else { "" };
                     let delay = element
                         .number("appear_delay")
                         .map(|delay| format!(", delay = {}", double(delay)))
                         .unwrap_or_default();
+                    let modifier = if appear_flex.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", modifier = Modifier{appear_flex}")
+                    };
                     out.open(format!(
-                        "BernAppear({}{staggered}{delay}) {{",
+                        "BernAppear({}{staggered}{delay}{modifier}) {{",
                         self.transition_args(Some(name))
                     ));
                 }
+                // `BernAppear` owns a layout node above the element, so any
+                // enclosing row/column weight was lifted onto it above.
+                let own = Ctx {
+                    scope: if appear.is_some() {
+                        Scope::Other
+                    } else {
+                        own.scope
+                    },
+                    ..own
+                };
                 // Effects on the element as a whole: a nudge, the look that
                 // follows scrolling, and an area a resting mouse lets the
                 // window rest over.
@@ -641,7 +671,7 @@ impl<'a> Generator<'a> {
                 // In a column or row the component's layout can take the
                 // free room there, as it would written in place.
                 let call = match ctx.scope {
-                    Scope::Column => {
+                    Scope::Column if !ctx.scroll_content => {
                         format!(
                             "CompositionLocalProvider(LocalBernFlex provides this) {{ {call} }}"
                         )
@@ -654,7 +684,7 @@ impl<'a> Generator<'a> {
                     Scope::Row if fills && !query_root => {
                         format!("Box(Modifier.weight(1f)) {{ {call} }}")
                     }
-                    Scope::Row | Scope::Other | Scope::Flow => call,
+                    Scope::Column | Scope::Row | Scope::Other | Scope::Flow => call,
                 };
                 // A component written in the window takes the window's room
                 // as its body would.

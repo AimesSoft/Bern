@@ -468,9 +468,9 @@ fun BernStack(
     val foreground = style?.base?.foreground?.let(palette::color)
     Box(surface, contentAlignment = alignment) {
         if (foreground != null) {
-            CompositionLocalProvider(LocalContentColor provides foreground) { content() }
+            CompositionLocalProvider(LocalContentColor provides foreground, LocalBernFlex provides null) { content() }
         } else {
-            content()
+            CompositionLocalProvider(LocalBernFlex provides null) { content() }
         }
         if (!enabled) {
             Box(
@@ -1078,7 +1078,11 @@ fun BernRow(
         }
     }
     Layout(
-        content = { BernRowScopeInstance.content() },
+        content = {
+            CompositionLocalProvider(LocalBernFlex provides null) {
+                BernRowScopeInstance.content()
+            }
+        },
         modifier = modifier,
         measurePolicy = policy,
     )

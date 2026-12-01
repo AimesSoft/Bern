@@ -31,17 +31,11 @@ impl Generator<'_> {
 
     /// `.padding(…)` of a container: `padding` on every edge, `padding_x`
     /// and `padding_y` in its place across and along.
-    /// Whether these fill the height they are given, as a scroll view does,
-    /// also inside stacks, columns, conditions and components.
-    fn fills_height(&self, nodes: &[Node], seen: &mut HashSet<String>) -> bool {
+    /// Whether these fill the height they are given, as a vertical scroll view
+    /// does, also inside stacks, columns, rows, conditions and components.
+    pub(super) fn fills_height(&self, nodes: &[Node], seen: &mut HashSet<String>) -> bool {
         nodes.iter().any(|node| match node {
-            Node::Element(element) => match element.kind.as_str() {
-                "ScrollView" | "Table" | "SplitPane" => true,
-                "Stack" | "Column" | "Drop" | "Adaptive" | "Layout" => {
-                    self.fills_height(&element.children, seen)
-                }
-                _ => false,
-            },
+            Node::Element(element) => self.element_fills_height(element, seen),
             Node::Component(reference) => {
                 seen.insert(reference.component.clone())
                     && self
@@ -66,6 +60,25 @@ impl Generator<'_> {
                 .iter()
                 .any(|arm| self.fills_height(&arm.body, seen)),
         })
+    }
+
+    pub(super) fn element_fills_height(
+        &self,
+        element: &Element,
+        seen: &mut HashSet<String>,
+    ) -> bool {
+        if element.prop("height").is_some() {
+            return false;
+        }
+        match element.kind.as_str() {
+            "ScrollView" => element.keyword("axis") != Some("horizontal"),
+            "Table" | "SplitPane" | "PreviewList" | "List" => true,
+            "Stack" | "Column" | "Row" | "Drop" | "Adaptive" | "Layout" | "Refreshable"
+            | "Query" | "FocusRegion" | "Navigation" | "ForEach" => {
+                self.fills_height(&element.children, seen)
+            }
+            _ => false,
+        }
     }
 
     /// Whether `nodes` stretch horizontally across the room a row gives them:
@@ -117,8 +130,10 @@ impl Generator<'_> {
             "Picker" => element.keyword("style") == Some("segmented"),
             "Rail" => element.keyword("axis") != Some("vertical"),
             "Video" => element.keyword("sizing") == Some("fill"),
-            "Row" => has_row_spacer(&element.children) || self.fills_width(&element.children, seen),
-            "Column" | "ForEach" | "Drop" | "Adaptive" | "Layout" => {
+            "Row" => {
+                has_direct_spacer(&element.children) || self.fills_width(&element.children, seen)
+            }
+            "Column" | "ForEach" | "Drop" | "Adaptive" | "Layout" | "Refreshable" => {
                 self.fills_width(&element.children, seen)
             }
             "Stack" => {
@@ -290,10 +305,15 @@ impl Generator<'_> {
             .prop(if column { "height" } else { "width" })
             .is_none()
             && !ctx.scroll_content
-            && element
-                .children
-                .iter()
-                .any(|node| matches!(node, Node::Element(child) if child.kind == "Spacer"));
+            && has_direct_spacer(&element.children);
+        // A column or row holding something that fills vertically (a scroll
+        // view, table, split pane, or nested container/component holding one)
+        // takes the bounded vertical room of its enclosing column or host so
+        // inner scroll views keep bounded height and trailing siblings stay
+        // on screen, while ordinary auto-sized columns stay content-wrapped.
+        let fills_col = !ctx.scroll_content
+            && element.prop("height").is_none()
+            && self.fills_height(&element.children, &mut HashSet::new());
         // The root of a component does so in the column or row the
         // component is called in.
         // So does a column or row in a row around a slider, a field or a
@@ -302,13 +322,34 @@ impl Generator<'_> {
         let fills_row = ctx.scope == Scope::Row
             && element.prop("width").is_none()
             && self.element_fills_width(element, &mut HashSet::new());
-        match (spaced, fills_row, column, ctx.scope) {
-            (true, _, true, Scope::Column)
-            | (_, true, _, Scope::Row)
-            | (true, _, false, Scope::Row) => ".weight(1f)",
-            (true, _, true, Scope::Other) => ".bernFlexible(row = false)",
-            (true, _, false, Scope::Other) => ".bernFlexible(column = false)",
-            _ => "",
+        match ctx.scope {
+            Scope::Column => {
+                if fills_col || (column && spaced) {
+                    ".weight(1f)"
+                } else {
+                    ""
+                }
+            }
+            Scope::Row => {
+                if fills_row || (!column && spaced) {
+                    if fills_col {
+                        ".weight(1f).fillMaxHeight()"
+                    } else {
+                        ".weight(1f)"
+                    }
+                } else if fills_col {
+                    ".fillMaxHeight()"
+                } else {
+                    ""
+                }
+            }
+            Scope::Other | Scope::Flow => match (column, fills_col, spaced) {
+                (false, true, true) => ".bernFlexible().fillMaxHeight()",
+                (_, true, _) => ".bernFlexible(row = false).fillMaxHeight()",
+                (true, false, true) => ".bernFlexible(row = false)",
+                (false, false, true) => ".bernFlexible(column = false)",
+                _ => "",
+            },
         }
     }
 
@@ -331,7 +372,11 @@ impl Generator<'_> {
             out.open(format!(
                 "Column({modifier}, verticalArrangement = Arrangement.spacedBy({gap_dp}), horizontalAlignment = {alignment}) {{"
             ));
-            self.children(out, element, &ctx.within(Scope::Column));
+            let inner = Ctx {
+                scroll_content: ctx.scroll_content && element.prop("height").is_none(),
+                ..ctx.within(Scope::Column)
+            };
+            self.children(out, element, &inner);
         } else {
             let alignment = match element.keyword("align") {
                 Some("top") | Some("baseline") => "Alignment.Top",
@@ -450,19 +495,30 @@ impl Generator<'_> {
         }
     }
 
-    /// Whether a stack takes the room the others in its row or column leave.
-    /// In a row, a stack around a field does, as the field would on its own.
-    /// In a column, a stack around a scroll view does too, as on the other
-    /// targets: it fills what it is given, and what follows the stack would
-    /// get nothing.
-    pub(super) fn stack_weighted(&self, element: &Element, ctx: &Ctx) -> bool {
-        (ctx.scope == Scope::Row
-            && element.prop("width").is_none()
-            && self.element_fills_width(element, &mut HashSet::new()))
-            || (ctx.scope == Scope::Column
-                && !ctx.scroll_content
-                && element.prop("height").is_none()
-                && self.fills_height(&element.children, &mut HashSet::new()))
+    /// The flex modifier a stack takes in its enclosing column, row, or host.
+    /// In a row, a stack around a field takes the remaining width, as the
+    /// field would on its own. In a column or another host (such as a
+    /// component root or transition wrapper), a stack around a height-filling
+    /// descendant takes the bounded vertical room it is given so inner scroll
+    /// views stay scrollable and trailing siblings stay on screen.
+    pub(super) fn stack_flex(&self, element: &Element, ctx: &Ctx) -> &'static str {
+        if element.keyword("under_bars") == Some("true") {
+            return "";
+        }
+        let fills_w = element.prop("width").is_none()
+            && self.element_fills_width(element, &mut HashSet::new());
+        let fills_h = !ctx.scroll_content
+            && element.prop("height").is_none()
+            && self.fills_height(&element.children, &mut HashSet::new());
+        match ctx.scope {
+            Scope::Row if fills_w && fills_h => ".weight(1f).fillMaxHeight()",
+            Scope::Row if fills_w => ".weight(1f)",
+            Scope::Row if fills_h => ".fillMaxHeight()",
+            Scope::Column if fills_h => ".weight(1f)",
+            Scope::Other | Scope::Flow if fills_h && fills_w => ".bernFlexible().fillMaxHeight()",
+            Scope::Other | Scope::Flow if fills_h => ".bernFlexible(row = false).fillMaxHeight()",
+            _ => "",
+        }
     }
 
     /// The share of the row or column it stands in that an element takes
@@ -470,7 +526,7 @@ impl Generator<'_> {
     pub(super) fn element_flex(&self, element: &Element, ctx: &Ctx) -> &'static str {
         match element.kind.as_str() {
             "Column" | "Row" => self.line_flex(element, ctx),
-            "Stack" if self.stack_weighted(element, ctx) => ".weight(1f)",
+            "Stack" => self.stack_flex(element, ctx),
             "Button" => {
                 let fills = element.keyword("width") == Some("fill");
                 let content: Vec<Node> = element.content().cloned().collect();
@@ -494,18 +550,25 @@ impl Generator<'_> {
                     ""
                 }
             }
-            "Scroll" => {
+            "ScrollView" => {
                 let horizontal = element.keyword("axis") == Some("horizontal");
                 match (ctx.scope, horizontal) {
-                    (Scope::Row, _) | (Scope::Column, false) => ".weight(1f)",
+                    (Scope::Row, _) => ".weight(1f)",
+                    (Scope::Column, false) if !ctx.scroll_content => ".weight(1f)",
                     (Scope::Other | Scope::Flow, true) => ".bernFlexible(column = false)",
-                    (Scope::Other | Scope::Flow, false) => ".bernFlexible().fillMaxHeight()",
+                    (Scope::Other | Scope::Flow, false) if !ctx.scroll_content => {
+                        ".bernFlexible().fillMaxHeight()"
+                    }
                     _ => "",
                 }
             }
             "Table" => match ctx.scope {
-                Scope::Column | Scope::Row => ".weight(1f)",
-                Scope::Other | Scope::Flow => ".bernFlexible().fillMaxHeight()",
+                Scope::Column if !ctx.scroll_content => ".weight(1f)",
+                Scope::Row => ".weight(1f)",
+                Scope::Other | Scope::Flow if !ctx.scroll_content => {
+                    ".bernFlexible().fillMaxHeight()"
+                }
+                _ => "",
             },
             "SplitPane" => match ctx.scope {
                 Scope::Column if !ctx.scroll_content => ".weight(1f)",
@@ -515,14 +578,21 @@ impl Generator<'_> {
                 }
                 _ => "",
             },
-            "Drop" | "Adaptive" => {
+            "Drop" | "Adaptive" | "Refreshable" => {
                 let fills_h = !ctx.scroll_content
                     && self.fills_height(&element.children, &mut HashSet::new());
                 let fills_w = self.fills_width(&element.children, &mut HashSet::new());
                 match ctx.scope {
                     Scope::Column if fills_h => ".weight(1f)",
+                    Scope::Row if fills_w && fills_h => ".weight(1f).fillMaxHeight()",
                     Scope::Row if fills_w => ".weight(1f)",
-                    Scope::Other | Scope::Flow if fills_h => ".bernFlexible().fillMaxHeight()",
+                    Scope::Row if fills_h => ".fillMaxHeight()",
+                    Scope::Other | Scope::Flow if fills_h && fills_w => {
+                        ".bernFlexible().fillMaxHeight()"
+                    }
+                    Scope::Other | Scope::Flow if fills_h => {
+                        ".bernFlexible(row = false).fillMaxHeight()"
+                    }
                     _ => "",
                 }
             }
@@ -583,11 +653,8 @@ impl Generator<'_> {
             (false, true) => ".fillMaxWidth()",
             (false, false) => "",
         };
-        let under_bars = if self.stack_weighted(element, ctx) {
-            format!("{under_bars}.weight(1f)")
-        } else {
-            under_bars.to_string()
-        };
+        let flex = self.stack_flex(element, ctx);
+        let under_bars = format!("{under_bars}{flex}");
         if style.is_some() || enabled.is_some() {
             out.open(format!(
                 "BernStack(Modifier{}{}{under_bars}, {alignment}{}{}) {{",
@@ -616,6 +683,7 @@ impl Generator<'_> {
             layer: true,
             layer_align: alignment,
             sized_layers: element.children.iter().any(|node| !backdrop(node)),
+            scroll_content: ctx.scroll_content && element.prop("height").is_none(),
             ..ctx.within(Scope::Other)
         };
         // Inside, the bars are behind: a layer in it reaches no further.
@@ -1492,14 +1560,39 @@ impl Generator<'_> {
                 && skeleton_nodes.len() == 1
                 && !matches!(&body[0], Node::Element(el) if el.kind == "ForEach");
             let skel_ctx = if wrapped {
-                ctx.within(Scope::Other)
+                Ctx {
+                    scroll_content: ctx.scroll_content,
+                    ..ctx.within(Scope::Other)
+                }
             } else {
                 ctx.clone()
+            };
+            let skel_flex = if wrapped {
+                let fills_h = !ctx.scroll_content && self.fills_height(body, &mut HashSet::new());
+                let fills_w = self.fills_width(body, &mut HashSet::new());
+                match ctx.scope {
+                    Scope::Column if fills_h => ".weight(1f)",
+                    Scope::Row if fills_w && fills_h => ".weight(1f).fillMaxHeight()",
+                    Scope::Row if fills_w => ".weight(1f)",
+                    Scope::Row if fills_h => ".fillMaxHeight()",
+                    Scope::Other | Scope::Flow if fills_h && fills_w => {
+                        ".bernFlexible().fillMaxHeight()"
+                    }
+                    Scope::Other | Scope::Flow if fills_h => {
+                        ".bernFlexible(row = false).fillMaxHeight()"
+                    }
+                    _ => "",
+                }
+            } else {
+                ""
             };
             out.open("skeleton = {");
             self.nodes(out, skeleton_nodes, &skel_ctx);
             out.close("},");
             out.line(format!("wrappedSkeleton = {wrapped},"));
+            if !skel_flex.is_empty() {
+                out.line(format!("skeletonModifier = Modifier{skel_flex},"));
+            }
             out.close(format!(") {{ {} ->", member(&template.var)));
             out.indent += 1;
             self.nodes(out, body, &skel_ctx);
@@ -1565,21 +1658,23 @@ impl Generator<'_> {
     }
 }
 
-/// Whether `nodes`, the children of a row, hold a `Spacer`, directly or
-/// through conditions and repetitions.
-fn has_row_spacer(nodes: &[Node]) -> bool {
+/// Whether `nodes`, the children of a row or column, hold a `Spacer`,
+/// directly or through conditions and repetitions.
+fn has_direct_spacer(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Element(child) if child.kind == "Spacer" => true,
-        Node::Element(child) if child.kind == "ForEach" => has_row_spacer(&child.children),
+        Node::Element(child) if child.kind == "ForEach" => has_direct_spacer(&child.children),
         Node::If(branch) => {
             branch
                 .branches
                 .iter()
-                .any(|(_, nodes)| has_row_spacer(nodes))
-                || has_row_spacer(&branch.otherwise)
+                .any(|(_, nodes)| has_direct_spacer(nodes))
+                || has_direct_spacer(&branch.otherwise)
         }
-        Node::IfLet(branch) => has_row_spacer(&branch.then) || has_row_spacer(&branch.otherwise),
-        Node::Match(choice) => choice.arms.iter().any(|arm| has_row_spacer(&arm.body)),
+        Node::IfLet(branch) => {
+            has_direct_spacer(&branch.then) || has_direct_spacer(&branch.otherwise)
+        }
+        Node::Match(choice) => choice.arms.iter().any(|arm| has_direct_spacer(&arm.body)),
         _ => false,
     })
 }
