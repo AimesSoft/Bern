@@ -4992,3 +4992,391 @@ fn refill_stops_at_scroll_viewer_and_navigation_view_boundaries() {
         "ScrollViewer/NavigationView boundary check must precede ContentControl mirroring"
     );
 }
+
+#[test]
+fn apply_accent_and_palette_isolate_light_and_dark_on_accent_control_brushes() {
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    for expected in [
+        "inline std::map<std::pair<std::wstring, int>, media::SolidColorBrush> appThemeBrushes;",
+        "inline void FindIsolatedSystemThemeBrushes(",
+        "inline media::SolidColorBrush EnsureAppThemeBrush(",
+        "inline void ApplyThemeBrushPair(",
+        "inline void ApplyAccentBrushes(",
+        "for (auto const& entry : TintBrushes()) {",
+        r#"if (role == "on_accent") {"#,
+        "if (entry.on) applyKey(entry.key, pair, entry.opacity);",
+        r#"{L"ToggleSwitchKnobFillOn", 0, 0, 1, true},"#,
+        r#"{L"CheckBoxCheckGlyphForegroundChecked", 0, 0, 1, true},"#,
+        r#"{L"RadioButtonCheckGlyphFill", 0, 0, 1, true},"#,
+        r#"{L"AccentButtonForeground", 0, 0, 1, true},"#,
+        r#"{L"TextOnAccentFillColorPrimaryBrush", 0, 0, 1, true},"#,
+    ] {
+        assert!(
+            motion.contains(expected),
+            "bern_ui_motion.inl should contain `{expected}`"
+        );
+    }
+
+    #[cfg(not(windows))]
+    {
+        let tint_section = motion
+            .split_once("struct AccentBrush {")
+            .unwrap()
+            .1
+            .split_once("// Style overrides of `style!`")
+            .unwrap()
+            .0;
+        let code = format!(
+            r##"
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace winrt {{
+struct hresult_error {{}};
+using hstring = std::wstring;
+inline hstring to_hstring(std::string const& s) {{ return std::wstring(s.begin(), s.end()); }}
+inline std::string to_string(hstring const& s) {{ return std::string(s.begin(), s.end()); }}
+namespace Windows::UI {{
+struct Color {{
+    uint8_t A = 255, R = 0, G = 0, B = 0;
+    bool operator==(Color const&) const = default;
+}};
+}}
+namespace Windows::Data::Json {{
+struct JsonValue;
+struct JsonObject {{
+    struct Entry {{
+        hstring k;
+        std::shared_ptr<JsonObject> obj;
+        hstring Key() const {{ return k; }}
+        struct Val {{
+            std::shared_ptr<JsonObject> obj;
+            JsonObject GetObject() const {{ return *obj; }}
+        }};
+        Val Value() const {{ return {{obj}}; }}
+    }};
+    std::map<hstring, hstring> strings;
+    std::vector<Entry> entries;
+    hstring GetNamedString(wchar_t const* name) const {{ return strings.at(name); }}
+    auto begin() const {{ return entries.begin(); }}
+    auto end() const {{ return entries.end(); }}
+    static bool TryParse(hstring const& text, JsonObject& out) {{
+        out = JsonObject{{}};
+        if (text.empty()) return false;
+        // Minimal parser for {{"role":{{"light":"#RRGGBB","dark":"#RRGGBB"}},...}}
+        size_t i = 0;
+        auto skip = [&] {{
+            while (i < text.size() && (text[i] == L' ' || text[i] == L'\n' || text[i] == L'\r' || text[i] == L'\t' || text[i] == L',' || text[i] == L':' || text[i] == L'{{' || text[i] == L'}}')) ++i;
+        }};
+        auto readStr = [&]() -> std::optional<hstring> {{
+            skip();
+            if (i >= text.size() || text[i] != L'"') return std::nullopt;
+            ++i;
+            size_t start = i;
+            while (i < text.size() && text[i] != L'"') ++i;
+            if (i >= text.size()) return std::nullopt;
+            hstring s = text.substr(start, i - start);
+            ++i;
+            return s;
+        }};
+        while (auto role = readStr()) {{
+            auto k1 = readStr();
+            auto v1 = readStr();
+            auto k2 = readStr();
+            auto v2 = readStr();
+            if (!k1 || !v1 || !k2 || !v2) break;
+            auto pair = std::make_shared<JsonObject>();
+            pair->strings[*k1] = *v1;
+            pair->strings[*k2] = *v2;
+            out.entries.push_back({{*role, pair}});
+        }}
+        return !out.entries.empty();
+    }}
+}};
+}}
+}}
+
+struct BoxedValue;
+namespace media {{
+struct SolidColorBrushImpl {{
+    winrt::Windows::UI::Color color{{255, 0, 0, 0}};
+    double opacity = 1.0;
+}};
+struct SolidColorBrush {{
+    std::shared_ptr<SolidColorBrushImpl> impl;
+    SolidColorBrush() : impl(std::make_shared<SolidColorBrushImpl>()) {{}}
+    SolidColorBrush(std::nullptr_t) : impl(nullptr) {{}}
+    explicit SolidColorBrush(winrt::Windows::UI::Color c) : impl(std::make_shared<SolidColorBrushImpl>(SolidColorBrushImpl{{c, 1.0}})) {{}}
+    explicit operator bool() const {{ return static_cast<bool>(impl); }}
+    bool operator==(SolidColorBrush const& other) const {{ return impl == other.impl; }}
+    bool operator!=(SolidColorBrush const& other) const {{ return impl != other.impl; }}
+    winrt::Windows::UI::Color Color() const {{ return impl->color; }}
+    void Color(winrt::Windows::UI::Color c) const {{ impl->color = c; }}
+    double Opacity() const {{ return impl->opacity; }}
+    void Opacity(double o) const {{ impl->opacity = o; }}
+}};
+}}
+
+namespace xaml {{
+enum class ApplicationTheme {{ Light, Dark }};
+struct ResourceDictionary;
+}}
+
+struct BoxedValue {{
+    std::wstring text;
+    winrt::Windows::UI::Color color{{}};
+    media::SolidColorBrush brush{{nullptr}};
+    std::shared_ptr<xaml::ResourceDictionary> dict;
+    template <class T> T try_as() const;
+}};
+
+namespace winrt {{
+inline BoxedValue box_value(wchar_t const* s) {{ BoxedValue b; b.text = s ? s : L""; return b; }}
+inline BoxedValue box_value(std::wstring const& s) {{ BoxedValue b; b.text = s; return b; }}
+inline BoxedValue box_value(winrt::Windows::UI::Color c) {{ BoxedValue b; b.color = c; return b; }}
+}}
+
+namespace xaml {{
+struct ResourceDictionaryImpl {{
+    std::map<std::wstring, BoxedValue> items;
+    std::map<std::wstring, std::function<BoxedValue()>> aliases;
+    std::map<std::wstring, std::shared_ptr<ResourceDictionary>> themes;
+    std::vector<std::shared_ptr<ResourceDictionary>> merged;
+}};
+struct ThemeMap {{
+    std::shared_ptr<ResourceDictionaryImpl> impl;
+    bool HasKey(BoxedValue const& k) const {{ return impl->themes.count(k.text) != 0; }}
+    BoxedValue Lookup(BoxedValue const& k) const {{ BoxedValue b; b.dict = impl->themes.at(k.text); return b; }}
+    void Insert(BoxedValue const& k, ResourceDictionary const& d) const;
+}};
+struct ResourceDictionary {{
+    std::shared_ptr<ResourceDictionaryImpl> impl;
+    ResourceDictionary() : impl(std::make_shared<ResourceDictionaryImpl>()) {{}}
+    ResourceDictionary(std::nullptr_t) : impl(nullptr) {{}}
+    explicit operator bool() const {{ return static_cast<bool>(impl); }}
+    ThemeMap ThemeDictionaries() const {{ return {{impl}}; }}
+    std::vector<ResourceDictionary> MergedDictionaries() const {{
+        std::vector<ResourceDictionary> out;
+        for (auto const& m : impl->merged) out.push_back(*m);
+        return out;
+    }}
+    bool HasKey(BoxedValue const& k) const {{
+        return impl->items.count(k.text) != 0 || impl->aliases.count(k.text) != 0;
+    }}
+    BoxedValue Lookup(BoxedValue const& k) const {{
+        if (auto it = impl->items.find(k.text); it != impl->items.end()) return it->second;
+        if (auto it = impl->aliases.find(k.text); it != impl->aliases.end()) return it->second();
+        throw winrt::hresult_error{{}};
+    }}
+    void Insert(BoxedValue const& k, BoxedValue const& v) const {{ impl->items[k.text] = v; }}
+    void Insert(BoxedValue const& k, media::SolidColorBrush const& br) const {{
+        BoxedValue b; b.brush = br; impl->items[k.text] = b;
+    }}
+    void Remove(BoxedValue const& k) const {{ impl->items.erase(k.text); }}
+}};
+inline void ThemeMap::Insert(BoxedValue const& k, ResourceDictionary const& d) const {{
+    impl->themes[k.text] = std::make_shared<ResourceDictionary>(d);
+}}
+struct Application {{
+    static inline ResourceDictionary appResources;
+    static inline ApplicationTheme appTheme = ApplicationTheme::Light;
+    static Application Current() {{ return {{}}; }}
+    ResourceDictionary Resources() const {{ return appResources; }}
+    ApplicationTheme RequestedTheme() const {{ return appTheme; }}
+}};
+}}
+
+template <> inline media::SolidColorBrush BoxedValue::try_as<media::SolidColorBrush>() const {{ return brush; }}
+template <> inline xaml::ResourceDictionary BoxedValue::try_as<xaml::ResourceDictionary>() const {{
+    return dict ? *dict : xaml::ResourceDictionary(nullptr);
+}}
+
+constexpr bool kWinUI = true;
+namespace Keys {{
+inline wchar_t const* PageBackground = L"ApplicationPageBackgroundThemeBrush";
+}}
+struct Tick {{ int64_t v = 0; int64_t Peek() const {{ return v; }} void Set(int64_t n) {{ v = n; }} }};
+inline Tick themeTick;
+inline std::map<std::string, std::pair<uint32_t, uint32_t>> customPalette;
+inline std::map<std::pair<std::wstring, int>, std::pair<winrt::Windows::UI::Color, double>> savedSystemBrushes;
+inline std::map<std::pair<std::wstring, int>, media::SolidColorBrush> appThemeBrushes;
+inline void SyncRoleBrushes() {{}}
+inline winrt::Windows::UI::Color Rgb(uint32_t rgb, uint8_t alpha = 255) {{
+    return winrt::Windows::UI::Color{{alpha, static_cast<uint8_t>(rgb >> 16), static_cast<uint8_t>(rgb >> 8), static_cast<uint8_t>(rgb)}};
+}}
+inline wchar_t const* RoleKey(std::string_view role) {{
+    if (role == "accent") return L"AccentFillColorDefaultBrush";
+    if (role == "on_accent") return L"TextOnAccentFillColorPrimaryBrush";
+    if (role == "surface.canvas") return L"SolidBackgroundFillColorBaseBrush";
+    if (role == "selection.background") return L"SubtleFillColorTertiaryBrush";
+    return nullptr;
+}}
+
+struct AccentBrush {{{tint_section}
+
+static media::SolidColorBrush LookupAppTheme(wchar_t const* theme, wchar_t const* key) {{
+    auto themes = xaml::Application::Current().Resources().ThemeDictionaries();
+    auto inner = themes.Lookup(winrt::box_value(theme)).try_as<xaml::ResourceDictionary>();
+    assert(inner);
+    assert(inner.HasKey(winrt::box_value(key)));
+    auto brush = inner.Lookup(winrt::box_value(key)).try_as<media::SolidColorBrush>();
+    assert(brush);
+    return brush;
+}}
+
+static void RunScenario(xaml::ApplicationTheme osTheme) {{
+    customPalette.clear();
+    savedSystemBrushes.clear();
+    appThemeBrushes.clear();
+    xaml::Application::appTheme = osTheme;
+    xaml::Application::appResources = xaml::ResourceDictionary();
+
+    // Simulate WinUI 3's XamlControlsResources in MergedDictionaries:
+    // - Direct SolidColorBrush entries exist independently in Light & Default.
+    // - Control-level <StaticResource> aliases resolve against the ACTIVE
+    //   ApplicationTheme, reproducing WinUI 3's cross-theme aliasing hazard.
+    auto xamlControls = std::make_shared<xaml::ResourceDictionary>();
+    xaml::ResourceDictionary sysLight;
+    xaml::ResourceDictionary sysDefault;
+
+    media::SolidColorBrush origLightAccent(Rgb(0x005FB8));
+    media::SolidColorBrush origDarkAccent(Rgb(0x60CDFF));
+    media::SolidColorBrush origLightOnAccent(Rgb(0xFFFFFF));
+    media::SolidColorBrush origDarkOnAccent(Rgb(0x000000));
+    media::SolidColorBrush origLightSel(Rgb(0x0078D4));
+    media::SolidColorBrush origDarkSel(Rgb(0x0078D4));
+
+    sysLight.Insert(winrt::box_value(L"AccentFillColorDefaultBrush"), origLightAccent);
+    sysDefault.Insert(winrt::box_value(L"AccentFillColorDefaultBrush"), origDarkAccent);
+    sysLight.Insert(winrt::box_value(L"TextOnAccentFillColorPrimaryBrush"), origLightOnAccent);
+    sysDefault.Insert(winrt::box_value(L"TextOnAccentFillColorPrimaryBrush"), origDarkOnAccent);
+    sysLight.Insert(winrt::box_value(L"AccentFillColorSelectedTextBackgroundBrush"), origLightSel);
+    sysDefault.Insert(winrt::box_value(L"AccentFillColorSelectedTextBackgroundBrush"), origDarkSel);
+
+    auto activeOnAccent = [=]() -> BoxedValue {{
+        BoxedValue b;
+        b.brush = (xaml::Application::appTheme == xaml::ApplicationTheme::Dark) ? origDarkOnAccent : origLightOnAccent;
+        return b;
+    }};
+    auto activeSel = [=]() -> BoxedValue {{
+        BoxedValue b;
+        b.brush = (xaml::Application::appTheme == xaml::ApplicationTheme::Dark) ? origDarkSel : origLightSel;
+        return b;
+    }};
+    for (wchar_t const* alias : {{
+             L"AccentButtonForeground",
+             L"AccentButtonForegroundPointerOver",
+             L"ToggleSwitchKnobFillOn",
+             L"ToggleSwitchKnobFillOnPointerOver",
+             L"ToggleSwitchKnobFillOnPressed",
+             L"CheckBoxCheckGlyphForegroundChecked",
+             L"RadioButtonCheckGlyphFill",
+         }}) {{
+        sysLight.impl->aliases[alias] = activeOnAccent;
+        sysDefault.impl->aliases[alias] = activeOnAccent;
+    }}
+    sysLight.impl->aliases[L"TextControlSelectionHighlightColor"] = activeSel;
+    sysDefault.impl->aliases[L"TextControlSelectionHighlightColor"] = activeSel;
+
+    xamlControls->ThemeDictionaries().Insert(winrt::box_value(L"Light"), sysLight);
+    xamlControls->ThemeDictionaries().Insert(winrt::box_value(L"Default"), sysDefault);
+    xaml::Application::appResources.impl->merged.push_back(xamlControls);
+
+    // Apply palette with dark accent in Light mode and light accent in Dark mode.
+    ApplyPalette(R"({{"accent":{{"light":"#18181C","dark":"#D0D0D8"}},"on_accent":{{"light":"#F8F8FA","dark":"#1E1E1E"}}}})");
+
+    // 1. Base system brushes must remain strictly isolated (no cross-theme clobbering!).
+    assert(origLightAccent.Color() == Rgb(0x18181C));
+    assert(origDarkAccent.Color() == Rgb(0xD0D0D8));
+    assert(origLightOnAccent.Color() == Rgb(0xF8F8FA));
+    assert(origDarkOnAccent.Color() == Rgb(0x1E1E1E));
+
+    // 2. App-level ThemeDictionaries must hold distinct brushes for Light vs Dark/Default
+    //    across all on_accent control keys.
+    for (wchar_t const* key : {{
+             L"TextOnAccentFillColorPrimaryBrush",
+             L"ToggleSwitchKnobFillOn",
+             L"ToggleSwitchKnobFillOnPointerOver",
+             L"ToggleSwitchKnobFillOnPressed",
+             L"CheckBoxCheckGlyphForegroundChecked",
+             L"RadioButtonCheckGlyphFill",
+             L"AccentButtonForeground",
+             L"AccentButtonForegroundPointerOver",
+         }}) {{
+        auto lightBrush = LookupAppTheme(L"Light", key);
+        auto darkBrush = LookupAppTheme(L"Dark", key);
+        auto defaultBrush = LookupAppTheme(L"Default", key);
+        assert(lightBrush != darkBrush);
+        assert(lightBrush != defaultBrush);
+        assert(lightBrush.Color() == Rgb(0xF8F8FA));
+        assert(darkBrush.Color() == Rgb(0x1E1E1E));
+        assert(defaultBrush.Color() == Rgb(0x1E1E1E));
+    }}
+
+    // 3. Clearing the palette restores system brushes and removes app overrides cleanly.
+    ApplyPalette("");
+    assert(origLightAccent.Color() == Rgb(0x005FB8));
+    assert(origDarkAccent.Color() == Rgb(0x60CDFF));
+    assert(origLightOnAccent.Color() == Rgb(0xFFFFFF));
+    assert(origDarkOnAccent.Color() == Rgb(0x000000));
+    assert(appThemeBrushes.empty());
+
+    // 4. Standalone ApplyAccent must also keep Light and Dark on_accent control brushes isolated.
+    ApplyAccent(0x18181C, 0xD0D0D8);
+    assert(origLightOnAccent.Color() == Rgb(0xFFFFFF));
+    assert(origDarkOnAccent.Color() == Rgb(0x0B0B0D));
+    assert(LookupAppTheme(L"Light", L"ToggleSwitchKnobFillOn").Color() == Rgb(0xFFFFFF));
+    assert(LookupAppTheme(L"Dark", L"ToggleSwitchKnobFillOn").Color() == Rgb(0x0B0B0D));
+    assert(LookupAppTheme(L"Default", L"ToggleSwitchKnobFillOn").Color() == Rgb(0x0B0B0D));
+}}
+
+int main() {{
+    RunScenario(xaml::ApplicationTheme::Light);
+    RunScenario(xaml::ApplicationTheme::Dark);
+    return 0;
+}}
+"##
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "bern-theme-brush-isolation-winui3-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("check.cpp");
+        let bin = dir.join("check");
+        std::fs::write(&src, code).unwrap();
+        let compile = std::process::Command::new("c++")
+            .args(["-std=c++20", "-Wall", "-Wextra"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .expect("c++ should be available to test WinUI theme brush isolation");
+        assert!(
+            compile.status.success(),
+            "compiling theme brush isolation check failed:\n{}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let run = std::process::Command::new(&bin).output().unwrap();
+        assert!(
+            run.status.success(),
+            "theme brush isolation check failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

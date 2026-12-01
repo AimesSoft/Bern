@@ -804,6 +804,11 @@ inline std::map<std::pair<std::string, int>, media::SolidColorBrush> roleBrushes
 /// Original system brush colors saved before `ApplyPalette` mutates them,
 /// keyed by `(resourceKey, dark)` so removed or cleared palette roles restore cleanly.
 inline std::map<std::pair<std::wstring, int>, std::pair<winrt::Windows::UI::Color, double>> savedSystemBrushes;
+/// Live per-(resourceKey, dark) solid brushes installed in
+/// `Application.Current.Resources.ThemeDictionaries` so light (`"Light"`) and
+/// dark (`"Dark"` / `"Default"`) control resources stay strictly isolated even
+/// when WinUI 3's `generic.xaml` maps them through `<StaticResource>` aliases.
+inline std::map<std::pair<std::wstring, int>, media::SolidColorBrush> appThemeBrushes;
 
 inline std::optional<winrt::Windows::UI::Color> LookupSystemBrushColor(wchar_t const* key, bool dark) {
     if (!key) return std::nullopt;
@@ -839,7 +844,8 @@ inline std::optional<winrt::Windows::UI::Color> LookupSystemBrushColor(wchar_t c
             return std::nullopt;
         };
         for (auto const& name : names)
-            if (auto hit = findIn(findIn, resources, name, 0)) return hit;
+            for (auto merged : resources.MergedDictionaries())
+                if (auto hit = findIn(findIn, merged, name, 1)) return hit;
     } catch (winrt::hresult_error const&) {
     }
     return std::nullopt;
@@ -1073,6 +1079,9 @@ inline std::vector<AccentBrush> const& TintBrushes() {
         {L"CheckBoxCheckGlyphForegroundChecked", 0, 0, 1, true},
         {L"CheckBoxCheckGlyphForegroundCheckedPointerOver", 0, 0, 1, true},
         {L"CheckBoxCheckGlyphForegroundCheckedPressed", 0, 0, 0.7, true},
+        {L"CheckBoxCheckGlyphForegroundIndeterminate", 0, 0, 1, true},
+        {L"CheckBoxCheckGlyphForegroundIndeterminatePointerOver", 0, 0, 1, true},
+        {L"CheckBoxCheckGlyphForegroundIndeterminatePressed", 0, 0, 0.7, true},
         // RadioButton.
         {L"RadioButtonOuterEllipseCheckedFill", 0, 0},
         {L"RadioButtonOuterEllipseCheckedFillPointerOver", 0, 0, 0.9},
@@ -1196,36 +1205,204 @@ inline void FindThemeBrushes(xaml::ResourceDictionary const& dictionary, std::ws
     }
 }
 
-/// Show the accent `light` / `dark` (sRGB) in every control.
-inline void ApplyAccent(uint32_t light, uint32_t dark) {
-    auto resources = xaml::Application::Current().Resources();
-    for (auto const& entry : AccentBrushes()) {
-        for (int theme = 0; theme < 2; ++theme) {
-            std::vector<media::SolidColorBrush> brushes;
-            std::vector<std::wstring> names = theme ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"};
-            for (auto const& name : names) FindThemeBrushes(resources, name, entry.key, brushes);
-            auto color = entry.on ? OnAccent(theme ? dark : light)
-                : entry.selectedText ? SelectedTextHighlight(theme ? dark : light)
-                : Shade(theme ? dark : light, theme ? entry.dark : entry.light);
-            for (auto& brush : brushes) {
-                try {
-                    brush.Color(color);
-                    brush.Opacity(entry.opacity);
-                } catch (winrt::hresult_error const&) {
-                }
-            }
-        }
-        // Resources the system provides for the current theme only.
+/// Every solid brush stored under `key` for `theme` in `resources`'s merged
+/// dictionaries (excluding `resources.ThemeDictionaries()`, which holds the
+/// runtime's own per-theme brush overrides).
+inline void FindMergedThemeBrushes(xaml::ResourceDictionary const& resources, std::wstring const& theme, wchar_t const* key,
+    std::vector<media::SolidColorBrush>& found) {
+    if (!resources) return;
+    try {
+        for (auto merged : resources.MergedDictionaries()) FindThemeBrushes(merged, theme, key, found, 1);
+    } catch (winrt::hresult_error const&) {
+    }
+}
+
+/// Split system theme brushes for `key` into strictly isolated light and dark
+/// sets. WinUI 3 control-level aliases (such as `AccentButtonForeground`,
+/// `ToggleSwitchKnobFillOn`, `CheckBoxCheckGlyphForegroundChecked`,
+/// `RadioButtonCheckGlyphFill`, and `TextControlSelectionHighlightColor`) are
+/// declared as `<StaticResource>` entries inside `generic.xaml` theme
+/// dictionaries; evaluating them from both `"Light"` and `"Default"` resolves
+/// against the active application theme and can return the exact same
+/// `SolidColorBrush` object for both themes. Filtering out shared brush
+/// instances prevents dark-theme writes from clobbering light-theme brushes
+/// (or vice versa).
+inline void FindIsolatedSystemThemeBrushes(xaml::ResourceDictionary const& resources, wchar_t const* key,
+    std::vector<media::SolidColorBrush>& lightOut, std::vector<media::SolidColorBrush>& darkOut) {
+    std::vector<media::SolidColorBrush> lightRaw, darkRaw;
+    FindMergedThemeBrushes(resources, L"Light", key, lightRaw);
+    FindMergedThemeBrushes(resources, L"Dark", key, darkRaw);
+    FindMergedThemeBrushes(resources, L"Default", key, darkRaw);
+    auto contains = [](std::vector<media::SolidColorBrush> const& list, media::SolidColorBrush const& target) {
+        for (auto const& item : list)
+            if (item == target) return true;
+        return false;
+    };
+    for (auto const& brush : lightRaw)
+        if (!contains(darkRaw, brush) && !contains(lightOut, brush)) lightOut.push_back(brush);
+    for (auto const& brush : darkRaw)
+        if (!contains(lightRaw, brush) && !contains(darkOut, brush)) darkOut.push_back(brush);
+}
+
+inline void SaveSystemBrushOriginals(wchar_t const* key, std::vector<media::SolidColorBrush> const& lightBrushes,
+    std::vector<media::SolidColorBrush> const& darkBrushes) {
+    if (!key) return;
+    auto save = [&](int dark, std::vector<media::SolidColorBrush> const& brushes) {
+        if (brushes.empty()) return;
+        auto saveKey = std::pair<std::wstring, int>{std::wstring(key), dark};
+        if (savedSystemBrushes.find(saveKey) != savedSystemBrushes.end()) return;
         try {
-            auto boxed = winrt::box_value(entry.key);
-            if (resources.HasKey(boxed) || !kWinUI)
-                if (auto brush = resources.Lookup(boxed).try_as<media::SolidColorBrush>()) {
-                    bool night = xaml::Application::Current().RequestedTheme() == xaml::ApplicationTheme::Dark;
-                    uint32_t base = night ? dark : light;
-                    brush.Color(entry.on ? OnAccent(base) : entry.selectedText ? SelectedTextHighlight(base) : Shade(base, 0));
-                }
+            savedSystemBrushes.emplace(saveKey, std::pair{brushes.front().Color(), brushes.front().Opacity()});
         } catch (winrt::hresult_error const&) {
         }
+    };
+    save(0, lightBrushes);
+    save(1, darkBrushes);
+}
+
+inline media::SolidColorBrush EnsureAppThemeBrush(xaml::ResourceDictionary const& resources, wchar_t const* key, int dark,
+    winrt::Windows::UI::Color color, double opacity = 1.0) {
+    auto id = std::pair<std::wstring, int>{std::wstring(key), dark ? 1 : 0};
+    media::SolidColorBrush brush{nullptr};
+    if (auto it = appThemeBrushes.find(id); it != appThemeBrushes.end()) {
+        brush = it->second;
+        try {
+            brush.Color(color);
+            brush.Opacity(opacity);
+        } catch (winrt::hresult_error const&) {
+        }
+    } else {
+        brush = media::SolidColorBrush(color);
+        brush.Opacity(opacity);
+        appThemeBrushes.emplace(id, brush);
+    }
+    try {
+        auto themes = resources.ThemeDictionaries();
+        auto boxedKey = winrt::box_value(key);
+        auto insertIn = [&](wchar_t const* themeName) {
+            auto boxedTheme = winrt::box_value(themeName);
+            xaml::ResourceDictionary inner{nullptr};
+            if (themes.HasKey(boxedTheme)) inner = themes.Lookup(boxedTheme).try_as<xaml::ResourceDictionary>();
+            if (!inner) {
+                inner = xaml::ResourceDictionary();
+                themes.Insert(boxedTheme, inner);
+            }
+            if (!inner.HasKey(boxedKey) || inner.Lookup(boxedKey).try_as<media::SolidColorBrush>() != brush) {
+                inner.Insert(boxedKey, brush);
+            }
+        };
+        if (dark) {
+            insertIn(L"Dark");
+            insertIn(L"Default");
+        } else {
+            insertIn(L"Light");
+        }
+    } catch (winrt::hresult_error const&) {
+    }
+    return brush;
+}
+
+inline void RemoveAppThemeBrush(xaml::ResourceDictionary const& resources, std::wstring const& key, int dark) {
+    try {
+        auto themes = resources.ThemeDictionaries();
+        auto boxedKey = winrt::box_value(key);
+        auto removeIn = [&](wchar_t const* themeName) {
+            auto boxedTheme = winrt::box_value(themeName);
+            if (!themes.HasKey(boxedTheme)) return;
+            if (auto inner = themes.Lookup(boxedTheme).try_as<xaml::ResourceDictionary>()) {
+                if (inner.HasKey(boxedKey)) inner.Remove(boxedKey);
+            }
+        };
+        if (dark) {
+            removeIn(L"Dark");
+            removeIn(L"Default");
+        } else {
+            removeIn(L"Light");
+        }
+    } catch (winrt::hresult_error const&) {
+    }
+}
+
+inline void ApplyThemeBrushSide(xaml::ResourceDictionary const& resources, wchar_t const* key, int dark,
+    winrt::Windows::UI::Color color, double opacity = 1.0,
+    std::set<std::pair<std::wstring, int>>* touched = nullptr) {
+    if (!key) return;
+    int side = dark ? 1 : 0;
+    if (touched) touched->emplace(std::wstring(key), side);
+    std::vector<media::SolidColorBrush> lightBrushes, darkBrushes;
+    FindIsolatedSystemThemeBrushes(resources, key, lightBrushes, darkBrushes);
+    SaveSystemBrushOriginals(key, lightBrushes, darkBrushes);
+    auto& target = side ? darkBrushes : lightBrushes;
+    for (auto& brush : target) {
+        try {
+            brush.Color(color);
+            brush.Opacity(opacity);
+        } catch (winrt::hresult_error const&) {
+        }
+    }
+    if (!kWinUI && target.empty()) {
+        try {
+            bool night = xaml::Application::Current().RequestedTheme() == xaml::ApplicationTheme::Dark;
+            auto boxed = winrt::box_value(key);
+            if ((side != 0) == night) {
+                if (auto brush = resources.Lookup(boxed).try_as<media::SolidColorBrush>()) {
+                    brush.Color(color);
+                    brush.Opacity(opacity);
+                }
+            }
+        } catch (winrt::hresult_error const&) {
+        }
+    }
+    EnsureAppThemeBrush(resources, key, side, color, opacity);
+}
+
+inline void ApplyThemeBrushPair(xaml::ResourceDictionary const& resources, wchar_t const* key,
+    winrt::Windows::UI::Color lightColor, winrt::Windows::UI::Color darkColor, double opacity = 1.0,
+    std::set<std::pair<std::wstring, int>>* touched = nullptr) {
+    if (!key) return;
+    if (touched) {
+        touched->emplace(std::wstring(key), 0);
+        touched->emplace(std::wstring(key), 1);
+    }
+    std::vector<media::SolidColorBrush> lightBrushes, darkBrushes;
+    FindIsolatedSystemThemeBrushes(resources, key, lightBrushes, darkBrushes);
+    SaveSystemBrushOriginals(key, lightBrushes, darkBrushes);
+    auto applyList = [&](std::vector<media::SolidColorBrush>& list, winrt::Windows::UI::Color color) {
+        for (auto& brush : list) {
+            try {
+                brush.Color(color);
+                brush.Opacity(opacity);
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+    };
+    applyList(lightBrushes, lightColor);
+    applyList(darkBrushes, darkColor);
+    if (!kWinUI && lightBrushes.empty() && darkBrushes.empty()) {
+        try {
+            bool night = xaml::Application::Current().RequestedTheme() == xaml::ApplicationTheme::Dark;
+            auto boxed = winrt::box_value(key);
+            if (auto brush = resources.Lookup(boxed).try_as<media::SolidColorBrush>()) {
+                brush.Color(night ? darkColor : lightColor);
+                brush.Opacity(opacity);
+            }
+        } catch (winrt::hresult_error const&) {
+        }
+    }
+    EnsureAppThemeBrush(resources, key, 0, lightColor, opacity);
+    EnsureAppThemeBrush(resources, key, 1, darkColor, opacity);
+}
+
+inline void ApplyAccentBrushes(xaml::ResourceDictionary const& resources, uint32_t light, uint32_t dark,
+    std::set<std::pair<std::wstring, int>>* touched) {
+    for (auto const& entry : TintBrushes()) {
+        auto lightColor = entry.on ? OnAccent(light)
+            : entry.selectedText ? SelectedTextHighlight(light)
+            : Shade(light, entry.light);
+        auto darkColor = entry.on ? OnAccent(dark)
+            : entry.selectedText ? SelectedTextHighlight(dark)
+            : Shade(dark, entry.dark);
+        ApplyThemeBrushPair(resources, entry.key, lightColor, darkColor, entry.opacity, touched);
     }
     // The accent colors themselves, for what resolves them later.
     auto rgb = [](uint32_t value) { return winrt::box_value(Rgb(value)); };
@@ -1237,6 +1414,12 @@ inline void ApplyAccent(uint32_t light, uint32_t dark) {
         }
     } catch (winrt::hresult_error const&) {
     }
+}
+
+/// Show the accent `light` / `dark` (sRGB) in every control.
+inline void ApplyAccent(uint32_t light, uint32_t dark) {
+    auto resources = xaml::Application::Current().Resources();
+    ApplyAccentBrushes(resources, light, dark, nullptr);
     SyncRoleBrushes();
     themeTick.Set(themeTick.Peek() + 1);
 }
@@ -1266,88 +1449,26 @@ inline void ApplyPalette(std::string const& text) {
             } catch (winrt::hresult_error const&) {
             }
         }
-    } else if (customPalette.empty() && savedSystemBrushes.empty()) {
+    } else if (customPalette.empty() && savedSystemBrushes.empty() && appThemeBrushes.empty()) {
         return;
     }
     auto resources = xaml::Application::Current().Resources();
-    // Restore any previously mutated system brushes before applying the new
-    // palette, so removed roles or a cleared palette revert to platform defaults.
-    for (auto const& [id, orig] : savedSystemBrushes) {
-        std::vector<media::SolidColorBrush> brushes;
-        for (auto const& theme : id.second ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"}) {
-            FindThemeBrushes(resources, theme, id.first.c_str(), brushes);
-        }
-        for (auto& brush : brushes) {
-            try {
-                brush.Color(orig.first);
-                brush.Opacity(orig.second);
-            } catch (winrt::hresult_error const&) {
-            }
-        }
-    }
     customPalette = colors;
-    auto saveThemeKey = [&](wchar_t const* key, int dark) {
-        if (!key) return;
-        auto saveKey = std::pair<std::wstring, int>{std::wstring(key), dark};
-        if (savedSystemBrushes.find(saveKey) != savedSystemBrushes.end()) return;
-        std::vector<media::SolidColorBrush> brushes;
-        for (auto const& theme : dark ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"}) {
-            FindThemeBrushes(resources, theme, key, brushes);
-        }
-        if (!brushes.empty()) {
-            try {
-                savedSystemBrushes.emplace(saveKey, std::pair{brushes.front().Color(), brushes.front().Opacity()});
-            } catch (winrt::hresult_error const&) {
-            }
-        }
-    };
-    auto applyThemeKey = [&](wchar_t const* key, int dark, winrt::Windows::UI::Color color) {
-        if (!key) return;
-        saveThemeKey(key, dark);
-        std::vector<media::SolidColorBrush> brushes;
-        for (auto const& theme : dark ? std::vector<std::wstring>{L"Dark", L"Default"} : std::vector<std::wstring>{L"Light"}) {
-            FindThemeBrushes(resources, theme, key, brushes);
-        }
-        for (auto& brush : brushes) {
-            try {
-                brush.Color(color);
-                brush.Opacity(1.0);
-            } catch (winrt::hresult_error const&) {
-            }
-        }
-        try {
-            bool night = xaml::Application::Current().RequestedTheme() == xaml::ApplicationTheme::Dark;
-            auto boxed = winrt::box_value(key);
-            if ((dark != 0) == night && (resources.HasKey(boxed) || !kWinUI)) {
-                if (auto brush = resources.Lookup(boxed).try_as<media::SolidColorBrush>()) {
-                    brush.Color(color);
-                    brush.Opacity(1.0);
-                }
-            }
-        } catch (winrt::hresult_error const&) {
-        }
-    };
-    // Snapshot selection highlight brushes before `ApplyAccent` mutates them so
-    // clearing or switching palettes restores platform defaults cleanly.
-    if (colors.find("selection.background") != colors.end()) {
-        for (int dark = 0; dark < 2; ++dark) {
-            saveThemeKey(L"AccentFillColorSelectedTextBackgroundBrush", dark);
-            saveThemeKey(L"TextControlSelectionHighlightColor", dark);
-            if (!kWinUI) saveThemeKey(L"TextSelectionHighlightColorThemeBrush", dark);
-        }
+    std::set<std::pair<std::wstring, int>> touchedKeys;
+    if (auto accent = colors.find("accent"); accent != colors.end()) {
+        ApplyAccentBrushes(resources, accent->second.first, accent->second.second, &touchedKeys);
     }
-    if (auto accent = colors.find("accent"); accent != colors.end()) ApplyAccent(accent->second.first, accent->second.second);
-    auto applyKey = [&](wchar_t const* key, std::pair<uint32_t, uint32_t> const& pair) {
+    auto applyKey = [&](wchar_t const* key, std::pair<uint32_t, uint32_t> const& pair, double opacity = 1.0) {
         if (!key) return;
-        applyThemeKey(key, 0, Rgb(pair.first));
-        applyThemeKey(key, 1, Rgb(pair.second));
+        ApplyThemeBrushPair(resources, key, Rgb(pair.first), Rgb(pair.second), opacity, &touchedKeys);
     };
     for (auto const& [role, pair] : colors) {
         applyKey(RoleKey(role), pair);
         if (role == "surface.canvas") applyKey(Keys::PageBackground, pair);
         if (role == "on_accent") {
-            applyKey(L"AccentButtonForeground", pair);
-            applyKey(L"AccentButtonForegroundPointerOver", pair);
+            for (auto const& entry : TintBrushes()) {
+                if (entry.on) applyKey(entry.key, pair, entry.opacity);
+            }
         }
         if (role == "selection.background") {
             // Prefer explicit `selection.background` for text selection when it
@@ -1357,12 +1478,42 @@ inline void ApplyPalette(std::string const& text) {
                 uint32_t selRgb = dark ? pair.second : pair.first;
                 if (RelativeLuminance(selRgb) <= 0.18) {
                     auto color = Rgb(selRgb);
-                    applyThemeKey(L"AccentFillColorSelectedTextBackgroundBrush", dark, color);
-                    applyThemeKey(L"TextControlSelectionHighlightColor", dark, color);
-                    if (!kWinUI) applyThemeKey(L"TextSelectionHighlightColorThemeBrush", dark, color);
+                    ApplyThemeBrushSide(resources, L"AccentFillColorSelectedTextBackgroundBrush", dark, color, 1.0, &touchedKeys);
+                    ApplyThemeBrushSide(resources, L"TextControlSelectionHighlightColor", dark, color, 1.0, &touchedKeys);
+                    if (!kWinUI) ApplyThemeBrushSide(resources, L"TextSelectionHighlightColorThemeBrush", dark, color, 1.0, &touchedKeys);
                 }
             }
         }
+    }
+    // Restore any previously mutated system brushes and remove app-level theme
+    // overrides that are no longer part of the active palette, so removed roles
+    // or a cleared palette revert to platform defaults cleanly.
+    for (auto const& [id, orig] : savedSystemBrushes) {
+        if (touchedKeys.find(id) != touchedKeys.end()) continue;
+        std::vector<media::SolidColorBrush> lightBrushes, darkBrushes;
+        FindIsolatedSystemThemeBrushes(resources, id.first.c_str(), lightBrushes, darkBrushes);
+        for (auto& brush : (id.second ? darkBrushes : lightBrushes)) {
+            try {
+                brush.Color(orig.first);
+                brush.Opacity(orig.second);
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+    }
+    for (auto it = appThemeBrushes.begin(); it != appThemeBrushes.end();) {
+        if (touchedKeys.find(it->first) != touchedKeys.end()) {
+            ++it;
+            continue;
+        }
+        if (auto saved = savedSystemBrushes.find(it->first); saved != savedSystemBrushes.end()) {
+            try {
+                it->second.Color(saved->second.first);
+                it->second.Opacity(saved->second.second);
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+        RemoveAppThemeBrush(resources, it->first.first, it->first.second);
+        it = appThemeBrushes.erase(it);
     }
     SyncRoleBrushes();
     themeTick.Set(themeTick.Peek() + 1);
