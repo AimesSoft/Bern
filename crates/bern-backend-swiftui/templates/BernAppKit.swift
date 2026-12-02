@@ -1974,6 +1974,14 @@ struct BernWindowBehavior: ViewModifier {
     private var borderlessRadius: CGFloat { borderless ? 8 : 0 }
 
     func body(content: Content) -> some View {
+        let chrome = applyChrome(to: content)
+        let lifecycle = applyLifecycle(to: chrome)
+        let appearance = applyAppearanceChanges(to: lifecycle)
+        let geometry = applyGeometryChanges(to: appearance)
+        return applyIdleChanges(to: geometry)
+    }
+
+    private func applyChrome<V: View>(to content: V) -> some View {
         let base = content
             .modifier(BernWindowAppearanceOverride(appearance: appearance))
             .background {
@@ -1981,7 +1989,7 @@ struct BernWindowBehavior: ViewModifier {
                     .ignoresSafeArea(.all)
             }
             .modifier(BernWindowClearContainerModifier(clear: isTranslucentBackdrop || borderless))
-        Group {
+        let framed = Group {
             if borderless {
                 base
                     .clipShape(RoundedRectangle(cornerRadius: borderlessRadius, style: .continuous))
@@ -1994,6 +2002,7 @@ struct BernWindowBehavior: ViewModifier {
                 base
             }
         }
+        return framed
             .onPreferenceChange(BernHasActiveToolbar.self) { active in
                 if hasActiveToolbar != active {
                     hasActiveToolbar = active
@@ -2003,6 +2012,10 @@ struct BernWindowBehavior: ViewModifier {
             .modifier(BernUnifiedBarAppearance(enabled: unified || borderless))
             .ignoresSafeArea(.all, edges: (immersive || borderless) ? .top : [])
             .modifier(BernPointerVisibility(hidden: hidePointer))
+    }
+
+    private func applyLifecycle<V: View>(to content: V) -> some View {
+        content
             .onContinuousHover { phase in
                 let inside = if case .active = phase { true } else { false }
                 if context.pointerInsideWindow != inside {
@@ -2025,18 +2038,30 @@ struct BernWindowBehavior: ViewModifier {
                 syncPointerVisibility(false)
             }
             .onChange(of: windowApplyTick) { _, _ in apply(attempts: 0, animateHeight: false) }
-            .onChange(of: immersive) { apply(attempts: 20, animateHeight: false) }
-            .onChange(of: borderless) { apply(attempts: 5, animateHeight: false) }
-            .onChange(of: context.fullscreen) { apply(attempts: 5, animateHeight: false) }
-            .onChange(of: alwaysOnTop) { _, _ in apply(attempts: 5, animateHeight: false) }
+    }
+
+    private func applyAppearanceChanges<V: View>(to content: V) -> some View {
+        content
+            .onChange(of: immersive) { _, _ in apply(attempts: 20, animateHeight: false) }
+            .onChange(of: borderless) { _, _ in apply(attempts: 5, animateHeight: false) }
             .onChange(of: backdrop) { _, _ in apply(attempts: 5, animateHeight: false) }
             .onChange(of: appearance) { _, _ in apply(attempts: 5, animateHeight: false) }
+    }
+
+    private func applyGeometryChanges<V: View>(to content: V) -> some View {
+        content
+            .onChange(of: context.fullscreen) { _, _ in apply(attempts: 5, animateHeight: false) }
+            .onChange(of: alwaysOnTop) { _, _ in apply(attempts: 5, animateHeight: false) }
             .onChange(of: resizable) { _, _ in apply(attempts: 5, animateHeight: false) }
             .onChange(of: dynamicHeight) { _, _ in apply(attempts: 5, animateHeight: true) }
+    }
+
+    private func applyIdleChanges<V: View>(to content: V) -> some View {
+        content
             .onChange(of: hoverLeaveDelay) { _, delay in
                 context.platform.hoverLeaveDelay = max(0, delay ?? 0)
             }
-            .onChange(of: idleEnabled) {
+            .onChange(of: idleEnabled) { _, _ in
                 monitor.stop()
                 context.idle = false
                 if idleEnabled, let idleAfter { monitor.start(context: context, after: idleAfter) }
