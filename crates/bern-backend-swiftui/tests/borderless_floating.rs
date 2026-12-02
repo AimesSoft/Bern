@@ -445,6 +445,7 @@ fn typecheck(output: &Path, sdk: AppleSdk) {
         .args([
             "swiftc",
             "-typecheck",
+            "-O",
             "-swift-version",
             "6",
             "-parse-as-library",
