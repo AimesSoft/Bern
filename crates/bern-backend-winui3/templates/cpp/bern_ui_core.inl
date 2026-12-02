@@ -44,6 +44,9 @@ struct WindowDef {
     std::string title;
     bool settings = false;
     std::optional<double> width, height, minWidth, minHeight;
+    std::optional<double> maxWidth, maxHeight;
+    /// `resizable`: 0 = both, 1 = horizontal, 2 = vertical, 3 = none.
+    int resizable = 0;
     bool initialOpen = false;
     /// Global indices of the session types each instance owns.
     std::vector<int> sessions;
@@ -57,6 +60,37 @@ struct WindowDef {
     std::string overlay;
     /// `chrome: unified`: in WinUI 3 the page header stands in the title bar.
     bool unified = false;
+    /// `chrome: borderless`: no system title bar or window buttons, with
+    /// non-interactive background dragging.
+    bool borderless = false;
+    /// `always_on_top`: keeps the window floating above regular windows.
+    Get alwaysOnTop;
+    /// `skip_taskbar`: hide from taskbar and window switchers.
+    bool skipTaskbar = false;
+    /// `backdrop`: `"default"`/`""`, `"solid"`, `"acrylic"`, `"material"`.
+    Get backdrop;
+    /// Per-window `appearance`: `"system"`/`""`, `"light"`, `"dark"`.
+    Get windowAppearance;
+    /// Reactive height in DIPs (`height: <expr>`), anchored to the top edge.
+    Get dynamicHeight;
+    /// Persist and restore window position and width across opens.
+    bool persistFrame = false;
+    /// Seconds to wait after pointer leaves before `window.hovered` turns false.
+    std::optional<double> hoverLeaveDelay;
+    /// Host window id for an attached floating strip.
+    std::string attachTo;
+    /// `attach_edge`: 0 = none, 1 = top, 2 = bottom.
+    int attachEdge = 0;
+    /// Gap in DIPs between host window and attached strip.
+    double attachGap = 0.0;
+    /// Horizontal inset in DIPs on both sides relative to host window.
+    double attachInset = 0.0;
+    /// Click-through attached window (`WS_EX_TRANSPARENT`).
+    bool passThrough = false;
+    /// Show without stealing foreground focus (`WS_EX_NOACTIVATE`).
+    bool noActivate = false;
+    /// Reactive visibility of an attached window while its host is open.
+    Get shown;
     std::optional<double> idleAfter;
     std::function<bool(Ctx const&)> immersive;
     /// `idle_enabled`: idle detection switched on and off by state.
@@ -1669,6 +1703,9 @@ struct Win {
     bool bare = false;
     HWND dragBar = nullptr;
     HWND topResizeBar = nullptr;
+    HWND leftResizeBar = nullptr;
+    HWND rightResizeBar = nullptr;
+    bool acrylicActive = false;
     RECT lastDragRect{};
     bool lastDragVisible = false;
     RECT lastTopRect{};
@@ -1690,6 +1727,34 @@ struct Win {
     Cell<bool> fullscreen{false};
     Cell<bool> touch{winrt::Windows::Devices::Input::TouchCapabilities().TouchPresent() != 0};
     Cell<bool> idle{false};
+    /// `window.hovered`: pointer is inside this window (debounced by `hover_leave_delay`).
+    Cell<bool> hovered{false};
+    uint64_t hoverLeaveGen = 0;
+    bool hoverTracking = false;
+    UINT_PTR hoverTimerId = 0;
+    UINT_PTR hoverPollTimerId = 0;
+    /// Borderless background drag and edge resize tracking.
+    bool bgDragArmed = false;
+    bool bgDragActive = false;
+    int bgResizeEdge = 0;
+    POINT bgDragOrigin{};
+    POINT bgDragWinOrigin{};
+    RECT bgResizeStartRect{};
+    /// Runtime backdrop mode (`""`/`"default"`, `"solid"`, `"acrylic"`, `"material"`).
+    std::string backdropMode;
+#if BERN_WINUI
+    media::SystemBackdrop backdropHandle{nullptr};
+    std::function<void(bool)> setBackdropDark;
+    bool attachedShownOnce = false;
+#endif
+    bool alwaysOnTopActive = false;
+    /// Locked/dynamic height in DIPs (used for horizontal-only resize and `dynamic_height`).
+    double targetHeightDip = 0.0;
+    /// Attached floating strip relationship (never counted in `WindowManager::all`).
+    Win* attachedHost = nullptr;
+    std::vector<std::shared_ptr<Win>> attachedChildren;
+    bool attachedShown = false;
+    uint64_t attachedAnimGen = 0;
     /// The `idle_area`s of the window, each with its seconds.
     std::vector<std::pair<winrt::weak_ref<xaml::UIElement>, double>> idleAreas;
     /// The lights of the elements with `glow`, and whether the window's
@@ -1831,6 +1896,7 @@ inline Value Ctx::WindowFlag(std::string_view name) const {
     if (name == "fullscreen") return Value::Bool(win->fullscreen.Get());
     if (name == "touch") return Value::Bool(win->touch.Get());
     if (name == "idle") return Value::Bool(win->idle.Get());
+    if (name == "hovered") return Value::Bool(win->attachedHost ? win->attachedHost->hovered.Get() : win->hovered.Get());
     if (name == "short") return Value::Bool(win->isShort.Get());
     // A Windows desktop app never runs on a television.
     if (name == "tv") return Value::Bool(false);

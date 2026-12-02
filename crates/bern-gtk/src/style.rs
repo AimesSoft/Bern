@@ -256,6 +256,35 @@ fn size_declarations(size: &str) -> &'static str {
 /// The style sheet of every style, for the current appearance and for
 /// parts with an appearance of their own.
 fn sheet(styles: &[StyleDef], text: &[TextStyle]) -> String {
+    let dark = gtk::is_initialized() && theme::is_dark();
+    sheet_for(styles, text, dark)
+}
+
+fn sheet_for(styles: &[StyleDef], text: &[TextStyle], dark: bool) -> String {
+    const SHADOW_DARK: &str = "0 1px 3px rgba(0, 0, 0, 0.72), 0 0 1px rgba(0, 0, 0, 0.50)";
+    const SHADOW_LIGHT: &str = "0 1px 2px rgba(255, 255, 255, 0.65), 0 1px 3px rgba(0, 0, 0, 0.24)";
+    const OUTLINE_DARK: &str = "-1px -1px 0 rgba(0, 0, 0, 0.88), 0 -1px 0 rgba(0, 0, 0, 0.88), 1px -1px 0 rgba(0, 0, 0, 0.88), -1px 0 0 rgba(0, 0, 0, 0.88), 1px 0 0 rgba(0, 0, 0, 0.88), -1px 1px 0 rgba(0, 0, 0, 0.88), 0 1px 0 rgba(0, 0, 0, 0.88), 1px 1px 0 rgba(0, 0, 0, 0.88)";
+    const OUTLINE_LIGHT: &str = "-1px -1px 0 rgba(255, 255, 255, 0.90), 0 -1px 0 rgba(255, 255, 255, 0.90), 1px -1px 0 rgba(255, 255, 255, 0.90), -1px 0 0 rgba(255, 255, 255, 0.90), 1px 0 0 rgba(255, 255, 255, 0.90), -1px 1px 0 rgba(255, 255, 255, 0.90), 0 1px 0 rgba(255, 255, 255, 0.90), 1px 1px 0 rgba(255, 255, 255, 0.90)";
+
+    let default_shadow = if dark { SHADOW_DARK } else { SHADOW_LIGHT };
+    let default_outline = if dark { OUTLINE_DARK } else { OUTLINE_LIGHT };
+    let default_acrylic_bg = if dark {
+        "rgba(30, 30, 34, 0.82)"
+    } else {
+        "rgba(248, 248, 250, 0.84)"
+    };
+    let default_solid_bg = if dark { "#222226" } else { "#f6f6f7" };
+    let default_border = if dark {
+        "rgba(255, 255, 255, 0.14)"
+    } else {
+        "rgba(0, 0, 0, 0.12)"
+    };
+    let default_fg = if dark {
+        "rgba(255, 255, 255, 0.94)"
+    } else {
+        "rgba(0, 0, 0, 0.88)"
+    };
+
     let mut css = String::from(
         // A styled sidebar row leaves its look to the content it holds.
         ".navigation-sidebar > row.bern-styled-row { padding: 0; background: none; box-shadow: none; }\n\
@@ -267,8 +296,35 @@ fn sheet(styles: &[StyleDef], text: &[TextStyle]) -> String {
          .bern-sidebar-content.bern-selected { background-color: alpha(currentColor, 0.1); }\n\
          .bern-sidebar-content.bern-pressed { background-color: alpha(currentColor, 0.16); }\n\
          .bern-content-button { padding: 0; min-width: 0; min-height: 0; background: none; box-shadow: none; border-radius: 0; }\n\
-         .bern-content-plain:active { filter: brightness(0.85); }\n",
+         .bern-content-plain:active { filter: brightness(0.85); }\n\
+         window.bern-borderless { background: transparent; background-color: transparent; box-shadow: none; }\n\
+         window.bern-borderless > overlay, window.bern-borderless toastoverlay, .bern-borderless-root { background: transparent; background-color: transparent; }\n\
+         .bern-borderless-surface { border-radius: 12px; }\n\
+         .bern-attached-bar { background: transparent; border-radius: 10px; }\n",
     );
+    css.push_str(&format!(
+        ".bern-borderless-surface.bern-backdrop-default {{ background-color: @window_bg_color; border: 1px solid {default_border}; color: @window_fg_color; }}\n\
+         .bern-backdrop-acrylic {{ background-color: {default_acrylic_bg}; border: 1px solid {default_border}; color: {default_fg}; }}\n\
+         .bern-backdrop-solid {{ background-color: {default_solid_bg}; border: 1px solid {default_border}; color: {default_fg}; }}\n\
+         .bern-force-dark .bern-borderless-surface.bern-backdrop-default, .bern-force-dark.bern-borderless-surface.bern-backdrop-default {{ background-color: #242424; border: 1px solid rgba(255, 255, 255, 0.14); color: rgba(255, 255, 255, 0.94); }}\n\
+         .bern-force-dark .bern-backdrop-acrylic, .bern-force-dark.bern-backdrop-acrylic {{ background-color: rgba(30, 30, 34, 0.82); border: 1px solid rgba(255, 255, 255, 0.14); color: rgba(255, 255, 255, 0.94); }}\n\
+         .bern-force-dark .bern-backdrop-solid, .bern-force-dark.bern-backdrop-solid {{ background-color: #222226; border: 1px solid rgba(255, 255, 255, 0.14); color: rgba(255, 255, 255, 0.94); }}\n\
+         window.bern-force-dark:not(.bern-borderless) {{ background-color: #242424; color: #ffffff; }}\n\
+         window.bern-force-dark:not(.bern-borderless).bern-backdrop-acrylic {{ background-color: rgba(30, 30, 34, 0.86); }}\n\
+         window.bern-force-dark:not(.bern-borderless).bern-backdrop-solid {{ background-color: #222226; }}\n\
+         .bern-force-light .bern-borderless-surface.bern-backdrop-default, .bern-force-light.bern-borderless-surface.bern-backdrop-default {{ background-color: #fafafa; border: 1px solid rgba(0, 0, 0, 0.12); color: rgba(0, 0, 0, 0.88); }}\n\
+         .bern-force-light .bern-backdrop-acrylic, .bern-force-light.bern-backdrop-acrylic {{ background-color: rgba(248, 248, 250, 0.84); border: 1px solid rgba(0, 0, 0, 0.12); color: rgba(0, 0, 0, 0.88); }}\n\
+         .bern-force-light .bern-backdrop-solid, .bern-force-light.bern-backdrop-solid {{ background-color: #f6f6f7; border: 1px solid rgba(0, 0, 0, 0.12); color: rgba(0, 0, 0, 0.88); }}\n\
+         window.bern-force-light:not(.bern-borderless) {{ background-color: #fafafa; color: rgba(0, 0, 0, 0.80); }}\n\
+         window.bern-force-light:not(.bern-borderless).bern-backdrop-acrylic {{ background-color: rgba(248, 248, 250, 0.88); }}\n\
+         window.bern-force-light:not(.bern-borderless).bern-backdrop-solid {{ background-color: #f6f6f7; }}\n\
+         label.bern-text-effect-shadow, .bern-text-effect-shadow {{ text-shadow: {default_shadow}; }}\n\
+         label.bern-text-effect-outline, .bern-text-effect-outline {{ text-shadow: {default_outline}; }}\n\
+         .bern-force-dark label.bern-text-effect-shadow, .bern-force-dark .bern-text-effect-shadow, .bern-appearance-dark label.bern-text-effect-shadow, .bern-appearance-dark .bern-text-effect-shadow {{ text-shadow: {SHADOW_DARK}; }}\n\
+         .bern-force-dark label.bern-text-effect-outline, .bern-force-dark .bern-text-effect-outline, .bern-appearance-dark label.bern-text-effect-outline, .bern-appearance-dark .bern-text-effect-outline {{ text-shadow: {OUTLINE_DARK}; }}\n\
+         .bern-force-light label.bern-text-effect-shadow, .bern-force-light .bern-text-effect-shadow, .bern-appearance-light label.bern-text-effect-shadow, .bern-appearance-light .bern-text-effect-shadow {{ text-shadow: {SHADOW_LIGHT}; }}\n\
+         .bern-force-light label.bern-text-effect-outline, .bern-force-light .bern-text-effect-outline, .bern-appearance-light label.bern-text-effect-outline, .bern-appearance-light .bern-text-effect-outline {{ text-shadow: {OUTLINE_LIGHT}; }}\n"
+    ));
     css.push_str(crate::scene::SHEET);
     for (style, name, size) in text {
         let Some(weight) = weight(name) else { continue };

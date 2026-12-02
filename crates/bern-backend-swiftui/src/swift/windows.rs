@@ -103,6 +103,7 @@ impl Generator<'_> {
     }
 
     pub(super) fn window(&self, out: &mut Out, index: usize, window: &WindowDef) {
+        let is_attached = window.attach_to.is_some();
         out.line(format!("/// Root of the `{}` window.", window.id));
         out.open(format!("struct BernWindow{index}: View {{"));
         let sessions: Vec<String> = window
@@ -110,12 +111,21 @@ impl Generator<'_> {
             .iter()
             .map(|session| format!("{}()", session_class(session)))
             .collect();
-        out.line(format!(
-            "@State private var context = BernWindowContext(kind: {index}, kindID: {}, isSettings: {}, sessions: [{}])",
-            string(&window.id),
-            window.role == WindowRole::Settings,
-            sessions.join(", ")
-        ));
+        if is_attached && self.platform == Platform::Macos {
+            out.line("let context: BernWindowContext");
+        } else {
+            let attached_arg = if is_attached {
+                ", isAttached: true"
+            } else {
+                ""
+            };
+            out.line(format!(
+                "@State private var context = BernWindowContext(kind: {index}, kindID: {}, isSettings: {}{attached_arg}, sessions: [{}])",
+                string(&window.id),
+                window.role == WindowRole::Settings,
+                sessions.join(", ")
+            ));
+        }
         out.line("@Environment(BernEngine.self) private var bernEngine");
         out.line("@Environment(\\.bernInert) private var bernInert");
         if Self::uses_toolbar_control_group(&window.content) {
@@ -150,26 +160,132 @@ impl Generator<'_> {
         self.node(out, &window.content, &ctx);
         out.close("}");
         out.close("}");
-        if window.chrome == bern_ir::WindowChrome::Unified
-            || window.immersive.is_some()
-            || window.idle_after.is_some()
-            || window.landscape.is_some()
-        {
-            out.line(format!(
-                ".modifier(BernWindowBehavior(context: context, unified: {}, idleAfter: {}, immersive: {}, idleEnabled: {}, landscape: {}))",
-                window.chrome == bern_ir::WindowChrome::Unified,
+        let needs_behavior = !is_attached
+            && (window.chrome != bern_ir::WindowChrome::Standard
+                || window.immersive.is_some()
+                || window.idle_after.is_some()
+                || window.landscape.is_some()
+                || window.max_width.is_some()
+                || window.max_height.is_some()
+                || window.resizable != bern_ir::WindowResizable::Both
+                || window.dynamic_height.is_some()
+                || window.always_on_top.is_some()
+                || window.skip_taskbar
+                || window.backdrop.is_some()
+                || window.appearance.is_some()
+                || window.persist_frame
+                || window.hover_leave_delay.is_some());
+        if needs_behavior {
+            let mut args = vec![
+                "context: context".to_string(),
+                format!(
+                    "unified: {}",
+                    window.chrome == bern_ir::WindowChrome::Unified
+                ),
+            ];
+            if window.chrome == bern_ir::WindowChrome::Borderless {
+                args.push("borderless: true".into());
+            }
+            args.push(format!(
+                "idleAfter: {}",
                 window
                     .idle_after
                     .map(double)
-                    .unwrap_or_else(|| "nil".into()),
+                    .unwrap_or_else(|| "nil".into())
+            ));
+            args.push(format!(
+                "immersive: {}",
                 window
                     .immersive
                     .as_ref()
                     .map(|expr| self.expr(expr))
-                    .unwrap_or_else(|| "false".into()),
-                window.idle_enabled.as_ref().map(|e| self.expr(e)).unwrap_or_else(|| "true".into()),
-                window.landscape.as_ref().map(|e| self.expr(e)).unwrap_or_else(|| "nil".into())
+                    .unwrap_or_else(|| "false".into())
             ));
+            args.push(format!(
+                "idleEnabled: {}",
+                window
+                    .idle_enabled
+                    .as_ref()
+                    .map(|e| self.expr(e))
+                    .unwrap_or_else(|| "true".into())
+            ));
+            args.push(format!(
+                "landscape: {}",
+                window
+                    .landscape
+                    .as_ref()
+                    .map(|e| self.expr(e))
+                    .unwrap_or_else(|| "nil".into())
+            ));
+            if let Some(v) = window.min_width {
+                args.push(format!("minWidth: {}", double(v)));
+            }
+            if let Some(v) = window.min_height {
+                args.push(format!("minHeight: {}", double(v)));
+            }
+            if let Some(v) = window.max_width {
+                args.push(format!("maxWidth: {}", double(v)));
+            }
+            if let Some(v) = window.max_height {
+                args.push(format!("maxHeight: {}", double(v)));
+            }
+            if window.resizable != bern_ir::WindowResizable::Both {
+                let mode = match window.resizable {
+                    bern_ir::WindowResizable::Both => ".both",
+                    bern_ir::WindowResizable::Horizontal => ".horizontal",
+                    bern_ir::WindowResizable::Vertical => ".vertical",
+                    bern_ir::WindowResizable::None => ".none",
+                };
+                args.push(format!("resizable: {mode}"));
+            }
+            if let Some(expr) = &window.dynamic_height {
+                args.push(format!("dynamicHeight: Double({})", self.expr(expr)));
+            }
+            if let Some(expr) = &window.always_on_top {
+                args.push(format!("alwaysOnTop: {}", self.expr(expr)));
+            }
+            if window.skip_taskbar {
+                args.push("skipTaskbar: true".into());
+            }
+            if let Some(expr) = &window.backdrop {
+                args.push(format!("backdrop: {}", self.expr(expr)));
+            }
+            if let Some(expr) = &window.appearance {
+                args.push(format!("appearance: {}", self.expr(expr)));
+            }
+            if window.persist_frame {
+                args.push("persistFrame: true".into());
+            }
+            if let Some(delay) = window.hover_leave_delay {
+                args.push(format!("hoverLeaveDelay: {}", double(delay)));
+            }
+            out.line(format!(
+                ".modifier(BernWindowBehavior({}))",
+                args.join(", ")
+            ));
+        }
+        // Attached floating strip windows hosted by this macOS window.
+        if self.platform == Platform::Macos && !is_attached {
+            let attached_children: Vec<usize> = self
+                .app
+                .windows
+                .windows
+                .iter()
+                .enumerate()
+                .filter(|(_, child)| child.attach_to.as_deref() == Some(window.id.as_str()))
+                .map(|(child_index, _)| child_index)
+                .collect();
+            if !attached_children.is_empty() {
+                out.open(".background {");
+                out.open("SwiftUI.ZStack {");
+                for child_index in attached_children {
+                    out.line(format!(
+                        "BernAttachedHost{child_index}(hostContext: context)"
+                    ));
+                }
+                out.close("}");
+                out.close("}");
+            }
         }
         // The application's accent and appearance, chosen at run time, or
         // the accent of its brand.
@@ -231,14 +347,19 @@ impl Generator<'_> {
         }
         let frame: Vec<String> = [
             window.min_width.map(|v| format!("minWidth: {}", double(v))),
-            window
-                .min_height
-                .map(|v| format!("minHeight: {}", double(v))),
+            if window.dynamic_height.is_some() {
+                None
+            } else {
+                window
+                    .min_height
+                    .map(|v| format!("minHeight: {}", double(v)))
+            },
         ]
         .into_iter()
         .flatten()
         .collect();
         match self.platform {
+            _ if is_attached => {}
             Platform::Macos if window.role == WindowRole::Settings => {
                 if let Some(width) = window.width {
                     out.line(format!(".frame(width: {})", double(width)));
@@ -272,6 +393,81 @@ impl Generator<'_> {
         if let Some(close) = &window.close {
             self.close_check(out, close);
         }
+        out.close("}");
+        out.line("");
+
+        if is_attached && self.platform == Platform::Macos {
+            self.attached_host(out, index, window, &sessions);
+        }
+    }
+
+    fn attached_host(&self, out: &mut Out, index: usize, window: &WindowDef, sessions: &[String]) {
+        let edge = match window.attach_edge {
+            Some(bern_ir::AttachEdge::Bottom) => ".bottom",
+            _ => ".top",
+        };
+        let explicit_height = window
+            .dynamic_height
+            .as_ref()
+            .map(|expr| format!("Double({})", self.expr(expr)))
+            .or_else(|| window.height.map(double))
+            .unwrap_or_else(|| "nil".into());
+        let min_height = window
+            .min_height
+            .map(double)
+            .unwrap_or_else(|| "nil".into());
+        let shown = window
+            .shown
+            .as_ref()
+            .map(|expr| self.expr(expr))
+            .unwrap_or_else(|| "true".into());
+        let backdrop = window
+            .backdrop
+            .as_ref()
+            .map(|expr| self.expr(expr))
+            .unwrap_or_else(|| "nil".into());
+        let appearance = window
+            .appearance
+            .as_ref()
+            .map(|expr| self.expr(expr))
+            .unwrap_or_else(|| "nil".into());
+        out.line(format!(
+            "/// Hosts the attached `{}` strip panel on its parent window.",
+            window.id
+        ));
+        out.open(format!("struct BernAttachedHost{index}: View {{"));
+        out.line("let hostContext: BernWindowContext");
+        out.line(format!(
+            "@State private var context = BernWindowContext(kind: {index}, kindID: {}, isSettings: false, isAttached: true, sessions: [{}])",
+            string(&window.id),
+            sessions.join(", ")
+        ));
+        out.line("@Environment(BernEngine.self) private var bernEngine");
+        out.line("private var bernWindow: BernWindowContext { hostContext }");
+        for session in &window.sessions {
+            out.line(format!(
+                "private var {}: {} {{ context.session({}.self) }}",
+                session_var(session),
+                session_class(session),
+                session_class(session)
+            ));
+        }
+        out.line("");
+        out.open("var body: some View {");
+        out.open(format!(
+            "BernAttachedPanelBridge(hostContext: hostContext, attachedContext: context, edge: {edge}, gap: {}, inset: {}, explicitHeight: {explicit_height}, minHeight: {min_height}, passThrough: {}, noActivate: {}, shown: {shown}, backdrop: {backdrop}, appearance: {appearance}) {{",
+            double(window.attach_gap),
+            double(window.attach_inset),
+            window.pass_through,
+            window.no_activate,
+        ));
+        out.line(format!("BernWindow{index}(context: context)"));
+        out.line("    .environment(BernEngine.shared)");
+        out.close("}");
+        out.line(".frame(width: 0, height: 0)");
+        out.line(".allowsHitTesting(false)");
+        out.line(".accessibilityHidden(true)");
+        out.close("}");
         out.close("}");
         out.line("");
     }

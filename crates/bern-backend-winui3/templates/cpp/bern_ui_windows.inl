@@ -40,6 +40,7 @@ struct CloseResult {
 inline Cell<Value>& Win::CellOf(Field field) {
     auto found = cells.find(field.session);
     if (found != cells.end() && field.field < static_cast<int>(found->second.size())) return found->second[field.field];
+    if (attachedHost) return attachedHost->CellOf(field);
     static Cell<Value> none;
     return none;
 }
@@ -152,13 +153,13 @@ inline void RestoreTitleBar(Win& win);
 /// Report the current facts to the session runtime, then finish the
 /// presentation commands they satisfy.
 inline void Win::Report() {
-    if (closed || !Host::handle || !hwnd) return;
+    if (closed || !Host::handle || !hwnd || attachedHost) return;
 #if BERN_WINUI
     if (presenterDirty) {
         presenterDirty = false;
         bool full = !owner && window
             && window.AppWindow().Presenter().Kind() == winrt::Microsoft::UI::Windowing::AppWindowPresenterKind::FullScreen;
-        if (!full && !owner && window && !window.ExtendsContentIntoTitleBar()) {
+        if (!full && !owner && !Def().borderless && window && !window.ExtendsContentIntoTitleBar()) {
             WindowManager::RestoreTitleBar(*this);
         }
         fullscreen.Set(full);
@@ -335,24 +336,498 @@ inline Value Screenshot(Win const& win) {
 }
 
 inline std::shared_ptr<Win> OfHwnd(HWND hwnd) {
-    for (auto const& win : all)
+    for (auto const& win : all) {
         if (win->hwnd == hwnd) return win;
+        for (auto const& child : win->attachedChildren)
+            if (child && child->hwnd == hwnd) return child;
+    }
     return nullptr;
 }
+
+inline constexpr UINT_PTR kHoverLeaveTimerId = 0x4248;
+inline constexpr UINT_PTR kHoverPollTimerId = 0x4249;
+
+inline bool IsBorderless(Win const& win) {
+    return win.Def().borderless || win.attachedHost != nullptr;
+}
+
+inline bool IsWindowDark(Win const& win) {
+    if (win.appearanceMode == "dark") return true;
+    if (win.appearanceMode == "light") return false;
+    return win.root && B::IsDark(win.root);
+}
+
+inline void ApplyBorderlessCorners(HWND hwnd) {
+    if (!hwnd) return;
+    // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUNDSMALL = 3 (Windows 11; ignored on Windows 10).
+    DWORD pref = 3;
+    DwmSetWindowAttribute(hwnd, 33, &pref, sizeof(pref));
+}
+
+inline void UpdateFrameTheme(Win const& win) {
+    if (!win.hwnd || !win.root) return;
+    BOOL dark = IsWindowDark(win) ? TRUE : FALSE;
+    // DWMWA_USE_IMMERSIVE_DARK_MODE: 20 from Windows 10 20H1, 19 before.
+    if (FAILED(DwmSetWindowAttribute(win.hwnd, 20, &dark, sizeof dark))) DwmSetWindowAttribute(win.hwnd, 19, &dark, sizeof dark);
+}
+
+#if !BERN_WINUI
+/// Windows 10 Acrylic/BlurBehind via `user32!SetWindowCompositionAttribute`,
+/// plus XAML Islands background transparency (`IXamlSourceTransparency`) and
+/// a hidden anchor window that keeps the thread's shared `CoreWindow` alive
+/// across closing the primary window (e.g. switching to a floating window).
+namespace Win10Backdrop {
+enum AccentState : DWORD {
+    ACCENT_DISABLED = 0,
+    ACCENT_ENABLE_GRADIENT = 1,
+    ACCENT_ENABLE_TRANSPARENTGRADIENT = 2,
+    ACCENT_ENABLE_BLURBEHIND = 3,
+    ACCENT_ENABLE_ACRYLICBLURBEHIND = 4,
+};
+struct AccentPolicy {
+    AccentState accentState;
+    DWORD accentFlags;
+    DWORD gradientColor; // ABGR: 0xAABBGGRR
+    DWORD animationId;
+};
+struct WindowCompositionAttribData {
+    DWORD attrib;
+    PVOID pvData;
+    SIZE_T cbData;
+};
+inline constexpr DWORD kWcaAccentPolicy = 19;
+inline constexpr DWORD kDarkTint = 0x8C18181Au;
+inline constexpr DWORD kLightTint = 0x9CE8E8E8u;
+using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAttribData*);
+
+struct __declspec(uuid("06636c29-5a17-458d-8ea2-2422d997a922")) IXamlSourceTransparency : ::IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_IsBackgroundTransparent(boolean* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_IsBackgroundTransparent(boolean value) = 0;
+};
+
+inline HWND anchorHwnd = nullptr;
+inline xaml::Hosting::DesktopWindowXamlSource anchorSource{nullptr};
+
+inline void EnableXamlTransparency() {
+    auto current = xaml::Window::Current();
+    if (!current) return;
+    winrt::com_ptr<IXamlSourceTransparency> transparency;
+    auto unknown = current.as<::IUnknown>();
+    if (SUCCEEDED(unknown->QueryInterface(__uuidof(IXamlSourceTransparency), transparency.put_void())) && transparency) {
+        transparency->put_IsBackgroundTransparent(TRUE);
+    }
+}
+
+inline void EnsureIslandAnchor() {
+    if (anchorHwnd && anchorSource) return;
+    static bool registered = false;
+    auto instance = GetModuleHandleW(nullptr);
+    if (!registered) {
+        registered = true;
+        WNDCLASSEXW cls{sizeof(cls)};
+        cls.lpfnWndProc = DefWindowProcW;
+        cls.hInstance = instance;
+        cls.lpszClassName = L"BernIslandAnchor";
+        RegisterClassExW(&cls);
+    }
+    if (!anchorHwnd) {
+        anchorHwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"BernIslandAnchor", L"", WS_POPUP,
+            0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+    }
+    if (anchorHwnd && !anchorSource) {
+        try {
+            xaml::Hosting::DesktopWindowXamlSource source;
+            auto native = source.as<IDesktopWindowXamlSourceNative>();
+            winrt::check_hresult(native->AttachToWindow(anchorHwnd));
+            anchorSource = source;
+        } catch (winrt::hresult_error const&) {
+        }
+    }
+    EnableXamlTransparency();
+}
+
+inline void RescueCoreWindow(HWND closingHwnd) {
+    if (!closingHwnd || !anchorHwnd || closingHwnd == anchorHwnd) return;
+    while (HWND core = FindWindowExW(closingHwnd, nullptr, L"Windows.UI.Core.CoreWindow", nullptr)) {
+        SetParent(core, anchorHwnd);
+    }
+}
+
+inline void ReleaseIslandAnchor() {
+    if (anchorSource) {
+        try {
+            anchorSource.Content(nullptr);
+            anchorSource.Close();
+        } catch (winrt::hresult_error const&) {
+        }
+        anchorSource = nullptr;
+    }
+    if (anchorHwnd && IsWindow(anchorHwnd)) {
+        DestroyWindow(anchorHwnd);
+    }
+    anchorHwnd = nullptr;
+}
+
+inline void ApplyRoundedRegion(HWND hwnd, int widthPx, int heightPx, double scale, double radiusDip) {
+    if (!hwnd || widthPx <= 0 || heightPx <= 0) return;
+    int diam = (std::max)(2, static_cast<int>(std::lround(radiusDip * 2.0 * scale)));
+    HRGN rgn = CreateRoundRectRgn(0, 0, widthPx + 1, heightPx + 1, diam, diam);
+    if (rgn && !SetWindowRgn(hwnd, rgn, TRUE)) {
+        DeleteObject(rgn);
+    }
+}
+
+inline SetWindowCompositionAttributeFn Resolve() {
+    static SetWindowCompositionAttributeFn fn = []() -> SetWindowCompositionAttributeFn {
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (!user32) user32 = LoadLibraryExW(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return user32 ? reinterpret_cast<SetWindowCompositionAttributeFn>(GetProcAddress(user32, "SetWindowCompositionAttribute")) : nullptr;
+    }();
+    return fn;
+}
+
+inline void SetAccent(HWND hwnd, AccentState state, DWORD abgr) {
+    if (!hwnd) return;
+    auto fn = Resolve();
+    if (!fn) return;
+    AccentPolicy policy{};
+    policy.accentState = state;
+    policy.accentFlags = (state == ACCENT_ENABLE_ACRYLICBLURBEHIND || state == ACCENT_ENABLE_BLURBEHIND) ? 2u : 0u;
+    policy.gradientColor = abgr;
+    policy.animationId = 0;
+    WindowCompositionAttribData data{kWcaAccentPolicy, &policy, sizeof(policy)};
+    fn(hwnd, &data);
+}
+} // namespace Win10Backdrop
+#endif
 
 void Show(Win& win);
 void RequestCloseSafely(std::shared_ptr<Win> const& win);
 void Ended(std::shared_ptr<Win> const& win);
 inline void PlaceHeader(Win& win);
+inline void KeepBelowOverlay(Win const& win);
+inline void RepositionAttached(Win& host);
+inline void OpenAttachedWindows(std::shared_ptr<Win> const& host);
+inline void CloseAttachedWindows(Win& host);
 #if BERN_WINUI
 inline void SyncIdleCursor(Win& win);
+inline void SyncBorderlessResizeRegions(Win& win);
 #else
 inline void UpdateUnifiedActive(Win& win, bool active);
 inline void PlaceDragBar(Win& win);
 inline void QueueDragBarSync(Win* win);
 inline void SyncUnifiedChrome(Win& win);
 inline void HideOrphanIslandsWindows();
+inline void PlaceBorderlessEdgeBars(Win& win);
 #endif
+
+inline void ApplyBackdrop(Win& win) {
+    if (win.closed || win.owner) return;
+    bool dark = IsWindowDark(win);
+#if BERN_WINUI
+    if (!win.window) return;
+    if (win.backdropMode == "acrylic" || win.backdropMode == "material") {
+        // Attach the themed DesktopAcrylicController once per window; only
+        // update its theme/tint on dark/light switches and never detach via
+        // `SystemBackdrop(nullptr)` (WindowsAppSDK 2.x crashes in
+        // Microsoft.ui.xaml.dll when detaching on borderless/unactivated windows).
+        bool canAttach = !win.attachedHost || win.attachedShownOnce;
+        if (!win.backdropHandle && canAttach && B::DesktopAcrylicAvailable()) {
+            try {
+                auto themed = winrt::make_self<B::ThemedAcrylicBackdrop>(dark);
+                win.backdropHandle = themed.as<media::SystemBackdrop>();
+                win.setBackdropDark = [themed](bool isDark) { themed->SetDark(isDark); };
+                win.window.SystemBackdrop(win.backdropHandle);
+            } catch (winrt::hresult_error const&) {
+            }
+        } else if (win.setBackdropDark) {
+            win.setBackdropDark(dark);
+        }
+        if (win.root) win.root.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+    } else if (win.backdropMode == "solid") {
+        if (win.setBackdropDark) win.setBackdropDark(dark);
+        if (win.root) {
+            auto color = B::ColorOf(&win, dark, B::Paint(win.attachedHost ? "surface.panel" : "surface.canvas"), 1.0);
+            win.root.Background(media::SolidColorBrush(color));
+        }
+    } else if (win.Def().backdrop) {
+        if (win.attachedHost) {
+            if (win.root) win.root.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+        } else {
+            if (!win.backdropHandle) {
+                if (win.Def().utility) {
+                    win.backdropHandle = media::DesktopAcrylicBackdrop();
+                } else {
+                    win.backdropHandle = media::MicaBackdrop();
+                }
+                win.window.SystemBackdrop(win.backdropHandle);
+            }
+            if (win.root) win.root.Background(nullptr);
+        }
+    }
+#else
+    if (!win.hwnd) return;
+    if (win.backdropMode == "acrylic" || win.backdropMode == "material") {
+        win.acrylicActive = true;
+        Win10Backdrop::EnableXamlTransparency();
+        MARGINS margins{-1, -1, -1, -1};
+        DwmExtendFrameIntoClientArea(win.hwnd, &margins);
+        DWORD tint = dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint;
+        Win10Backdrop::SetAccent(win.hwnd,
+            win.movingOrSizing ? Win10Backdrop::ACCENT_ENABLE_BLURBEHIND : Win10Backdrop::ACCENT_ENABLE_ACRYLICBLURBEHIND, tint);
+        if (win.root) {
+            win.root.Style(nullptr);
+            win.root.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+        }
+    } else if (win.backdropMode == "solid") {
+        win.acrylicActive = false;
+        Win10Backdrop::SetAccent(win.hwnd, Win10Backdrop::ACCENT_DISABLED, 0);
+        MARGINS margins{0, 0, 0, 0};
+        DwmExtendFrameIntoClientArea(win.hwnd, &margins);
+        if (win.root) {
+            win.root.Style(nullptr);
+            if (win.attachedHost) {
+                win.root.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+            } else {
+                win.root.Background(media::SolidColorBrush(B::ColorOf(&win, dark, B::Paint("surface.canvas"), 1.0)));
+            }
+        }
+    } else {
+        if (win.acrylicActive) {
+            win.acrylicActive = false;
+            Win10Backdrop::SetAccent(win.hwnd, Win10Backdrop::ACCENT_DISABLED, 0);
+            MARGINS margins{0, 0, 0, 0};
+            DwmExtendFrameIntoClientArea(win.hwnd, &margins);
+        }
+        if (win.attachedHost) {
+            if (win.root) {
+                win.root.Style(nullptr);
+                win.root.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+            }
+        } else if (win.Def().backdrop && win.root) {
+            win.root.Background(nullptr);
+            if (auto style = Styles::Themed(L"Grid", {{L"Background", Keys::PageBackground}})) win.root.Style(style);
+        }
+    }
+#endif
+}
+
+inline void ApplyAlwaysOnTop(Win& win, bool on) {
+    win.alwaysOnTopActive = on;
+    if (!win.hwnd || win.owner) return;
+#if BERN_WINUI
+    if (win.window) {
+        try {
+            if (auto presenter = win.window.AppWindow().Presenter().try_as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>()) {
+                presenter.IsAlwaysOnTop(on);
+            }
+        } catch (winrt::hresult_error const&) {
+        }
+    }
+#endif
+    SetWindowPos(win.hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (on) KeepBelowOverlay(win);
+    RepositionAttached(win);
+}
+
+inline std::wstring FrameRegPath(std::string const& windowId) {
+    return L"Software\\" + std::wstring(Wide(app->catalog.bundleId)) + L"\\WindowFrames\\" + std::wstring(Wide(windowId));
+}
+
+inline void SavePersistedFrame(Win const& win) {
+    if (!win.Def().persistFrame || !win.hwnd || win.owner || win.attachedHost) return;
+    if (IsIconic(win.hwnd)) return;
+    RECT wr{};
+    if (!GetWindowRect(win.hwnd, &wr)) return;
+    double scale = win.Scale();
+    if (scale <= 0.0) scale = 1.0;
+    int32_t x = static_cast<int32_t>(wr.left);
+    int32_t y = static_cast<int32_t>(wr.top);
+    int32_t w = static_cast<int32_t>(std::lround((wr.right - wr.left) / scale));
+    HKEY key = nullptr;
+    std::wstring subkey = FrameRegPath(win.Def().id);
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
+        DWORD dx = static_cast<DWORD>(x), dy = static_cast<DWORD>(y), dw = static_cast<DWORD>(w);
+        RegSetValueExW(key, L"X", 0, REG_DWORD, reinterpret_cast<BYTE const*>(&dx), sizeof(dx));
+        RegSetValueExW(key, L"Y", 0, REG_DWORD, reinterpret_cast<BYTE const*>(&dy), sizeof(dy));
+        RegSetValueExW(key, L"Width", 0, REG_DWORD, reinterpret_cast<BYTE const*>(&dw), sizeof(dw));
+        RegCloseKey(key);
+    }
+}
+
+inline bool RestorePersistedFrame(Win& win, double& widthDip, double heightDip) {
+    if (!win.Def().persistFrame || !win.hwnd || win.owner || win.attachedHost) return false;
+    std::wstring subkey = FrameRegPath(win.Def().id);
+    DWORD dx = 0, dy = 0, dw = 0;
+    DWORD sz = sizeof(DWORD);
+    if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), L"X", RRF_RT_REG_DWORD, nullptr, &dx, &sz) != ERROR_SUCCESS) return false;
+    sz = sizeof(DWORD);
+    if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), L"Y", RRF_RT_REG_DWORD, nullptr, &dy, &sz) != ERROR_SUCCESS) return false;
+    sz = sizeof(DWORD);
+    if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), L"Width", RRF_RT_REG_DWORD, nullptr, &dw, &sz) != ERROR_SUCCESS) return false;
+    auto const& def = win.Def();
+    double savedW = static_cast<double>(static_cast<int32_t>(dw));
+    if (savedW <= 0.0) return false;
+    if (def.minWidth) savedW = (std::max)(savedW, *def.minWidth);
+    if (def.maxWidth) savedW = (std::min)(savedW, *def.maxWidth);
+    widthDip = savedW;
+    double scale = win.Scale();
+    int pxW = (std::max)(1, static_cast<int>(std::lround(savedW * scale)));
+    int pxH = (std::max)(1, static_cast<int>(std::lround(heightDip * scale)));
+    int pxX = static_cast<int>(static_cast<int32_t>(dx));
+    int pxY = static_cast<int>(static_cast<int32_t>(dy));
+    RECT candidate{pxX, pxY, pxX + pxW, pxY + pxH};
+    HMONITOR mon = MonitorFromRect(&candidate, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(MONITORINFO)};
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        RECT const& work = mi.rcWork;
+        int workW = work.right - work.left;
+        int workH = work.bottom - work.top;
+        if (pxW > workW) pxW = workW;
+        if (pxH > workH) pxH = workH;
+        pxX = (std::clamp)(pxX, static_cast<int>(work.left), (std::max)(static_cast<int>(work.left), static_cast<int>(work.right) - pxW));
+        pxY = (std::clamp)(pxY, static_cast<int>(work.top), (std::max)(static_cast<int>(work.top), static_cast<int>(work.bottom) - pxH));
+    }
+    SetWindowPos(win.hwnd, nullptr, pxX, pxY, pxW, pxH, SWP_NOZORDER | SWP_NOACTIVATE);
+    return true;
+}
+
+inline bool CursorInsideWindow(Win const& win) {
+    if (!win.hwnd || !IsWindowVisible(win.hwnd)) return false;
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return false;
+    RECT wr{};
+    if (GetWindowRect(win.hwnd, &wr) && PtInRect(&wr, pt)) return true;
+    for (auto const& child : win.attachedChildren) {
+        if (child && child->hwnd && !child->Def().passThrough && IsWindowVisible(child->hwnd)) {
+            RECT cr{};
+            if (GetWindowRect(child->hwnd, &cr) && PtInRect(&cr, pt)) return true;
+        }
+    }
+    return false;
+}
+
+inline void MarkHovered(Win& win) {
+    if (win.closed) return;
+    if (win.attachedHost) {
+        MarkHovered(*win.attachedHost);
+        return;
+    }
+    ++win.hoverLeaveGen;
+    if (win.hoverTimerId && win.hwnd) {
+        KillTimer(win.hwnd, win.hoverTimerId);
+        win.hoverTimerId = 0;
+    }
+    if (!win.hovered.Peek()) {
+        win.hovered.Set(true);
+        Snapshot::Schedule();
+    }
+    if (win.hwnd && !win.hoverPollTimerId && (IsBorderless(win) || win.Def().hoverLeaveDelay.has_value() || !win.attachedChildren.empty())) {
+        win.hoverPollTimerId = kHoverPollTimerId;
+        SetTimer(win.hwnd, kHoverPollTimerId, 120, nullptr);
+    }
+}
+
+inline void ScheduleHoverLeave(Win& win) {
+    if (win.closed) return;
+    if (win.attachedHost) {
+        ScheduleHoverLeave(*win.attachedHost);
+        return;
+    }
+    if (!win.hovered.Peek()) return;
+    if (win.hoverTimerId) return;
+    double delaySec = win.Def().hoverLeaveDelay.value_or(0.0);
+    UINT delayMs = delaySec > 0.0 ? static_cast<UINT>(std::lround(delaySec * 1000.0)) : 0u;
+    if (delayMs == 0) {
+        if (!CursorInsideWindow(win)) {
+            if (win.hoverPollTimerId && win.hwnd) {
+                KillTimer(win.hwnd, win.hoverPollTimerId);
+                win.hoverPollTimerId = 0;
+            }
+            win.hovered.Set(false);
+            Snapshot::Schedule();
+        }
+        return;
+    }
+    if (win.hwnd) {
+        win.hoverTimerId = kHoverLeaveTimerId;
+        SetTimer(win.hwnd, kHoverLeaveTimerId, delayMs, nullptr);
+    }
+}
+
+inline LRESULT BorderlessHitTest(Win const& win, LPARAM lparam, LRESULT fallback) {
+    auto const& def = win.Def();
+    if (def.passThrough) return HTTRANSPARENT;
+    if (def.resizable == 3 /* None */) {
+        switch (fallback) {
+        case HTLEFT:
+        case HTRIGHT:
+        case HTTOP:
+        case HTBOTTOM:
+        case HTTOPLEFT:
+        case HTTOPRIGHT:
+        case HTBOTTOMLEFT:
+        case HTBOTTOMRIGHT:
+        case HTBORDER:
+            return HTCLIENT;
+        default:
+            return fallback;
+        }
+    }
+    RECT wr{};
+    if (!win.hwnd || IsZoomed(win.hwnd) || !GetWindowRect(win.hwnd, &wr)) return fallback;
+    POINT pt{static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam))};
+    int grip = (std::max)(5, static_cast<int>(std::lround(5.0 * win.Scale())));
+    bool onLeft = pt.x >= wr.left && pt.x < wr.left + grip;
+    bool onRight = pt.x <= wr.right && pt.x > wr.right - grip;
+    bool onTop = pt.y >= wr.top && pt.y < wr.top + grip;
+    bool onBottom = pt.y <= wr.bottom && pt.y > wr.bottom - grip;
+    if (def.resizable == 1 /* Horizontal */) {
+        if (onLeft) return HTLEFT;
+        if (onRight) return HTRIGHT;
+        switch (fallback) {
+        case HTTOP:
+        case HTBOTTOM:
+        case HTTOPLEFT:
+        case HTTOPRIGHT:
+        case HTBOTTOMLEFT:
+        case HTBOTTOMRIGHT:
+        case HTBORDER:
+            return HTCLIENT;
+        default:
+            return fallback;
+        }
+    }
+    if (def.resizable == 2 /* Vertical */) {
+        if (onTop) return HTTOP;
+        if (onBottom) return HTBOTTOM;
+        switch (fallback) {
+        case HTLEFT:
+        case HTRIGHT:
+        case HTTOPLEFT:
+        case HTTOPRIGHT:
+        case HTBOTTOMLEFT:
+        case HTBOTTOMRIGHT:
+        case HTBORDER:
+            return HTCLIENT;
+        default:
+            return fallback;
+        }
+    }
+    // Both axes resizable on a borderless window.
+    if (IsBorderless(win) && fallback == HTCLIENT) {
+        if (onTop && onLeft) return HTTOPLEFT;
+        if (onTop && onRight) return HTTOPRIGHT;
+        if (onBottom && onLeft) return HTBOTTOMLEFT;
+        if (onBottom && onRight) return HTBOTTOMRIGHT;
+        if (onLeft) return HTLEFT;
+        if (onRight) return HTRIGHT;
+        if (onTop) return HTTOP;
+        if (onBottom) return HTBOTTOM;
+    }
+    return fallback;
+}
 
 /// The window messages both front ends handle the same way. True when the
 /// message is handled and `result` holds its result.
@@ -368,8 +843,61 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
         for (auto const& window : windows) window->touch.Set(touch);
         return false;
     }
+    case WM_MOUSEACTIVATE:
+        if (win->Def().noActivate || win->Def().passThrough) {
+            result = MA_NOACTIVATE;
+            return true;
+        }
+        return false;
+    case WM_MOUSEMOVE: {
+        if (!win->hoverTracking) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+            if (TrackMouseEvent(&tme)) win->hoverTracking = true;
+        }
+        MarkHovered(*win);
+        return false;
+    }
+    case WM_MOUSELEAVE:
+        win->hoverTracking = false;
+        ScheduleHoverLeave(*win);
+        return false;
+    case WM_TIMER:
+        if (wparam == kHoverLeaveTimerId) {
+            KillTimer(hwnd, kHoverLeaveTimerId);
+            win->hoverTimerId = 0;
+            if (!CursorInsideWindow(*win)) {
+                bool hasPopup = false;
+                if (win->root && win->root.XamlRoot()) {
+                    try {
+                        hasPopup = media::VisualTreeHelper::GetOpenPopupsForXamlRoot(win->root.XamlRoot()).Size() > 0;
+                    } catch (winrt::hresult_error const&) {
+                    }
+                }
+                if (!hasPopup && win->hovered.Peek()) {
+                    if (win->hoverPollTimerId) {
+                        KillTimer(hwnd, kHoverPollTimerId);
+                        win->hoverPollTimerId = 0;
+                    }
+                    win->hovered.Set(false);
+                    Snapshot::Schedule();
+                }
+            }
+            result = 0;
+            return true;
+        }
+        if (wparam == kHoverPollTimerId) {
+            if (!win->hovered.Peek()) {
+                KillTimer(hwnd, kHoverPollTimerId);
+                win->hoverPollTimerId = 0;
+            } else if (!win->movingOrSizing && !win->bgDragActive && !CursorInsideWindow(*win)) {
+                ScheduleHoverLeave(*win);
+            }
+            result = 0;
+            return true;
+        }
+        return false;
     case WM_CLOSE:
-        if (win->allowClose) return false;
+        if (win->allowClose || win->attachedHost) return false;
         RequestCloseSafely(win);
         result = 0;
         return true;
@@ -379,6 +907,31 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
         auto scale = win->Scale();
         if (def.minWidth) info->ptMinTrackSize.x = (std::max)(info->ptMinTrackSize.x, static_cast<LONG>(std::lround(*def.minWidth * scale)));
         if (def.minHeight) info->ptMinTrackSize.y = (std::max)(info->ptMinTrackSize.y, static_cast<LONG>(std::lround(*def.minHeight * scale)));
+        if (def.maxWidth) info->ptMaxTrackSize.x = (std::min)(info->ptMaxTrackSize.x, static_cast<LONG>(std::lround(*def.maxWidth * scale)));
+        if (def.maxHeight) info->ptMaxTrackSize.y = (std::min)(info->ptMaxTrackSize.y, static_cast<LONG>(std::lround(*def.maxHeight * scale)));
+        if (def.resizable == 1 /* Horizontal */) {
+            RECT wr{};
+            LONG curH = 0;
+            if (win->targetHeightDip > 0.5) curH = static_cast<LONG>(std::lround(win->targetHeightDip * scale));
+            else if (GetWindowRect(hwnd, &wr) && wr.bottom > wr.top) curH = wr.bottom - wr.top;
+            if (curH > 0) {
+                info->ptMinTrackSize.y = curH;
+                info->ptMaxTrackSize.y = curH;
+            }
+        } else if (def.resizable == 2 /* Vertical */) {
+            RECT wr{};
+            if (GetWindowRect(hwnd, &wr) && wr.right > wr.left) {
+                LONG curW = wr.right - wr.left;
+                info->ptMinTrackSize.x = curW;
+                info->ptMaxTrackSize.x = curW;
+            }
+        } else if (def.resizable == 3 /* None */) {
+            RECT wr{};
+            if (GetWindowRect(hwnd, &wr) && wr.right > wr.left && wr.bottom > wr.top) {
+                info->ptMinTrackSize.x = info->ptMaxTrackSize.x = wr.right - wr.left;
+                info->ptMinTrackSize.y = info->ptMaxTrackSize.y = wr.bottom - wr.top;
+            }
+        }
         return false;
     }
     case WM_ACTIVATE: {
@@ -409,6 +962,13 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
             win->movingOrSizing = true;
 #if BERN_WINUI
             SyncIdleCursor(*win);
+#else
+            // Degrade Win10 Acrylic to BlurBehind while dragging to prevent DWM stutter.
+            if (win->acrylicActive && win->hwnd) {
+                bool dark = IsWindowDark(*win);
+                Win10Backdrop::SetAccent(win->hwnd, Win10Backdrop::ACCENT_ENABLE_BLURBEHIND,
+                    dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
+            }
 #endif
             win->dragMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             win->dragDpi = GetDpiForWindow(hwnd);
@@ -421,23 +981,49 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
             bern::CompositorClock::Release();
 #if BERN_WINUI
             SyncIdleCursor(*win);
+#else
+            if (win->acrylicActive && win->hwnd) {
+                bool dark = IsWindowDark(*win);
+                Win10Backdrop::SetAccent(win->hwnd, Win10Backdrop::ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                    dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
+            }
 #endif
         }
+        SavePersistedFrame(*win);
+        if (!win->attachedChildren.empty()) RepositionAttached(*win);
         win->presenterDirty = true;
         win->ScheduleReport();
         return false;
     case WM_SIZE:
 #if BERN_WINUI
         if (win->cursorShield && IsWindowVisible(win->cursorShield)) SyncIdleCursor(*win);
+        if (IsBorderless(*win)) SyncBorderlessResizeRegions(*win);
 #endif
+        if (!win->attachedChildren.empty()) RepositionAttached(*win);
+        win->presenterDirty = true;
+        if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
+        return false;
+    case WM_SHOWWINDOW:
+        if (!win->attachedChildren.empty()) {
+            bool visible = wparam != FALSE;
+            for (auto const& child : win->attachedChildren) {
+                if (!child || !child->hwnd) continue;
+                if (!visible) ShowWindow(child->hwnd, SW_HIDE);
+                else if (child->attachedShown) ShowWindow(child->hwnd, SW_SHOWNOACTIVATE);
+            }
+            if (visible) RepositionAttached(*win);
+        }
+        win->presenterDirty = true;
+        if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
+        return false;
     case WM_STYLECHANGED:
     case WM_DISPLAYCHANGE:
-    case WM_SHOWWINDOW:
         win->presenterDirty = true;
         if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
         return false;
     case WM_MOVE:
     case WM_WINDOWPOSCHANGED:
+        if (!win->attachedChildren.empty()) RepositionAttached(*win);
         if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
         return false;
     case WM_DESTROY:
@@ -489,6 +1075,72 @@ inline void KeepBelowOverlay(Win const& win) {
 /// The procedures of WinUI windows before Bern subclassed them.
 inline std::unordered_map<HWND, WNDPROC> originals;
 
+inline int BorderlessResizeEdgeAt(Win const& win, POINT pt) {
+    auto const& def = win.Def();
+    if (!IsBorderless(win) || def.passThrough || def.resizable == 3 || !win.hwnd || IsZoomed(win.hwnd)) return 0;
+    RECT wr{};
+    if (!GetWindowRect(win.hwnd, &wr)) return 0;
+    int grip = (std::max)(6, static_cast<int>(std::lround(6.0 * win.Scale())));
+    bool allowH = def.resizable == 0 || def.resizable == 1;
+    bool allowV = def.resizable == 0 || def.resizable == 2;
+    if (allowH) {
+        if (pt.x >= wr.left && pt.x < wr.left + grip) return HTLEFT;
+        if (pt.x <= wr.right && pt.x > wr.right - grip) return HTRIGHT;
+    }
+    if (allowV) {
+        if (pt.y >= wr.top && pt.y < wr.top + grip) return HTTOP;
+        if (pt.y <= wr.bottom && pt.y > wr.bottom - grip) return HTBOTTOM;
+    }
+    return 0;
+}
+
+inline void ApplyBorderlessResize(Win& win, POINT now) {
+    if (!win.hwnd || win.bgResizeEdge == 0) return;
+    auto const& def = win.Def();
+    double scale = win.Scale();
+    if (scale <= 0.0) scale = 1.0;
+    int minW = (std::max)(1, static_cast<int>(std::lround(def.minWidth.value_or(120.0) * scale)));
+    int maxW = def.maxWidth ? (std::max)(minW, static_cast<int>(std::lround(*def.maxWidth * scale))) : 16384;
+    int minH = (std::max)(1, static_cast<int>(std::lround(def.minHeight.value_or(32.0) * scale)));
+    int maxH = def.maxHeight ? (std::max)(minH, static_cast<int>(std::lround(*def.maxHeight * scale))) : 16384;
+    RECT const& r0 = win.bgResizeStartRect;
+    int startW = static_cast<int>(r0.right - r0.left);
+    int startH = static_cast<int>(r0.bottom - r0.top);
+    int nx = static_cast<int>(r0.left), ny = static_cast<int>(r0.top), nw = startW, nh = startH;
+    int dx = static_cast<int>(now.x - win.bgDragOrigin.x);
+    int dy = static_cast<int>(now.y - win.bgDragOrigin.y);
+    if (win.bgResizeEdge == HTRIGHT) {
+        nw = (std::clamp)(startW + dx, minW, maxW);
+    } else if (win.bgResizeEdge == HTLEFT) {
+        nw = (std::clamp)(startW - dx, minW, maxW);
+        nx = static_cast<int>(r0.right) - nw;
+    } else if (win.bgResizeEdge == HTBOTTOM) {
+        nh = (std::clamp)(startH + dy, minH, maxH);
+    } else if (win.bgResizeEdge == HTTOP) {
+        nh = (std::clamp)(startH - dy, minH, maxH);
+        ny = static_cast<int>(r0.bottom) - nh;
+    }
+    SetWindowPos(win.hwnd, nullptr, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (!win.attachedChildren.empty()) RepositionAttached(win);
+}
+
+inline void SyncBorderlessResizeRegions(Win& win) {
+    if (win.closed || !win.window || win.owner || win.attachedHost || !IsBorderless(win)) return;
+    try {
+        using namespace winrt::Microsoft::UI::Input;
+        auto source = InputNonClientPointerSource::GetForWindowId(win.window.AppWindow().Id());
+        // Borderless windows disable `OverlappedPresenter::IsResizable` so
+        // `SetBorderAndTitleBar(false, false)` removes every pixel of Win32
+        // frame; horizontal/vertical edge resize is driven directly by
+        // `Subclass` (`WM_NCLBUTTONDOWN`) and `WireBackgroundDrag`.
+        source.ClearRegionRects(NonClientRegionKind::LeftBorder);
+        source.ClearRegionRects(NonClientRegionKind::RightBorder);
+        source.ClearRegionRects(NonClientRegionKind::TopBorder);
+        source.ClearRegionRects(NonClientRegionKind::BottomBorder);
+    } catch (winrt::hresult_error const&) {
+    }
+}
+
 inline LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     auto found = originals.find(hwnd);
     WNDPROC original = found != originals.end() ? found->second : reinterpret_cast<WNDPROC>(GetClassLongPtrW(hwnd, GCLP_WNDPROC));
@@ -498,6 +1150,59 @@ inline LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
         result = CallWindowProcW(original, hwnd, message, wparam, lparam);
         Handle(hwnd, message, wparam, lparam, result);
         return result;
+    }
+    if (message == WM_NCHITTEST) {
+        if (auto win = OfHwnd(hwnd)) {
+            if (win->Def().passThrough) return HTTRANSPARENT;
+            if (IsBorderless(*win) || win->Def().resizable != 0) {
+                LRESULT defHit = CallWindowProcW(original, hwnd, message, wparam, lparam);
+                return BorderlessHitTest(*win, lparam, defHit);
+            }
+        }
+    }
+    if (message == WM_SETCURSOR) {
+        if (auto win = OfHwnd(hwnd); win && IsBorderless(*win)) {
+            WORD ht = LOWORD(lparam);
+            if (ht == HTLEFT || ht == HTRIGHT) {
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+                return TRUE;
+            }
+            if (ht == HTTOP || ht == HTBOTTOM) {
+                SetCursor(LoadCursorW(nullptr, IDC_SIZENS));
+                return TRUE;
+            }
+        }
+    }
+    if (message == WM_NCLBUTTONDOWN && (wparam == HTLEFT || wparam == HTRIGHT || wparam == HTTOP || wparam == HTBOTTOM)) {
+        if (auto win = OfHwnd(hwnd); win && IsBorderless(*win) && !win->Def().passThrough && win->Def().resizable != 3) {
+            RECT wr{};
+            if (GetWindowRect(hwnd, &wr)) {
+                win->bgResizeEdge = static_cast<int>(wparam);
+                win->bgResizeStartRect = wr;
+                win->bgDragOrigin = {static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam))};
+                win->bgDragActive = true;
+                SetCapture(hwnd);
+                return 0;
+            }
+        }
+    }
+    if (message == WM_MOUSEMOVE) {
+        if (auto win = OfHwnd(hwnd); win && win->bgResizeEdge != 0 && GetCapture() == hwnd) {
+            POINT now{};
+            if (GetCursorPos(&now)) ApplyBorderlessResize(*win, now);
+            return 0;
+        }
+    }
+    if (message == WM_LBUTTONUP || message == WM_CAPTURECHANGED) {
+        if (auto win = OfHwnd(hwnd); win && win->bgResizeEdge != 0) {
+            win->bgResizeEdge = 0;
+            win->bgDragActive = false;
+            if (message == WM_LBUTTONUP && GetCapture() == hwnd) ReleaseCapture();
+            SavePersistedFrame(*win);
+            if (!win->attachedChildren.empty()) RepositionAttached(*win);
+            win->ScheduleReport();
+            if (message == WM_LBUTTONUP) return 0;
+        }
     }
     if (message == WM_SYSCOMMAND && ((wparam & 0xFFF0) == SC_MOVE || (wparam & 0xFFF0) == SC_SIZE)) {
         // `InputNonClientPointerSource` sends `SC_MOVE` and `SC_SIZE`
@@ -537,6 +1242,7 @@ inline LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
     }
     if (auto win = OfHwnd(hwnd); win && win->movingOrSizing) {
         if (message == WM_WINDOWPOSCHANGED && lparam) {
+            if (!win->attachedChildren.empty()) RepositionAttached(*win);
             auto const* pos = reinterpret_cast<WINDOWPOS const*>(lparam);
             constexpr UINT kStateChange = SWP_SHOWWINDOW | SWP_HIDEWINDOW | SWP_FRAMECHANGED;
             HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -553,6 +1259,7 @@ inline LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
                 win->dragDpi = dpi;
             }
         } else if (message == WM_MOVE && win->waits.empty()) {
+            if (!win->attachedChildren.empty()) RepositionAttached(*win);
             return DefWindowProcW(hwnd, message, wparam, lparam);
         }
     }
@@ -573,28 +1280,83 @@ inline LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
 inline wchar_t const* const kWindowClass = L"BernWindow";
 
 inline bool UsesUnifiedBar(Win const& win) {
-    return !win.owner && win.Def().unified && !win.Def().dialog && !win.Def().utility;
+    return !win.owner && !IsBorderless(win) && win.Def().unified && !win.Def().dialog && !win.Def().utility;
 }
 
 inline bool UsesCustomFrame(Win const& win) {
-    return !win.owner && !win.fullscreen.Peek() && (win.bare || UsesUnifiedBar(win));
-}
-
-inline void UpdateFrameTheme(Win const& win) {
-    if (!win.hwnd || !win.root) return;
-    BOOL dark = win.appearanceMode == "dark" ? TRUE
-        : win.appearanceMode == "light" ? FALSE
-        : (win.root.ActualTheme() == xaml::ElementTheme::Dark ? TRUE : FALSE);
-    // DWMWA_USE_IMMERSIVE_DARK_MODE: 20 from Windows 10 20H1, 19 before.
-    if (FAILED(DwmSetWindowAttribute(win.hwnd, 20, &dark, sizeof dark))) DwmSetWindowAttribute(win.hwnd, 19, &dark, sizeof dark);
+    return !win.owner && !IsBorderless(win) && !win.fullscreen.Peek() && (win.bare || UsesUnifiedBar(win));
 }
 
 /// The system's caption buttons stand only on its title bar: these are as
 /// large, in logical units, and show the same glyphs.
 inline constexpr double kCaptionButtonWidth = 46, kCaptionButtonHeight = 32;
 inline wchar_t const* const kDragBarClass = L"BernDragBar";
+inline wchar_t const* const kResizeEdgeClass = L"BernResizeEdge";
 /// Asks a window for the menu of its title bar, at a point on the screen.
 inline constexpr UINT kSystemMenuMessage = 0x0313;
+
+inline LRESULT CALLBACK ResizeEdgeProc(HWND strip, UINT message, WPARAM wparam, LPARAM lparam) {
+    HWND window = GetParent(strip);
+    auto win = window ? OfHwnd(window) : nullptr;
+    switch (message) {
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+        return TRUE;
+    case WM_MOUSEMOVE:
+        if (win) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, strip, 0};
+            TrackMouseEvent(&tme);
+            MarkHovered(*win);
+        }
+        return 0;
+    case WM_MOUSELEAVE:
+        if (win) ScheduleHoverLeave(*win);
+        return 0;
+    case WM_LBUTTONDOWN:
+        if (win && window) {
+            POINT pt{static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam))};
+            ClientToScreen(strip, &pt);
+            WPARAM hit = (strip == win->leftResizeBar) ? HTLEFT : HTRIGHT;
+            ReleaseCapture();
+            SendMessageW(window, WM_NCLBUTTONDOWN, hit, MAKELPARAM(pt.x, pt.y));
+        }
+        return 0;
+    }
+    return DefWindowProcW(strip, message, wparam, lparam);
+}
+
+inline void PlaceBorderlessEdgeBars(Win& win) {
+    if (win.closed || !win.hwnd || win.owner || win.attachedHost || !IsBorderless(win)) return;
+    auto const& def = win.Def();
+    bool allowH = (def.resizable == 0 || def.resizable == 1) && !IsZoomed(win.hwnd);
+    if (!allowH) {
+        if (win.leftResizeBar) ShowWindow(win.leftResizeBar, SW_HIDE);
+        if (win.rightResizeBar) ShowWindow(win.rightResizeBar, SW_HIDE);
+        return;
+    }
+    auto instance = GetModuleHandleW(nullptr);
+    if (!win.leftResizeBar) {
+        win.leftResizeBar = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP, kResizeEdgeClass, L"", WS_CHILD,
+            0, 0, 0, 0, win.hwnd, nullptr, instance, nullptr);
+        if (win.leftResizeBar) SetLayeredWindowAttributes(win.leftResizeBar, 0, 255, LWA_ALPHA);
+    }
+    if (!win.rightResizeBar) {
+        win.rightResizeBar = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP, kResizeEdgeClass, L"", WS_CHILD,
+            0, 0, 0, 0, win.hwnd, nullptr, instance, nullptr);
+        if (win.rightResizeBar) SetLayeredWindowAttributes(win.rightResizeBar, 0, 255, LWA_ALPHA);
+    }
+    RECT client{};
+    if (!GetClientRect(win.hwnd, &client)) return;
+    int w = static_cast<int>(client.right - client.left);
+    int h = static_cast<int>(client.bottom - client.top);
+    int grip = (std::max)(5, static_cast<int>(std::lround(5.0 * win.Scale())));
+    if (win.leftResizeBar) {
+        SetWindowPos(win.leftResizeBar, HWND_TOP, 0, 0, (std::min)(grip, w), h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    if (win.rightResizeBar) {
+        SetWindowPos(win.rightResizeBar, HWND_TOP, (std::max)(0, w - grip), 0, (std::min)(grip, w), h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
 
 inline double CaptionStripWidth(Win const& win) {
     int buttons = win.captionButtons ? static_cast<int>(win.captionButtons.Children().Size()) : 0;
@@ -714,7 +1476,8 @@ inline LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             break;
         case WM_SIZE:
             if (win->island) SetWindowPos(win->island, nullptr, 0, 0, LOWORD(lparam), HIWORD(lparam), SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE);
-            PlaceDragBar(*win);
+            if (IsBorderless(*win)) PlaceBorderlessEdgeBars(*win);
+            else PlaceDragBar(*win);
             ShowZoom(*win);
             break;
         case WM_DPICHANGED:
@@ -724,7 +1487,8 @@ inline LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
                     suggested->right - suggested->left, suggested->bottom - suggested->top,
                     SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            PlaceDragBar(*win);
+            if (IsBorderless(*win)) PlaceBorderlessEdgeBars(*win);
+            else PlaceDragBar(*win);
             return 0;
         case WM_NCCALCSIZE:
             // The client area keeps the frame's other sides and takes the
@@ -743,6 +1507,11 @@ inline LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             }
             break;
         case WM_NCHITTEST:
+            if (win->Def().passThrough) return HTTRANSPARENT;
+            if (IsBorderless(*win) || win->Def().resizable != 0) {
+                result = DefWindowProcW(hwnd, message, wparam, lparam);
+                return BorderlessHitTest(*win, lparam, result);
+            }
             if (UsesCustomFrame(*win)) {
                 result = DefWindowProcW(hwnd, message, wparam, lparam);
                 if (result == HTCLIENT) {
@@ -765,11 +1534,13 @@ inline LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             }
             break;
         case WM_SETFOCUS:
+            if (win->Def().noActivate || win->Def().passThrough || IsBorderless(*win)) return 0;
             if (win->island && IsWindow(win->island)) SetFocus(win->island);
             return 0;
         case WM_SETTINGCHANGE:
         case WM_THEMECHANGED:
             UpdateFrameTheme(*win);
+            ApplyBackdrop(*win);
             break;
         }
     }
@@ -795,6 +1566,11 @@ inline void RegisterClassOnce() {
     bar.hInstance = type.hInstance;
     bar.lpszClassName = kDragBarClass;
     RegisterClassExW(&bar);
+    WNDCLASSEXW edge{sizeof(edge)};
+    edge.lpfnWndProc = ResizeEdgeProc;
+    edge.hInstance = type.hInstance;
+    edge.lpszClassName = kResizeEdgeClass;
+    RegisterClassExW(&edge);
 }
 #endif
 
@@ -2030,6 +2806,7 @@ inline void SyncMenuBarVisibility(Win& win) {
 
 /// Show or hide the window's title bar for `immersive` idle chrome hiding.
 inline void ShowChrome(Win& win, bool hide) {
+    if (IsBorderless(win)) return;
     win.chromeHidden = hide;
     SyncMenuBarVisibility(win);
 #if BERN_WINUI
@@ -2117,11 +2894,19 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
             });
         });
     }
-    if (def.appearance) {
-        auto appearance = def.appearance;
+    if (def.appearance || def.windowAppearance) {
+        auto setAppearance = def.appearance;
+        auto winAppearance = def.windowAppearance;
         std::weak_ptr<Win> weak = win;
-        Reactive::Run([weak, appearance, ctx] {
-            std::string mode = appearance(ctx);
+        Reactive::Run([weak, setAppearance, winAppearance, ctx] {
+            std::string mode;
+            if (winAppearance) {
+                mode = R::AsText(winAppearance(ctx));
+                if (mode == "system") mode.clear();
+            }
+            if (mode.empty() && setAppearance) {
+                if (char const* fallback = setAppearance(ctx)) mode = fallback;
+            }
             Reactive::Untrack([&] {
                 auto win = weak.lock();
                 if (!win || !win->root) return 0;
@@ -2129,13 +2914,75 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
                 win->root.RequestedTheme(theme);
                 if (win->sheet) win->sheet.RequestedTheme(theme);
                 win->appearanceMode = mode;
-#if !BERN_WINUI
                 UpdateFrameTheme(*win);
-#endif
+                ApplyBackdrop(*win);
                 // The title bar and caption buttons follow the window's appearance.
                 ShowCaptionTheme(*win);
+                for (auto const& child : win->attachedChildren) {
+                    if (!child || child->closed || child->Def().windowAppearance) continue;
+                    if (child->root) child->root.RequestedTheme(theme);
+                    child->appearanceMode = mode;
+                    UpdateFrameTheme(*child);
+                    ApplyBackdrop(*child);
+                }
                 B::themeTick.Set(B::themeTick.Peek() + 1);
                 Snapshot::Schedule();
+                return 0;
+            });
+        });
+    }
+    if (def.backdrop) {
+        auto getBackdrop = def.backdrop;
+        std::weak_ptr<Win> weak = win;
+        Reactive::Run([weak, getBackdrop, ctx] {
+            std::string mode = R::AsText(getBackdrop(ctx));
+            Reactive::Untrack([&] {
+                if (auto w = weak.lock(); w && !w->closed) {
+                    w->backdropMode = mode;
+                    ApplyBackdrop(*w);
+                    Snapshot::Schedule();
+                }
+                return 0;
+            });
+        });
+    }
+    if (def.alwaysOnTop) {
+        auto getTop = def.alwaysOnTop;
+        std::weak_ptr<Win> weak = win;
+        Reactive::Run([weak, getTop, ctx] {
+            bool on = R::Truthy(getTop(ctx));
+            Reactive::Untrack([&] {
+                if (auto w = weak.lock(); w && !w->closed) ApplyAlwaysOnTop(*w, on);
+                return 0;
+            });
+        });
+    }
+    if (def.dynamicHeight) {
+        auto getHeight = def.dynamicHeight;
+        std::weak_ptr<Win> weak = win;
+        Reactive::Run([weak, getHeight, ctx] {
+            double h = R::AsDouble(getHeight(ctx));
+            Reactive::Untrack([&] {
+                auto w = weak.lock();
+                if (!w || w->closed || !w->hwnd || !std::isfinite(h) || h <= 0.0) return 0;
+                auto const& d = w->Def();
+                if (d.minHeight) h = (std::max)(h, *d.minHeight);
+                if (d.maxHeight) h = (std::min)(h, *d.maxHeight);
+                w->targetHeightDip = h;
+                if (w->attachedHost) {
+                    RepositionAttached(*w->attachedHost);
+                    return 0;
+                }
+                RECT wr{};
+                if (GetWindowRect(w->hwnd, &wr)) {
+                    int curW = wr.right - wr.left;
+                    int newH = (std::max)(1, static_cast<int>(std::lround(h * w->Scale())));
+                    if (std::abs((wr.bottom - wr.top) - newH) > 0) {
+                        // Anchor top edge (`y` strictly unchanged).
+                        SetWindowPos(w->hwnd, nullptr, 0, 0, curW, newH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                }
+                RepositionAttached(*w);
                 return 0;
             });
         });
@@ -2341,7 +3188,7 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
 /// does over content that reaches the window's top.
 inline void PlaceHeader(Win& win) {
     if (!win.header) return;
-    double top = kWinUI || win.owner ? 0.0 : 12.0, trailing = 16;
+    double top = (kWinUI || win.owner || IsBorderless(win)) ? 0.0 : 12.0, trailing = 16;
 #if BERN_WINUI
     if (win.underBars.Peek() > 0 && !win.owner) {
         top = B::TitleBarHeight(win);
@@ -2365,7 +3212,7 @@ inline void PlaceHeader(Win& win) {
 /// WinUI's first-time transparent caption-button background, cached drag
 /// region/insets, or non-default `OverlappedPresenter` flags.
 inline void RestoreTitleBar(Win& win) {
-    if (!win.window || win.owner) return;
+    if (!win.window || win.owner || IsBorderless(win)) return;
     auto const& def = win.Def();
     if (def.settings || def.utility) {
         try {
@@ -2729,6 +3576,156 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
 }
 #endif
 
+inline bool IsInteractiveOrigin(IInspectable const& origin, xaml::UIElement const& stopAt) {
+    for (auto node = origin.try_as<xaml::DependencyObject>(); node && node != stopAt; node = media::VisualTreeHelper::GetParent(node)) {
+        if (node.try_as<controls::Primitives::ButtonBase>() || node.try_as<controls::Primitives::RangeBase>()
+            || node.try_as<controls::Primitives::Thumb>() || node.try_as<controls::Primitives::ScrollBar>()
+            || node.try_as<controls::ToggleSwitch>() || node.try_as<controls::TextBox>()
+            || node.try_as<controls::PasswordBox>() || node.try_as<controls::AutoSuggestBox>()
+            || node.try_as<controls::ComboBox>() || node.try_as<controls::ListViewBase>()
+            || node.try_as<controls::MenuBarItem>()) {
+            return true;
+        }
+#if BERN_WINUI
+        if (node.try_as<controls::SelectorBar>() || node.try_as<controls::SelectorBarItem>()) return true;
+#endif
+        if (auto tb = node.try_as<controls::TextBlock>(); tb && tb.IsTextSelectionEnabled()) return true;
+    }
+    return false;
+}
+
+inline void WireBackgroundDrag(std::shared_ptr<Win> const& win) {
+    if (!win || !win->root) return;
+    std::weak_ptr<Win> weak = win;
+    auto finishBgDrag = [](Win& w) {
+        bool wasActive = w.bgDragActive || w.bgResizeEdge != 0;
+        w.bgDragArmed = false;
+        w.bgDragActive = false;
+        w.bgResizeEdge = 0;
+        if (w.root) {
+            try {
+                w.root.ReleasePointerCaptures();
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+        if (wasActive) {
+#if !BERN_WINUI
+            if (w.movingOrSizing) {
+                w.movingOrSizing = false;
+                bern::CompositorClock::Release();
+                if (w.acrylicActive && w.hwnd) {
+                    bool dark = IsWindowDark(w);
+                    Win10Backdrop::SetAccent(w.hwnd, Win10Backdrop::ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                        dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
+                }
+            }
+#endif
+            SavePersistedFrame(w);
+            if (!w.attachedChildren.empty()) RepositionAttached(w);
+            w.ScheduleReport();
+        }
+    };
+    using PointerHandler = xaml::Input::PointerEventHandler;
+    win->root.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([weak](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+        auto w = weak.lock();
+        if (!w || w->closed || !w->hwnd || w->Def().passThrough) return;
+        auto props = args.GetCurrentPoint(nullptr).Properties();
+        if (!props.IsLeftButtonPressed() && !args.Pointer().IsInContact()) return;
+        POINT cursor{};
+        GetCursorPos(&cursor);
+#if BERN_WINUI
+        if (int edge = BorderlessResizeEdgeAt(*w, cursor)) {
+            RECT wr{};
+            if (GetWindowRect(w->hwnd, &wr)) {
+                w->bgResizeEdge = edge;
+                w->bgResizeStartRect = wr;
+                w->bgDragOrigin = cursor;
+                w->bgDragActive = true;
+                w->bgDragArmed = false;
+                try {
+                    w->root.CapturePointer(args.Pointer());
+                } catch (winrt::hresult_error const&) {
+                }
+                return;
+            }
+        }
+#endif
+        if (IsInteractiveOrigin(args.OriginalSource(), w->root)) return;
+        w->bgDragArmed = true;
+        w->bgDragActive = false;
+        w->bgResizeEdge = 0;
+        w->bgDragOrigin = cursor;
+        RECT wr{};
+        if (GetWindowRect(w->hwnd, &wr)) {
+            w->bgDragWinOrigin = {wr.left, wr.top};
+        }
+        try {
+            w->root.CapturePointer(args.Pointer());
+        } catch (winrt::hresult_error const&) {
+        }
+    })), false);
+    win->root.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(PointerHandler([weak, finishBgDrag](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+        auto w = weak.lock();
+        if (!w || w->closed || !w->hwnd || (!w->bgDragArmed && !w->bgDragActive && w->bgResizeEdge == 0)) return;
+        bool pressed = args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed()
+            || args.Pointer().IsInContact()
+            || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+        if (!pressed) {
+            finishBgDrag(*w);
+            return;
+        }
+        POINT now{};
+        if (!GetCursorPos(&now)) return;
+#if BERN_WINUI
+        if (w->bgResizeEdge != 0) {
+            ApplyBorderlessResize(*w, now);
+            return;
+        }
+#endif
+        if (!w->bgDragActive) {
+            if (std::abs(now.x - w->bgDragOrigin.x) < 4 && std::abs(now.y - w->bgDragOrigin.y) < 4) return;
+#if BERN_WINUI
+            if (args.Pointer().PointerDeviceType() == PointerKind::Mouse) {
+                w->bgDragArmed = false;
+                try {
+                    w->root.ReleasePointerCaptures();
+                } catch (winrt::hresult_error const&) {
+                }
+                ReleaseCapture();
+                SendMessageW(w->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(now.x, now.y));
+                return;
+            }
+            w->bgDragArmed = false;
+            w->bgDragActive = true;
+#else
+            w->bgDragArmed = false;
+            w->bgDragActive = true;
+            if (!w->movingOrSizing) {
+                w->movingOrSizing = true;
+                if (w->acrylicActive && w->hwnd) {
+                    bool dark = IsWindowDark(*w);
+                    Win10Backdrop::SetAccent(w->hwnd, Win10Backdrop::ACCENT_ENABLE_BLURBEHIND,
+                        dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
+                }
+                w->dragMonitor = MonitorFromWindow(w->hwnd, MONITOR_DEFAULTTONEAREST);
+                w->dragDpi = GetDpiForWindow(w->hwnd);
+                bern::CompositorClock::Acquire();
+            }
+#endif
+        }
+        int nx = w->bgDragWinOrigin.x + (now.x - w->bgDragOrigin.x);
+        int ny = w->bgDragWinOrigin.y + (now.y - w->bgDragOrigin.y);
+        SetWindowPos(w->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!w->attachedChildren.empty()) RepositionAttached(*w);
+    })), true);
+    win->root.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(PointerHandler([weak, finishBgDrag](auto&&, auto&&) {
+        if (auto w = weak.lock()) finishBgDrag(*w);
+    })), true);
+    win->root.AddHandler(xaml::UIElement::PointerCaptureLostEvent(), winrt::box_value(PointerHandler([weak, finishBgDrag](auto&&, auto&&) {
+        if (auto w = weak.lock()) finishBgDrag(*w);
+    })), true);
+}
+
 /// The window's content, title, failure bar and window-level behavior, in
 /// `root`; for every kind of window.
 inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, std::shared_ptr<Page> const& page) {
@@ -2738,6 +3735,19 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
     if (win->root) {
         win->root.Language(initialLang);
         win->root.ActualThemeChanged([](auto&&, auto&&) { B::themeTick.Set(B::themeTick.Peek() + 1); });
+        // Track `window.hovered` across the XAML visual tree (works on both WinUI 3 and XAML Islands).
+        std::weak_ptr<Win> weakHover = win;
+        using PointerHandler = xaml::Input::PointerEventHandler;
+        win->root.AddHandler(xaml::UIElement::PointerEnteredEvent(), winrt::box_value(PointerHandler([weakHover](auto&&, auto&&) {
+            if (auto w = weakHover.lock()) MarkHovered(*w);
+        })), true);
+        win->root.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(PointerHandler([weakHover](auto&&, auto&&) {
+            if (auto w = weakHover.lock()) MarkHovered(*w);
+        })), true);
+        win->root.AddHandler(xaml::UIElement::PointerExitedEvent(), winrt::box_value(PointerHandler([weakHover](auto&&, auto&&) {
+            if (auto w = weakHover.lock()) ScheduleHoverLeave(*w);
+        })), true);
+        if (IsBorderless(*win) && !def.passThrough) WireBackgroundDrag(win);
     }
     if (win->sheet) win->sheet.Language(initialLang);
     auto content = MakeFlex();
@@ -2778,7 +3788,7 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
 #endif
         if (unified) PlaceUnifiedHeader(*win, header, page);
         if (!unified) {
-            header.Margin(xaml::Thickness{16, kWinUI || win->owner ? 0.0 : 12.0, 16, 8});
+            header.Margin(IsBorderless(*win) ? xaml::Thickness{0, 0, 0, 0} : xaml::Thickness{16, (kWinUI || win->owner) ? 0.0 : 12.0, 16, 8});
             body.Children().Append(header);
         }
         controls::Grid holder;
@@ -3041,12 +4051,262 @@ inline bool PlaceBesideOverlay(Win& win) {
     return true;
 }
 
+inline void RepositionAttached(Win& host) {
+    if (host.closed || !host.hwnd || host.attachedChildren.empty()) return;
+    RECT hr{};
+    if (!GetWindowRect(host.hwnd, &hr)) return;
+    double scale = host.Scale();
+    if (scale <= 0.0) scale = 1.0;
+    int hostW = hr.right - hr.left;
+    for (auto const& child : host.attachedChildren) {
+        if (!child || child->closed || !child->hwnd) continue;
+        auto const& cdef = child->Def();
+        int insetPx = static_cast<int>(std::lround(cdef.attachInset * scale));
+        int gapPx = static_cast<int>(std::lround(cdef.attachGap * scale));
+        int stripW = (std::max)(1, hostW - 2 * insetPx);
+        double hDip = child->targetHeightDip > 0.5 ? child->targetHeightDip : cdef.height.value_or(0.0);
+        if (hDip <= 0.5 && child->root) {
+            double desired = child->root.DesiredSize().Height;
+            if (desired > 0.5) hDip = desired;
+        }
+        if (hDip <= 0.5) hDip = cdef.minHeight.value_or(36.0);
+        if (cdef.minHeight) hDip = (std::max)(hDip, *cdef.minHeight);
+        if (cdef.maxHeight) hDip = (std::min)(hDip, *cdef.maxHeight);
+        int stripH = (std::max)(1, static_cast<int>(std::lround(hDip * scale)));
+        int x = hr.left + insetPx;
+        int y = (cdef.attachEdge == 1 /* Top */) ? (hr.top - gapPx - stripH) : (hr.bottom + gapPx);
+        HWND insertAfter = host.alwaysOnTopActive ? HWND_TOPMOST : HWND_NOTOPMOST;
+        UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        SetWindowPos(child->hwnd, insertAfter, x, y, stripW, stripH, flags);
+#if !BERN_WINUI
+        if (child->island && IsWindow(child->island)) {
+            SetWindowPos(child->island, nullptr, 0, 0, stripW, stripH, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        Win10Backdrop::ApplyRoundedRegion(child->hwnd, stripW, stripH, scale, 6.0);
+#endif
+    }
+}
+
+inline void CloseAttachedWindows(Win& host) {
+    auto children = std::move(host.attachedChildren);
+    host.attachedChildren.clear();
+    for (auto& child : children) {
+        if (!child || child->closed) continue;
+        child->closed = true;
+        child->allowClose = true;
+        if (child->hoverTimerId && child->hwnd) {
+            KillTimer(child->hwnd, child->hoverTimerId);
+            child->hoverTimerId = 0;
+        }
+        child->scope->Dispose();
+        B::AllProbes().erase(child.get());
+#if BERN_WINUI
+        if (child->hwnd) originals.erase(child->hwnd);
+        child->setBackdropDark = nullptr;
+        child->backdropHandle = nullptr;
+        if (child->window) {
+            try {
+                child->window.Close();
+            } catch (winrt::hresult_error const&) {
+            }
+            child->window = nullptr;
+        }
+#else
+        if (child->source) {
+            child->source.Content(nullptr);
+            child->source.Close();
+            child->source = nullptr;
+        }
+        child->island = nullptr;
+        if (child->hwnd && IsWindow(child->hwnd)) {
+            Win10Backdrop::RescueCoreWindow(child->hwnd);
+            ShowWindow(child->hwnd, SW_HIDE);
+            DestroyWindow(child->hwnd);
+        }
+#endif
+        child->hwnd = nullptr;
+        child->attachedHost = nullptr;
+        child->life.reset();
+    }
+}
+
+inline void OpenAttachedWindows(std::shared_ptr<Win> const& host) {
+    if (!host || host->closed || !host->hwnd || host->owner || host->attachedHost) return;
+    auto const& windows = app->windows;
+    std::string const& hostKindId = host->Def().id;
+    for (size_t i = 0; i < windows.size(); ++i) {
+        auto const& cdef = windows[i];
+        if (cdef.attachTo != hostKindId) continue;
+        auto child = std::make_shared<Win>();
+        child->kind = static_cast<int>(i);
+        child->id = host->id + ":" + cdef.id;
+        child->attachedHost = host.get();
+
+        controls::Grid childRoot;
+        childRoot.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+        childRoot.Opacity(0.0);
+        child->root = childRoot;
+        controls::Grid childHostGrid;
+        childRoot.Children().Append(childHostGrid);
+
+#if BERN_WINUI
+        xaml::Window childWin;
+        child->window = childWin;
+        {
+            HWND childHwnd = nullptr;
+            winrt::check_hresult(childWin.as<IWindowNative>()->get_WindowHandle(&childHwnd));
+            child->hwnd = childHwnd;
+        }
+        childWin.Title(bern::Text::Tr(cdef.title));
+        childWin.ExtendsContentIntoTitleBar(true);
+        childWin.Content(childRoot);
+        try {
+            if (auto presenter = childWin.AppWindow().Presenter().try_as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>()) {
+                presenter.IsMaximizable(false);
+                presenter.IsMinimizable(false);
+                presenter.IsResizable(false);
+                presenter.SetBorderAndTitleBar(false, false);
+            }
+            childWin.AppWindow().IsShownInSwitchers(false);
+        } catch (winrt::hresult_error const&) {
+        }
+        SetWindowLongPtrW(child->hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(host->hwnd));
+        LONG_PTR cStyle = GetWindowLongPtrW(child->hwnd, GWL_STYLE);
+        SetWindowLongPtrW(child->hwnd, GWL_STYLE,
+            (cStyle & ~(WS_CAPTION | WS_BORDER | WS_DLGFRAME | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP);
+        LONG_PTR ex = GetWindowLongPtrW(child->hwnd, GWL_EXSTYLE);
+        ex = (ex | WS_EX_TOOLWINDOW) & ~(WS_EX_APPWINDOW | WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE);
+        if (cdef.noActivate || cdef.passThrough) ex |= WS_EX_NOACTIVATE;
+        if (cdef.passThrough) ex |= WS_EX_TRANSPARENT;
+        SetWindowLongPtrW(child->hwnd, GWL_EXSTYLE, ex);
+        ApplyBorderlessCorners(child->hwnd);
+        SetWindowPos(child->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        originals[child->hwnd] = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(child->hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Subclass)));
+#else
+        RegisterClassOnce();
+        DWORD exStyle = WS_EX_TOOLWINDOW;
+        if (cdef.noActivate || cdef.passThrough) exStyle |= WS_EX_NOACTIVATE;
+        if (cdef.passThrough) exStyle |= WS_EX_TRANSPARENT;
+        if (host->alwaysOnTopActive) exStyle |= WS_EX_TOPMOST;
+        child->hwnd = CreateWindowExW(exStyle, kWindowClass, L"", WS_POPUP | WS_CLIPCHILDREN, 0, 0, 1, 1,
+            host->hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!child->hwnd) continue;
+        xaml::Hosting::DesktopWindowXamlSource source;
+        child->source = source;
+        auto native = source.as<IDesktopWindowXamlSourceNative>();
+        winrt::check_hresult(native->AttachToWindow(child->hwnd));
+        winrt::check_hresult(native->get_WindowHandle(&child->island));
+        source.Content(childRoot);
+        ApplyBorderlessCorners(child->hwnd);
+#endif
+        if (!cdef.windowAppearance) {
+            child->appearanceMode = host->appearanceMode;
+            if (!host->appearanceMode.empty()) childRoot.RequestedTheme(B::ThemeNamed(host->appearanceMode));
+        }
+        double initH = cdef.height.value_or(cdef.minHeight.value_or(36.0));
+        child->targetHeightDip = initH;
+        SizeBeforeLayout(*child, (std::max)(1.0, host->width - 2.0 * cdef.attachInset), initH);
+        auto childPage = std::make_shared<Page>();
+        childPage->win = child.get();
+        Mount(child, childHostGrid, childPage);
+        UpdateFrameTheme(*child);
+        ApplyBackdrop(*child);
+        host->attachedChildren.push_back(child);
+        RepositionAttached(*host);
+
+        std::weak_ptr<Win> weakChild = child;
+        std::weak_ptr<Win> weakHost = host;
+        if (!cdef.height && !cdef.dynamicHeight) {
+            childRoot.SizeChanged([weakHost](auto&&, auto&&) {
+                if (auto h = weakHost.lock(); h && !h->closed) RepositionAttached(*h);
+            });
+        }
+        auto animateShown = [weakChild](bool show) {
+            auto c = weakChild.lock();
+            if (!c || c->closed || !c->hwnd || !c->attachedHost) return;
+            if (c->attachedShown == show && (show ? (IsWindowVisible(c->hwnd) != 0) : (IsWindowVisible(c->hwnd) == 0))) return;
+            c->attachedShown = show;
+            uint64_t gen = ++c->attachedAnimGen;
+            RepositionAttached(*c->attachedHost);
+            double hiddenY = c->Def().attachEdge == 1 /* Top */ ? 6.0 : -6.0;
+            media::TranslateTransform tr;
+            if (auto existing = c->root.RenderTransform().try_as<media::TranslateTransform>()) tr = existing;
+            else c->root.RenderTransform(tr);
+            if (show && !IsWindowVisible(c->hwnd)) {
+                c->root.Opacity(0.0);
+                tr.Y(hiddenY);
+#if BERN_WINUI
+                if (!c->attachedShownOnce && c->window) {
+                    c->attachedShownOnce = true;
+                    try {
+                        c->window.AppWindow().Show(false);
+                    } catch (winrt::hresult_error const&) {
+                        ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
+                    }
+                    ApplyBackdrop(*c);
+                    RepositionAttached(*c->attachedHost);
+                } else {
+                    ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
+                }
+#else
+                ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
+#endif
+            }
+            double fromOpacity = c->root.Opacity();
+            double toOpacity = show ? 1.0 : 0.0;
+            double fromY = tr.Y();
+            double toY = show ? 0.0 : hiddenY;
+            constexpr int kSteps = 10; // ~160ms smooth fade + slide
+            for (int step = 1; step <= kSteps; ++step) {
+                Host::After(std::chrono::milliseconds(step * 16), [weakChild, gen, step, kSteps, fromOpacity, toOpacity, fromY, toY, show] {
+                    auto c = weakChild.lock();
+                    if (!c || c->closed || !c->hwnd || c->attachedAnimGen != gen) return;
+                    double t = static_cast<double>(step) / static_cast<double>(kSteps);
+                    double ease = 1.0 - (1.0 - t) * (1.0 - t);
+                    c->root.Opacity(fromOpacity + (toOpacity - fromOpacity) * ease);
+                    if (auto tr = c->root.RenderTransform().try_as<media::TranslateTransform>()) {
+                        tr.Y(fromY + (toY - fromY) * ease);
+                    }
+                    if (step == kSteps && !show) {
+                        ShowWindow(c->hwnd, SW_HIDE);
+                    }
+                });
+            }
+        };
+        if (cdef.shown) {
+            auto getShown = cdef.shown;
+            Ctx childCtx;
+            childCtx.win = child.get();
+            childCtx.comp = cdef.id;
+            childCtx.page = childPage;
+            child->scope->Run([getShown, childCtx, animateShown] {
+                Reactive::Run([getShown, childCtx, animateShown] {
+                    bool on = R::Truthy(getShown(childCtx));
+                    Reactive::Untrack([&] {
+                        animateShown(on);
+                        return 0;
+                    });
+                });
+            });
+        } else {
+            animateShown(true);
+        }
+    }
+}
+
 inline std::string Open(std::string const& kindId) {
     auto const& windows = app->windows;
     int kind = -1;
     for (size_t i = 0; i < windows.size(); ++i)
         if (windows[i].id == kindId) kind = static_cast<int>(i);
     if (kind < 0) throw Fault{"target_not_found", "no window kind `" + kindId + "`"};
+    if (!windows[kind].attachTo.empty()) {
+        for (auto const& existing : all) {
+            for (auto const& child : existing->attachedChildren)
+                if (child && child->kind == kind) return child->id;
+        }
+        throw Fault{"target_unavailable", "`" + kindId + "` is attached to `" + windows[kind].attachTo + "` and opens with its host"};
+    }
     for (auto const& existing : all)
         if (existing->kind == kind) {
             Show(*existing);
@@ -3073,6 +4333,7 @@ inline std::string Open(std::string const& kindId) {
     win->root = root;
     auto host = controls::Grid();
     bool hasMenuBar = app->menuBar.has_value() && def.id == app->catalog.primary && !def.dialog && !def.utility && !def.settings;
+    if (def.borderless) hasMenuBar = false;
 #if BERN_WINUI
     xaml::Window window;
     win->window = window;
@@ -3083,101 +4344,160 @@ inline std::string Open(std::string const& kindId) {
     }
     if (def.utility) {
         window.SystemBackdrop(media::DesktopAcrylicBackdrop());
-    } else {
+    } else if (!def.borderless) {
         window.SystemBackdrop(media::MicaBackdrop());
     }
-    window.ExtendsContentIntoTitleBar(true);
-    controls::TitleBar titleBar;
-    win->titleBar = titleBar;
-    xaml::ScalarTransition fade;
-    fade.Duration(std::chrono::milliseconds(200));
-    titleBar.OpacityTransition(fade);
-    controls::RowDefinition titleRow;
-    titleRow.Height(AutoLength());
-    root.RowDefinitions().Append(titleRow);
-    root.Children().Append(titleBar);
-    bool unifiedMenuBar = def.unified && hasMenuBar;
-    if (unifiedMenuBar) {
-        controls::MenuBar menuBar;
-        menuBar.HorizontalAlignment(xaml::HorizontalAlignment::Left);
-        menuBar.VerticalAlignment(xaml::VerticalAlignment::Center);
-        menuBar.MinHeight(kTitleBarButtonHeight);
-        menuBar.Height(kTitleBarButtonHeight);
-        menuBar.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
-        titleBar.Resources().Insert(winrt::box_value(L"TitleBarExpandedHeight"), winrt::box_value(kTitleBarButtonHeight));
-        titleBar.Resources().Insert(winrt::box_value(L"TitleBarLeftHeaderPaddingWidth"), winrt::box_value(10.0));
-        titleBar.Resources().Insert(winrt::box_value(L"TitleBarIconMaxWidth"), winrt::box_value(16.0));
-        titleBar.Resources().Insert(winrt::box_value(L"TitleBarIconMaxHeight"), winrt::box_value(16.0));
-        titleBar.Resources().Insert(winrt::box_value(L"TitleBarIconMargin"), winrt::box_value(xaml::Thickness{0, 0, 6, 0}));
-        win->menuBar = menuBar;
-        win->unifiedMenuBar = true;
-    } else if (hasMenuBar) {
-        controls::RowDefinition menuRow;
-        menuRow.Height(AutoLength());
-        root.RowDefinitions().Append(menuRow);
-        controls::MenuBar menuBar;
-        menuBar.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
-        controls::Grid::SetRow(menuBar, 1);
-        root.Children().Append(menuBar);
-        win->menuBar = menuBar;
-    }
-    controls::RowDefinition hostRow;
-    hostRow.Height(Star());
-    root.RowDefinitions().Append(hostRow);
-    win->hostRow = (hasMenuBar && !unifiedMenuBar) ? 2 : 1;
-    controls::Grid::SetRow(host, win->hostRow);
-    root.Children().Append(host);
-    window.Content(root);
-    window.SetTitleBar(titleBar);
-    // A window without its bar keeps the drag strip fitted to the controls
-    // standing in it, coalesced per layout pass.
-    root.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
-        if (auto current = weakWin.lock(); current && current->chromeHidden) QueueImmersiveDrag(current.get());
-    });
-    titleBar.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
-        if (auto current = weakWin.lock(); current && current->titleBar && current->window) {
-            auto before = current->titleBarInsets;
-            FitTitleBarInsets(*current);
-            if (current->titleBarInsets != before) PlaceHeader(*current);
+    if (def.borderless) {
+        win->hostRow = 0;
+        root.Children().Append(host);
+        window.ExtendsContentIntoTitleBar(true);
+        window.Content(root);
+        root.ActualThemeChanged([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
+            if (auto current = weakWin.lock()) {
+                UpdateFrameTheme(*current);
+                ApplyBackdrop(*current);
+            }
+        });
+        originals[win->hwnd] = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(win->hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Subclass)));
+        try {
+            if (auto presenter = window.AppWindow().Presenter().try_as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>()) {
+                presenter.IsMaximizable(false);
+                presenter.IsMinimizable(false);
+                presenter.IsResizable(false);
+                presenter.SetBorderAndTitleBar(false, false);
+                if (def.utility) presenter.IsAlwaysOnTop(true);
+            }
+        } catch (winrt::hresult_error const&) {
         }
-    });
-    titleBar.SizeChanged([raw = win.get()](auto&&, auto&&) {
-        if (!raw->closed && raw->titleBar && !raw->fullscreen.Peek() && !raw->owner) {
-            double h = raw->titleBar.ActualHeight();
-            if (h > 0 && std::abs(raw->captionHeight.Peek() - h) > 0.5) raw->captionHeight.Set(h);
-        }
-        raw->barLayoutTick.Set(raw->barLayoutTick.Peek() + 1);
-        PlaceHeader(*raw);
-    });
-    root.ActualThemeChanged([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
-        if (auto current = weakWin.lock()) ShowCaptionTheme(*current);
-    });
-    originals[win->hwnd] = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(win->hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Subclass)));
-    if (def.settings || def.utility) {
-        auto presenter = window.AppWindow().Presenter().as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>();
-        presenter.IsMaximizable(false);
-        presenter.IsMinimizable(false);
-        if (def.utility) {
-            presenter.IsAlwaysOnTop(true);
-            presenter.IsResizable(def.minWidth.has_value() || def.minHeight.has_value());
-            window.AppWindow().IsShownInSwitchers(false);
-            SetWindowLongPtrW(win->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(win->hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW);
+        {
+            LONG_PTR bStyle = GetWindowLongPtrW(win->hwnd, GWL_STYLE);
+            SetWindowLongPtrW(win->hwnd, GWL_STYLE,
+                (bStyle & ~(WS_CAPTION | WS_BORDER | WS_DLGFRAME | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP);
+            LONG_PTR bEx = GetWindowLongPtrW(win->hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(win->hwnd, GWL_EXSTYLE, bEx & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE));
             SetWindowPos(win->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
+        ApplyBorderlessCorners(win->hwnd);
+    } else {
+        window.ExtendsContentIntoTitleBar(true);
+        controls::TitleBar titleBar;
+        win->titleBar = titleBar;
+        xaml::ScalarTransition fade;
+        fade.Duration(std::chrono::milliseconds(200));
+        titleBar.OpacityTransition(fade);
+        controls::RowDefinition titleRow;
+        titleRow.Height(AutoLength());
+        root.RowDefinitions().Append(titleRow);
+        root.Children().Append(titleBar);
+        bool unifiedMenuBar = def.unified && hasMenuBar;
+        if (unifiedMenuBar) {
+            controls::MenuBar menuBar;
+            menuBar.HorizontalAlignment(xaml::HorizontalAlignment::Left);
+            menuBar.VerticalAlignment(xaml::VerticalAlignment::Center);
+            menuBar.MinHeight(kTitleBarButtonHeight);
+            menuBar.Height(kTitleBarButtonHeight);
+            menuBar.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+            titleBar.Resources().Insert(winrt::box_value(L"TitleBarExpandedHeight"), winrt::box_value(kTitleBarButtonHeight));
+            titleBar.Resources().Insert(winrt::box_value(L"TitleBarLeftHeaderPaddingWidth"), winrt::box_value(10.0));
+            titleBar.Resources().Insert(winrt::box_value(L"TitleBarIconMaxWidth"), winrt::box_value(16.0));
+            titleBar.Resources().Insert(winrt::box_value(L"TitleBarIconMaxHeight"), winrt::box_value(16.0));
+            titleBar.Resources().Insert(winrt::box_value(L"TitleBarIconMargin"), winrt::box_value(xaml::Thickness{0, 0, 6, 0}));
+            win->menuBar = menuBar;
+            win->unifiedMenuBar = true;
+        } else if (hasMenuBar) {
+            controls::RowDefinition menuRow;
+            menuRow.Height(AutoLength());
+            root.RowDefinitions().Append(menuRow);
+            controls::MenuBar menuBar;
+            menuBar.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+            controls::Grid::SetRow(menuBar, 1);
+            root.Children().Append(menuBar);
+            win->menuBar = menuBar;
+        }
+        controls::RowDefinition hostRow;
+        hostRow.Height(Star());
+        root.RowDefinitions().Append(hostRow);
+        win->hostRow = (hasMenuBar && !unifiedMenuBar) ? 2 : 1;
+        controls::Grid::SetRow(host, win->hostRow);
+        root.Children().Append(host);
+        window.Content(root);
+        window.SetTitleBar(titleBar);
+        // A window without its bar keeps the drag strip fitted to the controls
+        // standing in it, coalesced per layout pass.
+        root.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
+            if (auto current = weakWin.lock(); current && current->chromeHidden) QueueImmersiveDrag(current.get());
+        });
+        titleBar.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
+            if (auto current = weakWin.lock(); current && current->titleBar && current->window) {
+                auto before = current->titleBarInsets;
+                FitTitleBarInsets(*current);
+                if (current->titleBarInsets != before) PlaceHeader(*current);
+            }
+        });
+        titleBar.SizeChanged([raw = win.get()](auto&&, auto&&) {
+            if (!raw->closed && raw->titleBar && !raw->fullscreen.Peek() && !raw->owner) {
+                double h = raw->titleBar.ActualHeight();
+                if (h > 0 && std::abs(raw->captionHeight.Peek() - h) > 0.5) raw->captionHeight.Set(h);
+            }
+            raw->barLayoutTick.Set(raw->barLayoutTick.Peek() + 1);
+            PlaceHeader(*raw);
+        });
+        root.ActualThemeChanged([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
+            if (auto current = weakWin.lock()) {
+                UpdateFrameTheme(*current);
+                ApplyBackdrop(*current);
+                ShowCaptionTheme(*current);
+            }
+        });
+        originals[win->hwnd] = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(win->hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Subclass)));
+        if (def.settings || def.utility || def.resizable == 3) {
+            auto presenter = window.AppWindow().Presenter().as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>();
+            if (def.settings || def.utility) {
+                presenter.IsMaximizable(false);
+                presenter.IsMinimizable(false);
+            }
+            if (def.resizable == 3) presenter.IsResizable(false);
+            if (def.utility) {
+                presenter.IsAlwaysOnTop(true);
+                presenter.IsResizable(def.minWidth.has_value() || def.minHeight.has_value());
+            }
+        }
+    }
+    if (def.skipTaskbar || def.utility || def.noActivate || def.passThrough) {
+        if (def.skipTaskbar || def.utility) {
+            try {
+                window.AppWindow().IsShownInSwitchers(false);
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+        LONG_PTR ex = GetWindowLongPtrW(win->hwnd, GWL_EXSTYLE);
+        if (def.skipTaskbar || def.utility) ex = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+        if (def.noActivate) ex |= WS_EX_NOACTIVATE;
+        if (def.passThrough) ex |= WS_EX_TRANSPARENT;
+        SetWindowLongPtrW(win->hwnd, GWL_EXSTYLE, ex);
+        SetWindowPos(win->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 #else
     RegisterClassOnce();
-    DWORD style = def.utility
-        ? (WS_POPUP | WS_CAPTION | WS_SYSMENU | ((def.minWidth.has_value() || def.minHeight.has_value()) ? WS_THICKFRAME : 0))
-        : WS_OVERLAPPEDWINDOW;
-    DWORD exStyle = def.utility ? (WS_EX_TOOLWINDOW | WS_EX_TOPMOST) : 0;
-    if (def.settings) style &= ~(WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
+    DWORD style = def.borderless
+        ? (WS_POPUP | WS_CLIPCHILDREN)
+        : def.utility
+            ? (WS_POPUP | WS_CAPTION | WS_SYSMENU | ((def.minWidth.has_value() || def.minHeight.has_value()) ? WS_THICKFRAME : 0))
+            : WS_OVERLAPPEDWINDOW;
+    if (def.settings && !def.borderless) style &= ~(WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
+    if (def.resizable == 3 && !def.borderless) style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
+    DWORD exStyle = 0;
+    if (def.utility || def.skipTaskbar) exStyle |= WS_EX_TOOLWINDOW;
+    if (def.utility) exStyle |= WS_EX_TOPMOST;
+    if (def.noActivate) exStyle |= WS_EX_NOACTIVATE;
+    if (def.passThrough) exStyle |= WS_EX_TRANSPARENT;
     win->hwnd = CreateWindowExW(exStyle, kWindowClass, L"", style, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr,
         GetModuleHandleW(nullptr), nullptr);
     if (!win->hwnd) {
         all.pop_back();
         throw Fault{"platform_error", "cannot create a window"};
     }
+    if (def.borderless) ApplyBorderlessCorners(win->hwnd);
     xaml::Hosting::DesktopWindowXamlSource source;
     win->source = source;
     auto native = source.as<IDesktopWindowXamlSourceNative>();
@@ -3211,6 +4531,7 @@ inline std::string Open(std::string const& kindId) {
     root.ActualThemeChanged([weakTheme](auto&&, auto&&) {
         if (auto win = weakTheme.lock()) {
             UpdateFrameTheme(*win);
+            ApplyBackdrop(*win);
             ShowCaptionTheme(*win);
         }
     });
@@ -3219,8 +4540,8 @@ inline std::string Open(std::string const& kindId) {
     auto appearance = Dev::Appearance();
     if (appearance == "dark") root.RequestedTheme(xaml::ElementTheme::Dark);
     else if (appearance == "light") root.RequestedTheme(xaml::ElementTheme::Light);
-#if !BERN_WINUI
     UpdateFrameTheme(*win);
+#if !BERN_WINUI
     ShowCaptionTheme(*win);
 #endif
 
@@ -3231,10 +4552,11 @@ inline std::string Open(std::string const& kindId) {
 #if BERN_WINUI
         // The title bar names the window beside its icon, as Fluent
         // windows do, unified or not.
+        auto titleBar = win->titleBar;
         Reactive::Run([raw = win.get(), window, titleBar, titleKey] {
             auto title = bern::Text::Tr(titleKey);
             window.Title(title);
-            titleBar.Title((raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring() : winrt::hstring(title));
+            if (titleBar) titleBar.Title((raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring() : winrt::hstring(title));
         });
 #else
         HWND hwnd = win->hwnd;
@@ -3251,9 +4573,11 @@ inline std::string Open(std::string const& kindId) {
 #endif
     });
     double width = def.width.value_or(def.utility ? 300 : (def.settings ? 640 : 960));
-    double height = def.height.value_or(def.utility ? 360 : (def.settings ? 560 : 680));
+    double height = def.height.value_or(def.minHeight.value_or(def.utility ? 360 : (def.settings ? 560 : 680)));
+    win->targetHeightDip = height;
     SizeBeforeLayout(*win, width, height);
     Mount(win, host, page);
+    if (win->targetHeightDip > 0.5) height = win->targetHeightDip;
     if (win->menuBar) {
         Win* raw = win.get();
         std::weak_ptr<bool> alive = win->life;
@@ -3267,7 +4591,29 @@ inline std::string Open(std::string const& kindId) {
         });
         win->scope->Run([&] { MenuBarArea::Mount(*win, win->menuBar); });
     }
-    SetOuterSize(*win, width, height);
+    if (!RestorePersistedFrame(*win, width, height)) {
+        SetOuterSize(*win, width, height);
+        if (def.borderless && def.overlay.empty() && win->hwnd) {
+            RECT wr{};
+            if (GetWindowRect(win->hwnd, &wr)) {
+                int pxW = wr.right - wr.left;
+                int pxH = wr.bottom - wr.top;
+                POINT origin{0, 0};
+                HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+                MONITORINFO mi{sizeof(MONITORINFO)};
+                if (mon && GetMonitorInfoW(mon, &mi)) {
+                    RECT const& work = mi.rcWork;
+                    int workW = work.right - work.left;
+                    int workH = work.bottom - work.top;
+                    int pxX = work.left + (std::max)(0, (workW - pxW) / 2);
+                    int pxY = work.top + (std::max)(64, (workH - pxH) / 3);
+                    SetWindowPos(win->hwnd, nullptr, pxX, pxY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+    } else {
+        SizeBeforeLayout(*win, width, height);
+    }
     if (!def.overlay.empty()) PlaceBesideOverlay(*win);
 
     std::weak_ptr<Win> weak = win;
@@ -3289,7 +4635,12 @@ inline std::string Open(std::string const& kindId) {
     root.KeyboardAcceleratorPlacementMode(xaml::Input::KeyboardAcceleratorPlacementMode::Hidden);
 
 #if BERN_WINUI
-    window.Activate();
+    if (def.noActivate) {
+        ShowWindow(win->hwnd, SW_SHOWNOACTIVATE);
+    } else {
+        window.Activate();
+    }
+    if (def.borderless) SyncBorderlessResizeRegions(*win);
 #else
     if (UsesUnifiedBar(*win)) {
         SetWindowPos(win->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -3301,19 +4652,23 @@ inline std::string Open(std::string const& kindId) {
             SetWindowPos(win->island, nullptr, 0, 0, client.right, client.bottom, SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
-    ShowWindow(win->hwnd, SW_SHOWNORMAL);
+    ShowWindow(win->hwnd, def.noActivate ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
     UpdateWindow(win->hwnd);
-    BringWindowToTop(win->hwnd);
-    SetForegroundWindow(win->hwnd);
-    if (win->island && IsWindow(win->island)) SetFocus(win->island);
-    PlaceDragBar(*win);
+    if (!def.noActivate) {
+        BringWindowToTop(win->hwnd);
+        SetForegroundWindow(win->hwnd);
+        if (!def.borderless && win->island && IsWindow(win->island)) SetFocus(win->island);
+    }
+    if (def.borderless) PlaceBorderlessEdgeBars(*win);
+    else PlaceDragBar(*win);
     {
         Win* raw = win.get();
         std::weak_ptr<bool> alive = win->life;
         Host::Post([raw, alive] {
             if (alive.expired() || raw->closed || !raw->hwnd) return;
-            PlaceDragBar(*raw);
-            if (GetForegroundWindow() == raw->hwnd && raw->island && IsWindow(raw->island)) {
+            if (IsBorderless(*raw)) PlaceBorderlessEdgeBars(*raw);
+            else PlaceDragBar(*raw);
+            if (!raw->Def().noActivate && !raw->Def().borderless && GetForegroundWindow() == raw->hwnd && raw->island && IsWindow(raw->island)) {
                 HWND focused = GetFocus();
                 if (!focused || GetAncestor(focused, GA_ROOT) != raw->hwnd) SetFocus(raw->island);
             }
@@ -3321,6 +4676,7 @@ inline std::string Open(std::string const& kindId) {
     }
 #endif
     KeepBelowOverlay(*win);
+    OpenAttachedWindows(win);
     win->ScheduleReport();
     Snapshot::Schedule();
     return win->id;
@@ -3345,11 +4701,15 @@ inline void Show(Win& win) {
         if (GetClientRect(win.hwnd, &client)) {
             SetWindowPos(win.island, nullptr, 0, 0, client.right, client.bottom, SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        SetFocus(win.island);
+        if (!IsBorderless(win)) SetFocus(win.island);
     }
-    PlaceDragBar(win);
+    if (IsBorderless(win)) PlaceBorderlessEdgeBars(win);
+    else PlaceDragBar(win);
+#else
+    if (IsBorderless(win)) SyncBorderlessResizeRegions(win);
 #endif
     KeepBelowOverlay(win);
+    RepositionAttached(win);
 }
 
 /// End the application: its windows close without their close checks, as
@@ -3380,12 +4740,18 @@ inline void HideOrphanIslandsWindows() {
             if (!candidate || !IsWindow(candidate)) return TRUE;
             auto* ctx = reinterpret_cast<Scan*>(param);
             if (candidate == ctx->hostHwnd || candidate == ctx->statusHwnd) return TRUE;
+            if (candidate == Win10Backdrop::anchorHwnd) return TRUE;
             for (auto const& open : all) {
                 if (open && open->hwnd == candidate) return TRUE;
+                if (open) {
+                    for (auto const& child : open->attachedChildren)
+                        if (child && child->hwnd == candidate) return TRUE;
+                }
             }
             wchar_t cls[128]{};
             GetClassNameW(candidate, cls, 128);
             if (wcscmp(cls, kWindowClass) == 0 || wcscmp(cls, kDragBarClass) == 0
+                || wcscmp(cls, kResizeEdgeClass) == 0
                 || wcscmp(cls, L"BernStatusArea") == 0 || wcscmp(cls, L"BernOverlay") == 0
                 || wcscmp(cls, L"BernOverlayWake") == 0 || wcsncmp(cls, L"BernHost.", 9) == 0) {
                 return TRUE;
@@ -3438,8 +4804,20 @@ inline void ExitIfDone() {
 /// subscriptions; application players stay.
 inline void Ended(std::shared_ptr<Win> const& win) {
     if (win->closed) return;
+    SavePersistedFrame(*win);
+    if (win->hoverTimerId && win->hwnd) {
+        KillTimer(win->hwnd, win->hoverTimerId);
+        win->hoverTimerId = 0;
+    }
+    if (win->hoverPollTimerId && win->hwnd) {
+        KillTimer(win->hwnd, win->hoverPollTimerId);
+        win->hoverPollTimerId = 0;
+    }
     win->closed = true;
+    CloseAttachedWindows(*win);
 #if BERN_WINUI
+    win->setBackdropDark = nullptr;
+    win->backdropHandle = nullptr;
     SyncIdleCursor(*win);
     if (win->cursorShield) {
         DestroyWindow(win->cursorShield);
@@ -3454,10 +4832,32 @@ inline void Ended(std::shared_ptr<Win> const& win) {
         DestroyWindow(win->topResizeBar);
         win->topResizeBar = nullptr;
     }
+    if (win->leftResizeBar) {
+        DestroyWindow(win->leftResizeBar);
+        win->leftResizeBar = nullptr;
+    }
+    if (win->rightResizeBar) {
+        DestroyWindow(win->rightResizeBar);
+        win->rightResizeBar = nullptr;
+    }
 #endif
     if (win->movingOrSizing) {
         win->movingOrSizing = false;
         bern::CompositorClock::Release();
+    }
+    if (win->attachedHost) {
+        win->scope->Dispose();
+        B::AllProbes().erase(win.get());
+#if !BERN_WINUI
+        if (win->source) {
+            win->source.Content(nullptr);
+            win->source.Close();
+            win->source = nullptr;
+        }
+        win->island = nullptr;
+#endif
+        win->life.reset();
+        return;
     }
     std::erase(all, win);
     // Dialog windows over this one end with it.
@@ -3516,6 +4916,7 @@ inline void FinishClose(std::shared_ptr<Win> const& win) {
     HWND hwnd = win->hwnd;
     if (all.empty() && statusShown) HideOrphanIslandsWindows();
     if (hwnd && IsWindow(hwnd)) {
+        Win10Backdrop::RescueCoreWindow(hwnd);
         ShowWindow(hwnd, SW_HIDE);
         DestroyWindow(hwnd);
     }
@@ -3717,7 +5118,7 @@ inline void OpenInitial() {
     // Started at logon: only the status item shows.
     if (Host::atLogin && app->statusItem) return;
     for (auto const& def : app->windows) {
-        if (!def.initialOpen) continue;
+        if (!def.initialOpen || !def.attachTo.empty()) continue;
         try {
             Open(def.id);
         } catch (Fault const& fault) {
@@ -4976,6 +6377,7 @@ inline int Run(AppDef const& definition, std::wstring const& resources) {
 inline int Run(AppDef const& definition) {
     app = &definition;
     auto manager = xaml::Hosting::WindowsXamlManager::InitializeForCurrentThread();
+    WindowManager::Win10Backdrop::EnsureIslandAnchor();
     if (Launch(xaml::Application::Current().Resources())) {
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0)) {
@@ -4991,6 +6393,7 @@ inline int Run(AppDef const& definition) {
         }
     }
     Finish();
+    WindowManager::Win10Backdrop::ReleaseIslandAnchor();
     manager.Close();
     return 0;
 }

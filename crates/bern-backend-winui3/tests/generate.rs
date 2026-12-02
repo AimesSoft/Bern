@@ -5380,3 +5380,363 @@ int main() {{
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn toggle_switch_collapses_win10_min_width_and_empty_content_spacer() {
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let switch_start = widgets
+        .find("controls::ToggleSwitch toggle;")
+        .expect("Switch ToggleSwitch branch");
+    let switch_end = widgets[switch_start..]
+        .find("struct SliderProps")
+        .expect("end of Switch")
+        + switch_start;
+    let body = &widgets[switch_start..switch_end];
+    for expected in [
+        "toggle.Loaded(",
+        "TemplatePart(t, L\"SwitchAreaGrid\")",
+        "media::VisualTreeHelper::GetParent(switchArea).try_as<controls::Grid>()",
+        "innerGrid.MinWidth(0);",
+        "if (!t.OnContent() && !t.OffContent())",
+        "cols.Size() >= 3",
+        "cols.GetAt(1)",
+        "spacer.Width(xaml::GridLength{0, xaml::GridUnitType::Pixel});",
+        "spacer.MaxWidth(0);",
+    ] {
+        assert!(
+            body.contains(expected),
+            "ToggleSwitch alignment fix missing `{expected}`:\n{body}"
+        );
+    }
+    assert_eq!(
+        body.matches("toggle.MinWidth(0);").count(),
+        1,
+        "duplicate toggle.MinWidth(0) must be removed:\n{body}"
+    );
+}
+
+#[test]
+fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_correctly() {
+    use bern_ir::{
+        AppInfo, AttachEdge, Binding, Element, Expr, ExprKind, IR_VERSION, Languages, Node,
+        Presentation, Prop, SourceLocation, Text, Theme, ThemeMode, WindowCatalog, WindowChrome,
+        WindowDef, WindowInitial, WindowResizable, WindowRole,
+    };
+    use bern_protocol::{LocalizedText, ProtocolDescriptor, Type, TypeTable, Value};
+    use std::collections::BTreeMap;
+
+    let make_text = |text: &str, effect: &str| {
+        let mut props = BTreeMap::new();
+        props.insert(
+            "content".into(),
+            Prop::Text {
+                text: Text::Dynamic {
+                    expr: Expr {
+                        kind: ExprKind::Literal {
+                            value: Value::Text(text.into()),
+                        },
+                        ty: Type::Text,
+                    },
+                },
+            },
+        );
+        props.insert(
+            "effect".into(),
+            Prop::Expr {
+                expr: Expr {
+                    kind: ExprKind::Literal {
+                        value: Value::Text(effect.into()),
+                    },
+                    ty: Type::Text,
+                },
+            },
+        );
+        Node::Element(Element {
+            kind: "Text".into(),
+            id: None,
+            path: "0".into(),
+            props,
+            template: None,
+            children: Vec::new(),
+            skeleton: None,
+            action: None,
+            source: SourceLocation::default(),
+        })
+    };
+
+    let mini = WindowDef {
+        id: "floating_panel".into(),
+        title: LocalizedText::new([("en", "Floating Panel")]),
+        initial: WindowInitial::Open,
+        presentation: Presentation::Auto,
+        role: WindowRole::Standard,
+        overlay: None,
+        width: Some(460.0),
+        height: None,
+        min_width: Some(320.0),
+        min_height: Some(72.0),
+        max_width: Some(800.0),
+        max_height: Some(240.0),
+        resizable: WindowResizable::Horizontal,
+        content: make_text("Line one", "outline"),
+        sessions: Vec::new(),
+        close: None,
+        chrome: WindowChrome::Borderless,
+        always_on_top: Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Bool(true),
+            },
+            ty: Type::Bool,
+        }),
+        skip_taskbar: true,
+        backdrop: Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Text("acrylic".into()),
+            },
+            ty: Type::Text,
+        }),
+        appearance: Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Text("dark".into()),
+            },
+            ty: Type::Text,
+        }),
+        dynamic_height: Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Float(116.0),
+            },
+            ty: Type::Float,
+        }),
+        persist_frame: true,
+        hover_leave_delay: Some(0.14),
+        attach_to: None,
+        attach_edge: None,
+        attach_gap: 0.0,
+        attach_inset: 0.0,
+        pass_through: false,
+        no_activate: false,
+        shown: None,
+        immersive: None,
+        idle_after: None,
+        idle_enabled: None,
+        landscape: None,
+    };
+
+    let strip = WindowDef {
+        id: "top_strip".into(),
+        title: LocalizedText::new([("en", "Top Strip")]),
+        initial: WindowInitial::Open,
+        presentation: Presentation::Auto,
+        role: WindowRole::Standard,
+        overlay: None,
+        width: None,
+        height: Some(36.0),
+        min_width: None,
+        min_height: Some(32.0),
+        max_width: None,
+        max_height: None,
+        resizable: WindowResizable::None,
+        content: make_text("Controls", "shadow"),
+        sessions: Vec::new(),
+        close: None,
+        chrome: WindowChrome::Borderless,
+        always_on_top: None,
+        skip_taskbar: true,
+        backdrop: Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Text("acrylic".into()),
+            },
+            ty: Type::Text,
+        }),
+        appearance: None,
+        dynamic_height: None,
+        persist_frame: false,
+        hover_leave_delay: None,
+        attach_to: Some("floating_panel".into()),
+        attach_edge: Some(AttachEdge::Top),
+        attach_gap: 6.0,
+        attach_inset: 8.0,
+        pass_through: true,
+        no_activate: true,
+        shown: Some(Expr {
+            kind: ExprKind::Binding {
+                binding: Binding::Window {
+                    field: "hovered".into(),
+                },
+            },
+            ty: Type::Bool,
+        }),
+        immersive: None,
+        idle_after: None,
+        idle_enabled: None,
+        landscape: None,
+    };
+
+    let app = Application {
+        ir_version: IR_VERSION,
+        app: AppInfo {
+            id: "demo_float".into(),
+            name: LocalizedText::new([("en", "Demo Float")]),
+            bundle_id: "com.example.demofloat".into(),
+            version: "0.1.0".into(),
+            icon: None,
+            platform_icons: BTreeMap::new(),
+            alternate_icons: BTreeMap::new(),
+            publisher: None,
+            files_folder: false,
+            cleartext_http: false,
+            background_audio: false,
+            overlays: false,
+            photos: false,
+            local_network: false,
+            opens: Vec::new(),
+        },
+        languages: Languages {
+            default: "en".into(),
+            supported: vec!["en".into()],
+            strict: true,
+        },
+        theme: Theme {
+            mode: ThemeMode::System,
+            brand_seed: None,
+        },
+        protocol: ProtocolDescriptor {
+            descriptor_version: 1,
+            namespace: "demo_float".into(),
+            version: 1,
+            types: TypeTable::default(),
+            state: Vec::new(),
+            commands: Vec::new(),
+            events: Vec::new(),
+            modules: Vec::new(),
+        },
+        types: TypeTable::default(),
+        sessions: Vec::new(),
+        windows: WindowCatalog {
+            handle: "DemoWindows".into(),
+            primary: "floating_panel".into(),
+            windows: vec![mini, strip],
+            accent: None,
+            palette: None,
+            appearance: None,
+            icon: None,
+            menu_bar: None,
+            status_item: None,
+        },
+        players: Vec::new(),
+        components: Vec::new(),
+        texts: Vec::new(),
+        resources: Vec::new(),
+        layouts: None,
+        contracts: Vec::new(),
+        style: bern_ir::style::StyleSheet::default(),
+        native_files: Vec::new(),
+    };
+
+    let generated = bern_backend_winui3::Generator::new(&app).interface();
+    for expected in [
+        "w.maxWidth = 800.0;",
+        "w.maxHeight = 240.0;",
+        "w.resizable = 1;",
+        "w.borderless = true;",
+        "w.alwaysOnTop = [](Ctx const& c) { return Value::Bool(true); };",
+        "w.skipTaskbar = true;",
+        "w.backdrop = [](Ctx const& c) { return Value::Text(\"acrylic\"); };",
+        "w.windowAppearance = [](Ctx const& c) { return Value::Text(\"dark\"); };",
+        "w.dynamicHeight = [](Ctx const& c) { return Value::Float(116.0); };",
+        "w.persistFrame = true;",
+        "w.hoverLeaveDelay = 0.14;",
+        "w.attachTo = \"floating_panel\";",
+        "w.attachEdge = 1;",
+        "w.attachGap = 6.0;",
+        "w.attachInset = 8.0;",
+        "w.passThrough = true;",
+        "w.noActivate = true;",
+        "w.shown = [](Ctx const& c) { return c.WindowFlag(\"hovered\"); };",
+        ".effect = [](Ctx const& c) { return Value::Text(\"outline\"); }",
+        ".effect = [](Ctx const& c) { return Value::Text(\"shadow\"); }",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "generated interface missing `{expected}`:\n{generated}"
+        );
+    }
+
+    // Attached windows never launch independently (`initialOpen` forced false).
+    let strip_pos = generated
+        .find("w.id = \"top_strip\";")
+        .expect("top_strip entry");
+    let strip_block = &generated[strip_pos..];
+    assert!(
+        strip_block.contains("w.initialOpen = false;"),
+        "attached window must force initialOpen = false:\n{strip_block}"
+    );
+
+    // Runtime templates cover both WinUI 3 and Win10 XAML Islands paths.
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    for expected in [
+        "Cell<bool> hovered{false};",
+        "if (name == \"hovered\") return Value::Bool(win->attachedHost ? win->attachedHost->hovered.Get() : win->hovered.Get());",
+        "Win* attachedHost = nullptr;",
+        "std::vector<std::shared_ptr<Win>> attachedChildren;",
+    ] {
+        assert!(
+            core.contains(expected),
+            "bern_ui_core.inl missing `{expected}`"
+        );
+    }
+
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    for expected in [
+        "Get effect;",
+        "WithTextEffect(",
+        "if (!props.effect) return shown;",
+        "mode == \"shadow\"",
+        "mode == \"outline\"",
+        "{-1.0, -1.0}, {0.0, -1.0}, {1.0, -1.0}",
+    ] {
+        assert!(
+            widgets.contains(expected),
+            "bern_ui_widgets.inl missing `{expected}`"
+        );
+    }
+
+    let windows_inl = include_str!("../templates/cpp/bern_ui_windows.inl");
+    for expected in [
+        "presenter.SetBorderAndTitleBar(false, false);",
+        "WS_POPUP | WS_CLIPCHILDREN",
+        "DwmSetWindowAttribute(hwnd, 33, &pref, sizeof(pref));",
+        "SendMessageW(w->hwnd, WM_NCLBUTTONDOWN, HTCAPTION",
+        "BorderlessHitTest(",
+        "SyncBorderlessResizeRegions(",
+        "PlaceBorderlessEdgeBars(",
+        "SetWindowPos(w->hwnd, nullptr, 0, 0, curW, newH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);",
+        "ApplyAlwaysOnTop(",
+        "IsShownInSwitchers(false);",
+        "Win10Backdrop",
+        "SetWindowCompositionAttribute",
+        "ACCENT_ENABLE_ACRYLICBLURBEHIND",
+        "ACCENT_ENABLE_BLURBEHIND",
+        "ACCENT_DISABLED",
+        "DwmExtendFrameIntoClientArea",
+        "FrameRegPath(",
+        "RegCreateKeyExW(",
+        "RegSetValueExW(",
+        "MonitorFromRect(",
+        "OpenAttachedWindows(",
+        "RepositionAttached(",
+        "CloseAttachedWindows(",
+        "GWLP_HWNDPARENT",
+        "WS_EX_NOACTIVATE",
+        "WS_EX_TRANSPARENT",
+        "SW_SHOWNOACTIVATE",
+        "kHoverLeaveTimerId",
+        "SetTimer(win.hwnd, kHoverLeaveTimerId, delayMs, nullptr);",
+        "TrackMouseEvent(&tme)",
+    ] {
+        assert!(
+            windows_inl.contains(expected),
+            "bern_ui_windows.inl missing `{expected}`"
+        );
+    }
+}

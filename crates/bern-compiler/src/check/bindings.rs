@@ -218,6 +218,7 @@ impl Checker<'_> {
             let sizes = ir::LayoutSize::ALL.map(ir::LayoutSize::name);
             let known = field.as_deref() == Some("fullscreen")
                 || field.as_deref() == Some("idle")
+                || field.as_deref() == Some("hovered")
                 || field.as_deref() == Some("short")
                 || field.as_deref() == Some("rail")
                 || field.as_deref() == Some("unfolded")
@@ -235,7 +236,7 @@ impl Checker<'_> {
             if !known || path.segments.len() != 2 {
                 self.error(
                     path.span(),
-                    "the hosting window offers `window.fullscreen` (the actual full-screen state), `window.idle` (no input for `idle_after` seconds), its size: `window.compact`, `window.medium`, `window.expanded`, `window.large`, `window.short` (shorter than the compact breakpoint, as a phone on its side), `window.fold` (where a foldable's fold lies), `window.tv` (the window is on a television), `window.watch` (the window is on a watch), `window.webview` (the target supports WebView), `window.menu_bar` (the application's `MenuBar` shows in the system menu bar), `window.keyboard` (a hardware keyboard is attached), `window.touch` (a direct touch screen is available), `window.low_ram` (the host reports a low-RAM device), and `window.app_version` (`version` of `[app]` in Bern.toml)",
+                    "the hosting window offers `window.fullscreen` (the actual full-screen state), `window.idle` (no input for `idle_after` seconds), `window.hovered` (the pointer is inside the window), its size: `window.compact`, `window.medium`, `window.expanded`, `window.large`, `window.short` (shorter than the compact breakpoint, as a phone on its side), `window.fold` (where a foldable's fold lies), `window.tv` (the window is on a television), `window.watch` (the window is on a watch), `window.webview` (the target supports WebView), `window.menu_bar` (the application's `MenuBar` shows in the system menu bar), `window.keyboard` (a hardware keyboard is attached), `window.touch` (a direct touch screen is available), `window.low_ram` (the host reports a low-RAM device), and `window.app_version` (`version` of `[app]` in Bern.toml)",
                 );
                 return None;
             }
@@ -265,6 +266,7 @@ impl Checker<'_> {
             // A television is a television whatever the breakpoints.
             if field != "fullscreen"
                 && field != "idle"
+                && field != "hovered"
                 && field != "short"
                 && field != "rail"
                 && field != "unfolded"

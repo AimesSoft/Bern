@@ -638,6 +638,7 @@ class BernWindowContext(
     /// Whether the window had no input for its `idle_after` seconds.
     val fullscreen = true
     var idle by mutableStateOf(false)
+    var hovered by mutableStateOf(false)
     /// The `idle_area`s on screen, and those a mouse rests over, each with
     /// its seconds.
     internal val idleAreas = mutableStateMapOf<Any, Double>()
@@ -2544,9 +2545,11 @@ fun BernWindowRoot(
                             context.mouse = change.type == PointerType.Mouse
                             if (event.type == PointerEventType.Exit) {
                                 context.pointerInsideWindow = false
+                                context.hovered = false
                                 continue
                             }
                             context.pointerInsideWindow = true
+                            if (context.mouse) context.hovered = true
                             if (event.type == PointerEventType.Move && change.position == last) continue
                             last = change.position
                             input += 1

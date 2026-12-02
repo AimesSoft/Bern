@@ -180,9 +180,18 @@ impl Application {
         let Some(window) = self.window(window_id) else {
             return fields;
         };
-        for expr in [&window.immersive, &window.idle_enabled, &window.landscape]
-            .into_iter()
-            .flatten()
+        for expr in [
+            &window.immersive,
+            &window.idle_enabled,
+            &window.landscape,
+            &window.always_on_top,
+            &window.backdrop,
+            &window.appearance,
+            &window.dynamic_height,
+            &window.shown,
+        ]
+        .into_iter()
+        .flatten()
         {
             collect_expr(expr, &mut fields);
         }
@@ -705,14 +714,64 @@ pub struct WindowDef {
     pub height: Option<f64>,
     pub min_width: Option<f64>,
     pub min_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<f64>,
+    #[serde(default)]
+    pub resizable: WindowResizable,
     pub content: Node,
     /// Session state types instantiated for each instance of this window.
     pub sessions: Vec<String>,
     /// Declared close check, run whenever closing is requested.
     pub close: Option<CloseCheck>,
-    /// Whether content extends under a transparent title bar.
+    /// Whether content extends under a transparent title bar, or the window
+    /// has no system title bar at all.
     #[serde(default)]
     pub chrome: WindowChrome,
+    /// While true, keeps this window floating above regular windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_on_top: Option<Expr>,
+    /// Hide this window from the taskbar and window switchers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skip_taskbar: bool,
+    /// Dynamic window backdrop (`"default"`/`""`, `"solid"`, `"acrylic"`,
+    /// `"material"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<Expr>,
+    /// Dynamic window appearance (`"system"`/`""`, `"light"`, `"dark"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<Expr>,
+    /// Reactive window height in logical units (`height: <expr>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_height: Option<Expr>,
+    /// Automatically persist and restore window position and width.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub persist_frame: bool,
+    /// Seconds to wait after pointer leaves before `window.hovered` turns false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hover_leave_delay: Option<f64>,
+    /// Host window id this attached window anchors to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach_to: Option<String>,
+    /// Edge of the host window this attached window anchors to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach_edge: Option<AttachEdge>,
+    /// Gap in logical units between the host window and this attached window.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub attach_gap: f64,
+    /// Horizontal inset in logical units on both sides relative to the host window.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub attach_inset: f64,
+    /// Let pointer clicks pass through this window.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pass_through: bool,
+    /// Show this window without stealing foreground focus.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_activate: bool,
+    /// Reactive visibility of an attached window while its host is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<Expr>,
     /// While true, the window hides its title bar and toolbar (and on
     /// touch platforms the status bar), and the pointer once it rests.
     #[serde(default)]
@@ -738,6 +797,26 @@ pub enum WindowChrome {
     /// Content under a transparent title bar, the system window controls
     /// over it.
     Unified,
+    /// No system title bar or window buttons, keeping native corners and
+    /// shadow with background dragging.
+    Borderless,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowResizable {
+    #[default]
+    Both,
+    Horizontal,
+    Vertical,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachEdge {
+    Top,
+    Bottom,
 }
 
 /// The close check of a window. When `when` holds, closing waits for a
@@ -828,6 +907,10 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ComponentDef {
     pub name: String,
@@ -869,7 +952,7 @@ pub enum Binding {
         path: Vec<usize>,
         root: Type,
     },
-    /// UI state of the hosting window, such as `window.idle`.
+    /// UI state of the hosting window, such as `window.idle` or `window.hovered`.
     Window { field: String },
     /// Playback state of an application player, such as
     /// `players.preview.position`: one of [`PLAYER_FIELDS`], which the
@@ -2705,5 +2788,93 @@ mod tests {
         assert_eq!(cards_row.keyword("lazy"), Some("true"));
         assert!(lazy_row_items(cards_row).is_some());
         assert_eq!(mixed, mixed_before);
+    }
+
+    #[test]
+    fn window_def_borderless_and_attached_serde_defaults_and_roundtrip() {
+        let minimal_json = r#"{
+            "id": "main",
+            "title": { "key": "win.main", "translations": { "en": "Main" } },
+            "initial": "open",
+            "presentation": "auto",
+            "role": "standard",
+            "width": 640.0,
+            "height": 480.0,
+            "min_width": null,
+            "min_height": null,
+            "content": { "node": "element", "kind": "Spacer", "path": "0", "props": {}, "children": [], "action": null, "source": { "file": "", "line": 0, "column": 0 } },
+            "sessions": [],
+            "close": null
+        }"#;
+        let legacy: WindowDef = serde_json::from_str(minimal_json).expect("legacy WindowDef");
+        assert_eq!(legacy.chrome, WindowChrome::Standard);
+        assert_eq!(legacy.resizable, WindowResizable::Both);
+        assert_eq!(legacy.max_width, None);
+        assert_eq!(legacy.max_height, None);
+        assert_eq!(legacy.always_on_top, None);
+        assert!(!legacy.skip_taskbar);
+        assert_eq!(legacy.backdrop, None);
+        assert_eq!(legacy.appearance, None);
+        assert_eq!(legacy.dynamic_height, None);
+        assert!(!legacy.persist_frame);
+        assert_eq!(legacy.hover_leave_delay, None);
+        assert_eq!(legacy.attach_to, None);
+        assert_eq!(legacy.attach_edge, None);
+        assert_eq!(legacy.attach_gap, 0.0);
+        assert_eq!(legacy.attach_inset, 0.0);
+        assert!(!legacy.pass_through);
+        assert!(!legacy.no_activate);
+        assert_eq!(legacy.shown, None);
+
+        let mut modern = legacy.clone();
+        modern.chrome = WindowChrome::Borderless;
+        modern.resizable = WindowResizable::Horizontal;
+        modern.max_width = Some(900.0);
+        modern.max_height = Some(300.0);
+        modern.always_on_top = Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Bool(true),
+            },
+            ty: Type::Bool,
+        });
+        modern.skip_taskbar = true;
+        modern.backdrop = Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Text("acrylic".into()),
+            },
+            ty: Type::Text,
+        });
+        modern.appearance = Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Text("dark".into()),
+            },
+            ty: Type::Text,
+        });
+        modern.dynamic_height = Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Float(120.0),
+            },
+            ty: Type::Float,
+        });
+        modern.persist_frame = true;
+        modern.hover_leave_delay = Some(0.14);
+        modern.attach_to = Some("main".into());
+        modern.attach_edge = Some(AttachEdge::Top);
+        modern.attach_gap = 6.0;
+        modern.attach_inset = 12.0;
+        modern.pass_through = true;
+        modern.no_activate = true;
+        modern.shown = Some(Expr {
+            kind: ExprKind::Binding {
+                binding: Binding::Window {
+                    field: "hovered".into(),
+                },
+            },
+            ty: Type::Bool,
+        });
+
+        let encoded = serde_json::to_string(&modern).expect("serialize modern WindowDef");
+        let decoded: WindowDef = serde_json::from_str(&encoded).expect("deserialize modern");
+        assert_eq!(decoded, modern);
     }
 }

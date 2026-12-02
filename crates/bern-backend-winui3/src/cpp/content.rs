@@ -45,6 +45,10 @@ impl Generator<'_> {
                     "selectable",
                     (element.keyword("selectable") == Some("true")).then(|| "true".to_string()),
                 ),
+                (
+                    "effect",
+                    element.expr("effect").map(|effect| self.getter(effect))
+                ),
             ])
         ));
     }

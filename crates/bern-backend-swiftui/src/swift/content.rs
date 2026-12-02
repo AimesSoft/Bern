@@ -124,6 +124,9 @@ impl Generator<'_> {
         if ruby.is_some() {
             out.close("}");
         }
+        if let Some(effect) = element.expr("effect") {
+            out.line(format!(".bernTextEffect({})", self.expr(effect)));
+        }
     }
 
     /// The size the application gives a text style here: on tvOS, a

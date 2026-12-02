@@ -1767,7 +1767,7 @@ export function bindRubyText(node, content, ruby, markdown = false) {
   });
 }
 
-export function Text(p, ctx, { content, ruby, style, emphasis, color, fontSize, lines, lineHeight, markdown, bold, animate, selectable }) {
+export function Text(p, ctx, { content, ruby, style, emphasis, color, fontSize, lines, lineHeight, markdown, bold, animate, selectable, effect: textEffect }) {
   const node = el("p", { class: `bern-text bern-${STYLE_CLASS[style] ?? "body"} bern-emphasis-${emphasis ?? "primary"}${selectable ? " bern-selectable" : ""}` });
   textColor(node, color);
   bindRubyText(node, content, ruby, markdown);
@@ -1777,6 +1777,13 @@ export function Text(p, ctx, { content, ruby, style, emphasis, color, fontSize, 
   if (bold !== undefined) {
     if (animate) node.style.transition = `font-weight ${Array.isArray(animate) ? animate[0] : 0.3}s ease`;
     effect(() => node.classList.toggle("bern-bold", Boolean(readValue(bold))));
+  }
+  if (textEffect !== undefined) {
+    effect(() => {
+      const value = String(readValue(textEffect) ?? "").toLowerCase();
+      node.classList.toggle("bern-text-effect-shadow", value === "shadow");
+      node.classList.toggle("bern-text-effect-outline", value === "outline");
+    });
   }
   length(node, "lineHeight", lineHeight);
   if (lines !== undefined) {
@@ -6117,6 +6124,8 @@ class Win {
     this.allowsClose = false;
     /// `window.idle`: no input for the window's `idle_after` seconds.
     this.idle = cell(false);
+    /// `window.hovered`: pointer is currently inside the window.
+    this.hovered = cell(false);
     this.fullscreen = cell(false);
     document.addEventListener("fullscreenchange", () => {
       this.fullscreen.set(document.fullscreenElement?.dataset.bernWindowKind === this.spec.id);
@@ -6425,6 +6434,36 @@ class WindowManager {
       if (this.app.layouts) this.sizeWindow(win);
       kind.render(content, ctx);
       if (kind.idleAfter) hooks.idle?.(win, kind.idleAfter, () => kind.idleEnabled ? kind.idleEnabled(ctx) : true);
+      let hoverLeaveTimer = null;
+      const onPointerEnter = () => {
+        if (hoverLeaveTimer !== null) {
+          clearTimeout(hoverLeaveTimer);
+          hoverLeaveTimer = null;
+        }
+        win.hovered.set(true);
+      };
+      const onPointerLeave = () => {
+        const delayMs = Math.max(0, Number(kind.hoverLeaveDelay ?? 0) * 1000);
+        if (delayMs > 0) {
+          if (hoverLeaveTimer !== null) clearTimeout(hoverLeaveTimer);
+          hoverLeaveTimer = setTimeout(() => {
+            hoverLeaveTimer = null;
+            win.hovered.set(false);
+          }, delayMs);
+        } else {
+          win.hovered.set(false);
+        }
+      };
+      win.element.addEventListener("pointerenter", onPointerEnter);
+      win.element.addEventListener("pointerleave", onPointerLeave);
+      onCleanup(() => {
+        if (hoverLeaveTimer !== null) {
+          clearTimeout(hoverLeaveTimer);
+          hoverLeaveTimer = null;
+        }
+        win.element.removeEventListener("pointerenter", onPointerEnter);
+        win.element.removeEventListener("pointerleave", onPointerLeave);
+      });
       // Immersive: the page header and its toolbar hide, and the pointer
       // once the window is idle.
       if (kind.immersive) effect(() => win.element.classList.toggle("bern-immersive", kind.immersive(ctx) === true));

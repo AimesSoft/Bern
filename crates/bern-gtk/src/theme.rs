@@ -147,12 +147,22 @@ pub(crate) fn part_of(widget: &gtk::Widget) -> Option<bool> {
     let mut current = Some(widget.clone());
     while let Some(widget) = current {
         if widget.has_css_class("bern-appearance-window") {
+            if let Some(root) = widget.root() {
+                let root_widget: gtk::Widget = root.upcast();
+                if root_widget.has_css_class("bern-force-dark") {
+                    return Some(true);
+                }
+                if root_widget.has_css_class("bern-force-light") {
+                    return Some(false);
+                }
+            }
             return Some(is_dark());
         }
-        if widget.has_css_class("bern-appearance-dark") {
+        if widget.has_css_class("bern-appearance-dark") || widget.has_css_class("bern-force-dark") {
             return Some(true);
         }
-        if widget.has_css_class("bern-appearance-light") {
+        if widget.has_css_class("bern-appearance-light") || widget.has_css_class("bern-force-light")
+        {
             return Some(false);
         }
         current = widget.parent();
@@ -227,6 +237,11 @@ pub fn track() {
 
 fn bump() {
     TICK.with(crate::reactive::Version::bump);
+}
+
+/// Notify theme-tracking observers (e.g. after a per-window appearance flip).
+pub(crate) fn notify_changed() {
+    glib::idle_add_local_once(bump);
 }
 
 fn watch() {

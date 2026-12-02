@@ -677,6 +677,24 @@ button:disabled {
   margin: 0;
 }
 
+.bern-text-effect-shadow {
+  text-shadow:
+    0 1px 2px color-mix(in srgb, var(--bern-surface-canvas) 65%, transparent),
+    0 1px 4px rgb(0 0 0 / 0.28);
+}
+
+.bern-text-effect-outline {
+  text-shadow:
+    -1px -1px 0 var(--bern-surface-canvas),
+     0px -1px 0 var(--bern-surface-canvas),
+     1px -1px 0 var(--bern-surface-canvas),
+    -1px  0px 0 var(--bern-surface-canvas),
+     1px  0px 0 var(--bern-surface-canvas),
+    -1px  1px 0 var(--bern-surface-canvas),
+     0px  1px 0 var(--bern-surface-canvas),
+     1px  1px 0 var(--bern-surface-canvas);
+}
+
 .bern-text-clamp {
   display: -webkit-box;
   -webkit-box-orient: vertical;

@@ -1562,13 +1562,55 @@ inline Look Merged(StyleDef const& style, bool selected, bool hover, bool presse
     return look;
 }
 
+/// Concrete light/dark fallback colors for Windows 10 system XAML lightweight
+/// styling dictionaries. In system XAML (`!kWinUI`), `<StaticResource>` inside
+/// a standalone `XamlReader::Load` theme dictionary resolves immediately
+/// against the application's global theme instead of the element's
+/// `RequestedTheme`, which turns dark-window button icons black when the OS is
+/// light. Emitting per-theme `SolidColorBrush` colors keeps `Dark` and `Light`
+/// dictionaries strictly isolated.
+inline std::optional<winrt::Windows::UI::Color> SystemRoleColor(std::string_view role, bool dark) {
+    if (role == "text.primary" || role == "icon.primary" || role == "selection.foreground")
+        return dark ? winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0xFF, 0x00, 0x00, 0x00};
+    if (role == "text.secondary" || role == "icon.secondary")
+        return dark ? winrt::Windows::UI::Color{0xB8, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x99, 0x00, 0x00, 0x00};
+    if (role == "text.placeholder")
+        return dark ? winrt::Windows::UI::Color{0x8C, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x8C, 0x00, 0x00, 0x00};
+    if (role == "on_accent" || role == "on_error")
+        return winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF};
+    if (role == "control.border")
+        return dark ? winrt::Windows::UI::Color{0x44, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x33, 0x00, 0x00, 0x00};
+    if (role == "control.track")
+        return dark ? winrt::Windows::UI::Color{0x66, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x66, 0x00, 0x00, 0x00};
+    if (role == "control.thumb")
+        return winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF};
+    if (role == "fill.subtle" || role == "surface.panel")
+        return dark ? winrt::Windows::UI::Color{0x1E, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x14, 0x00, 0x00, 0x00};
+    if (role == "fill.strong")
+        return dark ? winrt::Windows::UI::Color{0x33, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x28, 0x00, 0x00, 0x00};
+    if (role == "surface.canvas")
+        return dark ? winrt::Windows::UI::Color{0xFF, 0x1F, 0x1F, 0x1F} : winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF};
+    if (role == "surface.raised")
+        return dark ? winrt::Windows::UI::Color{0xFF, 0x2B, 0x2B, 0x2B} : winrt::Windows::UI::Color{0xFF, 0xF2, 0xF2, 0xF2};
+    if (role == "disabled.foreground")
+        return dark ? winrt::Windows::UI::Color{0x5C, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x5C, 0x00, 0x00, 0x00};
+    if (role == "disabled.surface")
+        return dark ? winrt::Windows::UI::Color{0x14, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x14, 0x00, 0x00, 0x00};
+    if (role == "status.error")
+        return dark ? winrt::Windows::UI::Color{0xFF, 0xFF, 0x99, 0xA4} : winrt::Windows::UI::Color{0xFF, 0xC4, 0x2B, 0x1C};
+    return std::nullopt;
+}
+
 /// A theme dictionary entry for a lightweight styling resource.
 inline std::wstring BrushEntry(wchar_t const* key, Paint const& paint, bool dark) {
     if (paint.role && std::string_view(paint.role) == "transparent")
         return std::wstring(L"<SolidColorBrush x:Key=\"") + key + L"\" Color=\"#00000000\" />";
-    if (paint.role)
+    if (paint.role) {
+        if (auto color = SystemRoleColor(paint.role, dark))
+            return std::wstring(L"<SolidColorBrush x:Key=\"") + key + L"\" Color=\"" + Hex(*color) + L"\" />";
         if (auto resource = RoleKey(paint.role))
             return std::wstring(L"<StaticResource x:Key=\"") + key + L"\" ResourceKey=\"" + resource + L"\" />";
+    }
     uint32_t rgb = paint.fixed ? (dark ? paint.dark : paint.light) : 0;
     if (!paint.fixed)
         if (auto fallback = paint.role ? RoleFallback(paint.role) : std::nullopt) rgb = dark ? fallback->second : fallback->first;

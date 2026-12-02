@@ -494,6 +494,7 @@ fn window_catalog(
         _ => return None,
     };
     let mut windows = Vec::new();
+    let mut window_sources = Vec::new();
     for child in &root.children {
         let ir::Node::Element(window) = child else {
             continue;
@@ -601,7 +602,41 @@ fn window_catalog(
             .flat_map(ir::CloseCheck::exprs)
             .map(|expr| ("close check".to_string(), expr))
             .collect();
-        for name in ["immersive", "idle_enabled", "landscape"] {
+        let attach_to = match window.prop("attach_to") {
+            Some(ir::Prop::Window { id }) => Some(id.clone()),
+            _ => None,
+        };
+        let attach_edge = match window.keyword("attach_edge") {
+            Some("top") => Some(ir::AttachEdge::Top),
+            Some("bottom") => Some(ir::AttachEdge::Bottom),
+            _ => None,
+        };
+        if attach_to.is_some() && attach_edge.is_none() {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "window `{id}`: `attach_to:` requires `attach_edge:` (`top` or `bottom`)"
+                ))
+                .at(window.source.clone()),
+            );
+        }
+        if attach_edge.is_some() && attach_to.is_none() {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "window `{id}`: `attach_edge:` requires `attach_to:`"
+                ))
+                .at(window.source.clone()),
+            );
+        }
+        for name in [
+            "immersive",
+            "idle_enabled",
+            "landscape",
+            "always_on_top",
+            "backdrop",
+            "appearance",
+            "height",
+            "shown",
+        ] {
             if let Some(expr) = window.expr(name) {
                 reads.push((format!("`{name}`"), expr));
             }
@@ -639,6 +674,7 @@ fn window_catalog(
                 .at(window.source.clone()),
             );
         }
+        window_sources.push(window.source.clone());
         windows.push(ir::WindowDef {
             id,
             title,
@@ -650,18 +686,87 @@ fn window_catalog(
             height: window.number("height"),
             min_width: window.number("min_width"),
             min_height: window.number("min_height"),
+            max_width: window.number("max_width"),
+            max_height: window.number("max_height"),
+            resizable: match window.keyword("resizable") {
+                Some("horizontal") => ir::WindowResizable::Horizontal,
+                Some("vertical") => ir::WindowResizable::Vertical,
+                Some("none") => ir::WindowResizable::None,
+                _ => ir::WindowResizable::Both,
+            },
             content,
             sessions,
             close,
             chrome: match window.keyword("chrome") {
                 Some("unified") => ir::WindowChrome::Unified,
+                Some("borderless") => ir::WindowChrome::Borderless,
                 _ => ir::WindowChrome::Standard,
             },
+            always_on_top: window.expr("always_on_top").cloned(),
+            skip_taskbar: window.keyword("skip_taskbar") == Some("true"),
+            backdrop: window.expr("backdrop").cloned(),
+            appearance: window.expr("appearance").cloned(),
+            dynamic_height: window.expr("height").cloned(),
+            persist_frame: window.keyword("persist_frame") == Some("true"),
+            hover_leave_delay: window.number("hover_leave_delay"),
+            attach_to,
+            attach_edge,
+            attach_gap: window.number("attach_gap").unwrap_or(0.0),
+            attach_inset: window.number("attach_inset").unwrap_or(0.0),
+            pass_through: window.keyword("pass_through") == Some("true"),
+            no_activate: window.keyword("no_activate") == Some("true"),
+            shown: window.expr("shown").cloned(),
             immersive: window.expr("immersive").cloned(),
             idle_after: window.number("idle_after"),
             idle_enabled: window.expr("idle_enabled").cloned(),
             landscape: window.expr("landscape").cloned(),
         });
+    }
+    if windows
+        .iter()
+        .find(|window| window.id == primary)
+        .is_some_and(|window| window.attach_to.is_some())
+    {
+        diagnostics.push(
+            Diagnostic::error("the primary window cannot have `attach_to:`")
+                .at(root.source.clone()),
+        );
+    }
+    for (window, source) in windows.iter().zip(&window_sources) {
+        let Some(host_id) = &window.attach_to else {
+            continue;
+        };
+        if host_id == &window.id {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "window `{}`: `attach_to:` cannot refer to itself",
+                    window.id
+                ))
+                .at(source.clone()),
+            );
+            continue;
+        }
+        match windows.iter().find(|other| &other.id == host_id) {
+            None => {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "window `{}`: `attach_to:` names `{host_id}`, which is not declared in the WindowSet",
+                        window.id
+                    ))
+                    .at(source.clone()),
+                );
+            }
+            Some(host) if host.attach_to.is_some() => {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "window `{}`: `attach_to:` target `{host_id}` is itself an attached window; attach to a non-attached window",
+                        window.id
+                    ))
+                    .at(source.clone()),
+                );
+            }
+            Some(_) => {}
+        }
     }
     if windows
         .iter()

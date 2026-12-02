@@ -141,6 +141,8 @@ pub(crate) struct Win {
     pub(crate) ghosts: gtk::Fixed,
     /// `window.idle`: no input for `idle_after` seconds.
     idle: Cell<bool>,
+    /// `window.hovered`: pointer is inside this window (with optional leave delay).
+    hovered: Cell<bool>,
     fullscreen: Cell<bool>,
     /// Direct touchscreen capability, not a touchpad or a layout breakpoint.
     touch: Cell<bool>,
@@ -167,6 +169,15 @@ pub(crate) struct Win {
     /// modal stands above it.
     pub(crate) below: gtk::Widget,
     immersive: Cell<bool>,
+    /// Target clamped width/height for dynamic sizing and bounds enforcement.
+    target_width: StdCell<Option<i32>>,
+    target_height: StdCell<Option<i32>>,
+    /// Latest `always_on_top` value for re-application on map/realize under X11.
+    always_on_top: StdCell<Option<bool>>,
+    /// Debounced timer for persisting window width (`persist_frame`).
+    persist_timer: RefCell<Option<glib::SourceId>>,
+    /// Coalesces pending `set_default_size` applications.
+    size_apply_queued: StdCell<bool>,
     /// Toolbar views whose top bars follow `chrome` and `immersive`.
     views: RefCell<Vec<glib::WeakRef<adw::ToolbarView>>>,
     shortcuts: RefCell<Vec<Shortcut>>,
@@ -567,6 +578,7 @@ impl Win {
             "fullscreen" => Value::Bool(self.fullscreen.get()),
             "touch" => Value::Bool(self.touch.get()),
             "idle" => Value::Bool(self.idle.get()),
+            "hovered" => Value::Bool(self.hovered.get()),
             "short" => Value::Bool(self.short.get()),
             "tv" => Value::Bool(false),
             "low_ram" => Value::Bool(false),
@@ -825,7 +837,61 @@ impl Win {
     }
 
     fn resizable(&self) -> bool {
-        self.window.is_resizable()
+        self.window.is_resizable() && self.def().resizable != crate::WindowResizable::None
+    }
+
+    fn schedule_apply_size(self: &Rc<Self>) {
+        if self.size_apply_queued.replace(true) {
+            return;
+        }
+        let win = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(win) = win.upgrade() else { return };
+            win.size_apply_queued.set(false);
+            if win.closed.get() {
+                return;
+            }
+            let def = win.def();
+            let raw_w = win
+                .target_width
+                .get()
+                .or_else(|| {
+                    let w = win.window.width();
+                    (w > 0).then_some(w)
+                })
+                .or_else(|| def.width.map(|w| w.round() as i32));
+            let w = raw_w
+                .map(|v| clamp_dimension(f64::from(v), def.min_width, def.max_width).round() as i32)
+                .unwrap_or(-1);
+            let h = win
+                .target_height
+                .get()
+                .or_else(|| {
+                    let h = win.window.height();
+                    (h > 0).then_some(h)
+                })
+                .or_else(|| def.height.map(|h| h.round() as i32))
+                .unwrap_or(-1);
+            win.window.set_default_size(w, h);
+        });
+    }
+
+    fn schedule_persist_width(self: &Rc<Self>, width: f64) {
+        if !self.def().persist_frame || !width.is_finite() || width <= 0.0 {
+            return;
+        }
+        if let Some(source) = self.persist_timer.borrow_mut().take() {
+            source.remove();
+        }
+        let win = Rc::downgrade(self);
+        *self.persist_timer.borrow_mut() = Some(glib::timeout_add_local_once(
+            Duration::from_millis(250),
+            move || {
+                let Some(win) = win.upgrade() else { return };
+                win.persist_timer.borrow_mut().take();
+                save_persisted_width(host().def.bundle_id, win.def(), width);
+            },
+        ));
     }
 
     pub(crate) fn facts(&self) -> Facts {
@@ -1202,9 +1268,701 @@ fn decode_instance(bytes: &[u8]) -> Result<Instance, Failure> {
 
 /// Whether a window kind mounts the `WindowSet`'s `MenuBar`. Only the primary
 /// standard window carries the window-hosted menu bar; secondary, dialog,
-/// utility, and settings windows do not.
+/// utility, settings, borderless, and attached windows do not.
 fn window_has_menu_bar(app: &crate::AppDef, def: &crate::WindowDef) -> bool {
-    app.menu_bar.is_some() && def.id == app.primary && !def.dialog && !def.utility && !def.settings
+    app.menu_bar.is_some()
+        && def.id == app.primary
+        && !def.dialog
+        && !def.utility
+        && !def.settings
+        && !def.borderless
+        && def.attach_to.is_none()
+}
+
+fn clamp_dimension(value: f64, min: Option<f64>, max: Option<f64>) -> f64 {
+    let mut clamped = if value.is_finite() { value } else { 1.0 };
+    if let Some(min) = min.filter(|v| v.is_finite()) {
+        clamped = clamped.max(min);
+    }
+    if let Some(max) = max.filter(|v| v.is_finite()) {
+        clamped = clamped.min(max);
+    }
+    clamped.max(1.0)
+}
+
+fn state_base_dir() -> std::path::PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        return std::path::PathBuf::from(dir);
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return std::path::PathBuf::from(home).join(".local/state");
+    }
+    glib::user_data_dir()
+}
+
+fn frame_store_path(bundle_id: &str) -> std::path::PathBuf {
+    let safe_id: String = bundle_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let folder = if safe_id.is_empty() {
+        "app".to_string()
+    } else {
+        safe_id
+    };
+    state_base_dir()
+        .join("bern")
+        .join(folder)
+        .join("window-frames.json")
+}
+
+fn load_persisted_width_from(
+    path: &std::path::Path,
+    window_id: &str,
+    min_width: Option<f64>,
+    max_width: Option<f64>,
+) -> Option<f64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).ok()?;
+    let width = map.get(window_id)?.get("width")?.as_f64()?;
+    if !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    Some(clamp_dimension(width, min_width, max_width))
+}
+
+fn save_persisted_width_to(
+    path: &std::path::Path,
+    window_id: &str,
+    width: f64,
+    min_width: Option<f64>,
+    max_width: Option<f64>,
+) {
+    if !width.is_finite() || width <= 0.0 {
+        return;
+    }
+    let clamped = clamp_dimension(width, min_width, max_width).round();
+    let mut map: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let mut entry = serde_json::Map::new();
+    entry.insert("width".into(), serde_json::Value::from(clamped));
+    map.insert(window_id.to_string(), serde_json::Value::Object(entry));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(&serde_json::Value::Object(map)) {
+        let _ = std::fs::write(path, serialized);
+    }
+}
+
+fn load_persisted_width(bundle_id: &str, def: &crate::WindowDef) -> Option<f64> {
+    let path = frame_store_path(bundle_id);
+    load_persisted_width_from(&path, def.id, def.min_width, def.max_width)
+}
+
+fn save_persisted_width(bundle_id: &str, def: &crate::WindowDef, width: f64) {
+    let path = frame_store_path(bundle_id);
+    save_persisted_width_to(&path, def.id, width, def.min_width, def.max_width);
+}
+
+fn apply_backdrop_class(widget: &impl IsA<gtk::Widget>, value: &str) {
+    widget.remove_css_class("bern-backdrop-default");
+    widget.remove_css_class("bern-backdrop-acrylic");
+    widget.remove_css_class("bern-backdrop-solid");
+    match value {
+        "acrylic" | "material" => widget.add_css_class("bern-backdrop-acrylic"),
+        "solid" => widget.add_css_class("bern-backdrop-solid"),
+        _ => widget.add_css_class("bern-backdrop-default"),
+    }
+}
+
+fn apply_appearance_class(widget: &impl IsA<gtk::Widget>, value: &str) {
+    widget.remove_css_class("bern-force-dark");
+    widget.remove_css_class("bern-force-light");
+    widget.remove_css_class("bern-appearance-dark");
+    widget.remove_css_class("bern-appearance-light");
+    match value {
+        "dark" => {
+            crate::theme::use_part(true);
+            widget.add_css_class("bern-force-dark");
+            widget.add_css_class("bern-appearance-dark");
+        }
+        "light" => {
+            crate::theme::use_part(false);
+            widget.add_css_class("bern-force-light");
+            widget.add_css_class("bern-appearance-light");
+        }
+        _ => {}
+    }
+    crate::theme::notify_changed();
+}
+
+const RESIZE_EDGE_PX: f64 = 6.0;
+
+fn resize_edge(
+    resizable: crate::WindowResizable,
+    borderless: bool,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Option<gtk::gdk::SurfaceEdge> {
+    use crate::WindowResizable;
+    use gtk::gdk::SurfaceEdge;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let left = x <= RESIZE_EDGE_PX;
+    let right = x >= (width - RESIZE_EDGE_PX).max(0.0);
+    let top = y <= RESIZE_EDGE_PX;
+    let bottom = y >= (height - RESIZE_EDGE_PX).max(0.0);
+    match resizable {
+        WindowResizable::None => None,
+        WindowResizable::Horizontal => {
+            if left {
+                Some(SurfaceEdge::West)
+            } else if right {
+                Some(SurfaceEdge::East)
+            } else {
+                None
+            }
+        }
+        WindowResizable::Vertical => {
+            if top {
+                Some(SurfaceEdge::North)
+            } else if bottom {
+                Some(SurfaceEdge::South)
+            } else {
+                None
+            }
+        }
+        WindowResizable::Both if borderless => match (left, right, top, bottom) {
+            (true, _, true, _) => Some(SurfaceEdge::NorthWest),
+            (_, true, true, _) => Some(SurfaceEdge::NorthEast),
+            (true, _, _, true) => Some(SurfaceEdge::SouthWest),
+            (_, true, _, true) => Some(SurfaceEdge::SouthEast),
+            (true, _, _, _) => Some(SurfaceEdge::West),
+            (_, true, _, _) => Some(SurfaceEdge::East),
+            (_, _, true, _) => Some(SurfaceEdge::North),
+            (_, _, _, true) => Some(SurfaceEdge::South),
+            _ => None,
+        },
+        WindowResizable::Both => None,
+    }
+}
+
+fn resize_cursor_name(edge: gtk::gdk::SurfaceEdge) -> &'static str {
+    use gtk::gdk::SurfaceEdge;
+    match edge {
+        SurfaceEdge::West | SurfaceEdge::East => "ew-resize",
+        SurfaceEdge::North | SurfaceEdge::South => "ns-resize",
+        SurfaceEdge::NorthWest | SurfaceEdge::SouthEast => "nwse-resize",
+        SurfaceEdge::NorthEast | SurfaceEdge::SouthWest => "nesw-resize",
+        _ => "default",
+    }
+}
+
+/// Whether `widget` (or one of its ancestors inside the window) is an
+/// interactive control that must not start a borderless background drag.
+fn is_interactive_widget(widget: &gtk::Widget) -> bool {
+    let mut current = Some(widget.clone());
+    while let Some(w) = current {
+        if w.is::<gtk::Window>() {
+            break;
+        }
+        if w.is::<gtk::Button>()
+            || w.is::<gtk::MenuButton>()
+            || w.is::<gtk::Switch>()
+            || w.is::<gtk::CheckButton>()
+            || w.is::<gtk::Scale>()
+            || w.is::<gtk::SpinButton>()
+            || w.is::<gtk::DropDown>()
+            || w.is::<gtk::Editable>()
+            || w.is::<gtk::TextView>()
+            || w.is::<gtk::Scrollbar>()
+            || w.is::<gtk::ScrolledWindow>()
+            || w.is::<gtk::ListBox>()
+            || w.is::<gtk::ListBoxRow>()
+            || w.is::<gtk::ListView>()
+            || w.is::<gtk::GridView>()
+            || w.is::<gtk::Popover>()
+            || w.is::<adw::ActionRow>()
+            || w.is::<adw::SwitchRow>()
+            || w.is::<adw::ComboRow>()
+            || w.is::<adw::EntryRow>()
+            || w.has_css_class("bern-content-button")
+            || w.has_css_class("bern-control-group")
+        {
+            return true;
+        }
+        if let Some(label) = w.downcast_ref::<gtk::Label>()
+            && label.is_selectable()
+        {
+            return true;
+        }
+        current = w.parent();
+    }
+    false
+}
+
+/// Best-effort EWMH `_NET_WM_STATE` (`ABOVE`, `SKIP_TASKBAR`, `SKIP_PAGER`)
+/// on X11 via runtime symbol lookup without link-time X11 dependencies;
+/// degrades gracefully to a no-op on Wayland or non-X11 displays.
+#[cfg(unix)]
+fn apply_x11_wm_state(
+    window: &adw::ApplicationWindow,
+    always_on_top: Option<bool>,
+    skip_taskbar: bool,
+) {
+    if always_on_top.is_none() && !skip_taskbar {
+        return;
+    }
+    let display = gtk::prelude::WidgetExt::display(window);
+    if !display.type_().name().contains("X11") {
+        return;
+    }
+    let Some(surface) = window.surface() else {
+        return;
+    };
+    if !surface.type_().name().contains("X11") {
+        return;
+    }
+
+    type GetXDisplay = unsafe extern "C" fn(*mut libc::c_void) -> *mut libc::c_void;
+    type GetXid = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_ulong;
+    type XInternAtomFn =
+        unsafe extern "C" fn(*mut libc::c_void, *const libc::c_char, libc::c_int) -> libc::c_ulong;
+    type XDefaultRootWindowFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_ulong;
+    type XSendEventFn = unsafe extern "C" fn(
+        *mut libc::c_void,
+        libc::c_ulong,
+        libc::c_int,
+        libc::c_long,
+        *mut libc::c_void,
+    ) -> libc::c_int;
+    type XFlushFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct XClientMessageEvent {
+        type_: libc::c_int,
+        serial: libc::c_ulong,
+        send_event: libc::c_int,
+        display: *mut libc::c_void,
+        window: libc::c_ulong,
+        message_type: libc::c_ulong,
+        format: libc::c_int,
+        data: [libc::c_long; 5],
+    }
+
+    #[repr(C)]
+    union XEvent {
+        client: XClientMessageEvent,
+        _pad: [libc::c_long; 24],
+    }
+
+    unsafe fn sym(name: &std::ffi::CStr) -> Option<*mut libc::c_void> {
+        let ptr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+        (!ptr.is_null()).then_some(ptr)
+    }
+
+    // SAFETY: Symbols are resolved from already-loaded GTK4 / Xlib libraries in
+    // this process only when both display and surface are GdkX11 objects.
+    unsafe {
+        let (
+            Some(get_xdisplay_ptr),
+            Some(get_xid_ptr),
+            Some(intern_atom_ptr),
+            Some(default_root_ptr),
+            Some(send_event_ptr),
+            Some(flush_ptr),
+        ) = (
+            sym(c"gdk_x11_display_get_xdisplay"),
+            sym(c"gdk_x11_surface_get_xid"),
+            sym(c"XInternAtom"),
+            sym(c"XDefaultRootWindow"),
+            sym(c"XSendEvent"),
+            sym(c"XFlush"),
+        )
+        else {
+            return;
+        };
+
+        let get_xdisplay = std::mem::transmute::<*mut libc::c_void, GetXDisplay>(get_xdisplay_ptr);
+        let get_xid = std::mem::transmute::<*mut libc::c_void, GetXid>(get_xid_ptr);
+        let x_intern_atom =
+            std::mem::transmute::<*mut libc::c_void, XInternAtomFn>(intern_atom_ptr);
+        let x_default_root =
+            std::mem::transmute::<*mut libc::c_void, XDefaultRootWindowFn>(default_root_ptr);
+        let x_send_event = std::mem::transmute::<*mut libc::c_void, XSendEventFn>(send_event_ptr);
+        let x_flush = std::mem::transmute::<*mut libc::c_void, XFlushFn>(flush_ptr);
+
+        let xdisplay = get_xdisplay(display.as_ptr().cast());
+        let xid = get_xid(surface.as_ptr().cast());
+        if xdisplay.is_null() || xid == 0 {
+            return;
+        }
+        let wm_state = x_intern_atom(xdisplay, c"_NET_WM_STATE".as_ptr(), 0);
+        if wm_state == 0 {
+            return;
+        }
+        let root = x_default_root(xdisplay);
+        const CLIENT_MESSAGE: libc::c_int = 33;
+        const SUBSTRUCTURE_NOTIFY_MASK: libc::c_long = 1 << 19;
+        const SUBSTRUCTURE_REDIRECT_MASK: libc::c_long = 1 << 20;
+        let mask = SUBSTRUCTURE_REDIRECT_MASK | SUBSTRUCTURE_NOTIFY_MASK;
+
+        let send_state = |action: libc::c_long, atom1: libc::c_ulong, atom2: libc::c_ulong| {
+            if atom1 == 0 {
+                return;
+            }
+            let mut event = XEvent { _pad: [0; 24] };
+            event.client = XClientMessageEvent {
+                type_: CLIENT_MESSAGE,
+                serial: 0,
+                send_event: 1,
+                display: xdisplay,
+                window: xid,
+                message_type: wm_state,
+                format: 32,
+                data: [action, atom1 as libc::c_long, atom2 as libc::c_long, 1, 0],
+            };
+            x_send_event(
+                xdisplay,
+                root,
+                0,
+                mask,
+                std::ptr::from_mut(&mut event).cast(),
+            );
+        };
+
+        if let Some(above) = always_on_top {
+            let atom = x_intern_atom(xdisplay, c"_NET_WM_STATE_ABOVE".as_ptr(), 0);
+            send_state(if above { 1 } else { 0 }, atom, 0);
+        }
+        if skip_taskbar {
+            let taskbar = x_intern_atom(xdisplay, c"_NET_WM_STATE_SKIP_TASKBAR".as_ptr(), 0);
+            let pager = x_intern_atom(xdisplay, c"_NET_WM_STATE_SKIP_PAGER".as_ptr(), 0);
+            send_state(1, taskbar, pager);
+        }
+        x_flush(xdisplay);
+    }
+}
+
+#[cfg(not(unix))]
+fn apply_x11_wm_state(
+    _window: &adw::ApplicationWindow,
+    _always_on_top: Option<bool>,
+    _skip_taskbar: bool,
+) {
+}
+
+fn watch_hover(win: &Rc<Win>, leave_delay: Option<f64>) {
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let motion = gtk::EventControllerMotion::new();
+    motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+
+    let enter_win = Rc::downgrade(win);
+    let enter_timer = Rc::clone(&timer);
+    motion.connect_enter(move |_, _, _| {
+        if let Some(source) = enter_timer.borrow_mut().take() {
+            source.remove();
+        }
+        if let Some(win) = enter_win.upgrade()
+            && !win.hovered.peek()
+        {
+            win.hovered.set(true);
+        }
+    });
+
+    let move_win = Rc::downgrade(win);
+    let move_timer = Rc::clone(&timer);
+    motion.connect_motion(move |_, _, _| {
+        if let Some(source) = move_timer.borrow_mut().take() {
+            source.remove();
+        }
+        if let Some(win) = move_win.upgrade()
+            && !win.hovered.peek()
+        {
+            win.hovered.set(true);
+        }
+    });
+
+    let leave_win = Rc::downgrade(win);
+    let leave_timer = Rc::clone(&timer);
+    let delay = leave_delay.filter(|d| d.is_finite() && *d > 0.0);
+    motion.connect_leave(move |_| {
+        if let Some(source) = leave_timer.borrow_mut().take() {
+            source.remove();
+        }
+        if let Some(seconds) = delay {
+            let win_ref = leave_win.clone();
+            let done = Rc::clone(&leave_timer);
+            *leave_timer.borrow_mut() = Some(glib::timeout_add_local_once(
+                Duration::from_secs_f64(seconds),
+                move || {
+                    done.borrow_mut().take();
+                    if let Some(win) = win_ref.upgrade() {
+                        let popover_open =
+                            !crate::features::open_popovers(win.window.upcast_ref()).is_empty();
+                        if !popover_open && win.hovered.peek() {
+                            win.hovered.set(false);
+                        }
+                    }
+                },
+            ));
+        } else if let Some(win) = leave_win.upgrade() {
+            let popover_open = !crate::features::open_popovers(win.window.upcast_ref()).is_empty();
+            if !popover_open && win.hovered.peek() {
+                win.hovered.set(false);
+            }
+        }
+    });
+
+    win.window.add_controller(motion);
+    let ended = Rc::clone(&timer);
+    win.scope.on_dispose(move || {
+        if let Some(source) = ended.borrow_mut().take() {
+            source.remove();
+        }
+    });
+}
+
+fn install_borderless_interactions(win: &Rc<Win>) {
+    let def = win.def();
+    let needs_edge_resize = def.borderless && def.resizable != crate::WindowResizable::None
+        || matches!(
+            def.resizable,
+            crate::WindowResizable::Horizontal | crate::WindowResizable::Vertical
+        );
+    if !def.borderless && !needs_edge_resize {
+        return;
+    }
+
+    if needs_edge_resize {
+        let resizable = def.resizable;
+        let borderless = def.borderless;
+        let cursor_motion = gtk::EventControllerMotion::new();
+        cursor_motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let win_move = Rc::downgrade(win);
+        cursor_motion.connect_motion(move |_, x, y| {
+            let Some(win) = win_move.upgrade() else {
+                return;
+            };
+            if win.immersive.peek() && win.idle.peek() {
+                return;
+            }
+            let edge = resize_edge(
+                resizable,
+                borderless,
+                x,
+                y,
+                f64::from(win.window.width()),
+                f64::from(win.window.height()),
+            );
+            win.window
+                .set_cursor_from_name(edge.map(resize_cursor_name));
+        });
+        let win_leave = Rc::downgrade(win);
+        cursor_motion.connect_leave(move |_| {
+            let Some(win) = win_leave.upgrade() else {
+                return;
+            };
+            if !(win.immersive.peek() && win.idle.peek()) {
+                win.window.set_cursor_from_name(None);
+            }
+        });
+        win.window.add_controller(cursor_motion);
+
+        let resize_click = gtk::GestureClick::new();
+        resize_click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        resize_click.set_button(gtk::gdk::BUTTON_PRIMARY);
+        let win_resize = Rc::downgrade(win);
+        resize_click.connect_pressed(move |gesture, _, x, y| {
+            let Some(win) = win_resize.upgrade() else {
+                return;
+            };
+            let Some(edge) = resize_edge(
+                resizable,
+                borderless,
+                x,
+                y,
+                f64::from(win.window.width()),
+                f64::from(win.window.height()),
+            ) else {
+                return;
+            };
+            let Some(surface) = win.window.surface() else {
+                return;
+            };
+            let Ok(toplevel) = surface.downcast::<gtk::gdk::Toplevel>() else {
+                return;
+            };
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            toplevel.begin_resize(
+                edge,
+                gesture.device().as_ref(),
+                gesture.current_button() as i32,
+                x,
+                y,
+                gesture.current_event_time(),
+            );
+        });
+        win.window.add_controller(resize_click);
+    }
+
+    if def.borderless {
+        let resizable = def.resizable;
+        let drag_click = gtk::GestureClick::new();
+        drag_click.set_button(gtk::gdk::BUTTON_PRIMARY);
+        let win_drag = Rc::downgrade(win);
+        drag_click.connect_pressed(move |gesture, _, x, y| {
+            let Some(win) = win_drag.upgrade() else {
+                return;
+            };
+            if resize_edge(
+                resizable,
+                true,
+                x,
+                y,
+                f64::from(win.window.width()),
+                f64::from(win.window.height()),
+            )
+            .is_some()
+            {
+                return;
+            }
+            if let Some(picked) = win.window.pick(x, y, gtk::PickFlags::DEFAULT)
+                && is_interactive_widget(&picked)
+            {
+                return;
+            }
+            let Some(surface) = win.window.surface() else {
+                return;
+            };
+            let Ok(toplevel) = surface.downcast::<gtk::gdk::Toplevel>() else {
+                return;
+            };
+            if let Some(device) = gesture.device() {
+                toplevel.begin_move(
+                    &device,
+                    gesture.current_button() as i32,
+                    x,
+                    y,
+                    gesture.current_event_time(),
+                );
+            }
+        });
+        win.window.add_controller(drag_click);
+    }
+}
+
+fn mount_attached_windows(win: &Rc<Win>, edge: crate::AttachEdge, container: &gtk::Box) {
+    let host_id = win.def().id;
+    let attached_defs: Vec<&'static crate::WindowDef> = host()
+        .def
+        .windows
+        .iter()
+        .filter(|w| w.attach_to == Some(host_id) && w.attach_edge == Some(edge))
+        .collect();
+    for attached in attached_defs {
+        let revealer = gtk::Revealer::new();
+        revealer.set_transition_duration(160);
+        revealer.set_transition_type(match edge {
+            crate::AttachEdge::Top => gtk::RevealerTransitionType::SlideUp,
+            crate::AttachEdge::Bottom => gtk::RevealerTransitionType::SlideDown,
+        });
+        revealer.set_hexpand(true);
+        revealer.set_vexpand(false);
+        revealer.add_css_class("bern-attached-revealer");
+
+        let slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        slot.add_css_class("bern-attached-bar");
+        slot.set_overflow(gtk::Overflow::Hidden);
+        slot.set_hexpand(true);
+        slot.set_vexpand(false);
+        let gap = attached.attach_gap.round().max(0.0) as i32;
+        let inset = attached.attach_inset.round().max(0.0) as i32;
+        slot.set_margin_start(inset);
+        slot.set_margin_end(inset);
+        match edge {
+            crate::AttachEdge::Top => slot.set_margin_bottom(gap),
+            crate::AttachEdge::Bottom => slot.set_margin_top(gap),
+        }
+        if attached.pass_through {
+            slot.set_can_target(false);
+        }
+        if attached.no_activate {
+            slot.set_can_focus(false);
+        }
+        if let Some(h) = attached.height {
+            let clamped =
+                clamp_dimension(h, attached.min_height, attached.max_height).round() as i32;
+            slot.set_size_request(-1, clamped);
+        } else if let Some(min_h) = attached.min_height {
+            slot.set_size_request(-1, min_h.round().max(1.0) as i32);
+        }
+
+        let attached_ctx = Ctx::for_attached(Rc::clone(win), attached.id);
+        if let Some(backdrop) = attached.backdrop {
+            let at = attached_ctx.clone();
+            let styled = slot.clone();
+            effect(move || apply_backdrop_class(&styled, &backdrop(&at)));
+        }
+        if let Some(appearance) = attached.appearance {
+            let at = attached_ctx.clone();
+            let styled = slot.clone();
+            effect(move || apply_appearance_class(&styled, &appearance(&at)));
+        }
+        if let Some(dynamic_height) = attached.dynamic_height {
+            let at = attached_ctx.clone();
+            let sized = slot.clone();
+            let (min_h, max_h) = (attached.min_height, attached.max_height);
+            let win_resize = Rc::downgrade(win);
+            effect(move || {
+                let h = clamp_dimension(dynamic_height(&at), min_h, max_h).round() as i32;
+                sized.set_size_request(-1, h);
+                if let Some(win) = win_resize.upgrade() {
+                    win.schedule_apply_size();
+                }
+            });
+        }
+        (attached.render)(&Parent::of_window(&slot), &attached_ctx);
+        revealer.set_child(Some(&slot));
+
+        if let Some(shown_fn) = attached.shown {
+            let at = attached_ctx.clone();
+            let rev = revealer.clone();
+            let win_resize = Rc::downgrade(win);
+            effect(move || {
+                let visible = shown_fn(&at);
+                rev.set_reveal_child(visible);
+                if !visible && let Some(win) = win_resize.upgrade() {
+                    win.schedule_apply_size();
+                }
+            });
+            let win_settled = Rc::downgrade(win);
+            revealer.connect_child_revealed_notify(move |rev| {
+                if !rev.is_child_revealed()
+                    && !rev.reveals_child()
+                    && let Some(win) = win_settled.upgrade()
+                {
+                    win.schedule_apply_size();
+                }
+            });
+        } else {
+            revealer.set_reveal_child(true);
+        }
+        container.append(&revealer);
+    }
 }
 
 /// Open a window of `kind`, or show the one already open. Returns the
@@ -1217,6 +1975,12 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         .iter()
         .position(|window| window.id == kind_id)
         .ok_or_else(|| Failure::new("target_not_found", format!("no window kind `{kind_id}`")))?;
+    let def = &host.def.windows[kind];
+    // Attached windows live inside their host window's revealer slots, never
+    // as standalone windows, and never count toward active window exit checks.
+    if def.attach_to.is_some() {
+        return Ok(String::new());
+    }
     if let Some(existing) = instance_of(kind) {
         existing.window.present();
         return Ok(existing.id.clone());
@@ -1225,7 +1989,6 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
     // SAFETY: the handle is live while the application runs.
     let bytes = take(unsafe { bern_ffi::bern_window_opened(host.app(), kind as u32) });
     let (generation, id, cells) = decode_instance(&bytes)?;
-    let def = &host.def.windows[kind];
 
     let window = adw::ApplicationWindow::new(&application);
     let initial_language = gtk::pango::Language::from_string(&crate::text::peek_language());
@@ -1235,21 +1998,60 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
             crate::pictures::try_again();
         }
     });
-    let width = def.width.map(|width| width as i32).unwrap_or(-1);
-    let height = def.height.map(|height| height as i32).unwrap_or(-1);
+    let initial_width = if def.persist_frame {
+        load_persisted_width(host.def.bundle_id, def).or(def.width)
+    } else {
+        def.width
+    }
+    .map(|w| clamp_dimension(w, def.min_width, def.max_width));
+    let initial_height = def
+        .height
+        .map(|h| clamp_dimension(h, def.min_height, def.max_height));
+    let width = initial_width
+        .map(|width| width.round() as i32)
+        .unwrap_or(-1);
+    let height = initial_height
+        .map(|height| height.round() as i32)
+        .unwrap_or(-1);
     window.set_default_size(width, height);
     // libadwaita's breakpoints need a minimum size; without one declared,
-    // the smallest size GNOME's own applications take.
+    // borderless windows take a compact floor while standard windows use the
+    // smallest size GNOME's own applications take.
     window.set_size_request(
         def.min_width
-            .map(|width| width as i32)
-            .unwrap_or(if def.utility { 260 } else { 360 }),
+            .map(|width| width.round() as i32)
+            .unwrap_or(if def.borderless {
+                120
+            } else if def.utility {
+                260
+            } else {
+                360
+            }),
         def.min_height
-            .map(|height| height as i32)
-            .unwrap_or(if def.utility { 200 } else { 294 }),
+            .map(|height| height.round() as i32)
+            .unwrap_or(if def.borderless {
+                32
+            } else if def.utility {
+                200
+            } else {
+                294
+            }),
     );
-    if def.utility && def.min_width.is_none() && def.min_height.is_none() {
-        window.set_resizable(false);
+    let allow_resize = match def.resizable {
+        crate::WindowResizable::None => false,
+        crate::WindowResizable::Horizontal | crate::WindowResizable::Vertical => true,
+        crate::WindowResizable::Both => {
+            !(def.utility
+                && def.min_width.is_none()
+                && def.min_height.is_none()
+                && def.max_width.is_none()
+                && def.max_height.is_none())
+        }
+    };
+    window.set_resizable(allow_resize);
+    if def.borderless {
+        window.set_decorated(false);
+        window.add_css_class("bern-borderless");
     }
     if def.dialog {
         // A dialog shows over the primary window and blocks it.
@@ -1271,7 +2073,8 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
     // Until the window is laid out, `window.compact` and its siblings
     // follow the size it opens at, so its first content is already built
     // for that size.
-    let (opening_width, opening_height) = opening_size((def.width, def.height), &monitor_sizes());
+    let (opening_width, opening_height) =
+        opening_size((initial_width, initial_height), &monitor_sizes());
     let compact = host.def.compact_below.unwrap_or(0.0);
     let ghosts = gtk::Fixed::new();
     ghosts.set_can_target(false);
@@ -1304,6 +2107,7 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         closed: StdCell::new(false),
         ghosts,
         idle: Cell::new(false),
+        hovered: Cell::new(false),
         fullscreen: Cell::new(window.is_fullscreen()),
         touch: Cell::new(has_touch(&gtk::prelude::WidgetExt::display(&window))),
         idle_enabled: StdCell::new(true),
@@ -1316,6 +2120,11 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         overlay: overlay.clone(),
         below: toasts.clone().upcast(),
         immersive: Cell::new(false),
+        target_width: StdCell::new((width > 0).then_some(width)),
+        target_height: StdCell::new((height > 0).then_some(height)),
+        always_on_top: StdCell::new(None),
+        persist_timer: RefCell::new(None),
+        size_apply_queued: StdCell::new(false),
         views: RefCell::new(Vec::new()),
         shortcuts: RefCell::new(Vec::new()),
         next_shortcut: StdCell::new(1),
@@ -1323,11 +2132,17 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         recorder: RefCell::new(None),
     });
     watch_touch(&win);
+    watch_hover(&win, def.hover_leave_delay);
+    install_borderless_interactions(&win);
     MANAGER.with(|manager| manager.windows.borrow_mut().push(Rc::clone(&win)));
 
+    let has_attached = host
+        .def
+        .windows
+        .iter()
+        .any(|candidate| candidate.attach_to == Some(def.id));
     let page = Page::new();
     let title_key = def.title;
-    let view = adw::ToolbarView::new();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.set_vexpand(true);
     // A probe with no height measures the window's width for its size.
@@ -1344,24 +2159,6 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         }
     });
     content.append(&probe);
-    let has_menu_bar = window_has_menu_bar(host.def, def);
-    let unified_menu_bar = def.unified && has_menu_bar;
-    let header_menu_slot = unified_menu_bar.then(|| gtk::Box::new(gtk::Orientation::Horizontal, 0));
-    let fallback_menu_slot = unified_menu_bar.then(|| {
-        let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        slot.set_visible(false);
-        content.append(&slot);
-        slot
-    });
-    let popover_bar = has_menu_bar.then(|| {
-        let bar = gtk::PopoverMenuBar::from_model(None::<&gio::MenuModel>);
-        if let Some(slot) = &header_menu_slot {
-            slot.append(&bar);
-        } else {
-            content.append(&bar);
-        }
-        bar
-    });
     let measured = Rc::downgrade(&win);
     tall.connect_resize(move |_, _, height| {
         let compact = crate::host::host().def.compact_below.unwrap_or(0.0);
@@ -1369,8 +2166,82 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
             win.short.set(height > 0 && f64::from(height) < compact);
         }
     });
-    view.set_content(Some(&content));
-    toasts.set_child(Some(&view));
+
+    let mut standard_view: Option<adw::ToolbarView> = None;
+    let mut header_menu_slot: Option<gtk::Box> = None;
+    let mut fallback_menu_slot: Option<gtk::Box> = None;
+    let mut popover_bar: Option<gtk::PopoverMenuBar> = None;
+    let mut unified_menu_bar = false;
+    let top_attached_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let bottom_attached_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let backdrop_target: gtk::Widget;
+    let dynamic_height_target: Option<gtk::Box>;
+
+    if def.borderless {
+        let root_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root_box.add_css_class("bern-borderless-root");
+        let body_shell = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        body_shell.add_css_class("bern-borderless-surface");
+        body_shell.set_overflow(gtk::Overflow::Hidden);
+        body_shell.set_hexpand(true);
+        let lock_body_vexpand = def.dynamic_height.is_some()
+            || (has_attached
+                && matches!(
+                    def.resizable,
+                    crate::WindowResizable::Horizontal | crate::WindowResizable::None
+                ));
+        body_shell.set_vexpand(!lock_body_vexpand);
+        if let Some(h) = initial_height
+            && lock_body_vexpand
+        {
+            body_shell.set_size_request(-1, h.round() as i32);
+        }
+        body_shell.append(&content);
+        if has_attached {
+            root_box.append(&top_attached_box);
+        }
+        root_box.append(&body_shell);
+        if has_attached {
+            root_box.append(&bottom_attached_box);
+        }
+        toasts.set_child(Some(&root_box));
+        backdrop_target = body_shell.clone().upcast();
+        dynamic_height_target = Some(body_shell);
+    } else {
+        let view = adw::ToolbarView::new();
+        let has_menu_bar = window_has_menu_bar(host.def, def);
+        unified_menu_bar = def.unified && has_menu_bar;
+        header_menu_slot = unified_menu_bar.then(|| gtk::Box::new(gtk::Orientation::Horizontal, 0));
+        fallback_menu_slot = unified_menu_bar.then(|| {
+            let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            slot.set_visible(false);
+            content.append(&slot);
+            slot
+        });
+        popover_bar = has_menu_bar.then(|| {
+            let bar = gtk::PopoverMenuBar::from_model(None::<&gio::MenuModel>);
+            if let Some(slot) = &header_menu_slot {
+                slot.append(&bar);
+            } else {
+                content.append(&bar);
+            }
+            bar
+        });
+        if has_attached {
+            let wrapper = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            wrapper.append(&top_attached_box);
+            wrapper.append(&content);
+            wrapper.append(&bottom_attached_box);
+            view.set_content(Some(&wrapper));
+        } else {
+            view.set_content(Some(&content));
+        }
+        toasts.set_child(Some(&view));
+        standard_view = Some(view);
+        backdrop_target = window.clone().upcast();
+        dynamic_height_target = None;
+    }
+
     let render = def.render;
     let settings = def.settings;
     win.scope.run(|| {
@@ -1386,41 +2257,43 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
                 crate::text::apply_pango_language(deferred.upcast_ref(), &language);
             });
         });
-        let fallback: Option<Rc<dyn Fn() -> String>> =
-            (!unified_menu_bar).then(|| Rc::new(move || tr(title_key)) as Rc<dyn Fn() -> String>);
-        let bar = header_with_leading(&page, fallback, header_menu_slot.as_ref());
-        view.add_top_bar(&bar);
-        if def.unified {
-            view.set_top_bar_style(adw::ToolbarStyle::Flat);
-        }
-        let shown = Rc::clone(&page);
-        let revealed = view.clone();
-        let immersed = Rc::clone(&win);
-        let menu_bar_shown = popover_bar.clone();
-        let header_slot = header_menu_slot.clone();
-        let fallback_slot = fallback_menu_slot.clone();
-        effect(move || {
-            shown.version.track();
-            let hidden_by_immersive = immersed.immersive.get();
-            let header_hidden = shown.header_hidden();
-            revealed.set_reveal_top_bars(!header_hidden && !hidden_by_immersive);
-            if let Some(menu_bar) = &menu_bar_shown {
-                if let (Some(in_header), Some(in_content)) = (&header_slot, &fallback_slot) {
-                    let target = if header_hidden { in_content } else { in_header };
-                    if menu_bar.parent().as_ref() != Some(target.upcast_ref()) {
-                        if let Some(parent) = menu_bar.parent().and_downcast::<gtk::Box>() {
-                            parent.remove(menu_bar);
-                        }
-                        target.append(menu_bar);
-                    }
-                    in_header.set_visible(!header_hidden && !hidden_by_immersive);
-                    in_content.set_visible(header_hidden && !hidden_by_immersive);
-                }
-                menu_bar.set_visible(!hidden_by_immersive);
+        if let Some(view) = &standard_view {
+            let fallback: Option<Rc<dyn Fn() -> String>> = (!unified_menu_bar)
+                .then(|| Rc::new(move || tr(title_key)) as Rc<dyn Fn() -> String>);
+            let bar = header_with_leading(&page, fallback, header_menu_slot.as_ref());
+            view.add_top_bar(&bar);
+            if def.unified {
+                view.set_top_bar_style(adw::ToolbarStyle::Flat);
             }
-        });
-        if let Some(menu_bar) = &popover_bar {
-            crate::menu_bar::mount(&win, menu_bar);
+            let shown = Rc::clone(&page);
+            let revealed = view.clone();
+            let immersed = Rc::clone(&win);
+            let menu_bar_shown = popover_bar.clone();
+            let header_slot = header_menu_slot.clone();
+            let fallback_slot = fallback_menu_slot.clone();
+            effect(move || {
+                shown.version.track();
+                let hidden_by_immersive = immersed.immersive.get();
+                let header_hidden = shown.header_hidden();
+                revealed.set_reveal_top_bars(!header_hidden && !hidden_by_immersive);
+                if let Some(menu_bar) = &menu_bar_shown {
+                    if let (Some(in_header), Some(in_content)) = (&header_slot, &fallback_slot) {
+                        let target = if header_hidden { in_content } else { in_header };
+                        if menu_bar.parent().as_ref() != Some(target.upcast_ref()) {
+                            if let Some(parent) = menu_bar.parent().and_downcast::<gtk::Box>() {
+                                parent.remove(menu_bar);
+                            }
+                            target.append(menu_bar);
+                        }
+                        in_header.set_visible(!header_hidden && !hidden_by_immersive);
+                        in_content.set_visible(header_hidden && !hidden_by_immersive);
+                    }
+                    menu_bar.set_visible(!hidden_by_immersive);
+                }
+            });
+            if let Some(menu_bar) = &popover_bar {
+                crate::menu_bar::mount(&win, menu_bar);
+            }
         }
         let ctx = Ctx::root(Rc::clone(&win), Some(Rc::clone(&page)));
         let rest = watch_input(&win, def.idle_after);
@@ -1462,11 +2335,53 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
                     .set_cursor_from_name(if hidden { Some("none") } else { None });
             });
         }
+        if let Some(backdrop) = def.backdrop {
+            let at = ctx.clone();
+            let target = backdrop_target.clone();
+            effect(move || apply_backdrop_class(&target, &backdrop(&at)));
+        } else if def.borderless {
+            backdrop_target.add_css_class("bern-backdrop-default");
+        }
+        if let Some(appearance) = def.appearance {
+            let at = ctx.clone();
+            let target = window.clone();
+            effect(move || apply_appearance_class(&target, &appearance(&at)));
+        }
+        if let Some(always_on_top) = def.always_on_top {
+            let at = ctx.clone();
+            let tracked = Rc::clone(&win);
+            let skip = def.skip_taskbar;
+            effect(move || {
+                let on = always_on_top(&at);
+                tracked.always_on_top.set(Some(on));
+                apply_x11_wm_state(&tracked.window, Some(on), skip);
+            });
+        }
+        if let Some(dynamic_height) = def.dynamic_height {
+            let at = ctx.clone();
+            let sized = Rc::clone(&win);
+            let target = dynamic_height_target.clone();
+            let (min_h, max_h) = (def.min_height, def.max_height);
+            effect(move || {
+                let h = clamp_dimension(dynamic_height(&at), min_h, max_h).round() as i32;
+                sized.target_height.set(Some(h));
+                if let Some(shell) = &target {
+                    shell.set_size_request(-1, h);
+                }
+                sized.schedule_apply_size();
+            });
+        }
         let app: &'static crate::AppDef = host.def;
         if let Some(theme) = &app.theme {
             follow_theme(&ctx, theme);
         }
+        if has_attached {
+            mount_attached_windows(&win, crate::AttachEdge::Top, &top_attached_box);
+        }
         render(&Parent::of_window(&content), &ctx);
+        if has_attached {
+            mount_attached_windows(&win, crate::AttachEdge::Bottom, &bottom_attached_box);
+        }
         let blocked = Rc::clone(&win);
         let guarded = content.clone();
         effect(move || guarded.set_sensitive(blocked.pending.get().is_none()));
@@ -1647,6 +2562,28 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         let layout = observed.clone();
         surface.connect_layout(move |_, _, _| {
             if let Some(win) = layout.upgrade() {
+                let def = win.def();
+                let w = win.window.width();
+                if w > 0 {
+                    let clamped_w =
+                        clamp_dimension(f64::from(w), def.min_width, def.max_width).round() as i32;
+                    win.target_width.set(Some(clamped_w));
+                    if (clamped_w - w).abs() > 1 {
+                        win.schedule_apply_size();
+                    }
+                    if def.persist_frame {
+                        win.schedule_persist_width(f64::from(clamped_w));
+                    }
+                }
+                let h = win.window.height();
+                if h > 0 && def.max_height.is_some() && !has_attached {
+                    let clamped_h = clamp_dimension(f64::from(h), def.min_height, def.max_height)
+                        .round() as i32;
+                    if (clamped_h - h).abs() > 1 {
+                        win.target_height.set(Some(clamped_h));
+                        win.schedule_apply_size();
+                    }
+                }
                 win.schedule_report();
             }
         });
@@ -1659,6 +2596,22 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
             });
         }
     });
+    if def.always_on_top.is_some() || def.skip_taskbar {
+        let mapped = Rc::downgrade(&win);
+        let skip = def.skip_taskbar;
+        window.connect_map(move |_| {
+            let Some(win) = mapped.upgrade() else {
+                return;
+            };
+            apply_x11_wm_state(&win.window, win.always_on_top.get(), skip);
+            let deferred = Rc::downgrade(&win);
+            glib::idle_add_local_once(move || {
+                if let Some(win) = deferred.upgrade() {
+                    apply_x11_wm_state(&win.window, win.always_on_top.get(), skip);
+                }
+            });
+        });
+    }
     window.present();
     win.schedule_report();
     snapshot::watch(&win);
@@ -1872,6 +2825,20 @@ fn follow_theme(ctx: &Ctx, theme: &'static crate::ThemeDef) {
 fn closed(win: &Rc<Win>) {
     if win.closed.replace(true) {
         return;
+    }
+    if let Some(source) = win.persist_timer.borrow_mut().take() {
+        source.remove();
+    }
+    if win.def().persist_frame {
+        let width = win
+            .target_width
+            .get()
+            .filter(|w| *w > 0)
+            .map(f64::from)
+            .unwrap_or_else(|| f64::from(win.window.width()));
+        if width > 0.0 {
+            save_persisted_width(host().def.bundle_id, win.def(), width);
+        }
     }
     MANAGER.with(|manager| {
         manager
@@ -2167,8 +3134,10 @@ pub(crate) fn maximize(win: &Rc<Win>, done: Done) {
 pub(crate) fn resize(win: &Rc<Win>, width: f64, height: f64, done: Done) {
     let def = win.def();
     let (minimum_width, minimum_height) = (
-        def.min_width.unwrap_or(360.0),
-        def.min_height.unwrap_or(294.0),
+        def.min_width
+            .unwrap_or(if def.borderless { 120.0 } else { 360.0 }),
+        def.min_height
+            .unwrap_or(if def.borderless { 32.0 } else { 294.0 }),
     );
     if width < minimum_width || height < minimum_height {
         done(Err(Failure::new(
@@ -2182,11 +3151,17 @@ pub(crate) fn resize(win: &Rc<Win>, width: f64, height: f64, done: Done) {
         )));
         return;
     }
+    let clamped_width = clamp_dimension(width, def.min_width, def.max_width);
+    let clamped_height = clamp_dimension(height, def.min_height, def.max_height);
+    win.target_width.set(Some(clamped_width.round() as i32));
+    win.target_height.set(Some(clamped_height.round() as i32));
     win.perform(
-        move |window| window.set_default_size(width.round() as i32, height.round() as i32),
+        move |window| {
+            window.set_default_size(clamped_width.round() as i32, clamped_height.round() as i32)
+        },
         move |facts| {
-            (facts.width - width.round()).abs() <= 1.0
-                && (facts.height - height.round()).abs() <= 1.0
+            (facts.width - clamped_width.round()).abs() <= 1.0
+                && (facts.height - clamped_height.round()).abs() <= 1.0
         },
         done,
     );
@@ -2198,7 +3173,7 @@ pub(crate) fn open_initial() {
         .def
         .windows
         .iter()
-        .filter(|window| window.initial_open)
+        .filter(|window| window.initial_open && window.attach_to.is_none())
         .map(|window| window.id)
         .collect();
     for kind in kinds {
@@ -2638,6 +3613,9 @@ mod tests {
             height: None,
             min_width: None,
             min_height: None,
+            max_width: None,
+            max_height: None,
+            resizable: crate::WindowResizable::Both,
             initial_open: false,
             sessions: Vec::new(),
             render: empty_render,
@@ -2646,6 +3624,21 @@ mod tests {
             utility: false,
             overlay: None,
             unified: false,
+            borderless: false,
+            always_on_top: None,
+            skip_taskbar: false,
+            backdrop: None,
+            appearance: None,
+            dynamic_height: None,
+            persist_frame: false,
+            hover_leave_delay: None,
+            attach_to: None,
+            attach_edge: None,
+            attach_gap: 0.0,
+            attach_inset: 0.0,
+            pass_through: false,
+            no_activate: false,
+            shown: None,
             idle_after: None,
             immersive: None,
             idle_enabled: None,
@@ -2661,6 +3654,10 @@ mod tests {
         let mut primary_unified = window("main");
         primary_unified.unified = true;
         assert!(window_has_menu_bar(&def, &primary_unified));
+
+        let mut primary_borderless = window("main");
+        primary_borderless.borderless = true;
+        assert!(!window_has_menu_bar(&def, &primary_borderless));
 
         let secondary = window("secondary");
         assert!(!window_has_menu_bar(&def, &secondary));
@@ -2680,5 +3677,62 @@ mod tests {
         let mut settings = window("main");
         settings.settings = true;
         assert!(!window_has_menu_bar(&def, &settings));
+    }
+
+    #[test]
+    fn horizontal_resize_edge_hits_only_left_and_right_strips() {
+        use crate::WindowResizable;
+        use gtk::gdk::SurfaceEdge;
+
+        assert_eq!(
+            resize_edge(WindowResizable::Horizontal, true, 3.0, 40.0, 420.0, 80.0),
+            Some(SurfaceEdge::West)
+        );
+        assert_eq!(
+            resize_edge(WindowResizable::Horizontal, true, 416.0, 40.0, 420.0, 80.0),
+            Some(SurfaceEdge::East)
+        );
+        // Top and bottom edges stay locked under `resizable: horizontal`.
+        assert_eq!(
+            resize_edge(WindowResizable::Horizontal, true, 200.0, 1.0, 420.0, 80.0),
+            None
+        );
+        assert_eq!(
+            resize_edge(WindowResizable::Horizontal, true, 200.0, 79.0, 420.0, 80.0),
+            None
+        );
+        assert_eq!(
+            resize_edge(WindowResizable::None, true, 1.0, 1.0, 420.0, 80.0),
+            None
+        );
+    }
+
+    #[test]
+    fn persisted_frame_width_round_trips_and_clamps_to_bounds() {
+        let dir =
+            std::env::temp_dir().join(format!("bern-gtk-persist-frame-{}", std::process::id()));
+        let path = dir.join("window-frames.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        save_persisted_width_to(&path, "mini", 512.4, Some(320.0), Some(720.0));
+        assert_eq!(
+            load_persisted_width_from(&path, "mini", Some(320.0), Some(720.0)),
+            Some(512.0)
+        );
+        // Bounds tighten on a later launch: restored width clamps to [min, max].
+        assert_eq!(
+            load_persisted_width_from(&path, "mini", Some(320.0), Some(480.0)),
+            Some(480.0)
+        );
+        assert_eq!(
+            load_persisted_width_from(&path, "mini", Some(540.0), Some(720.0)),
+            Some(540.0)
+        );
+        assert_eq!(
+            load_persisted_width_from(&path, "other", Some(320.0), Some(720.0)),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

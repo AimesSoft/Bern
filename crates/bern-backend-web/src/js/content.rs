@@ -47,6 +47,7 @@ impl Generator<'_> {
                     "selectable",
                     (element.keyword("selectable") == Some("true")).then(|| "true".to_string()),
                 ),
+                ("effect", self.value_prop(element, "effect")),
             ])
         ));
     }

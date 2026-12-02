@@ -280,6 +280,8 @@ struct TextProps {
     Motion const* animate = nullptr;
     /// `selectable`: user may select and copy the text.
     bool selectable = false;
+    /// `effect`: `""`/`"none"`, `"shadow"`, or `"outline"` (8-direction 1 DIP stroke).
+    Get effect;
 };
 
 /// `lit`: what stands after its whole characters in `text` faded.
@@ -950,6 +952,86 @@ inline xaml::FrameworkElement WithRuby(xaml::FrameworkElement const& shown, cont
     return holder;
 }
 
+/// `Text(effect:)`: `"shadow"` (soft offset shadow layer) or `"outline"`
+/// (8-direction 1 DIP contrasting stroke) wrapped in a native `Grid`.
+/// When `props.effect` is unset, `Text` emits no wrapper at all.
+inline xaml::FrameworkElement WithTextEffect(xaml::FrameworkElement const& shown, controls::TextBlock const& block,
+    TextFn const& content, Ctx const& ctx, TextProps const& props) {
+    if (!props.effect) return shown;
+    controls::Grid container;
+    container.HorizontalAlignment(shown.HorizontalAlignment());
+    container.VerticalAlignment(shown.VerticalAlignment());
+    controls::Grid effectLayer;
+    effectLayer.IsHitTestVisible(false);
+    container.Children().Append(effectLayer);
+    container.Children().Append(shown);
+    auto themeCell = std::make_shared<Cell<int>>(0);
+    container.ActualThemeChanged([themeCell](auto&&, auto&&) { themeCell->Set(themeCell->Peek() + 1); });
+    auto makeClone = [content, style = props.style, lines = props.lines, fontSize = props.fontSize,
+                         animate = props.animate, bold = props.bold, lineHeight = props.lineHeight, ctx,
+                         weakMain = winrt::make_weak(block)](double dx, double dy, winrt::Windows::UI::Color color) {
+        auto clone = TextOf(content);
+        ApplyTextStyle(clone, style);
+        clone.IsHitTestVisible(false);
+        clone.IsTextSelectionEnabled(false);
+        clone.Foreground(media::SolidColorBrush(color));
+        if (auto main = weakMain.get()) {
+            clone.TextAlignment(main.TextAlignment());
+            clone.HorizontalAlignment(main.HorizontalAlignment());
+            clone.VerticalAlignment(main.VerticalAlignment());
+        }
+        if (lines) {
+            clone.MaxLines(static_cast<int32_t>((std::max)(1.0, *lines)));
+            clone.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
+        }
+        BindLen(ctx, fontSize, animate, [clone](double size) { clone.FontSize((std::max)(1.0, size)); });
+        if (bold) {
+            auto weight = clone.FontWeight();
+            Reactive::Run([bold, ctx, weight, weak = winrt::make_weak(clone)] {
+                bool on = R::Truthy(bold(ctx));
+                if (auto t = weak.get()) t.FontWeight(on ? WeightNamed("bold") : weight);
+            });
+        }
+        if (lineHeight.Given()) {
+            clone.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
+            BindLen(ctx, lineHeight, nullptr, [clone](double height) { clone.LineHeight((std::max)(0.0, height)); });
+        }
+        media::TranslateTransform offset;
+        offset.X(dx);
+        offset.Y(dy);
+        clone.RenderTransform(offset);
+        return clone;
+    };
+    Reactive::Run([effect = props.effect, ctx, effectLayer, weakContainer = winrt::make_weak(container), themeCell, makeClone] {
+        (void)themeCell->Get();
+        (void)themeTick.Get();
+        std::string mode = R::AsText(effect(ctx));
+        effectLayer.Children().Clear();
+        if (mode.empty() || mode == "none") return;
+        auto host = weakContainer.get();
+        bool dark = host ? IsDark(host) : (ctx.win && ctx.win->root && IsDark(ctx.win->root));
+        if (mode == "shadow") {
+            winrt::Windows::UI::Color shadowColor = dark
+                ? winrt::Windows::UI::Color{135, 0, 0, 0}
+                : winrt::Windows::UI::Color{42, 0, 0, 0};
+            effectLayer.Children().Append(makeClone(0.0, 1.0, shadowColor));
+        } else if (mode == "outline") {
+            winrt::Windows::UI::Color strokeColor = dark
+                ? winrt::Windows::UI::Color{235, 0, 0, 0}
+                : winrt::Windows::UI::Color{235, 255, 255, 255};
+            static constexpr std::array<std::pair<double, double>, 8> kOffsets{{
+                {-1.0, -1.0}, {0.0, -1.0}, {1.0, -1.0},
+                {-1.0,  0.0},              {1.0,  0.0},
+                {-1.0,  1.0}, {0.0,  1.0}, {1.0,  1.0},
+            }};
+            for (auto const& [dx, dy] : kOffsets) {
+                effectLayer.Children().Append(makeClone(dx, dy, strokeColor));
+            }
+        }
+    });
+    return container;
+}
+
 inline void Text(Parent const& p, Ctx const& ctx, TextProps props) {
     auto content = Bound(ctx, props.content);
     if (props.markdown && content) content = [source = content] { return PlainMarkdown(source()); };
@@ -1029,11 +1111,13 @@ inline void Text(Parent const& p, Ctx const& ctx, TextProps props) {
         controls::Grid holder;
         holder.Children().Append(block);
         holder.Children().Append(over);
-        Place(p, Colored(WithRuby(holder, block, over, ctx, props, rubyPlay), props.color));
+        auto shown = props.effect ? WithTextEffect(holder, block, content, ctx, props) : xaml::FrameworkElement(holder);
+        Place(p, Colored(WithRuby(shown, block, over, ctx, props, rubyPlay), props.color));
         return;
     }
     if (!props.mark) {
-        Place(p, Colored(WithRuby(block, block, over, ctx, props, rubyPlay), props.color));
+        auto shown = props.effect ? WithTextEffect(block, block, content, ctx, props) : xaml::FrameworkElement(block);
+        Place(p, Colored(WithRuby(shown, block, over, ctx, props, rubyPlay), props.color));
         return;
     }
     // The marks lie behind the text in a layer of their own.
@@ -1059,7 +1143,8 @@ inline void Text(Parent const& p, Ctx const& ctx, TextProps props) {
         }
     });
     if (over) holder.Children().Append(over);
-    Place(p, Colored(WithRuby(holder, block, over, ctx, props, rubyPlay), props.color));
+    auto shown = props.effect ? WithTextEffect(holder, block, content, ctx, props) : xaml::FrameworkElement(holder);
+    Place(p, Colored(WithRuby(shown, block, over, ctx, props, rubyPlay), props.color));
 }
 
 struct LabelProps {
@@ -2974,6 +3059,25 @@ inline void Switch(Parent const& p, Ctx const& ctx, SwitchProps props) {
         toggle.OnContent(nullptr);
         toggle.OffContent(nullptr);
         toggle.MinWidth(0);
+        toggle.Loaded([](IInspectable const& sender, auto&&) {
+            auto t = sender.try_as<controls::ToggleSwitch>();
+            if (!t) return;
+            auto switchArea = TemplatePart(t, L"SwitchAreaGrid");
+            if (!switchArea) return;
+            auto innerGrid = media::VisualTreeHelper::GetParent(switchArea).try_as<controls::Grid>();
+            if (!innerGrid) return;
+            // Win10 UWP generic.xaml hardcodes MinWidth="154" on the inner Grid.
+            innerGrid.MinWidth(0);
+            // Collapse the 12 DIP spacer column between switch and On/Off content when empty.
+            if (!t.OnContent() && !t.OffContent()) {
+                auto cols = innerGrid.ColumnDefinitions();
+                if (cols.Size() >= 3) {
+                    auto spacer = cols.GetAt(1);
+                    spacer.Width(xaml::GridLength{0, xaml::GridUnitType::Pixel});
+                    spacer.MaxWidth(0);
+                }
+            }
+        });
         // The style's foreground is the knob while on, in every state.
         if (props.look && props.look->base.foreground) {
             auto knob = *props.look->base.foreground;
@@ -2993,7 +3097,6 @@ inline void Switch(Parent const& p, Ctx const& ctx, SwitchProps props) {
             if (auto toggle = weak.get(); toggle && !*updating) set(toggle.IsOn());
         });
         if (p.isList) {
-            toggle.MinWidth(0);
             p.Add(props.labelHidden ? xaml::UIElement(Card(toggle)) : xaml::UIElement(LabeledCard(text, toggle)));
         } else {
             if (text && !props.labelHidden) toggle.Header(TextOf(text));
