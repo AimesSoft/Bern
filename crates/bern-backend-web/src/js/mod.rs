@@ -516,12 +516,26 @@ impl<'a> Generator<'a> {
                 .appearance
                 .as_ref()
                 .map(|expr| format!("() => {}", self.variant_name(expr)));
-            if accent.is_some() || appearance.is_some() {
-                out.line(format!(
-                    "F.theme({}, {});",
-                    accent.unwrap_or_else(|| "null".into()),
-                    appearance.unwrap_or_else(|| "null".into())
-                ));
+            let palette = app
+                .windows
+                .palette
+                .as_ref()
+                .map(|expr| format!("() => {}", self.expr(expr)));
+            if accent.is_some() || appearance.is_some() || palette.is_some() {
+                if let Some(palette) = palette {
+                    out.line(format!(
+                        "F.theme({}, {}, {});",
+                        accent.unwrap_or_else(|| "null".into()),
+                        appearance.unwrap_or_else(|| "null".into()),
+                        palette
+                    ));
+                } else {
+                    out.line(format!(
+                        "F.theme({}, {});",
+                        accent.unwrap_or_else(|| "null".into()),
+                        appearance.unwrap_or_else(|| "null".into())
+                    ));
+                }
             }
             let alternates: Vec<String> = bern_target_api::icon::choices(app)
                 .into_iter()
@@ -781,13 +795,27 @@ impl<'a> Generator<'a> {
             .appearance
             .as_ref()
             .map(|expr| format!("() => {}", self.variant_name(expr)));
-        if accent.is_some() || appearance.is_some() {
-            out.line("// The accent and appearance the application chooses.");
-            out.line(format!(
-                "F.theme({}, {});",
-                accent.unwrap_or_else(|| "null".into()),
-                appearance.unwrap_or_else(|| "null".into())
-            ));
+        let palette = app
+            .windows
+            .palette
+            .as_ref()
+            .map(|expr| format!("() => {}", self.expr(expr)));
+        if accent.is_some() || appearance.is_some() || palette.is_some() {
+            out.line("// The accent, appearance, and palette the application chooses.");
+            if let Some(palette) = palette {
+                out.line(format!(
+                    "F.theme({}, {}, {});",
+                    accent.unwrap_or_else(|| "null".into()),
+                    appearance.unwrap_or_else(|| "null".into()),
+                    palette
+                ));
+            } else {
+                out.line(format!(
+                    "F.theme({}, {});",
+                    accent.unwrap_or_else(|| "null".into()),
+                    appearance.unwrap_or_else(|| "null".into())
+                ));
+            }
         }
         // The page icons the application chooses, by the alternate each
         // variant names; `Default` keeps the page's own.

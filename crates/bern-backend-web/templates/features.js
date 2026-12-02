@@ -3493,10 +3493,79 @@ export function Image(p, ctx, { source, darkSource, url, label, width, height, f
 
 // MARK: - Theme chosen at run time
 
-/// `WindowSet(accent:, appearance:)`: the accent named by `accent()` and the
-/// appearance (`light`, `dark`, or the system's) for every window.
-export function theme(accent, appearance) {
+const PALETTE_ROLE = /^[A-Za-z0-9._-]+$/;
+const PALETTE_COLOR = /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const PALETTE_ALIASES = [
+  ["hover.overlay", "fill.subtle"],
+  ["pressed.overlay", "fill.strong"],
+  ["accent", "selection.background"],
+  ["on_accent", "selection.foreground"],
+];
+
+function paletteCss(raw, baseDark, followSystem) {
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return "";
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "";
+  const light = new Map();
+  const darkColors = new Map();
+  for (const [role, pair] of Object.entries(parsed)) {
+    if (!PALETTE_ROLE.test(role) || !pair || typeof pair !== "object") continue;
+    const l = typeof pair.light === "string" ? pair.light.trim() : "";
+    const d = typeof pair.dark === "string" ? pair.dark.trim() : "";
+    if (PALETTE_COLOR.test(l)) light.set(role, l);
+    if (PALETTE_COLOR.test(d)) darkColors.set(role, d);
+  }
+  for (const [source, alias] of PALETTE_ALIASES) {
+    if (!light.has(alias) && light.has(source)) light.set(alias, light.get(source));
+    if (!darkColors.has(alias) && darkColors.has(source)) darkColors.set(alias, darkColors.get(source));
+  }
+  const declarations = (map) => {
+    let body = "";
+    for (const [role, color] of map) {
+      body += `  --bern-${role.replace(/[._]/g, "-")}: ${color};\n`;
+    }
+    return body;
+  };
+  const lightBody = declarations(light);
+  const darkBody = declarations(darkColors);
+  if (!lightBody && !darkBody) return "";
+  const baseBody = baseDark ? darkBody : lightBody;
+  let css = "";
+  if (baseBody) {
+    css += `:root:root:root:root {\n${baseBody}}\n`;
+  }
+  if (followSystem && darkBody) {
+    css += `@media (prefers-color-scheme: dark) {\n:root:root:root:not([data-bern-appearance="light"]) {\n${darkBody}}\n}\n`;
+  }
+  if (lightBody) {
+    css += `:root:root:root[data-bern-appearance="light"] {\n${lightBody}}\n`;
+    css += `:root:root:root .bern-appearance-light {\n${lightBody}}\n`;
+  }
+  if (darkBody) {
+    css += `:root:root:root[data-bern-appearance="dark"] {\n${darkBody}}\n`;
+    css += `:root:root:root .bern-appearance-dark {\n${darkBody}}\n`;
+  }
+  return css;
+}
+
+/// `WindowSet(accent:, appearance:, palette:)`: the accent named by `accent()`,
+/// the appearance (`light`, `dark`, or the system's), and optional runtime role
+/// overrides (`palette()` returning a JSON object of `{ role: { light, dark } }`).
+export function theme(accent, appearance, palette = null) {
   const root = document.documentElement;
+  const darkMedia = palette ? matchMedia("(prefers-color-scheme: dark)") : null;
+  const systemDark = palette ? cell(Boolean(darkMedia.matches)) : null;
+  if (darkMedia && systemDark) {
+    darkMedia.addEventListener("change", () => systemDark.set(Boolean(darkMedia.matches)));
+  }
+  const styleId = "bern-runtime-palette";
+  let styleNode = null;
+  let lastCss = "";
   effect(() => {
     const name = accent?.();
     if (name) root.dataset.bernAccent = name.toLowerCase();
@@ -3504,6 +3573,32 @@ export function theme(accent, appearance) {
     const mode = appearance?.()?.toLowerCase();
     if (mode === "light" || mode === "dark") root.dataset.bernAppearance = mode;
     else delete root.dataset.bernAppearance;
+    if (palette) {
+      const raw = palette();
+      const prefersDark = systemDark.get();
+      const rootDark = !root.dataset.bernAppearance ? dark(root) : null;
+      const baseDark = rootDark === true && !prefersDark;
+      const followSystem = !(rootDark === false && prefersDark) && !baseDark;
+      const css = paletteCss(raw, baseDark, followSystem);
+      if (css !== lastCss) {
+        lastCss = css;
+        if (!css) {
+          if (styleNode) styleNode.textContent = "";
+        } else {
+          if (!styleNode) {
+            styleNode = document.getElementById(styleId);
+            if (!styleNode) {
+              styleNode = document.createElement("style");
+              styleNode.setAttribute("id", styleId);
+            }
+            (document.head ?? document.documentElement).append(styleNode);
+          } else if (!styleNode.isConnected) {
+            (document.head ?? document.documentElement).append(styleNode);
+          }
+          styleNode.textContent = css;
+        }
+      }
+    }
     untrack(() => themeTick.set(themeTick.peek() + 1));
   });
 }

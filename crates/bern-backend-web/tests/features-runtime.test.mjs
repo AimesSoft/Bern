@@ -165,6 +165,7 @@ function runtime(search = "") {
     Node: { ELEMENT_NODE: 1, DOCUMENT_POSITION_FOLLOWING: 4 },
     document: {
       documentElement: new Element("html"),
+      head: new Element("head"),
       body: new Element("body"),
       listeners: {},
       addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); },
@@ -178,7 +179,7 @@ function runtime(search = "") {
           }
           return null;
         };
-        return walk(this.body);
+        return walk(this.body) ?? walk(this.head);
       },
       querySelector(selector) {
         if (!selector.startsWith(".")) return null;
@@ -4422,4 +4423,43 @@ test("nested Column -> Stack -> Column -> ScrollView and Refreshable -> ScrollVi
   assert.equal(innerCol.classes.has("bern-layout-height"), true);
   assert.equal(refreshable.classes.has("bern-layout-height"), true);
   scope.dispose();
+});
+
+test("runtime palette injects scoped theme variables, aliases, and clears on invalid JSON", () => {
+  const { B, F, document } = runtime();
+  const appearance = B.cell("system");
+  const palette = B.cell(JSON.stringify({
+    accent: { light: "#112233", dark: "#445566" },
+    "surface.canvas": { light: "#fafafa", dark: "#121314cc" },
+    "bad role!": { light: "#ffffff", dark: "#000000" },
+    "text.primary": { light: "red", dark: "#eeeeee" },
+  }));
+
+  const tickBefore = F.themeTick.peek();
+  F.theme(null, () => appearance.get(), () => palette.get());
+  const style = document.getElementById("bern-runtime-palette");
+  assert.ok(style, "expected <style id=\"bern-runtime-palette\"> to be mounted");
+  assert.equal(style.parentNode, document.head);
+  assert.ok(F.themeTick.peek() > tickBefore, "themeTick should bump on initial apply");
+
+  const css = style.textContent;
+  assert.ok(css.includes("--bern-accent: #112233;"), css);
+  assert.ok(css.includes("--bern-selection-background: #112233;"), css);
+  assert.ok(css.includes("--bern-surface-canvas: #121314cc;"), css);
+  assert.ok(css.includes("--bern-text-primary: #eeeeee;"), css);
+  assert.ok(!css.includes("bad role"), css);
+  assert.ok(!css.includes("red"), css);
+  assert.ok(css.includes("@media (prefers-color-scheme: dark)"), css);
+  assert.ok(css.includes('[data-bern-appearance="light"]'), css);
+  assert.ok(css.includes('[data-bern-appearance="dark"]'), css);
+  assert.ok(css.includes(".bern-appearance-light"), css);
+  assert.ok(css.includes(".bern-appearance-dark"), css);
+
+  const tickBeforeClear = F.themeTick.peek();
+  palette.set("{not-json");
+  assert.equal(style.textContent, "");
+  assert.ok(F.themeTick.peek() > tickBeforeClear, "themeTick should bump when palette updates");
+
+  palette.set("");
+  assert.equal(style.textContent, "");
 });
