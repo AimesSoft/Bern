@@ -413,3 +413,222 @@ fn typecheck(name: &str) {
         String::from_utf8_lossy(&result.stderr)
     );
 }
+
+#[test]
+fn menu_bar_with_more_than_ten_menus_chunks_commands_builder_and_typechecks() {
+    let root = workspace();
+    let dir = root.join("target/bern-test/menu-bar-many-project");
+    let output = root.join("target/bern-test/menu-bar-many-macos");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: keys::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Many Menus" }, initial: open) {
+                Text(content: tr! { "en" => "Ready" })
+            }
+            MenuBar {
+                CommandMenu(role: app) {
+                    CommandItem(id: m0, label: tr! { "en" => "Item 0" }) => app.back()
+                }
+                CommandMenu(role: about) {
+                    CommandItem(id: m1, label: tr! { "en" => "Item 1" }) => app.back()
+                }
+                CommandMenu(role: file) {
+                    CommandItem(id: m2, label: tr! { "en" => "Item 2" }) => app.back()
+                }
+                CommandMenu(role: edit) {
+                    CommandItem(id: m3, label: tr! { "en" => "Item 3" }) => app.back()
+                }
+                CommandMenu(role: view) {
+                    CommandItem(id: m4, label: tr! { "en" => "Item 4" }) => app.back()
+                }
+                CommandMenu(label: tr! { "en" => "Custom A" }) {
+                    CommandItem(id: m5, label: tr! { "en" => "Item 5" }) => app.back()
+                }
+                CommandMenu(label: tr! { "en" => "Custom B" }) {
+                    CommandItem(id: m6, label: tr! { "en" => "Item 6" }) => app.back()
+                }
+                CommandMenu(label: tr! { "en" => "Custom C" }) {
+                    CommandItem(id: m7, label: tr! { "en" => "Item 7" }) => app.back()
+                }
+                CommandMenu(label: tr! { "en" => "Custom D" }) {
+                    CommandItem(id: m8, label: tr! { "en" => "Item 8" }) => app.back()
+                }
+                CommandMenu(label: tr! { "en" => "Custom E" }) {
+                    CommandItem(id: m9, label: tr! { "en" => "Item 9" }) => app.back()
+                }
+                CommandMenu(role: window) {
+                    CommandItem(id: m10, label: tr! { "en" => "Item 10" }) => app.back()
+                }
+                CommandMenu(role: help) {
+                    CommandItem(id: m11, label: tr! { "en" => "Item 11" }) => app.back()
+                }
+            }
+        }
+    }
+}
+"#;
+
+    for (package, source) in [
+        ("keys-protocol", PROTOCOL),
+        ("keys-ui", ui),
+        ("keys-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "many_menus"
+bundle_id = "dev.bern.manymenus"
+version = "0.1.0"
+name = { "en" = "Many Menus" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "keys-protocol"
+source = "keys-protocol/src/lib.rs"
+
+[engine]
+package = "keys-core"
+type = "keys_core::Engine"
+
+[ui]
+package = "keys-ui"
+sources = ["keys-ui/src/lib.rs"]
+root = "app"
+
+[targets.macos]
+platform = "macos"
+"#,
+    )
+    .unwrap();
+
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let app = compiled.app.on_platform(&config.targets[0].platform);
+    let ctx = context(&config, &compiled, "macos", &output);
+    let problems = SwiftUiMacos.check(&app, &ctx.target);
+    assert!(
+        problems.iter().all(|problem| !problem.is_error()),
+        "macos: {problems:?}"
+    );
+    for file in SwiftUiMacos.generate(&app, &ctx).unwrap() {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    let swift = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+
+    for expected in [
+        "struct BernMenuBar: Commands {",
+        "BernMenuBarChunk0()",
+        "BernMenuBarChunk1()",
+        "struct BernMenuBarChunk0: Commands {",
+        "struct BernMenuBarChunk1: Commands {",
+        "SwiftUI.CommandGroup(after: .appSettings) { BernMenu0() }",
+        "SwiftUI.CommandGroup(after: .windowArrangement) { BernMenu10() }",
+        "SwiftUI.CommandGroup(replacing: .help) { BernMenu11() }",
+    ] {
+        assert!(
+            swift.contains(expected),
+            "macOS many-menus lacks `{expected}`:\n{swift}"
+        );
+    }
+
+    // Ensure no Commands body exceeds SwiftUI's 10-argument CommandsBuilder limit.
+    for header in [
+        "struct BernMenuBar: Commands {",
+        "struct BernMenuBarChunk0: Commands {",
+        "struct BernMenuBarChunk1: Commands {",
+    ] {
+        let section = swift
+            .split(header)
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .unwrap_or_else(|| panic!("missing `{header}` in:\n{swift}"));
+        let child_count = section
+            .lines()
+            .filter(|line| {
+                let trimmed = line.trim();
+                trimmed.starts_with("SwiftUI.CommandGroup(")
+                    || trimmed.starts_with("SwiftUI.CommandMenu(")
+                    || trimmed.starts_with("BernMenuBarChunk")
+            })
+            .count();
+        assert!(
+            (1..=10).contains(&child_count),
+            "`{header}` has {child_count} child commands (expected 1..=10):\n{section}"
+        );
+    }
+
+    let architecture = if std::env::consts::ARCH == "x86_64" {
+        "x86_64"
+    } else {
+        "arm64"
+    };
+    let Some(sdk) = Command::new("xcrun")
+        .args(["--sdk", "macosx", "--show-sdk-path"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    else {
+        eprintln!("no macosx SDK; skipping type check");
+        return;
+    };
+    let sources = output.join("Sources");
+    let result = Command::new("xcrun")
+        .args([
+            "swiftc",
+            "-typecheck",
+            "-swift-version",
+            "6",
+            "-parse-as-library",
+            "-sdk",
+        ])
+        .arg(sdk)
+        .arg("-target")
+        .arg(format!("{architecture}-apple-macos{MINIMUM_MACOS}"))
+        .arg("-module-cache-path")
+        .arg(cache::module_cache(&root))
+        .arg("-import-objc-header")
+        .arg(sources.join("bern.h"))
+        .arg(sources.join("BernRuntime.swift"))
+        .arg(sources.join("BernMedia.swift"))
+        .arg(sources.join("BernStyle.swift"))
+        .arg(sources.join("BernAppKit.swift"))
+        .arg(sources.join("BernGenerated.swift"))
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "swiftc rejected the generated many-menus macOS code:\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}

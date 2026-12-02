@@ -9,6 +9,28 @@ use super::{Ctx, Generator, Out, Platform};
 use crate::names::string;
 use bern_ir::{Element, Node};
 
+/// SwiftUI's `CommandsBuilder.buildBlock` accepts at most 10 child `Commands`
+/// expressions (unlike `ViewBuilder`, it does not use variadic parameter packs).
+const COMMANDS_BUILDER_LIMIT: usize = 10;
+
+/// Groups `entries` into a tree of `Commands` bodies whose size never exceeds
+/// [`COMMANDS_BUILDER_LIMIT`], returning `(root_entries, helper_chunks)` where
+/// each helper chunk is `(struct_name, body_entries)`.
+fn chunk_commands(entries: Vec<String>) -> (Vec<String>, Vec<(String, Vec<String>)>) {
+    let mut current = entries;
+    let mut chunks: Vec<(String, Vec<String>)> = Vec::new();
+    while current.len() > COMMANDS_BUILDER_LIMIT {
+        let mut next = Vec::with_capacity(current.len().div_ceil(COMMANDS_BUILDER_LIMIT));
+        for slice in current.chunks(COMMANDS_BUILDER_LIMIT) {
+            let name = format!("BernMenuBarChunk{}", chunks.len());
+            chunks.push((name.clone(), slice.to_vec()));
+            next.push(format!("{name}()"));
+        }
+        current = next;
+    }
+    (current, chunks)
+}
+
 /// Where the items of a `CommandMenu` with `role` go among the system's
 /// menus: after the system's own items of that menu, the application menu's
 /// after its settings, the file menu's in place of its new-document items
@@ -52,6 +74,21 @@ impl Generator<'_> {
                 _ => None,
             })
             .collect();
+        let entries: Vec<String> = menus
+            .iter()
+            .enumerate()
+            .map(|(number, menu)| match menu.keyword("role") {
+                Some(role) => format!(
+                    "SwiftUI.CommandGroup({}) {{ BernMenu{number}() }}",
+                    placement(role)
+                ),
+                None => format!(
+                    "SwiftUI.CommandMenu(SwiftUI.Text(verbatim: {})) {{ BernMenu{number}() }}",
+                    self.text_prop(menu, "label").unwrap_or_default()
+                ),
+            })
+            .collect();
+        let (root_entries, chunks) = chunk_commands(entries);
         out.line("// MARK: - Menu bar");
         out.line("");
         out.line("/// The `MenuBar`: menus of the application's own and items in the");
@@ -59,21 +96,23 @@ impl Generator<'_> {
         out.line("@MainActor");
         out.open("struct BernMenuBar: Commands {");
         out.open("var body: some Commands {");
-        for (number, menu) in menus.iter().enumerate() {
-            match menu.keyword("role") {
-                Some(role) => out.line(format!(
-                    "SwiftUI.CommandGroup({}) {{ BernMenu{number}() }}",
-                    placement(role)
-                )),
-                None => out.line(format!(
-                    "SwiftUI.CommandMenu(SwiftUI.Text(verbatim: {})) {{ BernMenu{number}() }}",
-                    self.text_prop(menu, "label").unwrap_or_default()
-                )),
-            }
+        for entry in &root_entries {
+            out.line(entry);
         }
         out.close("}");
         out.close("}");
         out.line("");
+        for (name, chunk_entries) in &chunks {
+            out.line("@MainActor");
+            out.open(format!("struct {name}: Commands {{"));
+            out.open("var body: some Commands {");
+            for entry in chunk_entries {
+                out.line(entry);
+            }
+            out.close("}");
+            out.close("}");
+            out.line("");
+        }
         let ctx = Ctx {
             component: "menu_bar".into(),
             ..Ctx::default()
@@ -297,6 +336,47 @@ impl Generator<'_> {
         }
         if let Some(enabled) = &enabled {
             out.line(format!(".disabled(!({enabled}))"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COMMANDS_BUILDER_LIMIT, chunk_commands};
+
+    fn make_entries(count: usize) -> Vec<String> {
+        (0..count).map(|i| format!("Menu{i}()")).collect()
+    }
+
+    #[test]
+    fn keeps_up_to_ten_commands_unchunked() {
+        for count in [0, 1, 5, 10] {
+            let entries = make_entries(count);
+            let (root, chunks) = chunk_commands(entries.clone());
+            assert_eq!(root, entries);
+            assert!(chunks.is_empty());
+        }
+    }
+
+    #[test]
+    fn chunks_twelve_commands_within_builder_limit() {
+        let (root, chunks) = chunk_commands(make_entries(12));
+        assert_eq!(root, vec!["BernMenuBarChunk0()", "BernMenuBarChunk1()"]);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].0, "BernMenuBarChunk0");
+        assert_eq!(chunks[0].1.len(), 10);
+        assert_eq!(chunks[1].0, "BernMenuBarChunk1");
+        assert_eq!(chunks[1].1, vec!["Menu10()", "Menu11()"]);
+    }
+
+    #[test]
+    fn chunks_more_than_hundred_commands_recursively() {
+        let (root, chunks) = chunk_commands(make_entries(105));
+        assert!(root.len() <= COMMANDS_BUILDER_LIMIT);
+        assert_eq!(root, vec!["BernMenuBarChunk11()", "BernMenuBarChunk12()"]);
+        assert_eq!(chunks.len(), 13);
+        for (_, body) in &chunks {
+            assert!(!body.is_empty() && body.len() <= COMMANDS_BUILDER_LIMIT);
         }
     }
 }
