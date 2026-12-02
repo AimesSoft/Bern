@@ -65,7 +65,7 @@ extension BernHost {
     func isNative(_ kindID: String) -> Bool { false }
 
     func open(_ kindID: String) {
-        guard kinds.contains(where: { $0.id == kindID }) else { return }
+        guard let kind = kinds.first(where: { $0.id == kindID }), !kind.isAttached else { return }
         if kindID == primary {
             platform.primaryOpen = true
         } else if !platform.sheets.contains(kindID) {
@@ -576,14 +576,28 @@ extension View {
 struct BernWindowBehavior: ViewModifier {
     let context: BernWindowContext
     let unified: Bool
+    var borderless: Bool = false
     let idleAfter: Double?
     let immersive: Bool
     var idleEnabled: Bool = true
     var landscape: Bool? = nil
+    var minWidth: Double? = nil
+    var minHeight: Double? = nil
+    var maxWidth: Double? = nil
+    var maxHeight: Double? = nil
+    var resizable: BernWindowResizable = .both
+    var dynamicHeight: Double? = nil
+    var alwaysOnTop: Bool? = nil
+    var skipTaskbar: Bool = false
+    var backdrop: String? = nil
+    var appearance: String? = nil
+    var persistFrame: Bool = false
+    var hoverLeaveDelay: Double? = nil
     @State private var timer = BernIdleTimer()
 
     func body(content: Content) -> some View {
         content
+            .modifier(BernWindowAppearanceOverride(appearance: appearance))
             .ignoresSafeArea(.container, edges: immersive ? .all : [])
             .persistentSystemOverlays(immersive ? .hidden : .automatic)
             .simultaneousGesture(

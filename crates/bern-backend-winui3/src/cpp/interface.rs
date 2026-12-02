@@ -3,7 +3,10 @@
 
 use super::{Generator, Out, float, string};
 use bern_ir::style::ColorRef;
-use bern_ir::{Action, ComponentDef, Node, WindowChrome, WindowDef, WindowInitial, WindowRole};
+use bern_ir::{
+    Action, AttachEdge, ComponentDef, Node, WindowChrome, WindowDef, WindowInitial,
+    WindowResizable, WindowRole,
+};
 
 impl Generator<'_> {
     fn component(&self, out: &mut Out, component: &ComponentDef) {
@@ -552,9 +555,24 @@ impl Generator<'_> {
             out.line(format!("w.height = {};", optional(window.height)));
             out.line(format!("w.minWidth = {};", optional(window.min_width)));
             out.line(format!("w.minHeight = {};", optional(window.min_height)));
+            if let Some(max_width) = window.max_width {
+                out.line(format!("w.maxWidth = {};", float(max_width)));
+            }
+            if let Some(max_height) = window.max_height {
+                out.line(format!("w.maxHeight = {};", float(max_height)));
+            }
+            if window.resizable != WindowResizable::Both {
+                let code = match window.resizable {
+                    WindowResizable::Both => 0,
+                    WindowResizable::Horizontal => 1,
+                    WindowResizable::Vertical => 2,
+                    WindowResizable::None => 3,
+                };
+                out.line(format!("w.resizable = {code};"));
+            }
             out.line(format!(
                 "w.initialOpen = {};",
-                window.initial == WindowInitial::Open
+                window.initial == WindowInitial::Open && window.attach_to.is_none()
             ));
             out.line(format!("w.sessions = {{{}}};", sessions.join(", ")));
             out.line(format!("w.render = w_{};", window.id));
@@ -565,6 +583,58 @@ impl Generator<'_> {
                 "w.unified = {};",
                 window.chrome == WindowChrome::Unified
             ));
+            if window.chrome == WindowChrome::Borderless {
+                out.line("w.borderless = true;");
+            }
+            if let Some(always_on_top) = &window.always_on_top {
+                out.line(format!("w.alwaysOnTop = {};", self.getter(always_on_top)));
+            }
+            if window.skip_taskbar {
+                out.line("w.skipTaskbar = true;");
+            }
+            if let Some(backdrop) = &window.backdrop {
+                out.line(format!("w.backdrop = {};", self.getter(backdrop)));
+            }
+            if let Some(appearance) = &window.appearance {
+                out.line(format!("w.windowAppearance = {};", self.getter(appearance)));
+            }
+            if let Some(dynamic_height) = &window.dynamic_height {
+                out.line(format!(
+                    "w.dynamicHeight = {};",
+                    self.getter(dynamic_height)
+                ));
+            }
+            if window.persist_frame {
+                out.line("w.persistFrame = true;");
+            }
+            if let Some(hover_leave_delay) = window.hover_leave_delay {
+                out.line(format!("w.hoverLeaveDelay = {};", float(hover_leave_delay)));
+            }
+            if let Some(attach_to) = &window.attach_to {
+                out.line(format!("w.attachTo = {};", string(attach_to)));
+            }
+            if let Some(attach_edge) = window.attach_edge {
+                let code = match attach_edge {
+                    AttachEdge::Top => 1,
+                    AttachEdge::Bottom => 2,
+                };
+                out.line(format!("w.attachEdge = {code};"));
+            }
+            if window.attach_gap != 0.0 {
+                out.line(format!("w.attachGap = {};", float(window.attach_gap)));
+            }
+            if window.attach_inset != 0.0 {
+                out.line(format!("w.attachInset = {};", float(window.attach_inset)));
+            }
+            if window.pass_through {
+                out.line("w.passThrough = true;");
+            }
+            if window.no_activate {
+                out.line("w.noActivate = true;");
+            }
+            if let Some(shown) = &window.shown {
+                out.line(format!("w.shown = {};", self.getter(shown)));
+            }
             out.line(format!("w.idleAfter = {};", optional(window.idle_after)));
             if let Some(enabled) = &window.idle_enabled {
                 out.line(format!(

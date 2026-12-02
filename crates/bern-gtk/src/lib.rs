@@ -170,6 +170,23 @@ pub struct CloseCheck {
     pub save: Option<Save>,
 }
 
+/// Which edges of a window the user may drag to resize.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowResizable {
+    #[default]
+    Both,
+    Horizontal,
+    Vertical,
+    None,
+}
+
+/// Which edge of a host window an attached window anchors to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachEdge {
+    Top,
+    Bottom,
+}
+
 /// A declared window kind.
 pub struct WindowDef {
     pub id: &'static str,
@@ -180,6 +197,9 @@ pub struct WindowDef {
     pub height: Option<f64>,
     pub min_width: Option<f64>,
     pub min_height: Option<f64>,
+    pub max_width: Option<f64>,
+    pub max_height: Option<f64>,
+    pub resizable: WindowResizable,
     pub initial_open: bool,
     /// Global indices of the session types each instance owns.
     pub sessions: Vec<usize>,
@@ -193,6 +213,37 @@ pub struct WindowDef {
     pub overlay: Option<&'static str>,
     /// `chrome: unified`: flat title bars over the content.
     pub unified: bool,
+    /// `chrome: borderless`: no system title bar or window buttons.
+    pub borderless: bool,
+    /// While true, keeps this window floating above regular windows.
+    pub always_on_top: Option<fn(&Ctx) -> bool>,
+    /// Hide this window from the taskbar and window switchers.
+    pub skip_taskbar: bool,
+    /// Dynamic window backdrop (`"default"`/`""`, `"solid"`, `"acrylic"`,
+    /// `"material"`).
+    pub backdrop: Option<fn(&Ctx) -> String>,
+    /// Dynamic window appearance (`"system"`/`""`, `"light"`, `"dark"`).
+    pub appearance: Option<fn(&Ctx) -> String>,
+    /// Reactive window height in logical units (`height: <expr>`).
+    pub dynamic_height: Option<fn(&Ctx) -> f64>,
+    /// Automatically persist and restore window width.
+    pub persist_frame: bool,
+    /// Seconds to wait after pointer leaves before `window.hovered` turns false.
+    pub hover_leave_delay: Option<f64>,
+    /// Host window id this attached window anchors to.
+    pub attach_to: Option<&'static str>,
+    /// Edge of the host window this attached window anchors to.
+    pub attach_edge: Option<AttachEdge>,
+    /// Gap in logical units between the host window and this attached window.
+    pub attach_gap: f64,
+    /// Horizontal inset in logical units on both sides relative to the host window.
+    pub attach_inset: f64,
+    /// Let pointer clicks pass through this window.
+    pub pass_through: bool,
+    /// Show this window without stealing foreground focus.
+    pub no_activate: bool,
+    /// Reactive visibility of an attached window while its host is open.
+    pub shown: Option<fn(&Ctx) -> bool>,
     /// Seconds without input after which `window.idle` turns true.
     pub idle_after: Option<f64>,
     /// While true, the window hides its title bars, and the pointer once it

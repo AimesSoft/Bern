@@ -152,6 +152,8 @@ pub struct TextProps {
     pub animate: Option<Curve>,
     /// Whether the user may select and copy the text.
     pub selectable: bool,
+    /// Visual text treatment (`""`/`"none"`, `"shadow"`, or `"outline"`).
+    pub effect: Option<Str>,
 }
 
 /// The size and line height of a label's text, as Pango attributes.
@@ -263,6 +265,19 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
     if props.selectable {
         label.set_selectable(true);
         label.set_can_focus(true);
+    }
+    if let Some(text_effect) = &props.effect {
+        let read = bound_text(ctx, text_effect);
+        let shown = label.clone();
+        effect(move || {
+            shown.remove_css_class("bern-text-effect-shadow");
+            shown.remove_css_class("bern-text-effect-outline");
+            match read().as_str() {
+                "shadow" => shown.add_css_class("bern-text-effect-shadow"),
+                "outline" => shown.add_css_class("bern-text-effect-outline"),
+                _ => {}
+            }
+        });
     }
     if let Some(content) = &props.content {
         if props.markdown {

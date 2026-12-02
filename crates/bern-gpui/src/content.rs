@@ -155,6 +155,8 @@ pub struct TextProps {
     pub lit_clock: Option<f64>,
     /// Unix epoch seconds when `lit_clock` was captured (`Text(lit_since:)`).
     pub lit_since: Option<f64>,
+    /// Visual text treatment (`Text(effect:)`): `""`/`"none"`, `"shadow"`, or `"outline"`.
+    pub effect: Option<String>,
 }
 
 /// `Text`.

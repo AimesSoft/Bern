@@ -9,7 +9,9 @@
 
 use crate::style;
 use bern_ir::style::{ColorRef, TransitionKind};
-use bern_ir::{Application, Expr, WindowChrome, WindowInitial, WindowRole};
+use bern_ir::{
+    Application, AttachEdge, Expr, WindowChrome, WindowInitial, WindowResizable, WindowRole,
+};
 use bern_protocol::{Type, TypeTable, Value};
 use std::cell::Cell;
 
@@ -454,13 +456,55 @@ impl<'a> Generator<'a> {
                     .as_ref()
                     .map(|expr| format!("|c: &b::Ctx| {}", self.condition(expr))),
             );
+            let always_on_top = some(
+                window
+                    .always_on_top
+                    .as_ref()
+                    .map(|expr| format!("|c: &b::Ctx| {}", self.condition(expr))),
+            );
+            let backdrop = some(
+                window
+                    .backdrop
+                    .as_ref()
+                    .map(|expr| format!("|c: &b::Ctx| rt::plain(&{})", self.expr(expr))),
+            );
+            let appearance = some(
+                window
+                    .appearance
+                    .as_ref()
+                    .map(|expr| format!("|c: &b::Ctx| rt::plain(&{})", self.expr(expr))),
+            );
+            let dynamic_height = some(
+                window
+                    .dynamic_height
+                    .as_ref()
+                    .map(|expr| format!("|c: &b::Ctx| rt::as_f64(&{})", self.expr(expr))),
+            );
+            let shown = some(
+                window
+                    .shown
+                    .as_ref()
+                    .map(|expr| format!("|c: &b::Ctx| {}", self.condition(expr))),
+            );
+            let resizable = match window.resizable {
+                WindowResizable::Both => "b::WindowResizable::Both",
+                WindowResizable::Horizontal => "b::WindowResizable::Horizontal",
+                WindowResizable::Vertical => "b::WindowResizable::Vertical",
+                WindowResizable::None => "b::WindowResizable::None",
+            };
+            let attach_to = some(window.attach_to.as_deref().map(string));
+            let attach_edge = match window.attach_edge {
+                Some(AttachEdge::Top) => "Some(b::AttachEdge::Top)",
+                Some(AttachEdge::Bottom) => "Some(b::AttachEdge::Bottom)",
+                None => "None",
+            };
             let overlay = window
                 .overlay
                 .as_deref()
                 .map(|id| format!("Some({})", string(id)))
                 .unwrap_or_else(|| "None".into());
             out.line(format!(
-                "b::WindowDef {{ id: {}, title: {}, settings: {}, width: {}, height: {}, min_width: {}, min_height: {}, initial_open: {}, sessions: vec![{}], render: w_{}, close: {}, dialog: {}, utility: {}, overlay: {overlay}, unified: {}, idle_after: {}, immersive: {immersive}, idle_enabled: {idle_enabled} }},",
+                "b::WindowDef {{ id: {}, title: {}, settings: {}, width: {}, height: {}, min_width: {}, min_height: {}, max_width: {}, max_height: {}, resizable: {resizable}, initial_open: {}, sessions: vec![{}], render: w_{}, close: {}, dialog: {}, utility: {}, overlay: {overlay}, unified: {}, borderless: {}, always_on_top: {always_on_top}, skip_taskbar: {}, backdrop: {backdrop}, appearance: {appearance}, dynamic_height: {dynamic_height}, persist_frame: {}, hover_leave_delay: {}, attach_to: {attach_to}, attach_edge: {attach_edge}, attach_gap: {}, attach_inset: {}, pass_through: {}, no_activate: {}, shown: {shown}, idle_after: {}, immersive: {immersive}, idle_enabled: {idle_enabled} }},",
                 string(&window.id),
                 string(&window.title.key),
                 window.role == WindowRole::Settings,
@@ -468,7 +512,9 @@ impl<'a> Generator<'a> {
                 optional(window.height),
                 optional(window.min_width),
                 optional(window.min_height),
-                window.initial == WindowInitial::Open,
+                optional(window.max_width),
+                optional(window.max_height),
+                window.initial == WindowInitial::Open && window.attach_to.is_none(),
                 sessions.join(", "),
                 window.id,
                 if window.close.is_some() {
@@ -479,6 +525,14 @@ impl<'a> Generator<'a> {
                 window.role == WindowRole::Dialog,
                 window.role == WindowRole::Utility,
                 window.chrome == WindowChrome::Unified,
+                window.chrome == WindowChrome::Borderless,
+                window.skip_taskbar,
+                window.persist_frame,
+                optional(window.hover_leave_delay),
+                float(window.attach_gap),
+                float(window.attach_inset),
+                window.pass_through,
+                window.no_activate,
                 optional(window.idle_after),
             ));
         }

@@ -977,6 +977,38 @@ fn touch_gestures_extract_actions_instead_of_rendering_them() {
         }),
         "ctx.win.low_ram.get()"
     );
+    assert_eq!(
+        Generator::new(&app).expr(&Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Binding {
+                binding: Binding::Window {
+                    field: "hovered".into()
+                }
+            }
+        }),
+        "ctx.win.hovered.get()"
+    );
+    let mut outlined = element("Text");
+    outlined.props.insert(
+        "content".into(),
+        dynamic_text(literal_expr(Value::Text("Line".into()), Type::Text)),
+    );
+    outlined.props.insert(
+        "effect".into(),
+        Prop::Expr {
+            expr: literal_expr(Value::Text("outline".into()), Type::Text),
+        },
+    );
+    let mut out = Out::default();
+    Generator::new(&app).nodes(&mut out, &[Node::Element(outlined)]);
+    let text_code = out.finish();
+    assert!(
+        text_code.contains("effect: () => \"outline\""),
+        "{text_code}"
+    );
+    let css = include_str!("../../templates/bern.css");
+    assert!(css.contains(".bern-text-effect-shadow"));
+    assert!(css.contains(".bern-text-effect-outline"));
 }
 
 #[test]

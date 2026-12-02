@@ -12,7 +12,7 @@
 //! are objects with their declared field names; `null` is `None`.
 
 use crate::icons;
-use bern_ir::{Application, Node, Presentation, Prop, WindowInitial, WindowRole};
+use bern_ir::{Application, Node, Presentation, Prop, WindowInitial, WindowResizable, WindowRole};
 use bern_protocol::{TypeTable, Value};
 use codecs::{codec, decode, encode, generate_enum, generate_record, literal};
 use std::collections::BTreeSet;
@@ -471,22 +471,23 @@ impl<'a> Generator<'a> {
                         .map(|e| format!("(ctx) => ({})", self.expr(e)))
                         .unwrap_or_else(|| "null".into());
                     format!(
-                        "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, resizable: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape} }}",
+                        "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, resizable: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape} }}",
                         string(&window.id),
                         string(&window.title.key),
-                        !settings,
+                        !settings && window.resizable != WindowResizable::None,
                         optional(window.width),
                         optional(window.height),
                         optional(window.min_width),
                         optional(window.min_height),
-                        window.initial == WindowInitial::Open,
+                        window.initial == WindowInitial::Open && window.attach_to.is_none(),
                         window.id,
                         window
                             .close
                             .as_ref()
                             .map(|close| self.close_check(close))
                             .unwrap_or_else(|| "null".into()),
-                        optional(window.idle_after)
+                        optional(window.idle_after),
+                        optional(window.hover_leave_delay),
                     )
                 })
                 .collect();
@@ -734,22 +735,23 @@ impl<'a> Generator<'a> {
                 let idle_enabled = window.idle_enabled.as_ref().map(|e| format!("(ctx) => ({})", self.expr(e))).unwrap_or_else(|| "null".into());
                 let landscape = window.landscape.as_ref().map(|e| format!("(ctx) => ({})", self.expr(e))).unwrap_or_else(|| "null".into());
                 format!(
-                    "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, resizable: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape} }}",
+                    "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, resizable: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape} }}",
                     string(&window.id),
                     string(&window.title.key),
-                    !settings,
+                    !settings && window.resizable != WindowResizable::None,
                     optional(window.width),
                     optional(window.height),
                     optional(window.min_width),
                     optional(window.min_height),
-                    window.initial == WindowInitial::Open,
+                    window.initial == WindowInitial::Open && window.attach_to.is_none(),
                     window.id,
                     window
                         .close
                         .as_ref()
                         .map(|close| self.close_check(close))
                         .unwrap_or_else(|| "null".into()),
-                    optional(window.idle_after)
+                    optional(window.idle_after),
+                    optional(window.hover_leave_delay),
                 )
             })
             .collect();

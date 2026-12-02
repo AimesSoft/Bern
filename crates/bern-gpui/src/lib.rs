@@ -265,6 +265,10 @@ pub struct WindowDef {
     pub min_height: Option<f64>,
     /// Content under a transparent title bar (`chrome: unified`).
     pub unified: bool,
+    /// Frameless window without a system title bar (`chrome: borderless`).
+    pub borderless: bool,
+    /// Whether the user may resize this window (`resizable != none`).
+    pub resizable: bool,
     /// Seconds without input after which `window.idle` holds.
     pub idle_after: Option<f64>,
     /// While true, the toolbar hides and the pointer hides once the window

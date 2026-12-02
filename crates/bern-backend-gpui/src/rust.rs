@@ -17,7 +17,7 @@ use bern_ir::style::{ColorRef, ControlSize, StyleEffect, StyleState};
 use bern_ir::{
     Action, Application, BinaryOp, Binding, ComponentArg, ComponentDef, Element, Expr, ExprKind,
     Node, ParamKind, Prop, SessionOp, SourceLocation, Text, WindowChrome, WindowDef, WindowInitial,
-    WindowRole,
+    WindowResizable, WindowRole,
 };
 use bern_protocol::{Type, Value};
 use bern_target_api::Diagnostic;
@@ -163,6 +163,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "mark",
             "bold",
             "selectable",
+            "effect",
             "lit",
             "lit_path",
             "lit_clock",
@@ -1497,10 +1498,10 @@ impl<'a> Generator<'a> {
                     .map(|id| format!("Some({})", string(id)))
                     .unwrap_or_else(|| "None".into());
                 format!(
-                    "b::WindowDef {{ id: {}, title: {}, open: {}, settings: {}, utility: {}, dialog: {}, overlay: {overlay}, width: {}, height: {}, min_width: {}, min_height: {}, unified: {}, idle_after: {}, immersive: {}, idle_enabled: {}, close: {}, engine_fields: &[{}], content: window_{} }},",
+                    "b::WindowDef {{ id: {}, title: {}, open: {}, settings: {}, utility: {}, dialog: {}, overlay: {overlay}, width: {}, height: {}, min_width: {}, min_height: {}, unified: {}, borderless: {}, resizable: {}, idle_after: {}, immersive: {}, idle_enabled: {}, close: {}, engine_fields: &[{}], content: window_{} }},",
                     string(&window.id),
                     string(&window.title.key),
-                    window.initial == WindowInitial::Open,
+                    window.initial == WindowInitial::Open && window.attach_to.is_none(),
                     window.role == WindowRole::Settings,
                     window.role == WindowRole::Utility,
                     window.role == WindowRole::Dialog,
@@ -1509,6 +1510,8 @@ impl<'a> Generator<'a> {
                     size(window.min_width),
                     size(window.min_height),
                     window.chrome == WindowChrome::Unified,
+                    window.chrome == WindowChrome::Borderless,
+                    window.resizable != WindowResizable::None,
                     size(window.idle_after),
                     match window.immersive {
                         Some(_) => format!("Some(window_{}_immersive)", window.id),
@@ -3648,7 +3651,7 @@ pub fn app() -> b::AppDef {{
                 self.children(&element.children, Axis::Row),
             ),
             "Text" => format!(
-                "b::text(c, {}, b::TextProps {{ style: b::TextStyle::{}, emphasis: b::Emphasis::{}, lines: {}, size: {}, color: {}, line_height: {}, markdown: {}, mark: {}, bold: {}, ruby: {}, selectable: {}, lit: {}, lit_path: {}, lit_clock: {}, lit_since: {} }})",
+                "b::text(c, {}, b::TextProps {{ style: b::TextStyle::{}, emphasis: b::Emphasis::{}, lines: {}, size: {}, color: {}, line_height: {}, markdown: {}, mark: {}, bold: {}, ruby: {}, selectable: {}, lit: {}, lit_path: {}, lit_clock: {}, lit_since: {}, effect: {} }})",
                 text("content"),
                 pascal(element.keyword("style").unwrap_or("body")),
                 pascal(element.keyword("emphasis").unwrap_or("primary")),
@@ -3692,6 +3695,10 @@ pub fn app() -> b::AppDef {{
                     (None, Some(n)) => format!("Some({n:?})"),
                     (None, None) => "None".into(),
                 },
+                element
+                    .expr("effect")
+                    .map(|expr| format!("Some(rt::plain(&{}))", self.expr(expr, at)))
+                    .unwrap_or_else(|| "None".into()),
             ),
             "Label" => format!(
                 "b::label(c, {}, {}, b::TextStyle::{}, {}, {}, {})",
@@ -5772,6 +5779,7 @@ pub fn app() -> b::AppDef {{
                         | "tv"
                         | "low_ram"
                         | "idle"
+                        | "hovered"
                         | "fullscreen"
                         | "menu_bar"
                 ) {

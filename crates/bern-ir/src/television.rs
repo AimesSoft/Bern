@@ -82,8 +82,23 @@ impl Application {
         for component in &mut app.components {
             component.body = single(window.prune_node(&component.body));
         }
-        for content in app.windows.windows.iter_mut().map(|w| &mut w.content) {
-            *content = single(window.prune_node(content));
+        for w in &mut app.windows.windows {
+            w.content = single(window.prune_node(&w.content));
+            for expr in [
+                &mut w.immersive,
+                &mut w.idle_enabled,
+                &mut w.landscape,
+                &mut w.always_on_top,
+                &mut w.backdrop,
+                &mut w.appearance,
+                &mut w.dynamic_height,
+                &mut w.shown,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                window.resolve_expr(expr);
+            }
         }
         for menu in [&mut app.windows.menu_bar, &mut app.windows.status_item]
             .into_iter()
@@ -153,7 +168,7 @@ impl Known {
                 "idle" => None,
                 // A television takes a keyboard too.
                 "keyboard" => None,
-                "rail" | "unfolded" | "tabletop" | "touch" | "low_ram" => Some(false),
+                "rail" | "unfolded" | "tabletop" | "touch" | "low_ram" | "hovered" => Some(false),
                 "short" => self
                     .layouts
                     .map(|layouts| TELEVISION_SCREEN.1 < layouts.compact_below),

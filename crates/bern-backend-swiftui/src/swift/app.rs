@@ -194,23 +194,26 @@ impl Generator<'_> {
                     .map(string)
                     .unwrap_or_else(|| "nil".into());
                 format!(
-                    "BernWindowKind(id: {}, title: {}, isSettings: {}, isDialog: {}, isUtility: {}, overlay: {overlay}, defaultSize: {size})",
+                    "BernWindowKind(id: {}, title: {}, isSettings: {}, isDialog: {}, isUtility: {}, isAttached: {}, overlay: {overlay}, defaultSize: {size})",
                     string(&window.id),
                     string(&window.title.key),
                     window.role == WindowRole::Settings,
                     window.role == WindowRole::Dialog,
-                    window.role == WindowRole::Utility
+                    window.role == WindowRole::Utility,
+                    window.attach_to.is_some()
                 )
             })
             .collect();
         // Windows that open with the session besides the primary; a macOS
-        // settings window opens only on request.
+        // settings window opens only on request, and attached windows follow
+        // their host window rather than opening standalone.
         let initial: Vec<String> = app
             .windows
             .windows
             .iter()
             .filter(|window| {
-                window.initial == bern_ir::WindowInitial::Open
+                window.attach_to.is_none()
+                    && window.initial == bern_ir::WindowInitial::Open
                     && window.id != app.windows.primary
                     && (self.platform.uikit()
                         || self.platform == Platform::Watchos
@@ -454,7 +457,7 @@ impl Generator<'_> {
         for &index in order {
             let window = &app.windows.windows[index];
             let title = format!("BernText.string({})", string(&window.title.key));
-            if window.role == WindowRole::Dialog {
+            if window.role == WindowRole::Dialog || window.attach_to.is_some() {
                 continue;
             }
             if window.role == WindowRole::Settings {
@@ -479,14 +482,22 @@ impl Generator<'_> {
                     ));
                 }
                 out.close("}");
-                if let (Some(width), Some(height)) = (window.width, window.height) {
+                if window.chrome == bern_ir::WindowChrome::Borderless {
+                    out.line(".windowStyle(.hiddenTitleBar)");
+                }
+                let default_height = window.height.or(window.min_height);
+                if let (Some(width), Some(height)) = (window.width, default_height) {
                     out.line(format!(
                         ".defaultSize(width: {}, height: {})",
                         double(width),
                         double(height)
                     ));
                 }
-                if window.min_width.is_some() || window.min_height.is_some() {
+                if window.min_width.is_some()
+                    || window.min_height.is_some()
+                    || window.max_width.is_some()
+                    || window.max_height.is_some()
+                {
                     out.line(".windowResizability(.contentMinSize)");
                 }
                 if menu_bar && window.id == app.windows.primary {
@@ -583,6 +594,9 @@ impl Generator<'_> {
         ));
         out.open("switch kind {");
         for (index, window) in app.windows.windows.iter().enumerate() {
+            if window.attach_to.is_some() {
+                continue;
+            }
             out.line(format!("case {}:", string(&window.id)));
             out.indent += 1;
             if window.id == app.windows.primary || self.has_navigation(&window.content, 0) {
@@ -623,7 +637,10 @@ impl Generator<'_> {
             out.line(".commands { BernMenuBar() }");
         }
         for (index, window) in app.windows.windows.iter().enumerate() {
-            if window.id == app.windows.primary || window.role == WindowRole::Settings {
+            if window.id == app.windows.primary
+                || window.role == WindowRole::Settings
+                || window.attach_to.is_some()
+            {
                 continue;
             }
             window_group(out, window);
@@ -654,6 +671,9 @@ impl Generator<'_> {
         ));
         out.open("switch kind {");
         for (index, window) in app.windows.windows.iter().enumerate() {
+            if window.attach_to.is_some() {
+                continue;
+            }
             out.line(format!("case {}:", string(&window.id)));
             out.line(format!("    BernWindow{index}()"));
         }
@@ -678,6 +698,9 @@ impl Generator<'_> {
         ));
         out.open("switch kind {");
         for (index, window) in app.windows.windows.iter().enumerate() {
+            if window.attach_to.is_some() {
+                continue;
+            }
             out.line(format!("case {}:", string(&window.id)));
             out.indent += 1;
             if window.id == app.windows.primary || self.has_navigation(&window.content, 0) {

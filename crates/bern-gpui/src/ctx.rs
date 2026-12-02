@@ -487,6 +487,7 @@ impl Ctx {
             "touch" => crate::native::touchscreen(),
             "low_ram" => false,
             "idle" => self.0.win.idle(),
+            "hovered" => self.0.win.pointer_inside.get(),
             "fullscreen" => self.0.win.fullscreen.get(),
             "menu_bar" => cfg!(target_os = "macos"),
             _ => false,

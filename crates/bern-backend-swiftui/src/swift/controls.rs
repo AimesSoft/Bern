@@ -335,10 +335,19 @@ impl Generator<'_> {
             // The style draws the button; its transforms follow the
             // button's own pressed state.
             Some(style) if style.draws_look() => {
-                out.line(format!(
-                    ".buttonStyle(BernButtonStyle(style: BernStyles.{}))",
-                    style.name
-                ));
+                if element.kind == "IconButton"
+                    && let Some(diameter) = self.length(element, "height").filter(|_| !ctx.toolbar)
+                {
+                    out.line(format!(
+                        ".buttonStyle(BernButtonStyle(style: BernStyles.{}, square: {diameter}))",
+                        style.name
+                    ));
+                } else {
+                    out.line(format!(
+                        ".buttonStyle(BernButtonStyle(style: BernStyles.{}))",
+                        style.name
+                    ));
+                }
                 if element.kind == "IconButton" {
                     out.line(format!(".bernDefaultTooltip({label})"));
                 }

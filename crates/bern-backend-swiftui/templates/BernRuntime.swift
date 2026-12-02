@@ -589,6 +589,23 @@ final class BernKeyboard {
     }
 }
 
+/// Resize axes allowed for a window.
+enum BernWindowResizable: Equatable, Sendable {
+    case both, horizontal, vertical, none
+}
+
+/// Host edge to which an attached floating strip window anchors.
+enum BernAttachEdge: Equatable, Sendable {
+    case top, bottom
+}
+
+/// Weak box for child contexts attached to a host window.
+@MainActor
+final class BernWeakWindowContext {
+    weak var value: BernWindowContext?
+    init(_ value: BernWindowContext) { self.value = value }
+}
+
 /// One window instance: its kind, generation and session drafts.
 @MainActor
 @Observable
@@ -596,6 +613,7 @@ final class BernWindowContext {
     let kind: UInt32
     let kindID: String
     let isSettings: Bool
+    let isAttached: Bool
     @ObservationIgnored let sessions: [any BernSessionState]
     @ObservationIgnored var dismiss: DismissAction?
     /// Only one transient popover per window. Opening another releases
@@ -620,8 +638,12 @@ final class BernWindowContext {
     @ObservationIgnored var allowsClose = false
     /// Whether the window had no input for its `idle_after` seconds.
     var idle = false
+    /// Whether the pointer is currently inside the window (`window.hovered`).
+    var hovered = false
     /// Follows native full-screen notifications, including the window zoom button.
     var fullscreen = false
+    /// Child attached windows mirroring this window's hover state.
+    @ObservationIgnored var attachedContexts: [BernWeakWindowContext] = []
     /// The `idle_area` elements on screen, and the seconds of those the
     /// pointer is over: while there are any, the window goes idle only
     /// while the pointer rests over one, after its seconds.
@@ -714,12 +736,40 @@ final class BernWindowContext {
     private(set) var generation: UInt64 = 0
     private(set) var id: String = ""
 
-    init(kind: UInt32, kindID: String, isSettings: Bool, sessions: [any BernSessionState]) {
+    init(
+        kind: UInt32,
+        kindID: String,
+        isSettings: Bool,
+        isAttached: Bool = false,
+        sessions: [any BernSessionState]
+    ) {
         self.kind = kind
         self.kindID = kindID
         self.isSettings = isSettings
+        self.isAttached = isAttached
         self.sessions = sessions
         for session in sessions { session.window = self }
+    }
+
+    func registerAttached(_ child: BernWindowContext) {
+        attachedContexts.removeAll { $0.value == nil || $0.value === child }
+        attachedContexts.append(BernWeakWindowContext(child))
+        if child.hovered != hovered {
+            child.hovered = hovered
+        }
+    }
+
+    func unregisterAttached(_ child: BernWindowContext) {
+        attachedContexts.removeAll { $0.value == nil || $0.value === child }
+    }
+
+    func setHovered(_ value: Bool) {
+        guard hovered != value else { return }
+        hovered = value
+        attachedContexts.removeAll { $0.value == nil }
+        for entry in attachedContexts {
+            entry.value?.hovered = value
+        }
     }
 
     /// The window's title in the interface language.
@@ -739,6 +789,13 @@ final class BernWindowContext {
         }
         self.generation = generation
         self.id = id
+    }
+
+    func detached() {
+        generation = 0
+        id = ""
+        allowsClose = false
+        pendingClose = nil
     }
 
     /// Write one session field through Rust, which validates it.
@@ -1047,6 +1104,8 @@ struct BernWindowKind {
     var isDialog = false
     /// Compact floating utility window.
     var isUtility = false
+    /// Attached to a host window rather than opened as a standalone window.
+    var isAttached = false
     /// Name of a `bern::overlay` this utility window anchors beside.
     var overlay: String? = nil
     /// The declared content size, used when a window has no other size to
@@ -1517,7 +1576,7 @@ final class BernHost {
     // MARK: Windows
 
     func attach(_ context: BernWindowContext) {
-        guard let handle else { return }
+        guard let handle, windows[context.kindID] !== context else { return }
         var reader = BernReader(Self.take(bern_window_opened(handle, context.kind)))
         do {
             guard try reader.u8() == 0 else { return }
@@ -1555,7 +1614,9 @@ final class BernHost {
         BernStatusArea.windowsChanged(anyOpen: !windows.isEmpty)
         #endif
         BernMedia.shared.windowClosed(context.id)
-        bern_window_closed(handle, context.kind, context.generation)
+        let closedGeneration = context.generation
+        context.detached()
+        bern_window_closed(handle, context.kind, closedGeneration)
     }
 
     func sessionSet(
@@ -1621,8 +1682,9 @@ final class BernHost {
             throw BernCommandFailure(code: try reader.text(), message: try reader.text())
         }
         if try reader.u8() == 0 {
+            let closedID = context.id
             finishClose(context)
-            return BernCloseResult(outcome: .closed, window: context.id)
+            return BernCloseResult(outcome: .closed, window: closedID)
         }
         let pending = BernPendingClose(
             id: try reader.text(), message: check?.message() ?? "", canSave: canSave,
@@ -2718,9 +2780,17 @@ struct BernWindowRoot<Content: View>: View {
         .environment(\.locale, Locale(identifier: BernLanguage.shared.current))
         .onAppear {
             context.dismiss = dismiss
-            host.attach(context)
+            if !context.isAttached { host.attach(context) }
         }
-        .onDisappear { host.detach(context) }
+        .onDisappear {
+            #if os(macOS)
+            if !context.isAttached, context.platform.nsWindow?.isVisible != true {
+                host.detach(context)
+            }
+            #else
+            if !context.isAttached { host.detach(context) }
+            #endif
+        }
         .alert(
             BernText.string("bern.alert.failed"),
             isPresented: Binding(

@@ -86,6 +86,29 @@ impl Ctx {
         }))
     }
 
+    /// The context of an attached window embedded in its host window: control
+    /// targets are named after the attached window, while `window.*` (including
+    /// `window.hovered`) reads the host window's reactive state.
+    pub(crate) fn for_attached(win: Rc<Win>, comp: &'static str) -> Self {
+        Self(Rc::new(Inner {
+            comp,
+            win: Some(win),
+            keys: Vec::new(),
+            locals: None,
+            page: None,
+            toolbar: false,
+            nav: None,
+            shown: None,
+            scroll: None,
+            sidebar: None,
+            tabs: None,
+            form: None,
+            palette: None,
+            fits: false,
+            in_tooltip: false,
+        }))
+    }
+
     fn with(&self, change: impl FnOnce(&mut Inner)) -> Self {
         let mut inner = Inner {
             win: self.0.win.clone(),

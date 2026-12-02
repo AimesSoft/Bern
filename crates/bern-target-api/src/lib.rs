@@ -997,6 +997,242 @@ mod tests {
         );
         assert_eq!(toml_string(r#"C:\a "b""#), r#""C:\\a \"b\"""#);
     }
+
+    #[test]
+    fn non_desktop_targets_do_not_error_on_borderless_attached_windows_or_text_effect() {
+        use bern_ir::{
+            AppInfo, Application, AttachEdge, Binding, Element, Expr, ExprKind, IR_VERSION,
+            Languages, Node, Presentation, Prop, SourceLocation, Text, Theme, ThemeMode,
+            WindowCatalog, WindowChrome, WindowDef, WindowInitial, WindowResizable, WindowRole,
+        };
+        use bern_protocol::{LocalizedText, ProtocolDescriptor, Type, TypeTable, Value};
+        use std::collections::BTreeMap;
+
+        struct MinimalMobile;
+        impl Target for MinimalMobile {
+            fn descriptor(&self) -> TargetDescriptor {
+                TargetDescriptor {
+                    id: "minimal-mobile",
+                    ui: "mobile",
+                    platforms: &["ios", "android", "tvos", "watchos"],
+                    version: "0.1.0",
+                    ir_versions: IR_VERSION..=IR_VERSION,
+                    color_source: ColorSource::Native,
+                    components: &["Text"],
+                    windows: WindowCapabilities {
+                        native: false,
+                        floating: false,
+                        virtual_windows: true,
+                    },
+                    channels: &["ipc"],
+                    media: None,
+                    styles: &[],
+                    motion: &[],
+                    window_chrome: false,
+                    text_marks: false,
+                    dynamic_items: true,
+                    features: &[],
+                }
+            }
+            fn check(&self, app: &Application, _: &TargetConfig) -> Vec<Diagnostic> {
+                check_common(self, app)
+            }
+            fn generate(
+                &self,
+                _: &Application,
+                _: &BuildContext,
+            ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>> {
+                Ok(Vec::new())
+            }
+            fn plan(
+                &self,
+                _: &Application,
+                _: &BuildContext,
+            ) -> Result<BuildPlan, Vec<Diagnostic>> {
+                Ok(BuildPlan::default())
+            }
+        }
+
+        let text_node = |effect: &str| {
+            let mut props = BTreeMap::new();
+            props.insert(
+                "content".into(),
+                Prop::Text {
+                    text: Text::Dynamic {
+                        expr: Expr {
+                            kind: ExprKind::Literal {
+                                value: Value::Text("Hello".into()),
+                            },
+                            ty: Type::Text,
+                        },
+                    },
+                },
+            );
+            props.insert(
+                "effect".into(),
+                Prop::Expr {
+                    expr: Expr {
+                        kind: ExprKind::Literal {
+                            value: Value::Text(effect.into()),
+                        },
+                        ty: Type::Text,
+                    },
+                },
+            );
+            Node::Element(Element {
+                kind: "Text".into(),
+                id: None,
+                path: "0".into(),
+                props,
+                template: None,
+                children: Vec::new(),
+                skeleton: None,
+                action: None,
+                source: SourceLocation::default(),
+            })
+        };
+
+        let make_window = |id: &str, chrome: WindowChrome, attach_to: Option<&str>| WindowDef {
+            id: id.into(),
+            title: LocalizedText::new([("en", id)]),
+            initial: if attach_to.is_some() {
+                WindowInitial::Closed
+            } else {
+                WindowInitial::Open
+            },
+            presentation: Presentation::Auto,
+            role: WindowRole::Standard,
+            overlay: None,
+            width: Some(400.0),
+            height: None,
+            min_width: Some(300.0),
+            min_height: Some(64.0),
+            max_width: Some(680.0),
+            max_height: Some(200.0),
+            resizable: WindowResizable::Horizontal,
+            content: text_node("outline"),
+            sessions: Vec::new(),
+            close: None,
+            chrome,
+            always_on_top: Some(Expr {
+                kind: ExprKind::Literal {
+                    value: Value::Bool(true),
+                },
+                ty: Type::Bool,
+            }),
+            skip_taskbar: true,
+            backdrop: Some(Expr {
+                kind: ExprKind::Literal {
+                    value: Value::Text("acrylic".into()),
+                },
+                ty: Type::Text,
+            }),
+            appearance: Some(Expr {
+                kind: ExprKind::Literal {
+                    value: Value::Text("dark".into()),
+                },
+                ty: Type::Text,
+            }),
+            dynamic_height: Some(Expr {
+                kind: ExprKind::Literal {
+                    value: Value::Float(120.0),
+                },
+                ty: Type::Float,
+            }),
+            persist_frame: true,
+            hover_leave_delay: Some(0.14),
+            attach_to: attach_to.map(str::to_string),
+            attach_edge: attach_to.map(|_| AttachEdge::Top),
+            attach_gap: 6.0,
+            attach_inset: 8.0,
+            pass_through: attach_to.is_some(),
+            no_activate: attach_to.is_some(),
+            shown: attach_to.map(|_| Expr {
+                kind: ExprKind::Binding {
+                    binding: Binding::Window {
+                        field: "hovered".into(),
+                    },
+                },
+                ty: Type::Bool,
+            }),
+            immersive: None,
+            idle_after: None,
+            idle_enabled: None,
+            landscape: None,
+        };
+
+        let app = Application {
+            ir_version: IR_VERSION,
+            app: AppInfo {
+                id: "demo".into(),
+                name: LocalizedText::new([("en", "Demo")]),
+                bundle_id: "com.example.demo".into(),
+                version: "0.1.0".into(),
+                icon: None,
+                platform_icons: BTreeMap::new(),
+                alternate_icons: BTreeMap::new(),
+                publisher: None,
+                files_folder: false,
+                cleartext_http: false,
+                background_audio: false,
+                overlays: false,
+                photos: false,
+                local_network: false,
+                opens: Vec::new(),
+            },
+            languages: Languages {
+                default: "en".into(),
+                supported: vec!["en".into()],
+                strict: true,
+            },
+            theme: Theme {
+                mode: ThemeMode::System,
+                brand_seed: None,
+            },
+            protocol: ProtocolDescriptor {
+                descriptor_version: 1,
+                namespace: "demo".into(),
+                version: 1,
+                types: TypeTable::default(),
+                state: Vec::new(),
+                commands: Vec::new(),
+                events: Vec::new(),
+                modules: Vec::new(),
+            },
+            types: TypeTable::default(),
+            sessions: Vec::new(),
+            windows: WindowCatalog {
+                handle: "AppWindows".into(),
+                primary: "main".into(),
+                windows: vec![
+                    make_window("main", WindowChrome::Standard, None),
+                    make_window("mini", WindowChrome::Borderless, None),
+                    make_window("bar", WindowChrome::Borderless, Some("mini")),
+                ],
+                accent: None,
+                palette: None,
+                appearance: None,
+                icon: None,
+                menu_bar: None,
+                status_item: None,
+            },
+            players: Vec::new(),
+            components: Vec::new(),
+            texts: Vec::new(),
+            resources: Vec::new(),
+            layouts: None,
+            contracts: Vec::new(),
+            style: bern_ir::style::StyleSheet::default(),
+            native_files: Vec::new(),
+        };
+
+        let diagnostics = check_common(&MinimalMobile, &app);
+        let errors: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    }
 }
 
 pub mod script;

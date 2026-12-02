@@ -2583,3 +2583,133 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] keys: Keys) -> im
         "GTK CommandItem dynamic shortcut must borrow its value:\n{generated}"
     );
 }
+
+/// Borderless floating windows, horizontal resizing, dynamic height,
+/// backdrop/appearance, attached top/bottom windows, `window.hovered`, and
+/// `Text(effect:)` all reach `bern-gtk` declarations cleanly.
+#[test]
+fn borderless_floating_attached_windows_hovered_and_text_effect() {
+    let ui = r#"
+use bern::prelude::*;
+use stage_protocol::stage;
+
+#[bern::session]
+pub struct PanelDraft {
+    pub expanded: bool,
+    pub pinned: bool,
+    pub theme_mode: String,
+    pub surface_mode: String,
+    pub text_fx: String,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: PanelDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open, width: 960, height: 720) {
+                Column {
+                    Text(content: tr! { "en" => "Main" }, effect: "shadow")
+                    Button(id: open_panel, label: tr! { "en" => "Open" }) => windows.floating.open()
+                }
+            }
+            Window(
+                id: floating,
+                title: tr! { "en" => "Floating" },
+                initial: closed,
+                chrome: borderless,
+                width: 420,
+                min_width: 320,
+                max_width: 720,
+                min_height: 72,
+                max_height: 220,
+                height: if draft.expanded { 140 } else { 72 },
+                resizable: horizontal,
+                always_on_top: draft.pinned,
+                skip_taskbar: true,
+                backdrop: draft.surface_mode,
+                appearance: draft.theme_mode,
+                persist_frame: true,
+                hover_leave_delay: 0.14
+            ) {
+                Column {
+                    if window.hovered {
+                        Text(content: tr! { "en" => "Hovered" }, effect: "outline")
+                    } else {
+                        Text(content: tr! { "en" => "Idle" }, effect: draft.text_fx)
+                    }
+                }
+            }
+            Window(
+                id: top_bar,
+                title: tr! { "en" => "Top Bar" },
+                chrome: borderless,
+                attach_to: floating,
+                attach_edge: top,
+                attach_gap: 6,
+                attach_inset: 12,
+                pass_through: true,
+                no_activate: true,
+                shown: window.hovered,
+                backdrop: "acrylic",
+                height: 36
+            ) {
+                Text(content: tr! { "en" => "Top" }, effect: "shadow")
+            }
+            Window(
+                id: bottom_bar,
+                title: tr! { "en" => "Bottom Bar" },
+                chrome: borderless,
+                attach_to: floating,
+                attach_edge: bottom,
+                attach_gap: 4,
+                attach_inset: 8,
+                shown: app.count > 0,
+                height: 28
+            ) {
+                Text(content: tr! { "en" => "Bottom" }, effect: "none")
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let (config, compiled) = stage_project(&root.join("target/bern-test/gtk-borderless-src"), ui);
+    let app = compiled.app.on_platform("linux");
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-borderless");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    for file in GtkLinux.generate(&app, &context).unwrap() {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    let generated = std::fs::read_to_string(output.join("app/src/ui.rs")).unwrap();
+    for expected in [
+        "max_width: Some(720.0), max_height: Some(220.0), resizable: b::WindowResizable::Horizontal",
+        "borderless: true, always_on_top: Some(|c: &b::Ctx| rt::truthy(&c.session(0, 1))), skip_taskbar: true",
+        "backdrop: Some(|c: &b::Ctx| rt::plain(&c.session(0, 3)))",
+        "appearance: Some(|c: &b::Ctx| rt::plain(&c.session(0, 2)))",
+        "dynamic_height: Some(|c: &b::Ctx| rt::as_f64(&(if rt::truthy(&c.session(0, 0)) { V::Int(140) } else { V::Int(72) })))",
+        "persist_frame: true, hover_leave_delay: Some(0.14)",
+        "attach_to: Some(\"floating\"), attach_edge: Some(b::AttachEdge::Top), attach_gap: 6.0, attach_inset: 12.0, pass_through: true, no_activate: true, shown: Some(|c: &b::Ctx| rt::truthy(&c.window(\"hovered\")))",
+        "attach_to: Some(\"floating\"), attach_edge: Some(b::AttachEdge::Bottom), attach_gap: 4.0, attach_inset: 8.0, pass_through: false, no_activate: false, shown: Some(|c: &b::Ctx| rt::truthy(&rt::gt(c.engine(0), V::Int(0))))",
+        "c.window(\"hovered\")",
+        "effect: Some(b::str(|c| rt::plain(&V::Text(\"shadow\".into()))))",
+        "effect: Some(b::str(|c| rt::plain(&V::Text(\"outline\".into()))))",
+        "effect: Some(b::str(|c| rt::plain(&c.session(0, 4))))",
+        "effect: Some(b::str(|c| rt::plain(&V::Text(\"none\".into()))))",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GTK borderless/attached generation lacks `{expected}`:\n{generated}"
+        );
+    }
+    // Attached windows are never marked initial_open.
+    let top_line = generated
+        .lines()
+        .find(|line| line.contains("id: \"top_bar\""))
+        .expect("top_bar WindowDef");
+    assert!(top_line.contains("initial_open: false"), "{top_line}");
+}

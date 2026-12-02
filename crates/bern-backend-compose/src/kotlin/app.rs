@@ -120,7 +120,9 @@ impl Generator<'_> {
             .windows
             .iter()
             .filter(|window| {
-                window.initial == bern_ir::WindowInitial::Open && window.id != app.windows.primary
+                window.initial == bern_ir::WindowInitial::Open
+                    && window.id != app.windows.primary
+                    && window.attach_to.is_none()
             })
             .map(|window| string(&window.id))
             .collect();

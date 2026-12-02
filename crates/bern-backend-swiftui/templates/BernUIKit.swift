@@ -143,7 +143,7 @@ extension BernHost {
     /// open; a virtual primary fills the scene again, and any other virtual
     /// window becomes the top sheet.
     func open(_ kindID: String) {
-        guard kinds.contains(where: { $0.id == kindID }) else { return }
+        guard let kind = kinds.first(where: { $0.id == kindID }), !kind.isAttached else { return }
         if isNative(kindID) {
             // The value identifies the window, so an open one comes forward.
             #if !os(tvOS)
@@ -969,12 +969,25 @@ private var bernTabAccessoryIsSystem: Bool {
 struct BernWindowBehavior: ViewModifier {
     let context: BernWindowContext
     let unified: Bool
+    var borderless: Bool = false
     let idleAfter: Double?
     let immersive: Bool
     var idleEnabled: Bool = true
     /// On a phone: landscape while true, portrait while false; `nil` lets
     /// the window follow the device.
     var landscape: Bool? = nil
+    var minWidth: Double? = nil
+    var minHeight: Double? = nil
+    var maxWidth: Double? = nil
+    var maxHeight: Double? = nil
+    var resizable: BernWindowResizable = .both
+    var dynamicHeight: Double? = nil
+    var alwaysOnTop: Bool? = nil
+    var skipTaskbar: Bool = false
+    var backdrop: String? = nil
+    var appearance: String? = nil
+    var persistFrame: Bool = false
+    var hoverLeaveDelay: Double? = nil
     @State private var timer = BernIdleTimer()
     #if os(iOS)
     @State private var pointerHider = BernPointerHider()
@@ -982,6 +995,7 @@ struct BernWindowBehavior: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .modifier(BernWindowAppearanceOverride(appearance: appearance))
             .ignoresSafeArea(.container, edges: immersive ? .all : [])
             .onChange(of: landscape, initial: true) { _, wanted in BernOrientation.turn(landscape: wanted) }
             #if !os(tvOS)

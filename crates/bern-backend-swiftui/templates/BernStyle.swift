@@ -838,21 +838,40 @@ private struct BernFeedback: ViewModifier {
 /// A button the style draws itself.
 struct BernButtonStyle: ButtonStyle {
     let style: BernStyle
+    var square: CGFloat? = nil
 
     func makeBody(configuration: Configuration) -> some View {
-        BernStyledButton(configuration: configuration, style: style)
+        BernStyledButton(configuration: configuration, style: style, square: square)
     }
 }
 
 private struct BernStyledButton: View {
     let configuration: ButtonStyle.Configuration
     let style: BernStyle
+    var square: CGFloat? = nil
     @Environment(\.isEnabled) private var enabled
     @Environment(\.bernAccent) private var accent
     @Environment(\.bernOnAccent) private var onAccent
     @Environment(\.colorScheme) private var scheme
     @BernReducedMotion private var reduce
     @State private var hover = false
+
+    @ViewBuilder
+    private var sizedLabel: some View {
+        if let square {
+            if style.padding != nil {
+                configuration.label
+                    .padding(style.insets)
+                    .frame(minWidth: square, minHeight: square)
+            } else {
+                configuration.label
+                    .frame(width: square, height: square)
+            }
+        } else {
+            configuration.label
+                .padding(style.insets)
+        }
+    }
 
     var body: some View {
         let pressed = configuration.isPressed
@@ -861,8 +880,7 @@ private struct BernStyledButton: View {
         let foreground = look.foreground?.resolved(accent: accent, onAccent: onAccent, scheme: scheme)
             ?? look.background?.onTop(accent: accent, onAccent: onAccent, scheme: scheme)
             ?? BernColor.role("text.primary").color
-        configuration.label
-            .padding(style.insets)
+        sizedLabel
             .foregroundStyle(foreground)
             .background(shape.fill(look.background?.resolved(accent: accent, onAccent: onAccent, scheme: scheme) ?? Color.clear))
             .overlay(shape.strokeBorder(look.border?.resolved(accent: accent, onAccent: onAccent, scheme: scheme) ?? Color.clear, lineWidth: look.borderWidth))
@@ -1727,6 +1745,33 @@ struct BernThemeChoice: ViewModifier {
             .preferredColorScheme(
                 appearance?.lowercased() == "light" ? .light : appearance?.lowercased() == "dark" ? .dark : nil)
         #endif
+    }
+}
+
+/// Per-window appearance override (`"dark"`, `"light"`, `"system"`), applied
+/// inside `BernWindowBehavior` so SwiftUI text and icons match the window's
+/// native appearance without changing other windows.
+struct BernWindowAppearanceOverride: ViewModifier {
+    let appearance: String?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let appearance {
+            let trimmed = appearance.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmed == "dark" {
+                content
+                    .preferredColorScheme(.dark)
+                    .environment(\.bernWindowScheme, .dark)
+            } else if trimmed == "light" {
+                content
+                    .preferredColorScheme(.light)
+                    .environment(\.bernWindowScheme, .light)
+            } else {
+                content.preferredColorScheme(nil)
+            }
+        } else {
+            content
+        }
     }
 }
 
@@ -12202,6 +12247,54 @@ private struct BernComboTriggerStyle: ViewModifier {
     }
 }
 
+/// Visual text treatment (`"none"`, `"shadow"`, `"outline"`), adaptive to the
+/// active color scheme so captions and lyrics stay legible over glass or art.
+private struct BernTextEffectModifier: ViewModifier {
+    let effect: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var normalized: String {
+        effect.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        switch normalized {
+        case "shadow":
+            let shadowColor = colorScheme == .dark
+                ? Color.black.opacity(0.68)
+                : Color.black.opacity(0.28)
+            content
+                .shadow(color: shadowColor, radius: 2.5, x: 0, y: 1)
+        case "outline":
+            let strokeColor = colorScheme == .dark
+                ? Color.black.opacity(0.88)
+                : Color.white.opacity(0.92)
+            let stroke = strokeColor
+                .mask(content)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            content
+                .background {
+                    ZStack {
+                        stroke.offset(x: -1, y: 0)
+                        stroke.offset(x: 1, y: 0)
+                        stroke.offset(x: 0, y: -1)
+                        stroke.offset(x: 0, y: 1)
+                        stroke.offset(x: -1, y: -1)
+                        stroke.offset(x: 1, y: -1)
+                        stroke.offset(x: -1, y: 1)
+                        stroke.offset(x: 1, y: 1)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+        default:
+            content
+        }
+    }
+}
+
 extension View {
     @ViewBuilder
     func bernSelectable() -> some View {
@@ -12210,6 +12303,10 @@ extension View {
         #else
         self
         #endif
+    }
+
+    func bernTextEffect(_ effect: String) -> some View {
+        modifier(BernTextEffectModifier(effect: effect))
     }
 }
 

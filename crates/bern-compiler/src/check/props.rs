@@ -614,6 +614,16 @@ impl Checker<'_> {
                 );
                 return None;
             }
+            if element == "Window"
+                && prop_name == "hover_leave_delay"
+                && (!value.is_finite() || value < 0.0)
+            {
+                self.error(
+                    expr.span(),
+                    "`hover_leave_delay` must be a finite, nonnegative number of seconds",
+                );
+                return None;
+            }
             if element == "Tooltip"
                 && prop_name == "detail_delay"
                 && (!value.is_finite() || value < 0.0)

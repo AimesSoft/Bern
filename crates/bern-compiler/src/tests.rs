@@ -6666,3 +6666,318 @@ pub fn shelf(app: demo::Client, #[session] shelf: Shelf) -> impl View {{
         .join("\n");
     assert!(bad_key.contains("restore_key"), "{bad_key}");
 }
+
+#[test]
+fn borderless_floating_attached_windows_hovered_and_text_effect() {
+    let valid = compile_ui(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+
+        #[bern::session]
+        pub struct PanelDraft {
+            pub expanded: bool,
+            pub pinned: bool,
+        }
+
+        #[component]
+        pub fn app(app: demo::Client, #[session] draft: PanelDraft) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open, width: 960, height: 760) {
+                        main_view(app: app)
+                    }
+                    Window(
+                        id: mini,
+                        title: tr! { "en" => "Mini", "ja" => "Mini" },
+                        initial: closed,
+                        chrome: borderless,
+                        width: 420,
+                        min_width: 320,
+                        max_width: 720,
+                        min_height: 72,
+                        max_height: 220,
+                        height: if draft.expanded { 140 } else { 72 },
+                        resizable: horizontal,
+                        always_on_top: draft.pinned,
+                        skip_taskbar: true,
+                        backdrop: "acrylic",
+                        appearance: app.title,
+                        persist_frame: true,
+                        hover_leave_delay: 0.14
+                    ) {
+                        mini_view(app: app)
+                    }
+                    Window(
+                        id: bar,
+                        title: tr! { "en" => "Bar", "ja" => "Bar" },
+                        chrome: borderless,
+                        attach_to: mini,
+                        attach_edge: top,
+                        attach_gap: 6,
+                        attach_inset: 12,
+                        pass_through: true,
+                        no_activate: true,
+                        shown: app.count > 0,
+                        height: 36
+                    ) {
+                        bar_view(app: app)
+                    }
+                }
+            }
+        }
+
+        #[component]
+        pub fn main_view(app: demo::Client) -> impl View {
+            ui! { Text(content: app.title, effect: "shadow") }
+        }
+
+        #[component]
+        pub fn mini_view(app: demo::Client, #[session] draft: PanelDraft) -> impl View {
+            ui! {
+                Column {
+                    if window.hovered {
+                        Text(content: app.title, effect: "outline")
+                    } else {
+                        Text(content: app.title, effect: app.title)
+                    }
+                }
+            }
+        }
+
+        #[component]
+        pub fn bar_view(app: demo::Client) -> impl View {
+            ui! { Text(content: app.title, effect: "none") }
+        }"#,
+    )
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+
+    let main = valid.app.window("main").expect("main window");
+    assert_eq!(main.height, Some(760.0));
+    assert!(main.dynamic_height.is_none());
+    assert_eq!(main.chrome, ir::WindowChrome::Standard);
+    assert_eq!(main.resizable, ir::WindowResizable::Both);
+
+    let mini = valid.app.window("mini").expect("mini window");
+    assert_eq!(mini.chrome, ir::WindowChrome::Borderless);
+    assert_eq!(mini.resizable, ir::WindowResizable::Horizontal);
+    assert_eq!(mini.width, Some(420.0));
+    assert_eq!(mini.height, None);
+    assert!(mini.dynamic_height.is_some());
+    assert_eq!(mini.min_width, Some(320.0));
+    assert_eq!(mini.max_width, Some(720.0));
+    assert_eq!(mini.min_height, Some(72.0));
+    assert_eq!(mini.max_height, Some(220.0));
+    assert!(mini.always_on_top.is_some());
+    assert!(mini.skip_taskbar);
+    assert!(mini.backdrop.is_some());
+    assert!(mini.appearance.is_some());
+    assert!(mini.persist_frame);
+    assert_eq!(mini.hover_leave_delay, Some(0.14));
+    assert_eq!(mini.attach_to, None);
+    assert_eq!(mini.attach_edge, None);
+
+    let bar = valid.app.window("bar").expect("bar window");
+    assert_eq!(bar.initial, ir::WindowInitial::Closed);
+    assert_eq!(bar.chrome, ir::WindowChrome::Borderless);
+    assert_eq!(bar.attach_to.as_deref(), Some("mini"));
+    assert_eq!(bar.attach_edge, Some(ir::AttachEdge::Top));
+    assert_eq!(bar.attach_gap, 6.0);
+    assert_eq!(bar.attach_inset, 12.0);
+    assert!(bar.pass_through);
+    assert!(bar.no_activate);
+    assert!(bar.shown.is_some());
+    assert_eq!(bar.height, Some(36.0));
+    assert!(bar.dynamic_height.is_none());
+
+    // `window_engine_fields` picks up engine bindings from `shown` and `appearance`.
+    let count_field = valid
+        .app
+        .protocol
+        .state
+        .iter()
+        .position(|f| f.name == "count")
+        .expect("count field");
+    assert!(valid.app.window_engine_fields("bar").contains(&count_field));
+
+    // `on_television` resolves `window.hovered` to false.
+    let tv = valid.app.on_television();
+    let tv_mini = tv.component("mini_view").expect("mini_view on tv");
+    let mut found_hovered_binding = false;
+    tv_mini.body.walk(&mut |node| {
+        if let ir::Node::If(branch) = node {
+            for (cond, _) in &branch.branches {
+                cond.walk(&mut |sub| {
+                    if matches!(
+                        &sub.kind,
+                        ir::ExprKind::Binding {
+                            binding: ir::Binding::Window { field }
+                        } if field == "hovered"
+                    ) {
+                        found_hovered_binding = true;
+                    }
+                });
+            }
+        }
+    });
+    assert!(!found_hovered_binding);
+
+    let errors = |ui: &str| match compile_ui(ui) {
+        Ok(_) => panic!("expected compile error"),
+        Err(errors) => errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+
+    // attach_to without attach_edge
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open) {
+                        Text(content: app.title)
+                    }
+                    Window(id: bar, title: tr! { "en" => "Bar", "ja" => "Bar" }, attach_to: main) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(msg.contains("requires `attach_edge:`"), "{msg}");
+
+    // attach_edge without attach_to
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open) {
+                        Text(content: app.title)
+                    }
+                    Window(id: bar, title: tr! { "en" => "Bar", "ja" => "Bar" }, attach_edge: bottom) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(msg.contains("requires `attach_to:`"), "{msg}");
+
+    // attach_to targeting unknown window
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open) {
+                        Text(content: app.title)
+                    }
+                    Window(id: bar, title: tr! { "en" => "Bar", "ja" => "Bar" }, attach_to: ghost, attach_edge: top) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(msg.contains("not declared in the WindowSet"), "{msg}");
+
+    // attach_to targeting itself
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open) {
+                        Text(content: app.title)
+                    }
+                    Window(id: bar, title: tr! { "en" => "Bar", "ja" => "Bar" }, attach_to: bar, attach_edge: top) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(msg.contains("cannot refer to itself"), "{msg}");
+
+    // attach_to targeting another attached window
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open) {
+                        Text(content: app.title)
+                    }
+                    Window(id: bar1, title: tr! { "en" => "Bar1", "ja" => "Bar1" }, attach_to: main, attach_edge: top) {
+                        Text(content: app.title)
+                    }
+                    Window(id: bar2, title: tr! { "en" => "Bar2", "ja" => "Bar2" }, attach_to: bar1, attach_edge: bottom) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(msg.contains("itself an attached window"), "{msg}");
+
+    // primary window cannot have attach_to
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: host, title: tr! { "en" => "Host", "ja" => "Host" }, initial: open) {
+                        Text(content: app.title)
+                    }
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, attach_to: host, attach_edge: top) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(
+        msg.contains("the primary window cannot have `attach_to:`"),
+        "{msg}"
+    );
+
+    // negative hover_leave_delay
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open, hover_leave_delay: -0.5) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(msg.contains("hover_leave_delay"), "{msg}");
+}

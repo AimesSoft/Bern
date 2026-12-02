@@ -188,7 +188,8 @@ fn views() -> Vec<WeakEntity<WindowView>> {
 }
 
 fn resizable(def: &WindowDef) -> bool {
-    (!def.utility && !def.dialog) || def.min_width.is_some() || def.min_height.is_some()
+    def.resizable
+        && ((!def.utility && !def.dialog) || def.min_width.is_some() || def.min_height.is_some())
 }
 
 /// Report platform window facts to `bern_window_facts` (`source`: 0 Command, 1 System).
@@ -1167,11 +1168,15 @@ fn open(kind: usize, def: &'static WindowDef, cx: &mut App) -> Result<String, Fa
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         focus: !offscreen,
-        titlebar: Some(TitlebarOptions {
-            title: Some(text::tr(def.title).into()),
-            appears_transparent: def.unified,
-            ..Default::default()
-        }),
+        titlebar: if def.borderless {
+            None
+        } else {
+            Some(TitlebarOptions {
+                title: Some(text::tr(def.title).into()),
+                appears_transparent: def.unified,
+                ..Default::default()
+            })
+        },
         window_min_size: match (def.min_width, def.min_height) {
             (None, None) => None,
             (min_width, min_height) => Some(size(

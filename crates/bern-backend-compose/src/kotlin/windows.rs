@@ -146,7 +146,10 @@ impl Generator<'_> {
         if let Some(landscape) = &window.landscape {
             args.push(format!("landscape = {}", self.expr(landscape)));
         }
-        if window.chrome == bern_ir::WindowChrome::Unified {
+        if matches!(
+            window.chrome,
+            bern_ir::WindowChrome::Unified | bern_ir::WindowChrome::Borderless
+        ) {
             args.push("unified = true".to_string());
         }
         let args = if args.is_empty() {

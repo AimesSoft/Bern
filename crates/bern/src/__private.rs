@@ -125,6 +125,8 @@ pub struct WindowState {
     pub fullscreen: <bool as BernValue>::Ref,
     /// Whether the window had no input for its `idle_after` seconds.
     pub idle: <bool as BernValue>::Ref,
+    /// Whether the pointer is currently inside the hosting window.
+    pub hovered: <bool as BernValue>::Ref,
     /// The size of the window's width, by the breakpoints of `[layouts]`:
     /// exactly one is true.
     pub compact: <bool as BernValue>::Ref,
@@ -165,6 +167,7 @@ pub fn window() -> WindowState {
     WindowState {
         fullscreen: bool::reference(),
         idle: bool::reference(),
+        hovered: bool::reference(),
         compact: bool::reference(),
         medium: bool::reference(),
         expanded: bool::reference(),
