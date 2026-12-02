@@ -1601,3 +1601,58 @@ fn scroll_view_passes_page_cross_wheel_and_drag_scroll() {
         assert!(code.contains(expected), "missing `{expected}`:\n{code}");
     }
 }
+
+#[test]
+fn window_set_palette_checks_and_generates_theme_binding() {
+    use crate::WebBrowser;
+    use bern_target_api::{Target, TargetConfig};
+
+    let mut app = app();
+    app.protocol.state.push(StateField {
+        name: "palette".into(),
+        ty: Type::Text,
+        doc: String::new(),
+        content: false,
+        stream: false,
+        keyed: None,
+    });
+    app.windows.palette = Some(Expr {
+        ty: Type::Text,
+        kind: ExprKind::Binding {
+            binding: Binding::Engine {
+                field: 0,
+                path: vec![],
+            },
+        },
+    });
+
+    let config = TargetConfig {
+        name: "web".into(),
+        platform: "browser".into(),
+        web_mode: Some("app".into()),
+        ..TargetConfig::default()
+    };
+    let diagnostics = WebBrowser.check(&app, &config);
+    assert!(
+        diagnostics.is_empty(),
+        "expected WindowSet(palette:) to pass check, got: {diagnostics:#?}"
+    );
+
+    let strings = crate::strings::tables(&app);
+    let single = Generator::new(&app).generate(1, &strings, "app.wasm", "app", "1");
+    assert!(
+        single.contains("F.theme(null, null, () => E.palette.get());"),
+        "missing 3-arg F.theme in generate():\n{single}"
+    );
+
+    let split = Generator::new(&app).generate_split(0, &strings, "app.wasm", "app");
+    let entry = split
+        .iter()
+        .find(|(path, _)| path == "src/app.js")
+        .map(|(_, content)| content.as_str())
+        .expect("src/app.js");
+    assert!(
+        entry.contains("F.theme(null, null, () => E.palette.get());"),
+        "missing 3-arg F.theme in generate_split():\n{entry}"
+    );
+}

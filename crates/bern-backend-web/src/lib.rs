@@ -70,6 +70,7 @@ const FEATURES: &[&str] = &[
     bern_target_api::feature::LOGIN_SWITCH,
     bern_target_api::feature::PASTE,
     bern_target_api::feature::RUNTIME_THEME,
+    bern_target_api::feature::RUNTIME_PALETTE,
     bern_target_api::feature::RUNTIME_IMAGES,
     bern_target_api::feature::PICTURE_FILLS,
     bern_target_api::feature::COVER_IMAGES,
