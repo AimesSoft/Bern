@@ -209,6 +209,232 @@ button:disabled {
   outline-offset: -2px;
 }
 
+/* MARK: Desktop menu bar */
+
+.bern-appbar.bern-appbar-menubar {
+  height: 30px;
+  min-height: 30px;
+  gap: 8px;
+  padding: 0 8px;
+  background: var(--bern-surface-canvas);
+  border-bottom: 1px solid var(--bern-separator);
+}
+
+.bern-appbar.bern-appbar-menubar.bern-appbar-combined .bern-appname {
+  display: none;
+}
+
+.bern-narrow .bern-appbar.bern-appbar-menubar.bern-appbar-combined {
+  height: 48px;
+  min-height: 48px;
+  gap: 16px;
+  padding: 0 12px 0 var(--bern-page-margin);
+}
+
+.bern-narrow .bern-appbar.bern-appbar-menubar.bern-appbar-combined .bern-appname {
+  display: block;
+}
+
+.bern-appbar.bern-appbar-menubar .bern-switcher {
+  flex: 1;
+}
+
+.bern-appbar.bern-appbar-menubar .bern-switch-item {
+  height: 22px;
+  padding: 0 9px;
+  font-size: calc(12px + var(--bern-text-up));
+}
+
+.bern-appbar.bern-appbar-menubar .bern-appbar-trailing {
+  flex: none;
+}
+
+.bern-appbar.bern-appbar-menubar .bern-icon-button {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+}
+
+.bern-narrow .bern-appbar.bern-appbar-menubar .bern-switch-item {
+  height: var(--bern-compact-height);
+  padding: 0 12px;
+  font-size: inherit;
+}
+
+.bern-narrow .bern-appbar.bern-appbar-menubar .bern-icon-button {
+  width: var(--bern-icon-target);
+  height: var(--bern-icon-target);
+  min-width: var(--bern-icon-target);
+  min-height: var(--bern-icon-target);
+}
+
+.bern-menubar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  user-select: none;
+}
+
+.bern-menubar::-webkit-scrollbar {
+  display: none;
+}
+
+.bern-menubar-portal {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2100;
+}
+
+.bern-menubar-trigger {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--bern-radius-control);
+  background: transparent;
+  color: var(--bern-text-primary);
+  font: inherit;
+  font-size: calc(13px + var(--bern-text-up));
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+  transition: background var(--bern-motion) ease-out, color var(--bern-motion) ease-out;
+}
+
+.bern-menubar-trigger:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .bern-menubar-trigger:hover:not(.bern-menubar-trigger-open) {
+    background: var(--bern-hover-overlay);
+  }
+}
+
+.bern-menubar-trigger.bern-menubar-trigger-open,
+.bern-menubar-trigger[aria-expanded="true"] {
+  background: var(--bern-accent);
+  color: var(--bern-on-accent);
+}
+
+.bern-menubar-panel {
+  position: fixed;
+  z-index: 2100;
+  box-sizing: border-box;
+  min-width: 196px;
+  max-width: min(340px, calc(100vw - 12px));
+  padding: 4px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  border: 1px solid var(--bern-separator);
+  border-radius: var(--bern-radius-card);
+  background: var(--bern-surface-raised);
+  color: var(--bern-text-primary);
+  box-shadow: 0 12px 32px -10px var(--bern-scrim);
+  pointer-events: auto;
+  user-select: none;
+}
+
+.bern-menubar-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 10px 3px 6px;
+  border: 0;
+  border-radius: var(--bern-radius-control);
+  background: transparent;
+  color: var(--bern-text-primary);
+  font: inherit;
+  font-size: calc(13px + var(--bern-text-up));
+  line-height: 1.3;
+  text-align: start;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.bern-menubar-item:focus,
+.bern-menubar-item.bern-menubar-item-open {
+  outline: none;
+  background: var(--bern-hover-overlay);
+}
+
+@media (hover: hover) {
+  .bern-menubar-item:hover:not(:disabled) {
+    background: var(--bern-hover-overlay);
+  }
+}
+
+.bern-menubar-item:active:not(:disabled) {
+  background: var(--bern-pressed-overlay);
+}
+
+.bern-menubar-item:disabled {
+  color: var(--bern-disabled-foreground);
+}
+
+.bern-menubar-check {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--bern-accent-text);
+  visibility: hidden;
+}
+
+.bern-menubar-check.bern-menubar-check-on {
+  visibility: visible;
+}
+
+.bern-menubar-item:disabled .bern-menubar-check {
+  color: var(--bern-disabled-foreground);
+}
+
+.bern-menubar-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bern-menubar-shortcut {
+  flex: none;
+  margin-inline-start: 20px;
+  font-family: inherit;
+  font-size: calc(12px + var(--bern-text-up));
+  color: var(--bern-text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.bern-menubar-item:disabled .bern-menubar-shortcut {
+  color: var(--bern-disabled-foreground);
+}
+
+.bern-menubar-submenu .bern-menubar-arrow {
+  flex: none;
+  margin-inline-start: 16px;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--bern-icon-secondary);
+}
+
+.bern-menubar-separator {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--bern-separator);
+}
+
 /* The engine host is out of reach (WebUI build). */
 .bern-link-banner {
   flex: none;
@@ -1026,9 +1252,11 @@ button:disabled {
 }
 
 /* Stack: every layer in the same cell, later ones on top; as large as
-   the largest layer. */
+   the largest layer. Establishes a containing block for Positioned layers
+   without creating a stacking context. */
 .bern-layers {
   display: grid;
+  position: relative;
   width: fit-content;
   max-width: 100%;
   min-width: 0;
@@ -1121,7 +1349,7 @@ button:disabled {
   position: relative;
 }
 
-.bern-host:has(> .bern-appbar:not([hidden])):has(.bern-window-page .bern-under-bars) > .bern-appbar {
+.bern-host:has(> .bern-appbar:not([hidden]):not(.bern-appbar-menubar)):has(.bern-window-page .bern-under-bars) > .bern-appbar {
   position: absolute;
   top: 0;
   left: 0;
@@ -1131,15 +1359,15 @@ button:disabled {
   border-bottom-color: transparent;
 }
 
-.bern-host:has(> .bern-appbar:not([hidden])):has(.bern-window-page .bern-under-bars) .bern-window-page > .bern-window-body > .bern-page-header {
+.bern-host:has(> .bern-appbar:not([hidden]):not(.bern-appbar-menubar)):has(.bern-window-page .bern-under-bars) .bern-window-page > .bern-window-body > .bern-page-header {
   top: 48px;
 }
 
-.bern-host:has(> .bern-appbar:not([hidden])):has(.bern-window-page .bern-under-bars) .bern-window-page > .bern-window-body {
+.bern-host:has(> .bern-appbar:not([hidden]):not(.bern-appbar-menubar)):has(.bern-window-page .bern-under-bars) .bern-window-page > .bern-window-body {
   --bern-bars-top: 48px;
 }
 
-.bern-host:has(> .bern-appbar:not([hidden])):has(.bern-window-page .bern-under-bars) .bern-window-page > .bern-window-body:has(> .bern-page-header:not([hidden])) {
+.bern-host:has(> .bern-appbar:not([hidden]):not(.bern-appbar-menubar)):has(.bern-window-page .bern-under-bars) .bern-window-page > .bern-window-body:has(> .bern-page-header:not([hidden])) {
   --bern-bars-top: 104px;
 }
 
@@ -3322,11 +3550,15 @@ button.bern-menu-item:disabled .bern-icon {
   .bern-checkbox,
   .bern-radio-mark,
   .bern-menu,
+  .bern-menubar-panel,
   .bern-scrubber-knob {
     border: 1px solid ButtonText;
   }
   .bern-menu-item.bern-menu-active,
-  button.bern-menu-item:focus {
+  button.bern-menu-item:focus,
+  .bern-menubar-trigger.bern-menubar-trigger-open,
+  .bern-menubar-item:focus,
+  .bern-menubar-item.bern-menubar-item-open {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

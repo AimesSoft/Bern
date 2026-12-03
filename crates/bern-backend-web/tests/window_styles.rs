@@ -580,3 +580,35 @@ fn nav_link_stretches_inside_leading_columns_and_stacks() {
         );
     }
 }
+
+#[test]
+fn stack_layers_contain_positioned_children_without_overriding_absolute_position() {
+    let css = include_str!("../templates/bern.css");
+    let layers_rule = css
+        .split("\n.bern-layers {\n")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("missing .bern-layers rule in bern.css");
+    assert!(
+        layers_rule.contains("position: relative;"),
+        ".bern-layers must establish a containing block:\n{layers_rule}"
+    );
+    assert!(
+        !layers_rule.contains("z-index"),
+        ".bern-layers must not introduce a stacking context via z-index:\n{layers_rule}"
+    );
+
+    let features = include_str!("../templates/features.css");
+    assert!(
+        features.contains(".bern-layers > * {\n  isolation: isolate;\n}"),
+        "every Stack layer should remain isolated in features.css"
+    );
+    assert!(
+        features.contains(".bern-layers > :not(.bern-positioned) {\n  position: relative;\n}"),
+        ".bern-layers must exclude .bern-positioned from position: relative in features.css"
+    );
+    assert!(
+        !features.contains(".bern-layers > * {\n  position: relative;"),
+        ".bern-layers > * must not set position: relative unconditionally"
+    );
+}

@@ -107,7 +107,8 @@ For `web_mode = "ui"`, the standalone native host (`<app>-host`) listens on `127
 - **Orientation & TV**: `Window(landscape: true)` calls the Screen Orientation API where supported by mobile browsers; TV browsers activate `Layout(size: tv)` and `font(tv:)`.
 - **Animated SVG & JavaScript**: Animated `Svg` compiles to `BSVG` bytecode rendered by pure-Rust `bern-svg` (no heavy runtime library). `javascript = true` runs `bern::script` in an isolated Web Worker on `web_mode = "app"`, and in-process on Boa inside the native `<app>-host` process on `web_mode = "ui"` (skipping the WASM page crate).
 - **Web extensions & native views**: Mount custom DOM/Web Component views via `NativeView(web: "...")` ([Native views](../Topics/Native-Views.md)), or bundle third-party JS/WASM assets with `web_extension` ([Web extensions](../Topics/Web-Extensions.md)).
-- **Not applicable**: `MenuBar`, `StatusItem`, and `Switch(login_item: true)` are accepted cleanly as no-ops.
+- **Menu bar**: `MenuBar` renders a desktop top menu bar above the page on wide viewports (with nested submenus, check marks, dynamic items, file actions, keyboard navigation, and global shortcuts), merging into the same top strip when a window switcher or settings button is present; on narrow viewports the bar hides automatically and `window.menu_bar` updates reactively so the app can fall back to compact in-page menus.
+- **Not applicable**: `StatusItem` and `Switch(login_item: true)` are accepted cleanly as no-ops.
 
 ## Packaging and signing
 

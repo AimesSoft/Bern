@@ -8,7 +8,7 @@
 
 use crate::controls::{
     self, BadgeSpec, BadgeTone, BannerSeverity, BannerSpec, BottomSheetSpec, ButtonSpec,
-    CheckboxSpec, DisclosureSpec, EmptyStateSpec, NavLinkSpec, PickerChipsSpec,
+    CheckboxSpec, ColorPickerSpec, DisclosureSpec, EmptyStateSpec, NavLinkSpec, PickerChipsSpec,
     PickerSegmentedSpec, ProgressSpec, ReorderRowSpec, SectionSpec, SidebarItemSpec, SidebarSpec,
     SliderSpec, SwitchSpec, TableSpec, ToastSpec, TooltipSpec, TreeRowSpec,
 };
@@ -345,6 +345,66 @@ pub fn stylesheet() -> String {
         ..CheckboxSpec::default()
     });
     emit_box_visual_rule(&mut css, ".bern-checkbox", &cb, false);
+
+    let cp = controls::color_picker(ColorPickerSpec {
+        label_hidden: true,
+        ..ColorPickerSpec::default()
+    });
+    let cp_disabled = controls::color_picker(ColorPickerSpec {
+        label_hidden: true,
+        enabled: false,
+        ..ColorPickerSpec::default()
+    });
+    if let SurfaceNode::Box(b) = &cp {
+        let width = match b.layout.width {
+            Length::Px(v) => px(v),
+            _ => "40px".into(),
+        };
+        let height = match b.layout.height {
+            Length::Px(v) => px(v),
+            _ => "24px".into(),
+        };
+        let corners = format_corners(b.style.corners.unwrap_or(Corners::all(6.0)));
+        let focus_ring = b
+            .states
+            .focus_ring
+            .map(css_color)
+            .unwrap_or_else(|| "var(--bern-focus-indicator)".into());
+        let disabled_opacity = match &cp_disabled {
+            SurfaceNode::Box(d) => d.style.opacity.unwrap_or(0.5),
+            _ => 0.5,
+        };
+        let _ = writeln!(css, ".bern-color-picker {{");
+        let _ = writeln!(css, "  appearance: none;");
+        let _ = writeln!(css, "  -webkit-appearance: none;");
+        let _ = writeln!(css, "  box-sizing: border-box;");
+        let _ = writeln!(css, "  display: block;");
+        let _ = writeln!(css, "  flex: none;");
+        let _ = writeln!(css, "  width: {width};");
+        let _ = writeln!(css, "  height: {height};");
+        let _ = writeln!(css, "  padding: 0;");
+        let _ = writeln!(css, "  background: transparent;");
+        if let Some(border) = b.style.border {
+            emit_border(&mut css, border);
+        }
+        let _ = writeln!(css, "  border-radius: {corners};");
+        let _ = writeln!(css, "  overflow: hidden;");
+        let _ = writeln!(css, "  cursor: pointer;");
+        let _ = writeln!(
+            css,
+            "  transition: border-color var(--bern-motion) ease-out;"
+        );
+        let _ = writeln!(css, "}}\n");
+        let _ = writeln!(
+            css,
+            "@media (hover: hover) {{\n  .bern-color-picker:hover:not(:disabled) {{\n    border-color: var(--bern-text-secondary);\n  }}\n}}\n\
+.bern-color-picker:focus-visible {{\n  outline: 2px solid {focus_ring};\n  outline-offset: 2px;\n}}\n\
+.bern-color-picker:disabled {{\n  opacity: {disabled_opacity};\n  cursor: default;\n}}\n\
+.bern-color-picker::-webkit-color-swatch-wrapper {{\n  padding: 0;\n}}\n\
+.bern-color-picker::-webkit-color-swatch {{\n  border: none;\n  border-radius: 0;\n}}\n\
+.bern-color-picker::-moz-color-swatch {{\n  border: none;\n  border-radius: 0;\n}}\n"
+        );
+    }
 
     let btn = controls::button(ButtonSpec {
         enabled: true,

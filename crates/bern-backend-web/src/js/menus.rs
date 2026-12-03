@@ -290,4 +290,236 @@ impl Generator<'_> {
             self.shortcut(out, item, &action);
         }
     }
+
+    /// The application's `MenuBar`: top-level menus and their reactive item
+    /// trees, evaluated against the primary window's `ctx`.
+    pub(super) fn menu_bar(&self, out: &mut Out) {
+        let Some(bar) = &self.app.windows.menu_bar else {
+            return;
+        };
+        let previous = std::mem::replace(&mut *self.current_scope.borrow_mut(), "menu_bar".into());
+        out.line("// Application menu bar.");
+        out.open("function menuBar(ctx) {");
+        out.line("const menus = [];");
+        self.menu_bar_top_nodes(out, &bar.children);
+        out.line("return menus;");
+        out.close("}");
+        out.line("");
+        *self.current_scope.borrow_mut() = previous;
+    }
+
+    fn menu_bar_top_nodes(&self, out: &mut Out, nodes: &[Node]) {
+        for node in nodes {
+            match node {
+                Node::Element(element) => match element.kind.as_str() {
+                    "CommandMenu" => {
+                        let role = Self::keyword(element, "role").unwrap_or_else(|| "null".into());
+                        let label = self
+                            .text_prop(element, "label")
+                            .unwrap_or_else(|| "null".into());
+                        out.open(format!(
+                            "menus.push({{ role: {role}, label: {label}, items: () => {{"
+                        ));
+                        out.line("const out = [];");
+                        self.menu_bar_nodes(out, &element.children);
+                        out.line("return out;");
+                        out.close("} });");
+                    }
+                    "ForEach" => {
+                        let (Some(items), Some(template)) =
+                            (element.expr("items"), &element.template)
+                        else {
+                            continue;
+                        };
+                        out.open(format!(
+                            "for (const _row of ({} ?? [])) {{",
+                            self.expr(items)
+                        ));
+                        out.line(format!("const {} = () => _row;", local(&template.var)));
+                        self.menu_bar_top_nodes(out, &element.children);
+                        out.close("}");
+                    }
+                    _ => {}
+                },
+                Node::If(node) => {
+                    for (index, (condition, body)) in node.branches.iter().enumerate() {
+                        if index == 0 {
+                            out.open(format!("if ({}) {{", self.expr(condition)));
+                        } else {
+                            out.indent -= 1;
+                            out.open(format!("}} else if ({}) {{", self.expr(condition)));
+                        }
+                        self.menu_bar_top_nodes(out, body);
+                    }
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_bar_top_nodes(out, &node.otherwise);
+                    }
+                    out.close("}");
+                }
+                Node::IfLet(node) => {
+                    out.open("{");
+                    out.line(format!("const _v = {};", self.expr(&node.value)));
+                    out.open("if (_v !== null) {");
+                    out.line(format!("const {} = () => _v;", local(&node.var)));
+                    self.menu_bar_top_nodes(out, &node.then);
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_bar_top_nodes(out, &node.otherwise);
+                    }
+                    out.close("}");
+                    out.close("}");
+                }
+                Node::Match(node) => {
+                    self.menu_bar_match(out, node, true);
+                }
+                Node::Component(_) => {}
+            }
+        }
+    }
+
+    fn menu_bar_nodes(&self, out: &mut Out, nodes: &[Node]) {
+        for node in nodes {
+            match node {
+                Node::Element(element) => match element.kind.as_str() {
+                    "CommandItem" => {
+                        let enabled = element
+                            .expr("enabled")
+                            .map(|expr| format!("() => Boolean({})", self.expr(expr)));
+                        let checked = element
+                            .expr("checked")
+                            .map(|expr| format!("() => Boolean({})", self.expr(expr)));
+                        let shortcut = self.shortcut_keys(element, "shortcut");
+                        let (action, set_file, kinds) = self.file_actions(element);
+                        out.line(format!(
+                            "out.push({});",
+                            Self::props(vec![
+                                ("kind", Some("\"item\"".into())),
+                                ("id", Some(self.id(element))),
+                                ("label", self.text_prop(element, "label")),
+                                ("shortcut", shortcut),
+                                ("enabled", enabled),
+                                ("checked", checked),
+                                ("action", Some(action)),
+                                ("setFile", set_file),
+                                ("fileKinds", kinds),
+                            ])
+                        ));
+                    }
+                    "CommandMenu" => {
+                        let label = self
+                            .text_prop(element, "label")
+                            .unwrap_or_else(|| "() => \"\"".into());
+                        out.open(format!(
+                            "out.push({{ kind: \"submenu\", label: {label}, items: () => {{"
+                        ));
+                        out.line("const out = [];");
+                        self.menu_bar_nodes(out, &element.children);
+                        out.line("return out;");
+                        out.close("} });");
+                    }
+                    "Divider" => out.line("out.push({ kind: \"divider\" });"),
+                    "ForEach" => {
+                        let (Some(items), Some(template)) =
+                            (element.expr("items"), &element.template)
+                        else {
+                            continue;
+                        };
+                        out.open(format!(
+                            "for (const _row of ({} ?? [])) {{",
+                            self.expr(items)
+                        ));
+                        out.line(format!("const {} = () => _row;", local(&template.var)));
+                        self.menu_bar_nodes(out, &element.children);
+                        out.close("}");
+                    }
+                    _ => {}
+                },
+                Node::If(node) => {
+                    for (index, (condition, body)) in node.branches.iter().enumerate() {
+                        if index == 0 {
+                            out.open(format!("if ({}) {{", self.expr(condition)));
+                        } else {
+                            out.indent -= 1;
+                            out.open(format!("}} else if ({}) {{", self.expr(condition)));
+                        }
+                        self.menu_bar_nodes(out, body);
+                    }
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_bar_nodes(out, &node.otherwise);
+                    }
+                    out.close("}");
+                }
+                Node::IfLet(node) => {
+                    out.open("{");
+                    out.line(format!("const _v = {};", self.expr(&node.value)));
+                    out.open("if (_v !== null) {");
+                    out.line(format!("const {} = () => _v;", local(&node.var)));
+                    self.menu_bar_nodes(out, &node.then);
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_bar_nodes(out, &node.otherwise);
+                    }
+                    out.close("}");
+                    out.close("}");
+                }
+                Node::Match(node) => {
+                    self.menu_bar_match(out, node, false);
+                }
+                Node::Component(_) => {}
+            }
+        }
+    }
+
+    fn menu_bar_match(&self, out: &mut Out, node: &bern_ir::MatchNode, top: bool) {
+        let def = self.types().enum_def(&node.enum_name).expect("enum");
+        let unit = def.is_unit_only();
+        out.open("{");
+        out.line(format!("const _m = {};", self.expr(&node.value)));
+        out.line(format!(
+            "const _tag = {};",
+            if unit { "_m" } else { "_m.tag" }
+        ));
+        let arms: Vec<_> = node
+            .arms
+            .iter()
+            .filter(|arm| arm.variant.is_some())
+            .chain(node.arms.iter().filter(|arm| arm.variant.is_none()))
+            .collect();
+        for (index, arm) in arms.iter().enumerate() {
+            match (index, arm.variant) {
+                (0, Some(variant)) => out.open(format!("if (_tag === {variant}) {{")),
+                (0, None) => out.open("if (true) {"),
+                (_, Some(variant)) => {
+                    out.indent -= 1;
+                    out.open(format!("}} else if (_tag === {variant}) {{"));
+                }
+                (_, None) => {
+                    out.indent -= 1;
+                    out.open("} else {");
+                }
+            }
+            for binding in &arm.bindings {
+                out.line(format!(
+                    "const {} = () => _m.fields[{}];",
+                    local(&binding.name),
+                    binding.field
+                ));
+            }
+            if top {
+                self.menu_bar_top_nodes(out, &arm.body);
+            } else {
+                self.menu_bar_nodes(out, &arm.body);
+            }
+        }
+        if !arms.is_empty() {
+            out.close("}");
+        }
+        out.close("}");
+    }
 }

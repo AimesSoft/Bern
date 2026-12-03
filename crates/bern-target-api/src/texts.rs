@@ -586,6 +586,27 @@ pub const FRAMEWORK_TEXTS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "bern.menu.window",
+        &[
+            ("zh-Hans", "窗口"),
+            ("zh-Hant", "視窗"),
+            ("en", "Window"),
+            ("ja", "ウインドウ"),
+            ("ko", "창"),
+            ("ru", "Окно"),
+            ("de", "Fenster"),
+            ("fr", "Fenêtre"),
+            ("es", "Ventana"),
+            ("pt-BR", "Janela"),
+            ("it", "Finestra"),
+            ("tr", "Pencere"),
+            ("vi", "Cửa sổ"),
+            ("pl", "Okno"),
+            ("uk", "Вікно"),
+            ("id", "Jendela"),
+        ],
+    ),
+    (
         "bern.menu.help",
         &[
             ("zh-Hans", "帮助"),

@@ -346,7 +346,7 @@ impl Generator<'_> {
             | "PickerOption"
             | "TableColumn" | "TableMenu" | "ContextMenu" | "DoubleTap" | "WheelUp" | "WheelDown"
             | "Hover"
-            // A page has no menu bar.
+            // Emitted through `menuBar(ctx)` at startup.
             | "MenuBar" | "CommandMenu" | "CommandItem"
             // Nor a status area.
             | "StatusItem" => {

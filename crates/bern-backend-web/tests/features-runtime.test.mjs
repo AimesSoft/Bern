@@ -4286,8 +4286,12 @@ test("stylesheets include layer isolation, transparent stack pass-through, trans
   const detailBlock = bernCss.match(/\.bern-detail\s*\{[^}]*\}/)?.[0] ?? "";
   assert.equal(detailBlock.includes("background:"), false);
 
-  // Item 5: layer stacking context isolation + zero-specificity pass-through before explicit pointer-events: none rules.
-  assert.ok(featuresCss.includes(".bern-layers > * {\n  position: relative;\n  isolation: isolate;\n}"));
+  // Item 5: layer stacking context isolation, Stack containing block, and zero-specificity pass-through before explicit pointer-events: none rules.
+  const layersBlock = bernCss.match(/^\.bern-layers\s*\{[^}]*\}/m)?.[0] ?? "";
+  assert.ok(layersBlock.includes("position: relative;"));
+  assert.equal(layersBlock.includes("z-index"), false);
+  assert.ok(featuresCss.includes(".bern-layers > * {\n  isolation: isolate;\n}"));
+  assert.ok(featuresCss.includes(".bern-layers > :not(.bern-positioned) {\n  position: relative;\n}"));
   const passThroughAt = featuresCss.indexOf(":where(.bern-layers :is(.bern-stack, .bern-layers, .bern-spacer)");
   const glowAt = featuresCss.indexOf(".bern-glow-light {");
   const railAt = featuresCss.indexOf(".bern-rail {");
@@ -4462,4 +4466,256 @@ test("runtime palette injects scoped theme variables, aliases, and clears on inv
 
   palette.set("");
   assert.equal(style.textContent, "");
+});
+
+test("menu bar merges roles, opens nested submenus, fires reactive shortcuts, and closes cleanly", () => {
+  const { B, F, Element, document, listeners } = runtime();
+  const nav = new Element("nav");
+  nav.className = "bern-menubar";
+  const portal = new Element("div");
+  portal.className = "bern-menubar-portal";
+  const scope = new B.Scope();
+
+  const canSave = B.cell(true);
+  const gridOn = B.cell(false);
+  const showExtra = B.cell(true);
+  const saveKey = B.cell("cmd+s");
+  let saved = 0;
+  let extraRuns = 0;
+  let subRuns = 0;
+
+  const menuBarFn = () => [
+    {
+      role: "file",
+      label: null,
+      items: () => {
+        const out = [
+          {
+            kind: "item",
+            id: "save",
+            label: () => "Save",
+            shortcut: () => saveKey.get(),
+            enabled: () => canSave.get(),
+            action: () => { saved += 1; },
+          },
+          { kind: "divider" },
+          {
+            kind: "submenu",
+            label: () => "Export",
+            items: () => [
+              {
+                kind: "item",
+                id: "export_png",
+                label: () => "PNG",
+                action: () => { subRuns += 1; },
+              },
+            ],
+          },
+        ];
+        if (showExtra.get()) {
+          out.push({
+            kind: "item",
+            id: "extra",
+            label: () => "Extra",
+            shortcut: "cmd+e",
+            action: () => { extraRuns += 1; },
+          });
+        }
+        return out;
+      },
+    },
+    {
+      role: "view",
+      label: null,
+      items: () => [
+        {
+          kind: "item",
+          id: "grid",
+          label: () => "Grid",
+          checked: () => gridOn.get(),
+          action: () => { gridOn.set(!gridOn.peek()); },
+        },
+      ],
+    },
+    {
+      role: "help",
+      label: null,
+      items: () => [{ kind: "item", id: "docs", label: () => "Docs", action: () => {} }],
+    },
+    {
+      role: "about",
+      label: null,
+      items: () => [{ kind: "item", id: "about", label: () => "About", action: () => {} }],
+    },
+  ];
+
+  let ctrl;
+  B.within(scope, () => {
+    ctrl = B.mountMenuBar(nav, portal, {}, menuBarFn);
+  });
+
+  // `help` and `about` merge into a single top-level menu bucket, giving 3 triggers.
+  assert.equal(nav.children.length, 3);
+  const [fileTrigger, viewTrigger, helpTrigger] = nav.children;
+  assert.equal(fileTrigger.classes.has("bern-menubar-trigger"), true);
+
+  // Global shortcut fires without opening the menu, respects `enabled`, and unregisters when hidden.
+  const dispatchKey = (key, code, mods = {}) => {
+    const event = {
+      target: nav,
+      key,
+      code,
+      ctrlKey: Boolean(mods.ctrl),
+      metaKey: Boolean(mods.meta),
+      altKey: Boolean(mods.alt),
+      shiftKey: Boolean(mods.shift),
+      isComposing: false,
+      preventDefault() {},
+      stopImmediatePropagation() {},
+    };
+    for (const fn of [...(document.listeners.keydown ?? [])]) fn(event);
+  };
+  const cmdMod = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? { meta: true } : { ctrl: true };
+  dispatchKey("s", "KeyS", cmdMod);
+  assert.equal(saved, 1);
+
+  canSave.set(false);
+  dispatchKey("s", "KeyS", cmdMod);
+  assert.equal(saved, 1, "disabled item shortcut must not run");
+  canSave.set(true);
+
+  dispatchKey("e", "KeyE", cmdMod);
+  assert.equal(extraRuns, 1);
+  showExtra.set(false);
+  dispatchKey("e", "KeyE", cmdMod);
+  assert.equal(extraRuns, 1, "hidden conditional item shortcut must unregister");
+
+  // Clicking trigger opens dropdown panel; hovering adjacent trigger switches panels.
+  fileTrigger.dispatch("click", { stopPropagation() {} });
+  assert.equal(ctrl.isOpen(), true);
+  assert.equal(portal.children.length, 1);
+  const filePanel = portal.children[0];
+  assert.equal(filePanel.classes.has("bern-menubar-panel"), true);
+
+  // Hovering submenu item opens nested panel with higher z-index; clicking submenu item runs action & closes.
+  const submenuBtn = filePanel.children.find((node) => node.classes.has("bern-menubar-submenu"));
+  assert.ok(submenuBtn, "expected submenu trigger in panel");
+  submenuBtn.dispatch("pointerenter");
+  assert.equal(portal.children.length, 2);
+  const subPanel = portal.children[1];
+  assert.ok(Number(subPanel.style.zIndex) > Number(filePanel.style.zIndex));
+  const pngBtn = subPanel.children[0];
+  pngBtn.dispatch("click", { stopPropagation() {} });
+  assert.equal(subRuns, 1);
+  assert.equal(ctrl.isOpen(), false);
+  assert.equal(portal.children.length, 0);
+
+  // Hover-switching between top-level menus while open, and reactive checked state.
+  fileTrigger.dispatch("click", { stopPropagation() {} });
+  viewTrigger.dispatch("pointerenter");
+  assert.equal(portal.children.length, 1);
+  const gridBtn = portal.children[0].children[0];
+  assert.equal(gridBtn.getAttribute("aria-checked"), "false");
+  gridOn.set(true);
+  assert.equal(gridBtn.getAttribute("aria-checked"), "true");
+
+  // Merged help+about menu contains separator between the two sources.
+  helpTrigger.dispatch("pointerenter");
+  assert.equal(portal.children[0].children.some((n) => n.classes.has("bern-menubar-separator")), true);
+
+  // Escape closes open menu bar panels.
+  dispatchKey("Escape", "Escape");
+  assert.equal(ctrl.isOpen(), false);
+  assert.equal(portal.children.length, 0);
+
+  // Window blur closes open menu bar panels.
+  fileTrigger.dispatch("click", { stopPropagation() {} });
+  assert.equal(ctrl.isOpen(), true);
+  for (const fn of [...(listeners.blur ?? [])]) fn({});
+  assert.equal(ctrl.isOpen(), false);
+
+  scope.dispose();
+});
+
+test("WindowManager fuses menu bar with settings, updates window.menu_bar reactively, and stylesheet defines menubar rules", () => {
+  const { B, Element, resizeObservers } = runtime();
+  const root = new Element("div");
+  root.className = "bern-host";
+
+  const appSpec = {
+    primary: "main",
+    menuBar: () => [
+      { role: "file", label: null, items: () => [{ kind: "item", id: "open", label: () => "Open", action: () => {} }] },
+    ],
+    windows: [
+      { id: "main", title: "app.name", presentation: "page", settings: false },
+      { id: "prefs", title: "bern.window.settings", presentation: "dialog", settings: true },
+    ],
+  };
+
+  const wm = new B.WindowManager(appSpec, root);
+  // Single header strip combining menubar and settings (never two stacked headers).
+  const headers = root.children.filter((n) => n.tagName === "header");
+  assert.equal(headers.length, 1);
+  const header = headers[0];
+  assert.equal(header.classes.has("bern-appbar-menubar"), true);
+  assert.equal(header.classes.has("bern-appbar-combined"), true);
+  assert.equal(wm.menuBarNav.tagName, "nav");
+  assert.equal(wm.menuBarNav.getAttribute("role"), "menubar");
+
+  // Simulate desktop-width viewport (>= 768) vs narrow viewport (< 768) via ResizeObserver.
+  const win = {
+    manager: wm,
+    menu_bar: {
+      get: () => Boolean(wm.app.menuBar) && !wm.narrow.get(),
+      peek: () => Boolean(wm.app.menuBar) && !wm.narrow.peek(),
+    },
+  };
+  const seen = [];
+  const scope = new B.Scope();
+  B.within(scope, () => {
+    B.effect(() => seen.push(win.menu_bar.get()));
+  });
+
+  wm.desktop.rect = { left: 0, top: 0, width: 1280, height: 800 };
+  for (const obs of resizeObservers) obs.callback([]);
+  assert.equal(wm.narrow.peek(), false);
+  assert.equal(wm.menuBarNav.hidden, false);
+  assert.equal(win.menu_bar.peek(), true);
+
+  wm.desktop.rect = { left: 0, top: 0, width: 480, height: 800 };
+  for (const obs of resizeObservers) obs.callback([]);
+  assert.equal(wm.narrow.peek(), true);
+  assert.equal(wm.menuBarNav.hidden, true);
+  assert.equal(win.menu_bar.peek(), false);
+  assert.equal(seen.includes(true) && seen.at(-1) === false, true);
+
+  // When a menu bar exists without switcher or settings, narrow hides the header entirely.
+  const soloRoot = new Element("div");
+  const soloWm = new B.WindowManager({
+    primary: "main",
+    menuBar: appSpec.menuBar,
+    windows: [{ id: "main", title: "app.name", presentation: "page", settings: false }],
+  }, soloRoot);
+  const soloHeader = soloRoot.children.find((n) => n.tagName === "header");
+  soloWm.desktop.rect = { left: 0, top: 0, width: 1280, height: 800 };
+  for (const obs of resizeObservers) obs.callback([]);
+  assert.equal(soloHeader.hidden, false);
+  soloWm.desktop.rect = { left: 0, top: 0, width: 480, height: 800 };
+  for (const obs of resizeObservers) obs.callback([]);
+  assert.equal(soloHeader.hidden, true);
+
+  // Verify bern.css ships all menubar semantic styles using --bern-* variables.
+  const css = readFileSync(new URL("../templates/bern.css", import.meta.url), "utf8");
+  for (const selector of [
+    ".bern-menubar",
+    ".bern-menubar-trigger",
+    ".bern-menubar-panel",
+    ".bern-menubar-item",
+    ".bern-menubar-submenu",
+    ".bern-menubar-shortcut",
+  ]) {
+    assert.ok(css.includes(selector), `bern.css missing ${selector}`);
+  }
+  scope.dispose();
 });
