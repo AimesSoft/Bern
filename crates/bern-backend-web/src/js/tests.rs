@@ -2069,3 +2069,96 @@ fn menu_bar_generates_single_and_split_with_submenus_actions_and_control_flow() 
         "expected window.menu_bar binding:\n{expr_js}"
     );
 }
+
+#[test]
+fn save_action_preserves_full_url_for_text_and_media_source_fields() {
+    let mut app = app();
+    app.protocol.commands.push(command("run", &[]));
+    app.sessions.push(SessionDef {
+        name: "draft".into(),
+        fields: vec![
+            SessionFieldDef {
+                name: "out_text".into(),
+                ty: Type::Text,
+                initial: Value::Text(String::new()),
+            },
+            SessionFieldDef {
+                name: "out_file".into(),
+                ty: Type::Record {
+                    name: "MediaSource".into(),
+                },
+                initial: Value::Unit,
+            },
+        ],
+    });
+
+    let text_lit = |value: &str| dynamic_text(literal_expr(Value::Text(value.into()), Type::Text));
+
+    let mut save_text = element("Button");
+    save_text.id = Some("save_text".into());
+    save_text
+        .props
+        .insert("label".into(), text_lit("Save Text"));
+    save_text.props.insert("files".into(), keyword("image"));
+    save_text
+        .props
+        .insert("suggested_name".into(), text_lit("out.png"));
+    save_text.props.insert(
+        "save".into(),
+        Prop::Field {
+            field: FieldRef {
+                session: "draft".into(),
+                field: 0,
+                ty: Type::Text,
+            },
+        },
+    );
+    save_text.action = Some(Action::Engine {
+        command: 0,
+        args: vec![],
+    });
+
+    let mut save_media = element("Button");
+    save_media.id = Some("save_media".into());
+    save_media
+        .props
+        .insert("label".into(), text_lit("Save Media"));
+    save_media.props.insert(
+        "save".into(),
+        Prop::Field {
+            field: FieldRef {
+                session: "draft".into(),
+                field: 1,
+                ty: Type::Record {
+                    name: "MediaSource".into(),
+                },
+            },
+        },
+    );
+    save_media.action = Some(Action::Engine {
+        command: 0,
+        args: vec![],
+    });
+
+    let mut out = Out::default();
+    Generator::new(&app).nodes(
+        &mut out,
+        &[Node::Element(save_text), Node::Element(save_media)],
+    );
+    let code = out.finish();
+
+    assert!(
+        code.contains(
+            "F.saveFile(\"image\", () => \"out.png\", (url) => { ctx.s.draft.out_text.set(url);"
+        ),
+        "Type::Text save field must preserve raw url instead of overwriting with name:\n{code}"
+    );
+    assert!(
+        !code.contains("name || url"),
+        "save callback must not discard handle URL via `name || url`:\n{code}"
+    );
+    assert!(
+        code.contains("F.saveFile(\"any\", null, (url) => { ctx.s.draft.out_file.set({ url });"),
+        "MediaSource save field must continue wrapping url in an object:\n{code}"
+    );
+}

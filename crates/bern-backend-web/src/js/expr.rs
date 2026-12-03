@@ -354,19 +354,13 @@ impl Generator<'_> {
             let suggested = self
                 .text_prop(element, "suggested_name")
                 .unwrap_or_else(|| "null".into());
-            let (give_save, give_cli) = match &save_ref.ty {
-                Type::Text => (
-                    format!("(url, name) => {{ {field}.set(name || url); {inner} }}"),
-                    format!("(url) => {{ {field}.set(url); {inner} }}"),
-                ),
-                _ => (
-                    format!("(url) => {{ {field}.set({{ url }}); {inner} }}"),
-                    format!("(url) => {{ {field}.set({{ url }}); {inner} }}"),
-                ),
+            let give = match &save_ref.ty {
+                Type::Text => format!("(url) => {{ {field}.set(url); {inner} }}"),
+                _ => format!("(url) => {{ {field}.set({{ url }}); {inner} }}"),
             };
             return (
-                format!("() => F.saveFile({kinds}, {suggested}, {give_save})"),
-                Some(give_cli),
+                format!("() => F.saveFile({kinds}, {suggested}, {give})"),
+                Some(give),
                 Some(kinds),
             );
         }

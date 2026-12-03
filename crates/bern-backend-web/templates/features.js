@@ -2222,23 +2222,102 @@ export function pickMany(kinds, give) {
   input.click();
 }
 
+const SAVE_EXTENSION_MIME = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  svg: "image/svg+xml",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  avif: "image/avif",
+  json: "application/json",
+  txt: "text/plain",
+  md: "text/markdown",
+  csv: "text/csv",
+  xml: "application/xml",
+  html: "text/html",
+  css: "text/css",
+  js: "text/javascript",
+  pdf: "application/pdf",
+  zip: "application/zip",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  flac: "audio/flac",
+  ogg: "audio/ogg",
+};
+
+function savePickerTypes(kinds) {
+  const tokens = words(kinds);
+  if (!tokens.length || tokens.includes("any") || tokens.includes("folder")) return null;
+  const exts = new Set();
+  for (const word of tokens) {
+    if (word.startsWith(".")) {
+      if (/^\.[a-z0-9]{1,16}$/.test(word)) exts.add(word);
+    } else {
+      for (const ext of KIND_EXTENSIONS[word] ?? []) {
+        const dot = `.${String(ext).toLowerCase()}`;
+        if (/^\.[a-z0-9]{1,16}$/.test(dot)) exts.add(dot);
+      }
+    }
+  }
+  if (!exts.size) return null;
+  const accept = {};
+  for (const ext of exts) {
+    const mime = SAVE_EXTENSION_MIME[ext.slice(1)] ?? "application/octet-stream";
+    (accept[mime] ??= []).push(ext);
+  }
+  return [{ accept }];
+}
+
+let saveHandleSequence = 0;
+
 /// Save destination picker (uses File System Access API when available,
-/// falling back to a suggested filename).
+/// storing the handle for `bern::files::write` and falling back to browser
+/// downloads when unavailable or disallowed).
 export function saveFile(kinds, suggestedName, give) {
-  const name = typeof suggestedName === "function" ? suggestedName() : (suggestedName ?? "");
+  const rawName = typeof suggestedName === "function" ? suggestedName() : (suggestedName ?? "");
+  const chosen = rawName || "Untitled";
+  const fallback = () => {
+    const url = "download:" + encodeURIComponent(chosen);
+    give(url, chosen);
+  };
   if (typeof window !== "undefined" && typeof window.showSaveFilePicker === "function") {
     const opts = {};
-    if (name) opts.suggestedName = name;
-    window.showSaveFilePicker(opts).then(
+    if (rawName) opts.suggestedName = rawName;
+    const types = savePickerTypes(kinds);
+    if (types) opts.types = types;
+    let picked;
+    try {
+      picked = window.showSaveFilePicker(opts);
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+      fallback();
+      return;
+    }
+    Promise.resolve(picked).then(
       (handle) => {
-        if (handle?.name) give(`file:///${encodeURIComponent(handle.name)}`, handle.name);
+        if (!handle) {
+          fallback();
+          return;
+        }
+        const finalName = handle.name || chosen;
+        const url = "save:page/" + (++saveHandleSequence) + "/" + encodeURIComponent(finalName);
+        B.pageSaveHandles.set(url, { handle, name: finalName });
+        give(url, finalName);
       },
-      () => {},
+      (err) => {
+        if (err?.name === "AbortError") return;
+        fallback();
+      },
     );
     return;
   }
-  const chosen = name || "Untitled";
-  give(`file:///${encodeURIComponent(chosen)}`, chosen);
+  fallback();
 }
 
 /// Files the browser hands the page as an installed app's file handler

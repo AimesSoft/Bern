@@ -103,7 +103,7 @@ target/bern/web_app/bin/tasks window screenshot --output web.png
 
 - **共享自绘视觉体系（`bern-surface`）**：基于 `bern-surface` 与 `bern-theme` 快照输出 `--bern-*` 主题变量与控件样式规则（与 GPUI 共享同一自绘 IR），统一呈现半透明表面、间距、排版与白色竖向胶囊滑块，同时保留语义化 HTML/CSS、原生输入法与 WAI-ARIA，并自动响应系统 `prefers-color-scheme`、`WindowSet(appearance:)` 与 `Window(idle_enabled:)`。
 - **窗口与对话框**：副窗口与 `Dialog` 在视口内渲染为具备无障碍语义的虚拟对话框。
-- **文件与存储**：`web_mode = "app"` 使用同源 `localStorage` 做本地持久化，`web_mode = "ui"` 直接使用原生文件存储。浏览器文件选择器返回 `blob:` URL，可直接交给 `MediaSource` 使用。
+- **文件与存储**：`web_mode = "app"` 使用同源 `localStorage` 做本地持久化，`web_mode = "ui"` 直接使用原生文件存储。浏览器文件选择器返回 `blob:` URL，可直接交给 `MediaSource` 与 `bern::files::read` 使用。保存动作（`save:`）在浏览器支持时通过 File System Access API 将句柄保存在 `save:page/...` 下，使 `bern::files::write` 可重复覆写同一文件；在接口不可用或受限时自动降级为浏览器原生下载（`download:...`）。
 - **横屏与电视适配**：`Window(landscape: true)` 在支持的移动浏览器中调用 Screen Orientation API；电视浏览器会自动启用 `Layout(size: tv)` 与 `font(tv:)`。
 - **动态 SVG 与 JavaScript**：动态 `Svg` 编译为 `BSVG` 字节码，由纯 Rust `bern-svg` 渲染。开启 `javascript = true` 时，`web_mode = "app"` 在隔离的 Web Worker 中运行 `bern::script`，`web_mode = "ui"` 则在原生 `<app>-host` 进程内通过 Boa 运行（不把脚本运行时编入 WASM 页面 crate）。
 - **Web 扩展与原生视图**：可通过 `NativeView(web: "...")` 挂载自定义 DOM / Web Component 视图（详见 [原生视图](../Topics/Native-Views.md)），或使用 `web_extension` 集成第三方 JS/WASM 扩展（详见 [Web 扩展](../Topics/Web-Extensions.md)）。

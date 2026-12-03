@@ -629,6 +629,45 @@ export const pageFiles = new Map();
 /// the files and folders it holds as `{ url, name, folder, size, modified }`.
 export const pageFolders = new Map();
 
+/// Save destinations the user picked via the File System Access API, by the
+/// `save:` URL the engine knows them by: each `{ handle, name }`.
+export const pageSaveHandles = new Map();
+
+function decodeUriSegment(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function extractTargetName(target) {
+  let raw = target;
+  if (raw.startsWith("download:")) raw = raw.slice("download:".length);
+  else if (raw.startsWith("save:")) raw = raw.slice("save:".length);
+  else if (/^file:/i.test(raw)) raw = raw.slice(5).replace(/^\/\/[^/]*/, "");
+  raw = raw.split(/[?#]/)[0];
+  const slash = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
+  const last = slash >= 0 ? raw.slice(slash + 1) : raw;
+  const decoded = decodeUriSegment(last);
+  const clean = decoded.slice(Math.max(decoded.lastIndexOf("/"), decoded.lastIndexOf("\\")) + 1);
+  return clean && clean !== "." && clean !== ".." ? clean : "";
+}
+
+function triggerBrowserDownload(filename, bytes) {
+  const blob = new Blob([bytes]);
+  const blobUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.download = filename || "download";
+  anchor.href = blobUrl;
+  anchor.style.display = "none";
+  const container = document.body ?? document.documentElement;
+  container?.append?.(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+}
+
 /// What a page folder holds, as the engine reads it: for each entry its
 /// URL, name, `d` or `f`, size and last change in milliseconds, each
 /// followed by a NUL.
@@ -739,11 +778,16 @@ class Host {
             return -1;
           }
         },
-        // Files the page was given, which the engine reads.
+        // Files the page was given, which the engine reads or writes.
         file_name: (ptr, len, out, capacity) => {
           const url = this.text(ptr, len);
-          const file = pageFiles.get(url) ?? pageFolders.get(url);
-          return file ? this.answer(file.name, out, capacity) : -1;
+          const file = pageFiles.get(url) ?? pageFolders.get(url) ?? pageSaveHandles.get(url);
+          if (file?.name) return this.answer(file.name, out, capacity);
+          if (url.startsWith("download:") || url.startsWith("save:")) {
+            const decoded = extractTargetName(url);
+            return decoded ? this.answer(decoded, out, capacity) : -1;
+          }
+          return -1;
         },
         folder_list: (ptr, len, out, capacity) => {
           const folder = pageFolders.get(this.text(ptr, len));
@@ -756,6 +800,33 @@ class Host {
           if (!bytes) return -1;
           new Uint8Array(this.exports.memory.buffer, out, bytes.length).set(bytes);
           return bytes.length;
+        },
+        file_write: (targetPtr, targetLen, bytesPtr, bytesLen) => {
+          const target = this.text(targetPtr, targetLen);
+          if (!target) return -1;
+          const bytes = this.copy(bytesPtr, bytesLen);
+          const entry = pageSaveHandles.get(target);
+          const fallbackName = entry?.name || extractTargetName(target) || "download";
+          if (entry?.handle) {
+            (async () => {
+              try {
+                const writable = await entry.handle.createWritable();
+                await writable.write(bytes);
+                await writable.close();
+              } catch (error) {
+                console.error("[bern] file_write failed for saved handle, falling back to download:", error);
+                triggerBrowserDownload(fallbackName, bytes);
+              }
+            })();
+            return 0;
+          }
+          try {
+            triggerBrowserDownload(fallbackName, bytes);
+            return 0;
+          } catch (error) {
+            console.error("[bern] file_write download failed:", error);
+            return -1;
+          }
         },
         now_ms: () => performance.now(),
         set_timer: (id, delay) => {

@@ -1,11 +1,12 @@
-//! Files the user hands an application, read by its engine.
+//! Files the user hands an application, read and written by its engine.
 //!
 //! Pickers, drop areas and the system hand the engine a URL. A `file:` URL
 //! names a local file, which the engine opens itself. The URLs of some
 //! platforms only their host can resolve: an Android document
 //! (`content:`) and a file a page was given (`blob:`). The host installs an
 //! [`Opener`] for such a scheme, so an engine reads every file the same
-//! way: [`name`] for the name the user knows it by, [`open`] for its bytes.
+//! way: [`name`] for the name the user knows it by, [`open`] or [`read`]
+//! for its bytes, and [`write`] to save bytes to a chosen destination.
 //! A folder is read the same way too: [`list`] for what it holds, [`walk`]
 //! for that and what its folders hold, each entry with its own URL.
 
@@ -129,13 +130,21 @@ pub trait Opener: Send + Sync {
     }
 }
 
+/// How a host writes bytes to targets of one scheme.
+pub trait Writer: Send + Sync {
+    /// Writes `bytes` to `target`, replacing any previous content.
+    fn write(&self, target: &str, bytes: &[u8]) -> Result<(), CommandError>;
+}
+
 fn not_a_folder(url: &str) -> CommandError {
     CommandError::new("not_a_folder", format!("`{url}` is not a folder"))
 }
 
 type Openers = Vec<(String, Arc<dyn Opener>)>;
+type Writers = Vec<(String, Arc<dyn Writer>)>;
 
 static OPENERS: RwLock<Openers> = RwLock::new(Vec::new());
+static WRITERS: RwLock<Writers> = RwLock::new(Vec::new());
 /// The schemes the engine serves itself, through [`serve`].
 static SERVED: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
@@ -147,6 +156,16 @@ pub fn install(scheme: &str, opener: impl Opener + 'static) {
     let mut openers = OPENERS.write().unwrap_or_else(|error| error.into_inner());
     openers.retain(|(existing, _)| *existing != scheme);
     openers.push((scheme, Arc::new(opener)));
+}
+
+/// Write targets of `scheme` through `writer` from now on. Hosts install
+/// their writers before the engine handles its first command; a later
+/// install for the same scheme replaces the earlier one.
+pub fn install_writer(scheme: &str, writer: impl Writer + 'static) {
+    let scheme = scheme.to_ascii_lowercase();
+    let mut writers = WRITERS.write().unwrap_or_else(|error| error.into_inner());
+    writers.retain(|(existing, _)| *existing != scheme);
+    writers.push((scheme, Arc::new(writer)));
 }
 
 /// What [`serve`] opens the URLs of a scheme with.
@@ -242,6 +261,23 @@ fn installed(scheme: &str) -> Option<Arc<dyn Opener>> {
         .map(|(_, opener)| opener.clone())
 }
 
+fn installed_writer(scheme: &str) -> Option<Arc<dyn Writer>> {
+    let writers = WRITERS.read().unwrap_or_else(|error| error.into_inner());
+    writers
+        .iter()
+        .find(|(existing, _)| existing == scheme)
+        .map(|(_, writer)| writer.clone())
+}
+
+/// Whether `text` begins with a Windows drive prefix such as `C:\` or `C:/`.
+fn is_windows_drive_path(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
 /// The scheme of `url`, lowercased: the letters before the first `:`.
 fn scheme(url: &str) -> Option<String> {
     let (scheme, _) = url.split_once(':')?;
@@ -252,11 +288,44 @@ fn scheme(url: &str) -> Option<String> {
     valid.then(|| scheme.to_ascii_lowercase())
 }
 
+/// Percent-decoded final path segment of `rest` (ignoring query/fragment), or
+/// `None` when empty.
+fn last_encoded_segment(rest: &str) -> Option<String> {
+    let path = rest.split(['?', '#']).next().unwrap_or(rest);
+    let last = path.rsplit(['/', '\\']).next()?;
+    let decoded = String::from_utf8(percent_decode(last)).ok()?;
+    let clean = decoded.rsplit(['/', '\\']).next()?;
+    (!clean.is_empty() && clean != "." && clean != "..").then(|| clean.to_string())
+}
+
+/// Final file name component of a plain local path (handling `/` and `\`).
+fn local_path_name(path: &str) -> Option<String> {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+    let last = trimmed.rsplit(['/', '\\']).next()?;
+    (!last.is_empty() && last != "." && last != "..").then(|| last.to_string())
+}
+
 /// The name the user knows the file at `url` by: the last part of a local
-/// path or web address, or the name the system or the page gave a document.
-/// `None` when there is none, for example a web address ending in `/`.
+/// path or web address, a save/download target name, or the name the system
+/// or the page gave a document. `None` when there is none, for example a web
+/// address ending in `/`.
 pub fn name(url: &str) -> Option<String> {
-    let scheme = scheme(url)?;
+    if url.is_empty() {
+        return None;
+    }
+    if is_windows_drive_path(url) {
+        return local_path_name(url);
+    }
+    let Some(scheme) = scheme(url) else {
+        return local_path_name(url);
+    };
     if let Some(opener) = installed(&scheme) {
         return opener.name(url);
     }
@@ -271,9 +340,85 @@ pub fn name(url: &str) -> Option<String> {
             let name = String::from_utf8(percent_decode(last)).ok()?;
             (!name.is_empty()).then_some(name)
         }
+        "download" => {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(found) = web::name(url) {
+                return Some(found);
+            }
+            last_encoded_segment(&url["download:".len()..])
+        }
+        "save" => {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(found) = web::name(url) {
+                return Some(found);
+            }
+            last_encoded_segment(&url["save:".len()..])
+        }
         #[cfg(target_arch = "wasm32")]
         "blob" => web::name(url),
         _ => None,
+    }
+}
+
+/// Reads the entire contents of the file at `url`.
+pub fn read(url: &str) -> Result<Vec<u8>, CommandError> {
+    let mut file = open(url)?;
+    let mut bytes = Vec::with_capacity(usize::try_from(file.len()).unwrap_or(0));
+    file.read_to_end(&mut bytes)
+        .map_err(|error| CommandError::new("source_unavailable", format!("{url}: {error}")))?;
+    Ok(bytes)
+}
+
+/// Writes `bytes` to `target`.
+///
+/// On native targets, `target` may be a scheme handled by an installed
+/// [`Writer`], a `file:` URL, or a plain local path (parent directories are
+/// created automatically). On WebAssembly targets, `target` is forwarded to
+/// the page host, which writes into a saved file handle (`save:page/...`) or
+/// initiates a browser download (`download:...`, `file:...`, or file name).
+pub fn write(target: &str, bytes: &[u8]) -> Result<(), CommandError> {
+    if target.is_empty() {
+        return Err(CommandError::invalid_params("write target cannot be empty"));
+    }
+    let detected_scheme = if is_windows_drive_path(target) {
+        None
+    } else {
+        scheme(target)
+    };
+    if let Some(ref scheme) = detected_scheme
+        && let Some(writer) = installed_writer(scheme)
+    {
+        return writer.write(target, bytes);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        web::write(target, bytes)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = match detected_scheme.as_deref() {
+            Some("file") => file_path(target).ok_or_else(|| {
+                CommandError::invalid_params(format!("`{target}` is not a local file URL"))
+            })?,
+            Some(other) => {
+                return Err(CommandError::invalid_params(format!(
+                    "unsupported write target scheme `{other}` in `{target}`"
+                )));
+            }
+            None => PathBuf::from(target),
+        };
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                CommandError::new("write_failed", format!("{}: {error}", parent.display()))
+            })?;
+        }
+        std::fs::write(&path, bytes).map_err(|error| {
+            CommandError::new("write_failed", format!("{}: {error}", path.display()))
+        })
     }
 }
 
@@ -541,6 +686,7 @@ fn percent_decode(text: &str) -> Vec<u8> {
 #[cfg(target_arch = "wasm32")]
 mod web {
     use super::SourceFile;
+    use bern_protocol::CommandError;
     use std::io::{self, Read, Seek, SeekFrom};
 
     #[link(wasm_import_module = "bern")]
@@ -553,6 +699,9 @@ mod web {
         /// Copies up to `len` bytes from `offset` of the file to `out`;
         /// answers the count copied, or -1.
         fn file_read(url: *const u8, url_len: usize, offset: f64, out: *mut u8, len: usize) -> i32;
+        /// Writes `bytes` to `target` (a saved file handle or browser
+        /// download); answers 0 on success or a negative value on failure.
+        fn file_write(target: *const u8, target_len: usize, bytes: *const u8, len: usize) -> i32;
         /// The length of what the page's folder at `url` holds, in the
         /// layout of `parse_entries`, written to `out` when it fits in
         /// `capacity`; -1 when the page holds no such folder.
@@ -585,6 +734,21 @@ mod web {
 
     pub fn list(url: &str) -> Option<Vec<super::Entry>> {
         super::parse_entries(&text(url, folder_list)?)
+    }
+
+    pub fn write(target: &str, bytes: &[u8]) -> Result<(), CommandError> {
+        // SAFETY: the page provides `bern.file_write` with this signature and
+        // reads at most `target_len` and `len` bytes.
+        let status =
+            unsafe { file_write(target.as_ptr(), target.len(), bytes.as_ptr(), bytes.len()) };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(CommandError::new(
+                "write_failed",
+                format!("the page could not write `{target}` (status {status})"),
+            ))
+        }
     }
 
     pub fn open(url: &str) -> Option<SourceFile> {
@@ -934,5 +1098,76 @@ mod tests {
         let folder = parse_entries("u\0名\0d\0\0-5\0").unwrap();
         assert_eq!(folder[0].name, "名");
         assert!(folder[0].folder && folder[0].modified.is_none());
+    }
+
+    #[test]
+    fn names_handle_save_download_and_plain_paths() {
+        assert_eq!(
+            name("download:report%20%231.pdf").as_deref(),
+            Some("report #1.pdf")
+        );
+        assert_eq!(name("download:").as_deref(), None);
+        assert_eq!(
+            name("save:page/12/scene%20%E5%BD%B1.png").as_deref(),
+            Some("scene 影.png")
+        );
+        assert_eq!(name("save:page/12/"), None);
+        assert_eq!(name("/tmp/work/draft.txt").as_deref(), Some("draft.txt"));
+        assert_eq!(name("plain.bin").as_deref(), Some("plain.bin"));
+        assert_eq!(
+            name(r"C:\Users\demo\export.json").as_deref(),
+            Some("export.json")
+        );
+        assert_eq!(name("/"), None);
+        assert_eq!(name(r"C:\"), None);
+        assert_eq!(name(""), None);
+    }
+
+    #[test]
+    fn read_and_write_handle_local_paths_file_urls_and_custom_writers() {
+        let dir = std::env::temp_dir().join(format!("bern-rw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Plain local path: automatically creates missing parent directories.
+        let nested = dir.join("nested/sub/out #1.bin");
+        write(nested.to_str().unwrap(), b"hello bern").unwrap();
+        let nested_url = crate::resources::file_url(&nested);
+        assert_eq!(read(&nested_url).unwrap(), b"hello bern");
+
+        // `file:` URL target overwrites existing content.
+        write(&nested_url, b"updated bytes").unwrap();
+        assert_eq!(read(&nested_url).unwrap(), b"updated bytes");
+
+        // Empty target and unsupported schemes fail with invalid_params.
+        assert_eq!(write("", b"x").unwrap_err().code, "invalid_params");
+        assert_eq!(
+            write("https://example.com/out.bin", b"x").unwrap_err().code,
+            "invalid_params"
+        );
+        assert_eq!(
+            write("save:page/1/out.bin", b"x").unwrap_err().code,
+            "invalid_params"
+        );
+
+        // Custom Writer intercepts its scheme (case-insensitively).
+        let captured = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+        struct MemoryWriter(Arc<Mutex<Vec<(String, Vec<u8>)>>>);
+        impl Writer for MemoryWriter {
+            fn write(&self, target: &str, bytes: &[u8]) -> Result<(), CommandError> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((target.to_string(), bytes.to_vec()));
+                Ok(())
+            }
+        }
+        install_writer("x-bern-mem", MemoryWriter(captured.clone()));
+        write("X-Bern-Mem://slot/1", b"abc").unwrap();
+        assert_eq!(
+            captured.lock().unwrap().as_slice(),
+            &[("X-Bern-Mem://slot/1".to_string(), b"abc".to_vec())]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
