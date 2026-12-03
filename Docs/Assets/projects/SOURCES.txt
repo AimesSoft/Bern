@@ -17,3 +17,8 @@ Enji Music
 https://github.com/MCDFsteve/Enji
 https://raw.githubusercontent.com/MCDFsteve/Enji/main/assets/icon/enji.png
 Retrieved / 获取日期: 2026-11-09
+
+MisaRin2
+https://github.com/AimesSoft/MisaRin2
+https://raw.githubusercontent.com/AimesSoft/MisaRin2/main/assets/app_icon.png
+Retrieved / 获取日期: 2026-12-03
