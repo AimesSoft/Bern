@@ -1059,6 +1059,14 @@ button:disabled {
   align-items: flex-start;
 }
 
+.bern-native-view:not(.bern-sized-width) {
+  min-width: 0;
+}
+
+.bern-native-view:not(.bern-sized-height) {
+  min-height: 0;
+}
+
 .bern-vstack > .bern-native-view {
   align-self: stretch;
   width: 100%;
@@ -1426,10 +1434,20 @@ button:disabled {
 }
 
 .bern-divider {
+  flex: none;
   align-self: stretch;
   margin: 0;
   border: 0;
   border-top: 1px solid var(--bern-separator);
+}
+
+.bern-hstack > .bern-divider {
+  flex: none;
+  align-self: stretch;
+  width: 1px;
+  height: auto;
+  border-top: 0;
+  border-left: 1px solid var(--bern-separator);
 }
 
 .bern-layers > .bern-divider {
@@ -3970,6 +3988,9 @@ dialog.bern-alert::backdrop { background: rgba(0, 0, 0, 0.35); }
   height: 100%;
   min-width: 0;
   min-height: 0;
+}
+.bern-vstack > .bern-split-pane:not(.bern-sized-height) {
+  height: auto;
 }
 .bern-split-pane-horizontal { flex-direction: row; }
 .bern-split-pane-vertical { flex-direction: column; }

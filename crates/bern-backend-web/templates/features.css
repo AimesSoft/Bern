@@ -88,9 +88,21 @@
    their own scroll views instead of expanding an implicit auto track around
    a centered cell. */
 :is(.bern-detail-body, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height),
-:is(.bern-vstack, .bern-layers, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-refreshable-body) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {
+:is(.bern-vstack, .bern-layers, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-refreshable-body) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height),
+:is(.bern-split-first, .bern-split-second) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {
   grid-template-columns: minmax(0, 100%);
   grid-template-rows: minmax(0, 100%);
+}
+
+/* Inside a row, a height-filling stack constrains its row track to the row's
+   height without forcing a 100% column track onto intrinsic-width stacks;
+   only stacks that also expand horizontally bind their column track. */
+.bern-hstack > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {
+  grid-template-rows: minmax(0, 100%);
+}
+
+.bern-hstack > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height):is(.bern-fill-width, .bern-layout-width):not(.bern-sized-width) {
+  grid-template-columns: minmax(0, 100%);
 }
 
 /* A stack with a backdrop (a drawing without a size) fills across the
@@ -124,7 +136,7 @@
    page's own room (a navigation page, a tab's page, the layout an
    `Adaptive` chose) is such a column: a stack holding a form or a scroll
    view fills it, as on the native targets. */
-:is(.bern-vstack, .bern-detail-body, .bern-detail-footer, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-refreshable, .bern-refreshable-body, .bern-inspector, .bern-popover-panel, .bern-popover-body, .bern-search-results) > :is(.bern-fill-width, .bern-layout-width):not(.bern-inspector, .bern-sized-width) {
+:is(.bern-vstack, .bern-detail-body, .bern-detail-footer, .bern-nav-page, .bern-tabpanels, .bern-adaptive, .bern-window-content, .bern-modal-content, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-refreshable, .bern-refreshable-body, .bern-inspector, .bern-popover-panel, .bern-popover-body, .bern-search-results, .bern-split-first, .bern-split-second) > :is(.bern-fill-width, .bern-layout-width):not(.bern-inspector, .bern-sized-width) {
   align-self: stretch;
   width: auto;
 }
@@ -149,9 +161,27 @@
   min-height: 0;
 }
 
+:is(.bern-split-first, .bern-split-second) > :is(.bern-fill-height, .bern-layout-height):not(.bern-inspector, .bern-sized-height) {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
 .bern-vstack > :is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {
   flex: 1 1 auto;
   min-height: 0;
+}
+
+/* Inside a bounded column, scroll views and split panes take the remaining
+   height rather than expanding from their full content size and pushing
+   fixed siblings out of view. Unsized modals and dialogs keep `auto` basis
+   so they still size to their content up to their max-height. */
+.bern-vstack > :is(.bern-scroll, .bern-split-pane):not(.bern-sized-height) {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+:is(.bern-modal, .bern-window-dialog):not(.bern-sized-height) .bern-vstack > .bern-scroll:not(.bern-sized-height) {
+  flex: 1 1 auto;
 }
 
 .bern-hstack > :is(.bern-fill-width, .bern-layout-width):not(.bern-sized-width) {
@@ -170,6 +200,7 @@
 
 .bern-hstack > :is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {
   align-self: stretch;
+  min-height: 0;
 }
 
 .bern-canvas-surface {
