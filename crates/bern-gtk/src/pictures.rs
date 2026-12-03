@@ -363,6 +363,21 @@ struct SemaphoreWaiter {
     granted: bool,
 }
 
+impl Drop for SemaphoreWaiter {
+    fn drop(&mut self) {
+        release_source(self.source.take());
+    }
+}
+
+/// Drops a waiter's source from the main loop once its task is destroyed:
+/// the last reference drops the task, which borrows the state the waiter
+/// is leaving.
+fn release_source(source: Option<glib::Source>) {
+    if let Some(source) = source.filter(|s| s.is_destroyed()) {
+        glib::spawn_future_local(async move { drop(source) });
+    }
+}
+
 /// Asynchronous semaphore bounding concurrent remote HTTP downloads.
 struct SemaphoreState {
     available: usize,
@@ -535,6 +550,12 @@ struct InFlightWaiter {
     id: u64,
     waker: Option<Waker>,
     source: Option<glib::Source>,
+}
+
+impl Drop for InFlightWaiter {
+    fn drop(&mut self) {
+        release_source(self.source.take());
+    }
 }
 
 struct InFlightState {
