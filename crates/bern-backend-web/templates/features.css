@@ -617,10 +617,14 @@
    of them is scaled or moved, which would otherwise lift it above the
    layers after it. Isolating each layer keeps positive z-index descendants
    (split handles, sticky headers, inspectors) from punching through later
-   overlay layers. */
+   overlay layers. Keep `.bern-positioned` layers `position: absolute`
+   without depending on source order against `.bern-layers > *`. */
 .bern-layers > * {
-  position: relative;
   isolation: isolate;
+}
+
+.bern-layers > :not(.bern-positioned) {
+  position: relative;
 }
 
 /* A horizontal scroll view's content is as wide as it needs to be, and an

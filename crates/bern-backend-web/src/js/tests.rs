@@ -1656,3 +1656,416 @@ fn window_set_palette_checks_and_generates_theme_binding() {
         "missing 3-arg F.theme in generate_split():\n{entry}"
     );
 }
+
+#[test]
+fn menu_bar_generates_single_and_split_with_submenus_actions_and_control_flow() {
+    use bern_ir::{IfLetNode, MatchArm, MatchBinding, MatchNode, Template};
+    use bern_protocol::FieldDef;
+
+    let mut app = app();
+    app.types.enums.push(EnumDef {
+        name: "Mode".into(),
+        variants: vec![
+            VariantDef {
+                name: "Idle".into(),
+                label: None,
+                fields: vec![],
+            },
+            VariantDef {
+                name: "Active".into(),
+                label: None,
+                fields: vec![FieldDef {
+                    name: "label".into(),
+                    ty: Type::Text,
+                    doc: String::new(),
+                    content: false,
+                }],
+            },
+        ],
+    });
+    app.protocol.state.push(StateField {
+        name: "can_save".into(),
+        ty: Type::Bool,
+        doc: String::new(),
+        content: false,
+        stream: false,
+        keyed: None,
+    });
+    app.protocol.state.push(StateField {
+        name: "shortcut_key".into(),
+        ty: Type::Text,
+        doc: String::new(),
+        content: false,
+        stream: false,
+        keyed: None,
+    });
+    app.protocol.state.push(StateField {
+        name: "recent".into(),
+        ty: Type::List {
+            inner: Box::new(Type::Text),
+        },
+        doc: String::new(),
+        content: false,
+        stream: false,
+        keyed: None,
+    });
+    app.protocol.state.push(StateField {
+        name: "active_doc".into(),
+        ty: Type::Optional {
+            inner: Box::new(Type::Text),
+        },
+        doc: String::new(),
+        content: false,
+        stream: false,
+        keyed: None,
+    });
+    app.protocol.state.push(StateField {
+        name: "mode".into(),
+        ty: Type::Enum {
+            name: "Mode".into(),
+        },
+        doc: String::new(),
+        content: false,
+        stream: false,
+        keyed: None,
+    });
+    app.protocol.commands.push(command("run", &[]));
+    app.sessions.push(SessionDef {
+        name: "draft".into(),
+        fields: vec![
+            SessionFieldDef {
+                name: "open_file".into(),
+                ty: Type::Record {
+                    name: "File".into(),
+                },
+                initial: Value::Unit,
+            },
+            SessionFieldDef {
+                name: "save_path".into(),
+                ty: Type::Text,
+                initial: Value::Text(String::new()),
+            },
+            SessionFieldDef {
+                name: "pasted".into(),
+                ty: Type::Text,
+                initial: Value::Text(String::new()),
+            },
+            SessionFieldDef {
+                name: "show_grid".into(),
+                ty: Type::Bool,
+                initial: Value::Bool(false),
+            },
+        ],
+    });
+
+    let engine_expr = |field: usize, ty: Type| Expr {
+        ty,
+        kind: ExprKind::Binding {
+            binding: Binding::Engine {
+                field,
+                path: vec![],
+            },
+        },
+    };
+    let session_expr = |field: usize, ty: Type| Expr {
+        ty,
+        kind: ExprKind::Binding {
+            binding: Binding::Session {
+                session: "draft".into(),
+                field,
+                path: vec![],
+            },
+        },
+    };
+    let text_lit = |value: &str| dynamic_text(literal_expr(Value::Text(value.into()), Type::Text));
+
+    let mut open_item = element("CommandItem");
+    open_item.id = Some("open".into());
+    open_item.props.insert("label".into(), text_lit("Open"));
+    open_item.props.insert("shortcut".into(), keyword("cmd+o"));
+    open_item.props.insert(
+        "pick".into(),
+        Prop::Field {
+            field: FieldRef {
+                session: "draft".into(),
+                field: 0,
+                ty: Type::Record {
+                    name: "File".into(),
+                },
+            },
+        },
+    );
+    open_item.props.insert("files".into(), keyword("image"));
+    open_item.action = Some(Action::Engine {
+        command: 0,
+        args: vec![],
+    });
+
+    let mut save_item = element("CommandItem");
+    save_item.id = Some("save".into());
+    save_item.props.insert("label".into(), text_lit("Save"));
+    save_item.props.insert(
+        "shortcut".into(),
+        Prop::Expr {
+            expr: engine_expr(1, Type::Text),
+        },
+    );
+    save_item.props.insert(
+        "enabled".into(),
+        Prop::Expr {
+            expr: engine_expr(0, Type::Bool),
+        },
+    );
+    save_item.props.insert(
+        "save".into(),
+        Prop::Field {
+            field: FieldRef {
+                session: "draft".into(),
+                field: 1,
+                ty: Type::Text,
+            },
+        },
+    );
+    save_item
+        .props
+        .insert("suggested_name".into(), text_lit("untitled.png"));
+    save_item.props.insert("files".into(), keyword("image"));
+    save_item.action = Some(Action::Engine {
+        command: 0,
+        args: vec![],
+    });
+
+    let mut paste_item = element("CommandItem");
+    paste_item.id = Some("paste".into());
+    paste_item.props.insert("label".into(), text_lit("Paste"));
+    paste_item.props.insert(
+        "paste".into(),
+        Prop::Field {
+            field: FieldRef {
+                session: "draft".into(),
+                field: 2,
+                ty: Type::Text,
+            },
+        },
+    );
+    paste_item.action = Some(Action::Engine {
+        command: 0,
+        args: vec![],
+    });
+
+    let mut recent_item = element("CommandItem");
+    recent_item.id = Some("recent_entry".into());
+    recent_item.props.insert(
+        "label".into(),
+        dynamic_text(Expr {
+            ty: Type::Text,
+            kind: ExprKind::Binding {
+                binding: Binding::Local {
+                    name: "entry".into(),
+                    path: vec![],
+                    root: Type::Text,
+                },
+            },
+        }),
+    );
+    recent_item.action = Some(Action::Engine {
+        command: 0,
+        args: vec![],
+    });
+
+    let mut recent_loop = element("ForEach");
+    recent_loop.props.insert(
+        "items".into(),
+        Prop::Expr {
+            expr: engine_expr(
+                2,
+                Type::List {
+                    inner: Box::new(Type::Text),
+                },
+            ),
+        },
+    );
+    recent_loop.template = Some(Template {
+        var: "entry".into(),
+        ty: Type::Text,
+    });
+    recent_loop.children = vec![Node::Element(recent_item)];
+
+    let mut submenu = element("CommandMenu");
+    submenu.props.insert("label".into(), text_lit("Recent"));
+    submenu.children = vec![Node::Element(recent_loop)];
+
+    let mut file_menu = element("CommandMenu");
+    file_menu.props.insert("role".into(), keyword("file"));
+    file_menu.children = vec![
+        Node::Element(open_item),
+        Node::Element(save_item),
+        Node::Element(element("Divider")),
+        Node::Element(submenu),
+    ];
+
+    let mut grid_item = element("CommandItem");
+    grid_item.id = Some("grid".into());
+    grid_item.props.insert("label".into(), text_lit("Grid"));
+    grid_item.props.insert(
+        "checked".into(),
+        Prop::Expr {
+            expr: session_expr(3, Type::Bool),
+        },
+    );
+    grid_item.action = Some(Action::Session {
+        field: FieldRef {
+            session: "draft".into(),
+            field: 3,
+            ty: Type::Bool,
+        },
+        op: bern_ir::SessionOp::Toggle,
+    });
+
+    let mut doc_item = element("CommandItem");
+    doc_item.id = Some("close_doc".into());
+    doc_item.props.insert(
+        "label".into(),
+        dynamic_text(Expr {
+            ty: Type::Text,
+            kind: ExprKind::Binding {
+                binding: Binding::Local {
+                    name: "doc".into(),
+                    path: vec![],
+                    root: Type::Text,
+                },
+            },
+        }),
+    );
+    doc_item.action = Some(Action::Engine {
+        command: 0,
+        args: vec![],
+    });
+
+    let mut active_item = element("CommandItem");
+    active_item.id = Some("active_mode".into());
+    active_item.props.insert(
+        "label".into(),
+        dynamic_text(Expr {
+            ty: Type::Text,
+            kind: ExprKind::Binding {
+                binding: Binding::Local {
+                    name: "label".into(),
+                    path: vec![],
+                    root: Type::Text,
+                },
+            },
+        }),
+    );
+    active_item.action = Some(Action::Engine {
+        command: 0,
+        args: vec![],
+    });
+
+    let mut view_menu = element("CommandMenu");
+    view_menu.props.insert("role".into(), keyword("view"));
+    view_menu.children = vec![
+        Node::Element(paste_item),
+        Node::If(IfNode {
+            branches: vec![(engine_expr(0, Type::Bool), vec![Node::Element(grid_item)])],
+            otherwise: vec![],
+        }),
+        Node::IfLet(IfLetNode {
+            var: "doc".into(),
+            value: engine_expr(
+                3,
+                Type::Optional {
+                    inner: Box::new(Type::Text),
+                },
+            ),
+            inner: Type::Text,
+            then: vec![Node::Element(doc_item)],
+            otherwise: vec![],
+        }),
+        Node::Match(MatchNode {
+            value: engine_expr(
+                4,
+                Type::Enum {
+                    name: "Mode".into(),
+                },
+            ),
+            enum_name: "Mode".into(),
+            arms: vec![MatchArm {
+                variant: Some(1),
+                bindings: vec![MatchBinding {
+                    name: "label".into(),
+                    field: 0,
+                    ty: Type::Text,
+                }],
+                body: vec![Node::Element(active_item)],
+            }],
+        }),
+    ];
+
+    let mut bar = element("MenuBar");
+    bar.children = vec![Node::Element(file_menu), Node::Element(view_menu)];
+    app.windows.menu_bar = Some(bar);
+
+    let strings = crate::strings::tables(&app);
+    assert_eq!(
+        strings["en"]["bern.menu.window"],
+        serde_json::Value::String("Window".into())
+    );
+
+    let single = Generator::new(&app).generate(1, &strings, "app.wasm", "app", "1");
+    let split = Generator::new(&app).generate_split(0, &strings, "app.wasm", "app");
+    let entry = split
+        .iter()
+        .find(|(path, _)| path == "src/app.js")
+        .map(|(_, content)| content.as_str())
+        .expect("src/app.js");
+
+    for (label, code) in [("single", single.as_str()), ("split", entry)] {
+        for expected in [
+            "function menuBar(ctx) {",
+            "menuBar,",
+            "role: \"file\"",
+            "role: \"view\"",
+            "kind: \"submenu\"",
+            "kind: \"divider\"",
+            "shortcut: \"cmd+o\"",
+            "shortcut: () => E.shortcut_key.get()",
+            "enabled: () => Boolean(E.can_save.get())",
+            "checked: () => Boolean(ctx.s.draft.show_grid.get())",
+            "F.pick(\"image\"",
+            "F.saveFile(\"image\"",
+            "F.paste(",
+            "for (const _row of (E.recent.get() ?? []))",
+            "if (E.can_save.get()) {",
+            "if (_v !== null) {",
+            "const _tag = _m.tag;",
+            "const l_label = () => _m.fields[0];",
+        ] {
+            assert!(
+                code.contains(expected),
+                "{label} missing `{expected}`:\n{code}"
+            );
+        }
+    }
+
+    // `window.menu_bar` reads the reactive window cell on browser targets.
+    let mut probe = element("Text");
+    probe.props.insert(
+        "content".into(),
+        dynamic_text(Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Binding {
+                binding: Binding::Window {
+                    field: "menu_bar".into(),
+                },
+            },
+        }),
+    );
+    let mut out = Out::default();
+    Generator::new(&app).nodes(&mut out, &[Node::Element(probe)]);
+    let expr_js = out.finish();
+    assert!(
+        expr_js.contains("ctx.win.menu_bar.get()"),
+        "expected window.menu_bar binding:\n{expr_js}"
+    );
+}

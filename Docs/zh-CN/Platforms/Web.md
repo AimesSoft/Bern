@@ -107,7 +107,8 @@ target/bern/web_app/bin/tasks window screenshot --output web.png
 - **横屏与电视适配**：`Window(landscape: true)` 在支持的移动浏览器中调用 Screen Orientation API；电视浏览器会自动启用 `Layout(size: tv)` 与 `font(tv:)`。
 - **动态 SVG 与 JavaScript**：动态 `Svg` 编译为 `BSVG` 字节码，由纯 Rust `bern-svg` 渲染。开启 `javascript = true` 时，`web_mode = "app"` 在隔离的 Web Worker 中运行 `bern::script`，`web_mode = "ui"` 则在原生 `<app>-host` 进程内通过 Boa 运行（不把脚本运行时编入 WASM 页面 crate）。
 - **Web 扩展与原生视图**：可通过 `NativeView(web: "...")` 挂载自定义 DOM / Web Component 视图（详见 [原生视图](../Topics/Native-Views.md)），或使用 `web_extension` 集成第三方 JS/WASM 扩展（详见 [Web 扩展](../Topics/Web-Extensions.md)）。
-- **不适用能力**：`MenuBar`、`StatusItem` 与 `Switch(login_item: true)` 会被安全视作不适用而不报错。
+- **菜单栏**：`MenuBar` 在宽屏桌面视口下于页面上方渲染顶部菜单栏（支持多级子菜单、勾选状态、动态条件项、文件动作、键盘导航与全局快捷键），并与窗口切换器或设置按钮融合进同一顶栏行；在窄屏视口下自动隐藏，并通过 `window.menu_bar` 响应式更新，便于应用平滑回退到页内紧凑菜单。
+- **不适用能力**：`StatusItem` 与 `Switch(login_item: true)` 会被安全视作不适用而不报错。
 
 ## 打包与签名
 

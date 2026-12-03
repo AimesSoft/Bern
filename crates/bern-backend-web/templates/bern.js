@@ -1374,6 +1374,8 @@ export const hooks = {
   makeClock: null,
   /// `(clock, body)`: runs `body` with `clock` as the current one.
   withClock: null,
+  /// `(spec, run, active)`: registers a keyboard shortcut while scoped.
+  shortcut: null,
 };
 
 // MARK: - DOM
@@ -6156,6 +6158,11 @@ class Win {
     document.addEventListener("keydown", (event) => {
       if (event.key !== "Unidentified" && event.keyCode !== 229) this.keyboard.set(true);
     }, { capture: true });
+    /// `window.menu_bar`: true while the top desktop menu bar is shown.
+    this.menu_bar = {
+      get: () => Boolean(this.manager.app.menuBar) && !this.manager.narrow.get(),
+      peek: () => Boolean(this.manager.app.menuBar) && !this.manager.narrow.peek(),
+    };
     /// The width of the window's content: measured, or before the window
     /// is laid out the room it gets. Layouts chosen by width go by it until
     /// they measure themselves.
@@ -6260,7 +6267,484 @@ function trapFocus(container, event) {
   }
 }
 
-class WindowManager {
+// MARK: - Menu bar
+
+function menuRoleInfo(role) {
+  switch (role) {
+    case "file": return { bucket: "file", label: () => tr("bern.menu.file") };
+    case "edit": return { bucket: "edit", label: () => tr("bern.menu.edit") };
+    case "view": return { bucket: "view", label: () => tr("bern.menu.view") };
+    case "window": return { bucket: "window", label: () => tr("bern.menu.window") };
+    case "help":
+    case "about": return { bucket: "help", label: () => tr("bern.menu.help") };
+    case "app": return { bucket: "app", label: () => tr("app.name") };
+    default: return { bucket: role, label: () => role };
+  }
+}
+
+function resolveTopMenus(rawMenus) {
+  const merged = [];
+  const byBucket = new Map();
+  for (const menu of rawMenus ?? []) {
+    if (!menu) continue;
+    if (menu.role) {
+      const info = menuRoleInfo(menu.role);
+      const existing = byBucket.get(info.bucket);
+      if (existing) {
+        existing.sources.push(menu.items);
+      } else {
+        const entry = {
+          bucket: info.bucket,
+          role: menu.role,
+          label: menu.label ?? info.label,
+          sources: [menu.items],
+        };
+        byBucket.set(info.bucket, entry);
+        merged.push(entry);
+      }
+    } else {
+      merged.push({
+        bucket: null,
+        role: null,
+        label: menu.label ?? (() => ""),
+        sources: [menu.items],
+      });
+    }
+  }
+  return merged;
+}
+
+function normalizeMenuEntries(entries) {
+  const out = [];
+  for (const entry of entries ?? []) {
+    if (!entry) continue;
+    if (entry.kind === "divider") {
+      if (out.length === 0 || out[out.length - 1].kind === "divider") continue;
+      out.push(entry);
+    } else {
+      out.push(entry);
+    }
+  }
+  while (out.length > 0 && out[out.length - 1].kind === "divider") out.pop();
+  return out;
+}
+
+function collectMenuSources(sources) {
+  const combined = [];
+  for (const fn of sources) {
+    const chunk = fn?.() ?? [];
+    if (!chunk.length) continue;
+    if (combined.length > 0) combined.push({ kind: "divider" });
+    combined.push(...chunk);
+  }
+  return normalizeMenuEntries(combined);
+}
+
+function positionMenuPanel(panel, anchor, isSubmenu) {
+  const vw = globalThis.innerWidth || 1024;
+  const vh = globalThis.innerHeight || 768;
+  const margin = 6;
+  const rect = anchor.getBoundingClientRect();
+  const panelRect = panel.getBoundingClientRect();
+  const width = panelRect.width || panel.offsetWidth || 200;
+  const height = panelRect.height || panel.offsetHeight || 160;
+  let left;
+  let top;
+  if (!isSubmenu) {
+    left = Math.max(margin, Math.min(rect.left, vw - width - margin));
+    top = Math.max(margin, rect.bottom + 2);
+    const maxHeight = Math.max(120, vh - top - margin);
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.top = `${Math.round(top)}px`;
+    panel.style.maxHeight = `${Math.round(maxHeight)}px`;
+    return;
+  }
+  const rightSpace = vw - rect.right - margin;
+  const leftSpace = rect.left - margin;
+  if (width <= rightSpace || rightSpace >= leftSpace) {
+    left = Math.max(margin, Math.min(rect.right - 2, vw - width - margin));
+  } else {
+    left = Math.max(margin, rect.left - width + 2);
+  }
+  top = rect.top - 4;
+  if (top + height > vh - margin) {
+    top = Math.max(margin, vh - height - margin);
+  }
+  const maxHeight = Math.max(120, vh - top - margin);
+  panel.style.left = `${Math.round(left)}px`;
+  panel.style.top = `${Math.round(top)}px`;
+  panel.style.maxHeight = `${Math.round(maxHeight)}px`;
+}
+
+/// Mounts the desktop menu bar inside `nav`, rendering dropdown and submenu
+/// panels into `portal` and wiring global shortcuts through `hooks.shortcut`.
+export function mountMenuBar(nav, portal, ctx, menuBarFn) {
+  const barCtx = { ...ctx, comp: "menu_bar" };
+  let topMenus = [];
+  let topTriggers = [];
+  let activeTopIndex = -1;
+  const openStack = [];
+  let topScope = null;
+  let shortcutScope = null;
+
+  const isRtl = () => (nav.ownerDocument?.documentElement?.dir || "") === "rtl";
+
+  const closeFrom = (level) => {
+    while (openStack.length > level) {
+      const entry = openStack.pop();
+      entry.triggerButton?.classList.remove("bern-menubar-item-open");
+      entry.triggerButton?.setAttribute("aria-expanded", "false");
+      entry.scope?.dispose();
+      entry.panel.remove();
+    }
+  };
+
+  const closeAll = (restoreFocus = false) => {
+    const lastTop = activeTopIndex >= 0 ? topTriggers[activeTopIndex] : null;
+    closeFrom(0);
+    for (const btn of topTriggers) {
+      btn.classList.remove("bern-menubar-trigger-open");
+      btn.setAttribute("aria-expanded", "false");
+    }
+    activeTopIndex = -1;
+    if (restoreFocus) lastTop?.focus?.();
+  };
+
+  const focusPanelItem = (entry, mode) => {
+    const enabled = entry.buttons.filter((btn) => !btn.disabled);
+    if (!enabled.length) return;
+    if (mode === "last") enabled[enabled.length - 1].focus();
+    else if (mode === "first") enabled[0].focus();
+  };
+
+  const openPanel = (level, getEntries, anchor, triggerButton, focusMode = "none") => {
+    closeFrom(level);
+    const panel = el("div", { class: "bern-menubar-panel", role: "menu" });
+    panel.style.zIndex = String(2100 + level);
+    const panelScope = new Scope(null);
+    const stackEntry = { level, panel, scope: panelScope, anchor, triggerButton, buttons: [] };
+    openStack.push(stackEntry);
+    if (level > 0 && triggerButton) {
+      triggerButton.classList.add("bern-menubar-item-open");
+      triggerButton.setAttribute("aria-expanded", "true");
+    }
+
+    within(panelScope, () => {
+      let innerScope = null;
+      effect(() => {
+        const entries = getEntries();
+        innerScope?.dispose();
+        innerScope = new Scope(null);
+        panel.replaceChildren();
+        stackEntry.buttons = [];
+        within(innerScope, () => {
+          for (const item of entries) {
+            if (item.kind === "divider") {
+              panel.append(el("div", { class: "bern-menubar-separator", role: "separator" }));
+              continue;
+            }
+            if (item.kind === "submenu") {
+              const check = el("span", { class: "bern-menubar-check", "aria-hidden": "true" });
+              const labelEl = el("span", { class: "bern-menubar-label" });
+              bindText(labelEl, item.label);
+              const arrow = el("span", { class: "bern-menubar-arrow", "aria-hidden": "true" });
+              arrow.textContent = "›";
+              const btn = el("button", {
+                class: "bern-menubar-item bern-menubar-submenu",
+                type: "button",
+                role: "menuitem",
+                "aria-haspopup": "menu",
+                "aria-expanded": "false",
+                tabindex: "-1",
+              }, check, labelEl, arrow);
+              const openSub = (mode) => openPanel(
+                level + 1,
+                () => normalizeMenuEntries(item.items?.() ?? []),
+                btn,
+                btn,
+                mode,
+              );
+              btn._bernSubmenu = openSub;
+              btn.addEventListener("pointerenter", () => {
+                btn.focus();
+                if (openStack[level + 1]?.triggerButton !== btn) openSub("none");
+              });
+              btn.addEventListener("click", (event) => {
+                event.stopPropagation();
+                openSub("first");
+              });
+              panel.append(btn);
+              stackEntry.buttons.push(btn);
+              continue;
+            }
+            const check = el("span", { class: "bern-menubar-check", "aria-hidden": "true" });
+            if (item.checked) check.append(icon("checkmark", 13));
+            const labelEl = el("span", { class: "bern-menubar-label" });
+            bindText(labelEl, item.label ?? (() => ""));
+            const shortcutEl = item.shortcut
+              ? el("kbd", { class: "bern-menubar-shortcut", "aria-hidden": "true" })
+              : null;
+            const btn = el("button", {
+              class: "bern-menubar-item",
+              type: "button",
+              role: item.checked ? "menuitemcheckbox" : "menuitem",
+              tabindex: "-1",
+            }, check, labelEl, shortcutEl);
+            const isEnabled = enabledOf(item.enabled);
+            effect(() => {
+              btn.disabled = !isEnabled();
+              if (item.checked) {
+                const on = Boolean(item.checked());
+                btn.setAttribute("aria-checked", on ? "true" : "false");
+                check.classList.toggle("bern-menubar-check-on", on);
+              }
+              if (shortcutEl) {
+                const shown = shortcutText(typeof item.shortcut === "function" ? item.shortcut() : item.shortcut);
+                shortcutEl.textContent = shown;
+                shortcutEl.hidden = !shown;
+              }
+            });
+            if (item.id && barCtx.win) mark(btn, barCtx, item.id);
+            btn.addEventListener("pointerenter", () => {
+              closeFrom(level + 1);
+              if (!btn.disabled) btn.focus();
+            });
+            btn.addEventListener("click", (event) => {
+              event.stopPropagation();
+              if (btn.disabled) return;
+              closeAll();
+              untrack(() => item.action?.());
+            });
+            panel.append(btn);
+            stackEntry.buttons.push(btn);
+          }
+        });
+        if (panel.isConnected) positionMenuPanel(panel, anchor, level > 0);
+      });
+      onCleanup(() => innerScope?.dispose());
+    });
+
+    panel.addEventListener("keydown", (event) => {
+      const available = stackEntry.buttons.filter((btn) => !btn.disabled);
+      const current = available.indexOf(document.activeElement);
+      const nextDir = isRtl() ? "ArrowLeft" : "ArrowRight";
+      const prevDir = isRtl() ? "ArrowRight" : "ArrowLeft";
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        if (available.length) available[(current + 1 + available.length) % available.length].focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        if (available.length) available[(current - 1 + available.length) % available.length].focus();
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        available[0]?.focus();
+      } else if (event.key === "End") {
+        event.preventDefault();
+        available[available.length - 1]?.focus();
+      } else if (event.key === nextDir) {
+        event.preventDefault();
+        const focused = available[current];
+        if (focused?._bernSubmenu) {
+          focused._bernSubmenu("first");
+        } else if (topMenus.length > 1) {
+          openTop((activeTopIndex + 1 + topMenus.length) % topMenus.length, "first");
+        }
+      } else if (event.key === prevDir) {
+        event.preventDefault();
+        if (level > 0) {
+          const parentBtn = triggerButton;
+          closeFrom(level);
+          parentBtn?.focus?.();
+        } else if (topMenus.length > 1) {
+          openTop((activeTopIndex - 1 + topMenus.length) % topMenus.length, "first");
+        }
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation?.();
+        closeAll(true);
+      } else if (event.key === "Tab") {
+        closeAll();
+      } else if (event.key === "Enter" || event.key === " ") {
+        const focused = available[current];
+        if (focused?._bernSubmenu) {
+          event.preventDefault();
+          focused._bernSubmenu("first");
+        }
+      }
+    });
+
+    portal.append(panel);
+    positionMenuPanel(panel, anchor, level > 0);
+    if (focusMode !== "none") focusPanelItem(stackEntry, focusMode);
+  };
+
+  const openTop = (index, focusMode = "none") => {
+    if (index < 0 || index >= topMenus.length) return;
+    const menu = topMenus[index];
+    const trigger = topTriggers[index];
+    if (!menu || !trigger) return;
+    for (let i = 0; i < topTriggers.length; i++) {
+      const on = i === index;
+      topTriggers[i].classList.toggle("bern-menubar-trigger-open", on);
+      topTriggers[i].setAttribute("aria-expanded", on ? "true" : "false");
+    }
+    activeTopIndex = index;
+    openPanel(0, () => collectMenuSources(menu.sources), trigger, trigger, focusMode);
+  };
+
+  // Render top-level triggers reactively.
+  effect(() => {
+    const nextMenus = resolveTopMenus(menuBarFn(barCtx));
+    closeAll();
+    topScope?.dispose();
+    topScope = new Scope(null);
+    nav.replaceChildren();
+    topMenus = nextMenus;
+    topTriggers = [];
+    within(topScope, () => {
+      nextMenus.forEach((menu, index) => {
+        const text = el("span");
+        bindText(text, menu.label);
+        const trigger = el("button", {
+          class: "bern-menubar-trigger",
+          type: "button",
+          role: "menuitem",
+          "aria-haspopup": "menu",
+          "aria-expanded": "false",
+          tabindex: index === 0 ? "0" : "-1",
+        }, text);
+        trigger.addEventListener("click", (event) => {
+          event.stopPropagation();
+          if (activeTopIndex === index) closeAll();
+          else openTop(index, "none");
+        });
+        trigger.addEventListener("pointerenter", () => {
+          if (activeTopIndex >= 0 && activeTopIndex !== index) openTop(index, "none");
+        });
+        trigger.addEventListener("keydown", (event) => {
+          const nextDir = isRtl() ? "ArrowLeft" : "ArrowRight";
+          const prevDir = isRtl() ? "ArrowRight" : "ArrowLeft";
+          if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openTop(index, "first");
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            openTop(index, "last");
+          } else if (event.key === nextDir) {
+            event.preventDefault();
+            const targetIndex = (index + 1) % topTriggers.length;
+            if (activeTopIndex >= 0) openTop(targetIndex, "first");
+            else topTriggers[targetIndex]?.focus();
+          } else if (event.key === prevDir) {
+            event.preventDefault();
+            const targetIndex = (index - 1 + topTriggers.length) % topTriggers.length;
+            if (activeTopIndex >= 0) openTop(targetIndex, "first");
+            else topTriggers[targetIndex]?.focus();
+          } else if (event.key === "Home") {
+            event.preventDefault();
+            if (activeTopIndex >= 0) openTop(0, "first");
+            else topTriggers[0]?.focus();
+          } else if (event.key === "End") {
+            event.preventDefault();
+            const last = topTriggers.length - 1;
+            if (activeTopIndex >= 0) openTop(last, "first");
+            else topTriggers[last]?.focus();
+          } else if (event.key === "Escape" && activeTopIndex >= 0) {
+            event.preventDefault();
+            event.stopImmediatePropagation?.();
+            closeAll(true);
+          }
+        });
+        nav.append(trigger);
+        topTriggers.push(trigger);
+      });
+    });
+  });
+
+  // Register global shortcuts and automation entries reactively across all levels.
+  effect(() => {
+    const menus = resolveTopMenus(menuBarFn(barCtx));
+    const items = [];
+    const walk = (entries) => {
+      for (const entry of entries ?? []) {
+        if (!entry || entry.kind === "divider") continue;
+        if (entry.kind === "submenu") walk(entry.items?.());
+        else if (entry.kind === "item") items.push(entry);
+      }
+    };
+    for (const menu of menus) walk(collectMenuSources(menu.sources));
+    shortcutScope?.dispose();
+    shortcutScope = new Scope(null);
+    within(shortcutScope, () => {
+      for (const item of items) {
+        const isEnabled = enabledOf(item.enabled);
+        if (item.shortcut && item.action) {
+          hooks.shortcut?.(
+            item.shortcut,
+            () => {
+              closeAll();
+              untrack(() => item.action());
+            },
+            () => Boolean(untrack(isEnabled)),
+          );
+        }
+        if (item.id && barCtx.win) {
+          control(barCtx, {
+            target: () => target(barCtx, item.id),
+            role: "button",
+            label: item.label ?? (() => ""),
+            enabled: isEnabled,
+            actions: {
+              activate: () => {
+                closeAll();
+                item.action?.();
+              },
+              ...(item.checked ? { value: () => (item.checked() ? "checked" : "unchecked") } : {}),
+              ...(item.setFile ? { setFile: item.setFile, fileKinds: item.fileKinds } : {}),
+            },
+          });
+        }
+      }
+    });
+  });
+
+  const onDocPointerDown = (event) => {
+    if (openStack.length === 0) return;
+    if (nav.contains(event.target) || openStack.some((entry) => entry.panel.contains(event.target))) return;
+    closeAll();
+  };
+  const onDocKeyDown = (event) => {
+    if (openStack.length === 0) return;
+    if (event.key === "Escape" && !event.isComposing) {
+      event.preventDefault();
+      event.stopImmediatePropagation?.();
+      closeAll(true);
+    }
+  };
+  const onBlurOrResize = () => {
+    if (openStack.length > 0) closeAll();
+  };
+  document.addEventListener("pointerdown", onDocPointerDown, true);
+  document.addEventListener("keydown", onDocKeyDown, true);
+  globalThis.addEventListener?.("blur", onBlurOrResize);
+  globalThis.addEventListener?.("resize", onBlurOrResize);
+  onCleanup(() => {
+    closeAll();
+    topScope?.dispose();
+    shortcutScope?.dispose();
+    document.removeEventListener("pointerdown", onDocPointerDown, true);
+    document.removeEventListener("keydown", onDocKeyDown, true);
+    globalThis.removeEventListener?.("blur", onBlurOrResize);
+    globalThis.removeEventListener?.("resize", onBlurOrResize);
+  });
+
+  return {
+    closeAll,
+    isOpen: () => openStack.length > 0,
+  };
+}
+
+export class WindowManager {
   constructor(app, root) {
     this.app = app;
     this.primary = app.primary;
@@ -6268,18 +6752,25 @@ class WindowManager {
     this.order = cell([]);
     this.active = cell(null);
     this.narrow = cell(false);
+    this.primaryCtx = cell(null);
+    this.menuBarClose = null;
+    this.menuBarOpen = () => false;
     this.root = root;
     this.desktop = el("main", { class: "bern-desktop" });
+    const hasMenuBar = Boolean(app.menuBar);
     const name = el("span", { class: "bern-appname" });
     bindText(name, () => tr("app.name"));
-    const bar = el("header", { class: "bern-appbar" }, name);
+    const bar = el("header", { class: hasMenuBar ? "bern-appbar bern-appbar-menubar" : "bern-appbar" });
+    if (hasMenuBar) {
+      this.menuBarNav = el("nav", { class: "bern-menubar", role: "menubar" });
+      this.menuBarPortal = el("div", { class: "bern-menubar-portal" });
+      bar.append(this.menuBarNav);
+    }
     // The window switcher exists only for floating windows, the only ones
     // that can be minimized or hidden behind each other.
     if (app.windows.some((kind) => kind.presentation === "floating")) {
       this.switcher = el("div", { class: "bern-switcher", role: "toolbar" });
       bindAttr(this.switcher, "aria-label", () => tr("bern.window.switcher"));
-      bar.append(this.switcher);
-      effect(() => this.renderSwitcher());
     }
     const trailing = el("div", { class: "bern-appbar-trailing" });
     const settings = app.windows.find((kind) => kind.settings);
@@ -6296,12 +6787,45 @@ class WindowManager {
         }
       });
     }
-    bar.append(trailing);
-    // With nothing to switch to or open, the bar would only repeat the
-    // name the tab already shows: the page starts at the window's content,
-    // as an application's window does under its own title bar.
-    if (this.switcher || settings) root.append(bar);
+    const hasAppBarControls = Boolean(this.switcher || settings);
+    if (hasAppBarControls) {
+      if (hasMenuBar) bar.classList.add("bern-appbar-combined");
+      bar.prepend(name);
+      if (this.switcher) bar.append(this.switcher);
+      bar.append(trailing);
+      if (this.switcher) effect(() => this.renderSwitcher());
+    }
+    // With nothing to switch to, open, or show in a menu bar, the bar would
+    // only repeat the name the tab already shows: the page starts at the
+    // window's content, as an application's window does under its own title bar.
+    if (hasMenuBar || hasAppBarControls) root.append(bar);
     root.append(this.desktop);
+    if (this.menuBarPortal) root.append(this.menuBarPortal);
+    if (hasMenuBar) {
+      effect(() => {
+        const isNarrow = this.narrow.get();
+        if (isNarrow) this.menuBarClose?.();
+        this.menuBarNav.hidden = isNarrow;
+        if (!hasAppBarControls) bar.hidden = isNarrow;
+      });
+      let menuBarScope = null;
+      effect(() => {
+        const ctx = this.primaryCtx.get();
+        menuBarScope?.dispose();
+        menuBarScope = null;
+        this.menuBarClose = null;
+        this.menuBarOpen = () => false;
+        this.menuBarNav.replaceChildren();
+        this.menuBarPortal.replaceChildren();
+        if (!ctx) return;
+        menuBarScope = new Scope(null);
+        within(menuBarScope, () => {
+          const ctrl = mountMenuBar(this.menuBarNav, this.menuBarPortal, ctx, app.menuBar);
+          this.menuBarClose = ctrl.closeAll;
+          this.menuBarOpen = ctrl.isOpen;
+        });
+      });
+    }
     // Closing the main window by a command leaves the page with a way back.
     const main = app.windows.find((kind) => kind.presentation === "page");
     if (main) {
@@ -6328,8 +6852,8 @@ class WindowManager {
       for (const win of this.windows.values()) win.reportFacts();
     };
     document.addEventListener("visibilitychange", refresh);
-    window.addEventListener("focus", refresh);
-    window.addEventListener("blur", refresh);
+    globalThis.addEventListener?.("focus", refresh);
+    globalThis.addEventListener?.("blur", refresh);
   }
 
   renderSwitcher() {
@@ -6360,8 +6884,8 @@ class WindowManager {
   /// Escape closes the top dialog through the close protocol; Tab stays
   /// inside it. Its own confirmation or alert handles keys first.
   keydown(event) {
-    // Native view overlays manage their own Escape and focus boundaries.
-    if (event.target.closest?.("dialog[open]")) return;
+    // Native view overlays and open menu bar panels manage their own Escape.
+    if (event.target.closest?.("dialog[open]") || this.menuBarOpen?.()) return;
     const top = this.topDialog();
     if (!top || event.defaultPrevented) return;
     if (top.pendingClose.peek() || top.failure.peek()) return;
@@ -6432,6 +6956,12 @@ class WindowManager {
       if (!win.dialog) body.append(pageHeader(ctx, null, false));
       body.append(content);
       if (this.app.layouts) this.sizeWindow(win);
+      if (kind.id === this.primary) {
+        this.primaryCtx.set(ctx);
+        onCleanup(() => {
+          if (this.primaryCtx.peek() === ctx) this.primaryCtx.set(null);
+        });
+      }
       kind.render(content, ctx);
       if (kind.idleAfter) hooks.idle?.(win, kind.idleAfter, () => kind.idleEnabled ? kind.idleEnabled(ctx) : true);
       let hoverLeaveTimer = null;

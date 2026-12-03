@@ -15,13 +15,14 @@ impl Application {
     ///
     /// `window.menu_bar` is folded at compile time for platforms where the
     /// presence of a native menu bar is fixed (`macos`, `windows`, `linux`
-    /// → `true`; `tvos`, `watchos`, `android`, `browser` → `false`). On
-    /// `ios` it is left unfolded so iPadOS evaluates `true` and iPhone
-    /// evaluates `false` at runtime.
+    /// → `true`; `tvos`, `watchos`, `android` → `false`). On `ios` and
+    /// `browser` it is left unfolded so runtime layout decides (`true` on
+    /// iPadOS and desktop-width browsers with a declared `MenuBar`; `false`
+    /// on iPhone and narrow browser viewports).
     pub fn on_platform(&self, platform: &str) -> Application {
         let mut app = match platform {
             "macos" | "windows" | "linux" => self.with_menu_bar(true),
-            "ios" => self.clone(),
+            "ios" | "browser" => self.clone(),
             _ => self.with_menu_bar(false),
         };
         if app.style.corners.is_empty() {

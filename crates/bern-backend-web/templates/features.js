@@ -2017,7 +2017,7 @@ B.hooks.idle = (win, seconds, enabled = () => true) => {
     const wait = quiet();
     if (enabled() && wait !== null) timer = setTimeout(() => {
       const typing = document.activeElement?.matches("input:not([type=range]),textarea");
-      const popup = document.querySelector(".bern-popover:not([hidden]),.bern-menu-popover:not([hidden]),[popover]:popover-open");
+      const popup = document.querySelector(".bern-popover:not([hidden]),.bern-menu-popover:not([hidden]),.bern-menubar-panel,[popover]:popover-open");
       if (typing || popup || quiet() === null) rest(); else win.idle.set(true);
     }, wait * 1000);
   };
@@ -3717,9 +3717,9 @@ export function shortcut(spec, run, active, quiet = false, hold = null, holdAfte
       }
       return;
     }
-    // Let the focused menu or native popover handle Escape before an app's
-    // window-level shortcut (for example leaving the player) can act on it.
-    if (event.key === "Escape" && document.querySelector('[popover="auto"]:popover-open')) return;
+    // Let the focused menu, menu bar, or native popover handle Escape before an
+    // app's window-level shortcut (for example leaving the player) can act on it.
+    if (event.key === "Escape" && (document.querySelector('[popover="auto"]:popover-open') || document.querySelector(".bern-menubar-panel"))) return;
     const keys = pressed(event);
     if (activeHold && activeHold.key === keys) {
       if (activeHold.entry.quiet) quietKeyEvents.add(event);
@@ -3761,6 +3761,8 @@ export function shortcut(spec, run, active, quiet = false, hold = null, holdAfte
   globalThis.addEventListener?.("blur", cancelHold);
   document.addEventListener?.("visibilitychange", () => { if (document.hidden) cancelHold(); });
 }
+
+B.hooks.shortcut = shortcut;
 
 /// `Shortcut`: `key` runs `action` while it is mounted and enabled, without
 /// a control on the page.

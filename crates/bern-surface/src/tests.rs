@@ -724,3 +724,47 @@ fn progressive_tooltip_detail_wraps_within_padded_bubble_without_line_cap() {
     assert_eq!(detail_text.lines, None);
     assert!(!detail_text.truncate);
 }
+
+#[test]
+fn web_stylesheet_emits_color_picker_surface_and_swatch_reset_rules() {
+    let css = web::stylesheet();
+    let picker_rule = css
+        .split(".bern-color-picker {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("missing .bern-color-picker rule");
+    for expected in [
+        "appearance: none;",
+        "-webkit-appearance: none;",
+        "box-sizing: border-box;",
+        "display: block;",
+        "flex: none;",
+        "width: 40px;",
+        "height: 24px;",
+        "padding: 0;",
+        "background: transparent;",
+        "border: 1px solid var(--bern-control-surface-border);",
+        "border-radius: 6px;",
+        "overflow: hidden;",
+        "cursor: pointer;",
+    ] {
+        assert!(
+            picker_rule.contains(expected),
+            "missing `{expected}` in .bern-color-picker:\n{picker_rule}"
+        );
+    }
+    assert!(
+        !picker_rule.contains("!important"),
+        ".bern-color-picker must not use !important so inline style overrides remain effective:\n{picker_rule}"
+    );
+    for expected in [
+        ".bern-color-picker:hover:not(:disabled)",
+        ".bern-color-picker:focus-visible {\n  outline: 2px solid var(--bern-focus-indicator);",
+        ".bern-color-picker:disabled {\n  opacity: 0.5;\n  cursor: default;\n}",
+        ".bern-color-picker::-webkit-color-swatch-wrapper {\n  padding: 0;\n}",
+        ".bern-color-picker::-webkit-color-swatch {\n  border: none;\n  border-radius: 0;\n}",
+        ".bern-color-picker::-moz-color-swatch {\n  border: none;\n  border-radius: 0;\n}",
+    ] {
+        assert!(css.contains(expected), "missing `{expected}` in:\n{css}");
+    }
+}

@@ -552,6 +552,7 @@ impl<'a> Generator<'a> {
                     alternates.join(", ")
                 ));
             }
+            self.menu_bar(&mut out);
             out.line("// Startup.");
             out.open("B.start({");
             out.line(format!("mode: {},", string(mode)));
@@ -582,6 +583,9 @@ impl<'a> Generator<'a> {
                     .map(|(name, path)| format!("{}: {}", string(name), string(path)))
                     .collect();
                 out.line(format!("appIcons: {{ {} }},", entries.join(", ")));
+            }
+            if app.windows.menu_bar.is_some() {
+                out.line("menuBar,");
             }
             out.line("engine,");
             out.line(format!("sessions: [{}],", sessions.join(", ")));
@@ -835,6 +839,7 @@ impl<'a> Generator<'a> {
                 alternates.join(", ")
             ));
         }
+        self.menu_bar(&mut out);
         out.line("// Startup.");
         out.open("B.start({");
         out.line(format!("mode: {},", string(mode)));
@@ -865,6 +870,9 @@ impl<'a> Generator<'a> {
                 .map(|(name, path)| format!("{}: {}", string(name), string(path)))
                 .collect();
             out.line(format!("appIcons: {{ {} }},", entries.join(", ")));
+        }
+        if app.windows.menu_bar.is_some() {
+            out.line("menuBar,");
         }
         out.line("engine,");
         out.line(format!("sessions: [{}],", sessions.join(", ")));
@@ -897,6 +905,9 @@ impl<'a> Generator<'a> {
         }
         for window in &self.app.windows.windows {
             window.content.walk(&mut visit);
+        }
+        if let Some(menu_bar) = &self.app.windows.menu_bar {
+            Node::Element(menu_bar.clone()).walk(&mut visit);
         }
         used
     }
