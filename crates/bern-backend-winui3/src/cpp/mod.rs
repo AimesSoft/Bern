@@ -566,11 +566,8 @@ impl<'a> Generator<'a> {
                         Type::Float => "Value::Float(R::AsDouble(v))",
                         _ => "v",
                     };
-                    format!(
-                        "[](Ctx const& c, Value const& v) {{ SetDraft(c, Field{{{}, {}}}, {rhs}); }}",
-                        string(&field.session),
-                        field.field
-                    )
+                    let target = self.field_ref(field);
+                    format!("[](Ctx const& c, Value const& v) {{ c.Write({target}, {rhs}); }}")
                 }
                 Some(other) => format!(
                     "[](Ctx const& c, Value const&) {{ {}; }}",

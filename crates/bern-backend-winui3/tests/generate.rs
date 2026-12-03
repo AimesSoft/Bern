@@ -5740,3 +5740,45 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         );
     }
 }
+
+/// A controlled input whose change writes back to its session draft field
+/// must emit `c.Write(Field{<session_index>, <field>}, ...)` rather than an
+/// unqualified `SetDraft` with a string session name.
+#[test]
+fn controlled_session_field_writes_via_ctx_write() {
+    let ui = r#"
+use bern::prelude::*;
+use inline_app_protocol::inline_app;
+
+#[session]
+pub struct ShortcutDraft {
+    pub key: String,
+}
+
+#[component]
+pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: ShortcutDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Shortcuts" }, initial: open) {
+                ShortcutInput(
+                    id: key_input,
+                    label: tr! { "en" => "Shortcut" },
+                    current: draft.key,
+                ) => draft.key.set(draft.key)
+            }
+        }
+    }
+}
+"#;
+    let (problems, files) = generate_inline("shortcut-session-write", ui, "", &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let app_ui = generated_text(&files, "app/app_ui.inl");
+    assert!(
+        app_ui.contains(".change = [](Ctx const& c, Value const& v) { c.Write(Field{0, 0}, v); }"),
+        "expected c.Write(Field{{0, 0}}, v) in generated app_ui.inl:\n{app_ui}"
+    );
+    assert!(
+        !app_ui.contains("SetDraft("),
+        "generated app_ui.inl must not emit unqualified SetDraft:\n{app_ui}"
+    );
+}
