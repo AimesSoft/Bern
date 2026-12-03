@@ -4719,3 +4719,129 @@ test("WindowManager fuses menu bar with settings, updates window.menu_bar reacti
   }
   scope.dispose();
 });
+
+test("SplitPane -> Row -> Stack -> Column -> ScrollView/NativeView layout chain, NativeView layoutIntent, and Row vertical Divider rules", () => {
+  const { B, Element } = runtime();
+  const bernCss = readFileSync(new URL("../templates/bern.css", import.meta.url), "utf8");
+  const featuresCss = readFileSync(new URL("../templates/features.css", import.meta.url), "utf8");
+
+  // Unsized NativeView fills both axes; explicit sizing stops propagation per axis.
+  const unsizedNative = new Element("div");
+  unsizedNative.className = "bern-native-view";
+  assert.equal(B.layoutIntent(unsizedNative, "width"), true);
+  assert.equal(B.layoutIntent(unsizedNative, "height"), true);
+
+  const sizedWidthNative = new Element("div");
+  sizedWidthNative.className = "bern-native-view bern-sized-width";
+  assert.equal(B.layoutIntent(sizedWidthNative, "width"), false);
+  assert.equal(B.layoutIntent(sizedWidthNative, "height"), true);
+
+  const sizedHeightNative = new Element("div");
+  sizedHeightNative.className = "bern-native-view bern-sized-height";
+  assert.equal(B.layoutIntent(sizedHeightNative, "width"), true);
+  assert.equal(B.layoutIntent(sizedHeightNative, "height"), false);
+
+  // Nested SplitPane -> Row -> Stack -> (Column -> ScrollView + footer) & (Stack -> NativeView)
+  // propagates layout intent cleanly through trackLayout.
+  const host = new Element("div");
+  const ctx = { win: "main", comp: "demo" };
+  const scope = new B.Scope();
+  B.within(scope, () => {
+    B.SplitPane(
+      host,
+      ctx,
+      { id: "mainSplit", axis: "horizontal" },
+      (paneA) => {
+        B.Stack(paneA, ctx, { axis: "row" }, (row) => {
+          B.Layers(row, ctx, {}, (sideStack) => {
+            sideStack.classList.add("bern-sized-width");
+            B.Stack(sideStack, ctx, { axis: "column" }, (col) => {
+              B.ScrollView(col, ctx, {}, (scroll) => {
+                B.Text(scroll, ctx, { content: () => "List item" });
+              });
+              B.Text(col, ctx, { content: () => "Footer" });
+            });
+          });
+          B.Divider(row, ctx);
+          B.Layers(row, ctx, {}, (canvasStack) => {
+            const nativeHost = new Element("div");
+            nativeHost.className = "bern-native-view";
+            canvasStack.append(nativeHost);
+          });
+        });
+      },
+      (paneB) => {
+        B.Layers(paneB, ctx, {}, (detailStack) => {
+          B.ScrollView(detailStack, ctx, {}, (scroll) => {
+            B.Text(scroll, ctx, { content: () => "Detail" });
+          });
+        });
+      },
+    );
+  });
+
+  const splitPane = host.children[0];
+  const paneA = splitPane.children[0];
+  const paneB = splitPane.children[2];
+  const row = paneA.children[0];
+  const sideStack = row.children[0];
+  const divider = row.children[1];
+  const canvasStack = row.children[2];
+  const sideCol = sideStack.children[0];
+  const detailStack = paneB.children[0];
+
+  assert.equal(row.classes.has("bern-layout-height"), true);
+  assert.equal(row.classes.has("bern-layout-width"), true);
+  assert.equal(sideStack.classes.has("bern-layout-height"), true);
+  assert.equal(sideStack.classes.has("bern-layout-width"), false, "explicitly width-sized Stack must not gain bern-layout-width");
+  assert.equal(sideCol.classes.has("bern-layout-height"), true);
+  assert.equal(divider.classes.has("bern-divider"), true);
+  assert.equal(canvasStack.classes.has("bern-layout-width"), true, "Stack holding unsized NativeView must gain bern-layout-width");
+  assert.equal(canvasStack.classes.has("bern-layout-height"), true, "Stack holding unsized NativeView must gain bern-layout-height");
+  assert.equal(detailStack.classes.has("bern-layout-height"), true);
+
+  // Verify bounded height & track CSS rules in features.css.
+  assert.ok(
+    featuresCss.includes(":is(.bern-split-first, .bern-split-second) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height)"),
+    "SplitPane pane direct .bern-layers must constrain grid tracks"
+  );
+  assert.ok(
+    featuresCss.includes(".bern-hstack > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {\n  grid-template-rows: minmax(0, 100%);\n}"),
+    "Row direct height-filling .bern-layers must constrain row track without forcing column track on intrinsic-width stacks"
+  );
+  assert.ok(
+    featuresCss.includes(".bern-hstack > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height):is(.bern-fill-width, .bern-layout-width):not(.bern-sized-width) {\n  grid-template-columns: minmax(0, 100%);\n}"),
+    "Row direct width+height-filling .bern-layers must also constrain column track"
+  );
+  assert.ok(
+    featuresCss.includes(":is(.bern-split-first, .bern-split-second) > :is(.bern-fill-height, .bern-layout-height):not(.bern-inspector, .bern-sized-height) {\n  flex: 1 1 0;\n  min-height: 0;\n}"),
+    "SplitPane panes must flex-bound height-filling children with flex: 1 1 0 and min-height: 0"
+  );
+  assert.ok(
+    featuresCss.includes(".bern-vstack > :is(.bern-scroll, .bern-split-pane):not(.bern-sized-height) {\n  flex: 1 1 0;\n  min-height: 0;\n}"),
+    "ScrollView and SplitPane inside Column must use flex: 1 1 0; min-height: 0"
+  );
+  assert.ok(
+    featuresCss.includes(":is(.bern-modal, .bern-window-dialog):not(.bern-sized-height) .bern-vstack > .bern-scroll:not(.bern-sized-height) {\n  flex: 1 1 auto;\n}"),
+    "Unsized modals and dialogs must keep flex: 1 1 auto for ScrollView inside Column"
+  );
+  assert.ok(
+    featuresCss.includes(".bern-hstack > :is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {\n  align-self: stretch;\n  min-height: 0;\n}"),
+    "Row height-filling children must set min-height: 0"
+  );
+
+  // Verify SplitPane height override, NativeView min-size, and Row vertical Divider rules in bern.css.
+  assert.ok(bernCss.includes(".bern-vstack > .bern-split-pane:not(.bern-sized-height) {\n  height: auto;\n}"));
+  assert.ok(bernCss.includes(".bern-native-view:not(.bern-sized-width) {\n  min-width: 0;\n}"));
+  assert.ok(bernCss.includes(".bern-native-view:not(.bern-sized-height) {\n  min-height: 0;\n}"));
+  assert.ok(bernCss.includes(".bern-divider {\n  flex: none;"));
+  assert.ok(
+    bernCss.includes(
+      ".bern-hstack > .bern-divider {\n  flex: none;\n  align-self: stretch;\n  width: 1px;\n  height: auto;\n  border-top: 0;\n  border-left: 1px solid var(--bern-separator);\n}"
+    )
+  );
+  assert.ok(bernCss.includes(".bern-tool-group > .bern-divider {\n  align-self: center;\n  height: 20px;"));
+  assert.ok(bernCss.includes(".bern-layers > .bern-divider {\n  justify-self: stretch;\n  align-self: auto;\n}"));
+
+  scope.dispose();
+});

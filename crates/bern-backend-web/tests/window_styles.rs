@@ -612,3 +612,42 @@ fn stack_layers_contain_positioned_children_without_overriding_absolute_position
         ".bern-layers > * must not set position: relative unconditionally"
     );
 }
+
+#[test]
+fn split_pane_scroll_native_view_and_row_divider_layout_rules() {
+    let features = include_str!("../templates/features.css");
+    for expected in [
+        ":is(.bern-split-first, .bern-split-second) > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {\n  grid-template-columns: minmax(0, 100%);\n  grid-template-rows: minmax(0, 100%);\n}",
+        ".bern-hstack > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {\n  grid-template-rows: minmax(0, 100%);\n}",
+        ".bern-hstack > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height):is(.bern-fill-width, .bern-layout-width):not(.bern-sized-width) {\n  grid-template-columns: minmax(0, 100%);\n}",
+        ".bern-search-results, .bern-split-first, .bern-split-second) > :is(.bern-fill-width, .bern-layout-width):not(.bern-inspector, .bern-sized-width) {\n  align-self: stretch;\n  width: auto;\n}",
+        ":is(.bern-split-first, .bern-split-second) > :is(.bern-fill-height, .bern-layout-height):not(.bern-inspector, .bern-sized-height) {\n  flex: 1 1 0;\n  min-height: 0;\n}",
+        ".bern-vstack > :is(.bern-scroll, .bern-split-pane):not(.bern-sized-height) {\n  flex: 1 1 0;\n  min-height: 0;\n}",
+        ":is(.bern-modal, .bern-window-dialog):not(.bern-sized-height) .bern-vstack > .bern-scroll:not(.bern-sized-height) {\n  flex: 1 1 auto;\n}",
+        ".bern-hstack > :is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {\n  align-self: stretch;\n  min-height: 0;\n}",
+    ] {
+        assert!(
+            features.contains(expected),
+            "missing `{expected}` in features.css"
+        );
+    }
+
+    let css = include_str!("../templates/bern.css");
+    for expected in [
+        ".bern-vstack > .bern-split-pane:not(.bern-sized-height) {\n  height: auto;\n}",
+        ".bern-native-view:not(.bern-sized-width) {\n  min-width: 0;\n}",
+        ".bern-native-view:not(.bern-sized-height) {\n  min-height: 0;\n}",
+        ".bern-divider {\n  flex: none;\n  align-self: stretch;\n  margin: 0;\n  border: 0;\n  border-top: 1px solid var(--bern-separator);\n}",
+        ".bern-hstack > .bern-divider {\n  flex: none;\n  align-self: stretch;\n  width: 1px;\n  height: auto;\n  border-top: 0;\n  border-left: 1px solid var(--bern-separator);\n}",
+        ".bern-tool-group > .bern-divider {\n  align-self: center;\n  height: 20px;",
+        ".bern-layers > .bern-divider {\n  justify-self: stretch;\n  align-self: auto;\n}",
+    ] {
+        assert!(css.contains(expected), "missing `{expected}` in bern.css");
+    }
+
+    let js = include_str!("../templates/bern.js");
+    assert!(
+        js.contains("node.classList.contains(\"bern-native-view\")"),
+        "layoutIntent must recognize .bern-native-view in bern.js"
+    );
+}

@@ -3157,7 +3157,7 @@ function backdropLayer(child) {
 export function layoutIntent(node, dimension) {
   if (node.nodeType !== 1 || node.tagName === "DIALOG" || node.hasAttribute("popover") || node.classList.contains(`bern-sized-${dimension}`)) return false;
   if (node.classList.contains(`bern-fill-${dimension}`) || node.classList.contains("bern-image-cover")) return true;
-  if (node.classList.contains("bern-split") || node.classList.contains("bern-tabs") || node.classList.contains("bern-nav-page") || node.classList.contains("bern-scale-box")) return true;
+  if (node.classList.contains("bern-split") || node.classList.contains("bern-tabs") || node.classList.contains("bern-nav-page") || node.classList.contains("bern-scale-box") || node.classList.contains("bern-native-view")) return true;
   // `Button(width: fill)` takes the row's or column's width.
   if (dimension === "width" && node.classList.contains("bern-button-fill")) return true;
   const children = layoutChildren(node);
