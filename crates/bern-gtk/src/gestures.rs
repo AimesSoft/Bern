@@ -298,9 +298,14 @@ pub(crate) fn swipe(area: &gtk::Box, ctx: &Ctx, props: &GestureProps, action: Ru
                 deny_ancestors(&area);
                 let size = (area.width() as f64, area.height() as f64);
                 let rtl = area.direction() == gtk::TextDirection::Rtl;
-                let value = state
-                    .borrow_mut()
-                    .begin_track((start_x, start_y), size, vertical, rtl, min, max);
+                let value = state.borrow_mut().begin_track(
+                    (start_x, start_y),
+                    size,
+                    vertical,
+                    rtl,
+                    min,
+                    max,
+                );
                 set_active(true);
                 if !live.get() {
                     return;
