@@ -104,5 +104,5 @@ files = ["mp4", "mkv"]
 menu = { "zh-Hans" = "打开视频", "en" = "Open Video" }
 ```
 
-- **Reading files in the engine**: use `source.file_name()`, `source.open()`, `bern::files::list(&dir)`, and `bern::files::walk(&dir)` — they transparently handle local paths, Android `content://` trees (via JNI), and Web `blob:` directories.
+- **Reading and writing files in the engine**: use `source.file_name()`, `source.open()`, `bern::files::read(&url)`, `bern::files::write(&target, &bytes)`, `bern::files::list(&dir)`, and `bern::files::walk(&dir)` — they transparently handle local paths, `file:` URLs, Android `content://` trees (via JNI), and Web `blob:` / `save:` / `download:` targets.
 - **Serving in-memory images**: expose dynamically generated or decrypted images from your Rust engine to UI `Image` views via `bern::files::serve`.

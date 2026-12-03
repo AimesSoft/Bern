@@ -104,5 +104,5 @@ files = ["mp4", "mkv"]
 menu = { "zh-Hans" = "打开视频", "en" = "Open Video" }
 ```
 
-- **在引擎中读取**：直接调用 `source.file_name()`、`source.open()`、`bern::files::list(&dir)` 与 `bern::files::walk(&dir)`，框架自动处理本地路径、Android `content://` 文档树（经 JNI）与 Web `blob:` 目录。
+- **在引擎中读写文件**：直接调用 `source.file_name()`、`source.open()`、`bern::files::read(&url)`、`bern::files::write(&target, &bytes)`、`bern::files::list(&dir)` 与 `bern::files::walk(&dir)`，框架自动处理本地路径、`file:` URL、Android `content://` 文档树（经 JNI）与 Web `blob:` / `save:` / `download:` 目标。
 - **内存供图**：Rust 引擎动态生成或解密的图片可通过 `bern::files::serve` 直接供 `Image` 组件展示。

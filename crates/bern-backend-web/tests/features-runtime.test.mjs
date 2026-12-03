@@ -4845,3 +4845,270 @@ test("SplitPane -> Row -> Stack -> Column -> ScrollView/NativeView layout chain,
 
   scope.dispose();
 });
+
+async function saveRuntime() {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  let imports;
+  let blobSeq = 0;
+  const blobs = new Map();
+  const revoked = [];
+  const downloads = [];
+  const timers = [];
+  const errors = [];
+
+  class MockBlob {
+    constructor(parts) {
+      this.parts = parts;
+      this.bytes = parts[0] instanceof Uint8Array ? new Uint8Array(parts[0]) : new Uint8Array();
+    }
+  }
+
+  class MockAnchor {
+    constructor(tag) {
+      this.tagName = tag;
+      this.style = {};
+      this.parentNode = null;
+      this.clicked = false;
+      this.wasAttachedOnClick = false;
+    }
+    click() {
+      this.clicked = true;
+      this.wasAttachedOnClick = this.parentNode !== null;
+      downloads.push({
+        download: this.download,
+        href: this.href,
+        display: this.style.display,
+        wasAttachedOnClick: this.wasAttachedOnClick,
+        blob: blobs.get(this.href),
+        anchor: this,
+      });
+    }
+    remove() {
+      if (this.parentNode) {
+        this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
+        this.parentNode = null;
+      }
+    }
+  }
+
+  const body = {
+    children: [],
+    append(node) {
+      this.children.push(node);
+      node.parentNode = this;
+    },
+  };
+
+  const globals = {
+    console: { ...console, error: (...args) => errors.push(args) },
+    TextEncoder,
+    TextDecoder,
+    URLSearchParams,
+    Uint8Array,
+    DataView,
+    location: { search: "" },
+    navigator: { platform: "MacIntel" },
+    Blob: MockBlob,
+    URL: {
+      createObjectURL: (blob) => {
+        const url = `blob:download/${++blobSeq}`;
+        blobs.set(url, blob);
+        return url;
+      },
+      revokeObjectURL: (url) => revoked.push(url),
+    },
+    document: {
+      body,
+      documentElement: body,
+      createElement: (tag) => new MockAnchor(tag),
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    setTimeout: (callback, delay) => {
+      timers.push({ callback, delay });
+      return timers.length;
+    },
+    clearTimeout() {},
+    fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }),
+    WebAssembly: {
+      compile: async () => ({}),
+      Module: { imports: () => [], exports: () => [] },
+      instantiate: async (_, provided) => {
+        imports = provided.bern;
+        return { exports: { memory, bern_bytes_alloc: () => 0 } };
+      },
+    },
+  };
+  globals.window = globals;
+
+  const context = vm.createContext(globals);
+  for (const [name, extra] of [["bern", ["host"]], ["features", []]]) {
+    const source = readFileSync(new URL(`../templates/${name}.js`, import.meta.url), "utf8");
+    const exported = [...source.matchAll(/^export (?:async )?(?:class|function|const) (\w+)/gm)].map((m) => m[1]);
+    const plain = source.replace(/^import .+;$/gm, "").replace(/^export /gm, "");
+    vm.runInContext(
+      `globalThis.${name === "bern" ? "B" : "F"} = (() => { ${plain}\nreturn { ${[...exported, ...extra].join(", ")} }; })();`,
+      context,
+      { filename: `${name}.js` },
+    );
+  }
+  await context.B.host.load("test.wasm");
+
+  const mem = () => new Uint8Array(memory.buffer);
+  const putText = (offset, text) => {
+    const encoded = new TextEncoder().encode(text);
+    mem().set(encoded, offset);
+    return [offset, encoded.length];
+  };
+  const readFileName = (url) => {
+    const [ptr, len] = putText(64, url);
+    const outLen = imports.file_name(ptr, len, 512, 256);
+    if (outLen < 0) return null;
+    return new TextDecoder().decode(mem().slice(512, 512 + outLen));
+  };
+  const writeBytes = (target, payload) => {
+    const [tPtr, tLen] = putText(64, target);
+    const bytes = payload instanceof Uint8Array ? payload : new TextEncoder().encode(payload);
+    mem().set(bytes, 1024);
+    return imports.file_write(tPtr, tLen, 1024, bytes.length);
+  };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  return { B: context.B, F: context.F, window: globals, body, imports, downloads, revoked, timers, errors, readFileName, writeBytes, settle };
+}
+
+test("saveFile retains File System Access handles for repeated file_write and falls back to browser download on failure", async () => {
+  const env = await saveRuntime();
+  env.F.fileKinds({ image: ["png", "jpg"] });
+
+  const pickerOpts = [];
+  const writes = [];
+  let failWrite = false;
+  const fakeHandle = {
+    name: "scene #1.png",
+    async createWritable() {
+      if (failWrite) throw new Error("permission revoked");
+      const entry = { chunks: [], closed: false };
+      writes.push(entry);
+      return {
+        async write(data) { entry.chunks.push(new Uint8Array(data)); },
+        async close() { entry.closed = true; },
+      };
+    },
+  };
+  env.window.showSaveFilePicker = async (opts) => {
+    pickerOpts.push(opts);
+    return fakeHandle;
+  };
+
+  const results = [];
+  env.F.saveFile("image", "draft.png", (url, name) => results.push({ url, name }));
+  await env.settle();
+
+  assert.equal(pickerOpts.length, 1);
+  assert.equal(pickerOpts[0].suggestedName, "draft.png");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(pickerOpts[0].types)),
+    [{ accept: { "image/png": [".png"], "image/jpeg": [".jpg"] } }],
+  );
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0].url, "save:page/1/scene%20%231.png");
+  assert.equal(results[0].name, "scene #1.png");
+  assert.equal(env.B.pageSaveHandles.get(results[0].url)?.handle, fakeHandle);
+  assert.equal(env.readFileName(results[0].url), "scene #1.png");
+  assert.equal(env.readFileName("save:page/99/other%20doc.json"), "other doc.json");
+  assert.equal(env.readFileName("download:export%20%E5%BD%B1.bin"), "export 影.bin");
+
+  // First and second writes reuse the stored handle to overwrite the same file.
+  assert.equal(env.writeBytes(results[0].url, "first"), 0);
+  assert.equal(env.writeBytes(results[0].url, "second"), 0);
+  await env.settle();
+
+  assert.equal(writes.length, 2);
+  assert.equal(writes[0].closed, true);
+  assert.equal(new TextDecoder().decode(writes[0].chunks[0]), "first");
+  assert.equal(writes[1].closed, true);
+  assert.equal(new TextDecoder().decode(writes[1].chunks[0]), "second");
+  assert.equal(env.downloads.length, 0);
+  assert.equal(env.B.pageSaveHandles.has(results[0].url), true);
+
+  // If writing through the handle fails asynchronously, log and fall back to <a download>.
+  failWrite = true;
+  assert.equal(env.writeBytes(results[0].url, "fallback-bytes"), 0);
+  await env.settle();
+
+  assert.equal(env.errors.length, 1);
+  assert.equal(env.downloads.length, 1);
+  assert.equal(env.downloads[0].download, "scene #1.png");
+  assert.equal(env.downloads[0].display, "none");
+  assert.equal(env.downloads[0].wasAttachedOnClick, true);
+  assert.equal(env.body.children.length, 0, "anchor removed immediately after click");
+  assert.equal(new TextDecoder().decode(env.downloads[0].blob.bytes), "fallback-bytes");
+  assert.equal(env.timers.length, 1);
+  assert.equal(env.timers[0].delay, 60000);
+  env.timers[0].callback();
+  assert.deepEqual(env.revoked, [env.downloads[0].href]);
+});
+
+test("saveFile ignores AbortError, degrades non-abort errors and unsupported browsers to download:, and file_write triggers downloads", async () => {
+  const env = await saveRuntime();
+
+  // 1. User cancels picker (AbortError): callback must NOT fire.
+  env.window.showSaveFilePicker = async () => {
+    const err = new Error("User aborted");
+    err.name = "AbortError";
+    throw err;
+  };
+  const aborted = [];
+  env.F.saveFile("any", "cancel.txt", (url, name) => aborted.push({ url, name }));
+  await env.settle();
+  assert.deepEqual(aborted, []);
+  assert.equal(env.B.pageSaveHandles.size, 0);
+
+  // 2. Non-AbortError (e.g. SecurityError / NotAllowedError in headless or sandbox): degrades to download:.
+  env.window.showSaveFilePicker = async () => {
+    const err = new Error("Not allowed");
+    err.name = "SecurityError";
+    throw err;
+  };
+  const degraded = [];
+  env.F.saveFile("any", "my report.txt", (url, name) => degraded.push({ url, name }));
+  await env.settle();
+  assert.deepEqual(degraded, [{ url: "download:my%20report.txt", name: "my report.txt" }]);
+
+  // 3. Synchronous throw (non-AbortError) also degrades cleanly.
+  env.window.showSaveFilePicker = () => {
+    throw new TypeError("Unsupported options");
+  };
+  const syncDegraded = [];
+  env.F.saveFile(".custom", () => "data.custom", (url, name) => syncDegraded.push({ url, name }));
+  assert.deepEqual(syncDegraded, [{ url: "download:data.custom", name: "data.custom" }]);
+
+  // 4. Browser without showSaveFilePicker (Safari / Firefox / plain HTTP): immediate download: fallback.
+  delete env.window.showSaveFilePicker;
+  const noApi = [];
+  env.F.saveFile("any", "notes #2.md", (url, name) => noApi.push({ url, name }));
+  assert.deepEqual(noApi, [{ url: "download:notes%20%232.md", name: "notes #2.md" }]);
+
+  // 5. file_write handles download:, file:, plain filenames, and rejects empty targets.
+  assert.equal(env.writeBytes("", "nope"), -1);
+  assert.equal(env.writeBytes(noApi[0].url, "hello markdown"), 0);
+  assert.equal(env.writeBytes("file:///tmp/out%20file.bin", "bin"), 0);
+  assert.equal(env.writeBytes("plain.json", "{}"), 0);
+  assert.equal(env.writeBytes("download:", "empty"), 0);
+
+  assert.deepEqual(
+    env.downloads.map((d) => d.download),
+    ["notes #2.md", "out file.bin", "plain.json", "download"],
+  );
+  assert.equal(env.body.children.length, 0);
+  assert.equal(new TextDecoder().decode(env.downloads[0].blob.bytes), "hello markdown");
+  assert.equal(env.timers.length, 4);
+  for (const timer of env.timers) {
+    assert.equal(timer.delay, 60000);
+    timer.callback();
+  }
+  assert.deepEqual(env.revoked, env.downloads.map((d) => d.href));
+});
