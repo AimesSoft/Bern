@@ -6582,10 +6582,8 @@ inline winrt::fire_and_forget ShowLater(winrt::weak_ref<controls::Grid> weak, Ct
     if (!frame || owner->disposed) co_return;
     if (bytes->empty()) {
         Report("image " + label + ": the picture cannot be read");
-        if (!HasPresentedPicture(frame)) {
-            if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
-            else ClearPictureFrame(frame);
-        }
+        if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
+        else ClearPictureFrame(frame);
         co_return;
     }
     if (decodeHere) {
@@ -8372,6 +8370,7 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
         controls::Grid item;
         controls::Border divider;
         std::shared_ptr<int64_t> index;
+        std::function<void()> cancelDrag;
     };
     auto rowsByKey = std::make_shared<std::unordered_map<std::string, std::shared_ptr<Row>>>();
     auto orderedRows = std::make_shared<std::vector<std::shared_ptr<Row>>>();
@@ -8421,6 +8420,7 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                     controls::Grid{},
                     controls::Border{},
                     std::make_shared<int64_t>(static_cast<int64_t>(i)),
+                    nullptr,
                 });
                 auto& item = created->item;
                 item.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
@@ -8585,6 +8585,11 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                         settle(true);
                     })),
                     true);
+                auto weakGrip = winrt::make_weak(grip);
+                created->cancelDrag = [weakGrip, settle] {
+                    if (auto g = weakGrip.get()) g.ReleasePointerCaptures();
+                    settle(false);
+                };
                 grip.PointerCaptureLost([settle](auto&&, auto&&) { settle(false); });
                 grip.PointerCanceled([settle](auto&&, auto&&) { settle(false); });
 
@@ -8594,6 +8599,7 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
 
             // Dispose and detach rows whose keys are no longer in the list.
             for (auto& [_, stale] : *rowsByKey) {
+                if (stale && stale->cancelDrag) stale->cancelDrag();
                 if (stale && stale->owner) stale->owner->Dispose();
                 if (stale) {
                     uint32_t at = 0;
@@ -8611,6 +8617,9 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                 }
             }
             if (orderChanged) {
+                for (auto const& r : nextRows) {
+                    if (r && r->cancelDrag) r->cancelDrag();
+                }
                 auto children = host.Children();
                 for (uint32_t i = 0; i < static_cast<uint32_t>(nextRows.size()); ++i) {
                     nextRows[i]->item.RenderTransform().as<media::TranslateTransform>().Y(0);

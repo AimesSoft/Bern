@@ -5813,6 +5813,8 @@ fn reorderable_reuses_keyed_rows_and_images_update_without_teardown_flash() {
         "int64_t idx = *indexCell;",
         "drag->target = *indexCell;",
         "WithLocal(varName, [cell] { return cell.Get(); })",
+        "g.ReleasePointerCaptures();",
+        "if (r && r->cancelDrag) r->cancelDrag();",
     ] {
         assert!(
             reorder.contains(expected),
@@ -5820,7 +5822,7 @@ fn reorderable_reuses_keyed_rows_and_images_update_without_teardown_flash() {
         );
     }
 
-    // 2. ShowLater must not cache empty bytes or blank an already-presented image.
+    // 2. ShowLater must not cache empty bytes, while still clearing stale frames on read failure.
     let show_later_start = widgets
         .find("inline winrt::fire_and_forget ShowLater(")
         .expect("ShowLater definition");
@@ -5831,13 +5833,18 @@ fn reorderable_reuses_keyed_rows_and_images_update_without_teardown_flash() {
     let show_later = &widgets[show_later_start..show_later_end];
     for expected in [
         "if (!bytes->empty() && (key.starts_with(L\"url:\") || key.starts_with(L\"served:\"))) Recent::Keep(key, bytes);",
-        "if (!HasPresentedPicture(frame))",
+        "if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);",
+        "else ClearPictureFrame(frame);",
     ] {
         assert!(
             show_later.contains(expected),
             "ShowLater missing `{expected}`:\n{show_later}"
         );
     }
+    assert!(
+        !show_later.contains("if (!HasPresentedPicture(frame))"),
+        "ShowLater must clear stale frame on explicit read failure:\n{show_later}"
+    );
 
     // 3. SDR image updates swap the existing Image.Source in place when possible.
     let present_start = widgets
