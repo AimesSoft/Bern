@@ -5782,3 +5782,90 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: Short
         "generated app_ui.inl must not emit unqualified SetDraft:\n{app_ui}"
     );
 }
+
+#[test]
+fn reorderable_reuses_keyed_rows_and_images_update_without_teardown_flash() {
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+
+    // 1. B::Reorderable keyed row reuse and minimal visual-tree updates.
+    let reorder_start = widgets
+        .find("inline void Reorderable(")
+        .expect("Reorderable definition");
+    let reorder_end = widgets[reorder_start..]
+        .find("struct BottomSheetProps")
+        .map(|offset| reorder_start + offset)
+        .expect("end of Reorderable");
+    let reorder = &widgets[reorder_start..reorder_end];
+
+    assert!(
+        !reorder.contains("host.Children().Clear()"),
+        "Reorderable must not clear host.Children() on every list update:\n{reorder}"
+    );
+    for expected in [
+        "Cell<Value> value;",
+        "std::shared_ptr<int64_t> index;",
+        "auto rowsByKey = std::make_shared<std::unordered_map<std::string, std::shared_ptr<Row>>>();",
+        "auto orderedRows = std::make_shared<std::vector<std::shared_ptr<Row>>>();",
+        "existing->value.Set(list[i]);",
+        "*existing->index = static_cast<int64_t>(i);",
+        "existing->divider.Visibility(i > 0 ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);",
+        "if (orderChanged)",
+        "int64_t idx = *indexCell;",
+        "drag->target = *indexCell;",
+        "WithLocal(varName, [cell] { return cell.Get(); })",
+    ] {
+        assert!(
+            reorder.contains(expected),
+            "Reorderable missing `{expected}`:\n{reorder}"
+        );
+    }
+
+    // 2. ShowLater must not cache empty bytes or blank an already-presented image.
+    let show_later_start = widgets
+        .find("inline winrt::fire_and_forget ShowLater(")
+        .expect("ShowLater definition");
+    let show_later_end = widgets[show_later_start..]
+        .find("inline void ShowRead(")
+        .map(|offset| show_later_start + offset)
+        .expect("end of ShowLater");
+    let show_later = &widgets[show_later_start..show_later_end];
+    for expected in [
+        "if (!bytes->empty() && (key.starts_with(L\"url:\") || key.starts_with(L\"served:\"))) Recent::Keep(key, bytes);",
+        "if (!HasPresentedPicture(frame))",
+    ] {
+        assert!(
+            show_later.contains(expected),
+            "ShowLater missing `{expected}`:\n{show_later}"
+        );
+    }
+
+    // 3. SDR image updates swap the existing Image.Source in place when possible.
+    let present_start = widgets
+        .find("inline void PresentImageSource(")
+        .expect("PresentImageSource definition");
+    let present_end = widgets[present_start..]
+        .find("inline PictureProps DecodePropsFor(")
+        .map(|offset| present_start + offset)
+        .expect("end of PresentImageSource");
+    let present = &widgets[present_start..present_end];
+    for expected in [
+        "if (!props.fadeIn && HasPresentedPicture(frame) && frame.Children().Size() == 1)",
+        "frame.Children().GetAt(0).try_as<controls::Image>()",
+        "existing.Source(source);",
+    ] {
+        assert!(
+            present.contains(expected),
+            "PresentImageSource missing `{expected}`:\n{present}"
+        );
+    }
+    for expected in [
+        "PresentImageSource(frame, bitmap, props, label);",
+        "PresentImageSource(frame, wb, props, label);",
+        "PresentImageSource(frame, source, props, label);",
+    ] {
+        assert!(
+            widgets.contains(expected),
+            "bern_ui_widgets.inl missing `{expected}`"
+        );
+    }
+}
