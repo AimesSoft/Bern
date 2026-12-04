@@ -1,0 +1,23 @@
+{
+  "bern-watchdog": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/bern-watchdog.mjs post-tool",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ../scripts/bern-watchdog.mjs stop",
+        "timeout": 15
+      }
+    ]
+  }
+}

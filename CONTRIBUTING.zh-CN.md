@@ -11,6 +11,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 node --test crates/bern-svg/tests/*.test.mjs crates/bern-backend-web/tests/*.test.mjs
+node --test scripts/bern-watchdog.test.mjs
+node scripts/bern-watchdog.mjs audit
 ```
 
 GTK 运行时 `crates/bern-gtk` 不是工作区成员，要单独检查。它需要 GTK 4.14、libadwaita 1.5、libsoup 3 和 WebKitGTK 6 的开发包（Debian 与 Ubuntu 上是 `libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libwebkitgtk-6.0-dev`）：
@@ -23,6 +25,17 @@ cargo test --all-features
 ```
 
 装了 GTK 4 和 libadwaita 时，`bern-backend-gtk` 的测试还会对生成的 Linux 应用做类型检查。
+
+## 防回归看门狗
+
+`scripts/bern-watchdog.mjs` 会扫描改动中的高危框架回归风险，包括未隔离的共享 Backdrop 或 Presenter 默认样式变更、覆盖页顶栏默认边距、窗口/全屏/标题栏拖拽区、焦点与滚轮调度、原生控件边界，以及意外泄露的具体应用名称或本机路径。提交前可按工作区或提交区间运行：
+
+```sh
+node scripts/bern-watchdog.mjs audit
+node scripts/bern-watchdog.mjs audit --range origin/master...HEAD
+```
+
+使用 AI 编程工具参与贡献时，必须遵守 [`AGENTS.md`](AGENTS.md)，并在结束任务、提交或发起拉取请求前完成 [`.agents/skills/bern-regression-guard/SKILL.md`](.agents/skills/bern-regression-guard/SKILL.md) 中的 6 维盲审流程。
 
 ## 测试
 

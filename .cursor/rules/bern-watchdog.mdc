@@ -1,0 +1,31 @@
+---
+description: Bern anti-regression rules, native control boundaries, and mandatory post-task Watchdog audit gate
+globs: "**/*"
+alwaysApply: true
+---
+
+# Bern Anti-Regression & Watchdog Rules
+
+> [!IMPORTANT]
+> **MANDATORY**: Follow `AGENTS.md` on every edit in Bern. Before finishing, committing, or merging, run `node scripts/bern-watchdog.mjs audit` and complete the 6-dimension anti-regression audit.
+
+## Core Red Lines
+1. **Keep Native Controls**: Always use native platform containers and system controls (`NavigationSplitView`, `NSToolbar`, `.sidebarToggle`, WinUI 3, GTK 4 / libadwaita, Compose, GPUI, Web). Never replace system controls with custom-drawn views.
+2. **Never Mutate Shared Defaults for One Scene**: Before editing shared backdrops (`ThemedAcrylicBackdrop`, `TintOpacity`, `LuminosityOpacity`), `PresenterTheme`, `ThemeMenu`, `Header`/`Layers` default margins/spacing, or window/fullscreen/title-bar drag/focus/scroll defaults, enumerate all callers across the repo and isolate scene-specific behavior with explicit options or named presets.
+3. **Six-Backend Parity, Bilingual Docs & Hygiene**: Check all six backends (`swiftui`, `winui3`, `gtk`, `gpui`, `compose`, `web`) when modifying shared IR/compiler/runtime behavior, update English and Simplified Chinese docs together (`cargo test -p bern --test docs`), and never write any specific application name or local path.
+
+## Mandatory Post-Task Watchdog Gate
+1. Run the static impact scanner:
+   ```sh
+   node scripts/bern-watchdog.mjs audit
+   ```
+2. Complete the 6-dimension audit (via an independent read-only subagent `Bern Watchdog Auditor` when supported, or direct `file:line` review):
+   1. Shared default / backdrop / presenter / margin pollution check;
+   2. Full caller enumeration & non-target control regressions (`PopoverButton`, light/dark `Menu`, overlay headers, dialogs);
+   3. Desktop high-risk interactions (fullscreen, title-bar drag regions, immersive mode, nested scroll wheel, layout write-back loops, focus/shortcuts, light/dark overlay legibility);
+   4. Six-backend parity & bilingual documentation sync;
+   5. Native control boundary & zero application-name or local-path leaks;
+   6. Explicit `PASS`, `WARN`, or `FAIL` verdict with `file:line` evidence.
+3. Any `CRITICAL` finding or `FAIL` verdict blocks finishing or merging until resolved.
+
+References: `AGENTS.md` and `.agents/skills/bern-regression-guard/SKILL.md`.
