@@ -355,27 +355,81 @@ pub(crate) enum Priority {
     High = 2,
 }
 
+fn source_addr(source: &glib::Source) -> usize {
+    glib::translate::ToGlibPtr::<*mut glib::ffi::GSource>::to_glib_none(source).0 as usize
+}
+
+/// Non-owning cancellation probe attached as a child of the current task's
+/// `glib::Source`.
+///
+/// GLib destroys child sources synchronously when their parent source is
+/// destroyed (`JoinHandle::abort`), without the child holding any strong
+/// reference back to the parent. Dropping a probe therefore never finalizes
+/// the parent task's future, breaking the `TaskSource <-> Waiter` reference
+/// cycle and preventing `RefCell` re-entrancy on waiter cleanup.
+struct TaskSentinel {
+    source: glib::Source,
+    parent_ptr: usize,
+}
+
+impl TaskSentinel {
+    fn attach_current() -> Option<Self> {
+        unsafe extern "C" fn noop_dispatch(
+            _source: *mut glib::ffi::GSource,
+            _callback: glib::ffi::GSourceFunc,
+            _user_data: glib::ffi::gpointer,
+        ) -> glib::ffi::gboolean {
+            glib::ffi::G_SOURCE_CONTINUE
+        }
+
+        let parent = glib::main_current_source()?;
+        let parent_ptr = source_addr(&parent);
+        // SAFETY: `FUNCS` is `'static` and all hooks are either null or a valid
+        // C trampoline. With `prepare = None`, `check = None`, and default
+        // `ready_time = -1`, this source never becomes ready on its own.
+        let source: glib::Source = unsafe {
+            static FUNCS: glib::ffi::GSourceFuncs = glib::ffi::GSourceFuncs {
+                prepare: None,
+                check: None,
+                dispatch: Some(noop_dispatch),
+                finalize: None,
+                closure_callback: None,
+                closure_marshal: None,
+            };
+            let raw = glib::ffi::g_source_new(
+                (&raw const FUNCS).cast_mut(),
+                std::mem::size_of::<glib::ffi::GSource>() as u32,
+            );
+            glib::translate::from_glib_full(raw)
+        };
+        parent.add_child_source(&source);
+        Some(Self { source, parent_ptr })
+    }
+
+    fn probe(&self) -> glib::Source {
+        self.source.clone()
+    }
+}
+
+impl Drop for TaskSentinel {
+    fn drop(&mut self) {
+        if !self.source.is_destroyed() {
+            if let Some(current) = glib::main_current_source()
+                && source_addr(&current) == self.parent_ptr
+            {
+                current.remove_child_source(&self.source);
+            }
+            self.source.destroy();
+        }
+    }
+}
+
 struct SemaphoreWaiter {
     id: u64,
     priority: Priority,
     waker: Waker,
     source: Option<glib::Source>,
     granted: bool,
-}
-
-impl Drop for SemaphoreWaiter {
-    fn drop(&mut self) {
-        release_source(self.source.take());
-    }
-}
-
-/// Drops a waiter's source from the main loop once its task is destroyed:
-/// the last reference drops the task, which borrows the state the waiter
-/// is leaving.
-fn release_source(source: Option<glib::Source>) {
-    if let Some(source) = source.filter(|s| s.is_destroyed()) {
-        glib::spawn_future_local(async move { drop(source) });
-    }
 }
 
 /// Asynchronous semaphore bounding concurrent remote HTTP downloads.
@@ -394,30 +448,41 @@ impl SemaphoreState {
         }
     }
 
-    fn prune_destroyed(&mut self) {
-        self.waiters
-            .retain(|w| w.source.as_ref().is_none_or(|s| !s.is_destroyed()));
+    fn prune_destroyed(&mut self) -> usize {
+        let mut reclaimed = 0usize;
+        self.waiters.retain(|w| {
+            let alive = w.source.as_ref().is_none_or(|s| !s.is_destroyed());
+            if !alive && w.granted {
+                reclaimed += 1;
+            }
+            alive
+        });
+        reclaimed
     }
 
-    /// Hand a permit directly to the highest-priority un-granted waiter
-    /// (FIFO on ties), or return it to `available`.
-    fn release_one(&mut self) -> Option<Waker> {
-        self.prune_destroyed();
-        let best_idx = self
-            .waiters
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| !w.granted)
-            .max_by_key(|(idx, w)| (w.priority, std::cmp::Reverse(*idx)))
-            .map(|(idx, _)| idx);
-        if let Some(idx) = best_idx {
-            let waiter = &mut self.waiters[idx];
-            waiter.granted = true;
-            Some(waiter.waker.clone())
-        } else {
-            self.available += 1;
-            None
+    /// Hand `count` permits (plus any reclaimed from destroyed granted waiters)
+    /// to the highest-priority un-granted waiters (FIFO on ties), or return
+    /// them to `available`.
+    fn release_permits(&mut self, count: usize) -> Vec<Waker> {
+        let total = count + self.prune_destroyed();
+        let mut wakers = Vec::with_capacity(total);
+        for _ in 0..total {
+            let best_idx = self
+                .waiters
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| !w.granted)
+                .max_by_key(|(idx, w)| (w.priority, std::cmp::Reverse(*idx)))
+                .map(|(idx, _)| idx);
+            if let Some(idx) = best_idx {
+                let waiter = &mut self.waiters[idx];
+                waiter.granted = true;
+                wakers.push(waiter.waker.clone());
+            } else {
+                self.available += 1;
+            }
         }
+        wakers
     }
 }
 
@@ -427,8 +492,8 @@ struct Permit {
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        let waker = self.sem.borrow_mut().release_one();
-        if let Some(waker) = waker {
+        let wakers = self.sem.borrow_mut().release_permits(1);
+        for waker in wakers {
             waker.wake();
         }
     }
@@ -438,6 +503,7 @@ struct AcquireFuture {
     sem: Rc<RefCell<SemaphoreState>>,
     waiter_id: Option<u64>,
     entry: Option<Rc<InFlightEntry>>,
+    sentinel: Option<TaskSentinel>,
 }
 
 impl Drop for AcquireFuture {
@@ -448,7 +514,7 @@ impl Drop for AcquireFuture {
             {
                 entry.sem_waiter_id.set(None);
             }
-            let waker = {
+            let wakers = {
                 let mut state = self.sem.borrow_mut();
                 let was_granted = state
                     .waiters
@@ -457,12 +523,12 @@ impl Drop for AcquireFuture {
                     .and_then(|pos| state.waiters.remove(pos))
                     .is_some_and(|w| w.granted);
                 if was_granted {
-                    state.release_one()
+                    state.release_permits(1)
                 } else {
-                    None
+                    Vec::new()
                 }
             };
-            if let Some(waker) = waker {
+            for waker in wakers {
                 waker.wake();
             }
         }
@@ -475,6 +541,7 @@ async fn acquire_download_permit(priority: Priority, entry: Option<Rc<InFlightEn
         sem,
         waiter_id: None,
         entry,
+        sentinel: None,
     };
     poll_fn(|cx| {
         let mut state = future.sem.borrow_mut();
@@ -484,6 +551,7 @@ async fn acquire_download_permit(priority: Priority, entry: Option<Rc<InFlightEn
             if state.waiters[pos].granted {
                 state.waiters.remove(pos);
                 future.waiter_id = None;
+                future.sentinel = None;
                 if let Some(entry) = &future.entry
                     && entry.sem_waiter_id.get() == Some(id)
                 {
@@ -497,6 +565,7 @@ async fn acquire_download_permit(priority: Priority, entry: Option<Rc<InFlightEn
                 state.waiters.remove(pos);
                 state.available -= 1;
                 future.waiter_id = None;
+                future.sentinel = None;
                 if let Some(entry) = &future.entry
                     && entry.sem_waiter_id.get() == Some(id)
                 {
@@ -527,6 +596,7 @@ async fn acquire_download_permit(priority: Priority, entry: Option<Rc<InFlightEn
         state.next_id += 1;
         let id = state.next_id;
         future.waiter_id = Some(id);
+        future.sentinel = TaskSentinel::attach_current();
         if let Some(entry) = &future.entry {
             entry.sem_waiter_id.set(Some(id));
         }
@@ -538,7 +608,7 @@ async fn acquire_download_permit(priority: Priority, entry: Option<Rc<InFlightEn
             id,
             priority: eff_priority,
             waker: cx.waker().clone(),
-            source: glib::main_current_source(),
+            source: future.sentinel.as_ref().map(TaskSentinel::probe),
             granted: false,
         });
         Poll::Pending
@@ -550,12 +620,6 @@ struct InFlightWaiter {
     id: u64,
     waker: Option<Waker>,
     source: Option<glib::Source>,
-}
-
-impl Drop for InFlightWaiter {
-    fn drop(&mut self) {
-        release_source(self.source.take());
-    }
 }
 
 struct InFlightState {
@@ -621,6 +685,7 @@ struct WaiterGuard {
     url: String,
     entry: Rc<InFlightEntry>,
     waiter_id: u64,
+    _sentinel: Option<TaskSentinel>,
 }
 
 impl Drop for WaiterGuard {
@@ -640,7 +705,7 @@ impl Drop for WaiterGuard {
 }
 
 fn cancel_in_flight(url: &str, entry: &Rc<InFlightEntry>) {
-    IN_FLIGHT.with(|map| {
+    let _ = IN_FLIGHT.try_with(|map| {
         let mut map = map.borrow_mut();
         if map
             .get(url)
@@ -650,21 +715,23 @@ fn cancel_in_flight(url: &str, entry: &Rc<InFlightEntry>) {
         }
     });
     if let Some(id) = entry.sem_waiter_id.take() {
-        let waker = DOWNLOAD_SEMAPHORE.with(|sem| {
-            let mut state = sem.borrow_mut();
-            let was_granted = state
-                .waiters
-                .iter()
-                .position(|w| w.id == id)
-                .and_then(|pos| state.waiters.remove(pos))
-                .is_some_and(|w| w.granted);
-            if was_granted {
-                state.release_one()
-            } else {
-                None
-            }
-        });
-        if let Some(waker) = waker {
+        let wakers = DOWNLOAD_SEMAPHORE
+            .try_with(|sem| {
+                let mut state = sem.borrow_mut();
+                let was_granted = state
+                    .waiters
+                    .iter()
+                    .position(|w| w.id == id)
+                    .and_then(|pos| state.waiters.remove(pos))
+                    .is_some_and(|w| w.granted);
+                if was_granted {
+                    state.release_permits(1)
+                } else {
+                    Vec::new()
+                }
+            })
+            .unwrap_or_default();
+        for waker in wakers {
             waker.wake();
         }
     }
@@ -841,7 +908,7 @@ async fn drive_in_flight(url: String, entry: Rc<InFlightEntry>, use_disk_cache: 
 }
 
 async fn fetch_in_flight(url: &str, use_disk_cache: bool, priority: Priority) -> InFlightOutcome {
-    let caller_source = glib::main_current_source();
+    let caller_sentinel = TaskSentinel::attach_current();
     let (entry, guard) = IN_FLIGHT.with(|map| {
         let mut map = map.borrow_mut();
         let existing = map.get(url).cloned().filter(|entry| {
@@ -868,7 +935,7 @@ async fn fetch_in_flight(url: &str, use_disk_cache: bool, priority: Priority) ->
             state.waiters.push(InFlightWaiter {
                 id,
                 waker: None,
-                source: caller_source,
+                source: caller_sentinel.as_ref().map(TaskSentinel::probe),
             });
             id
         };
@@ -885,6 +952,7 @@ async fn fetch_in_flight(url: &str, use_disk_cache: bool, priority: Priority) ->
             url: url.to_string(),
             entry: Rc::clone(&entry),
             waiter_id,
+            _sentinel: caller_sentinel,
         };
         (entry, guard)
     });
@@ -1359,6 +1427,7 @@ mod tests {
                     sem: Rc::clone(sem),
                     waiter_id: None,
                     entry: None,
+                    sentinel: None,
                 };
                 Box::pin(async move {
                     poll_fn(|cx| {
@@ -1462,6 +1531,132 @@ mod tests {
             IN_FLIGHT.with(|map| {
                 map.borrow_mut().remove(url);
             });
+        });
+    }
+
+    #[test]
+    fn cancelled_waiters_do_not_reenter_or_keep_inflight_alive() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut buf = [0u8; 1024];
+                    let mut req = Vec::new();
+                    while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let req_str = String::from_utf8_lossy(&req);
+                    let path = req_str.split_whitespace().nth(1).unwrap_or("/");
+                    if path.starts_with("/hang") {
+                        std::thread::sleep(Duration::from_secs(5));
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                    let body = faulty_server::PICTURE;
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(body);
+                });
+            }
+        });
+
+        within(async {
+            // Path 1: Multiple waiters for one URL; cancel one and drop its handle,
+            // cancel another while keeping its handle, then let the remaining waiter
+            // finish and prune in `WaiterGuard::drop`.
+            let shared_url = format!("http://{addr}/shared-cancel");
+            let drop_me = load(shared_url.clone());
+            let keep_me = load(shared_url.clone());
+            let survivor = load(shared_url);
+            settle(10).await;
+            drop_me.abort();
+            drop(drop_me);
+            keep_me.abort();
+            assert_eq!(survivor.await.unwrap(), Some(faulty_server::PICTURE.len()));
+            drop(keep_me);
+
+            // Path 2: Cancel all waiters for a URL (both kept and dropped handles),
+            // then immediately request the same URL again so `fetch_in_flight`
+            // prunes dead waiters while holding `IN_FLIGHT`.
+            let retry_url = format!("http://{addr}/prune-reenter");
+            let dead_kept = load(retry_url.clone());
+            let dead_dropped = load(retry_url.clone());
+            settle(10).await;
+            dead_dropped.abort();
+            drop(dead_dropped);
+            dead_kept.abort();
+            let fresh = load(retry_url);
+            assert_eq!(fresh.await.unwrap(), Some(faulty_server::PICTURE.len()));
+            drop(dead_kept);
+
+            // Root-cause check: aborting + dropping the sole waiter must immediately
+            // finalize the task and cancel the in-flight entry without waiting for
+            // network silence/timeouts.
+            let hang_url = format!("http://{addr}/hang-immediate-cancel");
+            let sole = load(hang_url.clone());
+            settle(20).await;
+            assert!(IN_FLIGHT.with(|map| map.borrow().contains_key(&hang_url)));
+            sole.abort();
+            drop(sole);
+            assert!(
+                !IN_FLIGHT.with(|map| map.borrow().contains_key(&hang_url)),
+                "aborted+dropped sole waiter kept in-flight entry alive"
+            );
+
+            // Path 3: Tasks queued on the download semaphore are aborted (both
+            // dropped and kept handles, including a waiter already granted before
+            // being polled); releasing permits must prune cleanly without re-entrancy
+            // or leaking permits.
+            let mut held = Vec::new();
+            for _ in 0..MAX_CONCURRENT_REQUESTS {
+                held.push(acquire_download_permit(Priority::Normal, None).await);
+            }
+            assert_eq!(DOWNLOAD_SEMAPHORE.with(|sem| sem.borrow().available), 0);
+
+            let queued_dropped = glib::spawn_future_local(async {
+                let _permit = acquire_download_permit(Priority::Normal, None).await;
+            });
+            let queued_kept = glib::spawn_future_local(async {
+                let _permit = acquire_download_permit(Priority::High, None).await;
+            });
+            let queued_granted_then_aborted = glib::spawn_future_local(async {
+                let _permit = acquire_download_permit(Priority::High, None).await;
+            });
+            let survivor_queued = glib::spawn_future_local(async {
+                let _permit = acquire_download_permit(Priority::Low, None).await;
+            });
+            settle(10).await;
+
+            // Cancel and drop one queued waiter, cancel another while keeping handle.
+            queued_dropped.abort();
+            drop(queued_dropped);
+            queued_kept.abort();
+
+            // Release one permit so `queued_granted_then_aborted` gets granted,
+            // then abort it before it is polled; releasing the remaining permits
+            // must reclaim its permit and wake `survivor_queued`.
+            held.pop();
+            queued_granted_then_aborted.abort();
+            held.clear();
+
+            glib::future_with_timeout(Duration::from_secs(2), survivor_queued)
+                .await
+                .expect("survivor semaphore waiter did not receive permit")
+                .unwrap();
+            drop(queued_kept);
+            drop(queued_granted_then_aborted);
+            assert_eq!(
+                DOWNLOAD_SEMAPHORE.with(|sem| sem.borrow().available),
+                MAX_CONCURRENT_REQUESTS
+            );
         });
     }
 
