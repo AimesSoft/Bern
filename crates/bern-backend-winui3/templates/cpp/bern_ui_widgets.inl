@@ -5611,8 +5611,7 @@ inline void ReplaceFrame(controls::Grid const& frame, xaml::UIElement const& nex
     if (fadeIn) FadeInVisual(next);
 }
 
-inline controls::Image MakeSdrImage(PictureProps const& props, TextFn const& name) {
-    controls::Image image;
+inline void ApplySdrImageProps(controls::Image const& image, PictureProps const& props) {
     std::string_view fit = props.fit ? props.fit : "contain";
     bool framed = props.fills || (props.width && props.height);
     image.Stretch(!framed || fit == "contain" ? media::Stretch::Uniform
@@ -5627,9 +5626,31 @@ inline controls::Image MakeSdrImage(PictureProps const& props, TextFn const& nam
         image.HorizontalAlignment(xaml::HorizontalAlignment::Left);
         image.VerticalAlignment(xaml::VerticalAlignment::Top);
     }
+}
+
+inline controls::Image MakeSdrImage(PictureProps const& props, TextFn const& name) {
+    controls::Image image;
+    ApplySdrImageProps(image, props);
     if (name) BindName(image, name);
     else xaml::Automation::AutomationProperties::SetAccessibilityView(image, xaml::Automation::Peers::AccessibilityView::Raw);
     return image;
+}
+
+/// Update an already-presented `controls::Image` source in place when no
+/// fade-in is requested, avoiding tearing down and reattaching the XAML element.
+inline void PresentImageSource(controls::Grid const& frame, media::ImageSource const& source, PictureProps const& props, TextFn const& name) {
+    if (!props.fadeIn && HasPresentedPicture(frame) && frame.Children().Size() == 1) {
+        if (auto existing = frame.Children().GetAt(0).try_as<controls::Image>()) {
+            DisposePlaceholder(frame);
+            ApplySdrImageProps(existing, props);
+            existing.Source(source);
+            SetPresentedPicture(frame, true);
+            return;
+        }
+    }
+    auto image = MakeSdrImage(props, name);
+    image.Source(source);
+    ReplaceFrame(frame, image, props.fadeIn);
 }
 
 inline PictureProps DecodePropsFor(PictureProps const& props) {
@@ -5656,9 +5677,7 @@ inline winrt::fire_and_forget LoadPicture(winrt::weak_ref<controls::Grid> weakFr
         co_await bitmap.SetSourceAsync(stream);
         auto frame = weakFrame.get();
         if (!frame || (owner && owner->disposed)) co_return;
-        auto image = MakeSdrImage(props, label);
-        image.Source(bitmap);
-        ReplaceFrame(frame, image, props.fadeIn);
+        PresentImageSource(frame, bitmap, props, label);
     } catch (winrt::hresult_error const& error) {
         Report("image " + name + ": " + Utf8(error.message()));
         if (auto f = weakFrame.get(); f && (!owner || !owner->disposed)) ClearPictureFrame(f);
@@ -5787,18 +5806,14 @@ inline winrt::fire_and_forget PresentSoftwareBitmap(winrt::weak_ref<controls::Gr
             };
             if (owner) owner->Run(bind);
             else bind();
-            auto image = MakeSdrImage(props, label);
-            image.Source(wb);
-            ReplaceFrame(frame, image, props.fadeIn);
+            PresentImageSource(frame, wb, props, label);
             co_return;
         }
         media::Imaging::SoftwareBitmapSource source;
         co_await source.SetBitmapAsync(pixels);
         frame = weakFrame.get();
         if (!frame || (owner && owner->disposed)) co_return;
-        auto image = MakeSdrImage(props, label);
-        image.Source(source);
-        ReplaceFrame(frame, image, props.fadeIn);
+        PresentImageSource(frame, source, props, label);
     } catch (winrt::hresult_error const& error) {
         Report("image " + name + ": " + Utf8(error.message()));
         if (auto f = weakFrame.get(); f && (!owner || !owner->disposed)) ClearPictureFrame(f);
@@ -6562,13 +6577,15 @@ inline winrt::fire_and_forget ShowLater(winrt::weak_ref<controls::Grid> weak, Ct
         }
     }
     co_await ui;
-    if (key.starts_with(L"url:") || key.starts_with(L"served:")) Recent::Keep(key, bytes);
+    if (!bytes->empty() && (key.starts_with(L"url:") || key.starts_with(L"served:"))) Recent::Keep(key, bytes);
     auto frame = weak.get();
     if (!frame || owner->disposed) co_return;
     if (bytes->empty()) {
         Report("image " + label + ": the picture cannot be read");
-        if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
-        else ClearPictureFrame(frame);
+        if (!HasPresentedPicture(frame)) {
+            if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
+            else ClearPictureFrame(frame);
+        }
         co_return;
     }
     if (decodeHere) {
@@ -8342,30 +8359,70 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
 
     // The rows one under another, parted by lines; a row is dragged by the
     // grip at its leading end to its new place, the rows it passes making
-    // way, as a Fluent list is reordered.
+    // way, as a Fluent list is reordered. Rows are reconciled by key so
+    // reactive item updates do not tear down and rebuild child controls.
     controls::StackPanel host;
     host.Orientation(controls::Orientation::Vertical);
     host.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
-    auto rowScopes = std::make_shared<std::vector<std::unique_ptr<Scope>>>();
-    Reactive::OnCleanup([rowScopes] {
-        for (auto& s : *rowScopes) s->Dispose();
-        rowScopes->clear();
+
+    struct Row {
+        std::string key;
+        Cell<Value> value;
+        std::unique_ptr<Scope> owner;
+        controls::Grid item;
+        controls::Border divider;
+        std::shared_ptr<int64_t> index;
+    };
+    auto rowsByKey = std::make_shared<std::unordered_map<std::string, std::shared_ptr<Row>>>();
+    auto orderedRows = std::make_shared<std::vector<std::shared_ptr<Row>>>();
+    Reactive::OnCleanup([rowsByKey, orderedRows] {
+        for (auto& [_, existing] : *rowsByKey) {
+            if (existing && existing->owner) existing->owner->Dispose();
+        }
+        rowsByKey->clear();
+        orderedRows->clear();
     });
     std::string varName = props.variable ? props.variable : "";
-    // The rows in order, for a drag to move.
-    auto holders = std::make_shared<std::vector<controls::Grid>>();
-    Reactive::Run([host, rowScopes, ctx, itemsFn = props.items, keyIdx = props.key, varName, row, commitMove, countCell, holders] {
+    Reactive::Run([host, rowsByKey, orderedRows, ctx, itemsFn = props.items, keyIdx = props.key, varName, row, commitMove, countCell] {
         auto list = R::AsList(itemsFn(ctx));
         Reactive::Untrack([&] {
             *countCell = list.size();
-            for (auto& s : *rowScopes) s->Dispose();
-            rowScopes->clear();
-            host.Children().Clear();
-            holders->clear();
-            size_t total = list.size();
-            for (size_t i = 0; i < total; ++i) {
-                auto k = R::KeyText(R::At(list[i], {keyIdx}));
-                controls::Grid item;
+            std::unordered_map<std::string, size_t> seenKeys;
+            std::unordered_set<std::string> usedKeys;
+            std::unordered_map<std::string, std::shared_ptr<Row>> nextByKey;
+            nextByKey.reserve(list.size());
+            std::vector<std::shared_ptr<Row>> nextRows;
+            nextRows.reserve(list.size());
+
+            for (size_t i = 0; i < list.size(); ++i) {
+                auto rawKey = R::KeyText(R::At(list[i], {keyIdx}));
+                size_t occurrence = seenKeys[rawKey]++;
+                std::string uniqueKey = occurrence == 0 ? rawKey : (rawKey + "#" + std::to_string(occurrence));
+                while (usedKeys.find(uniqueKey) != usedKeys.end()) {
+                    uniqueKey = rawKey + "#" + std::to_string(++occurrence);
+                }
+                usedKeys.insert(uniqueKey);
+
+                if (auto found = rowsByKey->find(uniqueKey); found != rowsByKey->end()) {
+                    auto existing = found->second;
+                    existing->value.Set(list[i]);
+                    *existing->index = static_cast<int64_t>(i);
+                    existing->divider.Visibility(i > 0 ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
+                    nextByKey.emplace(uniqueKey, existing);
+                    nextRows.push_back(std::move(existing));
+                    rowsByKey->erase(found);
+                    continue;
+                }
+
+                auto created = std::make_shared<Row>(Row{
+                    uniqueKey,
+                    Cell<Value>(list[i]),
+                    std::make_unique<Scope>(),
+                    controls::Grid{},
+                    controls::Border{},
+                    std::make_shared<int64_t>(static_cast<int64_t>(i)),
+                });
+                auto& item = created->item;
                 item.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
                 item.RenderTransform(media::TranslateTransform{});
                 controls::RowDefinition lineRow, bodyRow;
@@ -8373,13 +8430,14 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                 bodyRow.Height(xaml::GridLength{1, xaml::GridUnitType::Auto});
                 item.RowDefinitions().Append(lineRow);
                 item.RowDefinitions().Append(bodyRow);
-                if (i > 0) {
-                    controls::Border line;
-                    line.Height(1);
-                    line.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
-                    if (auto style = Styles::Themed(L"Border", {{L"Background", Keys::Divider}})) line.Style(style);
-                    item.Children().Append(line);
-                }
+
+                auto& divider = created->divider;
+                divider.Height(1);
+                divider.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+                if (auto style = Styles::Themed(L"Border", {{L"Background", Keys::Divider}})) divider.Style(style);
+                divider.Visibility(i > 0 ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
+                controls::Grid::SetRow(divider, 0);
+                item.Children().Append(divider);
 
                 controls::Grid grid;
                 controls::Grid::SetRow(grid, 1);
@@ -8411,11 +8469,9 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                 contentBox.VerticalAlignment(xaml::VerticalAlignment::Center);
                 contentBox.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
                 controls::Grid::SetColumn(contentBox, 1);
-                auto scope = std::make_unique<Scope>();
-                Value itemVal = list[i];
-                auto rowCtx = ctx.WithKey([k] { return k; }).WithLocal(varName, [itemVal] { return itemVal; });
-                scope->Run([&] { row(Parent::Of(contentBox), rowCtx); });
-                rowScopes->push_back(std::move(scope));
+                auto cell = created->value;
+                auto rowCtx = ctx.WithKey([uniqueKey] { return uniqueKey; }).WithLocal(varName, [cell] { return cell.Get(); });
+                created->owner->Run([&] { row(Parent::Of(contentBox), rowCtx); });
                 grid.Children().Append(contentBox);
                 item.Children().Append(grid);
 
@@ -8425,75 +8481,82 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                     int64_t target = 0;
                 };
                 auto drag = std::make_shared<Drag>();
-                int64_t idx = static_cast<int64_t>(i);
-                drag->target = idx;
-                auto weakHolders = std::weak_ptr<std::vector<controls::Grid>>(holders);
+                auto indexCell = created->index;
+                drag->target = *indexCell;
+                auto weakRows = std::weak_ptr<std::vector<std::shared_ptr<Row>>>(orderedRows);
                 auto weakHost = winrt::make_weak(host);
                 auto weakItem = winrt::make_weak(item);
                 // Keyboard reordering when the grip has focus.
-                grip.KeyDown([commitMove, idx, total](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
+                grip.KeyDown([commitMove, indexCell, weakRows](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
+                    auto rows = weakRows.lock();
+                    if (!rows) return;
+                    int64_t idx = *indexCell;
+                    int64_t total = static_cast<int64_t>(rows->size());
+                    if (idx < 0 || idx >= total) return;
                     if (args.Key() == winrt::Windows::System::VirtualKey::Up && idx > 0) {
                         args.Handled(true);
                         Host::Post([commitMove, idx] { commitMove(idx, idx - 1); });
-                    } else if (args.Key() == winrt::Windows::System::VirtualKey::Down && idx + 1 < static_cast<int64_t>(total)) {
+                    } else if (args.Key() == winrt::Windows::System::VirtualKey::Down && idx + 1 < total) {
                         args.Handled(true);
                         Host::Post([commitMove, idx] { commitMove(idx, idx + 1); });
                     }
                 });
                 // Where the dragged row lands for the pointer at `y`; handles
                 // rows of varying height by summing real row heights.
-                auto follow = [weakHolders, idx, drag](double y) {
-                    auto holders = weakHolders.lock();
-                    if (!holders || idx >= static_cast<int64_t>(holders->size())) return;
-                    int64_t count = static_cast<int64_t>(holders->size());
-                    double draggedH = (std::max)(1.0, (*holders)[idx].ActualHeight());
+                auto follow = [weakRows, indexCell, drag](double y) {
+                    auto rows = weakRows.lock();
+                    if (!rows) return;
+                    int64_t idx = *indexCell;
+                    int64_t count = static_cast<int64_t>(rows->size());
+                    if (idx < 0 || idx >= count) return;
+                    double draggedH = (std::max)(1.0, (*rows)[idx]->item.ActualHeight());
                     double dy = y - drag->start;
                     double minDy = 0, maxDy = 0;
-                    for (int64_t j = 0; j < idx; ++j) minDy -= (std::max)(1.0, (*holders)[j].ActualHeight());
-                    for (int64_t j = idx + 1; j < count; ++j) maxDy += (std::max)(1.0, (*holders)[j].ActualHeight());
+                    for (int64_t j = 0; j < idx; ++j) minDy -= (std::max)(1.0, (*rows)[j]->item.ActualHeight());
+                    for (int64_t j = idx + 1; j < count; ++j) maxDy += (std::max)(1.0, (*rows)[j]->item.ActualHeight());
                     double clampedDy = std::clamp(dy, minDy, maxDy);
                     int64_t target = idx;
                     if (clampedDy > 0) {
                         double acc = 0;
                         for (int64_t j = idx + 1; j < count; ++j) {
-                            double h = (std::max)(1.0, (*holders)[j].ActualHeight());
+                            double h = (std::max)(1.0, (*rows)[j]->item.ActualHeight());
                             if (clampedDy >= acc + h / 2.0) target = j;
                             acc += h;
                         }
                     } else if (clampedDy < 0) {
                         double acc = 0;
                         for (int64_t j = idx - 1; j >= 0; --j) {
-                            double h = (std::max)(1.0, (*holders)[j].ActualHeight());
+                            double h = (std::max)(1.0, (*rows)[j]->item.ActualHeight());
                             if (-clampedDy >= acc + h / 2.0) target = j;
                             acc += h;
                         }
                     }
                     drag->target = target;
                     for (int64_t j = 0; j < count; ++j) {
-                        auto move = (*holders)[j].RenderTransform().as<media::TranslateTransform>();
+                        auto move = (*rows)[j]->item.RenderTransform().as<media::TranslateTransform>();
                         if (j == idx) move.Y(clampedDy);
                         else if (idx < j && j <= target) move.Y(-draggedH);
                         else if (target <= j && j < idx) move.Y(draggedH);
                         else move.Y(0);
                     }
                 };
-                auto settle = [weakHolders, idx, drag, commitMove](bool commit) {
+                auto settle = [weakRows, indexCell, drag, commitMove](bool commit) {
                     if (!drag->on) return;
                     drag->on = false;
-                    if (auto holders = weakHolders.lock()) {
-                        for (auto const& holder : *holders) {
-                            holder.RenderTransform().as<media::TranslateTransform>().Y(0);
-                            controls::Canvas::SetZIndex(holder, 0);
+                    if (auto rows = weakRows.lock()) {
+                        for (auto const& r : *rows) {
+                            r->item.RenderTransform().as<media::TranslateTransform>().Y(0);
+                            controls::Canvas::SetZIndex(r->item, 0);
                         }
                     }
+                    int64_t idx = *indexCell;
                     auto target = drag->target;
                     drag->target = idx;
-                    // The move builds the rows again: not inside the
-                    // grip's own pointer event.
+                    // Defer committing outside the grip's own pointer event.
                     if (commit && target != idx) Host::Post([commitMove, idx, target] { commitMove(idx, target); });
                 };
                 grip.AddHandler(xaml::UIElement::PointerPressedEvent(),
-                    winrt::box_value(xaml::Input::PointerEventHandler([drag, weakItem, weakHost](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+                    winrt::box_value(xaml::Input::PointerEventHandler([drag, indexCell, weakItem, weakHost](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
                         auto host = weakHost.get();
                         auto item = weakItem.get();
                         if (!host || !item) return;
@@ -8503,6 +8566,7 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                         if (!grip.CapturePointer(args.Pointer())) return;
                         drag->on = true;
                         drag->start = point.Position().Y;
+                        drag->target = *indexCell;
                         controls::Canvas::SetZIndex(item, 1);
                         args.Handled(true);
                     })),
@@ -8524,9 +8588,46 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                 grip.PointerCaptureLost([settle](auto&&, auto&&) { settle(false); });
                 grip.PointerCanceled([settle](auto&&, auto&&) { settle(false); });
 
-                host.Children().Append(item);
-                holders->push_back(item);
+                nextByKey.emplace(uniqueKey, created);
+                nextRows.push_back(std::move(created));
             }
+
+            // Dispose and detach rows whose keys are no longer in the list.
+            for (auto& [_, stale] : *rowsByKey) {
+                if (stale && stale->owner) stale->owner->Dispose();
+                if (stale) {
+                    uint32_t at = 0;
+                    if (host.Children().IndexOf(stale->item, at)) host.Children().RemoveAt(at);
+                }
+            }
+
+            bool orderChanged = orderedRows->size() != nextRows.size();
+            if (!orderChanged) {
+                for (size_t i = 0; i < nextRows.size(); ++i) {
+                    if ((*orderedRows)[i].get() != nextRows[i].get()) {
+                        orderChanged = true;
+                        break;
+                    }
+                }
+            }
+            if (orderChanged) {
+                auto children = host.Children();
+                for (uint32_t i = 0; i < static_cast<uint32_t>(nextRows.size()); ++i) {
+                    nextRows[i]->item.RenderTransform().as<media::TranslateTransform>().Y(0);
+                    controls::Canvas::SetZIndex(nextRows[i]->item, 0);
+                    xaml::UIElement want = nextRows[i]->item;
+                    if (i < children.Size() && children.GetAt(i) == want) continue;
+                    uint32_t at = 0;
+                    if (children.IndexOf(want, at)) children.RemoveAt(at);
+                    children.InsertAt(i, want);
+                }
+                while (children.Size() > nextRows.size()) {
+                    children.RemoveAt(children.Size() - 1);
+                }
+            }
+
+            *rowsByKey = std::move(nextByKey);
+            *orderedRows = std::move(nextRows);
             return 0;
         });
     });
