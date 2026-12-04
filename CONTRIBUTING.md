@@ -11,6 +11,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 node --test crates/bern-svg/tests/*.test.mjs crates/bern-backend-web/tests/*.test.mjs
+node --test scripts/bern-watchdog.test.mjs
+node scripts/bern-watchdog.mjs audit
 ```
 
 The GTK runtime `crates/bern-gtk` is not a workspace member and is checked separately. It needs the development packages for GTK 4.14, libadwaita 1.5, libsoup 3 and WebKitGTK 6 (on Debian and Ubuntu, `libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libwebkitgtk-6.0-dev`):
@@ -23,6 +25,17 @@ cargo test --all-features
 ```
 
 With GTK 4 and libadwaita installed, the `bern-backend-gtk` tests also type-check the generated Linux app.
+
+## Regression watchdog
+
+`scripts/bern-watchdog.mjs` scans diffs for high-risk framework regressions—such as unisolated changes to shared backdrop or presenter defaults, overlay header margins, window/fullscreen/title-bar drag regions, focus and scroll dispatch, native control boundaries, and accidental leaks of application names or local paths. Run it against working-tree changes or a commit range before submitting:
+
+```sh
+node scripts/bern-watchdog.mjs audit
+node scripts/bern-watchdog.mjs audit --range origin/master...HEAD
+```
+
+AI coding agents and automated contributors must also follow [`AGENTS.md`](AGENTS.md) and complete the 6-dimension blind audit SOP in [`.agents/skills/bern-regression-guard/SKILL.md`](.agents/skills/bern-regression-guard/SKILL.md) before finishing, committing, or opening a pull request.
 
 ## Tests
 

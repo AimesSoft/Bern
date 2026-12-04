@@ -55,9 +55,20 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
+      - name: Test Bern Watchdog
+        run: node --test scripts/bern-watchdog.test.mjs
+      - name: Bern Watchdog PR blast-radius summary
+        if: github.event_name == 'pull_request'
+        run: |
+          node scripts/bern-watchdog.mjs audit \
+            --range "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" \
+            --no-record \
+            --fail-on-critical >> "$GITHUB_STEP_SUMMARY"
       - name: Install browser test dependencies
         run: |
           npm install --prefix "$RUNNER_TEMP/bern-playwright" playwright@1.58.2
