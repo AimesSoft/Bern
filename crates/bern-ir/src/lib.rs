@@ -171,6 +171,7 @@ impl Application {
             &self.windows.palette,
             &self.windows.appearance,
             &self.windows.icon,
+            &self.windows.font_family,
         ]
         .into_iter()
         .flatten()
@@ -854,6 +855,10 @@ pub struct WindowCatalog {
     /// `[app.alternate_icons]` (`DarkSkin` names `dark_skin`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<Expr>,
+    /// Optional default font family applied across windows (`""` keeps the
+    /// platform default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<Expr>,
     /// The `MenuBar`: its `CommandMenu`s, their `CommandItem`s, dividers
     /// and submenus, whose drafts are the primary window's. Only a target
     /// with a system menu bar shows it.

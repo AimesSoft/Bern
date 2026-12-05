@@ -19,14 +19,23 @@ impl Generator<'_> {
             return;
         };
         let selection = self.field(sidebar, "selection").expect("selection field");
+        let persist_width =
+            sidebar.keyword("persist_width") == Some("true") && sidebar.prop("width").is_none();
+        let sidebar_id = sidebar.id.as_deref().unwrap_or("sidebar");
+        let persist_key = format!("bernWindow.kindID + {}", string(&format!(".{sidebar_id}")));
+        let persist_args = if persist_width {
+            format!(", persistWidth: true, persistKey: {persist_key}")
+        } else {
+            String::new()
+        };
         if let Some(collapsed) = self.field(sidebar, "collapsed") {
             out.open(format!(
-                "BernSplitView(collapsed: {}, selectionID: AnyHashable({selection})) {{",
+                "BernSplitView(collapsed: {}, selectionID: AnyHashable({selection}){persist_args}) {{",
                 self.binding_of(&collapsed)
             ));
         } else {
             out.open(format!(
-                "BernSplitView(selectionID: AnyHashable({selection})) {{"
+                "BernSplitView(selectionID: AnyHashable({selection}){persist_args}) {{"
             ));
         }
         // Styled items draw their own selection: on iOS and tvOS the list
@@ -74,6 +83,10 @@ impl Generator<'_> {
                 ".navigationSplitViewColumnWidth(min: {width}, ideal: {width}, max: {width})"
             ));
             out.line(format!(".frame(minWidth: {width}, maxWidth: {width})"));
+        } else if persist_width && self.platform == Platform::Macos {
+            out.line(format!(
+                ".navigationSplitViewColumnWidth(min: 180, ideal: BernSplitViewPersistence.initialWidth(forKey: {persist_key}), max: 480)"
+            ));
         } else {
             out.line(".navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 320)");
         }

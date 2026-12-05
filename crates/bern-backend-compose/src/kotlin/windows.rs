@@ -86,6 +86,7 @@ impl Generator<'_> {
         if windows.accent.is_some()
             || windows.appearance.is_some()
             || windows.palette.is_some()
+            || windows.font_family.is_some()
             || brand.is_some()
         {
             let accent = windows
@@ -99,13 +100,18 @@ impl Generator<'_> {
                 .as_ref()
                 .map(|expr| format!("({}).bernName", self.expr(expr)))
                 .unwrap_or_else(|| "null".into());
+            let font_arg = windows
+                .font_family
+                .as_ref()
+                .map(|expr| format!(", fontFamily = {}", self.expr(expr)))
+                .unwrap_or_default();
             if let Some(palette) = &windows.palette {
                 out.line(format!(
-                    "BernThemeChoice({accent}, {appearance}, {})",
+                    "BernThemeChoice({accent}, {appearance}, {}{font_arg})",
                     self.expr(palette)
                 ));
             } else {
-                out.line(format!("BernThemeChoice({accent}, {appearance})"));
+                out.line(format!("BernThemeChoice({accent}, {appearance}{font_arg})"));
             }
         }
         // The application icon, chosen at run time: the launcher alias of

@@ -266,6 +266,9 @@ pub struct ThemeDef {
     /// icon names, the application's own for `Default`.
     pub icon: Option<fn(&Ctx) -> protocol::Value>,
     pub icons: &'static [(u32, &'static str)],
+    /// Optional default font family applied across windows (`""` keeps the
+    /// platform default).
+    pub font_family: Option<fn(&Ctx) -> protocol::Value>,
 }
 
 /// The engine of a generated application, started with the frontend's

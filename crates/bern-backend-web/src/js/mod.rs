@@ -521,8 +521,25 @@ impl<'a> Generator<'a> {
                 .palette
                 .as_ref()
                 .map(|expr| format!("() => {}", self.expr(expr)));
-            if accent.is_some() || appearance.is_some() || palette.is_some() {
-                if let Some(palette) = palette {
+            let font_family = app
+                .windows
+                .font_family
+                .as_ref()
+                .map(|expr| format!("() => {}", self.expr(expr)));
+            if accent.is_some()
+                || appearance.is_some()
+                || palette.is_some()
+                || font_family.is_some()
+            {
+                if let Some(font_family) = font_family {
+                    out.line(format!(
+                        "F.theme({}, {}, {}, {});",
+                        accent.unwrap_or_else(|| "null".into()),
+                        appearance.unwrap_or_else(|| "null".into()),
+                        palette.unwrap_or_else(|| "null".into()),
+                        font_family
+                    ));
+                } else if let Some(palette) = palette {
                     out.line(format!(
                         "F.theme({}, {}, {});",
                         accent.unwrap_or_else(|| "null".into()),
@@ -804,9 +821,24 @@ impl<'a> Generator<'a> {
             .palette
             .as_ref()
             .map(|expr| format!("() => {}", self.expr(expr)));
-        if accent.is_some() || appearance.is_some() || palette.is_some() {
-            out.line("// The accent, appearance, and palette the application chooses.");
-            if let Some(palette) = palette {
+        let font_family = app
+            .windows
+            .font_family
+            .as_ref()
+            .map(|expr| format!("() => {}", self.expr(expr)));
+        if accent.is_some() || appearance.is_some() || palette.is_some() || font_family.is_some() {
+            out.line(
+                "// The accent, appearance, palette, and font family the application chooses.",
+            );
+            if let Some(font_family) = font_family {
+                out.line(format!(
+                    "F.theme({}, {}, {}, {});",
+                    accent.unwrap_or_else(|| "null".into()),
+                    appearance.unwrap_or_else(|| "null".into()),
+                    palette.unwrap_or_else(|| "null".into()),
+                    font_family
+                ));
+            } else if let Some(palette) = palette {
                 out.line(format!(
                     "F.theme({}, {}, {});",
                     accent.unwrap_or_else(|| "null".into()),

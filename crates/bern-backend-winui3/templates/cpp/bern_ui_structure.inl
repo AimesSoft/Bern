@@ -638,6 +638,10 @@ struct SplitViewProps {
     StyleDef const* detailStyle = nullptr;
     /// `Sidebar(collapsed:)`: session flag tracking whether the pane is collapsed.
     std::optional<Field> collapsed;
+    /// `Sidebar(persist_width:)`: persist the user-dragged pane width across restarts.
+    bool persistWidth = false;
+    /// Stable sidebar identifier used with `windowId` when `persistWidth` is true.
+    char const* persistKey = nullptr;
 };
 
 /// The first element under `node` (itself included) that `pick` accepts,
@@ -730,9 +734,40 @@ inline void PaneToggle(controls::TitleBar const& bar, controls::NavigationView c
 /// most half as wide again as the view's own 320.
 inline constexpr double kPaneNarrowest = 180, kPaneWidest = 480;
 
+inline std::wstring SidebarWidthRegPath(std::string const& windowId) {
+    std::string bundle = (app && !app->catalog.bundleId.empty()) ? app->catalog.bundleId : "app";
+    return L"Software\\" + std::wstring(Wide(bundle)) + L"\\SidebarWidths\\" + std::wstring(Wide(windowId));
+}
+
+inline std::optional<double> RestorePersistedSidebarWidth(std::string const& windowId, std::string const& sidebarId) {
+    if (windowId.empty() || sidebarId.empty()) return std::nullopt;
+    std::wstring subkey = SidebarWidthRegPath(windowId);
+    std::wstring valueName = std::wstring(Wide(sidebarId));
+    DWORD dw = 0;
+    DWORD sz = sizeof(DWORD);
+    if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), valueName.c_str(), RRF_RT_REG_DWORD, nullptr, &dw, &sz) != ERROR_SUCCESS)
+        return std::nullopt;
+    double saved = static_cast<double>(static_cast<int32_t>(dw));
+    if (saved <= 0.0) return std::nullopt;
+    return std::round((std::clamp)(saved, kPaneNarrowest, kPaneWidest));
+}
+
+inline void SavePersistedSidebarWidth(std::string const& windowId, std::string const& sidebarId, double width) {
+    if (windowId.empty() || sidebarId.empty() || !std::isfinite(width) || width <= 0.0) return;
+    double clamped = std::round((std::clamp)(width, kPaneNarrowest, kPaneWidest));
+    std::wstring subkey = SidebarWidthRegPath(windowId);
+    std::wstring valueName = std::wstring(Wide(sidebarId));
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
+        DWORD dw = static_cast<DWORD>(static_cast<int32_t>(clamped));
+        RegSetValueExW(key, valueName.c_str(), 0, REG_DWORD, reinterpret_cast<BYTE const*>(&dw), sizeof(dw));
+        RegCloseKey(key);
+    }
+}
+
 /// The view has no divider of its own: an invisible strip over the open
 /// pane's edge takes the pointer and shows the system's resize cursor.
-inline xaml::FrameworkElement PaneSizer(controls::NavigationView const& view) {
+inline xaml::FrameworkElement PaneSizer(controls::NavigationView const& view, std::function<void(double)> onCommit = nullptr) {
     controls::Grid strip;
     strip.Width(8);
     strip.HorizontalAlignment(xaml::HorizontalAlignment::Left);
@@ -770,8 +805,19 @@ inline xaml::FrameworkElement PaneSizer(controls::NavigationView const& view) {
     struct Drag {
         bool down = false;
         double x = 0, from = 0;
+        std::optional<double> lastCommitted;
     };
     auto drag = std::make_shared<Drag>();
+    drag->lastCommitted = std::round((std::clamp)(view.OpenPaneLength(), kPaneNarrowest, kPaneWidest));
+    auto commit = [drag, weakView, onCommit]() {
+        if (!onCommit) return;
+        auto view = weakView.get();
+        if (!view) return;
+        double width = std::round((std::clamp)(view.OpenPaneLength(), kPaneNarrowest, kPaneWidest));
+        if (drag->lastCommitted && std::abs(*drag->lastCommitted - width) < 1.0) return;
+        drag->lastCommitted = width;
+        onCommit(width);
+    };
     using PointerHandler = xaml::Input::PointerEventHandler;
     // Positions are taken in the view, which mirrors them right to left
     // as it mirrors the pane.
@@ -780,7 +826,9 @@ inline xaml::FrameworkElement PaneSizer(controls::NavigationView const& view) {
         if (!view) return;
         auto point = args.GetCurrentPoint(view);
         if (!point.Properties().IsLeftButtonPressed()) return;
-        *drag = Drag{true, point.Position().X, view.OpenPaneLength()};
+        drag->down = true;
+        drag->x = point.Position().X;
+        drag->from = view.OpenPaneLength();
         sender.as<xaml::UIElement>().CapturePointer(args.Pointer());
         args.Handled(true);
     })), true);
@@ -791,14 +839,22 @@ inline xaml::FrameworkElement PaneSizer(controls::NavigationView const& view) {
         view.OpenPaneLength(std::round((std::clamp)(width, kPaneNarrowest, kPaneWidest)));
         args.Handled(true);
     })), true);
-    auto end = [drag](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+    strip.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(PointerHandler([drag, commit](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
         if (!drag->down) return;
         drag->down = false;
         sender.as<xaml::UIElement>().ReleasePointerCapture(args.Pointer());
-    };
-    strip.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(PointerHandler(end)), true);
-    strip.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler(end)), true);
-    strip.AddHandler(xaml::UIElement::PointerCaptureLostEvent(), winrt::box_value(PointerHandler([drag](auto&&, auto&&) { drag->down = false; })), true);
+        commit();
+    })), true);
+    strip.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler([drag](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+        if (!drag->down) return;
+        drag->down = false;
+        sender.as<xaml::UIElement>().ReleasePointerCapture(args.Pointer());
+    })), true);
+    strip.AddHandler(xaml::UIElement::PointerCaptureLostEvent(), winrt::box_value(PointerHandler([drag, commit](auto&&, auto&&) {
+        if (!drag->down) return;
+        drag->down = false;
+        commit();
+    })), true);
     return strip;
 }
 
@@ -849,7 +905,13 @@ inline void SplitView(Parent const& p, Ctx const& ctx, SplitViewProps props, Bui
         if (searchResults) AttachSearchResults(box, ctx, *props.search, searchResults);
         view.AutoSuggestBox(box);
     }
+    std::string persistWinId = ctx.win ? ctx.win->Def().id : "";
+    std::string persistSidebarId = props.persistKey ? props.persistKey : (props.id ? props.id : "sidebar");
     if (props.width) view.OpenPaneLength(*props.width);
+    else if (props.persistWidth) {
+        if (auto saved = RestorePersistedSidebarWidth(persistWinId, persistSidebarId))
+            view.OpenPaneLength(*saved);
+    }
     // Content pinned above the pane's list, lined up with the
     // destinations. The title bar above names the window.
     if (header) {
@@ -1055,7 +1117,13 @@ inline void SplitView(Parent const& p, Ctx const& ctx, SplitViewProps props, Bui
     controls::Grid frame;
     MarkFill(frame);
     frame.Children().Append(view);
-    frame.Children().Append(PaneSizer(view));
+    if (props.persistWidth) {
+        frame.Children().Append(PaneSizer(view, [persistWinId, persistSidebarId](double width) {
+            SavePersistedSidebarWidth(persistWinId, persistSidebarId, width);
+        }));
+    } else {
+        frame.Children().Append(PaneSizer(view));
+    }
     p.Add(frame);
 }
 

@@ -2860,6 +2860,214 @@ struct BernSplitHold: NSViewRepresentable {
     }
 }
 
+/// Restores and persists the native `NSSplitView` sidebar divider position for
+/// `Sidebar(persist_width: true)` without replacing `NavigationSplitView`.
+struct BernSplitWidthObserver: NSViewRepresentable {
+    let persistKey: String
+    let collapsed: Bool
+    let covered: Bool
+
+    func makeNSView(context: Context) -> ObserverView { ObserverView() }
+
+    func updateNSView(_ view: ObserverView, context: Context) {
+        view.update(persistKey: persistKey, collapsed: collapsed, covered: covered)
+    }
+
+    static func dismantleNSView(_ view: ObserverView, coordinator: ()) {
+        view.teardown()
+    }
+
+    @MainActor
+    final class ObserverView: NSView {
+        private var persistKey: String = ""
+        private var collapsed = false
+        private var covered = false
+        private var hasRestored = false
+        private var isRestoring = false
+        private var findAttempts = 0
+        private var lastSavedWidth: CGFloat? = nil
+        private weak var observedSplitView: NSSplitView?
+        private var resizeObserver: NSObjectProtocol?
+        private var debounceTimer: Timer?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func accessibilityIsIgnored() -> Bool { true }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                teardown()
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            findAttempts = 0
+            attachAndRestoreIfNeeded()
+        }
+
+        func teardown() {
+            debounceTimer?.invalidate()
+            debounceTimer = nil
+            if let observer = resizeObserver {
+                NotificationCenter.default.removeObserver(observer)
+                resizeObserver = nil
+            }
+            observedSplitView = nil
+        }
+
+        func update(persistKey: String, collapsed: Bool, covered: Bool) {
+            if self.persistKey != persistKey {
+                self.persistKey = persistKey
+                self.hasRestored = false
+                self.lastSavedWidth = nil
+                debounceTimer?.invalidate()
+                debounceTimer = nil
+            }
+            self.collapsed = collapsed
+            self.covered = covered
+            if collapsed || covered {
+                debounceTimer?.invalidate()
+                debounceTimer = nil
+            }
+            findAttempts = 0
+            attachAndRestoreIfNeeded()
+        }
+
+        private func findSplitView() -> NSSplitView? {
+            var ancestor = superview
+            while let current = ancestor {
+                if let split = current as? NSSplitView {
+                    return split
+                }
+                ancestor = current.superview
+            }
+            if let host = superview, let found = Self.descendantSplitView(in: host) {
+                return found
+            }
+            if let content = window?.contentView {
+                return Self.descendantSplitView(in: content)
+            }
+            return nil
+        }
+
+        private static func descendantSplitView(in root: NSView) -> NSSplitView? {
+            if let split = root as? NSSplitView {
+                return split
+            }
+            for child in root.subviews {
+                if let found = descendantSplitView(in: child) {
+                    return found
+                }
+            }
+            return nil
+        }
+
+        private func attachAndRestoreIfNeeded() {
+            guard !persistKey.isEmpty, window != nil else { return }
+            guard let splitView = findSplitView() else {
+                if findAttempts < 10 {
+                    findAttempts += 1
+                    DispatchQueue.main.async { [weak self] in
+                        self?.attachAndRestoreIfNeeded()
+                    }
+                }
+                return
+            }
+            findAttempts = 0
+            if observedSplitView !== splitView {
+                if let observer = resizeObserver {
+                    NotificationCenter.default.removeObserver(observer)
+                    resizeObserver = nil
+                }
+                observedSplitView = splitView
+                resizeObserver = NotificationCenter.default.addObserver(
+                    forName: NSSplitView.didResizeSubviewsNotification,
+                    object: splitView,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.handleSplitResize()
+                    }
+                }
+            }
+            guard !hasRestored, !collapsed, !covered else { return }
+            guard splitView.arrangedSubviews.count >= 2 else { return }
+            let sidebarView = splitView.arrangedSubviews[0]
+            guard !splitView.isSubviewCollapsed(sidebarView) else { return }
+            hasRestored = true
+            if let saved = BernSplitViewPersistence.savedWidth(forKey: persistKey) {
+                lastSavedWidth = saved
+                isRestoring = true
+                DispatchQueue.main.async { [weak self, weak splitView] in
+                    guard let self else { return }
+                    guard let splitView,
+                          !self.collapsed,
+                          !self.covered,
+                          splitView.arrangedSubviews.count >= 2,
+                          !splitView.isSubviewCollapsed(splitView.arrangedSubviews[0])
+                    else {
+                        self.isRestoring = false
+                        return
+                    }
+                    if abs(splitView.arrangedSubviews[0].frame.width - saved) >= 1.0 {
+                        splitView.setPosition(saved, ofDividerAt: 0)
+                    }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.isRestoring = false
+                    }
+                }
+            } else {
+                let current = sidebarView.frame.width.rounded()
+                if current >= BernSplitViewPersistence.minWidth && current <= BernSplitViewPersistence.maxWidth {
+                    lastSavedWidth = current
+                }
+            }
+        }
+
+        private func handleSplitResize() {
+            guard hasRestored, !isRestoring, !collapsed, !covered,
+                  !persistKey.isEmpty,
+                  let splitView = observedSplitView,
+                  splitView.window != nil,
+                  splitView.arrangedSubviews.count >= 2
+            else { return }
+            let sidebarView = splitView.arrangedSubviews[0]
+            guard !splitView.isSubviewCollapsed(sidebarView) else { return }
+            let width = sidebarView.frame.width.rounded()
+            guard width >= BernSplitViewPersistence.minWidth && width <= BernSplitViewPersistence.maxWidth else {
+                return
+            }
+            if let last = lastSavedWidth, abs(last - width) < 1.0 {
+                return
+            }
+            debounceTimer?.invalidate()
+            debounceTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.debounceTimer = nil
+                    guard !self.collapsed, !self.covered, !self.isRestoring,
+                          !self.persistKey.isEmpty,
+                          let sv = self.observedSplitView,
+                          sv.window != nil,
+                          sv.arrangedSubviews.count >= 2,
+                          !sv.isSubviewCollapsed(sv.arrangedSubviews[0])
+                    else { return }
+                    let finalWidth = sv.arrangedSubviews[0].frame.width.rounded()
+                    guard finalWidth >= BernSplitViewPersistence.minWidth
+                        && finalWidth <= BernSplitViewPersistence.maxWidth
+                    else { return }
+                    if let last = self.lastSavedWidth, abs(last - finalWidth) < 1.0 {
+                        return
+                    }
+                    self.lastSavedWidth = finalWidth
+                    BernSplitViewPersistence.saveWidth(finalWidth, forKey: self.persistKey)
+                }
+            }
+        }
+    }
+}
+
 private struct BernPointerVisibility: ViewModifier {
     let hidden: Bool
 

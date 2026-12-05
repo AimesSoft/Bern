@@ -38,6 +38,12 @@ impl Generator<'_> {
         }
         if let Some(width) = self.length(sidebar, "width") {
             out.line(format!("width: {width},"));
+        } else if sidebar.keyword("persist_width") == Some("true") {
+            out.line("persistWidth: true,");
+            out.line(format!(
+                "persistKey: {},",
+                string(sidebar.id.as_deref().unwrap_or("sidebar"))
+            ));
         }
         if let Some(titled) = self.value_prop(detail, "titled") {
             out.line(format!("titled: {titled},"));

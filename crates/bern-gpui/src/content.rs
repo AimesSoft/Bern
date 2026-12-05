@@ -157,6 +157,8 @@ pub struct TextProps {
     pub lit_since: Option<f64>,
     /// Visual text treatment (`Text(effect:)`): `""`/`"none"`, `"shadow"`, or `"outline"`.
     pub effect: Option<String>,
+    /// Optional font family override (`Text(font_family:)`): `""` inherits window/platform default.
+    pub font_family: Option<String>,
 }
 
 /// `Text`.
@@ -181,8 +183,15 @@ pub fn text(c: &Ctx, content: String, props: TextProps) -> El {
     } else {
         props.line_height.unwrap_or(line).max(size * 2.1)
     };
-    let element = match props.style {
-        TextStyle::Code => div().font_family(MONOSPACE),
+    let custom_font = props
+        .font_family
+        .as_deref()
+        .map(str::trim)
+        .filter(|family| !family.is_empty())
+        .map(str::to_string);
+    let element = match (props.style, custom_font) {
+        (_, Some(family)) => div().font_family(family),
+        (TextStyle::Code, None) => div().font_family(MONOSPACE),
         _ => div(),
     };
     let color = match (props.color, props.emphasis) {

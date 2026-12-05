@@ -225,6 +225,8 @@ fn native_ruby_preserves_indices_wraps_and_reserves_annotation_height() {
     let root = test_dir("ruby-native");
     std::fs::create_dir_all(&root).unwrap();
     let style = include_str!("../templates/BernStyle.swift");
+    let env = &style[style.find("private struct BernWindowSchemeKey:").unwrap()
+        ..style.find("struct BernThemeChoice:").unwrap()];
     let ruby = &style
         [style.find("// MARK: - Ruby text").unwrap()..style.find("// MARK: - Text marks").unwrap()];
     let route = &style[style.find("struct BernLitRoute:").unwrap()
@@ -481,7 +483,7 @@ private extension BernRubyText {
     let binary = root.join("ruby-test");
     std::fs::write(
         &source,
-        format!("import AppKit\nimport SwiftUI\nimport CoreText\n{ruby}\n{route}\n{tests}"),
+        format!("import AppKit\nimport SwiftUI\nimport CoreText\n{env}\n{ruby}\n{route}\n{tests}"),
     )
     .unwrap();
     let compiled = Command::new("xcrun")
@@ -512,6 +514,8 @@ private extension BernRubyText {
 fn build_ruby_semantic_color_probe_for_ios_16() {
     use std::process::Command;
     let style = include_str!("../templates/BernStyle.swift");
+    let env = &style[style.find("private struct BernWindowSchemeKey:").unwrap()
+        ..style.find("struct BernThemeChoice:").unwrap()];
     let ruby = &style
         [style.find("// MARK: - Ruby text").unwrap()..style.find("// MARK: - Text marks").unwrap()];
     let route = &style[style.find("struct BernLitRoute:").unwrap()
@@ -831,7 +835,7 @@ private struct RubyProbePixels {
 "##;
     std::fs::write(
         &source,
-        format!("import UIKit\nimport SwiftUI\nimport CoreText\n{ruby}\n{route}\n{tests}"),
+        format!("import UIKit\nimport SwiftUI\nimport CoreText\n{env}\n{ruby}\n{route}\n{tests}"),
     )
     .unwrap();
     std::fs::write(

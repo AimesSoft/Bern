@@ -22,7 +22,8 @@ pub mod trace {
 
 pub use bern_command::{CallContext, EngineProtocol, Entry, Host, Subscription, current_entry};
 pub use bern_command::{
-    files, now_playing, overlay, platform, resources, secrets, storage, wake, web_ui, window,
+    audio_output, files, now_playing, overlay, platform, resources, secrets, storage, wake, web_ui,
+    window,
 };
 pub use bern_macros::{component, features, players, protocol, session, style, tr, ui, value};
 /// Keyboard shortcuts as declarations write them, for engines that keep

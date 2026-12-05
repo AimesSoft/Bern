@@ -164,6 +164,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "bold",
             "selectable",
             "effect",
+            "font_family",
             "lit",
             "lit_path",
             "lit_clock",
@@ -639,7 +640,14 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     ("SplitView", &[]),
     (
         "Sidebar",
-        &["selection", "collapsed", "width", "id", "fallback"],
+        &[
+            "selection",
+            "collapsed",
+            "width",
+            "id",
+            "fallback",
+            "persist_width",
+        ],
     ),
     (
         "SidebarItem",
@@ -1354,6 +1362,12 @@ impl<'a> Generator<'a> {
                 self.expr(expr, None),
             ));
         }
+        if let Some(expr) = &catalog.font_family {
+            out.push_str(&format!(
+                "fn window_font_family(c: &b::Ctx) -> String {{\n    rt::plain(&{})\n}}\n",
+                self.expr(expr, None),
+            ));
+        }
         if let Some(expr) = &catalog.appearance {
             let arms: Vec<String> = self
                 .enum_variants(&expr.ty)
@@ -1585,6 +1599,7 @@ pub fn app() -> b::AppDef {{
         brand_seed: {brand},
         accent: {accent},
         palette: {palette},
+        font_family: {font_family},
         appearance: {appearance},
         app_icon: {app_icon},
         window_icon: {window_icon},
@@ -1616,6 +1631,11 @@ pub fn app() -> b::AppDef {{
             },
             palette = if app.windows.palette.is_some() {
                 "Some(window_palette)"
+            } else {
+                "None"
+            },
+            font_family = if app.windows.font_family.is_some() {
+                "Some(window_font_family)"
             } else {
                 "None"
             },
@@ -3651,7 +3671,7 @@ pub fn app() -> b::AppDef {{
                 self.children(&element.children, Axis::Row),
             ),
             "Text" => format!(
-                "b::text(c, {}, b::TextProps {{ style: b::TextStyle::{}, emphasis: b::Emphasis::{}, lines: {}, size: {}, color: {}, line_height: {}, markdown: {}, mark: {}, bold: {}, ruby: {}, selectable: {}, lit: {}, lit_path: {}, lit_clock: {}, lit_since: {}, effect: {} }})",
+                "b::text(c, {}, b::TextProps {{ style: b::TextStyle::{}, emphasis: b::Emphasis::{}, lines: {}, size: {}, color: {}, line_height: {}, markdown: {}, mark: {}, bold: {}, ruby: {}, selectable: {}, lit: {}, lit_path: {}, lit_clock: {}, lit_since: {}, effect: {}, font_family: {} }})",
                 text("content"),
                 pascal(element.keyword("style").unwrap_or("body")),
                 pascal(element.keyword("emphasis").unwrap_or("primary")),
@@ -3697,6 +3717,10 @@ pub fn app() -> b::AppDef {{
                 },
                 element
                     .expr("effect")
+                    .map(|expr| format!("Some(rt::plain(&{}))", self.expr(expr, at)))
+                    .unwrap_or_else(|| "None".into()),
+                element
+                    .expr("font_family")
                     .map(|expr| format!("Some(rt::plain(&{}))", self.expr(expr, at)))
                     .unwrap_or_else(|| "None".into()),
             ),

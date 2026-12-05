@@ -5620,6 +5620,7 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
             palette: None,
             appearance: None,
             icon: None,
+            font_family: None,
             menu_bar: None,
             status_item: None,
         },

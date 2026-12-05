@@ -81,7 +81,7 @@ target/bern/linux/Tasks/bin/tasks window screenshot --output linux.png
 
 ## 平台行为与适配要点
 
-- **顶栏与侧边栏**：由于 libadwaita 的侧边栏顶栏已展示应用名称（KDE 环境下也会在左端显示应用图标），`SidebarHeader(role: title)` 在 Linux 上会自动省略。
+- **顶栏与侧边栏**：由于 libadwaita 的侧边栏顶栏已展示应用名称（KDE 环境下也会在左端显示应用图标），`SidebarHeader(role: title)` 在 Linux 上会自动省略。未指定固定 `width:` 的 `Sidebar` 会在原生 `adw::NavigationSplitView` / `adw::OverlaySplitView` 外层以 `gtk::Overlay` 叠加透明边缘拖拽条，支持直接拖拽调整侧栏宽度（`180–480px`）并完整保留窄窗自动折叠行为；启用 `Sidebar(persist_width: true)` 后会将拖拽宽度防抖持久化到 `$XDG_STATE_HOME/bern/<bundle_id>/sidebar-widths.json`。
 - **系统托盘与开机自启**：`StatusItem` 通过 **StatusNotifierItem** 与 **dbusmenu** 注册托盘图标与菜单（兼容带 AppIndicator 的 GNOME、KDE Plasma 与 Wayland 顶栏），关闭全部窗口后进程保持常驻。`Switch(login_item: true)` 管理 XDG autostart `.desktop` 条目。
 - **自定义媒体内核**：当引擎安装自定义 `MediaKernel` 时，`Video` 会提供 `FrameSink` 与 GTK 帧时钟。
 - **WebPage 与 Ubuntu 24.04+ AppArmor**：开启 `webview = true` 时，`WebPage` 使用 WebKitGTK 6。在 Ubuntu 24.04+ 上，AppArmor 默认限制未配置 profile 的程序创建非特权用户命名空间。`bern package` 生成的 `.deb` 会自动安装所需的 AppArmor profile；若本地运行开发构建或解压 `.tar.gz`，请手动安装对应 profile，或在本地开发测试时临时设置 `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`。

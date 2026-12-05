@@ -654,6 +654,12 @@ impl Generator<'_> {
                     self.expr(palette)
                 ));
             }
+            if let Some(font_family) = &app.windows.font_family {
+                out.line(format!(
+                    "w.fontFamily = [](Ctx const& c) {{ return R::Plain({}); }};",
+                    self.expr(font_family)
+                ));
+            }
             if app.windows.accent.is_some() {
                 out.line("w.accent = ThemeAccent;");
             }

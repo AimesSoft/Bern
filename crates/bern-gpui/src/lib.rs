@@ -209,6 +209,8 @@ pub struct AppDef {
     pub accent: Option<Accent>,
     /// The runtime palette JSON chosen at run time (`WindowSet(palette:)`).
     pub palette: Option<fn(&Ctx) -> String>,
+    /// Optional default font family applied across windows (`WindowSet(font_family:)`).
+    pub font_family: Option<fn(&Ctx) -> String>,
     /// The appearance chosen at run time.
     pub appearance: Option<fn(&Ctx) -> Appearance>,
     /// The picture of `[app.icon]` among the resources, when it can be

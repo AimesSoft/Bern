@@ -193,7 +193,12 @@ fun Modifier.bernFlexible(column: Boolean = true, row: Boolean = true): Modifier
 /// points. A size of its own takes the font's natural line height; a line
 /// height splits its extra room above and below the line, as CSS does.
 @Composable
-fun bernTextStyle(style: String, size: Float? = null, lineHeight: Float? = null): TextStyle {
+fun bernTextStyle(
+    style: String,
+    size: Float? = null,
+    lineHeight: Float? = null,
+    fontFamily: String = "",
+): TextStyle {
     val typography = MaterialTheme.typography
     var text = when (style) {
         "large_title" -> typography.headlineLarge
@@ -214,6 +219,22 @@ fun bernTextStyle(style: String, size: Float? = null, lineHeight: Float? = null)
     BernTypography.styles[style]?.let { (weight, points) ->
         text = text.copy(fontWeight = bernWeight(weight))
         if (points != null) text = text.copy(fontSize = points.sp, lineHeight = TextUnit.Unspecified, letterSpacing = 0.sp)
+    }
+    val localFamily = fontFamily.trim()
+    val effectiveFamily = if (localFamily.isNotEmpty()) {
+        localFamily
+    } else if (style == "code") {
+        ""
+    } else {
+        LocalBernFontFamily.current.trim()
+    }
+    if (effectiveFamily.isNotEmpty()) {
+        val resolvedFont = remember(effectiveFamily, BernFontRegistry.version) {
+            bernResolveFontFamily(effectiveFamily)
+        }
+        if (resolvedFont != null) {
+            text = text.copy(fontFamily = resolvedFont)
+        }
     }
     if (size != null) text = text.copy(fontSize = size.sp, lineHeight = TextUnit.Unspecified)
     if (lineHeight != null) {

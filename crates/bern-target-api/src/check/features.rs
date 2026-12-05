@@ -1814,6 +1814,7 @@ fn player_state(
                 &windows.palette,
                 &windows.appearance,
                 &windows.icon,
+                &windows.font_family,
             ]
             .into_iter()
             .flatten()

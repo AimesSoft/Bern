@@ -564,6 +564,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 opt("palette", PropKind::KeyValue),
                 opt("appearance", PropKind::KeyValue),
                 opt("icon", PropKind::KeyValue),
+                opt("font_family", PropKind::TextValue),
             ],
             Children::Only(&["Window", "MenuBar", "StatusItem"]),
             "Window catalog of a session root, with the application's `MenuBar` and `StatusItem`",
@@ -939,6 +940,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 opt("id", PropKind::Id),
                 opt("fallback", PropKind::SelectionValue),
                 opt("collapsed", PropKind::BoolField),
+                opt("persist_width", PropKind::Flag),
             ],
             Children::Only(&[
                 "Search",
@@ -948,7 +950,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 "SidebarHeader",
                 "SidebarFooter",
             ]),
-            "Sidebar list selecting a destination; `collapsed` binds a session flag that hides or collapses the sidebar in the platform's native way and follows user toggles",
+            "Sidebar list selecting a destination; `collapsed` binds a session flag that hides or collapses the sidebar in the platform's native way and follows user toggles; `persist_width: true` remembers the user-dragged sidebar width across restarts when `width:` is not fixed",
         )
     },
     ComponentSpec {
@@ -1496,9 +1498,10 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             opt("lit_since", PropKind::Length),
             opt("selectable", PropKind::Flag),
             opt("effect", PropKind::TextValue),
+            opt("font_family", PropKind::TextValue),
         ],
         Children::None,
-        "Text with a semantic style; `selectable: true` lets the user select and copy the text; `effect` adds a visual text treatment (`\"\"`/`\"none\"`, `\"shadow\"` soft drop shadow, or `\"outline\"` 8-direction 1px contrasting stroke); `ruby` is a JSON array of [start, end, reading] ranges above the unchanged content, using half-open Unicode scalar positions; empty or [] has no annotations; `lit` keeps that much of it in its color and fades the rest, or none of it when below zero, and `lit_path` with `lit_clock` and `lit_since` has the front end move that place by itself; for words sung one by one; `color` draws it in the accent or a status color (`status.success`, `status.warning`, `status.error`); `bold` sets it bold while it holds, changing with `animate`; `mark` draws a band of the color under each line; `lines` shows at most that many lines, ending the last with an ellipsis; `line_height` sets the height of each line, the extra split above and below it as in CSS; with `markdown` the content's inline Markdown — `**strong**`, `*emphasis*`, `` `code` ``, `~~struck~~` and `[links](address)`, a backslash taking the next mark literally — shows as the platform styles it",
+        "Text with a semantic style; `font_family` overrides the font family (`\"\"` inherits the window default or platform default); `selectable: true` lets the user select and copy the text; `effect` adds a visual text treatment (`\"\"`/`\"none\"`, `\"shadow\"` soft drop shadow, or `\"outline\"` 8-direction 1px contrasting stroke); `ruby` is a JSON array of [start, end, reading] ranges above the unchanged content, using half-open Unicode scalar positions; empty or [] has no annotations; `lit` keeps that much of it in its color and fades the rest, or none of it when below zero, and `lit_path` with `lit_clock` and `lit_since` has the front end move that place by itself; for words sung one by one; `color` draws it in the accent or a status color (`status.success`, `status.warning`, `status.error`); `bold` sets it bold while it holds, changing with `animate`; `mark` draws a band of the color under each line; `lines` shows at most that many lines, ending the last with an ellipsis; `line_height` sets the height of each line, the extra split above and below it as in CSS; with `markdown` the content's inline Markdown — `**strong**`, `*emphasis*`, `` `code` ``, `~~struck~~` and `[links](address)`, a backslash taking the next mark literally — shows as the platform styles it",
     ),
     spec(
         "Canvas",

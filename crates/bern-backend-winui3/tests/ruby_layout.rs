@@ -61,8 +61,13 @@ namespace xaml {
     struct Thickness { double Left = 0, Top = 0, Right = 0, Bottom = 0; };
 }
 struct FontWeight { uint16_t Weight = 400; };
+struct FontFamily {
+    std::string source;
+    explicit operator bool() const { return !source.empty(); }
+    winrt::hstring Source() const { return source; }
+};
 struct State {
-    std::string text = "plain", annotations;
+    std::string text = "plain", annotations, family;
     double size = 26, height = 0, width = 400, actualHeight = 32;
     uint16_t weight = 400;
     xaml::Thickness margin{1, 2, 3, 4};
@@ -77,6 +82,7 @@ struct Block {
     auto Text() const { return state->text; }
     double FontSize() const { return state->size; }
     auto FontWeight() const -> ::FontWeight { return {state->weight}; }
+    auto FontFamily() const -> ::FontFamily { return {state->family}; }
     double ActualWidth() const { return state->width; }
     double ActualHeight() const { return state->actualHeight; }
     auto LineStackingStrategy() const { return state->strategy; }
@@ -173,6 +179,15 @@ void check(bool nativeFloats) {
     settle();
     draws = state.draws;
     state.weight = 700;
+    settle();
+    assert(state.draws == draws + 1);
+    assert(retry->draw());
+    // A font-family change likewise retires an earlier retry and converges.
+    state.unready = 1;
+    state.text = "styled";
+    settle();
+    draws = state.draws;
+    state.family = "Noto Serif";
     settle();
     assert(state.draws == draws + 1);
     assert(retry->draw());

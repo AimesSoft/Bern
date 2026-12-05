@@ -16,7 +16,7 @@ use crate::value::{as_f64, as_text, number};
 use crate::{Act, Build, Ctx, Get, Parent, Str, icons};
 use adw::prelude::*;
 use bern_ffi::overlay::Route;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A text getter bound to a context.
@@ -154,16 +154,27 @@ pub struct TextProps {
     pub selectable: bool,
     /// Visual text treatment (`""`/`"none"`, `"shadow"`, or `"outline"`).
     pub effect: Option<Str>,
+    /// Optional font family override (`""` inherits window/platform default).
+    pub font_family: Option<Str>,
 }
 
-/// The size and line height of a label's text, as Pango attributes.
-fn text_attributes(label: &gtk::Label, size: Option<f64>, line_height: Option<f64>) {
+/// The size, line height and optional font family of a label's text, as Pango
+/// attributes. Passing all `None` (without ruby) clears custom attributes so
+/// CSS font inheritance applies cleanly.
+fn text_attributes(
+    label: &gtk::Label,
+    size: Option<f64>,
+    line_height: Option<f64>,
+    font_family: Option<&str>,
+) {
     let attributes = gtk::pango::AttrList::new();
     let scale = f64::from(gtk::pango::SCALE);
+    let mut has_any = false;
     if let Some(size) = size {
         attributes.insert(gtk::pango::AttrSize::new_size_absolute(
             (size.max(1.0) * scale).round() as i32,
         ));
+        has_any = true;
     }
     let line_height = if label.has_css_class("bern-ruby") {
         let metrics = label.pango_context().metrics(None, None);
@@ -176,37 +187,58 @@ fn text_attributes(label: &gtk::Label, size: Option<f64>, line_height: Option<f6
         attributes.insert(gtk::pango::AttrInt::new_line_height_absolute(
             (height.max(0.0) * scale).round() as i32,
         ));
+        has_any = true;
     }
-    label.set_attributes(Some(&attributes));
+    if let Some(family) = font_family.map(str::trim).filter(|s| !s.is_empty()) {
+        attributes.insert(gtk::pango::AttrString::new_family(family));
+        has_any = true;
+    }
+    if has_any {
+        label.set_attributes(Some(&attributes));
+    } else {
+        label.set_attributes(None);
+    }
 }
 
-/// Keep a label's size and line height in step with bound lengths, the
-/// size springing with `curve` when given.
+/// Keep a label's size, line height and font family in step with bound values,
+/// the size springing with `curve` when given.
 fn bind_text_size(
     ctx: &Ctx,
     label: &gtk::Label,
     size: Option<Num>,
     line_height: Option<Num>,
+    font_family: Option<Str>,
     curve: Option<Curve>,
 ) {
-    if size.is_none() && line_height.is_none() {
+    if size.is_none() && line_height.is_none() && font_family.is_none() {
         return;
     }
-    let values = Rc::new(Cell::new((None::<f64>, None::<f64>)));
+    let values = Rc::new(RefCell::new((None::<f64>, None::<f64>, None::<String>)));
     if let Some(size) = &size {
         let (values, label_) = (Rc::clone(&values), label.clone());
         bind_number(ctx, size, curve, label, move |value| {
-            values.set((Some(value), values.get().1));
-            let (size, height) = values.get();
-            text_attributes(&label_, size, height);
+            let mut state = values.borrow_mut();
+            state.0 = Some(value);
+            text_attributes(&label_, state.0, state.1, state.2.as_deref());
         });
     }
     if let Some(height) = &line_height {
         let (values, label_) = (Rc::clone(&values), label.clone());
         bind_number(ctx, height, None, label, move |value| {
-            values.set((values.get().0, Some(value)));
-            let (size, height) = values.get();
-            text_attributes(&label_, size, height);
+            let mut state = values.borrow_mut();
+            state.1 = Some(value);
+            text_attributes(&label_, state.0, state.1, state.2.as_deref());
+        });
+    }
+    if let Some(family) = &font_family {
+        let (values, label_) = (Rc::clone(&values), label.clone());
+        let read = bound_text(ctx, family);
+        effect(move || {
+            let next = read();
+            let trimmed = next.trim();
+            let mut state = values.borrow_mut();
+            state.2 = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            text_attributes(&label_, state.0, state.1, state.2.as_deref());
         });
     }
 }
@@ -250,6 +282,7 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
         &label,
         props.font_size.clone(),
         props.line_height.clone(),
+        props.font_family.clone(),
         props.animate,
     );
     if let Some(bold) = props.bold {
@@ -326,7 +359,11 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
             wrapped.downgrade(),
             label.clone(),
         );
-        let (size, height) = (props.font_size.clone(), props.line_height.clone());
+        let (size, height, font_family) = (
+            props.font_size.clone(),
+            props.line_height.clone(),
+            props.font_family.clone(),
+        );
         let content = props.content.clone();
         let markdown = props.markdown;
         let mapped_label = label.clone();
@@ -372,10 +409,12 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
                 } else {
                     label.remove_css_class("bern-ruby");
                 }
+                let family = font_family.as_ref().map(|f| f(&at));
                 text_attributes(
                     label,
                     size.as_ref().map(|v| v.now(&at)),
                     height.as_ref().map(|v| v.now(&at)),
+                    family.as_deref(),
                 );
                 wrapped.queue_resize();
                 wrapped.queue_draw();
@@ -751,7 +790,7 @@ pub fn Label(p: &Parent, ctx: &Ctx, props: LabelProps) {
     label.set_xalign(0.0);
     text_style(&label, props.style);
     if let Some(size) = props.font_size {
-        text_attributes(&label, Some(size), None);
+        text_attributes(&label, Some(size), None, None);
     }
     if let Some(title) = title {
         bind_label(&label, title);

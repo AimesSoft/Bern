@@ -173,7 +173,7 @@ SwiftUI 目标可在 `style!` 中用 `Sidebar { background: color(light: "#FAFAF
 | `Watch(value:) => command()` | 挂载时运行一次动作，之后值每变一次运行一次，相等的新值不算变化。用来把只在界面里的草稿告诉引擎：表格选中的行、侧栏选中的页面、搜索框的文字。值是布尔、数值、文本、枚举，或它们的可选值与列表。写在 `if` 里时，条件成立的那一刻运行一次 |
 | `Text(color:)` | 用强调色或状态色画文字：`accent`、`status.success`、`status.warning`、`status.error`，各平台用自己的文字颜色；与 `emphasis` 二选一。`mark` 是文字下的底纹，不改变文字颜色 |
 | `Accordion(count:, selected:, collapsed_width:, height:, gap:, corner:)` | 一列展开，其余列固定折叠宽度；selected 从 0 开始，animate 驱动列宽及位置；height 可省略，此时填满父布局剩余高度，应放在有高度约束的容器中（如窗口内的 Column） |
-| `Sidebar(width:)` | 固定列宽。`SidebarHeader` 固定在列表上方，`SidebarFooter` 固定在下方。`SidebarHeader(role: title)` 表示头部只用应用的图标与名称给窗口命名：标题栏本身就显示应用名称的平台（Windows 的两种前端与 Linux GTK）不显示它，其他平台照常显示。iOS 与 tvOS 的标题头部会替代自动生成的侧栏导航标题；普通内容头部仍保留该标题 |
+| `Sidebar(width:, persist_width:)` | `width` 固定列宽；省略 `width` 时，桌面端（macOS、Windows、Linux GTK）与 Web 均支持拖拽侧栏边缘调整宽度。`persist_width: true` 在未固定 `width` 时跨重启记住用户拖拽的侧栏宽度（macOS 写入 `UserDefaults`，Windows 写入注册表 `HKCU\Software\<bundle_id>\SidebarWidths\<window_id>`，Linux 写入 `$XDG_STATE_HOME/bern/<bundle_id>/sidebar-widths.json`，Web 写入 `localStorage`），指定固定 `width` 或在移动端及不可拖拽目标上自动忽略。`SidebarHeader` 固定在列表上方，`SidebarFooter` 固定在下方。`SidebarHeader(role: title)` 表示头部只用应用的图标与名称给窗口命名：标题栏本身就显示应用名称的平台（Windows 的两种前端与 Linux GTK）不显示它，其他平台照常显示。iOS 与 tvOS 的标题头部会替代自动生成的侧栏导航标题；普通内容头部仍保留该标题 |
 | `DetailFooter` | 直接位于 `Detail` 内，最多一个；将内容（例如状态栏或播放栏）固定在详情列底部，即使详情列里的 `Navigation` 推入子页面也保持可见。若仅在部分状态下显示，将条件写在 `DetailFooter` 内部 |
 | `SidebarItem(badge:)` | 显示正数计数；模块页面清单的 badge 可绑定模块状态字段 |
 | `Search(style: palette)` | 从工具栏入口打开命令面板；`panel_prompt`、`width`、`height` 设置提示与面板尺寸 |
@@ -351,10 +351,22 @@ Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Impo
 ## 系统字体、外部链接与文件定位
 
 - `bern::platform::system_fonts()` 枚举系统已安装字体家族并返回按家族名排序去重后的 `Vec<SystemFont>`（含 `family: String` 与可选本地路径 `path: Option<String>`；macOS/iOS 使用 CoreText，Windows 使用 DirectWrite，Linux 使用 Fontconfig / 系统字体目录，Android 使用 `SystemFonts`，浏览器返回 `platform_unavailable`）。
+- `bern::platform::register_font(path)` 将本地 `.ttf`、`.otf` 或 `.ttc` 字体文件注册到当前进程，供界面文本与桌面浮层使用，并返回按首选族名在前的去重字体族名列表 `Vec<String>` 供 `font_family` 直接使用（macOS/iOS 使用 CoreText，Windows 使用 WinUI 3 / DirectWrite 本地字体路径加载，Linux GTK 使用 Fontconfig `FcConfigAppFontAddFile` 并刷新 Pango 字体映射，Android 使用 `Typeface.createFromFile` 与 Compose `FontFamily` 注册表，GPUI 使用 `TextSystem::add_fonts`；浏览器返回 `platform_unavailable`）。
+- `bern::platform::unregister_font(path)` 注销此前通过 `register_font` 注册到当前进程的本地字体文件，确保宿主字体缓存在文件删除或替换前释放失效路径（macOS/iOS 使用 CoreText `CTFontManagerUnregisterFontsForURL`，Windows 移除 WinUI 3 自定义字体映射并失效 DirectWrite 浮层字体集合，Linux GTK 通过 Fontconfig `FcConfigAppFontClear` 重建在册应用字体并刷新 Pango 字体映射，Android 从 Compose `BernFontRegistry` 移除对应文件条目并触发重绘，GPUI 在 macOS 同步注销 CoreText 并触发重绘；浏览器返回 `platform_unavailable`）。
+- **自定义字体族（`WindowSet(font_family:)`、`Text(font_family:)` 与 `bern::overlay::TextStyle.font_family`）**：全部六个后端统一遵循同一优先级规则——非空 `Text(font_family:)` > 非空 `WindowSet(font_family:)` > 平台默认；空串（`""`）或 `None` 还原平台默认且不改变既有布局与图标。`Text(style: code)` 默认不继承 `WindowSet(font_family:)`，保持等宽字体，仅在局部 `Text(font_family:)` 非空时覆写。桌面与系统浮层可通过 `bern::overlay::TextStyle { font_family: Some(...), ..Default::default() }` 使用相同字体族名。
 - `bern::platform::reveal_path(path)`（以及 `bern::platform::reveal_in_file_manager(path)`）在桌面文件管理器中选中显示指定本地文件或目录（macOS Finder、Windows 资源管理器、Linux `org.freedesktop.FileManager1` / 文件管理器；移动端与浏览器返回 `platform_unavailable`）。
 - `bern::platform::open_https(url)` 与 `bern::platform::can_open_https(url)` 用于通过系统默认浏览器或链接处理器打开与探测绝对 `https://` 链接。
 - `bern::platform::open_local_http(url)` 与 `bern::platform::can_open_local_http(url)` 用于在系统浏览器中打开或探测本地回环 `http://` 链接，仅允许指向 `127.0.0.1`、`localhost` 或 `[::1]`（可带 `1`–`65535` 端口号），覆盖 macOS、iOS、Windows、Linux、Android 与 GPUI；非回环 HTTP 链接会返回 `invalid_url`，手表、电视与浏览器目标返回 `platform_unavailable`。
 - `bern::platform::external_files_dir()` 通过 Android 的 `Context.getExternalFilesDir(null)` 返回应用专属外部目录（`<共享存储>/Android/data/<包名>/files`），缺失时由系统自动创建且无需运行时存储权限；其他平台或外部存储不可用时返回 `None`。
+
+## 系统音频输出
+
+自行管理音频播放的桌面端引擎可以通过 `bern::audio_output` 监听系统默认音频输出设备变更（macOS 使用 CoreAudio，Windows 使用 `IMMNotificationClient`，Linux 通过动态加载 `libpulse.so.0` 兼容 PulseAudio 与 PipeWire-Pulse；移动端与浏览器目标提供轻量无操作监听器，同时保留宿主主动上报与订阅能力）：
+
+- `bern::audio_output::watch()` 幂等启动当前平台的系统音频输出监听，并记录调用线程上的引擎 waker。
+- `bern::audio_output::subscribe(callback)` 自动确保监听已启动，并在短时去抖合并后直接在内部通知线程调用 `callback(&OutputChange)`（无需等待界面或引擎循环）；丢弃返回的 `Subscription` 即自动取消订阅。
+- `bern::audio_output::take_changes()` 取出自上次调用以来的去抖后 `OutputChange` 事件（含 `device_id`、`device_name` 与 `ChangeReason::DefaultDeviceChanged` / `DeviceListChanged`），并刷新引擎 `wake` 用的 waker。
+- `bern::audio_output::generation()` 返回单调递增的 `u64` 版本号以便音频线程无锁比对，`bern::audio_output::notify_from_host(change)` 供平台宿主将变更送入同一去抖与通知管线。
 
 ## 进度环
 

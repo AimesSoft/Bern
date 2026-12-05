@@ -17,6 +17,7 @@
 //! provider can stop early, and an answer that arrives after cancellation
 //! is reported as `cancelled` instead of as a result.
 
+pub mod audio_output;
 mod composite;
 pub mod files;
 pub mod now_playing;

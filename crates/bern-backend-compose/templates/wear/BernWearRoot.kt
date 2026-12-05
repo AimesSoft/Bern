@@ -86,12 +86,25 @@ fun BernScheme(dark: Boolean, content: @Composable () -> Unit) {
             )
         }
     }
-    CompositionLocalProvider(LocalBernDark provides dark) {
+    val globalFontName = BernThemeState.fontFamily.trim()
+    val globalFont = remember(globalFontName, BernFontRegistry.version) {
+        bernResolveFontFamily(globalFontName)
+    }
+    CompositionLocalProvider(
+        LocalBernDark provides dark,
+        LocalBernFontFamily provides globalFontName,
+    ) {
         MaterialTheme(colorScheme = colors) {
+            val baseTextStyle = LocalTextStyle.current.copy(
+                localeList = androidx.compose.ui.text.intl.LocaleList(BernLanguage.current),
+            )
+            val styledTextStyle = if (globalFont != null) {
+                baseTextStyle.copy(fontFamily = globalFont)
+            } else {
+                baseTextStyle
+            }
             CompositionLocalProvider(
-                LocalTextStyle provides LocalTextStyle.current.copy(
-                    localeList = androidx.compose.ui.text.intl.LocaleList(BernLanguage.current),
-                ),
+                LocalTextStyle provides styledTextStyle,
                 content = content,
             )
         }

@@ -103,6 +103,8 @@ struct WindowDef {
     /// `WindowSet(icon:)`: an `.ico` beside the executable, or "" for the
     /// application's own (resource 1).
     std::function<std::wstring(Ctx const&)> icon;
+    /// `WindowSet(font_family:)`: default font family across windows (`""` keeps platform default).
+    Str fontFamily;
 };
 
 /// Everything the runtime needs to know about a generated application.
@@ -1645,6 +1647,8 @@ struct Facts {
 
 namespace B {
 struct GlowLight;
+inline Cell<winrt::hstring> globalFontFamily{};
+inline bool hasGlobalFontFamily = false;
 }
 
 struct Win {

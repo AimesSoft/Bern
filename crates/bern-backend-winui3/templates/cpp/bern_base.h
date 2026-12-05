@@ -96,7 +96,8 @@ void bern_media_surface_detach(BernApp* app, uint8_t const* bytes, size_t len);
 void bern_media_surface_frame(BernApp* app, uint8_t const* view, size_t len, double now, double target);
 void bern_buffer_free(BernBuffer buffer);
 /// Answer the engine's platform requests, such as `copy_text`, `copy_image`,
-/// `read_clipboard_image`, `system_fonts`, `open_path` and `reveal_path`.
+/// `read_clipboard_image`, `system_fonts`, `register_font`, `unregister_font`,
+/// `open_path` and `reveal_path`.
 using BernPlatformReply = void (*)(void*, uint8_t const*, size_t);
 void bern_platform_language(uint8_t const* tag, size_t len);
 void bern_platform_install(void* context, int32_t (*request)(void*, uint8_t const*, size_t, uint8_t const*, size_t, uint8_t const*, size_t));
@@ -784,5 +785,9 @@ std::string Appearance();
 /// background thread; `opaque` pixels (a capture of the screen) keep theirs.
 winrt::fire_and_forget SavePng(Bytes pixels, int32_t width, int32_t height, double dpi, std::wstring path, bool dark, bool opaque = false);
 }
+
+/// Resolve a font family name against process-registered local fonts.
+/// Returns `<normalized_path>#<FamilyName>` when registered, else the trimmed name.
+winrt::hstring ResolveFontSource(winrt::hstring const& name);
 
 }

@@ -339,6 +339,203 @@ pub fn system_fonts() -> Result<Vec<SystemFont>, PlatformError> {
         .collect())
 }
 
+/// Extract deduplicated font family names from raw `.ttf`, `.otf`, or `.ttc`
+/// bytes, preferring OpenType typographic (preferred) family names over legacy
+/// family names and preserving first-seen order.
+pub fn font_families_from_bytes(bytes: &[u8]) -> Vec<String> {
+    fn table_family_name(table: ttf_parser::name::Table<'_>) -> Option<String> {
+        let pick = |target_id: u16| -> Option<String> {
+            let mut mac_or_unicode: Option<String> = None;
+            let mut fallback: Option<String> = None;
+            for name in table.names {
+                if name.name_id != target_id {
+                    continue;
+                }
+                let Some(decoded) = name.to_string() else {
+                    continue;
+                };
+                let trimmed = decoded.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if name.platform_id == ttf_parser::PlatformId::Windows && name.language_id == 0x0409
+                {
+                    return Some(trimmed.to_string());
+                }
+                if (name.platform_id == ttf_parser::PlatformId::Unicode
+                    || (name.platform_id == ttf_parser::PlatformId::Macintosh
+                        && name.language_id == 0))
+                    && mac_or_unicode.is_none()
+                {
+                    mac_or_unicode = Some(trimmed.to_string());
+                }
+                if fallback.is_none() {
+                    fallback = Some(trimmed.to_string());
+                }
+            }
+            mac_or_unicode.or(fallback)
+        };
+        pick(ttf_parser::name_id::TYPOGRAPHIC_FAMILY).or_else(|| pick(ttf_parser::name_id::FAMILY))
+    }
+
+    let count = ttf_parser::fonts_in_collection(bytes).unwrap_or(1);
+    let mut families = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let name_tag = ttf_parser::Tag::from_bytes(b"name");
+    for index in 0..count {
+        let Ok(raw_face) = ttf_parser::RawFace::parse(bytes, index) else {
+            continue;
+        };
+        let Some(name_data) = raw_face.table(name_tag) else {
+            continue;
+        };
+        let Some(name_table) = ttf_parser::name::Table::parse(name_data) else {
+            continue;
+        };
+        if let Some(family) = table_family_name(name_table)
+            && seen.insert(family.to_lowercase())
+        {
+            families.push(family);
+        }
+    }
+    families
+}
+
+/// Read a local `.ttf`, `.otf`, or `.ttc` font file and extract its
+/// deduplicated family names (preferred family first).
+pub fn font_families_from_file(path: &Path) -> Result<Vec<String>, PlatformError> {
+    let bytes = std::fs::read(path).map_err(|error| {
+        let code = if error.kind() == std::io::ErrorKind::NotFound {
+            "invalid_path"
+        } else {
+            "platform_failed"
+        };
+        CommandError::new(code, format!("failed to read font file: {error}"))
+    })?;
+    let families = font_families_from_bytes(&bytes);
+    if families.is_empty() {
+        return Err(CommandError::new(
+            "invalid_font",
+            "no valid font family found in file",
+        ));
+    }
+    Ok(families)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn normalize_font_path(path: &Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) {
+            let base = if parent.as_os_str().is_empty() {
+                std::env::current_dir()
+                    .ok()
+                    .and_then(|d| std::fs::canonicalize(d).ok())
+            } else {
+                std::fs::canonicalize(parent).ok()
+            };
+            if let Some(base) = base {
+                return base.join(file_name);
+            }
+        }
+        if path.is_relative()
+            && let Ok(cwd) = std::env::current_dir()
+        {
+            return cwd.join(path);
+        }
+        path.to_path_buf()
+    });
+    #[cfg(target_os = "windows")]
+    if let Some(raw) = canonical.to_str() {
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    canonical
+}
+
+/// Register a local `.ttf`, `.otf`, or `.ttc` font file for use by the current
+/// process's UI and desktop overlays. Returns the deduplicated list of family
+/// names resolved from the file (primary family first), ready to pass to
+/// `font_family`.
+pub fn register_font(path: impl AsRef<Path>) -> Result<Vec<String>, PlatformError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        return Err(CommandError::new(
+            "platform_unavailable",
+            "local font registration is not available in the browser",
+        ));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = path.as_ref();
+        if !path.is_file() {
+            return Err(CommandError::new(
+                "invalid_path",
+                format!("font file does not exist: {}", path.display()),
+            ));
+        }
+        let normalized = normalize_font_path(path);
+        let path_str = path_text(&normalized)?;
+        let raw = request("register_font", path_str, "")?;
+        let families = if raw.trim().is_empty() {
+            font_families_from_file(&normalized)?
+        } else {
+            let parsed: Vec<String> = serde_json::from_str(&raw).map_err(|error| {
+                CommandError::new(
+                    "platform_failed",
+                    format!("invalid register_font payload: {error}"),
+                )
+            })?;
+            let mut families = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for family in parsed {
+                let trimmed = family.trim();
+                if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
+                    families.push(trimmed.to_string());
+                }
+            }
+            families
+        };
+        #[cfg(target_os = "windows")]
+        crate::overlay::register_windows_font_path(&normalized);
+        Ok(families)
+    }
+}
+
+/// Unregister a local font file previously registered with [`register_font`]
+/// for the current process so host font caches release stale file paths before
+/// deletion or replacement.
+pub fn unregister_font(path: impl AsRef<Path>) -> Result<(), PlatformError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        return Err(CommandError::new(
+            "platform_unavailable",
+            "local font unregistration is not available in the browser",
+        ));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = path.as_ref();
+        if path.as_os_str().is_empty() {
+            return Err(CommandError::new(
+                "invalid_path",
+                "font path must not be empty",
+            ));
+        }
+        let normalized = normalize_font_path(path);
+        let path_str = path_text(&normalized)?;
+        let result = request("unregister_font", path_str, "").map(|_| ());
+        #[cfg(target_os = "windows")]
+        crate::overlay::unregister_windows_font_path(&normalized);
+        result
+    }
+}
+
 /// Reveal a local file or folder in the system file manager (Finder on macOS,
 /// File Explorer on Windows, the desktop file manager on Linux).
 pub fn reveal_path(path: impl AsRef<Path>) -> Result<(), PlatformError> {
@@ -752,5 +949,196 @@ mod tests {
 
         #[cfg(not(target_os = "android"))]
         assert_eq!(external_files_dir(), None);
+    }
+
+    fn minimal_ttf_with_names(records: &[(u16, u16, u16, &str)]) -> Vec<u8> {
+        let mut string_storage = Vec::new();
+        let mut encoded_records = Vec::new();
+        for &(platform_id, encoding_id, language_id, text) in records {
+            let offset = string_storage.len() as u16;
+            let bytes: Vec<u8> = if platform_id == 3 || platform_id == 0 {
+                text.encode_utf16().flat_map(|u| u.to_be_bytes()).collect()
+            } else {
+                text.as_bytes().to_vec()
+            };
+            let length = bytes.len() as u16;
+            string_storage.extend_from_slice(&bytes);
+            encoded_records.push((platform_id, encoding_id, language_id, length, offset));
+        }
+        // Build `name` table: format(2), count(2), stringOffset(2), records(12*N), strings
+        let mut name_table = Vec::new();
+        let count = records.len() as u16;
+        let string_offset = 6 + count * 12;
+        name_table.extend_from_slice(&0u16.to_be_bytes());
+        name_table.extend_from_slice(&count.to_be_bytes());
+        name_table.extend_from_slice(&string_offset.to_be_bytes());
+        for (idx, &(platform_id, encoding_id, language_id, length, offset)) in
+            encoded_records.iter().enumerate()
+        {
+            let name_id = if idx == 0 && records.len() > 1 {
+                ttf_parser::name_id::FAMILY
+            } else {
+                ttf_parser::name_id::TYPOGRAPHIC_FAMILY
+            };
+            name_table.extend_from_slice(&platform_id.to_be_bytes());
+            name_table.extend_from_slice(&encoding_id.to_be_bytes());
+            name_table.extend_from_slice(&language_id.to_be_bytes());
+            name_table.extend_from_slice(&name_id.to_be_bytes());
+            name_table.extend_from_slice(&length.to_be_bytes());
+            name_table.extend_from_slice(&offset.to_be_bytes());
+        }
+        name_table.extend_from_slice(&string_storage);
+
+        // Minimal valid sfnt with just a `name` table (ttf-parser parses name table lazily).
+        let mut font = Vec::new();
+        font.extend_from_slice(&0x00010000u32.to_be_bytes()); // sfntVersion
+        font.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        font.extend_from_slice(&16u16.to_be_bytes()); // searchRange
+        font.extend_from_slice(&0u16.to_be_bytes()); // entrySelector
+        font.extend_from_slice(&0u16.to_be_bytes()); // rangeShift
+        // Table record for `name`
+        let table_offset = 12u32 + 16u32;
+        font.extend_from_slice(b"name");
+        font.extend_from_slice(&0u32.to_be_bytes()); // checksum
+        font.extend_from_slice(&table_offset.to_be_bytes());
+        font.extend_from_slice(&(name_table.len() as u32).to_be_bytes());
+        font.extend_from_slice(&name_table);
+        font
+    }
+
+    #[test]
+    fn font_families_from_bytes_prefers_typographic_family_and_handles_invalid() {
+        assert!(font_families_from_bytes(b"").is_empty());
+        assert!(font_families_from_bytes(b"not a font").is_empty());
+
+        let ttf = minimal_ttf_with_names(&[
+            (3, 1, 0x0409, "Legacy Family Bold"),
+            (3, 1, 0x0409, "Preferred Family"),
+        ]);
+        assert_eq!(
+            font_families_from_bytes(&ttf),
+            vec!["Preferred Family".to_string()]
+        );
+    }
+
+    #[test]
+    fn register_font_validates_path_and_calls_platform_service() {
+        let _guard = SERVICES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let missing = std::env::temp_dir().join("bern_missing_font_does_not_exist.ttf");
+        assert_eq!(register_font(&missing).unwrap_err().code, "invalid_path");
+
+        let temp = std::env::temp_dir().join(format!(
+            "bern_register_font_test_{}.ttf",
+            std::process::id()
+        ));
+        let ttf = minimal_ttf_with_names(&[(3, 1, 0x0409, "Custom Test Font")]);
+        std::fs::write(&temp, &ttf).unwrap();
+        assert_eq!(
+            font_families_from_file(&temp).unwrap(),
+            vec!["Custom Test Font".to_string()]
+        );
+
+        struct Mock {
+            received: Mutex<Option<String>>,
+            reply: Mutex<String>,
+        }
+        impl Services for Mock {
+            fn request(
+                &self,
+                operation: &str,
+                first: &str,
+                _second: &str,
+            ) -> Result<String, CommandError> {
+                match operation {
+                    "register_font" => {
+                        *self.received.lock().unwrap() = Some(first.to_string());
+                        Ok(self.reply.lock().unwrap().clone())
+                    }
+                    _ => Err(CommandError::new("platform_unavailable", "unsupported")),
+                }
+            }
+        }
+        struct Forward(Arc<Mock>);
+        impl Services for Forward {
+            fn request(&self, op: &str, first: &str, second: &str) -> Result<String, CommandError> {
+                self.0.request(op, first, second)
+            }
+        }
+        let mock = Arc::new(Mock {
+            received: Mutex::new(None),
+            reply: Mutex::new(
+                r#"["Custom Test Font","custom test font","  ","Alt Family"]"#.into(),
+            ),
+        });
+        install(Forward(Arc::clone(&mock)));
+
+        let families = register_font(&temp).unwrap();
+        assert_eq!(
+            families,
+            vec!["Custom Test Font".to_string(), "Alt Family".to_string()]
+        );
+        assert!(mock.received.lock().unwrap().is_some());
+
+        *mock.reply.lock().unwrap() = String::new();
+        assert_eq!(
+            register_font(&temp).unwrap(),
+            vec!["Custom Test Font".to_string()]
+        );
+
+        let _ = std::fs::remove_file(&temp);
+    }
+
+    #[test]
+    fn unregister_font_normalizes_existing_and_removed_paths() {
+        let _guard = SERVICES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(unregister_font("").unwrap_err().code, "invalid_path");
+
+        let temp = std::env::temp_dir().join(format!(
+            "bern_unregister_font_test_{}.ttf",
+            std::process::id()
+        ));
+        let ttf = minimal_ttf_with_names(&[(3, 1, 0x0409, "Temp Font")]);
+        std::fs::write(&temp, &ttf).unwrap();
+
+        struct Mock {
+            unregistered: Mutex<Vec<String>>,
+        }
+        impl Services for Mock {
+            fn request(
+                &self,
+                operation: &str,
+                first: &str,
+                _second: &str,
+            ) -> Result<String, CommandError> {
+                match operation {
+                    "unregister_font" => {
+                        self.unregistered.lock().unwrap().push(first.to_string());
+                        Ok(String::new())
+                    }
+                    _ => Err(CommandError::new("platform_unavailable", "unsupported")),
+                }
+            }
+        }
+        struct Forward(Arc<Mock>);
+        impl Services for Forward {
+            fn request(&self, op: &str, first: &str, second: &str) -> Result<String, CommandError> {
+                self.0.request(op, first, second)
+            }
+        }
+        let mock = Arc::new(Mock {
+            unregistered: Mutex::new(Vec::new()),
+        });
+        install(Forward(Arc::clone(&mock)));
+
+        // Unregister while the file still exists.
+        unregister_font(&temp).unwrap();
+        // Remove the file, then verify unregister_font still accepts and normalizes the same path.
+        std::fs::remove_file(&temp).unwrap();
+        unregister_font(&temp).unwrap();
+
+        let calls = mock.unregistered.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], calls[1]);
+        assert!(calls[0].ends_with(temp.file_name().unwrap().to_str().unwrap()));
     }
 }

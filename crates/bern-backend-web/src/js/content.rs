@@ -48,6 +48,7 @@ impl Generator<'_> {
                     (element.keyword("selectable") == Some("true")).then(|| "true".to_string()),
                 ),
                 ("effect", self.value_prop(element, "effect")),
+                ("fontFamily", self.value_prop(element, "font_family")),
             ])
         ));
     }

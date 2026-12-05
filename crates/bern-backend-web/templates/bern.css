@@ -81,7 +81,7 @@ body {
   height: 100%;
   background: var(--bern-surface-canvas);
   color: var(--bern-text-primary);
-  font-family: var(--bern-font);
+  font-family: var(--bern-font-family, var(--bern-font));
   font-size: calc(14px + var(--bern-text-up));
   line-height: 1.4286;
   -webkit-font-smoothing: antialiased;
@@ -1933,7 +1933,7 @@ button:disabled {
 /* The key that opens the palette, at the field's end. */
 .bern-search-palette-key {
   flex: none;
-  font: 500 calc(11px + var(--bern-text-up)) / 1 var(--bern-font);
+  font: 500 calc(11px + var(--bern-text-up)) / 1 var(--bern-font-family, var(--bern-font));
   color: var(--bern-text-secondary);
 }
 

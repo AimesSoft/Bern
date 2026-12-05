@@ -58,8 +58,12 @@ impl Generator<'_> {
                 .keyword("mark")
                 .map(|role| format!("BernColor.role({}).color", string(role)))
                 .unwrap_or_else(|| "nil".into());
+            let font_family_arg = element
+                .expr("font_family")
+                .map(|expr| format!(", fontFamily: {}", self.expr(expr)))
+                .unwrap_or_default();
             out.open(format!(
-                "BernRubyText(text: {content}, ruby: {ruby}, size: {size}, style: {}, weight: {}, bold: {bold}, color: {color}, lineHeight: {height}, lines: {lines}, mark: {mark}, lit: {{ {lit} }}, path: {{ {path} }}, clock: {{ {clock} }}, since: {{ {since} }}) {{",
+                "BernRubyText(text: {content}, ruby: {ruby}, size: {size}, style: {}, weight: {}, bold: {bold}, color: {color}, lineHeight: {height}, lines: {lines}, mark: {mark}, lit: {{ {lit} }}, path: {{ {path} }}, clock: {{ {clock} }}, since: {{ {since} }}{font_family_arg}) {{",
                 string(style), string(weight)
             ));
         }
@@ -161,70 +165,126 @@ impl Generator<'_> {
     }
 
     fn font(&self, out: &mut Out, element: &Element) {
-        // `control`: the font of the control it stands in, as a button's
-        // title has it; only a size of its own changes it.
-        if element.keyword("style") == Some("control") {
-            if let Some(size) = self.length(element, "font_size") {
-                out.line(format!(".font(.system(size: {size}))"));
+        let local_family = element.expr("font_family").map(|expr| self.expr(expr));
+        let icon_only_label = element.kind == "Label" && element.keyword("display") == Some("icon");
+        let uses_custom_font =
+            !icon_only_label && (self.app.windows.font_family.is_some() || local_family.is_some());
+        if !uses_custom_font {
+            // `control`: the font of the control it stands in, as a button's
+            // title has it; only a size of its own changes it.
+            if element.keyword("style") == Some("control") {
+                if let Some(size) = self.length(element, "font_size") {
+                    out.line(format!(".font(.system(size: {size}))"));
+                }
+                return;
+            }
+            // A text's style is the body unless it says; the application's own
+            // body, when it declares one, then applies to it too.
+            let body_declared = self
+                .app
+                .style
+                .text_weights
+                .iter()
+                .any(|entry| entry.style == "body");
+            if let Some(style) = element
+                .keyword("style")
+                .or_else(|| element.prop("font_size").map(|_| "body"))
+                .or_else(|| (element.kind == "Text" && body_declared).then_some("body"))
+            {
+                let font = match style {
+                    "large_title" => "largeTitle",
+                    "title" => "title",
+                    "title2" => "title2",
+                    "title3" => "title3",
+                    "headline" => "headline",
+                    "subheadline" => "subheadline",
+                    "callout" => "callout",
+                    "footnote" => "footnote",
+                    "caption" => "caption",
+                    "caption2" => "caption2",
+                    "code" => "system(.callout, design: .monospaced)",
+                    _ => "body",
+                };
+                let design = if style == "code" {
+                    ", design: .monospaced"
+                } else {
+                    ""
+                };
+                // The weight the application gives the style, if any.
+                match self
+                    .app
+                    .style
+                    .text_weights
+                    .iter()
+                    .find(|entry| entry.style == style)
+                {
+                    Some(entry) => match self
+                        .length(element, "font_size")
+                        .or_else(|| self.style_size(entry).map(double))
+                    {
+                        Some(size) => out.line(format!(
+                            ".font(.system(size: {}, weight: .{}{design}))",
+                            size, entry.weight
+                        )),
+                        None => out.line(format!(".font(.{font}.weight(.{}))", entry.weight)),
+                    },
+                    None => match self.length(element, "font_size") {
+                        Some(size) => out.line(format!(".font(.system(size: {size}{design}))")),
+                        None => out.line(format!(".font(.{font})")),
+                    },
+                }
             }
             return;
         }
-        // A text's style is the body unless it says; the application's own
-        // body, when it declares one, then applies to it too.
+
+        // Custom font family is active (from `WindowSet(font_family:)` or `Text(font_family:)`).
+        if element.keyword("style") == Some("control") {
+            let mut args = vec!["style: \"control\"".to_string()];
+            if let Some(size) = self.length(element, "font_size") {
+                args.push(format!("size: {size}"));
+            }
+            if let Some(family) = local_family {
+                args.push(format!("family: {family}"));
+            }
+            out.line(format!(".bernFont({})", args.join(", ")));
+            return;
+        }
         let body_declared = self
             .app
             .style
             .text_weights
             .iter()
             .any(|entry| entry.style == "body");
-        if let Some(style) = element
+        let style = element
             .keyword("style")
             .or_else(|| element.prop("font_size").map(|_| "body"))
-            .or_else(|| (element.kind == "Text" && body_declared).then_some("body"))
-        {
-            let font = match style {
-                "large_title" => "largeTitle",
-                "title" => "title",
-                "title2" => "title2",
-                "title3" => "title3",
-                "headline" => "headline",
-                "subheadline" => "subheadline",
-                "callout" => "callout",
-                "footnote" => "footnote",
-                "caption" => "caption",
-                "caption2" => "caption2",
-                "code" => "system(.callout, design: .monospaced)",
-                _ => "body",
-            };
-            let design = if style == "code" {
-                ", design: .monospaced"
-            } else {
-                ""
-            };
-            // The weight the application gives the style, if any.
-            match self
+            .or_else(|| (element.kind == "Text" && body_declared).then_some("body"));
+        let mut args = Vec::new();
+        if let Some(style) = style {
+            args.push(format!("style: {}", string(style)));
+            let entry = self
                 .app
                 .style
                 .text_weights
                 .iter()
-                .find(|entry| entry.style == style)
+                .find(|entry| entry.style == style);
+            if let Some(size) = self
+                .length(element, "font_size")
+                .or_else(|| entry.and_then(|e| self.style_size(e).map(double)))
             {
-                Some(entry) => match self
-                    .length(element, "font_size")
-                    .or_else(|| self.style_size(entry).map(double))
-                {
-                    Some(size) => out.line(format!(
-                        ".font(.system(size: {}, weight: .{}{design}))",
-                        size, entry.weight
-                    )),
-                    None => out.line(format!(".font(.{font}.weight(.{}))", entry.weight)),
-                },
-                None => match self.length(element, "font_size") {
-                    Some(size) => out.line(format!(".font(.system(size: {size}{design}))")),
-                    None => out.line(format!(".font(.{font})")),
-                },
+                args.push(format!("size: {size}"));
+            }
+            if let Some(entry) = entry {
+                args.push(format!("weight: .{}", entry.weight));
+            }
+            if style == "code" {
+                args.push("monospaced: true".into());
             }
         }
+        if let Some(family) = local_family {
+            args.push(format!("family: {family}"));
+        }
+        out.line(format!(".bernFont({})", args.join(", ")));
     }
 
     pub(super) fn label_view(&self, out: &mut Out, element: &Element) {

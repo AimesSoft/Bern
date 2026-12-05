@@ -82,9 +82,23 @@ impl Generator<'_> {
             self.style("Sidebar", sidebar)
         ));
         out.line(format!("detail_style: {},", self.style("Detail", detail)));
+        let persist_width =
+            sidebar.keyword("persist_width") == Some("true") && sidebar.prop("width").is_none();
         out.line(format!(
             "collapsed: {},",
             some(self.field(sidebar, "collapsed"))
+        ));
+        out.line(format!("persist_width: {persist_width},"));
+        out.line(format!(
+            "persist_key: {},",
+            if persist_width {
+                format!(
+                    "Some({}.to_string())",
+                    string(sidebar.id.as_deref().unwrap_or("sidebar"))
+                )
+            } else {
+                "None".to_string()
+            }
         ));
         out.close("},");
         out.indent += 1;

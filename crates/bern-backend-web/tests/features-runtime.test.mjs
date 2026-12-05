@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 // Evaluate the actual runtime in a small DOM fixture. These tests exercise
 // reactive effects and lifetimes without starting a browser or a WASM app.
-function runtime(search = "") {
+function runtime(search = "", { localStorage } = {}) {
   class Element {
     constructor(tag, nodeType = 1) {
       this.tagName = tag;
@@ -228,6 +228,7 @@ function runtime(search = "") {
     clearTimeout(id) { if (timers[id - 1]) timers[id - 1].cancelled = true; },
     queueMicrotask: (callback) => microtasks.push(callback),
     reportError(error) { throw error; },
+    ...(localStorage !== undefined ? { localStorage } : {}),
   };
   const context = vm.createContext(globals);
   for (const [name, extra] of [["bern", ["chooseLanguage", "host", "media"]], ["features", ["transitionFrom"]]]) {
@@ -1157,6 +1158,82 @@ test("a sidebar of no declared width drags and steps between 200 and 320", () =>
   const css = readFileSync(new URL("../templates/bern.css", import.meta.url), "utf8");
   assert.match(css, /\.bern-split-handle \{[^}]*cursor:\s*col-resize/);
   assert.match(css, /\.bern-split-handle:focus-visible::after \{[^}]*background:\s*var\(--bern-focus-indicator\)/);
+});
+
+test("Sidebar(persist_width: true) saves and restores dragged width via localStorage safely", () => {
+  const bag = new Map();
+  const storage = {
+    getItem: (k) => (bag.has(k) ? bag.get(k) : null),
+    setItem: (k, v) => { bag.set(k, String(v)); },
+  };
+  {
+    const { B, F, Element } = runtime("", { localStorage: storage });
+    const root = new Element("root");
+    F.SplitView(
+      root,
+      { win: "main" },
+      { selection: B.cell(0), titled: () => false, persistWidth: true, persistKey: "nav" },
+      () => {},
+      () => {},
+    );
+    const [sidebar, handle] = root.childNodes[0].children;
+    assert.equal(sidebar.style["--bern-sidebar-width"], "232px");
+    handle.dispatch("pointerdown", { button: 0, clientX: 232, pointerId: 1 });
+    handle.dispatch("pointermove", { clientX: 280 });
+    handle.dispatch("lostpointercapture");
+    assert.equal(sidebar.style["--bern-sidebar-width"], "280px");
+    assert.equal(bag.get("bern.sidebarWidth.main.nav"), "280");
+    handle.dispatch("keydown", { key: "ArrowRight" });
+    assert.equal(bag.get("bern.sidebarWidth.main.nav"), "290");
+  }
+  // Remount restores saved width and clamps out-of-range values.
+  {
+    const { B, F, Element } = runtime("", { localStorage: storage });
+    const root = new Element("root");
+    F.SplitView(
+      root,
+      { win: "main" },
+      { selection: B.cell(0), titled: () => false, persistWidth: true, persistKey: "nav" },
+      () => {},
+      () => {},
+    );
+    assert.equal(root.childNodes[0].children[0].style["--bern-sidebar-width"], "290px");
+  }
+  bag.set("bern.sidebarWidth.main.nav", "999");
+  {
+    const { B, F, Element } = runtime("", { localStorage: storage });
+    const root = new Element("root");
+    F.SplitView(
+      root,
+      { win: "main" },
+      { selection: B.cell(0), titled: () => false, persistWidth: true, persistKey: "nav" },
+      () => {},
+      () => {},
+    );
+    assert.equal(root.childNodes[0].children[0].style["--bern-sidebar-width"], "320px");
+  }
+  // Private browsing / throwing localStorage degrades safely without throwing.
+  const brokenStorage = {
+    getItem() { throw new Error("SecurityError"); },
+    setItem() { throw new Error("QuotaExceededError"); },
+  };
+  {
+    const { B, F, Element } = runtime("", { localStorage: brokenStorage });
+    const root = new Element("root");
+    F.SplitView(
+      root,
+      { win: "main" },
+      { selection: B.cell(0), titled: () => false, persistWidth: true, persistKey: "nav" },
+      () => {},
+      () => {},
+    );
+    const [sidebar, handle] = root.childNodes[0].children;
+    assert.equal(sidebar.style["--bern-sidebar-width"], "232px");
+    handle.dispatch("pointerdown", { button: 0, clientX: 232, pointerId: 1 });
+    handle.dispatch("pointermove", { clientX: 260 });
+    handle.dispatch("lostpointercapture");
+    assert.equal(sidebar.style["--bern-sidebar-width"], "260px");
+  }
 });
 
 test("the sidebar button hides the whole sidebar and shows it again from the page header", () => {

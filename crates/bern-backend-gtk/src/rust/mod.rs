@@ -270,6 +270,7 @@ impl<'a> Generator<'a> {
             && windows.appearance.is_none()
             && windows.palette.is_none()
             && windows.icon.is_none()
+            && windows.font_family.is_none()
         {
             out.line("theme: None,");
             return;
@@ -371,6 +372,15 @@ impl<'a> Generator<'a> {
             )
         ));
         out.line(format!("icons: &[{}],", icons.join(", ")));
+        out.line(format!(
+            "font_family: {},",
+            some(
+                windows
+                    .font_family
+                    .as_ref()
+                    .map(|expr| format!("|c: &b::Ctx| {}", self.expr(expr)))
+            )
+        ));
         out.close("}),");
     }
 

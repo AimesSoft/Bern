@@ -272,6 +272,8 @@ thread_local! {
     static CUSTOM_PALETTE: RefCell<std::collections::BTreeMap<String, Pair>> = const { RefCell::new(std::collections::BTreeMap::new()) };
     static ACCENT: RefCell<Option<Pair>> = const { RefCell::new(None) };
     static ACCENT_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
+    static FONT_FAMILY: RefCell<String> = const { RefCell::new(String::new()) };
+    static FONT_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
 }
 
 fn luminance((r, g, b): (u8, u8, u8)) -> f64 {
@@ -432,6 +434,86 @@ pub(crate) fn set_appearance(name: &str) {
     let manager = adw::StyleManager::default();
     if manager.color_scheme() != scheme {
         manager.set_color_scheme(scheme);
+    }
+}
+
+fn css_escape_font_family(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn font_family_sheet(family: &str) -> String {
+    let trimmed = family.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let escaped = css_escape_font_family(trimmed);
+    format!(
+        "window.bern-custom-font {{ font-family: '{escaped}'; }}\n\
+         window.bern-custom-font .monospace, window.bern-custom-font .bern-text-code {{ font-family: monospace; }}\n"
+    )
+}
+
+/// Apply or clear the window-wide font family (`WindowSet(font_family:)`).
+/// Empty string restores the platform default with no active CSS rules.
+pub(crate) fn set_font_family(name: &str) {
+    let trimmed = name.trim();
+    let changed = FONT_FAMILY.with(|current| {
+        let mut current = current.borrow_mut();
+        if current.as_str() == trimmed {
+            false
+        } else {
+            current.clear();
+            current.push_str(trimmed);
+            true
+        }
+    });
+    if changed {
+        let css = font_family_sheet(trimmed);
+        FONT_CSS.with(|provider| {
+            let mut provider = provider.borrow_mut();
+            if css.is_empty() {
+                if let Some(existing) = provider.as_ref() {
+                    existing.load_from_string("");
+                }
+            } else {
+                let target = provider.get_or_insert_with(|| {
+                    let provider = gtk::CssProvider::new();
+                    if let Some(display) = gtk::gdk::Display::default() {
+                        gtk::style_context_add_provider_for_display(
+                            &display,
+                            &provider,
+                            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION - 2,
+                        );
+                    }
+                    provider
+                });
+                target.load_from_string(&css);
+            }
+        });
+    }
+    let active = !trimmed.is_empty();
+    for toplevel in gtk::Window::list_toplevels() {
+        if let Ok(window) = toplevel.downcast::<gtk::Window>() {
+            if window.has_css_class("bern-overlay") {
+                continue;
+            }
+            if active {
+                window.add_css_class("bern-custom-font");
+            } else {
+                window.remove_css_class("bern-custom-font");
+            }
+        }
     }
 }
 

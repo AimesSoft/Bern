@@ -49,6 +49,13 @@ impl Generator<'_> {
                     "effect",
                     element.expr("effect").map(|effect| self.getter(effect))
                 ),
+                (
+                    "fontFamily",
+                    element.expr("font_family").map(|value| format!(
+                        "[](Ctx const& c) {{ return R::Plain({}); }}",
+                        self.expr(value)
+                    ))
+                ),
             ])
         ));
     }

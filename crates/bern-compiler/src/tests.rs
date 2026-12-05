@@ -4986,6 +4986,91 @@ fn runtime_palette_requires_text_and_is_optional() {
     );
 }
 
+#[test]
+fn window_set_font_family_accepts_static_and_dynamic_text() {
+    let plain = wrap("Spacer");
+    assert!(
+        compile_ui(&plain)
+            .unwrap()
+            .app
+            .windows
+            .font_family
+            .is_none()
+    );
+    let source = |value: &str| {
+        plain.replace(
+            "WindowSet(handle: AppWindows, primary: main)",
+            &format!("WindowSet(handle: AppWindows, primary: main, font_family: {value})"),
+        )
+    };
+    let static_compiled = compile_ui(&source("\"Source Han Sans\"")).unwrap();
+    assert_eq!(
+        static_compiled.app.windows.font_family.as_ref().unwrap().ty,
+        Type::Text
+    );
+    let dynamic_compiled = compile_ui(&source("app.title")).unwrap();
+    assert_eq!(
+        dynamic_compiled
+            .app
+            .windows
+            .font_family
+            .as_ref()
+            .unwrap()
+            .ty,
+        Type::Text
+    );
+    let title_field = dynamic_compiled
+        .app
+        .protocol
+        .state
+        .iter()
+        .position(|f| f.name == "title")
+        .unwrap();
+    assert!(
+        dynamic_compiled
+            .app
+            .window_engine_fields("main")
+            .contains(&title_field)
+    );
+    assert!(compile_ui(&source("app.mode")).is_err());
+}
+
+#[test]
+fn text_font_family_accepts_static_and_dynamic_text() {
+    let static_ok = compile_ui(&wrap(
+        r#"Text(content: tr! { "en" => "Hello", "ja" => "こんにちは" }, font_family: "Noto Serif")"#,
+    ))
+    .unwrap();
+    let page = static_ok.app.component("page").unwrap();
+    let ir::Node::Element(el) = &page.body else {
+        panic!("expected Text element");
+    };
+    assert_eq!(el.expr("font_family").unwrap().ty, Type::Text);
+
+    let dynamic_ok = compile_ui(&wrap(
+        r#"Text(content: tr! { "en" => "Hello", "ja" => "こんにちは" }, font_family: if draft.on { app.title } else { "" })"#,
+    ))
+    .unwrap();
+    let title_field = dynamic_ok
+        .app
+        .protocol
+        .state
+        .iter()
+        .position(|f| f.name == "title")
+        .unwrap();
+    assert!(
+        dynamic_ok
+            .app
+            .window_engine_fields("main")
+            .contains(&title_field)
+    );
+
+    let bad = compile_ui(&wrap(
+        r#"Text(content: tr! { "en" => "Hello", "ja" => "こんにちは" }, font_family: app.mode)"#,
+    ));
+    assert!(bad.is_err());
+}
+
 /// `wrap`'s project with a `MenuBar` of `menus` in the window set, whose
 /// root reads the main window's `Draft`.
 fn with_menu_bar(body: &str, menus: &str) -> String {
@@ -6321,6 +6406,59 @@ fn menu_item_checked_popover_shape_opacity_saturation_color_and_sidebar_collapse
         errs(r#"Label(title: tr! { "en" => "X", "ja" => "X" }, icon: "star", color: not_a_role)"#)
             .contains("color")
     );
+}
+
+#[test]
+fn sidebar_persist_width_flag_checks_and_lowers() {
+    let valid = wrap(
+        r#"SplitView {
+            Sidebar(id: nav, selection: draft.mode, persist_width: true) {
+                SidebarItem(value: Mode::Fast, label: tr! { "en" => "Fast", "ja" => "速い" })
+            }
+            Detail { Spacer }
+        }"#,
+    );
+    let compiled = compile_ui(&valid).unwrap_or_else(|e| panic!("{e:?}"));
+    let page = compiled.app.component("page").expect("page component");
+    let ir::Node::Element(split) = &page.body else {
+        panic!("expected SplitView root");
+    };
+    let sidebar = split
+        .children
+        .iter()
+        .find_map(|n| match n {
+            ir::Node::Element(el) if el.kind == "Sidebar" => Some(el),
+            _ => None,
+        })
+        .expect("Sidebar child");
+    assert_eq!(sidebar.keyword("persist_width"), Some("true"));
+
+    let with_width = wrap(
+        r#"SplitView {
+            Sidebar(selection: draft.mode, width: 240, persist_width: true) {
+                SidebarItem(value: Mode::Fast, label: tr! { "en" => "Fast", "ja" => "速い" })
+            }
+            Detail { Spacer }
+        }"#,
+    );
+    compile_ui(&with_width).unwrap_or_else(|e| panic!("{e:?}"));
+
+    let bad = compile_ui(&wrap(
+        r#"SplitView {
+            Sidebar(selection: draft.mode, persist_width: draft.on) {
+                SidebarItem(value: Mode::Fast, label: tr! { "en" => "Fast", "ja" => "速い" })
+            }
+            Detail { Spacer }
+        }"#,
+    ))
+    .err()
+    .expect("expected non-literal persist_width to fail");
+    let msg = bad
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(msg.contains("true") && msg.contains("false"), "{msg}");
 }
 
 #[test]
