@@ -31,9 +31,9 @@ impl Host for Overlays {
         glib::MainContext::default().invoke(move || lit(&id, &overlay));
     }
 
-    fn color(&self, id: &str, overlay: &Overlay, _style: TextStyle) {
+    fn color(&self, id: &str, overlay: &Overlay, style: TextStyle) {
         let (id, overlay) = (id.to_string(), overlay.clone());
-        glib::MainContext::default().invoke(move || color(&id, &overlay));
+        glib::MainContext::default().invoke(move || color(&id, &overlay, &style));
     }
 
     fn hide(&self, id: &str) {
@@ -199,13 +199,16 @@ fn input_region(window: &gtk::Window, bar: &gtk::Box) {
     surface.set_input_region(Some(&region));
 }
 
-fn apply_attributes(label: &gtk::Label, line: &Line) {
+fn apply_attributes(label: &gtk::Label, line: &Line, font_family: Option<&str>) {
     let attributes = gtk::pango::AttrList::new();
     attributes.insert(gtk::pango::AttrSize::new_size_absolute(
         (line.size * gtk::pango::SCALE as f64) as i32,
     ));
     if line.bold {
         attributes.insert(gtk::pango::AttrInt::new_weight(gtk::pango::Weight::Bold));
+    }
+    if let Some(family) = font_family.map(str::trim).filter(|s| !s.is_empty()) {
+        attributes.insert(gtk::pango::AttrString::new_family(family));
     }
     let [r, g, b, a] = line.color;
     let wide = |c: u8| c as u16 * 257;
@@ -218,9 +221,9 @@ fn apply_attributes(label: &gtk::Label, line: &Line) {
     label.set_attributes(Some(&attributes));
 }
 
-fn label(line: &Line) -> gtk::Label {
+fn label(line: &Line, style: &TextStyle) -> gtk::Label {
     let label = gtk::Label::new(Some(&line.text));
-    apply_attributes(&label, line);
+    apply_attributes(&label, line, style.font_family.as_deref());
     label
 }
 
@@ -244,16 +247,16 @@ fn lit(id: &str, overlay: &Overlay) {
 }
 
 /// Only line colors (and optionally lit timing) changed: update labels in place without rebuilding buttons.
-fn color(id: &str, overlay: &Overlay) {
+fn color(id: &str, overlay: &Overlay, style: &TextStyle) {
     let Parts { lines, .. } = parts(id);
     let mut child = lines.first_child();
     for line in overlay.lines.iter().filter(|line| !line.text.is_empty()) {
         let Some(widget) = child else { break };
         if let Some(shown) = widget.downcast_ref::<RubyLine>() {
-            shown.update(line);
+            shown.update_styled(line, style.font_family.as_deref());
         } else if let Some(shown) = widget.downcast_ref::<crate::lit::Lit>() {
             if let Some(text) = shown.label() {
-                apply_attributes(&text, line);
+                apply_attributes(&text, line, style.font_family.as_deref());
             }
             if let Some(route) = &line.route {
                 shown.follow(route.clone());
@@ -261,7 +264,7 @@ fn color(id: &str, overlay: &Overlay) {
                 shown.set(value);
             }
         } else if let Some(text) = widget.downcast_ref::<gtk::Label>() {
-            apply_attributes(text, line);
+            apply_attributes(text, line, style.font_family.as_deref());
         }
         child = widget.next_sibling();
     }
@@ -282,9 +285,9 @@ fn show(id: &str, overlay: &Overlay, style: TextStyle) {
         lines.remove(&child);
     }
     for line in overlay.lines.iter().filter(|line| !line.text.is_empty()) {
-        let text = label(line);
+        let text = label(line, &style);
         if !line.ruby_spans().is_empty() {
-            lines.append(&RubyLine::new(line, &text));
+            lines.append(&RubyLine::new(line, &text, style.font_family.as_deref()));
         } else if line.lights() {
             let shown = crate::lit::Lit::new(&text, &text, line.lit.unwrap_or(0.0));
             if let Some(route) = &line.route {
@@ -340,6 +343,7 @@ mod ruby_imp {
         pub line: RefCell<Option<Line>>,
         pub label: RefCell<Option<gtk::Label>>,
         pub spans: RefCell<Vec<(usize, usize, String)>>,
+        pub font_family: RefCell<Option<String>>,
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         pub band: Cell<i32>,
     }
@@ -457,6 +461,9 @@ mod ruby_imp {
                 let available = (right - left).abs().max(1.0);
                 let ruby = widget.create_pango_layout(Some(reading));
                 let mut font = layout.font_description().unwrap_or_default();
+                if let Some(family) = self.font_family.borrow().as_deref() {
+                    font.set_family(family);
+                }
                 font.set_absolute_size(line.size * 0.45 * gtk::pango::SCALE as f64);
                 if line.bold {
                     font.set_weight(gtk::pango::Weight::Bold);
@@ -500,20 +507,37 @@ glib::wrapper! {
 }
 
 impl RubyLine {
-    fn new(line: &Line, label: &gtk::Label) -> Self {
+    fn new(line: &Line, label: &gtk::Label, font_family: Option<&str>) -> Self {
         let widget: Self = glib::Object::new();
         label.set_parent(&widget);
         widget.imp().label.replace(Some(label.clone()));
         widget.imp().band.set((line.size * 0.7).ceil() as i32);
         widget.imp().spans.replace(line.ruby_spans());
+        widget.imp().font_family.replace(
+            font_family
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        );
         widget.update(line);
         widget
     }
 
+    fn update_styled(&self, line: &Line, font_family: Option<&str>) {
+        self.imp().font_family.replace(
+            font_family
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        );
+        self.update(line);
+    }
+
     fn update(&self, line: &Line) {
         self.imp().line.replace(Some(line.clone()));
+        let font_family = self.imp().font_family.borrow().clone();
         if let Some(label) = self.imp().label.borrow().as_ref() {
-            apply_attributes(label, line);
+            apply_attributes(label, line, font_family.as_deref());
         }
         let moving = line.route.as_ref().is_some_and(|route| route.moving());
         let mut tick = self.imp().tick.borrow_mut();

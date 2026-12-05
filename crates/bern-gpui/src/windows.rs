@@ -726,6 +726,11 @@ impl Render for WindowView {
             .borrow()
             .as_ref()
             .map(|pending| close_dialog_overlay(&ctx, self.def, &self.win, pending));
+        let global_font = def
+            .font_family
+            .map(|f| f(&ctx))
+            .map(|f| f.trim().to_string())
+            .filter(|f| !f.is_empty());
         let root = div()
             .id("bern-window")
             .relative()
@@ -738,6 +743,7 @@ impl Render for WindowView {
                 false => root.bg(canvas),
             })
             .text_color(ctx.color("text.primary"))
+            .when_some(global_font, |root, family| root.font_family(family))
             .on_key_down({
                 let win = Rc::clone(&self.win);
                 let def = self.def;

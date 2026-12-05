@@ -1,9 +1,62 @@
 //! Host platform services for GPUI (`bern::platform`): text & PNG clipboard,
 //! system font enumeration, URL launching, and file open/reveal.
 
-use bern_ffi::platform::{SystemFont, decode_base64, encode_base64, is_loopback_http_url};
+use bern_ffi::platform::{
+    SystemFont, decode_base64, encode_base64, font_families_from_bytes, is_loopback_http_url,
+};
 use bern_ffi::protocol::CommandError;
+use std::borrow::Cow;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+static TEXT_SYSTEM: OnceLock<Arc<gpui::TextSystem>> = OnceLock::new();
+
+pub(crate) fn install_text_system(text_system: Arc<gpui::TextSystem>) {
+    let _ = TEXT_SYSTEM.set(text_system);
+}
+
+fn register_font(path: &str) -> Result<String, CommandError> {
+    let bytes = std::fs::read(path).map_err(|error| {
+        let code = if error.kind() == std::io::ErrorKind::NotFound {
+            "invalid_path"
+        } else {
+            "platform_failed"
+        };
+        CommandError::new(code, format!("failed to read font file: {error}"))
+    })?;
+    let families = font_families_from_bytes(&bytes);
+    if families.is_empty() {
+        return Err(CommandError::new(
+            "invalid_font",
+            "no valid font family found in file",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    imp::register_coretext_font(path);
+    if let Some(text_system) = TEXT_SYSTEM.get() {
+        text_system
+            .add_fonts(vec![Cow::Owned(bytes)])
+            .map_err(|error| CommandError::new("platform_failed", error.to_string()))?;
+        crate::host::redraw();
+    }
+    serde_json::to_string(&families)
+        .map_err(|error| CommandError::new("platform_failed", error.to_string()))
+}
+
+fn unregister_font(path: &str) -> Result<(), CommandError> {
+    if path.is_empty() {
+        return Err(CommandError::new(
+            "invalid_path",
+            "font path must not be empty",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    imp::unregister_coretext_font(path);
+    if TEXT_SYSTEM.get().is_some() {
+        crate::host::redraw();
+    }
+    Ok(())
+}
 
 pub(crate) struct Services;
 
@@ -40,6 +93,8 @@ impl bern_ffi::platform::Services for Services {
                 serde_json::to_string(&fonts)
                     .map_err(|error| CommandError::new("platform_failed", error.to_string()))
             }
+            "register_font" => register_font(first),
+            "unregister_font" => unregister_font(first).map(|()| String::new()),
             "open_path" => open_path(first).map(|()| String::new()),
             "reveal_path" => reveal_path(first).map(|()| String::new()),
             _ => Err(CommandError::new(
@@ -75,6 +130,16 @@ mod imp {
             descriptor: *const c_void,
             attribute: *const c_void,
         ) -> *const c_void;
+        fn CTFontManagerRegisterFontsForURL(
+            font_url: *const c_void,
+            scope: u32,
+            error: *mut *const c_void,
+        ) -> u8;
+        fn CTFontManagerUnregisterFontsForURL(
+            font_url: *const c_void,
+            scope: u32,
+            error: *mut *const c_void,
+        ) -> u8;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -293,6 +358,42 @@ mod imp {
         let urls = NSArray::from_retained_slice(&[url]);
         NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&urls);
         Ok(())
+    }
+
+    pub(super) fn register_coretext_font(path: &str) {
+        const K_CT_FONT_MANAGER_SCOPE_PROCESS: u32 = 1;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let cf_url = objc2::rc::Retained::as_ptr(&url).cast::<c_void>();
+        let mut cf_err: *const c_void = std::ptr::null();
+        // SAFETY: `cf_url` is a valid toll-free bridged `CFURLRef`; error is released if non-null.
+        unsafe {
+            let _ = CTFontManagerRegisterFontsForURL(
+                cf_url,
+                K_CT_FONT_MANAGER_SCOPE_PROCESS,
+                &mut cf_err,
+            );
+            if !cf_err.is_null() {
+                CFRelease(cf_err);
+            }
+        }
+    }
+
+    pub(super) fn unregister_coretext_font(path: &str) {
+        const K_CT_FONT_MANAGER_SCOPE_PROCESS: u32 = 1;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let cf_url = objc2::rc::Retained::as_ptr(&url).cast::<c_void>();
+        let mut cf_err: *const c_void = std::ptr::null();
+        // SAFETY: `cf_url` is a valid toll-free bridged `CFURLRef`; error is released if non-null.
+        unsafe {
+            let _ = CTFontManagerUnregisterFontsForURL(
+                cf_url,
+                K_CT_FONT_MANAGER_SCOPE_PROCESS,
+                &mut cf_err,
+            );
+            if !cf_err.is_null() {
+                CFRelease(cf_err);
+            }
+        }
     }
 }
 
@@ -703,5 +804,23 @@ mod tests {
             assert!(services.request("can_open_local_http", bad, "").is_err());
             assert!(services.request("open_local_http", bad, "").is_err());
         }
+    }
+
+    #[test]
+    fn unregister_font_rejects_empty_and_accepts_non_empty_path() {
+        let services = Services;
+        assert_eq!(
+            services
+                .request("unregister_font", "", "")
+                .unwrap_err()
+                .code,
+            "invalid_path"
+        );
+        assert_eq!(
+            services
+                .request("unregister_font", "/tmp/bern_nonexistent_font.ttf", "")
+                .unwrap(),
+            ""
+        );
     }
 }

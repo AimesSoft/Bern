@@ -6,6 +6,7 @@
 
 #include <audiosessiontypes.h>
 #include <d3d11_4.h>
+#include <dwrite_3.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfmediaengine.h>
@@ -1324,6 +1325,201 @@ static std::optional<std::string> EnumerateSystemFontsJson() {
     return json;
 }
 
+struct RegisteredCustomFont {
+    std::wstring pathKey;
+    std::vector<std::pair<std::wstring, std::wstring>> mappings;
+};
+
+static std::mutex customFontLock;
+static std::vector<RegisteredCustomFont> registeredCustomFonts;
+static std::unordered_map<std::wstring, std::wstring> customFontSources;
+
+static void RebuildCustomFontSourcesLocked() {
+    customFontSources.clear();
+    for (auto const& entry : registeredCustomFonts) {
+        for (auto const& [key, source] : entry.mappings) {
+            if (!key.empty()) customFontSources[key] = source;
+        }
+    }
+}
+
+static std::wstring LowercaseWide(std::wstring_view input) {
+    std::wstring out;
+    out.reserve(input.size());
+    for (wchar_t ch : input) out.push_back(static_cast<wchar_t>(std::towlower(ch)));
+    return out;
+}
+
+static std::wstring TrimWide(std::wstring_view input) {
+    while (!input.empty() && std::iswspace(input.front())) input.remove_prefix(1);
+    while (!input.empty() && std::iswspace(input.back())) input.remove_suffix(1);
+    return std::wstring(input);
+}
+
+static std::wstring NormalizeFontFilePath(std::wstring const& raw) {
+    if (raw.empty()) return {};
+    DWORD needed = GetFullPathNameW(raw.c_str(), 0, nullptr, nullptr);
+    std::wstring path = raw;
+    if (needed > 0) {
+        std::wstring buf(needed, L'\0');
+        DWORD written = GetFullPathNameW(raw.c_str(), needed, buf.data(), nullptr);
+        if (written > 0 && written < needed) {
+            buf.resize(written);
+            path = std::move(buf);
+        }
+    }
+    if (path.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+        path = L"\\\\" + path.substr(8);
+    } else if (path.rfind(L"\\\\?\\", 0) == 0) {
+        path = path.substr(4);
+    }
+    return path;
+}
+
+winrt::hstring ResolveFontSource(winrt::hstring const& name) {
+    std::wstring trimmed = TrimWide(std::wstring_view(name));
+    if (trimmed.empty()) return winrt::hstring();
+    std::wstring key = LowercaseWide(trimmed);
+    std::lock_guard guard(customFontLock);
+    if (auto it = customFontSources.find(key); it != customFontSources.end()) {
+        return winrt::hstring(it->second);
+    }
+    return winrt::hstring(trimmed);
+}
+
+static std::optional<std::string> RegisterFontFileJson(std::wstring const& rawPath) {
+    std::wstring path = NormalizeFontFilePath(rawPath);
+    if (path.empty()) return std::nullopt;
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return std::nullopt;
+    }
+    winrt::com_ptr<IDWriteFactory5> factory5;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),
+            reinterpret_cast<IUnknown**>(factory5.put())))
+        || !factory5) {
+        return std::nullopt;
+    }
+    winrt::com_ptr<IDWriteFontFile> fontFile;
+    if (FAILED(factory5->CreateFontFileReference(path.c_str(), nullptr, fontFile.put())) || !fontFile) {
+        return std::nullopt;
+    }
+    winrt::com_ptr<IDWriteFontSetBuilder1> builder;
+    if (FAILED(factory5->CreateFontSetBuilder(builder.put())) || !builder) {
+        return std::nullopt;
+    }
+    if (FAILED(builder->AddFontFile(fontFile.get()))) {
+        return std::nullopt;
+    }
+    winrt::com_ptr<IDWriteFontSet> fontSet;
+    if (FAILED(builder->CreateFontSet(fontSet.put())) || !fontSet) {
+        return std::nullopt;
+    }
+
+    auto readStrings = [](IDWriteLocalizedStrings* strings, std::wstring& primary, std::vector<std::wstring>& allNames) {
+        primary.clear();
+        allNames.clear();
+        if (!strings) return;
+        uint32_t count = strings->GetCount();
+        if (count == 0) return;
+        uint32_t preferredIndex = 0;
+        BOOL exists = FALSE;
+        if (FAILED(strings->FindLocaleName(L"en-us", &preferredIndex, &exists)) || !exists) {
+            preferredIndex = 0;
+        }
+        auto readAt = [&](uint32_t idx) -> std::wstring {
+            uint32_t len = 0;
+            if (FAILED(strings->GetStringLength(idx, &len)) || len == 0) return {};
+            std::wstring value(len + 1, L'\0');
+            if (FAILED(strings->GetString(idx, value.data(), len + 1))) return {};
+            value.resize(len);
+            return TrimWide(value);
+        };
+        primary = readAt(preferredIndex);
+        for (uint32_t i = 0; i < count; ++i) {
+            auto value = readAt(i);
+            if (!value.empty()) {
+                if (primary.empty()) primary = value;
+                allNames.push_back(std::move(value));
+            }
+        }
+    };
+
+    uint32_t faceCount = fontSet->GetFontCount();
+    std::vector<std::wstring> families;
+    std::unordered_set<std::wstring> seen;
+    std::vector<std::pair<std::wstring, std::wstring>> mappings;
+    for (uint32_t i = 0; i < faceCount; ++i) {
+        std::wstring preferredPrimary;
+        std::vector<std::wstring> preferredAll;
+        BOOL prefExists = FALSE;
+        winrt::com_ptr<IDWriteLocalizedStrings> prefStrings;
+        if (SUCCEEDED(fontSet->GetPropertyValues(i, DWRITE_FONT_PROPERTY_ID_PREFERRED_FAMILY_NAME, &prefExists, prefStrings.put()))
+            && prefExists && prefStrings) {
+            readStrings(prefStrings.get(), preferredPrimary, preferredAll);
+        }
+
+        std::wstring win32Primary;
+        std::vector<std::wstring> win32All;
+        BOOL win32Exists = FALSE;
+        winrt::com_ptr<IDWriteLocalizedStrings> win32Strings;
+        if (SUCCEEDED(fontSet->GetPropertyValues(i, DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, &win32Exists, win32Strings.put()))
+            && win32Exists && win32Strings) {
+            readStrings(win32Strings.get(), win32Primary, win32All);
+        }
+
+        std::wstring primary = !preferredPrimary.empty() ? preferredPrimary : win32Primary;
+        if (primary.empty()) continue;
+
+        std::wstring source = path + L"#" + primary;
+        std::wstring primaryKey = LowercaseWide(primary);
+        if (seen.insert(primaryKey).second) {
+            families.push_back(primary);
+        }
+        mappings.emplace_back(primaryKey, source);
+        for (auto const& alias : preferredAll) {
+            mappings.emplace_back(LowercaseWide(alias), source);
+        }
+        for (auto const& alias : win32All) {
+            mappings.emplace_back(LowercaseWide(alias), source);
+        }
+    }
+    if (families.empty()) return std::nullopt;
+
+    {
+        std::wstring pathKey = LowercaseWide(path);
+        std::lock_guard guard(customFontLock);
+        std::erase_if(registeredCustomFonts, [&](RegisteredCustomFont const& entry) {
+            return entry.pathKey == pathKey;
+        });
+        registeredCustomFonts.push_back(RegisteredCustomFont{
+            std::move(pathKey),
+            std::move(mappings),
+        });
+        RebuildCustomFontSourcesLocked();
+    }
+
+    std::string json = "[";
+    for (size_t i = 0; i < families.size(); ++i) {
+        if (i > 0) json.push_back(',');
+        AppendJsonString(json, Utf8(winrt::hstring(families[i])));
+    }
+    json.push_back(']');
+    return json;
+}
+
+static bool UnregisterFontFile(std::wstring const& rawPath) {
+    std::wstring path = NormalizeFontFilePath(rawPath);
+    if (path.empty()) return false;
+    std::wstring targetKey = LowercaseWide(path);
+    std::lock_guard guard(customFontLock);
+    std::erase_if(registeredCustomFonts, [&](RegisteredCustomFont const& entry) {
+        return entry.pathKey == targetKey;
+    });
+    RebuildCustomFontSourcesLocked();
+    return true;
+}
+
 static bool IsLoopbackHttpUrl(std::string_view url) {
     for (char c : url) {
         unsigned char uc = static_cast<unsigned char>(c);
@@ -1455,6 +1651,18 @@ static int32_t OnPlatformRequest(
         auto json = EnumerateSystemFontsJson();
         if (!json) return 3;
         writeReply(*json);
+        return 0;
+    }
+    if (name == "register_font") {
+        auto path = std::wstring(Wide(std::string(reinterpret_cast<char const*>(first), firstLen)));
+        auto json = RegisterFontFileJson(path);
+        if (!json) return 3;
+        writeReply(*json);
+        return 0;
+    }
+    if (name == "unregister_font") {
+        auto path = std::wstring(Wide(std::string(reinterpret_cast<char const*>(first), firstLen)));
+        if (!UnregisterFontFile(path)) return 3;
         return 0;
     }
     if (name == "copy_image") {
@@ -2573,6 +2781,10 @@ winrt::fire_and_forget SavePng(Bytes pixels, int32_t width, int32_t height, doub
     }
 }
 
+}
+
+winrt::hstring ResolveFontSource(winrt::hstring const& name) {
+    return Host::ResolveFontSource(name);
 }
 
 }

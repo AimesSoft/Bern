@@ -607,6 +607,242 @@ fn enumerate_system_fonts() -> String {
     fonts_json(&entries)
 }
 
+fn refresh_pango_font_map() {
+    type GetDefaultFn = unsafe extern "C" fn() -> *mut std::ffi::c_void;
+    type FcTypeFn = unsafe extern "C" fn() -> glib::ffi::GType;
+    type ConfigChangedFn = unsafe extern "C" fn(*mut std::ffi::c_void);
+    static PANGO_FNS: std::sync::OnceLock<
+        Option<(GetDefaultFn, Option<FcTypeFn>, ConfigChangedFn)>,
+    > = std::sync::OnceLock::new();
+    let fns = *PANGO_FNS.get_or_init(|| unsafe {
+        let flags = libc::RTLD_LAZY | libc::RTLD_LOCAL;
+        let cairo_lib = libc::dlopen(c"libpangocairo-1.0.so.0".as_ptr(), flags);
+        let ft2_lib = libc::dlopen(c"libpangoft2-1.0.so.0".as_ptr(), flags);
+        if cairo_lib.is_null() || ft2_lib.is_null() {
+            return None;
+        }
+        let get_default = libc::dlsym(cairo_lib, c"pango_cairo_font_map_get_default".as_ptr());
+        let fc_type = libc::dlsym(ft2_lib, c"pango_fc_font_map_get_type".as_ptr());
+        let config_changed = libc::dlsym(ft2_lib, c"pango_fc_font_map_config_changed".as_ptr());
+        if get_default.is_null() || config_changed.is_null() {
+            return None;
+        }
+        Some((
+            std::mem::transmute::<*mut std::ffi::c_void, GetDefaultFn>(get_default),
+            (!fc_type.is_null())
+                .then(|| std::mem::transmute::<*mut std::ffi::c_void, FcTypeFn>(fc_type)),
+            std::mem::transmute::<*mut std::ffi::c_void, ConfigChangedFn>(config_changed),
+        ))
+    });
+    if let Some((get_default, fc_type, config_changed)) = fns {
+        unsafe {
+            let map = get_default();
+            if !map.is_null() {
+                let is_fc = match fc_type {
+                    Some(get_type) => {
+                        glib::gobject_ffi::g_type_check_instance_is_a(map.cast(), get_type()) != 0
+                    }
+                    None => true,
+                };
+                if is_fc {
+                    config_changed(map);
+                }
+            }
+        }
+    }
+    for toplevel in gtk::Window::list_toplevels() {
+        if let Ok(window) = toplevel.downcast::<gtk::Window>() {
+            window.queue_resize();
+            window.queue_draw();
+        }
+    }
+}
+
+static REGISTERED_FONT_PATHS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+type FcConfigAppFontAddFileFn =
+    unsafe extern "C" fn(*mut std::ffi::c_void, *const libc::c_char) -> libc::c_int;
+type FcConfigAppFontClearFn = unsafe extern "C" fn(*mut std::ffi::c_void);
+
+struct FontconfigFns {
+    add_file: FcConfigAppFontAddFileFn,
+    clear: FcConfigAppFontClearFn,
+}
+
+fn fontconfig_fns() -> Result<&'static FontconfigFns, bern_ffi::protocol::CommandError> {
+    static FC_FNS: std::sync::OnceLock<Option<FontconfigFns>> = std::sync::OnceLock::new();
+    FC_FNS
+        .get_or_init(|| unsafe {
+            let lib = libc::dlopen(
+                c"libfontconfig.so.1".as_ptr(),
+                libc::RTLD_LAZY | libc::RTLD_LOCAL,
+            );
+            if lib.is_null() {
+                return None;
+            }
+            let add_sym = libc::dlsym(lib, c"FcConfigAppFontAddFile".as_ptr());
+            let clear_sym = libc::dlsym(lib, c"FcConfigAppFontClear".as_ptr());
+            if add_sym.is_null() || clear_sym.is_null() {
+                return None;
+            }
+            Some(FontconfigFns {
+                add_file: std::mem::transmute::<*mut std::ffi::c_void, FcConfigAppFontAddFileFn>(
+                    add_sym,
+                ),
+                clear: std::mem::transmute::<*mut std::ffi::c_void, FcConfigAppFontClearFn>(
+                    clear_sym,
+                ),
+            })
+        })
+        .as_ref()
+        .ok_or_else(|| {
+            bern_ffi::protocol::CommandError::new(
+                "platform_unavailable",
+                "libfontconfig.so.1 is unavailable",
+            )
+        })
+}
+
+fn normalize_gtk_font_path(path: &str) -> String {
+    let p = std::path::Path::new(path);
+    if let Ok(canon) = std::fs::canonicalize(p)
+        && let Some(s) = canon.to_str()
+    {
+        return s.to_string();
+    }
+    if let (Some(parent), Some(file_name)) = (p.parent(), p.file_name()) {
+        let base = if parent.as_os_str().is_empty() {
+            std::env::current_dir()
+                .ok()
+                .and_then(|d| std::fs::canonicalize(d).ok())
+        } else {
+            std::fs::canonicalize(parent).ok()
+        };
+        if let Some(base) = base
+            && let Some(s) = base.join(file_name).to_str()
+        {
+            return s.to_string();
+        }
+    }
+    path.to_string()
+}
+
+fn run_on_main_thread<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, bern_ffi::protocol::CommandError> + Send + 'static,
+) -> Result<T, bern_ffi::protocol::CommandError> {
+    if glib::MainContext::default().is_owner() {
+        f()
+    } else {
+        let (tx, rx) = std::sync::mpsc::channel();
+        glib::MainContext::default().invoke(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| {
+                bern_ffi::protocol::CommandError::new(
+                    "platform_failed",
+                    "timed out waiting for GTK main thread to update fonts",
+                )
+            })?
+    }
+}
+
+fn rebuild_fontconfig_app_fonts(
+    fc: &FontconfigFns,
+    paths: &mut Vec<String>,
+    required_path: Option<&str>,
+) -> bool {
+    paths.retain(|p| std::path::Path::new(p).is_file());
+    unsafe {
+        (fc.clear)(std::ptr::null_mut());
+    }
+    let mut required_ok = required_path.is_none();
+    for entry in paths.iter() {
+        let Ok(c_path) = std::ffi::CString::new(entry.as_str()) else {
+            continue;
+        };
+        let ok = unsafe { (fc.add_file)(std::ptr::null_mut(), c_path.as_ptr()) } != 0;
+        if required_path.is_some_and(|req| req == entry.as_str()) {
+            required_ok = ok;
+        }
+    }
+    required_ok
+}
+
+fn register_font_file(path: &str) -> Result<String, bern_ffi::protocol::CommandError> {
+    let families = bern_ffi::platform::font_families_from_file(std::path::Path::new(path))?;
+    let normalized = normalize_gtk_font_path(path);
+    let c_path = std::ffi::CString::new(normalized.as_str()).map_err(|_| {
+        bern_ffi::protocol::CommandError::new("invalid_path", "font path contains NUL byte")
+    })?;
+    let fc = fontconfig_fns()?;
+    let raw_path = path.to_string();
+    run_on_main_thread(move || {
+        let result = {
+            let mut registered = REGISTERED_FONT_PATHS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let already_registered = registered.iter().any(|p| p == &normalized);
+            let has_stale = registered
+                .iter()
+                .any(|p| !std::path::Path::new(p).is_file());
+            if already_registered || has_stale {
+                if !already_registered {
+                    registered.push(normalized.clone());
+                }
+                if !rebuild_fontconfig_app_fonts(fc, &mut registered, Some(normalized.as_str())) {
+                    registered.retain(|p| p != &normalized);
+                    Err(bern_ffi::protocol::CommandError::new(
+                        "platform_failed",
+                        format!("fontconfig rejected font file: {raw_path}"),
+                    ))
+                } else {
+                    Ok(())
+                }
+            } else {
+                let ok = unsafe { (fc.add_file)(std::ptr::null_mut(), c_path.as_ptr()) };
+                if ok == 0 {
+                    return Err(bern_ffi::protocol::CommandError::new(
+                        "platform_failed",
+                        format!("fontconfig rejected font file: {raw_path}"),
+                    ));
+                }
+                registered.push(normalized);
+                Ok(())
+            }
+        };
+        refresh_pango_font_map();
+        result
+    })?;
+    serde_json::to_string(&families).map_err(|error| {
+        bern_ffi::protocol::CommandError::new("platform_failed", error.to_string())
+    })
+}
+
+fn unregister_font_file(path: &str) -> Result<String, bern_ffi::protocol::CommandError> {
+    if path.is_empty() {
+        return Err(bern_ffi::protocol::CommandError::new(
+            "invalid_path",
+            "font path must not be empty",
+        ));
+    }
+    let normalized = normalize_gtk_font_path(path);
+    let fc = fontconfig_fns()?;
+    let raw_path = path.to_string();
+    run_on_main_thread(move || {
+        {
+            let mut registered = REGISTERED_FONT_PATHS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            registered.retain(|p| p != &normalized && p != &raw_path);
+            let _ = rebuild_fontconfig_app_fonts(fc, &mut registered, None);
+        }
+        refresh_pango_font_map();
+        Ok(())
+    })?;
+    Ok(String::new())
+}
+
 fn reveal_in_file_manager(path: &str) -> Result<(), bern_ffi::protocol::CommandError> {
     let target = std::path::Path::new(path);
     if !target.exists() {
@@ -755,6 +991,8 @@ impl bern_ffi::platform::Services for Services {
                     })
             }
             "system_fonts" => Ok(enumerate_system_fonts()),
+            "register_font" => register_font_file(first),
+            "unregister_font" => unregister_font_file(first),
             "open_path" => {
                 let target = std::path::Path::new(first);
                 if !target.exists() {

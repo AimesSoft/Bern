@@ -712,6 +712,7 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
         let Some(start) = start.borrow_mut().take() else {
             return;
         };
+        crate::platform::install_text_system(std::sync::Arc::clone(cx.text_system()));
         bern_ffi::platform::install(crate::platform::Services);
         if let Err(message) = start_engine(&shared, start) {
             eprintln!("bern: {message}");

@@ -190,6 +190,8 @@ impl Generator<'_> {
             Some(titled) => format!("if ({}) bernSelected else \"\"", self.expr(titled)),
             None => "bernSelected".into(),
         };
+        // `Sidebar(persist_width:)` is harmlessly ignored on Compose targets
+        // where the drawer/rail width is not user-draggable.
         let width = self
             .length(sidebar, "width")
             .map(|width| format!("sidebarWidth = {width}, "))

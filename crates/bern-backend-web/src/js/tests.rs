@@ -58,6 +58,7 @@ fn app() -> Application {
             palette: None,
             appearance: None,
             icon: None,
+            font_family: None,
             menu_bar: None,
             status_item: None,
         },

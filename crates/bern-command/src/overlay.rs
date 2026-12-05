@@ -34,11 +34,13 @@ pub enum TextEffect {
     Outline,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
     pub effect: TextEffect,
     /// Multiplies the text's original alpha without affecting overlay controls.
     pub opacity: f64,
+    /// Optional font family name (`None` or empty uses the platform default).
+    pub font_family: Option<String>,
 }
 
 impl Default for TextStyle {
@@ -46,8 +48,19 @@ impl Default for TextStyle {
         Self {
             effect: TextEffect::Shadow,
             opacity: 1.0,
+            font_family: None,
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn register_windows_font_path(path: &std::path::Path) {
+    win::register_font_path(path);
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn unregister_windows_font_path(path: &std::path::Path) {
+    win::unregister_font_path(path);
 }
 
 static RECTS: Mutex<BTreeMap<String, (f64, f64, f64, f64)>> = Mutex::new(BTreeMap::new());
@@ -490,11 +503,15 @@ pub fn show_styled(id: &str, overlay: &Overlay, style: TextStyle) {
         } else {
             1.0
         },
+        font_family: style
+            .font_family
+            .map(|family| family.trim().to_string())
+            .filter(|family| !family.is_empty()),
     };
     let was = SHOWN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(id.to_string(), (overlay.clone(), style));
+        .insert(id.to_string(), (overlay.clone(), style.clone()));
     let change = match was {
         None => Change::All,
         Some((was_overlay, was_style)) if was_style != style => {
@@ -725,8 +742,16 @@ fn as_json(overlay: &Overlay, style: TextStyle) -> String {
         TextEffect::Shadow => "shadow",
         TextEffect::Outline => "outline",
     };
+    let font_family = style
+        .font_family
+        .as_deref()
+        .map(str::trim)
+        .filter(|family| !family.is_empty())
+        .map_or_else(String::new, |family| {
+            format!(",\"fontFamily\":{}", text(family))
+        });
     format!(
-        "{{\"lines\":[{}],\"place\":\"{}\",\"locked\":{},\"buttons\":[{}],\"effect\":\"{}\",\"opacity\":{}}}",
+        "{{\"lines\":[{}],\"place\":\"{}\",\"locked\":{},\"buttons\":[{}],\"effect\":\"{}\",\"opacity\":{}{font_family}}}",
         lines.join(","),
         match overlay.place {
             Place::Free => "free",
@@ -753,9 +778,10 @@ mod mac {
     use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
         NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSEvent, NSFont,
-        NSFontAttributeName, NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage,
-        NSImageSymbolConfiguration, NSPanel, NSScreen, NSShadow, NSShadowAttributeName,
-        NSStrokeColorAttributeName, NSStrokeWidthAttributeName, NSTextField, NSTitlePosition,
+        NSFontAttributeName, NSFontDescriptor, NSFontDescriptorSymbolicTraits,
+        NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSImageSymbolConfiguration,
+        NSPanel, NSScreen, NSShadow, NSShadowAttributeName, NSStrokeColorAttributeName,
+        NSStrokeWidthAttributeName, NSTextField, NSTitlePosition,
         NSUserInterfaceItemIdentification, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
     };
     use objc2_foundation::{
@@ -794,10 +820,42 @@ mod mac {
         fn CFRelease(value: *const std::ffi::c_void);
     }
 
+    /// Resolve an AppKit font for the optional custom family name, preserving
+    /// bold weight and falling back to the system font when unset or unavailable.
+    fn resolve_font(size: f64, bold: bool, font_family: Option<&str>) -> Retained<NSFont> {
+        if let Some(family) = font_family.map(str::trim).filter(|s| !s.is_empty()) {
+            let family_ns = NSString::from_str(family);
+            let base = NSFontDescriptor::new().fontDescriptorWithFamily(&family_ns);
+            if bold {
+                let bold_desc = base
+                    .fontDescriptorWithSymbolicTraits(NSFontDescriptorSymbolicTraits::TraitBold);
+                if let Some(font) = NSFont::fontWithDescriptor_size(&bold_desc, size) {
+                    return font;
+                }
+            }
+            if let Some(font) = NSFont::fontWithDescriptor_size(&base, size) {
+                return font;
+            }
+            if let Some(font) = NSFont::fontWithName_size(&family_ns, size) {
+                return font;
+            }
+        }
+        if bold {
+            NSFont::boldSystemFontOfSize(size)
+        } else {
+            NSFont::systemFontOfSize(size)
+        }
+    }
+
     /// Measure an edge in the complete shaped line, including kerning and
     /// ligatures. The native field adds a two-point inset on either side.
-    fn source_edge(line: &Line, byte: usize, mtm: MainThreadMarker) -> f64 {
-        let field = styled(line, &line.text, TextEffect::None, 1.0, mtm);
+    fn source_edge(
+        line: &Line,
+        byte: usize,
+        font_family: Option<&str>,
+        mtm: MainThreadMarker,
+    ) -> f64 {
+        let field = styled(line, &line.text, TextEffect::None, 1.0, font_family, mtm);
         let text = field.attributedStringValue();
         // SAFETY: NSAttributedString is toll-free bridged to its CF type;
         // the created CTLine is released after its UTF-16 offset is read.
@@ -844,6 +902,7 @@ mod mac {
     /// What is lit of a line: the view that cuts it off.
     struct Lit {
         line: Line,
+        font_family: Option<String>,
         clip: Retained<NSView>,
         size: NSSize,
         /// The width of the beginnings of the line measured so far, by
@@ -854,14 +913,22 @@ mod mac {
     impl Lit {
         fn width_to(&mut self, at: usize, mtm: MainThreadMarker) -> f64 {
             let line = &self.line;
+            let font_family = self.font_family.as_deref();
             *self.widths.entry(at).or_insert_with(|| {
                 if line.ruby_spans().is_empty() {
-                    styled(line, &line.text[..at], TextEffect::None, 1.0, mtm)
-                        .frame()
-                        .size
-                        .width
+                    styled(
+                        line,
+                        &line.text[..at],
+                        TextEffect::None,
+                        1.0,
+                        font_family,
+                        mtm,
+                    )
+                    .frame()
+                    .size
+                    .width
                 } else {
-                    source_edge(line, at, mtm) + 4.0
+                    source_edge(line, at, font_family, mtm) + 4.0
                 }
             })
         }
@@ -1036,7 +1103,13 @@ mod mac {
                         let mut styled_line = line.clone();
                         styled_line.size = paint.size;
                         styled_line.bold = paint.bold;
-                        let text = attributed(&styled_line, &paint.text, style.effect, paint.alpha);
+                        let text = attributed(
+                            &styled_line,
+                            &paint.text,
+                            style.effect,
+                            paint.alpha,
+                            style.font_family.as_deref(),
+                        );
                         paint.field.setAttributedStringValue(&text);
                     }
                     if let Some(lit) = lit_slot {
@@ -1079,14 +1152,16 @@ mod mac {
     /// `Line::lit` stops in.
     fn label(
         line: &Line,
-        style: TextStyle,
+        style: &TextStyle,
         mtm: MainThreadMarker,
     ) -> (Retained<NSView>, Option<Lit>, Vec<PaintField>) {
         let lights = line.lights();
+        let font_family = style.font_family.as_deref();
         let (base, mut fields) = annotated(
             line,
             style.effect,
             if lights { super::FADED } else { 1.0 },
+            font_family,
             mtm,
         );
         let size = base.frame().size;
@@ -1103,7 +1178,7 @@ mod mac {
         // The text, with its blurred shadow, is drawn once: moving the cut
         // only changes the bounds of a layer.
         clip.setWantsLayer(true);
-        let (bright, bright_fields) = annotated(line, style.effect, 1.0, mtm);
+        let (bright, bright_fields) = annotated(line, style.effect, 1.0, font_family, mtm);
         fields.extend(bright_fields);
         bright.setWantsLayer(true);
         // SAFETY: `NSViewLayerContentsRedrawNever` is 0.
@@ -1112,6 +1187,7 @@ mod mac {
         label.addSubview(&clip);
         let mut lit = Lit {
             line: line.clone(),
+            font_family: style.font_family.clone(),
             clip,
             size,
             widths: HashMap::new(),
@@ -1127,9 +1203,10 @@ mod mac {
         line: &Line,
         effect: TextEffect,
         alpha: f64,
+        font_family: Option<&str>,
         mtm: MainThreadMarker,
     ) -> (Retained<NSView>, Vec<PaintField>) {
-        let base = styled(line, &line.text, effect, alpha, mtm);
+        let base = styled(line, &line.text, effect, alpha, font_family, mtm);
         let mut fields = vec![PaintField {
             field: base.clone(),
             text: line.text.clone(),
@@ -1158,18 +1235,18 @@ mod mac {
             .chain(std::iter::once(line.text.len()))
             .collect();
         for (start, end, reading) in spans {
-            let start_edge = source_edge(line, offsets[start], mtm) + 2.0;
-            let end_edge = source_edge(line, offsets[end], mtm) + 2.0;
+            let start_edge = source_edge(line, offsets[start], font_family, mtm) + 2.0;
+            let end_edge = source_edge(line, offsets[end], font_family, mtm) + 2.0;
             let left = start_edge.min(end_edge);
             let width = (end_edge - start_edge).abs().max(1.0);
             let mut style = line.clone();
             style.size *= 0.45;
-            let measured = styled(&style, &reading, TextEffect::None, 1.0, mtm)
+            let measured = styled(&style, &reading, TextEffect::None, 1.0, font_family, mtm)
                 .frame()
                 .size
                 .width;
             style.size *= (width / measured.max(1.0)).min(1.0);
-            let ruby = styled(&style, &reading, effect, alpha, mtm);
+            let ruby = styled(&style, &reading, effect, alpha, font_family, mtm);
             let ruby_size = ruby.frame().size;
             ruby.setFrameOrigin(NSPoint::new(
                 left + (width - ruby_size.width) / 2.0,
@@ -1195,13 +1272,10 @@ mod mac {
         text: &str,
         effect: TextEffect,
         alpha: f64,
+        font_family: Option<&str>,
     ) -> Retained<NSMutableAttributedString> {
         let attributes = NSMutableDictionary::<NSString, AnyObject>::new();
-        let font = if line.bold {
-            NSFont::boldSystemFontOfSize(line.size)
-        } else {
-            NSFont::systemFontOfSize(line.size)
-        };
+        let font = resolve_font(line.size, line.bold, font_family);
         let [r, g, b, a] = line.color.map(|c| c as f64 / 255.0);
         let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a * alpha);
         // SAFETY: the keys are AppKit's attribute names, with values of their
@@ -1252,9 +1326,10 @@ mod mac {
         text: &str,
         effect: TextEffect,
         alpha: f64,
+        font_family: Option<&str>,
         mtm: MainThreadMarker,
     ) -> Retained<NSTextField> {
-        let text = attributed(line, text, effect, alpha);
+        let text = attributed(line, text, effect, alpha, font_family);
         let label = NSTextField::labelWithAttributedString(&text, mtm);
         label.sizeToFit();
         label
@@ -1356,7 +1431,7 @@ mod mac {
         let mut lit = Vec::new();
         let mut fields = Vec::new();
         for line in overlay.lines.iter().filter(|line| !line.text.is_empty()) {
-            let (view, line_lit, line_fields) = label(line, style, mtm);
+            let (view, line_lit, line_fields) = label(line, &style, mtm);
             labels.push(view);
             lit.push(line_lit);
             fields.push(line_fields);
@@ -1734,8 +1809,8 @@ mod win {
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS,
         DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-        DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
-        IDWriteTextLayout,
+        DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFactory3,
+        IDWriteFactory5, IDWriteFontCollection, IDWriteFontSetBuilder, IDWriteTextLayout,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::{
@@ -1774,10 +1849,89 @@ mod win {
         WM_MOUSEACTIVATE, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
-    use windows::core::{BOOL, PCWSTR, w};
+    use windows::core::{BOOL, Interface, PCWSTR, w};
     use windows_numerics::Vector2;
 
     use super::{WinOp as Message, coalesce_win_ops};
+
+    /// Process-wide list of local font files registered via `platform::register_font`,
+    /// paired with a monotonic generation counter for lazy per-thread collection rebuilds.
+    static CUSTOM_FONT_PATHS: Mutex<(u64, Vec<std::path::PathBuf>)> = Mutex::new((0, Vec::new()));
+
+    pub(crate) fn register_font_path(path: &std::path::Path) {
+        let mut state = CUSTOM_FONT_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+        let incoming = path.to_string_lossy().to_lowercase();
+        if !state
+            .1
+            .iter()
+            .any(|existing| existing.to_string_lossy().to_lowercase() == incoming)
+        {
+            state.1.push(path.to_path_buf());
+        }
+        state.0 = state.0.saturating_add(1);
+    }
+
+    pub(crate) fn unregister_font_path(path: &std::path::Path) {
+        let mut state = CUSTOM_FONT_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+        let target = path.to_string_lossy().to_lowercase();
+        let before = state.1.len();
+        state
+            .1
+            .retain(|existing| existing.to_string_lossy().to_lowercase() != target);
+        if state.1.len() != before {
+            state.0 = state.0.saturating_add(1);
+        }
+    }
+
+    unsafe fn custom_font_collection(dwrite: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+        let (generation, paths) = {
+            let state = CUSTOM_FONT_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+            (state.0, state.1.clone())
+        };
+        CUSTOM_FONT_COLLECTION.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.0 == generation {
+                return cache.1.clone();
+            }
+            if paths.is_empty() {
+                cache.0 = generation;
+                cache.1 = None;
+                return None;
+            }
+            let built = (|| -> Option<IDWriteFontCollection> {
+                // SAFETY: DirectWrite COM factory calls on this thread.
+                unsafe {
+                    let factory5: IDWriteFactory5 = dwrite.cast().ok()?;
+                    let factory3: IDWriteFactory3 = dwrite.cast().ok()?;
+                    let builder1 = factory5.CreateFontSetBuilder().ok()?;
+                    let mut added = false;
+                    for path in &paths {
+                        let Some(path_str) = path.to_str() else {
+                            continue;
+                        };
+                        let mut wide: Vec<u16> = path_str.encode_utf16().collect();
+                        wide.push(0);
+                        if let Ok(file) =
+                            dwrite.CreateFontFileReference(PCWSTR(wide.as_ptr()), None)
+                            && builder1.AddFontFile(&file).is_ok()
+                        {
+                            added = true;
+                        }
+                    }
+                    if !added {
+                        return None;
+                    }
+                    let builder: IDWriteFontSetBuilder = builder1.cast().ok()?;
+                    let font_set = builder.CreateFontSet().ok()?;
+                    let collection1 = factory3.CreateFontCollectionFromFontSet(&font_set).ok()?;
+                    collection1.cast::<IDWriteFontCollection>().ok()
+                }
+            })();
+            cache.0 = generation;
+            cache.1 = built.clone();
+            built
+        })
+    }
 
     /// `(sender, wake_hwnd)` where `wake_hwnd` is a message-only window so
     /// `WM_APP` is dispatched even while modal Win32 dialogs (`ChooseColorW`)
@@ -2492,6 +2646,7 @@ mod win {
                                 t,
                                 dwrite,
                                 &window.overlay.lines,
+                                window.style.font_family.as_deref(),
                                 scale,
                                 2.0 * scale,
                                 window.room,
@@ -2523,6 +2678,8 @@ mod win {
         static INBOX: RefCell<Option<mpsc::Receiver<Message>>> = const { RefCell::new(None) };
         static INSTANCE_HANDLE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
         static FLUENT_ICONS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        static CUSTOM_FONT_COLLECTION: RefCell<(u64, Option<IDWriteFontCollection>)> =
+            const { RefCell::new((0, None)) };
     }
 
     fn current_instance() -> windows::Win32::Foundation::HINSTANCE {
@@ -2709,22 +2866,22 @@ mod win {
                 }
             }
             Message::Color(id, overlay, style) => {
-                let repainted = WINDOWS.with(|windows| {
+                let fallback = WINDOWS.with(|windows| {
                     let mut windows = windows.borrow_mut();
                     let Some(window) = windows
                         .get_mut(&id)
                         .filter(|window| window.visible && window.frame.is_some())
                     else {
-                        return false;
+                        return Some(style);
                     };
                     window.overlay = overlay.clone();
                     window.style = style;
                     // SAFETY: repaints pixels in place on a window of this thread
                     // without resetting hover timers, window styles, or drag position.
                     let _ = unsafe { draw(window, d2d, dwrite, true) };
-                    true
+                    None
                 });
-                if !repainted {
+                if let Some(style) = fallback {
                     // SAFETY: as this call's own.
                     unsafe { apply(Message::Show(id, overlay, style), d2d, dwrite) };
                 }
@@ -2776,6 +2933,7 @@ mod win {
     unsafe fn layout(
         dwrite: &IDWriteFactory,
         line: &super::Line,
+        font_family: Option<&str>,
         scale: f32,
         limit: f32,
     ) -> Option<(IDWriteTextLayout, f32, f32)> {
@@ -2784,19 +2942,75 @@ mod win {
         } else {
             DWRITE_FONT_WEIGHT_NORMAL
         };
+        let font_size = line.size as f32 * scale;
         // SAFETY: DirectWrite objects made and used on this thread.
         unsafe {
-            let format = dwrite
-                .CreateTextFormat(
-                    w!("Microsoft YaHei UI"),
-                    None,
-                    weight,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    line.size as f32 * scale,
-                    w!(""),
-                )
-                .ok()?;
+            let mut created = None;
+            if let Some(family) = font_family.map(str::trim).filter(|s| !s.is_empty()) {
+                let mut wide: Vec<u16> = family.encode_utf16().collect();
+                wide.push(0);
+                let fam_ptr = PCWSTR(wide.as_ptr());
+                if let Some(custom) = custom_font_collection(dwrite) {
+                    let (mut index, mut exists) = (0u32, BOOL(0));
+                    if custom
+                        .FindFamilyName(fam_ptr, &mut index, &mut exists)
+                        .is_ok()
+                        && exists.as_bool()
+                    {
+                        created = dwrite
+                            .CreateTextFormat(
+                                fam_ptr,
+                                Some(&custom),
+                                weight,
+                                DWRITE_FONT_STYLE_NORMAL,
+                                DWRITE_FONT_STRETCH_NORMAL,
+                                font_size,
+                                w!(""),
+                            )
+                            .ok();
+                    }
+                }
+                if created.is_none() {
+                    let mut system_fonts: Option<IDWriteFontCollection> = None;
+                    let has_system = dwrite
+                        .GetSystemFontCollection(&mut system_fonts, false)
+                        .is_ok()
+                        && system_fonts.is_some_and(|fonts| {
+                            let (mut index, mut exists) = (0u32, BOOL(0));
+                            fonts
+                                .FindFamilyName(fam_ptr, &mut index, &mut exists)
+                                .is_ok()
+                                && exists.as_bool()
+                        });
+                    if has_system {
+                        created = dwrite
+                            .CreateTextFormat(
+                                fam_ptr,
+                                None,
+                                weight,
+                                DWRITE_FONT_STYLE_NORMAL,
+                                DWRITE_FONT_STRETCH_NORMAL,
+                                font_size,
+                                w!(""),
+                            )
+                            .ok();
+                    }
+                }
+            }
+            let format = match created {
+                Some(fmt) => fmt,
+                None => dwrite
+                    .CreateTextFormat(
+                        w!("Microsoft YaHei UI"),
+                        None,
+                        weight,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        font_size,
+                        w!(""),
+                    )
+                    .ok()?,
+            };
             if limit < UNLIMITED {
                 format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
                 let ellipsis = dwrite.CreateEllipsisTrimmingSign(&format).ok()?;
@@ -3029,11 +3243,16 @@ mod win {
         }
     }
 
-    fn measure_lines_width(dwrite: &IDWriteFactory, lines: &[Line], scale: f32) -> f32 {
+    fn measure_lines_width(
+        dwrite: &IDWriteFactory,
+        lines: &[Line],
+        font_family: Option<&str>,
+        scale: f32,
+    ) -> f32 {
         lines
             .iter()
             .filter(|line| !line.text.is_empty())
-            .filter_map(|line| unsafe { layout(dwrite, line, scale, UNLIMITED) })
+            .filter_map(|line| unsafe { layout(dwrite, line, font_family, scale, UNLIMITED) })
             .map(|(_, w, _)| w)
             .fold(0.0, f32::max)
     }
@@ -3071,6 +3290,7 @@ mod win {
         tray: HWND,
         dwrite: &IDWriteFactory,
         lines: &[Line],
+        font_family: Option<&str>,
         scale: f32,
         margin: f32,
         current: Option<Room>,
@@ -3082,7 +3302,7 @@ mod win {
             right: snap.bar.right,
             bottom: snap.bar.bottom,
         };
-        let want = measure_lines_width(dwrite, lines, scale) + 2.0 * margin;
+        let want = measure_lines_width(dwrite, lines, font_family, scale) + 2.0 * margin;
         let tb_gap = (TASKBAR_GAP as f32 * scale).round() as i32;
         let min_w = min_taskbar_width(lines, scale, margin);
         // SAFETY: reads the live notification area rect so newly added tray
@@ -3205,6 +3425,7 @@ mod win {
             } else {
                 (2.0 * scale, 0.0)
             };
+            let font_family = window.style.font_family.as_deref();
             let room = if free {
                 None
             } else if color_only && window.room.is_some() {
@@ -3214,6 +3435,7 @@ mod win {
                     tray,
                     dwrite,
                     &window.overlay.lines,
+                    font_family,
                     scale,
                     margin,
                     window.room,
@@ -3250,7 +3472,7 @@ mod win {
                 .enumerate()
                 .filter(|(_, line)| !line.text.is_empty() && limit >= line.size as f32 * scale)
                 .filter_map(|(index, line)| {
-                    layout(dwrite, line, scale, limit).map(|(layout, w, h)| {
+                    layout(dwrite, line, font_family, scale, limit).map(|(layout, w, h)| {
                         let spans = line.ruby_spans();
                         let band = if spans.is_empty() {
                             0.0
@@ -3297,11 +3519,11 @@ mod win {
                             style.text = text;
                             style.size *= 0.45;
                             if let Some((_, measured, _)) =
-                                self::layout(dwrite, &style, scale, UNLIMITED)
+                                self::layout(dwrite, &style, font_family, scale, UNLIMITED)
                             {
                                 style.size *= (available / measured.max(1.0)).min(1.0) as f64;
                                 if let Some((reading, wide, high)) =
-                                    self::layout(dwrite, &style, scale, UNLIMITED)
+                                    self::layout(dwrite, &style, font_family, scale, UNLIMITED)
                                 {
                                     readings.push((
                                         reading,
@@ -3825,6 +4047,14 @@ mod tests {
             as_json(&overlay, TextStyle::default()),
             r##"{"lines":[{"text":"你好 \"world\"","ruby":"","size":28,"bold":true,"color":"#ffff8000","lit":2}],"place":"taskbar","locked":true,"buttons":[{"id":"lock","symbol":"lock.open.fill","whileLocked":true}],"effect":"shadow","opacity":1}"##
         );
+        let styled = TextStyle {
+            font_family: Some("Noto Sans".into()),
+            ..TextStyle::default()
+        };
+        assert_eq!(
+            as_json(&overlay, styled),
+            r##"{"lines":[{"text":"你好 \"world\"","ruby":"","size":28,"bold":true,"color":"#ffff8000","lit":2}],"place":"taskbar","locked":true,"buttons":[{"id":"lock","symbol":"lock.open.fill","whileLocked":true}],"effect":"shadow","opacity":1,"fontFamily":"Noto Sans"}"##
+        );
     }
 
     #[test]
@@ -4104,25 +4334,31 @@ mod tests {
         // Consecutive Color and Lit updates collapse into a single latest Color
         // without dropping the pending color change.
         let out = coalesce_win_ops(vec![
-            WinOp::Color("lyrics".into(), c1.clone(), style),
-            WinOp::Color("lyrics".into(), c2.clone(), style),
-            WinOp::Lit("lyrics".into(), c3.clone(), style),
+            WinOp::Color("lyrics".into(), c1.clone(), style.clone()),
+            WinOp::Color("lyrics".into(), c2.clone(), style.clone()),
+            WinOp::Lit("lyrics".into(), c3.clone(), style.clone()),
         ]);
-        assert_eq!(out, vec![WinOp::Color("lyrics".into(), c3.clone(), style)]);
+        assert_eq!(
+            out,
+            vec![WinOp::Color("lyrics".into(), c3.clone(), style.clone())]
+        );
 
         // A pending Show absorbs later Color updates as Show so creation/layout runs.
         let out = coalesce_win_ops(vec![
-            WinOp::Show("lyrics".into(), c1.clone(), style),
-            WinOp::Color("lyrics".into(), c2.clone(), style),
+            WinOp::Show("lyrics".into(), c1.clone(), style.clone()),
+            WinOp::Color("lyrics".into(), c2.clone(), style.clone()),
         ]);
-        assert_eq!(out, vec![WinOp::Show("lyrics".into(), c2.clone(), style)]);
+        assert_eq!(
+            out,
+            vec![WinOp::Show("lyrics".into(), c2.clone(), style.clone())]
+        );
 
         // Hide supersedes earlier pending frames, while a subsequent Show still runs.
         let out = coalesce_win_ops(vec![
-            WinOp::Show("lyrics".into(), c1.clone(), style),
-            WinOp::Color("lyrics".into(), c2.clone(), style),
+            WinOp::Show("lyrics".into(), c1.clone(), style.clone()),
+            WinOp::Color("lyrics".into(), c2.clone(), style.clone()),
             WinOp::Hide("lyrics".into()),
-            WinOp::Color("lyrics".into(), c3.clone(), style),
+            WinOp::Color("lyrics".into(), c3.clone(), style.clone()),
         ]);
         assert_eq!(
             out,

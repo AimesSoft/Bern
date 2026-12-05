@@ -1840,7 +1840,7 @@ export function bindRubyText(node, content, ruby, markdown = false) {
   });
 }
 
-export function Text(p, ctx, { content, ruby, style, emphasis, color, fontSize, lines, lineHeight, markdown, bold, animate, selectable, effect: textEffect }) {
+export function Text(p, ctx, { content, ruby, style, emphasis, color, fontSize, lines, lineHeight, markdown, bold, animate, selectable, effect: textEffect, fontFamily }) {
   const node = el("p", { class: `bern-text bern-${STYLE_CLASS[style] ?? "body"} bern-emphasis-${emphasis ?? "primary"}${selectable ? " bern-selectable" : ""}` });
   textColor(node, color);
   bindRubyText(node, content, ruby, markdown);
@@ -1856,6 +1856,25 @@ export function Text(p, ctx, { content, ruby, style, emphasis, color, fontSize, 
       const value = String(readValue(textEffect) ?? "").toLowerCase();
       node.classList.toggle("bern-text-effect-shadow", value === "shadow");
       node.classList.toggle("bern-text-effect-outline", value === "outline");
+    });
+  }
+  if (fontFamily !== undefined) {
+    const fallback = style === "code"
+      ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace'
+      : "var(--bern-font-family, var(--bern-font))";
+    effect(() => {
+      const raw = String(readValue(fontFamily) ?? "").trim().replace(/[\r\n\0]/g, "");
+      if (!raw) {
+        node.style.removeProperty("font-family");
+        return;
+      }
+      const lower = raw.toLowerCase();
+      const generic = lower === "serif" || lower === "sans-serif" || lower === "monospace"
+        || lower === "cursive" || lower === "fantasy" || lower === "system-ui"
+        || lower === "ui-serif" || lower === "ui-sans-serif" || lower === "ui-monospace"
+        || lower === "ui-rounded";
+      const family = generic ? lower : `"${raw.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+      node.style.fontFamily = `${family}, ${fallback}`;
     });
   }
   length(node, "lineHeight", lineHeight);

@@ -68,6 +68,55 @@ inline winrt::Windows::UI::Text::FontWeight WeightNamed(std::string_view name) {
     return winrt::Windows::UI::Text::FontWeight{weight};
 }
 
+/// Resolve a font family name against process-registered local fonts.
+inline media::FontFamily ResolveFontFamily(winrt::hstring const& name) {
+    return media::FontFamily(bern::ResolveFontSource(name));
+}
+
+inline winrt::hstring TrimFontFamily(winrt::hstring const& value) {
+    std::wstring_view view(value);
+    auto isSpace = [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; };
+    while (!view.empty() && isSpace(view.front())) view.remove_prefix(1);
+    while (!view.empty() && isSpace(view.back())) view.remove_suffix(1);
+    return winrt::hstring(view);
+}
+
+/// Bind optional local/global font family to a `TextBlock` (and optional `over`
+/// highlight clone). Priority: local `fontFamily` > `WindowSet(font_family:)`
+/// (skipped for `style == "code"`) > untouched native default.
+inline void BindTextFontFamily(controls::TextBlock const& block, Ctx const& ctx, char const* style,
+    Str const& localFont, controls::TextBlock const& over = controls::TextBlock{nullptr}) {
+    bool isCode = style && std::string_view(style) == "code";
+    if (!localFont && (!hasGlobalFontFamily || isCode)) return;
+    auto applied = std::make_shared<bool>(false);
+    Reactive::Run([localFont, isCode, ctx, weak = winrt::make_weak(block), weakOver = winrt::make_weak(over), applied] {
+        winrt::hstring local = localFont ? TrimFontFamily(localFont(ctx)) : winrt::hstring();
+        winrt::hstring global = (!isCode && hasGlobalFontFamily) ? TrimFontFamily(globalFontFamily.Get()) : winrt::hstring();
+        winrt::hstring resolved = !local.empty() ? local : global;
+        auto tb = weak.get();
+        if (!tb) return;
+        auto ov = weakOver.get();
+        if (resolved.empty()) {
+            if (*applied) {
+                if (isCode) {
+                    auto mono = media::FontFamily(L"Cascadia Mono, Consolas");
+                    tb.FontFamily(mono);
+                    if (ov) ov.FontFamily(mono);
+                } else {
+                    tb.ClearValue(controls::TextBlock::FontFamilyProperty());
+                    if (ov) ov.ClearValue(controls::TextBlock::FontFamilyProperty());
+                }
+                *applied = false;
+            }
+            return;
+        }
+        auto fam = ResolveFontFamily(resolved);
+        tb.FontFamily(fam);
+        if (ov) ov.FontFamily(fam);
+        *applied = true;
+    });
+}
+
 /// A text style by Bern's name, with the weight and size `style!` gives it.
 inline void ApplyTextStyle(controls::TextBlock const& block, char const* style) {
     // `control`: the font of the control it stands in, which the text
@@ -282,6 +331,8 @@ struct TextProps {
     bool selectable = false;
     /// `effect`: `""`/`"none"`, `"shadow"`, or `"outline"` (8-direction 1 DIP stroke).
     Get effect;
+    /// `font_family`: optional font family override (`""` inherits window/default).
+    Str fontFamily;
 };
 
 /// `lit`: what stands after its whole characters in `text` faded.
@@ -901,7 +952,7 @@ inline xaml::FrameworkElement WithRuby(xaml::FrameworkElement const& shown, cont
             ++*revision;
         }
     });
-    struct Stamp { winrt::hstring text; double width = -1, height = -1, size = -1, line = -1; uint16_t weight = 0; std::uint64_t revision = 0; };
+    struct Stamp { winrt::hstring text; double width = -1, height = -1, size = -1, line = -1; uint16_t weight = 0; winrt::hstring family; std::uint64_t revision = 0; };
     auto stamp = std::make_shared<Stamp>();
     auto retry = std::make_shared<RubyRetry>();
     block.LayoutUpdated([weak = winrt::make_weak(block), layer, source, original, markdown, ranges, stamp, minimum, originalMargin, originalStrategy, revision, target, play, retry](auto&&, auto&&) {
@@ -935,9 +986,11 @@ inline xaml::FrameworkElement WithRuby(xaml::FrameworkElement const& shown, cont
             stamp->width = -1;
             return;
         }
+        auto family = text.FontFamily() ? text.FontFamily().Source() : winrt::hstring();
         if (stamp->text == text.Text() && stamp->width == text.ActualWidth() && stamp->height == text.ActualHeight()
-            && stamp->size == size && stamp->line == height && stamp->weight == text.FontWeight().Weight && stamp->revision == *revision) return;
-        *stamp = {text.Text(), text.ActualWidth(), text.ActualHeight(), size, height, text.FontWeight().Weight, *revision};
+            && stamp->size == size && stamp->line == height && stamp->weight == text.FontWeight().Weight
+            && stamp->family == family && stamp->revision == *revision) return;
+        *stamp = {text.Text(), text.ActualWidth(), text.ActualHeight(), size, height, text.FontWeight().Weight, family, *revision};
         if (DrawRuby(text, layer, *ranges, play)) return;
         // Drawn again from the same stamp: a later layout pass that changes
         // it draws for itself.
@@ -945,7 +998,7 @@ inline xaml::FrameworkElement WithRuby(xaml::FrameworkElement const& shown, cont
             auto text = weak.get();
             if (!text || stamp->text != drawn.text || stamp->width != drawn.width || stamp->height != drawn.height
                 || stamp->size != drawn.size || stamp->line != drawn.line || stamp->weight != drawn.weight
-                || stamp->revision != drawn.revision) return true;
+                || stamp->family != drawn.family || stamp->revision != drawn.revision) return true;
             return DrawRuby(text, layer, *ranges, play);
         });
     });
@@ -967,11 +1020,12 @@ inline xaml::FrameworkElement WithTextEffect(xaml::FrameworkElement const& shown
     container.Children().Append(shown);
     auto themeCell = std::make_shared<Cell<int>>(0);
     container.ActualThemeChanged([themeCell](auto&&, auto&&) { themeCell->Set(themeCell->Peek() + 1); });
-    auto makeClone = [content, style = props.style, lines = props.lines, fontSize = props.fontSize,
+    auto makeClone = [content, style = props.style, fontFamily = props.fontFamily, lines = props.lines, fontSize = props.fontSize,
                          animate = props.animate, bold = props.bold, lineHeight = props.lineHeight, ctx,
                          weakMain = winrt::make_weak(block)](double dx, double dy, winrt::Windows::UI::Color color) {
         auto clone = TextOf(content);
         ApplyTextStyle(clone, style);
+        BindTextFontFamily(clone, ctx, style, fontFamily);
         clone.IsHitTestVisible(false);
         clone.IsTextSelectionEnabled(false);
         clone.Foreground(media::SolidColorBrush(color));
@@ -1106,6 +1160,7 @@ inline void Text(Parent const& p, Ctx const& ctx, TextProps props) {
         block.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
         BindLen(ctx, props.lineHeight, nullptr, [block](double height) { block.LineHeight((std::max)(0.0, height)); });
     }
+    BindTextFontFamily(block, ctx, props.style, props.fontFamily, over);
     if (props.emphasis && (std::string_view(props.emphasis) == "secondary" || std::string_view(props.emphasis) == "tertiary")) Secondary(block);
     if (!props.mark && over) {
         controls::Grid holder;
@@ -1186,6 +1241,7 @@ inline void Label(Parent const& p, Ctx const& ctx, LabelProps props) {
     auto block = TextOf(title);
     block.VerticalAlignment(xaml::VerticalAlignment::Center);
     ApplyTextStyle(block, props.style);
+    BindTextFontFamily(block, ctx, props.style, Str{});
     if (props.fontSize) block.FontSize(*props.fontSize);
     double size = block.FontSize();
     controls::StackPanel row;

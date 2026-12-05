@@ -606,9 +606,112 @@ pub(crate) struct Entry {
     row: gtk::ListBoxRow,
 }
 
+#[derive(Clone)]
 enum SplitHost {
     Navigation(adw::NavigationSplitView),
     Overlay(adw::OverlaySplitView),
+}
+
+const SIDEBAR_MIN_WIDTH: f64 = 180.0;
+const SIDEBAR_MAX_WIDTH: f64 = 480.0;
+const SIDEBAR_MIN_CONTENT_WIDTH: f64 = 280.0;
+
+fn clamp_sidebar_width(width: f64) -> f64 {
+    width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH).round()
+}
+
+fn sidebar_width_store_path(bundle_id: &str) -> std::path::PathBuf {
+    let safe_id: String = bundle_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let folder = if safe_id.is_empty() {
+        "app".to_string()
+    } else {
+        safe_id
+    };
+    windows::state_base_dir()
+        .join("bern")
+        .join(folder)
+        .join("sidebar-widths.json")
+}
+
+fn load_persisted_sidebar_width_from(path: &std::path::Path, key: &str) -> Option<f64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).ok()?;
+    let entry = map.get(key)?;
+    let width = entry
+        .as_f64()
+        .or_else(|| entry.get("width").and_then(|v| v.as_f64()))?;
+    if !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    Some(clamp_sidebar_width(width))
+}
+
+fn save_persisted_sidebar_width_to(path: &std::path::Path, key: &str, width: f64) {
+    if key.is_empty() || !width.is_finite() || width <= 0.0 {
+        return;
+    }
+    let clamped = clamp_sidebar_width(width);
+    let mut map: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    map.insert(key.to_string(), serde_json::Value::from(clamped));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(&serde_json::Value::Object(map)) {
+        let _ = std::fs::write(path, serialized);
+    }
+}
+
+fn load_persisted_sidebar_width(bundle_id: &str, key: &str) -> Option<f64> {
+    let path = sidebar_width_store_path(bundle_id);
+    load_persisted_sidebar_width_from(&path, key)
+}
+
+fn save_persisted_sidebar_width(bundle_id: &str, key: &str, width: f64) {
+    let path = sidebar_width_store_path(bundle_id);
+    save_persisted_sidebar_width_to(&path, key, width);
+}
+
+impl SplitHost {
+    fn is_sidebar_shown(&self) -> bool {
+        match self {
+            SplitHost::Navigation(split) => !split.is_collapsed(),
+            SplitHost::Overlay(overlay) => !overlay.is_collapsed() && overlay.shows_sidebar(),
+        }
+    }
+
+    /// Apply a user-dragged or persisted sidebar width in pixels while keeping
+    /// `min_sidebar_width` at `SIDEBAR_MIN_WIDTH` so narrow windows can still
+    /// shrink smoothly past the collapse breakpoint without propping open the
+    /// window's minimum width.
+    fn apply_dragged_width(&self, width: f64) {
+        let clamped = clamp_sidebar_width(width);
+        match self {
+            SplitHost::Navigation(split) => {
+                split.set_sidebar_width_unit(adw::LengthUnit::Px);
+                split.set_min_sidebar_width(SIDEBAR_MIN_WIDTH);
+                split.set_max_sidebar_width(clamped);
+                split.set_sidebar_width_fraction(0.65);
+            }
+            SplitHost::Overlay(overlay) => {
+                overlay.set_sidebar_width_unit(adw::LengthUnit::Px);
+                overlay.set_min_sidebar_width(SIDEBAR_MIN_WIDTH);
+                overlay.set_max_sidebar_width(clamped);
+                overlay.set_sidebar_width_fraction(0.65);
+            }
+        }
+    }
 }
 
 /// The items a sidebar shows now, as they mount and leave with `if`,
@@ -793,6 +896,10 @@ pub struct SplitSpec {
     pub detail_style: Option<&'static crate::style::StyleDef>,
     /// `Sidebar(collapsed:)`: session flag binding whether the sidebar is collapsed.
     pub collapsed: Option<Field>,
+    /// `Sidebar(persist_width:)`: persist the user-dragged sidebar width.
+    pub persist_width: bool,
+    /// Stable sidebar identifier combined with window id when `persist_width` is true.
+    pub persist_key: Option<String>,
 }
 
 /// The sidebar and detail split of GNOME applications: a navigation
@@ -1168,7 +1275,260 @@ pub fn SplitView(p: &Parent, ctx: &Ctx, spec: SplitSpec, sidebar: Build, detail:
             },
         );
     }
-    p.add(&root_widget);
+    let persist_key = if spec.persist_width && spec.width.is_none() {
+        let sid = spec.persist_key.as_deref().or(spec.id).unwrap_or("sidebar");
+        Some(format!("{}.{}", ctx.win().def().id, sid))
+    } else {
+        None
+    };
+    let initial_persisted_width = persist_key
+        .as_deref()
+        .and_then(|key| load_persisted_sidebar_width(host().def.bundle_id, key));
+    if let Some(saved) = initial_persisted_width {
+        host_split.apply_dragged_width(saved);
+    }
+
+    p.add(&if spec.width.is_some() {
+        root_widget
+    } else {
+        // Wrap the native libadwaita split view in a native `gtk::Overlay` with
+        // an invisible 8px edge drag strip (isomorphic to WinUI 3's `PaneSizer`)
+        // positioned via `get-child-position` so users can drag to resize the
+        // sidebar without replacing the native split container or polling ticks.
+        const HANDLE_W: i32 = 8;
+
+        let container = gtk::Overlay::new();
+        container.set_vexpand(true);
+        container.set_hexpand(true);
+        container.set_child(Some(&root_widget));
+
+        let handle = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        handle.set_focusable(false);
+        handle.set_cursor_from_name(Some("col-resize"));
+        handle.set_visible(host_split.is_sidebar_shown());
+        container.add_overlay(&handle);
+        container.set_measure_overlay(&handle, false);
+        container.set_clip_overlay(&handle, true);
+
+        let dragging = Rc::new(std::cell::Cell::new(false));
+        let last_applied = Rc::new(std::cell::Cell::new(initial_persisted_width));
+        let last_persisted = Rc::new(std::cell::Cell::new(initial_persisted_width));
+        let persist_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+        {
+            let timer = Rc::clone(&persist_timer);
+            on_cleanup(move || {
+                if let Some(source) = timer.borrow_mut().take() {
+                    source.remove();
+                }
+            });
+        }
+
+        {
+            let host = host_split.clone();
+            let weak_handle = handle.downgrade();
+            let weak_split = root_widget.downgrade();
+            let weak_sidebar = sidebar_view.downgrade();
+            container.connect_get_child_position(move |overlay, child| {
+                let handle = weak_handle.upgrade()?;
+                if child != handle.upcast_ref::<gtk::Widget>() {
+                    return None;
+                }
+                let (Some(split), Some(sb)) = (weak_split.upgrade(), weak_sidebar.upgrade()) else {
+                    return Some(gtk::gdk::Rectangle::new(0, 0, 0, 0));
+                };
+                let sb_w = sb.width();
+                let split_w = split.width().max(overlay.width());
+                let h = split.height().max(overlay.height());
+                if !host.is_sidebar_shown() || sb_w <= 0 || split_w <= 0 || h <= 0 {
+                    return Some(gtk::gdk::Rectangle::new(0, 0, 0, 0));
+                }
+                let max_x = (split_w - HANDLE_W).max(0);
+                let raw_x = if split.direction() == gtk::TextDirection::Rtl {
+                    split_w - sb_w - HANDLE_W / 2
+                } else {
+                    sb_w - HANDLE_W / 2
+                };
+                let x = raw_x.clamp(0, max_x);
+                Some(gtk::gdk::Rectangle::new(x, 0, HANDLE_W, h))
+            });
+        }
+
+        let sync_handle: Rc<dyn Fn()> = {
+            let host = host_split.clone();
+            let weak_handle = handle.downgrade();
+            let weak_container = container.downgrade();
+            Rc::new(move || {
+                let (Some(handle), Some(container)) =
+                    (weak_handle.upgrade(), weak_container.upgrade())
+                else {
+                    return;
+                };
+                let visible = host.is_sidebar_shown();
+                if handle.is_visible() != visible {
+                    handle.set_visible(visible);
+                }
+                container.queue_allocate();
+            })
+        };
+
+        match &host_split {
+            SplitHost::Navigation(split) => {
+                let sync = Rc::clone(&sync_handle);
+                split.connect_collapsed_notify(move |_| sync());
+            }
+            SplitHost::Overlay(overlay) => {
+                let sync_c = Rc::clone(&sync_handle);
+                overlay.connect_collapsed_notify(move |_| sync_c());
+                let sync_s = Rc::clone(&sync_handle);
+                overlay.connect_show_sidebar_notify(move |_| sync_s());
+            }
+        }
+
+        let drag = gtk::GestureDrag::new();
+        drag.set_button(1);
+        let drag_start_w = Rc::new(std::cell::Cell::new(0.0f64));
+        let drag_start_local = Rc::new(std::cell::Cell::new((0.0f64, 0.0f64)));
+        let drag_start_split_x = Rc::new(std::cell::Cell::new(0.0f64));
+        {
+            let host = host_split.clone();
+            let weak_handle = handle.downgrade();
+            let weak_split = root_widget.downgrade();
+            let weak_sidebar = sidebar_view.downgrade();
+            let dragging = Rc::clone(&dragging);
+            let drag_start_w = Rc::clone(&drag_start_w);
+            let drag_start_local = Rc::clone(&drag_start_local);
+            let drag_start_split_x = Rc::clone(&drag_start_split_x);
+            let last_applied = Rc::clone(&last_applied);
+            drag.connect_drag_begin(move |_, sx, sy| {
+                if !host.is_sidebar_shown() {
+                    return;
+                }
+                let (Some(handle), Some(split), Some(sb)) = (
+                    weak_handle.upgrade(),
+                    weak_split.upgrade(),
+                    weak_sidebar.upgrade(),
+                ) else {
+                    return;
+                };
+                let current_w = sb.width() as f64;
+                let base_w = if current_w > 0.0 {
+                    current_w
+                } else {
+                    last_applied.get().unwrap_or(SIDEBAR_MIN_WIDTH)
+                };
+                let Some(origin) =
+                    handle.compute_point(&split, &gtk::graphene::Point::new(sx as f32, sy as f32))
+                else {
+                    return;
+                };
+                drag_start_w.set(base_w);
+                drag_start_local.set((sx, sy));
+                drag_start_split_x.set(origin.x() as f64);
+                dragging.set(true);
+            });
+        }
+        {
+            let host = host_split.clone();
+            let weak_handle = handle.downgrade();
+            let weak_split = root_widget.downgrade();
+            let weak_container = container.downgrade();
+            let dragging = Rc::clone(&dragging);
+            let drag_start_w = Rc::clone(&drag_start_w);
+            let drag_start_local = Rc::clone(&drag_start_local);
+            let drag_start_split_x = Rc::clone(&drag_start_split_x);
+            let last_applied = Rc::clone(&last_applied);
+            drag.connect_drag_update(move |_, ox, oy| {
+                if !dragging.get() || !host.is_sidebar_shown() {
+                    return;
+                }
+                let (Some(handle), Some(split)) = (weak_handle.upgrade(), weak_split.upgrade())
+                else {
+                    return;
+                };
+                let (sx, sy) = drag_start_local.get();
+                let Some(current) = handle.compute_point(
+                    &split,
+                    &gtk::graphene::Point::new((sx + ox) as f32, (sy + oy) as f32),
+                ) else {
+                    return;
+                };
+                let sign = if split.direction() == gtk::TextDirection::Rtl {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let split_w = split.width() as f64;
+                let max_allowed = if split_w > 0.0 {
+                    (split_w - SIDEBAR_MIN_CONTENT_WIDTH)
+                        .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+                } else {
+                    SIDEBAR_MAX_WIDTH
+                };
+                let delta = (current.x() as f64 - drag_start_split_x.get()) * sign;
+                let new_w = (drag_start_w.get() + delta)
+                    .clamp(SIDEBAR_MIN_WIDTH, max_allowed)
+                    .round();
+                if last_applied
+                    .get()
+                    .is_some_and(|prev| (prev - new_w).abs() < 1.0)
+                {
+                    return;
+                }
+                last_applied.set(Some(new_w));
+                host.apply_dragged_width(new_w);
+                if let Some(container) = weak_container.upgrade() {
+                    container.queue_allocate();
+                }
+            });
+        }
+        {
+            let dragging = Rc::clone(&dragging);
+            let sync = Rc::clone(&sync_handle);
+            let last_applied = Rc::clone(&last_applied);
+            let last_persisted = Rc::clone(&last_persisted);
+            let persist_timer = Rc::clone(&persist_timer);
+            let persist_key = persist_key.clone();
+            drag.connect_drag_end(move |_, _, _| {
+                if !dragging.replace(false) {
+                    return;
+                }
+                sync();
+                let (Some(key), Some(width)) = (persist_key.as_ref(), last_applied.get()) else {
+                    return;
+                };
+                if last_persisted
+                    .get()
+                    .is_some_and(|prev| (prev - width).abs() < 1.0)
+                {
+                    return;
+                }
+                last_persisted.set(Some(width));
+                if let Some(source) = persist_timer.borrow_mut().take() {
+                    source.remove();
+                }
+                let key = key.clone();
+                let timer_slot = Rc::clone(&persist_timer);
+                *persist_timer.borrow_mut() = Some(glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(250),
+                    move || {
+                        timer_slot.borrow_mut().take();
+                        save_persisted_sidebar_width(host().def.bundle_id, &key, width);
+                    },
+                ));
+            });
+        }
+        {
+            let dragging = Rc::clone(&dragging);
+            let sync = Rc::clone(&sync_handle);
+            drag.connect_cancel(move |_, _| {
+                if dragging.replace(false) {
+                    sync();
+                }
+            });
+        }
+        handle.add_controller(drag);
+        container.upcast()
+    });
 }
 
 /// Push navigation over a typed route path. The root content stays
@@ -2047,5 +2407,55 @@ mod tests {
         assert_eq!(variant_name("Section", &Value::unit_variant(5)), "");
         assert_eq!(variant_name("Other", &Value::unit_variant(0)), "");
         assert_eq!(variant_name("Section", &Value::Int(1)), "");
+    }
+
+    #[test]
+    fn sidebar_width_store_roundtrips_and_clamps() {
+        let dir = std::env::temp_dir().join(format!(
+            "bern-gtk-sidebar-width-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("sidebar-widths.json");
+
+        assert_eq!(load_persisted_sidebar_width_from(&path, "main.nav"), None);
+
+        save_persisted_sidebar_width_to(&path, "main.nav", 275.4);
+        assert_eq!(
+            load_persisted_sidebar_width_from(&path, "main.nav"),
+            Some(275.0)
+        );
+
+        // Values outside [180, 480] clamp cleanly and distinct keys coexist.
+        save_persisted_sidebar_width_to(&path, "main.narrow", 90.0);
+        save_persisted_sidebar_width_to(&path, "main.wide", 720.0);
+        assert_eq!(
+            load_persisted_sidebar_width_from(&path, "main.narrow"),
+            Some(SIDEBAR_MIN_WIDTH)
+        );
+        assert_eq!(
+            load_persisted_sidebar_width_from(&path, "main.wide"),
+            Some(SIDEBAR_MAX_WIDTH)
+        );
+        assert_eq!(
+            load_persisted_sidebar_width_from(&path, "main.nav"),
+            Some(275.0)
+        );
+
+        // Non-positive or non-finite values are ignored.
+        save_persisted_sidebar_width_to(&path, "main.nav", f64::NAN);
+        save_persisted_sidebar_width_to(&path, "main.nav", -50.0);
+        assert_eq!(
+            load_persisted_sidebar_width_from(&path, "main.nav"),
+            Some(275.0)
+        );
+
+        let store = sidebar_width_store_path("dev.example.App");
+        assert_eq!(
+            store.file_name().and_then(|n| n.to_str()),
+            Some("sidebar-widths.json")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

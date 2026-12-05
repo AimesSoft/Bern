@@ -1696,10 +1696,17 @@ private enum BernThemePaletteCache {
 private struct BernWindowSchemeKey: EnvironmentKey {
     static let defaultValue: ColorScheme? = nil
 }
+private struct BernFontFamilyKey: EnvironmentKey {
+    static let defaultValue: String = ""
+}
 extension EnvironmentValues {
     var bernWindowScheme: ColorScheme? {
         get { self[BernWindowSchemeKey.self] }
         set { self[BernWindowSchemeKey.self] = newValue }
+    }
+    var bernFontFamily: String {
+        get { self[BernFontFamilyKey.self] }
+        set { self[BernFontFamilyKey.self] = newValue }
     }
 }
 
@@ -1708,6 +1715,7 @@ struct BernThemeChoice: ViewModifier {
     let accent: BernColor?
     let appearance: String?
     var palette: String = ""
+    var fontFamily: String = ""
 
     func body(content: Content) -> some View {
         let colors = BernThemePaletteCache.parse(palette)
@@ -1715,6 +1723,7 @@ struct BernThemeChoice: ViewModifier {
         content
             .environment(\.bernWindowScheme, appearance?.lowercased() == "dark" ? .dark : appearance?.lowercased() == "light" ? .light : scheme)
             .environment(\.bernAccent, chosen?.color)
+            .environment(\.bernFontFamily, fontFamily.trimmingCharacters(in: .whitespacesAndNewlines))
             .tint(chosen?.color)
             .onChange(of: chosen, initial: true) {
                 if BernThemeState.shared.accent != chosen {
@@ -1745,6 +1754,143 @@ struct BernThemeChoice: ViewModifier {
             .preferredColorScheme(
                 appearance?.lowercased() == "light" ? .light : appearance?.lowercased() == "dark" ? .dark : nil)
         #endif
+    }
+}
+
+/// Applies a Bern text font with optional local or window-level custom font family.
+/// Priority: local `family` > `@Environment(\.bernFontFamily)` (skipped when `style == "code"`)
+/// > native SwiftUI `.font(...)` path (identical to the default when resolved family is empty).
+struct BernFontModifier: ViewModifier {
+    @Environment(\.bernFontFamily) private var envFontFamily
+    let style: String?
+    let size: CGFloat?
+    let weight: Font.Weight?
+    let monospaced: Bool
+    let family: String
+
+    private var resolvedFamily: String {
+        let local = family.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !local.isEmpty { return local }
+        if style == "code" { return "" }
+        return envFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func textStyle(for style: String?) -> Font.TextStyle {
+        switch style {
+        case "large_title": return .largeTitle
+        case "title": return .title
+        case "title2": return .title2
+        case "title3": return .title3
+        case "headline": return .headline
+        case "subheadline": return .subheadline
+        case "callout": return .callout
+        case "footnote": return .footnote
+        case "caption": return .caption
+        case "caption2": return .caption2
+        case "code": return .callout
+        default: return .body
+        }
+    }
+
+    private static func defaultPointSize(for style: String?) -> CGFloat {
+        let key = style ?? "body"
+        #if os(macOS)
+        let styles: [String: NSFont.TextStyle] = [
+            "large_title": .largeTitle, "title": .title1, "title2": .title2, "title3": .title3,
+            "headline": .headline, "subheadline": .subheadline, "callout": .callout,
+            "footnote": .footnote, "caption": .caption1, "caption2": .caption2, "code": .callout,
+            "control": .body,
+        ]
+        return NSFont.preferredFont(forTextStyle: styles[key] ?? .body).pointSize
+        #else
+        #if os(tvOS)
+        if key == "large_title" { return 68 }
+        #elseif os(watchOS)
+        if key == "large_title" { return 24 }
+        #else
+        if key == "large_title" { return UIFont.preferredFont(forTextStyle: .largeTitle).pointSize }
+        #endif
+        let styles: [String: UIFont.TextStyle] = [
+            "title": .title1, "title2": .title2, "title3": .title3,
+            "headline": .headline, "subheadline": .subheadline, "callout": .callout,
+            "footnote": .footnote, "caption": .caption1, "caption2": .caption2, "code": .callout,
+            "control": .body,
+        ]
+        return UIFont.preferredFont(forTextStyle: styles[key] ?? .body).pointSize
+        #endif
+    }
+
+    private static func defaultWeight(for style: String?) -> Font.Weight? {
+        switch style {
+        case "headline": return .semibold
+        default: return nil
+        }
+    }
+
+    private func nativeFont() -> Font? {
+        if style == "control" {
+            if let size { return .system(size: size) }
+            return nil
+        }
+        guard let style else { return nil }
+        if let size {
+            if let weight {
+                return .system(size: size, weight: weight, design: monospaced ? .monospaced : .default)
+            }
+            return .system(size: size, design: monospaced ? .monospaced : .default)
+        }
+        let base: Font
+        switch style {
+        case "large_title": base = .largeTitle
+        case "title": base = .title
+        case "title2": base = .title2
+        case "title3": base = .title3
+        case "headline": base = .headline
+        case "subheadline": base = .subheadline
+        case "callout": base = .callout
+        case "footnote": base = .footnote
+        case "caption": base = .caption
+        case "caption2": base = .caption2
+        case "code": base = .system(.callout, design: .monospaced)
+        default: base = .body
+        }
+        if let weight {
+            return base.weight(weight)
+        }
+        return base
+    }
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let custom = resolvedFamily
+        if custom.isEmpty {
+            if let font = nativeFont() {
+                content.font(font)
+            } else {
+                content
+            }
+        } else {
+            let effectiveSize = size ?? Self.defaultPointSize(for: style)
+            let textStyle = Self.textStyle(for: style)
+            let effectiveWeight = weight ?? Self.defaultWeight(for: style)
+            if let effectiveWeight {
+                content.font(Font.custom(custom, size: effectiveSize, relativeTo: textStyle).weight(effectiveWeight))
+            } else {
+                content.font(Font.custom(custom, size: effectiveSize, relativeTo: textStyle))
+            }
+        }
+    }
+}
+
+extension View {
+    func bernFont(
+        style: String? = nil,
+        size: CGFloat? = nil,
+        weight: Font.Weight? = nil,
+        monospaced: Bool = false,
+        family: String = ""
+    ) -> some View {
+        modifier(BernFontModifier(style: style, size: size, weight: weight, monospaced: monospaced, family: family))
     }
 }
 
@@ -3053,11 +3199,13 @@ struct BernRubyText<Plain: View>: View, Animatable {
     let path: @MainActor () -> String
     let clock: @MainActor () -> Double
     let since: @MainActor () -> Double
+    var fontFamily: String = ""
     @ViewBuilder var plain: () -> Plain
     #if os(macOS) || os(watchOS)
     @Environment(\.self) private var environment
     #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.bernFontFamily) private var envFontFamily
     nonisolated var animatedWeight: CGFloat? = nil
 
     // The glyphs and their measured bounds must use the same interpolated font.
@@ -3129,9 +3277,17 @@ struct BernRubyText<Plain: View>: View, Animatable {
         #endif
     }
 
+    private var resolvedFontFamily: String {
+        let local = fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !local.isEmpty { return local }
+        if style == "code" { return "" }
+        return envFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var nativeFont: CTFont {
         // Reading this environment value invalidates layout when accessibility size changes.
         let _ = dynamicTypeSize
+        let customFamily = resolvedFontFamily
         #if os(macOS)
         let styles: [String: NSFont.TextStyle] = [
             "large_title": .largeTitle, "title": .title1, "title2": .title2, "title3": .title3,
@@ -3139,6 +3295,22 @@ struct BernRubyText<Plain: View>: View, Animatable {
             "footnote": .footnote, "caption": .caption1, "caption2": .caption2, "code": .callout]
         let pointSize = size ?? NSFont.preferredFont(forTextStyle: styles[style] ?? .body).pointSize
         let w = NSFont.Weight(rawValue: resolvedWeight)
+        if !customFamily.isEmpty {
+            let weightedDesc = NSFontDescriptor(fontAttributes: [
+                .family: customFamily,
+                .traits: [NSFontDescriptor.TraitKey.weight: w],
+            ])
+            if let custom = NSFont(descriptor: weightedDesc, size: pointSize) {
+                return custom as CTFont
+            }
+            let baseDesc = NSFontDescriptor(fontAttributes: [.family: customFamily])
+            if let custom = NSFont(descriptor: baseDesc, size: pointSize) {
+                return custom as CTFont
+            }
+            if let custom = NSFont(name: customFamily, size: pointSize) {
+                return custom as CTFont
+            }
+        }
         let font = style == "code" ? NSFont.monospacedSystemFont(ofSize: pointSize, weight: w) : NSFont.systemFont(ofSize: pointSize, weight: w)
         #else
         // SwiftUI's tvOS large title is 68 pt. UIKit has no largeTitle style;
@@ -3156,6 +3328,19 @@ struct BernRubyText<Plain: View>: View, Animatable {
             "footnote": .footnote, "caption": .caption1, "caption2": .caption2, "code": .callout]
         let pointSize = size ?? (style == "large_title" ? largeTitleSize : UIFont.preferredFont(forTextStyle: styles[style] ?? .body).pointSize)
         let w = UIFont.Weight(rawValue: resolvedWeight)
+        if !customFamily.isEmpty {
+            let familyDesc = UIFontDescriptor(fontAttributes: [.family: customFamily])
+            if !familyDesc.matchingFontDescriptors(withMandatoryKeys: [.family]).isEmpty {
+                let weightedDesc = UIFontDescriptor(fontAttributes: [
+                    .family: customFamily,
+                    .traits: [UIFontDescriptor.TraitKey.weight: w],
+                ])
+                return UIFont(descriptor: weightedDesc, size: pointSize) as CTFont
+            }
+            if let custom = UIFont(name: customFamily, size: pointSize) {
+                return custom as CTFont
+            }
+        }
         let font = style == "code" ? UIFont.monospacedSystemFont(ofSize: pointSize, weight: w) : UIFont.systemFont(ofSize: pointSize, weight: w)
         #endif
         // Bridge the actual system font. Recreating it from its private name
@@ -5477,9 +5662,49 @@ struct BernDetailContent<Content: View>: View {
 /// even when a `NavigationStack` inside it pushes a destination (on macOS,
 /// `NavigationSplitView` replaces the whole detail column on push, so the
 /// footer sits alongside the split view and reserves room via the environment).
+enum BernSplitViewPersistence {
+    static let minWidth: CGFloat = 180
+    static let defaultWidth: CGFloat = 210
+    static let maxWidth: CGFloat = 480
+
+    static func defaultsKey(
+        forKey persistKey: String,
+        bundleID: String? = Bundle.main.bundleIdentifier
+    ) -> String {
+        let bundle = (bundleID?.isEmpty == false ? bundleID! : "app")
+        return "BernSidebarWidth.\(bundle).\(persistKey)"
+    }
+
+    static func savedWidth(forKey persistKey: String) -> CGFloat? {
+        #if os(macOS)
+        let key = defaultsKey(forKey: persistKey)
+        guard let value = UserDefaults.standard.object(forKey: key) as? Double,
+              value.isFinite, value > 0
+        else { return nil }
+        return min(max(CGFloat(value), minWidth), maxWidth).rounded()
+        #else
+        return nil
+        #endif
+    }
+
+    static func initialWidth(forKey persistKey: String) -> CGFloat {
+        savedWidth(forKey: persistKey) ?? defaultWidth
+    }
+
+    static func saveWidth(_ width: CGFloat, forKey persistKey: String) {
+        #if os(macOS)
+        guard width.isFinite, width >= minWidth, width <= maxWidth else { return }
+        let clamped = Double(min(max(width, minWidth), maxWidth).rounded())
+        UserDefaults.standard.set(clamped, forKey: defaultsKey(forKey: persistKey))
+        #endif
+    }
+}
+
 struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
     var collapsed: Binding<Bool>? = nil
     var selectionID: AnyHashable? = nil
+    var persistWidth: Bool = false
+    var persistKey: String? = nil
     let hasFooter: Bool
     @ViewBuilder let sidebar: () -> Sidebar
     @ViewBuilder let detail: () -> Detail
@@ -5500,12 +5725,16 @@ struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
     init(
         collapsed: Binding<Bool>? = nil,
         selectionID: AnyHashable? = nil,
+        persistWidth: Bool = false,
+        persistKey: String? = nil,
         @ViewBuilder sidebar: @escaping () -> Sidebar,
         @ViewBuilder detail: @escaping () -> Detail,
         @ViewBuilder footer: @escaping () -> Footer
     ) {
         self.collapsed = collapsed
         self.selectionID = selectionID
+        self.persistWidth = persistWidth
+        self.persistKey = persistKey
         self.hasFooter = true
         self.sidebar = sidebar
         self.detail = detail
@@ -5520,11 +5749,15 @@ struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
     init(
         collapsed: Binding<Bool>? = nil,
         selectionID: AnyHashable? = nil,
+        persistWidth: Bool = false,
+        persistKey: String? = nil,
         @ViewBuilder sidebar: @escaping () -> Sidebar,
         @ViewBuilder detail: @escaping () -> Detail
     ) where Footer == EmptyView {
         self.collapsed = collapsed
         self.selectionID = selectionID
+        self.persistWidth = persistWidth
+        self.persistKey = persistKey
         self.hasFooter = false
         self.sidebar = sidebar
         self.detail = detail
@@ -5559,6 +5792,15 @@ struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
                     }
                 )
                 .environment(\.bernDetailFooter, hasFooter ? detailFooter : nil)
+                .background {
+                    if persistWidth, let persistKey {
+                        BernSplitWidthObserver(
+                            persistKey: persistKey,
+                            collapsed: visibility == .detailOnly,
+                            covered: covered
+                        )
+                    }
+                }
                 if hasFooter {
                     footer()
                         .frame(maxWidth: .infinity, alignment: .leading)

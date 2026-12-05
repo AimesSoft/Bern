@@ -1242,6 +1242,48 @@ private func bernPlatformRequest(
         guard let json = try? JSONSerialization.data(withJSONObject: entries) else { return 3 }
         writeReply(String(decoding: json, as: UTF8.self))
         return 0
+    case "register_font":
+        let path = text(first, firstLength)
+        guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return 3 }
+        let url = URL(fileURLWithPath: path)
+        var cfError: Unmanaged<CFError>?
+        let registered = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &cfError)
+        if !registered {
+            let errCode: CFIndex? = cfError.map { CFErrorGetCode($0.takeRetainedValue()) }
+            if errCode != CTFontManagerError.alreadyRegistered.rawValue {
+                return 3
+            }
+        }
+        var families: [String] = []
+        var seen = Set<String>()
+        if let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] {
+            for descriptor in descriptors {
+                if let name = CTFontDescriptorCopyAttribute(descriptor, kCTFontFamilyNameAttribute) as? String {
+                    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty && seen.insert(trimmed.lowercased()).inserted {
+                        families.append(trimmed)
+                    }
+                }
+            }
+        }
+        guard let json = try? JSONSerialization.data(withJSONObject: families) else { return 3 }
+        writeReply(String(decoding: json, as: UTF8.self))
+        return 0
+    case "unregister_font":
+        let path = text(first, firstLength)
+        guard !path.isEmpty else { return 3 }
+        let url = URL(fileURLWithPath: path)
+        var cfError: Unmanaged<CFError>?
+        let unregistered = CTFontManagerUnregisterFontsForURL(url as CFURL, .process, &cfError)
+        if !unregistered {
+            let errCode: CFIndex? = cfError.map { CFErrorGetCode($0.takeRetainedValue()) }
+            if errCode != CTFontManagerError.notRegistered.rawValue
+                && errCode != CTFontManagerError.fileNotFound.rawValue
+            {
+                return 3
+            }
+        }
+        return 0
     #endif
     case "copy_text" where BernClipboard.available:
         let copied = text(first, firstLength)

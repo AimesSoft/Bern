@@ -39,6 +39,9 @@ impl Generator<'_> {
         let search = search
             .filter(|search| search.field("value").is_some())
             .map(|search| format!("B::SearchProps{}", self.search_props(search)));
+        let persist_width =
+            sidebar.keyword("persist_width") == Some("true") && sidebar.prop("width").is_none();
+        let persist_key = persist_width.then(|| string(sidebar.id.as_deref().unwrap_or("sidebar")));
         out.open(format!(
             "B::SplitView(p, c, {},",
             designated(&[
@@ -63,6 +66,8 @@ impl Generator<'_> {
                     self.style("Detail", detail.keyword("variant"))
                 ),
                 ("collapsed", self.field(sidebar, "collapsed")),
+                ("persistWidth", persist_width.then(|| "true".into())),
+                ("persistKey", persist_key),
             ])
         ));
         match search_results {

@@ -923,15 +923,43 @@ let sidebarSequence = 0;
 /// macOS; the button stays where it is, so focus stays on it. A sidebar
 /// of no declared width has a Window Splitter over its edge that drags or
 /// steps it between `SIDEBAR_WIDTHS`; a declared width stays fixed.
+function loadPersistedSidebarWidth(key) {
+  try {
+    const store = typeof localStorage !== "undefined" ? localStorage : globalThis.localStorage;
+    const raw = store?.getItem(key);
+    if (raw == null || raw === "") return null;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value <= 0) return null;
+    return Math.round(Math.min(SIDEBAR_WIDTHS.max, Math.max(SIDEBAR_WIDTHS.min, value)));
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedSidebarWidth(key, width) {
+  if (!Number.isFinite(width) || width <= 0) return;
+  const clamped = Math.round(Math.min(SIDEBAR_WIDTHS.max, Math.max(SIDEBAR_WIDTHS.min, width)));
+  try {
+    const store = typeof localStorage !== "undefined" ? localStorage : globalThis.localStorage;
+    store?.setItem(key, String(clamped));
+  } catch {
+    // Ignore storage errors in private browsing or restricted contexts.
+  }
+}
+
 export function SplitView(p, ctx, spec, sidebarContent, detail) {
-  const { selection, fallback, search, footer, detailFooter, header: sidebarHeader, width, titled, id, sidebarStyle, detailStyle, collapsed: collapsedField } = spec;
+  const { selection, fallback, search, footer, detailFooter, header: sidebarHeader, width, titled, id, sidebarStyle, detailStyle, collapsed: collapsedField, persistWidth, persistKey } = spec;
   const showingDetail = cell(false);
   const collapsed = collapsedField ?? cell(false);
   const list = el("div", { class: "bern-sidebar-list", role: "listbox", tabindex: "0" });
   const sidebarId = `bern-sidebar-${++sidebarSequence}`;
   const sidebar = el("nav", { class: "bern-sidebar", id: sidebarId });
   if (sidebarStyle?.base?.background) sidebar.style.background = cssColor(sidebarStyle.base.background);
-  const dragged = cell(SIDEBAR_WIDTHS.initial);
+  const storageKey = persistWidth && width === undefined
+    ? `bern.sidebarWidth.${ctx?.windowId ?? ctx?.win ?? "main"}.${persistKey || id || "sidebar"}`
+    : null;
+  const initialWidth = storageKey ? (loadPersistedSidebarWidth(storageKey) ?? SIDEBAR_WIDTHS.initial) : SIDEBAR_WIDTHS.initial;
+  const dragged = cell(initialWidth);
   effect(() => sidebar.style.setProperty("--bern-sidebar-width", `${width === undefined ? dragged.get() : Number(typeof width === "function" ? width() : width)}px`));
   if (sidebarHeader) {
     const holder = el("div", { class: "bern-sidebar-header" });
@@ -1024,7 +1052,8 @@ export function SplitView(p, ctx, spec, sidebarContent, detail) {
     column.append(footerEl);
   }
   const node = el("div", { class: "bern-split" }, sidebar);
-  if (width === undefined) node.append(splitter(node, sidebarId, dragged));
+  const persistCommit = storageKey ? (w) => savePersistedSidebarWidth(storageKey, w) : null;
+  if (width === undefined) node.append(splitter(node, sidebarId, dragged, persistCommit));
   node.append(column);
   effect(() => node.classList.toggle("bern-split-detail", showingDetail.get()));
   let firstFold = true;
@@ -1041,7 +1070,7 @@ export function SplitView(p, ctx, spec, sidebarContent, detail) {
 /// with the resize cursor that a pointer drags and the arrow keys step,
 /// Home and End taking it to the narrowest and widest. Its value is the
 /// sidebar's width; right to left, the sidebar grows to the left.
-function splitter(split, sidebarId, dragged) {
+function splitter(split, sidebarId, dragged, onCommit = null) {
   const { min, max, step } = SIDEBAR_WIDTHS;
   const handle = el("div", {
     class: "bern-split-handle", role: "separator", tabindex: "0", "aria-orientation": "vertical",
@@ -1049,6 +1078,14 @@ function splitter(split, sidebarId, dragged) {
   });
   B.bindAttr(handle, "aria-label", () => B.tr("bern.navigation.sidebar"));
   effect(() => handle.setAttribute("aria-valuenow", String(dragged.get())));
+  let lastCommitted = dragged.peek();
+  const commit = () => {
+    if (!onCommit) return;
+    const current = dragged.peek();
+    if (Math.abs(current - lastCommitted) < 1) return;
+    lastCommitted = current;
+    onCommit(current);
+  };
   const resize = (to) => dragged.set(Math.round(Math.min(max, Math.max(min, to))));
   const outward = () => getComputedStyle(split).direction === "rtl" ? -1 : 1;
   handle.addEventListener("pointerdown", (event) => {
@@ -1065,6 +1102,7 @@ function splitter(split, sidebarId, dragged) {
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("lostpointercapture", end);
       split.classList.remove("bern-split-resizing");
+      commit();
     };
     handle.addEventListener("pointermove", move);
     // Capture ends with the button's release or a cancelled pointer.
@@ -1078,6 +1116,7 @@ function splitter(split, sidebarId, dragged) {
     if (to === undefined) return;
     event.preventDefault();
     resize(to);
+    commit();
   });
   return handle;
 }
@@ -3632,10 +3671,26 @@ function paletteCss(raw, baseDark, followSystem) {
   return css;
 }
 
-/// `WindowSet(accent:, appearance:, palette:)`: the accent named by `accent()`,
-/// the appearance (`light`, `dark`, or the system's), and optional runtime role
-/// overrides (`palette()` returning a JSON object of `{ role: { light, dark } }`).
-export function theme(accent, appearance, palette = null) {
+const GENERIC_FONT_FAMILIES = new Set([
+  "serif", "sans-serif", "monospace", "cursive", "fantasy",
+  "system-ui", "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded",
+]);
+
+function cssFontFamilyValue(value) {
+  const trimmed = String(value ?? "").trim().replace(/[\r\n\0]/g, "");
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  const family = GENERIC_FONT_FAMILIES.has(lower)
+    ? lower
+    : `"${trimmed.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  return `${family}, var(--bern-font)`;
+}
+
+/// `WindowSet(accent:, appearance:, palette:, font_family:)`: the accent named
+/// by `accent()`, the appearance (`light`, `dark`, or the system's), optional
+/// runtime role overrides (`palette()` returning a JSON object of
+/// `{ role: { light, dark } }`), and optional window-wide `fontFamily()`.
+export function theme(accent, appearance, palette = null, fontFamily = null) {
   const root = document.documentElement;
   const darkMedia = palette ? matchMedia("(prefers-color-scheme: dark)") : null;
   const systemDark = palette ? cell(Boolean(darkMedia.matches)) : null;
@@ -3677,6 +3732,11 @@ export function theme(accent, appearance, palette = null) {
           styleNode.textContent = css;
         }
       }
+    }
+    if (fontFamily) {
+      const value = cssFontFamilyValue(fontFamily());
+      if (value) root.style.setProperty("--bern-font-family", value);
+      else root.style.removeProperty("--bern-font-family");
     }
     untrack(() => themeTick.set(themeTick.peek() + 1));
   });

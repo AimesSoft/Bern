@@ -845,6 +845,7 @@ fn window_catalog(
         palette: root.expr("palette").cloned(),
         appearance: root.expr("appearance").cloned(),
         icon: root.expr("icon").cloned(),
+        font_family: root.expr("font_family").cloned(),
         menu_bar,
         status_item,
     })
@@ -2060,6 +2061,16 @@ fn check_accent_and_appearance(
     {
         diagnostics.push(
             Diagnostic::error("`palette` is a text binding containing semantic color pairs")
+                .at(root.source.clone()),
+        );
+    }
+    if catalog
+        .font_family
+        .as_ref()
+        .is_some_and(|value| value.ty != Type::Text)
+    {
+        diagnostics.push(
+            Diagnostic::error("`font_family` is a text binding naming a font family")
                 .at(root.source.clone()),
         );
     }

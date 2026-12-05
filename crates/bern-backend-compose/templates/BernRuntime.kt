@@ -1272,6 +1272,19 @@ class BernBridge(context: Context) {
                 }
                 array.toString()
             }
+            "register_font" -> {
+                val families = BernFontRegistry.register(File(first))
+                val array = org.json.JSONArray()
+                for (family in families) {
+                    array.put(family)
+                }
+                array.toString()
+            }
+            "unregister_font" -> {
+                if (first.isBlank()) error("font path must not be empty")
+                BernFontRegistry.unregister(File(first))
+                ""
+            }
             "reveal_path" -> return "unavailable:Android has no desktop file manager reveal"
             "open_path" -> onMain { openPath(first); "" }
             "can_open_https" -> {
@@ -3116,6 +3129,7 @@ internal object BernOverlay {
         val locked = overlay.optBoolean("locked")
         val effect = overlay.optString("effect", "shadow")
         val opacity = overlay.optDouble("opacity", 1.0).coerceIn(0.0, 1.0)
+        val fontFamily = overlay.optString("fontFamily", "").trim()
         val density = context.resources.displayMetrics.density
         val layout = layouts.getOrPut(id) {
             android.view.WindowManager.LayoutParams(
@@ -3212,7 +3226,15 @@ internal object BernOverlay {
                 this.text = text
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, line.optDouble("size", 18.0).toFloat())
                 setTextColor(color)
-                if (line.optBoolean("bold")) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                val bold = line.optBoolean("bold")
+                if (fontFamily.isNotEmpty()) {
+                    val tfStyle = if (bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL
+                    val resolved = BernFontRegistry.resolveTypeface(fontFamily, tfStyle)
+                        ?: android.graphics.Typeface.create(fontFamily, tfStyle)
+                    setTypeface(resolved)
+                } else if (bold) {
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                }
                 if (effect == "shadow") {
                     val shadowAlpha = (0xD9 * opacity).toInt().coerceIn(0, 255)
                     setShadowLayer(4 * density, 0f, 1.5f * density, (shadowAlpha shl 24))
@@ -3649,3 +3671,277 @@ private class BernLitLine(
         super.onDraw(canvas)
     }
 }
+
+/// Process-wide registry for fonts registered via `bern::platform::register_font`
+/// and lookup helper for both Compose text and native overlay `TextView`s.
+internal object BernFontRegistry {
+    private data class FontEntry(
+        val pathKey: String,
+        val aliases: List<String>,
+        val pair: Pair<android.graphics.Typeface, androidx.compose.ui.text.font.FontFamily>,
+    )
+
+    private val lock = Any()
+    private val entries = ArrayList<FontEntry>()
+    @Volatile
+    private var registered: Map<
+        String,
+        Pair<android.graphics.Typeface, androidx.compose.ui.text.font.FontFamily>,
+    > = emptyMap()
+    private val systemCache = java.util.concurrent.ConcurrentHashMap<
+        String,
+        Pair<android.graphics.Typeface, androidx.compose.ui.text.font.FontFamily>,
+    >()
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    var version by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+
+    private fun normalizePathKey(file: File): String =
+        try {
+            file.canonicalPath
+        } catch (_: Throwable) {
+            file.absolutePath
+        }
+
+    private fun rebuildLocked() {
+        val next = HashMap<
+            String,
+            Pair<android.graphics.Typeface, androidx.compose.ui.text.font.FontFamily>,
+        >()
+        for (entry in entries) {
+            for (alias in entry.aliases) {
+                next[alias] = entry.pair
+            }
+        }
+        registered = next
+    }
+
+    fun register(file: File): List<String> {
+        if (!file.isFile) {
+            error("font file does not exist: ${file.path}")
+        }
+        val typeface = android.graphics.Typeface.createFromFile(file)
+        val composeFamily = androidx.compose.ui.text.font.FontFamily(typeface)
+        val (parsedPrimary, parsedAliases) = try {
+            parseFontFamilies(file.readBytes())
+        } catch (_: Throwable) {
+            Pair(emptyList(), emptyList())
+        }
+        val families = if (parsedPrimary.isNotEmpty()) {
+            parsedPrimary
+        } else {
+            val stem = file.nameWithoutExtension.trim()
+            if (stem.isNotEmpty()) listOf(stem) else emptyList()
+        }
+        if (families.isEmpty()) {
+            error("no valid font family found in file")
+        }
+        val aliases = (if (parsedAliases.isNotEmpty()) parsedAliases else families)
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val pair = Pair(typeface, composeFamily)
+        val pathKey = normalizePathKey(file)
+        synchronized(lock) {
+            entries.removeAll { it.pathKey == pathKey }
+            entries.add(FontEntry(pathKey, aliases, pair))
+            rebuildLocked()
+        }
+        mainHandler.post { version += 1 }
+        return families
+    }
+
+    fun unregister(file: File) {
+        val pathKey = normalizePathKey(file)
+        val absPath = file.absolutePath
+        val rawPath = file.path
+        val removed = synchronized(lock) {
+            val changed = entries.removeAll {
+                it.pathKey == pathKey || it.pathKey == absPath || it.pathKey == rawPath
+            }
+            if (changed) {
+                rebuildLocked()
+            }
+            changed
+        }
+        if (removed) {
+            mainHandler.post { version += 1 }
+        }
+    }
+
+    fun resolveTypeface(name: String, style: Int = android.graphics.Typeface.NORMAL): android.graphics.Typeface? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return null
+        val key = trimmed.lowercase()
+        registered[key]?.let { (tf, _) ->
+            return if (style == android.graphics.Typeface.NORMAL) tf
+            else android.graphics.Typeface.create(tf, style)
+        }
+        val base = resolveSystemPair(trimmed, key)?.first
+            ?: android.graphics.Typeface.create(trimmed, style)
+        return if (style == android.graphics.Typeface.NORMAL) base
+        else android.graphics.Typeface.create(base, style)
+    }
+
+    fun resolveFontFamily(name: String): androidx.compose.ui.text.font.FontFamily? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return null
+        val key = trimmed.lowercase()
+        registered[key]?.let { return it.second }
+        return when (key) {
+            "sans-serif", "sans" -> androidx.compose.ui.text.font.FontFamily.SansSerif
+            "serif" -> androidx.compose.ui.text.font.FontFamily.Serif
+            "monospace", "mono" -> androidx.compose.ui.text.font.FontFamily.Monospace
+            "cursive" -> androidx.compose.ui.text.font.FontFamily.Cursive
+            else -> resolveSystemPair(trimmed, key)?.second
+                ?: androidx.compose.ui.text.font.FontFamily(
+                    android.graphics.Typeface.create(trimmed, android.graphics.Typeface.NORMAL),
+                )
+        }
+    }
+
+    private fun resolveSystemPair(
+        name: String,
+        key: String,
+    ): Pair<android.graphics.Typeface, androidx.compose.ui.text.font.FontFamily>? {
+        systemCache[key]?.let { return it }
+        val file = findSystemFontFile(key) ?: return null
+        return try {
+            val tf = android.graphics.Typeface.createFromFile(file)
+            val pair = Pair(tf, androidx.compose.ui.text.font.FontFamily(tf))
+            systemCache[key] = pair
+            pair
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun findSystemFontFile(key: String): File? {
+        fun matches(file: File?): Boolean {
+            if (file == null || !file.isFile) return false
+            val stem = file.nameWithoutExtension
+            if (stem.isEmpty()) return false
+            val family = stem.substringBefore('-').replace('_', ' ').trim().lowercase()
+            return family == key || stem.replace('_', ' ').trim().lowercase() == key
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            for (font in android.graphics.fonts.SystemFonts.getAvailableFonts()) {
+                val file = font.file
+                if (matches(file)) return file
+            }
+        }
+        File("/system/fonts").listFiles()?.forEach { file ->
+            val lower = file.name.lowercase()
+            if ((lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc")) && matches(file)) {
+                return file
+            }
+        }
+        return null
+    }
+
+    private fun u16(bytes: ByteArray, at: Int): Int =
+        ((bytes[at].toInt() and 0xFF) shl 8) or (bytes[at + 1].toInt() and 0xFF)
+
+    private fun u32(bytes: ByteArray, at: Int): Long =
+        ((bytes[at].toLong() and 0xFF) shl 24) or
+            ((bytes[at + 1].toLong() and 0xFF) shl 16) or
+            ((bytes[at + 2].toLong() and 0xFF) shl 8) or
+            (bytes[at + 3].toLong() and 0xFF)
+
+    private fun parseFontFamilies(bytes: ByteArray): Pair<List<String>, List<String>> {
+        if (bytes.size < 12) return Pair(emptyList(), emptyList())
+        val offsets = ArrayList<Int>()
+        if (u32(bytes, 0) == 0x74746366L) { // "ttcf"
+            val count = u32(bytes, 8).toInt().coerceIn(0, 256)
+            if (12 + count * 4 > bytes.size) return Pair(emptyList(), emptyList())
+            for (i in 0 until count) {
+                offsets.add(u32(bytes, 12 + i * 4).toInt())
+            }
+        } else {
+            offsets.add(0)
+        }
+        val primary = ArrayList<String>()
+        val seenPrimary = HashSet<String>()
+        val aliases = ArrayList<String>()
+        val seenAliases = HashSet<String>()
+        for (offset in offsets) {
+            val (preferred, legacy) = parseSfntFamilies(bytes, offset)
+            val chosen = preferred?.trim()?.takeIf { it.isNotEmpty() }
+                ?: legacy?.trim()?.takeIf { it.isNotEmpty() }
+            if (chosen != null && seenPrimary.add(chosen.lowercase())) {
+                primary.add(chosen)
+            }
+            for (name in listOfNotNull(preferred, legacy)) {
+                val trimmed = name.trim()
+                if (trimmed.isNotEmpty() && seenAliases.add(trimmed.lowercase())) {
+                    aliases.add(trimmed)
+                }
+            }
+        }
+        return Pair(primary, aliases)
+    }
+
+    private fun parseSfntFamilies(bytes: ByteArray, offset: Int): Pair<String?, String?> {
+        if (offset < 0 || offset + 12 > bytes.size) return Pair(null, null)
+        val version = u32(bytes, offset)
+        if (version != 0x00010000L && version != 0x4F54544FL && version != 0x74727565L) {
+            return Pair(null, null)
+        }
+        val numTables = u16(bytes, offset + 4)
+        var nameOffset = -1
+        var nameLength = -1
+        for (i in 0 until numTables) {
+            val rec = offset + 12 + i * 16
+            if (rec + 16 > bytes.size) break
+            if (u32(bytes, rec) == 0x6E616D65L) { // "name"
+                nameOffset = u32(bytes, rec + 8).toInt()
+                nameLength = u32(bytes, rec + 12).toInt()
+                break
+            }
+        }
+        if (nameOffset < 0 || nameLength < 6 || nameOffset + nameLength > bytes.size) {
+            return Pair(null, null)
+        }
+        val count = u16(bytes, nameOffset + 2)
+        val stringOffset = u16(bytes, nameOffset + 4)
+        val storageBase = nameOffset + stringOffset
+        if (storageBase > nameOffset + nameLength) return Pair(null, null)
+        var preferred: Pair<Int, String>? = null
+        var legacy: Pair<Int, String>? = null
+        for (i in 0 until count) {
+            val rec = nameOffset + 6 + i * 12
+            if (rec + 12 > nameOffset + nameLength) break
+            val platformId = u16(bytes, rec)
+            val languageId = u16(bytes, rec + 4)
+            val nameId = u16(bytes, rec + 6)
+            if (nameId != 1 && nameId != 16) continue
+            val len = u16(bytes, rec + 8)
+            val strOff = u16(bytes, rec + 10)
+            val start = storageBase + strOff
+            if (len <= 0 || start < 0 || start + len > bytes.size) continue
+            val decoded = when (platformId) {
+                3, 0 -> String(bytes, start, len, Charsets.UTF_16BE)
+                1 -> String(bytes, start, len, Charsets.ISO_8859_1)
+                else -> continue
+            }.trim()
+            if (decoded.isEmpty()) continue
+            val score = when {
+                platformId == 3 && languageId == 0x0409 -> 4
+                platformId == 0 && languageId == 0 -> 3
+                platformId == 1 && languageId == 0 -> 2
+                platformId == 3 || platformId == 0 -> 1
+                else -> 0
+            }
+            if (nameId == 16) {
+                if (preferred == null || score > preferred.first) preferred = Pair(score, decoded)
+            } else {
+                if (legacy == null || score > legacy.first) legacy = Pair(score, decoded)
+            }
+        }
+        return Pair(preferred?.second, legacy?.second)
+    }
+}
+
+internal fun bernResolveFontFamily(name: String): androidx.compose.ui.text.font.FontFamily? =
+    BernFontRegistry.resolveFontFamily(name)

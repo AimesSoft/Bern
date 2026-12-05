@@ -215,12 +215,17 @@ import androidx.compose.ui.unit.Dp
 
 // MARK: - Theme
 
-/// The accent and appearance the application chose at run time
-/// (`WindowSet(accent:, appearance:)`); unset, the system's.
+/// The accent, appearance and default font family the application chose at
+/// run time (`WindowSet(accent:, appearance:, font_family:)`); unset, the
+/// system's.
 object BernThemeState {
     var accent by mutableStateOf<BernColor?>(null)
     var appearance by mutableStateOf<String?>(null)
+    var fontFamily by mutableStateOf("")
 }
+
+/// Active window-wide font family name (`""` when using the platform default).
+val LocalBernFontFamily = compositionLocalOf { "" }
 
 /// Runtime semantic palette (`WindowSet(palette:)`), parsed from a JSON object
 /// mapping semantic roles to `{ "light": "#RRGGBB", "dark": "#RRGGBB" }`.
@@ -282,12 +287,25 @@ fun BernScheme(dark: Boolean, content: @Composable () -> Unit) {
     val colors = remember(base, dark, paletteRoles) {
         if (paletteRoles.isEmpty()) base else bernApplyPaletteScheme(base, dark, paletteRoles)
     }
-    CompositionLocalProvider(LocalBernDark provides dark) {
+    val globalFontName = BernThemeState.fontFamily.trim()
+    val globalFont = remember(globalFontName, BernFontRegistry.version) {
+        bernResolveFontFamily(globalFontName)
+    }
+    CompositionLocalProvider(
+        LocalBernDark provides dark,
+        LocalBernFontFamily provides globalFontName,
+    ) {
         MaterialTheme(colorScheme = colors) {
+            val baseTextStyle = LocalTextStyle.current.copy(
+                localeList = androidx.compose.ui.text.intl.LocaleList(BernLanguage.current),
+            )
+            val styledTextStyle = if (globalFont != null) {
+                baseTextStyle.copy(fontFamily = globalFont)
+            } else {
+                baseTextStyle
+            }
             CompositionLocalProvider(
-                LocalTextStyle provides LocalTextStyle.current.copy(
-                    localeList = androidx.compose.ui.text.intl.LocaleList(BernLanguage.current),
-                ),
+                LocalTextStyle provides styledTextStyle,
                 content = content,
             )
         }
@@ -441,13 +459,20 @@ fun BernTint(role: String, content: @Composable () -> Unit) {
     }
 }
 
-/// The `WindowSet`'s accent, appearance, and runtime palette, applied to every window.
+/// The `WindowSet`'s accent, appearance, runtime palette and font family,
+/// applied to every window.
 @Composable
-fun BernThemeChoice(accent: BernColor?, appearance: String?, palette: String = "") {
+fun BernThemeChoice(
+    accent: BernColor?,
+    appearance: String?,
+    palette: String = "",
+    fontFamily: String = "",
+) {
     SideEffect {
         BernThemeState.accent = accent
         BernThemeState.appearance = appearance
         BernRuntimePalette.update(palette)
+        BernThemeState.fontFamily = fontFamily
     }
 }
 

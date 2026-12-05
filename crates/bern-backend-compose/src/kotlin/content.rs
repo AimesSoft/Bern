@@ -24,6 +24,9 @@ impl Generator<'_> {
         if let Some(height) = sp("line_height") {
             args.push(format!("lineHeight = {height}"));
         }
+        if let Some(font_family) = element.expr("font_family") {
+            args.push(format!("fontFamily = {}", self.expr(font_family)));
+        }
         let style = format!("bernTextStyle({})", args.join(", "));
         match element.expr("bold") {
             Some(bold) => format!("{style}.bernBold({})", self.expr(bold)),

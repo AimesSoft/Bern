@@ -3014,6 +3014,19 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
             });
         });
     }
+    if (def.fontFamily) {
+        auto fontFamily = def.fontFamily;
+        Reactive::Run([fontFamily, ctx] {
+            auto value = fontFamily(ctx);
+            Reactive::Untrack([&] {
+                if (B::globalFontFamily.Peek() != value) {
+                    B::globalFontFamily.Set(value);
+                    Snapshot::Schedule();
+                }
+                return 0;
+            });
+        });
+    }
     if (def.accent) {
         auto accent = def.accent;
         Reactive::Run([accent, ctx] {
@@ -3731,6 +3744,7 @@ inline void WireBackgroundDrag(std::shared_ptr<Win> const& win) {
 inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, std::shared_ptr<Page> const& page) {
     auto const& def = win->Def();
     if (def.palette) B::hasRuntimePalette = true;
+    if (def.fontFamily) B::hasGlobalFontFamily = true;
     auto initialLang = Wide(bern::Text::PeekLanguage());
     if (win->root) {
         win->root.Language(initialLang);

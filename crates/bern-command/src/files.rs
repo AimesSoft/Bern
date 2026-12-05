@@ -1150,8 +1150,9 @@ mod tests {
         );
 
         // Custom Writer intercepts its scheme (case-insensitively).
-        let captured = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
-        struct MemoryWriter(Arc<Mutex<Vec<(String, Vec<u8>)>>>);
+        type CapturedWrites = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+        let captured: CapturedWrites = Arc::new(Mutex::new(Vec::new()));
+        struct MemoryWriter(CapturedWrites);
         impl Writer for MemoryWriter {
             fn write(&self, target: &str, bytes: &[u8]) -> Result<(), CommandError> {
                 self.0

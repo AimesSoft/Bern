@@ -828,7 +828,7 @@ impl Win {
         });
     }
 
-    fn def(&self) -> &'static crate::WindowDef {
+    pub(crate) fn def(&self) -> &'static crate::WindowDef {
         &host().def.windows[self.kind]
     }
 
@@ -1290,7 +1290,7 @@ fn clamp_dimension(value: f64, min: Option<f64>, max: Option<f64>) -> f64 {
     clamped.max(1.0)
 }
 
-fn state_base_dir() -> std::path::PathBuf {
+pub(crate) fn state_base_dir() -> std::path::PathBuf {
     if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         return std::path::PathBuf::from(dir);
     }
@@ -2816,6 +2816,13 @@ fn follow_theme(ctx: &Ctx, theme: &'static crate::ThemeDef) {
                 .map(|(_, name)| *name)
                 .unwrap_or("system");
             untrack(|| crate::theme::set_appearance(name));
+        });
+    }
+    if let Some(font_family) = theme.font_family {
+        let at = ctx.clone();
+        effect(move || {
+            let value = crate::value::plain(&font_family(&at));
+            untrack(|| crate::theme::set_font_family(&value));
         });
     }
 }

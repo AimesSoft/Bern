@@ -294,10 +294,16 @@ impl Generator<'_> {
         if catalog.accent.is_some()
             || catalog.appearance.is_some()
             || catalog.palette.is_some()
+            || catalog.font_family.is_some()
             || brand.is_some()
         {
+            let font_family_arg = catalog
+                .font_family
+                .as_ref()
+                .map(|expr| format!(", fontFamily: {}", self.expr(expr)))
+                .unwrap_or_default();
             out.line(format!(
-                ".modifier(BernThemeChoice(accent: {}, appearance: {}, palette: {}))",
+                ".modifier(BernThemeChoice(accent: {}, appearance: {}, palette: {}{font_family_arg}))",
                 catalog
                     .accent
                     .as_ref()
