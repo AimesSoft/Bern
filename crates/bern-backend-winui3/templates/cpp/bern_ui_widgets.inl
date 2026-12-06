@@ -2738,8 +2738,16 @@ inline xaml::Style PresenterTheme(wchar_t const* target, std::string const& appe
                 if (auto value = ThemeValue(resources, theme, name)) return value;
             return nullptr;
         };
-        if (auto value = lookup(background)) style.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), value));
-        if (auto value = lookup(border)) style.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), value));
+        if (auto value = lookup(background)) {
+            style.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), value));
+        } else if (!kWinUI && background) {
+            style.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), RoleBrush("surface.raised", dark)));
+        }
+        if (auto value = lookup(border)) {
+            style.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), value));
+        } else if (!kWinUI && border) {
+            style.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), RoleBrush("control.border", dark)));
+        }
     } catch (winrt::hresult_error const& error) {
         Report("styles: " + Utf8(error.message()));
     }
@@ -3713,8 +3721,14 @@ inline Segments MakeCapsuleSegments(Ctx const& ctx, std::vector<Str> const& labe
         controls::Border thumb;
         thumb.CornerRadius(xaml::CornerRadius{13, 13, 13, 13});
         thumb.BorderThickness(xaml::Thickness{1, 1, 1, 1});
-        if (auto style = Styles::Themed(L"Border", {{L"Background", RoleKey("control.thumb")}, {L"BorderBrush", RoleKey("control.border")}}))
+        if (hasRuntimePalette) {
+            PaintWith<controls::Border>(thumb, L"Border", L"Background", Paint{"control.thumb"},
+                [](controls::Border const& e, media::Brush const& b) { e.Background(b); });
+            PaintWith<controls::Border>(thumb, L"Border", L"BorderBrush", Paint{"control.border"},
+                [](controls::Border const& e, media::Brush const& b) { e.BorderBrush(b); });
+        } else if (auto style = Styles::Themed(L"Border", {{L"Background", RoleKey("control.thumb")}, {L"BorderBrush", RoleKey("control.border")}})) {
             thumb.Style(style);
+        }
         thumb.Opacity(0);
         thumb.OpacityTransition(fade);
         controls::Primitives::ToggleButton button;

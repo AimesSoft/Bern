@@ -633,6 +633,90 @@ struct ModalProps {
     Act dismiss;
 };
 
+#if !BERN_WINUI
+/// Synchronize UWP ContentDialog's SmokeLayer (`popup2`, whose child is a
+/// `Shapes::Rectangle`) to match the modal or window theme. In Windows 10 XAML
+/// Islands, UWP creates the SmokeLayer popup under `XamlRoot` using the OS
+/// `Application.RequestedTheme`, which washes out dark modals when the OS is
+/// light (or vice versa). Only `Shapes::Rectangle` popups are touched, leaving
+/// Flyout, Menu, ToolTip, and ComboBox popups completely unaffected.
+inline void SyncModalSmokeTheme(xaml::FrameworkElement const& root, xaml::ElementTheme theme) {
+    if (!root) return;
+    auto xamlRoot = root.XamlRoot();
+    if (!xamlRoot) return;
+    auto effectiveTheme = theme;
+    try {
+        auto popups = media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xamlRoot);
+        auto fixedKey = winrt::box_value(L"bern.fixed_theme");
+        for (auto const& popup : popups) {
+            if (auto dialog = popup.Child().try_as<controls::ContentDialog>()) {
+                if (dialog.Resources().HasKey(fixedKey)) {
+                    auto pinned = dialog.RequestedTheme();
+                    if (pinned != xaml::ElementTheme::Default) {
+                        effectiveTheme = pinned;
+                        break;
+                    }
+                }
+            }
+        }
+        bool dark = effectiveTheme == xaml::ElementTheme::Dark
+            || (effectiveTheme == xaml::ElementTheme::Default && IsDark(root));
+        auto resolvedTheme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+        for (auto const& popup : popups) {
+            auto rect = popup.Child().try_as<xaml::Shapes::Rectangle>();
+            if (!rect) continue;
+            popup.RequestedTheme(resolvedTheme);
+            rect.RequestedTheme(resolvedTheme);
+            bool needFallback = true;
+            if (auto solid = rect.Fill().try_as<media::SolidColorBrush>()) {
+                auto c = solid.Color();
+                uint32_t rgb = (uint32_t(c.R) << 16) | (uint32_t(c.G) << 8) | c.B;
+                double lum = RelativeLuminance(rgb);
+                if ((dark && lum < 0.25) || (!dark && lum > 0.75)) needFallback = false;
+            }
+            if (needFallback) {
+                rect.Fill(media::SolidColorBrush(dark
+                    ? winrt::Windows::UI::Color{0x99, 0x00, 0x00, 0x00}
+                    : winrt::Windows::UI::Color{0x99, 0xFF, 0xFF, 0xFF}));
+            }
+        }
+    } catch (winrt::hresult_error const&) {
+    }
+}
+
+/// Apply theme-consistent background, subtle border, and rounded corners to a
+/// Windows 10 system XAML `ContentDialog` so it never falls back to UWP's
+/// default bright accent border, OS-themed surface, or 1px square corner halo.
+inline void ApplySystemDialogChrome(controls::ContentDialog const& dialog, bool dark) {
+    if (!dialog) return;
+    media::Brush bg{nullptr};
+    media::Brush border{nullptr};
+    if (hasRuntimePalette) {
+        bg = RoleBrush("surface.raised", dark);
+        border = RoleBrush("control.border", dark);
+    } else {
+        auto appRes = xaml::Application::Current().Resources();
+        bg = InAppAcrylic(dark);
+        if (!bg) bg = RoleBrush("surface.raised", dark);
+        for (auto themeName : dark ? std::initializer_list<wchar_t const*>{L"Dark", L"Default"} : std::initializer_list<wchar_t const*>{L"Light"}) {
+            if (auto value = ThemeValue(appRes, themeName, L"SystemControlTransientBorderBrush")) {
+                if (auto brush = value.try_as<media::Brush>()) {
+                    border = brush;
+                    break;
+                }
+            }
+        }
+        if (!border) border = RoleBrush("control.border", dark);
+    }
+    dialog.Background(bg);
+    dialog.Resources().Insert(winrt::box_value(L"ContentDialogBackground"), bg);
+    dialog.Resources().Insert(winrt::box_value(L"ContentDialogTopOverlay"), media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+    dialog.BorderBrush(border);
+    dialog.Resources().Insert(winrt::box_value(L"ContentDialogBorderBrush"), border);
+    dialog.CornerRadius(xaml::CornerRadius{4, 4, 4, 4});
+}
+#endif
+
 /// Show a modal's dialog in the window's XAML root.
 inline winrt::fire_and_forget ShowModal(winrt::weak_ref<controls::ContentDialog> weak, controls::Grid root, std::function<void()> size,
     std::shared_ptr<bool> closing) {
@@ -703,18 +787,23 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
     // or fall back to the window's theme, and render with frosted acrylic
     // card material.
     std::string appearance = ctx.appearance;
+#if !BERN_WINUI
+    if (!appearance.empty()) dialog.Resources().Insert(winrt::box_value(L"bern.fixed_theme"), winrt::box_value(true));
+#endif
     auto applyAppearance = [weak = winrt::make_weak(dialog), root, appearance] {
         auto dialog = weak.get();
         if (!dialog) return;
         bool dark = appearance == "dark" ? true : appearance == "light" ? false : IsDark(root);
-        dialog.RequestedTheme(dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light);
+        auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+        dialog.RequestedTheme(theme);
+#if BERN_WINUI
         if (auto acrylic = InAppAcrylic(dark)) {
             dialog.Background(acrylic);
             dialog.Resources().Insert(winrt::box_value(L"ContentDialogBackground"), acrylic);
             dialog.Resources().Insert(winrt::box_value(L"ContentDialogTopOverlay"), media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
         }
         auto appRes = xaml::Application::Current().Resources();
-        wchar_t const* borderKey = kWinUI ? L"SurfaceStrokeColorFlyoutBrush" : L"SystemControlTransientBorderBrush";
+        wchar_t const* borderKey = L"SurfaceStrokeColorFlyoutBrush";
         for (auto themeName : dark ? std::initializer_list<wchar_t const*>{L"Dark", L"Default"} : std::initializer_list<wchar_t const*>{L"Light"}) {
             if (auto value = ThemeValue(appRes, themeName, borderKey)) {
                 if (auto brush = value.try_as<media::Brush>()) {
@@ -723,6 +812,10 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
                 }
             }
         }
+#else
+        ApplySystemDialogChrome(dialog, dark);
+        SyncModalSmokeTheme(root, theme);
+#endif
     };
     applyAppearance();
     Reactive::Run([weak = winrt::make_weak(dialog)] {
@@ -745,6 +838,19 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
         args.Cancel(true);
         if (dismiss) dismiss();
     });
+#if !BERN_WINUI
+    std::weak_ptr<bool> alive = win->life;
+    auto syncOpened = [weakDialog = winrt::make_weak(dialog), root, appearance, win, alive] {
+        bool dark = appearance == "dark" ? true : appearance == "light" ? false : IsDark(root);
+        auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+        if (auto d = weakDialog.get()) {
+            d.RequestedTheme(theme);
+            ApplySystemDialogChrome(d, dark);
+        }
+        SyncModalSmokeTheme(root, theme);
+        if (!alive.expired()) WindowManager::QueueModalPopupBoundsSync(win);
+    };
+#endif
     winrt::event_token outsideToken{};
     if (dismiss) {
         // Clicking the dimmed backdrop outside the card dismisses the modal.
@@ -765,11 +871,18 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
         dialog.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(pressed), true);
         // Make ContentDialog's full-window LayoutRoot hit-testable outside the
         // card so clicks on the dimmed backdrop always reach PointerPressed.
-        dialog.Opened([weakDialog = winrt::make_weak(dialog)](auto&&, auto&&) {
+        dialog.Opened([weakDialog = winrt::make_weak(dialog)
+#if !BERN_WINUI
+            , syncOpened
+#endif
+        ](auto&&, auto&&) {
             if (auto dialog = weakDialog.get(); dialog && media::VisualTreeHelper::GetChildrenCount(dialog) > 0) {
                 if (auto layoutRoot = media::VisualTreeHelper::GetChild(dialog, 0).try_as<controls::Panel>(); layoutRoot && !layoutRoot.Background())
                     layoutRoot.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
             }
+#if !BERN_WINUI
+            syncOpened();
+#endif
             Snapshot::Schedule();
         });
         // Also capture Escape directly on the dialog root in case a focused
@@ -781,7 +894,16 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
             dismiss();
         });
     } else {
-        dialog.Opened([](auto&&, auto&&) { Snapshot::Schedule(); });
+        dialog.Opened([
+#if !BERN_WINUI
+            syncOpened
+#endif
+        ](auto&&, auto&&) {
+#if !BERN_WINUI
+            syncOpened();
+#endif
+            Snapshot::Schedule();
+        });
     }
     // Shown once the window is in its XAML root.
     auto show = [weak = winrt::make_weak(dialog), root, size, closing] { ShowModal(weak, root, size, closing); };
@@ -935,6 +1057,9 @@ inline void Alert(Parent const&, Ctx const& ctx, AlertProps props) {
     }
 
     dialog.RequestedTheme(root.ActualTheme());
+#if !BERN_WINUI
+    ApplySystemDialogChrome(dialog, IsDark(root));
+#endif
     Reactive::Run([weak = winrt::make_weak(dialog)] {
         auto tag = Wide(bern::Text::Language());
         Reactive::Untrack([&] {
@@ -948,8 +1073,28 @@ inline void Alert(Parent const&, Ctx const& ctx, AlertProps props) {
         });
     });
     auto themeToken = root.ActualThemeChanged([weak = winrt::make_weak(dialog)](xaml::FrameworkElement const& sender, auto&&) {
-        if (auto d = weak.get()) d.RequestedTheme(sender.ActualTheme());
+        if (auto d = weak.get()) {
+            auto theme = sender.ActualTheme();
+            d.RequestedTheme(theme);
+#if !BERN_WINUI
+            ApplySystemDialogChrome(d, theme == xaml::ElementTheme::Dark);
+            SyncModalSmokeTheme(sender, theme);
+#endif
+        }
     });
+#if !BERN_WINUI
+    Win* win = ctx.win;
+    std::weak_ptr<bool> alive = win->life;
+    dialog.Opened([weak = winrt::make_weak(dialog), root, win, alive](auto&&, auto&&) {
+        auto theme = root.ActualTheme();
+        if (auto d = weak.get()) {
+            d.RequestedTheme(theme);
+            ApplySystemDialogChrome(d, theme == xaml::ElementTheme::Dark);
+        }
+        SyncModalSmokeTheme(root, theme);
+        if (!alive.expired()) WindowManager::QueueModalPopupBoundsSync(win);
+    });
+#endif
     auto cancelRun = cancelIdx >= 0 ? Run(ctx, props.actions[cancelIdx].action) : std::function<void()>();
     dialog.Closing([closing, didAct, dismiss, cancelRun](controls::ContentDialog const&, controls::ContentDialogClosingEventArgs const&) {
         if (*closing || *didAct) return;
