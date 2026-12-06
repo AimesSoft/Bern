@@ -22,7 +22,7 @@ on:
         type: string
       frameworks:
         description: Frameworks to build and measure, separated by spaces
-        default: bern gpui dioxus tauri electron flutter react-native avalonia qt
+        default: bern gpui dioxus tauri electron flutter react-native avalonia qt nsh exact
         type: string
 
 permissions:
@@ -42,7 +42,7 @@ jobs:
   build:
     name: build ${{ matrix.framework }}
     needs: plan
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ matrix.framework == 'exact' && inputs.runner == 'macos-latest' && 'xcode-27' || inputs.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false

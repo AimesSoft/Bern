@@ -4,7 +4,7 @@
 #
 #   benchmarks/build.sh <framework> <out>
 #
-# Frameworks: bern gpui dioxus tauri electron flutter react-native avalonia qt
+# Frameworks: bern gpui dioxus tauri electron flutter react-native avalonia qt nsh exact
 #
 # Writes <out>/<framework>.tar.gz, the package with its symbolic links and
 # modes, and <out>/<framework>.build.json: the framework's version, the
@@ -85,6 +85,9 @@ react-native)
     rn_macos=0.83.0
     (cd "$work" && npx --yes @react-native-community/cli@latest init Hello --version "$rn" --skip-install --skip-git-init --install-pods false >/dev/null)
     cp "$here/apps/react-native/App.tsx" "$work/Hello/App.tsx"
+    # App.tsx uses react-native's own SafeAreaView; the template's unused
+    # react-native-safe-area-context fails to compile under react-native-macos 0.83 Fabric.
+    node -e 'const fs=require("fs"),p=process.argv[1],j=JSON.parse(fs.readFileSync(p,"utf8")); delete j.dependencies["react-native-safe-area-context"]; fs.writeFileSync(p,JSON.stringify(j,null,2)+"\n")' "$work/Hello/package.json"
     (cd "$work/Hello" && npm install --no-audit --no-fund --silent \
         && npx --yes react-native-macos-init --version "$rn_macos" >/dev/null)
     # The 0.83.0 template sets its `let` properties after super.init(),
@@ -116,6 +119,54 @@ qt)
     package="$work/app/build/hello.app"
     executable="$package/Contents/MacOS/hello"
     version="$("$qt/bin/qmake" -query QT_VERSION)"
+    ;;
+nsh)
+    cp -R "$here/apps/nsh" "$work/app"
+    curl -fsSL "https://github.com/longbridge/nsh/releases/latest/download/nsh-macos-$(uname -m).tar.gz" \
+        | tar -xz -C "$work"
+    "$work/nsh/bin/nsh" package "$work/app" --target macos -o "$work/out"
+    package="$work/out/Hello.app"
+    executable="$package/Contents/MacOS/Hello"
+    version="$("$work/nsh/bin/nsh" --version | awk '{print $2}')"
+    ;;
+exact)
+    exact_sha="48b1b10db514173ceaee71a364d1889ca4ccd97e"
+    swift_ge_6_4() {
+        local ver
+        ver="$(xcrun swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\.[0-9]*\).*/\1/p' | head -n 1)"
+        [ -n "$ver" ] && python3 -c 'import sys; sys.exit(0 if tuple(map(int, sys.argv[1].split("."))) >= (6, 4) else 1)' "$ver"
+    }
+    if ! swift_ge_6_4; then
+        for dev in /Applications/Xcode*.app/Contents/Developer; do
+            [ -d "$dev" ] || continue
+            if DEVELOPER_DIR="$dev" swift_ge_6_4; then
+                export DEVELOPER_DIR="$dev"
+                break
+            fi
+        done
+    fi
+    if ! swift_ge_6_4; then
+        echo "exact requires Swift >= 6.4 (current: $(xcrun swift --version 2>&1 | head -n 1))" >&2
+        exit 1
+    fi
+    git init -q "$work/exact"
+    git -C "$work/exact" remote add origin https://github.com/expo/exact.git
+    git -C "$work/exact" fetch --quiet --depth 1 origin "$exact_sha"
+    git -C "$work/exact" checkout -q FETCH_HEAD
+    bun_arch="$(uname -m | sed 's/arm64/aarch64/; s/x86_64/x64/')"
+    mkdir -p "$work/bun"
+    curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-darwin-$bun_arch.zip" -o "$work/bun.zip"
+    unzip -q "$work/bun.zip" -d "$work/bun"
+    export PATH="$work/bun/bun-darwin-$bun_arch:$PATH"
+    cp -R "$here/apps/exact" "$work/app"
+    (cd "$work/exact" \
+        && rustup show active-toolchain >/dev/null \
+        && bun install --frozen-lockfile --silent \
+        && cargo fetch --locked --quiet)
+    exact_out="$(cd "$work/exact" && EXACT_APP_DIR="$work/app" EXACT_IDENTITY=- bun host/apple/build.mjs --release --json)"
+    package="$(printf '%s\n' "$exact_out" | tail -n 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')"
+    executable="$package/Contents/MacOS/Hello"
+    version="$(git -C "$work/exact" rev-parse --short=8 HEAD)"
     ;;
 *)
     echo "unknown framework: $framework" >&2

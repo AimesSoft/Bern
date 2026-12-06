@@ -74,11 +74,11 @@
 <img alt="前后端语言与执行方式：Bern 的界面层是各平台原生 UI 代码（Swift、C++、Rust），逻辑层是 Rust，同进程经 C ABI 调用，没有垃圾回收" src="../Assets/compare/languages-light.svg" width="100%">
 </picture>
 
-同样一个只显示一行字的窗口，各框架的包体、启动时间与内存差别很大。下图在同一台 CI 虚拟机（GitHub 托管的 Apple M1）上实测：各框架用自己的工具打 release 包，测量时轮流启动，每个 10 次取中位数。尚未纳入本轮 CI 基准的框架（NSH 与 Exact）如实标注为未实测，不作估算。脚本在 [benchmarks/](../../benchmarks/) 中，可以在 Actions 里重新运行 Benchmarks 工作流。
+同样一个只显示一行字的窗口，各框架的包体、启动时间与内存差别很大。下图在同一台 CI 虚拟机（GitHub 托管的 Apple M1）上实测：各框架用自己的工具打 release 包，测量时轮流启动，每个 10 次取中位数。脚本在 [benchmarks/](../../benchmarks/) 中，可以在 Actions 里重新运行 Benchmarks 工作流。
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="../Assets/compare/resources-dark.svg">
-<img alt="Hello World 的资源占用（实测）：Bern 包体 2.1 MB、启动 0.26 秒、内存 18 MB；GPUI 4.2 MB、0.28 秒、27 MB；Electron 301 MB、1.07 秒、77 MB" src="../Assets/compare/resources-light.svg" width="100%">
+<img alt="Hello World 的资源占用（11 框架同机实测）：Bern 包体 6.1 MB、启动 0.46 秒、内存 19 MB；Exact 16 MB、0.58 秒、19 MB；NSH 21 MB、0.45 秒、19 MB；GPUI 4.3 MB、0.36 秒、27 MB；Electron 301 MB、1.22 秒、78 MB" src="../Assets/compare/resources-light.svg" width="100%">
 </picture>
 
 ## 怎么选

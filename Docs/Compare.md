@@ -74,11 +74,11 @@ The languages of the UI and logic layers, and how they run, set the ceiling of r
 <img alt="Languages and execution: Bern's UI layer is each platform's native UI code (Swift, C++, Rust) and its logic layer is Rust, called in process through a C ABI, with no garbage collection" src="Assets/compare/languages-en-light.svg" width="100%">
 </picture>
 
-For the same window showing one line of text, package size, launch time and memory differ widely. The chart is measured on one CI virtual machine (a GitHub-hosted Apple M1): each framework's own tools build a release package, and the apps take turns starting, ten times each, median shown. Frameworks not yet included in the CI harness (NSH and Exact) are marked as not yet measured rather than estimated. The scripts are in [benchmarks/](../benchmarks/); the Benchmarks workflow reruns them from the Actions tab.
+For the same window showing one line of text, package size, launch time and memory differ widely. The chart is measured on one CI virtual machine (a GitHub-hosted Apple M1): each framework's own tools build a release package, and the apps take turns starting, ten times each, median shown. The scripts are in [benchmarks/](../benchmarks/); the Benchmarks workflow reruns them from the Actions tab.
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Assets/compare/resources-en-dark.svg">
-<img alt="Hello World footprint, measured: Bern 2.1 MB, 0.26 s, 18 MB; GPUI 4.2 MB, 0.28 s, 27 MB; Electron 301 MB, 1.07 s, 77 MB" src="Assets/compare/resources-en-light.svg" width="100%">
+<img alt="Hello World footprint, measured across 11 frameworks: Bern 6.1 MB, 0.46 s, 19 MB; Exact 16 MB, 0.58 s, 19 MB; NSH 21 MB, 0.45 s, 19 MB; GPUI 4.3 MB, 0.36 s, 27 MB; Electron 301 MB, 1.22 s, 78 MB" src="Assets/compare/resources-en-light.svg" width="100%">
 </picture>
 
 ## Which one to choose
