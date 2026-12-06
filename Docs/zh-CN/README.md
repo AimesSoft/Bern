@@ -18,10 +18,12 @@
 | 配置特定平台工具链、调试、签名与打包 | [平台操作手册](#平台操作手册) |
 | 查阅组件属性清单或平台能力支持矩阵 | [接口参考](#接口参考) |
 | 了解编译流水线与框架架构不变量 | [架构总览](Architecture.md) |
+| 了解 Bern 与其他跨平台 UI 框架的差异与取舍 | [跨平台框架对比](Compare.md) |
 
 ## 总览
 
 - [架构总览](Architecture.md) — 编译流水线（`#[bern::protocol]` / `ui!` → IR → 原生目标）、引擎边界与核心架构不变量。
+- [跨平台框架对比](Compare.md) — Bern 与 GPUI、Dioxus、Flutter、React Native、uni-app、NSH、Exact、Electron、Tauri、Avalonia、Qt 的结构对比。
 
 ## 开发指南
 

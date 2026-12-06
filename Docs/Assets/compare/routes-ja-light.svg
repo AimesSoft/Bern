@@ -38,6 +38,12 @@
 <circle cx="294.0" cy="388.0" r="14.0" fill="#64748B"/><text x="294.0" y="393.0" text-anchor="middle" font-size="14.0" font-weight="700" fill="#FFFFFF">X</text>
 <text x="318" y="389" font-size="14.5" font-weight="600" fill="#1F2328">uni-app x</text>
 <text x="318" y="405" font-size="12.5" fill="#59636E">ネイティブへコンパイル</text>
+<circle cx="294.0" cy="426.0" r="14.0" fill="#0D9488"/><text x="294.0" y="431.0" text-anchor="middle" font-size="14.0" font-weight="700" fill="#FFFFFF">N</text>
+<text x="318" y="427" font-size="14.5" font-weight="600" fill="#1F2328">NSH</text>
+<text x="318" y="443" font-size="12.5" fill="#59636E">TSX/Rust · Taffy</text>
+<circle cx="294.0" cy="464.0" r="14.0" fill="#4630EB"/><text x="294.0" y="469.0" text-anchor="middle" font-size="14.0" font-weight="700" fill="#FFFFFF">E</text>
+<text x="318" y="465" font-size="14.5" font-weight="600" fill="#1F2328">Exact</text>
+<text x="318" y="481" font-size="12.5" fill="#59636E">Contract · Plan VM</text>
 <path d="M480 138 C 480 170, 606.0 160, 606.0 194" fill="none" stroke="#AFB8C1" stroke-width="1.5" marker-end="url(#arrow)"/>
 <line x1="490.0" y1="204" x2="490.0" y2="496" stroke="#E6EAEF"/>
 <text x="512" y="230" font-size="24" font-weight="700" fill="#AFB8C1">3</text>

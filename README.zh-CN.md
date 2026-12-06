@@ -514,6 +514,8 @@ iOS 两个前端都留着时，写 `packages = "separate"` 可以打成两个 `.
 <a href="https://reactnative.dev"><img alt="React Native" src="https://img.shields.io/badge/React%20Native-20232A?style=for-the-badge&logo=react&logoColor=61DAFB"></a>
 <a href="https://uniapp.dcloud.net.cn"><img alt="uni-app" src="https://img.shields.io/badge/uni--app-4A5568?style=for-the-badge"></a>
 <br>
+<a href="https://nsh.dev"><img alt="NSH" src="https://img.shields.io/badge/NSH-0D9488?style=for-the-badge"></a>
+<a href="https://exact.expo.dev"><img alt="Exact" src="https://img.shields.io/badge/Exact-4630EB?style=for-the-badge"></a>
 <a href="https://www.electronjs.org"><img alt="Electron" src="https://img.shields.io/badge/Electron-47848F?style=for-the-badge&logo=electron&logoColor=white"></a>
 <a href="https://tauri.app"><img alt="Tauri" src="https://img.shields.io/badge/Tauri-24C8D8?style=for-the-badge&logo=tauri&logoColor=white"></a>
 <a href="https://avaloniaui.net"><img alt="Avalonia" src="https://img.shields.io/badge/Avalonia-8B44AC?style=for-the-badge&logo=avaloniaui&logoColor=white"></a>
@@ -524,7 +526,7 @@ iOS 两个前端都留着时，写 `packages = "separate"` 可以打成两个 `.
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/compare/routes-dark.svg">
-<img alt="四条技术路线：构建时生成原生界面代码（Bern）、运行时协调原生视图（React Native、uni-app x）、自带渲染引擎（Flutter、GPUI、Avalonia、Qt）、网页技术（Electron、Tauri、Dioxus、uni-app）" src="Docs/Assets/compare/routes-light.svg" width="100%">
+<img alt="四条技术路线：构建时生成原生界面代码（Bern）、运行时协调原生视图（React Native、uni-app x、NSH、Exact）、自带渲染引擎（Flutter、GPUI、Avalonia、Qt）、网页技术（Electron、Tauri、Dioxus、uni-app）" src="Docs/Assets/compare/routes-light.svg" width="100%">
 </picture>
 
 前两条路线得到的是系统控件：外观、无障碍、输入法、深浅色都由系统负责，代价是各平台控件不完全相同。后两条路线在每个平台上画出一样的界面，代价是要自己追随各平台的设计与行为，或者携带一个浏览器。
@@ -540,7 +542,7 @@ iOS 两个前端都留着时，写 `packages = "separate"` 可以打成两个 `.
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/technology-dark.svg">
-<img alt="十个框架的技术路线：写界面与业务逻辑的语言、界面怎么画、随应用携带什么、许可证" src="Docs/Assets/tables/technology-light.svg" width="100%">
+<img alt="十二个框架的技术路线：写界面与业务逻辑的语言、界面怎么画、随应用携带什么、许可证" src="Docs/Assets/tables/technology-light.svg" width="100%">
 </picture>
 
 ### 平台与能力
@@ -551,10 +553,10 @@ iOS 两个前端都留着时，写 `packages = "separate"` 可以打成两个 `.
 </picture>
 
 - **移动端**：iOS / iPadOS 与 Android（并覆盖 watchOS、Wear OS、tvOS 与 Android 电视）。React Native 的桌面版本由微软维护，uni-app 另覆盖小程序与鸿蒙；Bern 覆盖的桌面、手机、平板、手表与电视目标均已在真机实际测试通过，并支持打包 `.ipa` 与 `.apk`。
-- **原生外观**：控件就是平台自己的控件，外观、无障碍与输入法由系统提供。Qt Widgets 与 uni-app x 接近原生，记为部分。
-- **Skills + CLI**：Bern 从同一份命令目录生成应用 CLI 和 `SKILL.md`，人和 Agent 使用相同的命令。其他框架可以借助无障碍接口或 Playwright、Flutter Driver 等测试工具从外部自动化。
+- **原生外观**：控件就是平台自己的控件，外观、无障碍与输入法由系统提供。Qt Widgets、uni-app x、NSH（`nsh/base` 无样式基础控件与 Windows Direct2D 自绘）以及 Exact（Apple 与 Web 为原生，Android 主体自绘、Linux / Windows 全自绘）记为部分。
+- **Skills + CLI**：Bern 从同一份命令目录生成应用领域命令 CLI 和 `SKILL.md`，人和 Agent 使用相同的命令。Exact 内置面向 AI 代理的确定性界面驱动接口（`tree` / `tap` / `screenshot` / `clock`），记为部分。其他框架可以借助无障碍接口或 Playwright、Flutter Driver 等测试工具从外部自动化。
 - **编译期检查**：翻译缺失、功能在某个布局没有入口、入口没有登记功能，都由编译器直接报错（见[为 AI 而建](#为-ai-而建)）。其他框架多借助 lint、翻译工具或测试发现这类问题。
-- **成熟度**：Electron 与 Qt 非常成熟；Flutter、React Native、uni-app、Tauri 与 Avalonia 成熟；Dioxus 发展中；GPUI 支撑着 Zed 编辑器，通用组件仍在早期；Bern 是早期预览。
+- **成熟度**：Electron 与 Qt 非常成熟；Flutter、React Native、uni-app、Tauri 与 Avalonia 成熟；Dioxus 发展中；GPUI 支撑着 Zed 编辑器，通用组件仍在早期；NSH 持续公开发布、仍在演进；Exact 处于 pre-1.0 实验阶段（每日变更）；Bern 是早期预览。
 
 ### 性能与资源
 
@@ -576,7 +578,7 @@ iOS 两个前端都留着时，写 `packages = "separate"` 可以打成两个 `.
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/choose-dark.svg">
-<img alt="怎么选：Electron、Tauri、Flutter、React Native、Avalonia、Qt、GPUI、Dioxus、uni-app 与 Bern 各自适合的场景和代价" src="Docs/Assets/tables/choose-light.svg" width="100%">
+<img alt="怎么选：Electron、Tauri、Flutter、React Native、Avalonia、Qt、GPUI、Dioxus、uni-app、NSH、Exact 与 Bern 各自适合的场景和代价" src="Docs/Assets/tables/choose-light.svg" width="100%">
 </picture>
 
 ## 快速开始
@@ -698,7 +700,7 @@ cargo test --workspace
 - **开发指南**：[快速上手](Docs/zh-CN/Guides/Quick-Start.md) · [协议与引擎](Docs/zh-CN/Guides/Protocol-and-Engine.md) · [布局与导航](Docs/zh-CN/Guides/Layouts-and-Navigation.md) · [本地化与样式](Docs/zh-CN/Guides/Localization-and-Styling.md) · [窗口、资源与文件](Docs/zh-CN/Guides/Windows-Resources-and-Files.md) · [应用 CLI 与 Skill](Docs/zh-CN/Guides/App-CLI-and-Skills.md)
 - **平台手册**：[macOS](Docs/zh-CN/Platforms/macOS.md) · [iOS](Docs/zh-CN/Platforms/iOS.md) · [watchOS](Docs/zh-CN/Platforms/watchOS.md) · [tvOS](Docs/zh-CN/Platforms/tvOS.md) · [Windows](Docs/zh-CN/Platforms/Windows.md) · [Linux](Docs/zh-CN/Platforms/Linux.md) · [Android 与 Wear OS](Docs/zh-CN/Platforms/Android.md) · [GPUI](Docs/zh-CN/Platforms/GPUI.md) · [Web 与 WebUI](Docs/zh-CN/Platforms/Web.md)
 - **专题扩展**：[导出独立纯原生项目](Docs/zh-CN/Topics/Eject.md) · [紧邻原生视图](Docs/zh-CN/Topics/Native-Views.md) · [JavaScript 与 `bern.cli`](Docs/zh-CN/Topics/JavaScript.md) · [动画 SVG](Docs/zh-CN/Topics/Animated-SVG.md) · [按模块编译](Docs/zh-CN/Topics/Module-Builds.md) · [应用浏览器扩展](Docs/zh-CN/Topics/Web-Extensions.md)
-- **接口参考与架构**：[文档目录](Docs/zh-CN/README.md) · [架构总览](Docs/zh-CN/Architecture.md) · [当前组件用法](Docs/zh-CN/Reference/UI.md) · [完整属性表](Docs/zh-CN/Reference/Component-Properties.md) · [平台能力与验证范围](Docs/zh-CN/Reference/Platforms.md) · [性能追踪](Docs/zh-CN/Reference/Tracing.md)
+- **接口参考与架构**：[文档目录](Docs/zh-CN/README.md) · [架构总览](Docs/zh-CN/Architecture.md) · [框架对比](Docs/zh-CN/Compare.md) · [当前组件用法](Docs/zh-CN/Reference/UI.md) · [完整属性表](Docs/zh-CN/Reference/Component-Properties.md) · [平台能力与验证范围](Docs/zh-CN/Reference/Platforms.md) · [性能追踪](Docs/zh-CN/Reference/Tracing.md)
 
 文档另有[英文版](Docs/README.md)（[在线版](https://bern.aimes-soft.com/docs)）。
 
