@@ -1,0 +1,30 @@
+{
+  "name": "Hello",
+  "short_name": "Hello",
+  "id": "dev.bern.hello-exact",
+  "app": {
+    "id": "dev.bern.hello-exact",
+    "name": "Hello"
+  },
+  "host": {
+    "macos": {
+      "minimumOS": "14.0",
+      "window": {
+        "width": 400,
+        "height": 300
+      }
+    }
+  },
+  "deploy": {
+    "store": {
+      "macos": "0"
+    }
+  },
+  "rust": {
+    "data": {
+      "crate": "hello-data",
+      "type": "hello_data::Hello",
+      "source": "hello_data::Hello"
+    }
+  }
+}
