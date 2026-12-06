@@ -571,7 +571,7 @@ For the same window showing one line of text, package size, launch time and memo
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/compare/resources-en-dark.svg">
-<img alt="Hello World footprint, measured: Bern 2.1 MB, 0.26 s, 18 MB; GPUI 4.2 MB, 0.28 s, 27 MB; Electron 301 MB, 1.07 s, 77 MB" src="Docs/Assets/compare/resources-en-light.svg" width="100%">
+<img alt="Hello World footprint, measured across 11 frameworks: Bern 6.1 MB, 0.46 s, 19 MB; Exact 16 MB, 0.58 s, 19 MB; NSH 21 MB, 0.45 s, 19 MB; GPUI 4.3 MB, 0.36 s, 27 MB; Electron 301 MB, 1.22 s, 78 MB" src="Docs/Assets/compare/resources-en-light.svg" width="100%">
 </picture>
 
 ### Which one to choose

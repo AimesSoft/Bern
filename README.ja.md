@@ -571,7 +571,7 @@ UI 層とロジック層がどの言語で、どう実行されるかが、実�
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/compare/resources-ja-dark.svg">
-<img alt="Hello World のリソース（実測）：Bern は 2.1 MB、起動 0.26 秒、メモリ 18 MB。GPUI は 4.2 MB、0.28 秒、27 MB。Electron は 301 MB、1.07 秒、77 MB" src="Docs/Assets/compare/resources-ja-light.svg" width="100%">
+<img alt="Hello World のリソース（11 フレームワーク同一マシン実測）：Bern は 6.1 MB、起動 0.46 秒、メモリ 19 MB。Exact は 16 MB、0.58 秒、19 MB。NSH は 21 MB、0.45 秒、19 MB。GPUI は 4.3 MB、0.36 秒、27 MB。Electron は 301 MB、1.22 秒、78 MB" src="Docs/Assets/compare/resources-ja-light.svg" width="100%">
 </picture>
 
 ### どれを選ぶか

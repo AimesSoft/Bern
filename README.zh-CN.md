@@ -571,7 +571,7 @@ iOS 两个前端都留着时，写 `packages = "separate"` 可以打成两个 `.
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/compare/resources-dark.svg">
-<img alt="Hello World 的资源占用（实测）：Bern 包体 2.1 MB、启动 0.26 秒、内存 18 MB；GPUI 4.2 MB、0.28 秒、27 MB；Electron 301 MB、1.07 秒、77 MB" src="Docs/Assets/compare/resources-light.svg" width="100%">
+<img alt="Hello World 的资源占用（11 框架同机实测）：Bern 包体 6.1 MB、启动 0.46 秒、内存 19 MB；Exact 16 MB、0.58 秒、19 MB；NSH 21 MB、0.45 秒、19 MB；GPUI 4.3 MB、0.36 秒、27 MB；Electron 301 MB、1.22 秒、78 MB" src="Docs/Assets/compare/resources-light.svg" width="100%">
 </picture>
 
 ### 怎么选
