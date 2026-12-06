@@ -85,6 +85,9 @@ react-native)
     rn_macos=0.83.0
     (cd "$work" && npx --yes @react-native-community/cli@latest init Hello --version "$rn" --skip-install --skip-git-init --install-pods false >/dev/null)
     cp "$here/apps/react-native/App.tsx" "$work/Hello/App.tsx"
+    # App.tsx uses react-native's own SafeAreaView; the template's unused
+    # react-native-safe-area-context fails to compile under react-native-macos 0.83 Fabric.
+    node -e 'const fs=require("fs"),p=process.argv[1],j=JSON.parse(fs.readFileSync(p,"utf8")); delete j.dependencies["react-native-safe-area-context"]; fs.writeFileSync(p,JSON.stringify(j,null,2)+"\n")' "$work/Hello/package.json"
     (cd "$work/Hello" && npm install --no-audit --no-fund --silent \
         && npx --yes react-native-macos-init --version "$rn_macos" >/dev/null)
     # The 0.83.0 template sets its `let` properties after super.init(),
