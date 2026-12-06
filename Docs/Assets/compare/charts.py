@@ -35,6 +35,8 @@ FRAMEWORKS = {
     "rn": dict(name="React Native", color="#20232A", icon="react", ink="#61DAFB"),
     "uniapp": dict(name="uni-app", color="#64748B", letter="U"),
     "uniappx": dict(name="uni-app x", color="#64748B", letter="X"),
+    "nsh": dict(name="NSH", color="#0D9488", letter="N"),
+    "exact": dict(name="Exact", color="#4630EB", letter="E"),
     "electron": dict(name="Electron", color="#47848F", icon="electron"),
     "tauri": dict(name="Tauri", color="#24C8D8", icon="tauri"),
     "avalonia": dict(name="Avalonia", color="#8B44AC", icon="avaloniaui"),
@@ -58,7 +60,8 @@ TEXT = {
         ],
         notes={"bern": "SwiftUI · WinUI 3\nGTK 4 · Compose · Web", "electron": "内嵌 Chromium",
                "tauri": "系统 WebView", "dioxus": "系统 WebView", "uniapp": "经典模式",
-               "uniappx": "编译为原生语言", "rn": "JS 引擎驱动", "qt": "Widgets 与 Quick"},
+               "uniappx": "编译为原生语言", "rn": "JS 引擎驱动", "nsh": "Taffy 布局 · 混合渲染",
+               "exact": "Contract · Plan 运行时", "qt": "Widgets 与 Quick"},
         native_band="系统控件：系统外观、无障碍与输入法",
         drawn_band="一致的界面：自己绘制，或携带浏览器",
         resources_title="Hello World 的资源占用",
@@ -68,7 +71,7 @@ TEXT = {
         resources_footer_measured=("包体为各框架自己的工具打出的结果：.app、自包含发布目录或 Rust 可执行文件；启动为从运行到窗口出现。",
                                    "内存为窗口出现 4 秒后的物理占用，含子进程与随之启动的 WebKit 进程。由 benchmarks/ 与 Benchmarks 工作流生成。"),
         panels=("包体大小（对数刻度）", "启动到窗口可见", "空闲内存"),
-        measured="实测", estimated="估算", no_desktop="没有桌面应用目标",
+        measured="实测", estimated="估算", no_desktop="没有桌面应用目标", not_measured="尚未纳入本轮实测",
         resources_footer=("Bern：Apple M4，release 构建，热启动 6 次的中位数。",
                           "估算按各框架 hello world 的典型构成：Electron、Tauri、Dioxus 的内存包含浏览器子进程，Qt 按 Widgets，Avalonia 按自包含发布。"),
         languages_title="前后端语言与执行方式",
@@ -94,7 +97,8 @@ TEXT = {
         ],
         notes={"bern": "SwiftUI · WinUI 3\nGTK 4 · Compose · Web", "electron": "內嵌 Chromium",
                "tauri": "系統 WebView", "dioxus": "系統 WebView", "uniapp": "經典模式",
-               "uniappx": "編譯為原生語言", "rn": "JS 引擎驅動", "qt": "Widgets 與 Quick"},
+               "uniappx": "編譯為原生語言", "rn": "JS 引擎驅動", "nsh": "Taffy 版面 · 混合繪製",
+               "exact": "Contract · Plan 執行期", "qt": "Widgets 與 Quick"},
         native_band="系統控制項：系統外觀、無障礙與輸入法",
         drawn_band="一致的介面：自己繪製，或攜帶瀏覽器",
         resources_title="Hello World 的資源占用",
@@ -104,7 +108,7 @@ TEXT = {
         resources_footer_measured=("套件大小為各框架自己的工具產生的結果：.app、自包含發佈目錄或 Rust 執行檔；啟動為從執行到視窗出現。",
                                    "記憶體為視窗出現 4 秒後的實體占用，含子行程與隨之啟動的 WebKit 行程。由 benchmarks/ 與 Benchmarks 工作流程產生。"),
         panels=("套件大小（對數刻度）", "啟動到視窗可見", "閒置記憶體"),
-        measured="實測", estimated="估算", no_desktop="沒有桌面應用程式目標",
+        measured="實測", estimated="估算", no_desktop="沒有桌面應用程式目標", not_measured="尚未納入本輪實測",
         resources_footer=("Bern：Apple M4，release 建置，熱啟動 6 次的中位數。",
                           "估算依各框架 hello world 的典型組成：Electron、Tauri、Dioxus 的記憶體包含瀏覽器子行程，Qt 以 Widgets 計，Avalonia 以自包含發佈計。"),
         languages_title="前後端語言與執行方式",
@@ -130,7 +134,8 @@ TEXT = {
         ],
         notes={"bern": "SwiftUI · WinUI 3\nGTK 4 · Compose · Web", "electron": "Bundles Chromium",
                "tauri": "System WebView", "dioxus": "System WebView", "uniapp": "Classic mode",
-               "uniappx": "Compiles to native", "rn": "Driven by JS", "qt": "Widgets and Quick"},
+               "uniappx": "Compiles to native", "rn": "Driven by JS", "nsh": "TSX/Rust · Taffy",
+               "exact": "Contract · Plan VM", "qt": "Widgets and Quick"},
         native_band="System controls: native look, accessibility, input methods",
         drawn_band="Same UI everywhere: own renderer or a browser",
         resources_title="Hello World footprint",
@@ -140,7 +145,7 @@ TEXT = {
         resources_footer_measured=("Package: what each framework's own tools produce (.app, self-contained folder or Rust binary). Launch: start to window on screen.",
                                    "Memory: physical footprint 4 s after the window appears, child and WebKit processes included. From benchmarks/ and its workflow."),
         panels=("Package size (log scale)", "Launch to window", "Idle memory"),
-        measured="Measured", estimated="Estimate", no_desktop="No desktop app target",
+        measured="Measured", estimated="Estimate", no_desktop="No desktop app target", not_measured="Not yet measured in CI",
         resources_footer=("Bern: Apple M4, release build, median of 6 warm starts.",
                           "Estimates follow a typical hello world: Electron, Tauri and Dioxus memory includes browser processes; Qt uses Widgets; Avalonia is self-contained."),
         languages_title="Languages and execution",
@@ -166,7 +171,8 @@ TEXT = {
         ],
         notes={"bern": "SwiftUI · WinUI 3\nGTK 4 · Compose · Web", "electron": "Chromium を同梱",
                "tauri": "システム WebView", "dioxus": "システム WebView", "uniapp": "クラシック",
-               "uniappx": "ネイティブへコンパイル", "rn": "JS で駆動", "qt": "Widgets と Quick"},
+               "uniappx": "ネイティブへコンパイル", "rn": "JS で駆動", "nsh": "TSX/Rust · Taffy",
+               "exact": "Contract · Plan VM", "qt": "Widgets と Quick"},
         native_band="システムのコントロール：OS の外観・アクセシビリティ・入力",
         drawn_band="同じ見た目：自前で描画するか、ブラウザを同梱",
         resources_title="Hello World のリソース",
@@ -176,7 +182,7 @@ TEXT = {
         resources_footer_measured=("パッケージは各フレームワーク自身のツールが作るもの（.app、自己完結フォルダー、Rust 実行ファイル）。起動は開始から表示まで。",
                                    "メモリは表示 4 秒後の物理フットプリントで、子プロセスと同時に起動した WebKit プロセスを含む。benchmarks/ のワークフローで生成。"),
         panels=("パッケージサイズ（対数）", "起動からウィンドウ表示", "アイドル時のメモリ"),
-        measured="実測", estimated="見積もり", no_desktop="デスクトップ向けなし",
+        measured="実測", estimated="見積もり", no_desktop="デスクトップ向けなし", not_measured="未計測（CI 未収録）",
         resources_footer=("Bern：Apple M4、release ビルド、ウォームスタート 6 回の中央値。",
                           "見積もりは典型的な hello world：Electron・Tauri・Dioxus のメモリはブラウザのプロセスを含み、Qt は Widgets、Avalonia は自己完結型。"),
         languages_title="言語と実行方式",
@@ -268,8 +274,9 @@ def landscape(theme, lang):
     ]
     points = [
         ("electron", 0.06, 0.93), ("avalonia", 0.28, 0.67), ("qt", 0.47, 0.60), ("flutter", 0.15, 0.53),
-        ("rn", 0.80, 0.45), ("uniapp", 0.26, 0.40), ("uniappx", 0.66, 0.30), ("dioxus", 0.22, 0.25),
-        ("tauri", 0.06, 0.19), ("gpui", 0.14, 0.07), ("bern", 0.93, 0.08),
+        ("rn", 0.80, 0.45), ("nsh", 0.54, 0.43), ("uniapp", 0.26, 0.40), ("uniappx", 0.66, 0.30),
+        ("dioxus", 0.22, 0.25), ("tauri", 0.06, 0.19), ("exact", 0.58, 0.18), ("gpui", 0.14, 0.07),
+        ("bern", 0.93, 0.08),
     ]
     for key, px, py in points:
         cx, cy = x0 + px * w, y0 + (1 - py) * h
@@ -295,7 +302,7 @@ def routes(theme, lang):
     ]
     # The source.
     out.append(f'<text x="480" y="126" font-size="17" font-weight="700" text-anchor="middle" fill="{t["text"]}">{esc(s["source"])}</text>')
-    lanes = [["bern"], ["rn", "uniappx"], ["flutter", "gpui", "avalonia", "qt"], ["electron", "tauri", "dioxus", "uniapp"]]
+    lanes = [["bern"], ["rn", "uniappx", "nsh", "exact"], ["flutter", "gpui", "avalonia", "qt"], ["electron", "tauri", "dioxus", "uniapp"]]
     card_w, gap, left, top, card_h = 204, 28, 40, 200, 300
     for index, (lane, (title1, title2, line1, line2)) in enumerate(zip(lanes, s["lanes"])):
         x = left + index * (card_w + gap)
@@ -353,6 +360,8 @@ RESOURCES = [
     ("rn", 25, 0.90, 85, False),
     ("electron", 230, 1.00, 160, False),
     ("uniapp", None, None, None, False),
+    ("nsh", None, None, None, False),
+    ("exact", None, None, None, False),
 ]
 
 # Measurements from the Benchmarks workflow, when its `results.json` is in
@@ -423,7 +432,8 @@ def resources(theme, lang):
         out.append(badge(key, 56, cy, 13))
         out.append(f'<text x="78" y="{cy + 5}" font-size="14.5" font-weight="{700 if measured else 600}" fill="{t["text"]}">{esc(FRAMEWORKS[key]["name"])}</text>')
         if size is None:
-            out.append(f'<text x="{panels[0][0] + 10}" y="{cy + 5}" font-size="13" fill="{t["muted"]}">{esc(s["no_desktop"])}</text>')
+            note_key = "no_desktop" if key == "uniapp" else "not_measured"
+            out.append(f'<text x="{panels[0][0] + 10}" y="{cy + 5}" font-size="13" fill="{t["muted"]}">{esc(s[note_key])}</text>')
             continue
         for panel, ((px, pw), value, scale, unit) in enumerate(zip(panels, (size, start, memory), scales, units)):
             bar = max(4, min(1.0, scale(value)) * (pw - 70))
@@ -446,6 +456,8 @@ LANGUAGES = {
         ("qt", [("C++", 0), ("QML", 2)], [("C++", 0)], "同一进程", "partial"),
         ("tauri", [("JavaScript", 2)], [("Rust", 0)], "WebView 消息", "partial"),
         ("dioxus", [("Rust → WebView", 0)], [("Rust", 0)], "向 WebView 发补丁", "partial"),
+        ("exact", [("Contract → Rust", 0)], [("TS", 3), ("Rust", 0)], "Plan 运行时 / Hermes", "partial"),
+        ("nsh", [("TSX / JS", 3), ("Rust", 0)], [("TS", 3), ("Rust", 0)], "QuickJS 桥接 / 同进程", "partial"),
         ("flutter", [("Dart", 1)], [("Dart", 1)], "同一语言", "yes"),
         ("avalonia", [("C#", 2)], [("C#", 2)], "同一语言", "yes"),
         ("rn", [("JavaScript", 3)], [("JavaScript", 3)], "JSI 调用原生视图", "yes"),
@@ -464,15 +476,18 @@ def _localized(bridges, uts):
 
 
 LANGUAGES["zh-Hant"] = _localized(
-    ["同行程 C ABI", "同一語言", "同一行程", "WebView 訊息", "向 WebView 送出差異", "同一語言", "同一語言",
+    ["同行程 C ABI", "同一語言", "同一行程", "WebView 訊息", "向 WebView 送出差異",
+     "Plan 執行期 / Hermes", "QuickJS 橋接 / 同行程", "同一語言", "同一語言",
      "JSI 呼叫原生視圖", "WebView 或原生", "行程間 IPC"], "UTS → 原生")
 LANGUAGES["en"] = _localized(
     ["C ABI, same process", "Same language", "Same process", "WebView messages", "DOM patches to WebView",
-     "Same language", "Same language", "JSI to native views", "WebView or native", "IPC between processes"],
+     "Plan VM / Hermes", "QuickJS bridge / Rust", "Same language", "Same language",
+     "JSI to native views", "WebView or native", "IPC between processes"],
     "UTS → native")
 LANGUAGES["ja"] = _localized(
     ["同一プロセスの C ABI", "同じ言語", "同一プロセス", "WebView へメッセージ", "WebView へ差分を送る",
-     "同じ言語", "同じ言語", "JSI でネイティブビュー", "WebView かネイティブ", "プロセス間 IPC"], "UTS→ネイティブ")
+     "Plan VM / Hermes", "QuickJS 橋渡し / Rust", "同じ言語", "同じ言語",
+     "JSI でネイティブビュー", "WebView かネイティブ", "プロセス間 IPC"], "UTS→ネイティブ")
 TIER_COLORS = ["#22A06B", "#4A8BEF", "#E2A03F", "#E5684D"]
 
 

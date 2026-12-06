@@ -514,6 +514,8 @@ iOS で両方を残したまま `packages = "separate"` と書くと、`.ipa` �
 <a href="https://reactnative.dev"><img alt="React Native" src="https://img.shields.io/badge/React%20Native-20232A?style=for-the-badge&logo=react&logoColor=61DAFB"></a>
 <a href="https://uniapp.dcloud.net.cn"><img alt="uni-app" src="https://img.shields.io/badge/uni--app-4A5568?style=for-the-badge"></a>
 <br>
+<a href="https://nsh.dev"><img alt="NSH" src="https://img.shields.io/badge/NSH-0D9488?style=for-the-badge"></a>
+<a href="https://exact.expo.dev"><img alt="Exact" src="https://img.shields.io/badge/Exact-4630EB?style=for-the-badge"></a>
 <a href="https://www.electronjs.org"><img alt="Electron" src="https://img.shields.io/badge/Electron-47848F?style=for-the-badge&logo=electron&logoColor=white"></a>
 <a href="https://tauri.app"><img alt="Tauri" src="https://img.shields.io/badge/Tauri-24C8D8?style=for-the-badge&logo=tauri&logoColor=white"></a>
 <a href="https://avaloniaui.net"><img alt="Avalonia" src="https://img.shields.io/badge/Avalonia-8B44AC?style=for-the-badge&logo=avaloniaui&logoColor=white"></a>
@@ -524,7 +526,7 @@ iOS で両方を残したまま `packages = "separate"` と書くと、`.ipa` �
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/compare/routes-ja-dark.svg">
-<img alt="四つの技術ルート：ビルド時にネイティブ UI コードを生成（Bern）、実行時にネイティブビューを駆動（React Native、uni-app x）、独自の描画エンジン（Flutter、GPUI、Avalonia、Qt）、Web 技術（Electron、Tauri、Dioxus、uni-app）" src="Docs/Assets/compare/routes-ja-light.svg" width="100%">
+<img alt="四つの技術ルート：ビルド時にネイティブ UI コードを生成（Bern）、実行時にネイティブビューを駆動（React Native、uni-app x、NSH、Exact）、独自の描画エンジン（Flutter、GPUI、Avalonia、Qt）、Web 技術（Electron、Tauri、Dioxus、uni-app）" src="Docs/Assets/compare/routes-ja-light.svg" width="100%">
 </picture>
 
 前の二つのルートではシステムのコントロールが手に入ります。外観、アクセシビリティ、入力メソッド、ダークモードはシステムが受け持ち、代わりにコントロールはプラットフォームごとに少しずつ違います。後の二つはどこでも同じ UI を描き、代わりに各プラットフォームのデザインと振る舞いを自分で追いかけるか、ブラウザーを同梱します。
@@ -540,7 +542,7 @@ iOS で両方を残したまま `packages = "separate"` と書くと、`.ipa` �
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/technology-ja-dark.svg">
-<img alt="10 のフレームワークの技術：UI とロジックの言語、UI の描き方、アプリに同梱するもの、ライセンス" src="Docs/Assets/tables/technology-ja-light.svg" width="100%">
+<img alt="12 のフレームワークの技術：UI とロジックの言語、UI の描き方、アプリに同梱するもの、ライセンス" src="Docs/Assets/tables/technology-ja-light.svg" width="100%">
 </picture>
 
 ### プラットフォームと機能
@@ -551,10 +553,10 @@ iOS で両方を残したまま `packages = "separate"` と書くと、`.ipa` �
 </picture>
 
 - **モバイル**：iOS / iPadOS と Android（さらに watchOS、Wear OS、tvOS、Android TV にも対応）。React Native のデスクトップ版は Microsoft が保守し、uni-app はミニプログラムと HarmonyOS にも対応します。Bern はデスクトップ・スマートフォン・タブレット・ウォッチ・テレビの全ターゲットで実機検証済みで、`.ipa` と `.apk` パッケージを生成できます。
-- **ネイティブの外観**：コントロールがプラットフォーム自身のもので、外観、アクセシビリティ、入力メソッドをシステムが提供します。Qt Widgets と uni-app x はそれに近いため一部対応としました。
-- **Skills + CLI**：Bern はひとつのコマンドカタログからアプリの CLI と `SKILL.md` を生成します。人もエージェントも同じコマンドを使います。ほかのフレームワークは、アクセシビリティ API や Playwright、Flutter Driver などのテストツールで外から自動化できます。
+- **ネイティブの外観**：コントロールがプラットフォーム自身のもので、外観、アクセシビリティ、入力メソッドをシステムが提供します。Qt Widgets、uni-app x、NSH（無スタイルの `nsh/base` コントロールと Windows の Direct2D 自前描画）、Exact（Apple と Web はネイティブ、Android は大半が自前描画、Linux / Windows は完全自前描画）は一部対応としました。
+- **Skills + CLI**：Bern はひとつのコマンドカタログからアプリ固有の領域コマンド CLI と `SKILL.md` を生成し、人もエージェントも同じコマンドを使います。Exact は AI エージェント向けの決定論的な UI 駆動 API（`tree` / `tap` / `screenshot` / `clock`）を内蔵するため一部対応としました。ほかのフレームワークは、アクセシビリティ API や Playwright、Flutter Driver などのテストツールで外から自動化できます。
 - **コンパイル時チェック**：翻訳漏れ、あるレイアウトで機能に入口がない、入口が機能に登録されていない、といった問題をコンパイラーが直接エラーにします（[AI のための設計](#ai-のための設計)を参照）。ほかのフレームワークでは多くの場合、リンター、翻訳ツール、テストで見つけます。
-- **成熟度**：Electron と Qt は非常に成熟しています。Flutter、React Native、uni-app、Tauri、Avalonia は成熟、Dioxus は発展中、GPUI は Zed エディターを支えていますが汎用コンポーネントはまだ初期段階、Bern は早期プレビューです。
+- **成熟度**：Electron と Qt は非常に成熟しています。Flutter、React Native、uni-app、Tauri、Avalonia は成熟、Dioxus は発展中、GPUI は Zed エディターを支えていますが汎用コンポーネントはまだ初期段階、NSH は継続的に公開リリースしながら進化中、Exact は pre-1.0 の実験段階（日々変化）、Bern は早期プレビューです。
 
 ### 性能とリソース
 
@@ -576,7 +578,7 @@ UI 層とロジック層がどの言語で、どう実行されるかが、実�
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/choose-ja-dark.svg">
-<img alt="どれを選ぶか：Electron、Tauri、Flutter、React Native、Avalonia、Qt、GPUI、Dioxus、uni-app、Bern それぞれに向いている用途と代償" src="Docs/Assets/tables/choose-ja-light.svg" width="100%">
+<img alt="どれを選ぶか：Electron、Tauri、Flutter、React Native、Avalonia、Qt、GPUI、Dioxus、uni-app、NSH、Exact、Bern それぞれに向いている用途と代償" src="Docs/Assets/tables/choose-ja-light.svg" width="100%">
 </picture>
 
 ## クイックスタート
@@ -698,7 +700,7 @@ cargo test --workspace
 - **ガイド**：[クイックスタート](Docs/Guides/Quick-Start.md) · [プロトコルとエンジン](Docs/Guides/Protocol-and-Engine.md) · [レイアウトとナビゲーション](Docs/Guides/Layouts-and-Navigation.md) · [多言語化とスタイル](Docs/Guides/Localization-and-Styling.md) · [ウィンドウ・リソース・ファイル](Docs/Guides/Windows-Resources-and-Files.md) · [アプリ CLI と Skill](Docs/Guides/App-CLI-and-Skills.md)
 - **プラットフォーム**：[macOS](Docs/Platforms/macOS.md) · [iOS](Docs/Platforms/iOS.md) · [watchOS](Docs/Platforms/watchOS.md) · [tvOS](Docs/Platforms/tvOS.md) · [Windows](Docs/Platforms/Windows.md) · [Linux](Docs/Platforms/Linux.md) · [Android と Wear OS](Docs/Platforms/Android.md) · [GPUI](Docs/Platforms/GPUI.md) · [Web と WebUI](Docs/Platforms/Web.md)
 - **トピック**：[独立ネイティブプロジェクト書き出し](Docs/Topics/Eject.md) · [隣接ネイティブビュー](Docs/Topics/Native-Views.md) · [JavaScript と `bern.cli`](Docs/Topics/JavaScript.md) · [アニメーション SVG](Docs/Topics/Animated-SVG.md) · [モジュール別ビルド](Docs/Topics/Module-Builds.md) · [ブラウザー拡張](Docs/Topics/Web-Extensions.md)
-- **リファレンスとアーキテクチャ**：[ドキュメント索引](Docs/README.md) · [アーキテクチャ概要](Docs/Architecture.md) · [現在のコンポーネントガイド](Docs/Reference/UI.md) · [プロパティ一覧](Docs/Reference/Component-Properties.md) · [プラットフォーム対応と検証範囲](Docs/Reference/Platforms.md) · [パフォーマンストレース](Docs/Reference/Tracing.md)
+- **リファレンスとアーキテクチャ**：[ドキュメント索引](Docs/README.md) · [アーキテクチャ概要](Docs/Architecture.md) · [フレームワーク比較](Docs/Compare.md) · [現在のコンポーネントガイド](Docs/Reference/UI.md) · [プロパティ一覧](Docs/Reference/Component-Properties.md) · [プラットフォーム対応と検証範囲](Docs/Reference/Platforms.md) · [パフォーマンストレース](Docs/Reference/Tracing.md)
 
 ドキュメントは英語で書かれています。[簡体字中国語版](Docs/zh-CN/README.md)（[オンライン](https://bern.aimes-soft.com/docs/zh-CN)）もあります。
 

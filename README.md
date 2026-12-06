@@ -514,6 +514,8 @@ With both iOS front ends, `packages = "separate"` makes one `.ipa` of each. The 
 <a href="https://reactnative.dev"><img alt="React Native" src="https://img.shields.io/badge/React%20Native-20232A?style=for-the-badge&logo=react&logoColor=61DAFB"></a>
 <a href="https://uniapp.dcloud.net.cn"><img alt="uni-app" src="https://img.shields.io/badge/uni--app-4A5568?style=for-the-badge"></a>
 <br>
+<a href="https://nsh.dev"><img alt="NSH" src="https://img.shields.io/badge/NSH-0D9488?style=for-the-badge"></a>
+<a href="https://exact.expo.dev"><img alt="Exact" src="https://img.shields.io/badge/Exact-4630EB?style=for-the-badge"></a>
 <a href="https://www.electronjs.org"><img alt="Electron" src="https://img.shields.io/badge/Electron-47848F?style=for-the-badge&logo=electron&logoColor=white"></a>
 <a href="https://tauri.app"><img alt="Tauri" src="https://img.shields.io/badge/Tauri-24C8D8?style=for-the-badge&logo=tauri&logoColor=white"></a>
 <a href="https://avaloniaui.net"><img alt="Avalonia" src="https://img.shields.io/badge/Avalonia-8B44AC?style=for-the-badge&logo=avaloniaui&logoColor=white"></a>
@@ -524,7 +526,7 @@ Every framework answers the same question: how does one codebase become the inte
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/compare/routes-en-dark.svg">
-<img alt="Four routes: native UI code generated at build time (Bern), native views driven at runtime (React Native, uni-app x), an own rendering engine (Flutter, GPUI, Avalonia, Qt), web technology (Electron, Tauri, Dioxus, uni-app)" src="Docs/Assets/compare/routes-en-light.svg" width="100%">
+<img alt="Four routes: native UI code generated at build time (Bern), native views driven at runtime (React Native, uni-app x, NSH, Exact), an own rendering engine (Flutter, GPUI, Avalonia, Qt), web technology (Electron, Tauri, Dioxus, uni-app)" src="Docs/Assets/compare/routes-en-light.svg" width="100%">
 </picture>
 
 The first two routes give you system controls: look, accessibility, input methods and dark mode come from the system, at the cost of controls that differ a little between platforms. The other two draw the same interface everywhere, at the cost of keeping up with each platform's design and behavior yourself, or of shipping a browser.
@@ -540,7 +542,7 @@ The chart is a sketch by architecture, not a ranking: the horizontal axis is whe
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/technology-en-dark.svg">
-<img alt="How ten frameworks work: the languages for UI and logic, how the UI is drawn, what ships with the app, and the license" src="Docs/Assets/tables/technology-en-light.svg" width="100%">
+<img alt="How twelve frameworks work: the languages for UI and logic, how the UI is drawn, what ships with the app, and the license" src="Docs/Assets/tables/technology-en-light.svg" width="100%">
 </picture>
 
 ### Platforms and capabilities
@@ -551,10 +553,10 @@ The chart is a sketch by architecture, not a ranking: the horizontal axis is whe
 </picture>
 
 - **Mobile**: iOS / iPadOS and Android (plus watchOS, Wear OS, tvOS and Android TV). React Native's desktop versions are maintained by Microsoft; uni-app also covers mini programs and HarmonyOS; Bern has been tested on real hardware across all of its desktop, mobile, tablet, watch and TV targets and packages `.ipa` and `.apk` bundles.
-- **Native look**: the controls are the platform's own, with look, accessibility and input methods from the system. Qt Widgets and uni-app x come close and count as partly.
-- **Skills + CLI**: Bern generates the app CLI and its `SKILL.md` from one command catalog. People and agents use the same commands. Other frameworks can be automated from outside through accessibility APIs or test tools such as Playwright and Flutter Driver.
+- **Native look**: the controls are the platform's own, with look, accessibility and input methods from the system. Qt Widgets, uni-app x, NSH (unstyled `nsh/base` controls and Direct2D-drawn Windows) and Exact (native on Apple and Web, mostly HWUI-drawn on Android and fully drawn on Linux and Windows) count as partly.
+- **Skills + CLI**: Bern generates a domain command CLI and its `SKILL.md` from one command catalog so people and agents use the same commands. Exact includes a built-in deterministic UI-driver API (`tree`, `tap`, `screenshot`, `clock`) for AI agents, counted as partly. Other frameworks can be automated from outside through accessibility APIs or test tools such as Playwright and Flutter Driver.
 - **Compile-time checks**: a missing translation, a feature without an entry in some layout, or an entry not registered to a feature is a compiler error (see [Built for AI](#built-for-ai)). Other frameworks mostly find these with linters, translation tools or tests.
-- **Maturity**: Electron and Qt are very mature; Flutter, React Native, uni-app, Tauri and Avalonia are mature; Dioxus is developing quickly; GPUI powers the Zed editor while its general-purpose components are early; Bern is an early preview.
+- **Maturity**: Electron and Qt are very mature; Flutter, React Native, uni-app, Tauri and Avalonia are mature; Dioxus is developing quickly; GPUI powers the Zed editor while its general-purpose components are early; NSH ships active public releases while still evolving; Exact is pre-1.0 experimental and changes daily; Bern is an early preview.
 
 ### Performance and footprint
 
@@ -576,7 +578,7 @@ For the same window showing one line of text, package size, launch time and memo
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/choose-en-dark.svg">
-<img alt="Which one to choose: what Electron, Tauri, Flutter, React Native, Avalonia, Qt, GPUI, Dioxus, uni-app and Bern are best for, and what each costs" src="Docs/Assets/tables/choose-en-light.svg" width="100%">
+<img alt="Which one to choose: what Electron, Tauri, Flutter, React Native, Avalonia, Qt, GPUI, Dioxus, uni-app, NSH, Exact and Bern are best for, and what each costs" src="Docs/Assets/tables/choose-en-light.svg" width="100%">
 </picture>
 
 ## Quick start
@@ -698,7 +700,7 @@ Browse the searchable docs online at **[bern.aimes-soft.com/docs](https://bern.a
 - **Guides**: [Quick start](Docs/Guides/Quick-Start.md) · [Protocol & engine](Docs/Guides/Protocol-and-Engine.md) · [Layouts & navigation](Docs/Guides/Layouts-and-Navigation.md) · [Localization & styling](Docs/Guides/Localization-and-Styling.md) · [Windows, resources & files](Docs/Guides/Windows-Resources-and-Files.md) · [App CLI & Skills](Docs/Guides/App-CLI-and-Skills.md)
 - **Platforms**: [macOS](Docs/Platforms/macOS.md) · [iOS](Docs/Platforms/iOS.md) · [watchOS](Docs/Platforms/watchOS.md) · [tvOS](Docs/Platforms/tvOS.md) · [Windows](Docs/Platforms/Windows.md) · [Linux](Docs/Platforms/Linux.md) · [Android & Wear OS](Docs/Platforms/Android.md) · [GPUI](Docs/Platforms/GPUI.md) · [Web & WebUI](Docs/Platforms/Web.md)
 - **Topics**: [Ejecting to native projects](Docs/Topics/Eject.md) · [Co-located native views](Docs/Topics/Native-Views.md) · [JavaScript & `bern.cli`](Docs/Topics/JavaScript.md) · [Animated SVG](Docs/Topics/Animated-SVG.md) · [Module builds](Docs/Topics/Module-Builds.md) · [Web extensions](Docs/Topics/Web-Extensions.md)
-- **Reference & Architecture**: [Documentation index](Docs/README.md) · [Architecture overview](Docs/Architecture.md) · [Component guide](Docs/Reference/UI.md) · [Property table](Docs/Reference/Component-Properties.md) · [Platform capabilities](Docs/Reference/Platforms.md) · [Performance tracing](Docs/Reference/Tracing.md)
+- **Reference & Architecture**: [Documentation index](Docs/README.md) · [Architecture overview](Docs/Architecture.md) · [Framework comparison](Docs/Compare.md) · [Component guide](Docs/Reference/UI.md) · [Property table](Docs/Reference/Component-Properties.md) · [Platform capabilities](Docs/Reference/Platforms.md) · [Performance tracing](Docs/Reference/Tracing.md)
 
 The documentation is also available in [Simplified Chinese](Docs/zh-CN/README.md) ([online](https://bern.aimes-soft.com/docs/zh-CN)).
 

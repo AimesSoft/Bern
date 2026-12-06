@@ -402,8 +402,8 @@ def technology(theme, lang):
 
 MATRIX = [
     ("bern", "FFFFFFFF"), ("gpui", "FFFNNNNN"), ("dioxus", "FFFFFNNN"), ("flutter", "FFFFFNNN"),
-    ("rn", "PPNFPFNN"), ("uniapp", "NNNFFPNN"), ("electron", "FFFNNNNN"), ("tauri", "FFFFNNNN"),
-    ("avalonia", "FFFFFNNN"), ("qt", "FFFFFPNN"),
+    ("rn", "PPNFPFNN"), ("uniapp", "NNNFFPNN"), ("nsh", "FFFFFPNN"), ("exact", "FPFFFPPN"),
+    ("electron", "FFFNNNNN"), ("tauri", "FFFFNNNN"), ("avalonia", "FFFFFNNN"), ("qt", "FFFFFPNN"),
 ]
 
 

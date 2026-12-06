@@ -18,10 +18,12 @@ Start with the **Guides** to build an application in Rust, check the **Platform 
 | Set up toolchains, debug, sign, and package for a target OS | [Platform guides](#platforms) |
 | Look up exact component properties or platform feature flags | [Reference](#reference) |
 | Understand the compiler pipeline and framework invariants | [Architecture overview](Architecture.md) |
+| Compare Bern with other cross-platform UI frameworks | [Framework comparison](Compare.md) |
 
 ## Overview
 
 - [Architecture overview](Architecture.md) — Core compiler pipeline (`#[bern::protocol]` / `ui!` → IR → native targets), engine boundary, and framework invariants.
+- [Framework comparison](Compare.md) — Structural comparison of Bern against GPUI, Dioxus, Flutter, React Native, uni-app, NSH, Exact, Electron, Tauri, Avalonia, and Qt.
 
 ## Guides
 
