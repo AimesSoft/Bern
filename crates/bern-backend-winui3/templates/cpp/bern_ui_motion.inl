@@ -851,10 +851,14 @@ inline std::optional<winrt::Windows::UI::Color> LookupSystemBrushColor(wchar_t c
     return std::nullopt;
 }
 
+inline std::optional<winrt::Windows::UI::Color> SystemRoleColor(std::string_view role, bool dark);
+
 inline winrt::Windows::UI::Color ResolvedRoleColor(std::string const& role, bool dark) {
     if (auto it = customPalette.find(role); it != customPalette.end()) return Rgb(dark ? it->second.second : it->second.first);
     if (auto key = RoleKey(role))
         if (auto hit = LookupSystemBrushColor(key, dark)) return *hit;
+    if (!kWinUI)
+        if (auto color = SystemRoleColor(role, dark)) return *color;
     if (auto fallback = RoleFallback(role)) return Rgb(dark ? fallback->second : fallback->first);
     return Rgb(dark ? 0xFFFFFF : 0x000000);
 }
@@ -908,6 +912,8 @@ inline winrt::Windows::UI::Color ColorOf(Win* win, bool dark, Paint const& paint
     }
     // Before the probe border enters layout, read the theme dictionary directly.
     if (auto hit = LookupSystemBrushColor(key, dark)) return scaled(*hit);
+    if (!kWinUI)
+        if (auto color = SystemRoleColor(role, dark)) return scaled(*color);
     if (auto fallback = RoleFallback(role)) return scaled(Rgb(dark ? fallback->second : fallback->first));
     return scaled(Rgb(dark ? 0xFFFFFF : 0x000000));
 }
@@ -1128,7 +1134,73 @@ inline std::vector<AccentBrush> const& TintBrushes() {
         {L"RatingControlSelectedForeground", 0, 0},
         {L"RatingControlPointerOverSelectedForeground", 0, 0},
     };
-    return kWinUI ? winui : AccentBrushes();
+    static std::vector<AccentBrush> const systemTint{
+        // System XAML base accent brushes (never override global
+        // `SystemControlHighlightAltChromeWhiteBrush`, which unrelated
+        // dark-surface controls share).
+        {L"SystemControlHighlightAccentBrush", 0, 0},
+        {L"SystemControlBackgroundAccentBrush", 0, 0},
+        {L"SystemControlForegroundAccentBrush", 0, 0},
+        {L"SystemControlHighlightAltAccentBrush", 0, 0},
+        {L"SystemControlHyperlinkTextBrush", 0, 0},
+        {L"SystemControlHighlightListAccentLowBrush", 0, 0, 0.6},
+        {L"SystemControlHighlightListAccentMediumBrush", 0, 0, 0.8},
+        {L"SystemControlHighlightListAccentHighBrush", 0, 0, 0.9},
+        {L"SystemControlBackgroundAccentRevealBorderBrush", 0, 0},
+        {L"TextControlSelectionHighlightColor", 0, 0, 1, false, true},
+        {L"TextSelectionHighlightColorThemeBrush", 0, 0, 1, false, true},
+        // ToggleButton (Picker segmented and ToggleButton).
+        {L"ToggleButtonBackgroundChecked", 0, 0},
+        {L"ToggleButtonBackgroundCheckedPointerOver", 0, 0, 0.9},
+        {L"ToggleButtonBackgroundCheckedPressed", 0, 0, 0.8},
+        {L"ToggleButtonForegroundChecked", 0, 0, 1, true},
+        {L"ToggleButtonForegroundCheckedPointerOver", 0, 0, 1, true},
+        {L"ToggleButtonForegroundCheckedPressed", 0, 0, 0.7, true},
+        // ToggleSwitch (Switch).
+        {L"ToggleSwitchFillOn", 0, 0},
+        {L"ToggleSwitchFillOnPointerOver", 0, 0, 0.9},
+        {L"ToggleSwitchFillOnPressed", 0, 0, 0.8},
+        {L"ToggleSwitchStrokeOn", 0, 0},
+        {L"ToggleSwitchStrokeOnPointerOver", 0, 0, 0.9},
+        {L"ToggleSwitchStrokeOnPressed", 0, 0, 0.8},
+        {L"ToggleSwitchKnobFillOn", 0, 0, 1, true},
+        {L"ToggleSwitchKnobFillOnPointerOver", 0, 0, 1, true},
+        {L"ToggleSwitchKnobFillOnPressed", 0, 0, 1, true},
+        // CheckBox (Switch style: checkbox).
+        {L"CheckBoxCheckBackgroundFillChecked", 0, 0},
+        {L"CheckBoxCheckBackgroundFillCheckedPointerOver", 0, 0, 0.9},
+        {L"CheckBoxCheckBackgroundFillCheckedPressed", 0, 0, 0.8},
+        {L"CheckBoxCheckBackgroundStrokeChecked", 0, 0},
+        {L"CheckBoxCheckBackgroundStrokeCheckedPointerOver", 0, 0, 0.9},
+        {L"CheckBoxCheckBackgroundStrokeCheckedPressed", 0, 0, 0.8},
+        {L"CheckBoxCheckGlyphForegroundChecked", 0, 0, 1, true},
+        {L"CheckBoxCheckGlyphForegroundCheckedPointerOver", 0, 0, 1, true},
+        {L"CheckBoxCheckGlyphForegroundCheckedPressed", 0, 0, 0.7, true},
+        {L"CheckBoxCheckGlyphForegroundIndeterminate", 0, 0, 1, true},
+        {L"CheckBoxCheckGlyphForegroundIndeterminatePointerOver", 0, 0, 1, true},
+        {L"CheckBoxCheckGlyphForegroundIndeterminatePressed", 0, 0, 0.7, true},
+        // RadioButton: UWP uses an accent outer ring with a base-high inner dot
+        // (do not override OuterEllipseCheckedFill or CheckGlyphFill).
+        {L"RadioButtonOuterEllipseCheckedStroke", 0, 0},
+        {L"RadioButtonOuterEllipseCheckedStrokePointerOver", 0, 0, 0.9},
+        {L"RadioButtonOuterEllipseCheckedStrokePressed", 0, 0, 0.8},
+        // Slider.
+        {L"SliderTrackValueFill", 0, 0},
+        {L"SliderTrackValueFillPointerOver", 0, 0, 0.9},
+        {L"SliderTrackValueFillPressed", 0, 0, 0.8},
+        {L"SliderThumbBackground", 0, 0},
+        {L"SliderThumbBackgroundPointerOver", 0, 0, 0.9},
+        {L"SliderThumbBackgroundPressed", 0, 0, 0.8},
+        // ProgressBar and ProgressRing.
+        {L"ProgressBarForeground", 0, 0},
+        {L"ProgressRingForegroundThemeBrush", 0, 0},
+        // HyperlinkButton and focused text border.
+        {L"HyperlinkButtonForeground", -2, 3},
+        {L"HyperlinkButtonForegroundPointerOver", -3, 3},
+        {L"HyperlinkButtonForegroundPressed", -1, 2},
+        {L"TextControlBorderBrushFocused", 0, 0},
+    };
+    return kWinUI ? winui : systemTint;
 }
 
 /// A shade of `rgb`: toward white for steps above 0, toward black below.
@@ -1261,7 +1333,7 @@ inline void SaveSystemBrushOriginals(wchar_t const* key, std::vector<media::Soli
 }
 
 inline media::SolidColorBrush EnsureAppThemeBrush(xaml::ResourceDictionary const& resources, wchar_t const* key, int dark,
-    winrt::Windows::UI::Color color, double opacity = 1.0) {
+    winrt::Windows::UI::Color color, double opacity = 1.0, bool includeDefault = true) {
     auto id = std::pair<std::wstring, int>{std::wstring(key), dark ? 1 : 0};
     media::SolidColorBrush brush{nullptr};
     if (auto it = appThemeBrushes.find(id); it != appThemeBrushes.end()) {
@@ -1277,8 +1349,13 @@ inline media::SolidColorBrush EnsureAppThemeBrush(xaml::ResourceDictionary const
         appThemeBrushes.emplace(id, brush);
     }
     try {
-        auto themes = resources.ThemeDictionaries();
         auto boxedKey = winrt::box_value(key);
+        // Never leave a top-level brush with the same key on Application.Resources
+        // in system XAML (`!kWinUI`), where it can shadow per-theme lookups.
+        if (!kWinUI && resources.HasKey(boxedKey)) {
+            resources.Remove(boxedKey);
+        }
+        auto themes = resources.ThemeDictionaries();
         auto insertIn = [&](wchar_t const* themeName) {
             auto boxedTheme = winrt::box_value(themeName);
             xaml::ResourceDictionary inner{nullptr};
@@ -1293,7 +1370,7 @@ inline media::SolidColorBrush EnsureAppThemeBrush(xaml::ResourceDictionary const
         };
         if (dark) {
             insertIn(L"Dark");
-            insertIn(L"Default");
+            if (includeDefault) insertIn(L"Default");
         } else {
             insertIn(L"Light");
         }
@@ -1340,20 +1417,27 @@ inline void ApplyThemeBrushSide(xaml::ResourceDictionary const& resources, wchar
         } catch (winrt::hresult_error const&) {
         }
     }
-    if (!kWinUI && target.empty()) {
+    // On system XAML (`!kWinUI`), UWP's built-in `themeresources.xaml` is not
+    // in `MergedDictionaries()`, and `resources.Lookup(key)` resolves against
+    // the OS `Application.RequestedTheme` and can return shared global brushes
+    // behind control aliases. Always route per-theme writes strictly through
+    // `Application.Current.Resources.ThemeDictionaries` (`"Light"` / `"Dark"`)
+    // via `EnsureAppThemeBrush`; for a single-sided dark write on `!kWinUI`,
+    // avoid polluting `"Default"` unless `"Light"` already defines `key`.
+    bool includeDefault = kWinUI;
+    if (!kWinUI && side != 0) {
         try {
-            bool night = xaml::Application::Current().RequestedTheme() == xaml::ApplicationTheme::Dark;
-            auto boxed = winrt::box_value(key);
-            if ((side != 0) == night) {
-                if (auto brush = resources.Lookup(boxed).try_as<media::SolidColorBrush>()) {
-                    brush.Color(color);
-                    brush.Opacity(opacity);
+            auto themes = resources.ThemeDictionaries();
+            auto boxedLight = winrt::box_value(L"Light");
+            if (themes.HasKey(boxedLight)) {
+                if (auto lightDict = themes.Lookup(boxedLight).try_as<xaml::ResourceDictionary>()) {
+                    includeDefault = lightDict.HasKey(winrt::box_value(key));
                 }
             }
         } catch (winrt::hresult_error const&) {
         }
     }
-    EnsureAppThemeBrush(resources, key, side, color, opacity);
+    EnsureAppThemeBrush(resources, key, side, color, opacity, includeDefault);
 }
 
 inline void ApplyThemeBrushPair(xaml::ResourceDictionary const& resources, wchar_t const* key,
@@ -1378,17 +1462,10 @@ inline void ApplyThemeBrushPair(xaml::ResourceDictionary const& resources, wchar
     };
     applyList(lightBrushes, lightColor);
     applyList(darkBrushes, darkColor);
-    if (!kWinUI && lightBrushes.empty() && darkBrushes.empty()) {
-        try {
-            bool night = xaml::Application::Current().RequestedTheme() == xaml::ApplicationTheme::Dark;
-            auto boxed = winrt::box_value(key);
-            if (auto brush = resources.Lookup(boxed).try_as<media::SolidColorBrush>()) {
-                brush.Color(night ? darkColor : lightColor);
-                brush.Opacity(opacity);
-            }
-        } catch (winrt::hresult_error const&) {
-        }
-    }
+    // Write strictly isolated Light and Dark/Default brushes into
+    // `Application.Current.Resources.ThemeDictionaries` so OS Light + App Dark
+    // and OS Dark + App Light both resolve their own theme without mutating
+    // UWP's shared OS-theme system brushes.
     EnsureAppThemeBrush(resources, key, 0, lightColor, opacity);
     EnsureAppThemeBrush(resources, key, 1, darkColor, opacity);
 }
@@ -1463,7 +1540,12 @@ inline void ApplyPalette(std::string const& text) {
         ApplyThemeBrushPair(resources, key, Rgb(pair.first), Rgb(pair.second), opacity, &touchedKeys);
     };
     for (auto const& [role, pair] : colors) {
-        applyKey(RoleKey(role), pair);
+        // On system XAML (`!kWinUI`), `RoleKey("control.thumb")` maps to global
+        // `SystemControlBackgroundChromeWhiteBrush`, which UWP's TextBox uses
+        // for `TextControlBackgroundFocused` alongside fixed black focused text.
+        // Skip overwriting that global key; live `RoleBrush("control.thumb")`
+        // still serves runtime-palette controls directly.
+        if (kWinUI || role != "control.thumb") applyKey(RoleKey(role), pair);
         if (role == "surface.canvas") applyKey(Keys::PageBackground, pair);
         if (role == "on_accent") {
             for (auto const& entry : TintBrushes()) {
@@ -1483,6 +1565,33 @@ inline void ApplyPalette(std::string const& text) {
                     if (!kWinUI) ApplyThemeBrushSide(resources, L"TextSelectionHighlightColorThemeBrush", dark, color, 1.0, &touchedKeys);
                 }
             }
+        }
+    }
+    if (!kWinUI) {
+        auto textIt = colors.find("text.primary");
+        auto bgIt = colors.find("surface.raised");
+        if (bgIt == colors.end()) bgIt = colors.find("surface.canvas");
+        if (textIt != colors.end() && bgIt != colors.end()) {
+            auto const& fg = textIt->second;
+            auto const& bg = bgIt->second;
+            auto placeholderIt = colors.find("text.placeholder");
+            auto secondaryIt = colors.find("text.secondary");
+            applyKey(L"TextControlBackgroundFocused", bg);
+            applyKey(L"TextControlForegroundFocused", fg);
+            if (placeholderIt != colors.end()) {
+                applyKey(L"TextControlPlaceholderForegroundFocused", placeholderIt->second);
+            } else if (secondaryIt != colors.end()) {
+                applyKey(L"TextControlPlaceholderForegroundFocused", secondaryIt->second);
+            } else {
+                applyKey(L"TextControlPlaceholderForegroundFocused", fg, 0.6);
+            }
+            if (secondaryIt != colors.end()) {
+                applyKey(L"TextControlButtonForeground", secondaryIt->second);
+            } else {
+                applyKey(L"TextControlButtonForeground", fg, 0.7);
+            }
+            applyKey(L"TextControlButtonForegroundPointerOver", fg);
+            applyKey(L"TextControlButtonForegroundPressed", fg, 0.7);
         }
     }
     // Restore any previously mutated system brushes and remove app-level theme

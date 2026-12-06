@@ -516,6 +516,8 @@ inline void SyncBorderlessResizeRegions(Win& win);
 inline void UpdateUnifiedActive(Win& win, bool active);
 inline void PlaceDragBar(Win& win);
 inline void QueueDragBarSync(Win* win);
+inline void SyncModalPopupBounds(Win& win);
+inline void QueueModalPopupBoundsSync(Win* win);
 inline void SyncUnifiedChrome(Win& win);
 inline void HideOrphanIslandsWindows();
 inline void PlaceBorderlessEdgeBars(Win& win);
@@ -2600,6 +2602,63 @@ inline void QueueDragBarSync(Win* win) {
         PlaceDragBar(*win);
     });
 }
+
+/// Resize open `ContentDialog` and SmokeLayer (`Shapes::Rectangle`) popups to
+/// match the host window's current `ActualWidth` / `ActualHeight` after a
+/// Win32 resize or maximize on XAML Islands (where UWP's `ContentDialog` does
+/// not receive `CoreWindow::SizeChanged`). Uses a 0.5 DIP convergence threshold
+/// and only invalidates measure on actual writes (never calls `UpdateLayout`).
+inline void SyncModalPopupBounds(Win& win) {
+    if (win.closed || win.owner || !win.root) return;
+    auto xamlRoot = win.root.XamlRoot();
+    if (!xamlRoot) return;
+    double roomW = win.root.ActualWidth();
+    double roomH = win.root.ActualHeight();
+    if (roomW <= 0.5 || roomH <= 0.5) return;
+    auto fit = [&](xaml::FrameworkElement const& el) {
+        if (!el) return;
+        bool changed = false;
+        double curW = el.Width();
+        double curH = el.Height();
+        if (std::isnan(curW) || std::abs(curW - roomW) > 0.5) {
+            el.Width(roomW);
+            changed = true;
+        }
+        if (std::isnan(curH) || std::abs(curH - roomH) > 0.5) {
+            el.Height(roomH);
+            changed = true;
+        }
+        if (changed) el.InvalidateMeasure();
+    };
+    try {
+        for (auto const& popup : media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xamlRoot)) {
+            auto child = popup.Child();
+            if (!child) continue;
+            if (auto rect = child.try_as<xaml::Shapes::Rectangle>()) {
+                fit(rect);
+            } else if (auto dialog = child.try_as<controls::ContentDialog>()) {
+                fit(dialog);
+                if (media::VisualTreeHelper::GetChildrenCount(dialog) > 0) {
+                    if (auto layoutRoot = media::VisualTreeHelper::GetChild(dialog, 0).try_as<xaml::FrameworkElement>()) {
+                        fit(layoutRoot);
+                    }
+                }
+            }
+        }
+    } catch (winrt::hresult_error const&) {
+    }
+}
+
+inline void QueueModalPopupBoundsSync(Win* win) {
+    if (!win || win->closed || win->owner || win->modalPopupSyncQueued) return;
+    win->modalPopupSyncQueued = true;
+    std::weak_ptr<bool> alive = win->life;
+    Host::Post([win, alive] {
+        if (alive.expired() || win->closed) return;
+        win->modalPopupSyncQueued = false;
+        SyncModalPopupBounds(*win);
+    });
+}
 #endif
 
 #if BERN_WINUI
@@ -2912,7 +2971,29 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
                 if (!win || !win->root) return 0;
                 auto theme = B::ThemeNamed(mode);
                 win->root.RequestedTheme(theme);
-                if (win->sheet) win->sheet.RequestedTheme(theme);
+                if (win->sheet) {
+                    win->sheet.RequestedTheme(theme);
+#if !BERN_WINUI
+                    auto fixedKey = winrt::box_value(L"bern.fixed_theme");
+                    if (theme != xaml::ElementTheme::Default) {
+                        win->sheet.Resources().Insert(fixedKey, winrt::box_value(true));
+                    } else if (win->sheet.Resources().HasKey(fixedKey)) {
+                        win->sheet.Resources().Remove(fixedKey);
+                    }
+                    bool sheetDark = theme == xaml::ElementTheme::Dark
+                        || (theme == xaml::ElementTheme::Default && B::IsDark(win->root));
+                    B::ApplySystemDialogChrome(win->sheet, sheetDark);
+#endif
+                }
+#if !BERN_WINUI
+                if (win->dialog) {
+                    win->dialog.RequestedTheme(theme);
+                    bool dlgDark = theme == xaml::ElementTheme::Dark
+                        || (theme == xaml::ElementTheme::Default && B::IsDark(win->root));
+                    B::ApplySystemDialogChrome(win->dialog, dlgDark);
+                }
+                B::SyncModalSmokeTheme((win->owner && win->owner->root) ? win->owner->root : win->root, theme);
+#endif
                 win->appearanceMode = mode;
                 UpdateFrameTheme(*win);
                 ApplyBackdrop(*win);
@@ -3306,14 +3387,46 @@ inline void MakeCaptionButtons(Win& win) {
     }
     HWND hwnd = win.hwnd;
     double buttonHeight = win.captionHeight.Peek() > 0 ? win.captionHeight.Peek() : kCaptionButtonHeight;
-    auto add = [&](wchar_t const* glyph, std::function<UINT()> command) {
+    // Theme-isolated concrete brushes for XAML Islands caption buttons, aligned
+    // with WinUI 3 `AppWindowTitleBar` colors so dark-mode hover states and
+    // glyphs stay crisp regardless of OS theme.
+    auto captionXaml = [](bool isClose) {
+        std::wstring themes;
+        for (auto [theme, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}}) {
+            wchar_t const* bgOver = isClose ? L"#FFE81123" : (dark ? L"#14FFFFFF" : L"#0F000000");
+            wchar_t const* bgPressed = isClose ? L"#FFF1707A" : (dark ? L"#0EFFFFFF" : L"#0A000000");
+            wchar_t const* fgRest = dark ? L"#FFFFFFFF" : L"#FF000000";
+            wchar_t const* fgOver = isClose ? L"#FFFFFFFF" : (dark ? L"#FFFFFFFF" : L"#FF000000");
+            wchar_t const* fgPressed = isClose ? L"#FFFFFFFF" : (dark ? L"#C8FFFFFF" : L"#A0000000");
+            wchar_t const* fgDisabled = dark ? L"#A0FFFFFF" : L"#73000000";
+            themes += std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\">"
+                L"<SolidColorBrush x:Key=\"ButtonBackground\" Color=\"#00000000\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBackgroundPointerOver\" Color=\"" + bgOver + L"\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBackgroundPressed\" Color=\"" + bgPressed + L"\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBackgroundDisabled\" Color=\"#00000000\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBorderBrush\" Color=\"#00000000\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBorderBrushPointerOver\" Color=\"#00000000\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBorderBrushPressed\" Color=\"#00000000\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBorderBrushDisabled\" Color=\"#00000000\" />"
+                L"<SolidColorBrush x:Key=\"ButtonForeground\" Color=\"" + fgRest + L"\" />"
+                L"<SolidColorBrush x:Key=\"ButtonForegroundPointerOver\" Color=\"" + fgOver + L"\" />"
+                L"<SolidColorBrush x:Key=\"ButtonForegroundPressed\" Color=\"" + fgPressed + L"\" />"
+                L"<SolidColorBrush x:Key=\"ButtonForegroundDisabled\" Color=\"" + fgDisabled + L"\" />"
+                L"</ResourceDictionary>";
+        }
+        return LR"(<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><ResourceDictionary.ThemeDictionaries>)" +
+            themes + L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary>";
+    };
+    auto normalCaptionXaml = captionXaml(false);
+    auto closeCaptionXaml = captionXaml(true);
+    auto add = [&](wchar_t const* glyph, std::function<UINT()> command, bool isClose = false) {
         controls::FontIcon icon;
         icon.FontFamily(media::FontFamily(L"Segoe MDL2 Assets"));
         icon.Glyph(glyph);
         icon.FontSize(10);
         controls::Button button;
         button.Content(icon);
-        Styles::MakeSubtle(button);
+        Styles::Restyle(button, isClose ? closeCaptionXaml : normalCaptionXaml);
         button.Width(kCaptionButtonWidth);
         button.Height(buttonHeight);
         button.MinWidth(0);
@@ -3334,10 +3447,7 @@ inline void MakeCaptionButtons(Win& win) {
     if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_MINIMIZEBOX) named(add(L"\uE921", [] { return SC_MINIMIZE; }), SC_MINIMIZE);
     if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_MAXIMIZEBOX)
         win.zoomButton = add(L"\uE922", [hwnd] { return IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE; });
-    auto close = add(L"\uE8BB", [] { return SC_CLOSE; });
-    Styles::Restyle(close, LR"(<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">)"
-        LR"(<SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#E81123" /><SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#F1707A" />)"
-        LR"(<SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White" /><SolidColorBrush x:Key="ButtonForegroundPressed" Color="White" /></ResourceDictionary>)");
+    auto close = add(L"\uE8BB", [] { return SC_CLOSE; }, true);
     named(close, SC_CLOSE);
     win.root.Children().Append(panel);
     win.captionButtons = panel;
@@ -3345,6 +3455,7 @@ inline void MakeCaptionButtons(Win& win) {
     if (std::abs(win.rightInset.Peek() - stripW) > 0.5) win.rightInset.Set(stripW);
     if (win.unifiedCaptionCol) win.unifiedCaptionCol.Width(xaml::GridLength{stripW, xaml::GridUnitType::Pixel});
     ShowZoom(win);
+    ShowCaptionTheme(win);
 }
 
 /// Build the unified title bar row for a `chrome: unified` XAML Islands window:
@@ -3785,6 +3896,9 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
     Win* raw = win.get();
     win->root.SizeChanged([raw](auto&&, xaml::SizeChangedEventArgs const& args) {
         PlaceHeader(*raw);
+#if !BERN_WINUI
+        if (!raw->owner) QueueModalPopupBoundsSync(raw);
+#endif
         if (args.NewSize().Width > 0) {
             raw->width = args.NewSize().Width;
             raw->size.Set(SizeOf(raw->width));
@@ -3875,6 +3989,9 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
         // Controls written in the window itself are named after it.
         ctx.comp = def.id;
         ctx.page = page;
+        // Apply window theme, runtime palette, accent, and font before building
+        // controls so initial `{ThemeResource}` lookups see the right dictionaries.
+        FollowTheme(win, ctx);
         def.render(Parent::Window(content), ctx);
         Reactive::Run([holder, raw] { holder.IsHitTestVisible(!raw->pending.Get().has_value()); });
         if (def.idleAfter) TrackIdle(win, *def.idleAfter, def.idleEnabled ? std::function<bool()>([enabled = def.idleEnabled, ctx] { return enabled(ctx); }) : nullptr);
@@ -3902,7 +4019,6 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
             Reactive::OnCleanup([] { HideCursor(false); });
 #endif
         }
-        FollowTheme(win, ctx);
     });
 }
 
@@ -3949,6 +4065,9 @@ inline std::string OpenDialog(std::shared_ptr<Win> const& win) {
     dialog.Content(root);
     dialog.XamlRoot(owner->root.XamlRoot());
     dialog.RequestedTheme(owner->root.ActualTheme());
+#if !BERN_WINUI
+    B::ApplySystemDialogChrome(dialog, B::IsDark(owner->root));
+#endif
     win->sheet = dialog;
     auto titleKey = def.title;
     win->scope->Run([&] {
@@ -3977,6 +4096,33 @@ inline std::string OpenDialog(std::shared_ptr<Win> const& win) {
         args.Cancel(true);
         RequestCloseSafely(win);
     });
+#if !BERN_WINUI
+    std::weak_ptr<Win> weakOwner = owner;
+    dialog.Opened([weak, weakOwner](auto&&, auto&&) {
+        auto w = weak.lock();
+        auto ow = weakOwner.lock();
+        if (!w || !ow || ow->closed || !ow->root) return;
+        auto theme = w->sheet ? w->sheet.RequestedTheme() : ow->root.ActualTheme();
+        if (theme == xaml::ElementTheme::Default) theme = ow->root.ActualTheme();
+        if (w->sheet) B::ApplySystemDialogChrome(w->sheet, theme == xaml::ElementTheme::Dark);
+        B::SyncModalSmokeTheme(ow->root, theme);
+        QueueModalPopupBoundsSync(ow.get());
+    });
+    if (!def.appearance && !def.windowAppearance) {
+        auto ownerRoot = owner->root;
+        auto ownerThemeToken = ownerRoot.ActualThemeChanged([weak, ownerRoot](auto&&, auto&&) {
+            auto w = weak.lock();
+            if (!w || w->closed || !w->sheet) return;
+            auto theme = ownerRoot.ActualTheme();
+            w->sheet.RequestedTheme(theme);
+            B::ApplySystemDialogChrome(w->sheet, theme == xaml::ElementTheme::Dark);
+            B::SyncModalSmokeTheme(ownerRoot, theme);
+        });
+        win->scope->Run([ownerRoot, ownerThemeToken] {
+            Reactive::OnCleanup([ownerRoot, ownerThemeToken] { ownerRoot.ActualThemeChanged(ownerThemeToken); });
+        });
+    }
+#endif
     ShowSheet(win);
     win->ScheduleReport();
     Snapshot::Schedule();
@@ -4547,6 +4693,7 @@ inline std::string Open(std::string const& kindId) {
             UpdateFrameTheme(*win);
             ApplyBackdrop(*win);
             ShowCaptionTheme(*win);
+            B::SyncModalSmokeTheme(win->root, win->root.ActualTheme());
         }
     });
 #endif
@@ -5057,6 +5204,21 @@ inline winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose 
     dialog.CloseButtonText(bern::Text::Tr("bern.close.cancel"));
     dialog.XamlRoot(win->root.XamlRoot());
     dialog.RequestedTheme(win->root.ActualTheme());
+#if !BERN_WINUI
+    B::ApplySystemDialogChrome(dialog, B::IsDark(win->root));
+    std::weak_ptr<Win> weakWin = win;
+    dialog.Opened([weakDialog = winrt::make_weak(dialog), weakWin](auto&&, auto&&) {
+        auto w = weakWin.lock();
+        if (!w || w->closed || !w->root) return;
+        auto theme = w->root.ActualTheme();
+        if (auto d = weakDialog.get()) {
+            d.RequestedTheme(theme);
+            B::ApplySystemDialogChrome(d, theme == xaml::ElementTheme::Dark);
+        }
+        B::SyncModalSmokeTheme(w->root, theme);
+        QueueModalPopupBoundsSync(w.get());
+    });
+#endif
     if (pending.canSave) {
         dialog.PrimaryButtonText(bern::Text::Tr("bern.close.save"));
         dialog.SecondaryButtonText(bern::Text::Tr("bern.close.dont_save"));

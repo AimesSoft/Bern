@@ -5877,3 +5877,368 @@ fn reorderable_reuses_keyed_rows_and_images_update_without_teardown_flash() {
         );
     }
 }
+
+#[test]
+fn win10_islands_dark_theme_brushes_and_focused_text_controls_are_isolated() {
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+
+    // 1. ResolvedRoleColor and ColorOf fall back to SystemRoleColor on !kWinUI.
+    let resolved_start = motion
+        .find("inline winrt::Windows::UI::Color ResolvedRoleColor(")
+        .expect("ResolvedRoleColor definition");
+    let resolved_end = motion[resolved_start..]
+        .find("inline media::SolidColorBrush RoleBrush(")
+        .map(|offset| resolved_start + offset)
+        .expect("end of ResolvedRoleColor");
+    let resolved = &motion[resolved_start..resolved_end];
+    assert!(
+        resolved.contains(
+            "if (!kWinUI)\n        if (auto color = SystemRoleColor(role, dark)) return *color;"
+        ),
+        "ResolvedRoleColor must fall back to SystemRoleColor on !kWinUI:\n{resolved}"
+    );
+
+    // 2. ApplyThemeBrushSide and ApplyThemeBrushPair must not mutate OS-theme
+    // Application.Current.Resources.Lookup(key) in place on !kWinUI.
+    let pair_start = motion
+        .find("inline void ApplyThemeBrushSide(")
+        .expect("ApplyThemeBrushSide definition");
+    let pair_end = motion[pair_start..]
+        .find("inline void ApplyAccentBrushes(")
+        .map(|offset| pair_start + offset)
+        .expect("end of ApplyThemeBrushPair");
+    let pair_fn = &motion[pair_start..pair_end];
+    assert!(
+        !pair_fn.contains("Application::Current().RequestedTheme()"),
+        "ApplyThemeBrushSide/Pair must not mutate brushes by OS Application.RequestedTheme:\n{pair_fn}"
+    );
+    assert!(
+        !pair_fn.contains("resources.Lookup(boxed)"),
+        "ApplyThemeBrushSide/Pair must not mutate shared UWP brushes via resources.Lookup:\n{pair_fn}"
+    );
+    assert!(
+        pair_fn.contains("EnsureAppThemeBrush(resources, key, 0, lightColor, opacity);")
+            && pair_fn.contains("EnsureAppThemeBrush(resources, key, 1, darkColor, opacity);"),
+        "ApplyThemeBrushPair must populate isolated Light and Dark theme dictionaries:\n{pair_fn}"
+    );
+
+    let ensure_start = motion
+        .find("inline media::SolidColorBrush EnsureAppThemeBrush(")
+        .expect("EnsureAppThemeBrush definition");
+    let ensure_end = motion[ensure_start..]
+        .find("inline void RemoveAppThemeBrush(")
+        .map(|offset| ensure_start + offset)
+        .expect("end of EnsureAppThemeBrush");
+    let ensure_fn = &motion[ensure_start..ensure_end];
+    assert!(
+        ensure_fn.contains("if (!kWinUI && resources.HasKey(boxedKey))"),
+        "EnsureAppThemeBrush must clear shadowing top-level keys on !kWinUI:\n{ensure_fn}"
+    );
+
+    // 3. TintBrushes returns a dedicated systemTint table on !kWinUI with
+    // control-level UWP accent & on_accent keys, without touching global
+    // SystemControlHighlightAltChromeWhiteBrush or UWP RadioButton inner fill.
+    let tint_start = motion
+        .find("inline std::vector<AccentBrush> const& TintBrushes()")
+        .expect("TintBrushes definition");
+    let tint_end = motion[tint_start..]
+        .find("inline winrt::Windows::UI::Color Shade(")
+        .map(|offset| tint_start + offset)
+        .expect("end of TintBrushes");
+    let tint_fn = &motion[tint_start..tint_end];
+    let sys_start = tint_fn
+        .find("static std::vector<AccentBrush> const systemTint{")
+        .expect("systemTint table");
+    let sys_tint = &tint_fn[sys_start..];
+    assert!(
+        sys_tint.contains("return kWinUI ? winui : systemTint;"),
+        "TintBrushes must return systemTint on !kWinUI:\n{sys_tint}"
+    );
+    for forbidden in [
+        r#"L"SystemControlHighlightAltChromeWhiteBrush""#,
+        r#"L"RadioButtonOuterEllipseCheckedFill""#,
+        r#"L"RadioButtonCheckGlyphFill""#,
+    ] {
+        assert!(
+            !sys_tint.contains(forbidden),
+            "systemTint must not override `{forbidden}`:\n{sys_tint}"
+        );
+    }
+    for expected in [
+        r#"{L"ToggleButtonBackgroundChecked", 0, 0}"#,
+        r#"{L"ToggleButtonBackgroundCheckedPointerOver", 0, 0, 0.9}"#,
+        r#"{L"ToggleButtonBackgroundCheckedPressed", 0, 0, 0.8}"#,
+        r#"{L"ToggleButtonForegroundChecked", 0, 0, 1, true}"#,
+        r#"{L"ToggleButtonForegroundCheckedPointerOver", 0, 0, 1, true}"#,
+        r#"{L"ToggleButtonForegroundCheckedPressed", 0, 0, 0.7, true}"#,
+        r#"{L"ToggleSwitchFillOn", 0, 0}"#,
+        r#"{L"ToggleSwitchStrokeOn", 0, 0}"#,
+        r#"{L"ToggleSwitchKnobFillOn", 0, 0, 1, true}"#,
+        r#"{L"ToggleSwitchKnobFillOnPointerOver", 0, 0, 1, true}"#,
+        r#"{L"ToggleSwitchKnobFillOnPressed", 0, 0, 1, true}"#,
+        r#"{L"CheckBoxCheckBackgroundFillChecked", 0, 0}"#,
+        r#"{L"CheckBoxCheckGlyphForegroundChecked", 0, 0, 1, true}"#,
+        r#"{L"CheckBoxCheckGlyphForegroundIndeterminate", 0, 0, 1, true}"#,
+        r#"{L"RadioButtonOuterEllipseCheckedStroke", 0, 0}"#,
+        r#"{L"SliderTrackValueFill", 0, 0}"#,
+        r#"{L"SliderThumbBackground", 0, 0}"#,
+        r#"{L"ProgressBarForeground", 0, 0}"#,
+        r#"{L"ProgressRingForegroundThemeBrush", 0, 0}"#,
+        r#"{L"HyperlinkButtonForeground", -2, 3}"#,
+        r#"{L"TextControlBorderBrushFocused", 0, 0}"#,
+    ] {
+        assert!(
+            sys_tint.contains(expected),
+            "systemTint missing `{expected}`:\n{sys_tint}"
+        );
+    }
+
+    // 4. ApplyPalette skips control.thumb on !kWinUI, writes the complete
+    // focused TextControl brush set, and MakeCapsuleSegments binds live role
+    // brushes under hasRuntimePalette.
+    let palette_start = motion
+        .find("inline void ApplyPalette(")
+        .expect("ApplyPalette definition");
+    let palette_end = motion[palette_start..]
+        .find("inline std::optional<Paint> PairOf(")
+        .map(|offset| palette_start + offset)
+        .expect("end of ApplyPalette");
+    let palette_fn = &motion[palette_start..palette_end];
+    for expected in [
+        r#"if (kWinUI || role != "control.thumb") applyKey(RoleKey(role), pair);"#,
+        r#"applyKey(L"TextControlBackgroundFocused", bg);"#,
+        r#"applyKey(L"TextControlForegroundFocused", fg);"#,
+        r#"applyKey(L"TextControlPlaceholderForegroundFocused","#,
+        r#"applyKey(L"TextControlButtonForeground","#,
+        r#"applyKey(L"TextControlButtonForegroundPointerOver", fg);"#,
+        r#"applyKey(L"TextControlButtonForegroundPressed", fg, 0.7);"#,
+    ] {
+        assert!(
+            palette_fn.contains(expected),
+            "ApplyPalette missing `{expected}`:\n{palette_fn}"
+        );
+    }
+
+    let capsule_start = widgets
+        .find("inline Segments MakeCapsuleSegments(")
+        .expect("MakeCapsuleSegments definition");
+    let capsule_end = widgets[capsule_start..]
+        .find("inline Segments MakeSegments(")
+        .map(|offset| capsule_start + offset)
+        .expect("end of MakeCapsuleSegments");
+    let capsule = &widgets[capsule_start..capsule_end];
+    assert!(
+        capsule.contains(r#"if (hasRuntimePalette)"#)
+            && capsule.contains(r#"Paint{"control.thumb"}"#)
+            && capsule.contains(r#"Paint{"control.border"}"#),
+        "MakeCapsuleSegments must bind live control.thumb/control.border under hasRuntimePalette:\n{capsule}"
+    );
+
+    // 5. SubtleXaml uses concrete per-theme SolidColorBrush entries on !kWinUI
+    // while keeping kWinUI LightweightXaml intact.
+    let subtle_start = core
+        .find("inline std::wstring SubtleXaml()")
+        .expect("SubtleXaml definition");
+    let subtle_end = core[subtle_start..]
+        .find("inline void Install(")
+        .map(|offset| subtle_start + offset)
+        .expect("end of SubtleXaml");
+    let subtle = &core[subtle_start..subtle_end];
+    for expected in [
+        "if constexpr (kWinUI)",
+        r##"L"#1EFFFFFF""##,
+        r##"L"#33FFFFFF""##,
+        r##"L"#14000000""##,
+        r##"L"#28000000""##,
+        "ResourceDictionary.ThemeDictionaries",
+    ] {
+        assert!(
+            subtle.contains(expected),
+            "SubtleXaml missing `{expected}`:\n{subtle}"
+        );
+    }
+}
+
+#[test]
+fn win10_islands_caption_buttons_mount_order_modals_and_popovers() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let scene = include_str!("../templates/cpp/bern_ui_scene.inl");
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+
+    // 1. MakeCaptionButtons uses theme-isolated concrete SolidColorBrush
+    // dictionaries (detached from MakeSubtle) and syncs ShowCaptionTheme.
+    let cap_start = windows
+        .find("inline void MakeCaptionButtons(Win& win)")
+        .expect("MakeCaptionButtons definition");
+    let cap_end = windows[cap_start..]
+        .find("inline void BuildUnifiedTitleBar(")
+        .map(|offset| cap_start + offset)
+        .expect("end of MakeCaptionButtons");
+    let cap = &windows[cap_start..cap_end];
+    assert!(
+        !cap.contains("MakeSubtle"),
+        "MakeCaptionButtons must not rely on MakeSubtle:\n{cap}"
+    );
+    for expected in [
+        r##"L"#14FFFFFF""##,
+        r##"L"#0EFFFFFF""##,
+        r##"L"#FFFFFFFF""##,
+        r##"L"#C8FFFFFF""##,
+        r##"L"#0F000000""##,
+        r##"L"#0A000000""##,
+        r##"L"#FF000000""##,
+        r##"L"#A0000000""##,
+        r##"L"#FFE81123""##,
+        r##"L"#FFF1707A""##,
+        "ShowCaptionTheme(win);",
+    ] {
+        assert!(
+            cap.contains(expected),
+            "MakeCaptionButtons missing `{expected}`:\n{cap}"
+        );
+    }
+
+    // 2. Mount() runs FollowTheme(win, ctx) before def.render(...) so initial
+    // ThemeDictionaries and window theme are established before controls mount.
+    let mount_start = windows
+        .find("inline void Mount(std::shared_ptr<Win> const& win,")
+        .expect("Mount definition");
+    let mount_end = windows[mount_start..]
+        .find("inline winrt::fire_and_forget ShowSheet(")
+        .map(|offset| mount_start + offset)
+        .expect("end of Mount");
+    let mount = &windows[mount_start..mount_end];
+    let follow_pos = mount
+        .find("FollowTheme(win, ctx);")
+        .expect("FollowTheme call in Mount");
+    let render_pos = mount
+        .find("def.render(Parent::Window(content), ctx);")
+        .expect("def.render call in Mount");
+    assert!(
+        follow_pos < render_pos,
+        "FollowTheme(win, ctx) must run before def.render in Mount()"
+    );
+    assert!(
+        mount.contains("if (!raw->owner) QueueModalPopupBoundsSync(raw);"),
+        "Mount root.SizeChanged must queue modal popup bounds sync for top-level windows"
+    );
+
+    // 3. SyncModalSmokeTheme and ApplySystemDialogChrome cover all 4
+    // ContentDialog sites (Modal, Alert, OpenDialog, ShowDialog) and FollowTheme.
+    for expected in [
+        "inline void SyncModalSmokeTheme(",
+        "popup.Child().try_as<xaml::Shapes::Rectangle>()",
+        "winrt::Windows::UI::Color{0x99, 0x00, 0x00, 0x00}",
+        "winrt::Windows::UI::Color{0x99, 0xFF, 0xFF, 0xFF}",
+        "inline void ApplySystemDialogChrome(",
+        r#"RoleBrush("surface.raised", dark)"#,
+        r#"RoleBrush("control.border", dark)"#,
+        "dialog.CornerRadius(xaml::CornerRadius{4, 4, 4, 4});",
+        "WindowManager::QueueModalPopupBoundsSync(win);",
+    ] {
+        assert!(
+            scene.contains(expected),
+            "bern_ui_scene.inl missing `{expected}`"
+        );
+    }
+    for expected in [
+        "bool modalPopupSyncQueued = false;",
+        "inline void QueueModalPopupBoundsSync(Win* win);",
+    ] {
+        assert!(
+            core.contains(expected),
+            "bern_ui_core.inl missing `{expected}`"
+        );
+    }
+
+    let bounds_start = windows
+        .find("inline void SyncModalPopupBounds(Win& win) {")
+        .expect("SyncModalPopupBounds definition");
+    let bounds_end = windows[bounds_start..]
+        .find("#if BERN_WINUI")
+        .map(|offset| bounds_start + offset)
+        .expect("end of SyncModalPopupBounds");
+    let bounds = &windows[bounds_start..bounds_end];
+    for expected in [
+        "std::abs(curW - roomW) > 0.5",
+        "std::abs(curH - roomH) > 0.5",
+        "if (changed) el.InvalidateMeasure();",
+        "child.try_as<xaml::Shapes::Rectangle>()",
+        "child.try_as<controls::ContentDialog>()",
+        "win->modalPopupSyncQueued = true;",
+        "Host::Post([win, alive]",
+    ] {
+        assert!(
+            bounds.contains(expected),
+            "SyncModalPopupBounds/QueueModalPopupBoundsSync missing `{expected}`:\n{bounds}"
+        );
+    }
+    assert!(
+        !bounds.contains("UpdateLayout("),
+        "SyncModalPopupBounds must never call UpdateLayout():\n{bounds}"
+    );
+    for expected in [
+        "B::ApplySystemDialogChrome(win->sheet,",
+        "B::ApplySystemDialogChrome(win->dialog,",
+        "B::SyncModalSmokeTheme((win->owner && win->owner->root) ? win->owner->root : win->root, theme);",
+        "B::ApplySystemDialogChrome(dialog, B::IsDark(owner->root));",
+        "B::ApplySystemDialogChrome(dialog, B::IsDark(win->root));",
+        "QueueModalPopupBoundsSync(ow.get());",
+        "QueueModalPopupBoundsSync(w.get());",
+    ] {
+        assert!(
+            windows.contains(expected),
+            "bern_ui_windows.inl missing `{expected}`"
+        );
+    }
+
+    // 4. Popover tracks themeTick and binds live surface.raised / control.border
+    // on !BERN_WINUI, and PresenterTheme falls back on !kWinUI without changing
+    // Win11 WinUI 3 defaults or ThemedAcrylicBackdrop.
+    let popover_start = features
+        .find("struct Popover {")
+        .expect("Popover definition");
+    let popover_end = features[popover_start..]
+        .find("struct PopoverButtonProps")
+        .map(|offset| popover_start + offset)
+        .expect("end of MakePopover");
+    let popover = &features[popover_start..popover_end];
+    for expected in [
+        "int64_t cachedTick = -1;",
+        "int64_t tick = themeTick.Peek();",
+        "popover->cachedTick != tick",
+        "popover->cachedTick = tick;",
+        r#"RoleBrush("surface.raised", dark)"#,
+        r#"RoleBrush("control.border", dark)"#,
+        "controls::Control::BorderBrushProperty()",
+    ] {
+        assert!(
+            popover.contains(expected),
+            "Popover/MakePopover missing `{expected}`:\n{popover}"
+        );
+    }
+
+    let presenter_start = widgets
+        .find("inline xaml::Style PresenterTheme(")
+        .expect("PresenterTheme definition");
+    let presenter_end = widgets[presenter_start..]
+        .find("struct ThemedAcrylicBackdrop")
+        .map(|offset| presenter_start + offset)
+        .expect("end of PresenterTheme");
+    let presenter = &widgets[presenter_start..presenter_end];
+    for expected in [
+        "else if (!kWinUI && background)",
+        r#"RoleBrush("surface.raised", dark)"#,
+        "else if (!kWinUI && border)",
+        r#"RoleBrush("control.border", dark)"#,
+    ] {
+        assert!(
+            presenter.contains(expected),
+            "PresenterTheme missing `{expected}`:\n{presenter}"
+        );
+    }
+}

@@ -1451,12 +1451,39 @@ inline std::wstring LightweightXaml(std::initializer_list<std::pair<wchar_t cons
 /// A borderless button: transparent at rest and when disabled, the subtle
 /// fills on hover and press, in every theme.
 inline std::wstring SubtleXaml() {
-    auto rest = kWinUI ? L"SubtleFillColorTransparentBrush" : L"SystemControlTransparentBrush";
-    auto over = kWinUI ? L"SubtleFillColorSecondaryBrush" : L"SystemControlBackgroundListLowBrush";
-    auto pressed = kWinUI ? L"SubtleFillColorTertiaryBrush" : L"SystemControlBackgroundListMediumBrush";
-    return LightweightXaml({{L"ButtonBackground", rest}, {L"ButtonBackgroundPointerOver", over}, {L"ButtonBackgroundPressed", pressed},
-        {L"ButtonBackgroundDisabled", rest}, {L"ButtonBorderBrush", rest}, {L"ButtonBorderBrushPointerOver", rest},
-        {L"ButtonBorderBrushPressed", rest}, {L"ButtonBorderBrushDisabled", rest}});
+    if constexpr (kWinUI) {
+        auto rest = L"SubtleFillColorTransparentBrush";
+        auto over = L"SubtleFillColorSecondaryBrush";
+        auto pressed = L"SubtleFillColorTertiaryBrush";
+        return LightweightXaml({{L"ButtonBackground", rest}, {L"ButtonBackgroundPointerOver", over}, {L"ButtonBackgroundPressed", pressed},
+            {L"ButtonBackgroundDisabled", rest}, {L"ButtonBorderBrush", rest}, {L"ButtonBorderBrushPointerOver", rest},
+            {L"ButtonBorderBrushPressed", rest}, {L"ButtonBorderBrushDisabled", rest}});
+    } else {
+        // In Windows 10 system XAML (`!kWinUI`), `<StaticResource>` inside a
+        // standalone `XamlReader::Load` theme dictionary evaluates eagerly
+        // against the application's OS theme rather than the element's
+        // `RequestedTheme`, causing hover/press fills to leak across light and
+        // dark modes. Emit concrete per-theme `SolidColorBrush` entries instead.
+        std::wstring themes;
+        for (auto [theme, over, pressed] : {
+                 std::tuple{L"Default", L"#1EFFFFFF", L"#33FFFFFF"},
+                 std::tuple{L"Dark", L"#1EFFFFFF", L"#33FFFFFF"},
+                 std::tuple{L"Light", L"#14000000", L"#28000000"},
+             }) {
+            themes += std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\">"
+                L"<SolidColorBrush x:Key=\"ButtonBackground\" Color=\"#00000000\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBackgroundPointerOver\" Color=\"" + over + L"\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBackgroundPressed\" Color=\"" + pressed + L"\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBackgroundDisabled\" Color=\"#00000000\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBorderBrush\" Color=\"#00000000\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBorderBrushPointerOver\" Color=\"#00000000\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBorderBrushPressed\" Color=\"#00000000\" />"
+                L"<SolidColorBrush x:Key=\"ButtonBorderBrushDisabled\" Color=\"#00000000\" />"
+                L"</ResourceDictionary>";
+        }
+        return LR"(<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><ResourceDictionary.ThemeDictionaries>)" +
+            themes + L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary>";
+    }
 }
 
 inline void Install(xaml::ResourceDictionary const& resources) {
@@ -1715,6 +1742,7 @@ struct Win {
     RECT lastTopRect{};
     bool lastTopVisible = false;
     bool dragBarQueued = false;
+    bool modalPopupSyncQueued = false;
     controls::StackPanel captionButtons{nullptr};
     controls::Button zoomButton{nullptr};
     /// Unified title bar row (`chrome: unified` on XAML Islands).
@@ -1991,5 +2019,6 @@ inline void QueueTitleBarPassthrough(Win* win);
 #else
 namespace WindowManager {
 inline void QueueDragBarSync(Win* win);
+inline void QueueModalPopupBoundsSync(Win* win);
 }
 #endif

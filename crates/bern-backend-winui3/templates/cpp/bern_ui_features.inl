@@ -2615,6 +2615,7 @@ struct Popover {
     uint64_t generation = 0;
     xaml::Style cachedStyle{nullptr};
     std::optional<bool> cachedDark;
+    int64_t cachedTick = -1;
 
     void Mount(Build const& build, Ctx const& ctx) {
         Unmount();
@@ -2686,7 +2687,8 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
         if (backdrop) backdrop->SetDark(dark);
 #endif
         auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
-        bool needStyle = force || !popover->cachedStyle || !popover->cachedDark || *popover->cachedDark != dark;
+        int64_t tick = themeTick.Peek();
+        bool needStyle = force || !popover->cachedStyle || !popover->cachedDark || *popover->cachedDark != dark || popover->cachedTick != tick;
         if (needStyle) {
             auto look = xaml::Markup::XamlReader::Load(LR"(<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="FlyoutPresenter" />)").as<xaml::Style>();
             // The platform's material (acrylic) in the bubble's own appearance:
@@ -2703,12 +2705,21 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
                     look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), acrylic));
                 }
 #else
-                if (auto acrylic = InAppAcrylic(dark)) look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), acrylic));
+                if (hasRuntimePalette) {
+                    look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), RoleBrush("surface.raised", dark)));
+                    look.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), RoleBrush("control.border", dark)));
+                } else if (auto acrylic = InAppAcrylic(dark)) {
+                    look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), acrylic));
+                } else {
+                    look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), RoleBrush("surface.raised", dark)));
+                    look.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), RoleBrush("control.border", dark)));
+                }
 #endif
             }
             if (style && style->base.foreground) look.Setters().Append(xaml::Setter(controls::Control::ForegroundProperty(), media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.foreground))));
             popover->cachedStyle = look;
             popover->cachedDark = dark;
+            popover->cachedTick = tick;
             popover->flyout.FlyoutPresenterStyle(look);
         }
         if (popover->content) {
