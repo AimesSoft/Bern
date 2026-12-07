@@ -8480,9 +8480,44 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
         std::shared_ptr<int64_t> index;
         std::function<void()> cancelDrag;
     };
+    struct Drag {
+        bool alive = true;
+        bool on = false;
+        bool pending = false;
+        uint64_t pendingGen = 0;
+        std::optional<uint32_t> pointerId;
+        std::weak_ptr<Row> activeRow;
+        double start = 0;
+        int64_t target = 0;
+    };
     auto rowsByKey = std::make_shared<std::unordered_map<std::string, std::shared_ptr<Row>>>();
     auto orderedRows = std::make_shared<std::vector<std::shared_ptr<Row>>>();
-    Reactive::OnCleanup([rowsByKey, orderedRows] {
+    auto drag = std::make_shared<Drag>();
+    auto setRowOffset = [](controls::Grid const& item, double targetY) {
+        auto move = item.RenderTransform().as<media::TranslateTransform>();
+        if (std::abs(move.Y() - targetY) > 0.1) move.Y(targetY);
+    };
+    auto resetRowVisuals = [](std::vector<std::shared_ptr<Row>> const& rows) {
+        for (auto const& r : rows) {
+            if (!r) continue;
+            auto move = r->item.RenderTransform().as<media::TranslateTransform>();
+            if (move.Y() != 0.0) move.Y(0.0);
+            if (controls::Canvas::GetZIndex(r->item) != 0) controls::Canvas::SetZIndex(r->item, 0);
+        }
+    };
+    auto clearPending = [drag, resetRowVisuals](std::vector<std::shared_ptr<Row>> const& rows) {
+        if (!drag->pending) return;
+        drag->pending = false;
+        ++drag->pendingGen;
+        resetRowVisuals(rows);
+    };
+    Reactive::OnCleanup([rowsByKey, orderedRows, drag] {
+        drag->alive = false;
+        drag->on = false;
+        drag->pending = false;
+        ++drag->pendingGen;
+        drag->pointerId.reset();
+        drag->activeRow.reset();
         for (auto& [_, existing] : *rowsByKey) {
             if (existing && existing->owner) existing->owner->Dispose();
         }
@@ -8490,7 +8525,7 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
         orderedRows->clear();
     });
     std::string varName = props.variable ? props.variable : "";
-    Reactive::Run([host, rowsByKey, orderedRows, ctx, itemsFn = props.items, keyIdx = props.key, varName, row, commitMove, countCell] {
+    Reactive::Run([host, rowsByKey, orderedRows, drag, setRowOffset, resetRowVisuals, clearPending, ctx, itemsFn = props.items, keyIdx = props.key, varName, row, commitMove, countCell] {
         auto list = R::AsList(itemsFn(ctx));
         Reactive::Untrack([&] {
             *countCell = list.size();
@@ -8601,15 +8636,8 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                 grid.Children().Append(contentBox);
                 item.Children().Append(grid);
 
-                struct Drag {
-                    bool on = false;
-                    std::optional<uint32_t> pointerId;
-                    double start = 0;
-                    int64_t target = 0;
-                };
-                auto drag = std::make_shared<Drag>();
                 auto indexCell = created->index;
-                drag->target = *indexCell;
+                auto weakRow = std::weak_ptr<Row>(created);
                 auto weakRows = std::weak_ptr<std::vector<std::shared_ptr<Row>>>(orderedRows);
                 auto weakHost = winrt::make_weak(host);
                 auto weakItem = winrt::make_weak(item);
@@ -8629,8 +8657,9 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                     }
                 });
                 // Where the dragged row lands for the pointer at `y`; handles
-                // rows of varying height by summing real row heights.
-                auto follow = [weakRows, indexCell, drag](double y) {
+                // rows of varying height by summing real row heights, with
+                // midline hysteresis to suppress boundary oscillation.
+                auto follow = [weakRows, indexCell, drag, setRowOffset](double y) {
                     auto rows = weakRows.lock();
                     if (!rows) return;
                     int64_t idx = *indexCell;
@@ -8642,69 +8671,121 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                     for (int64_t j = 0; j < idx; ++j) minDy -= (std::max)(1.0, (*rows)[j]->item.ActualHeight());
                     for (int64_t j = idx + 1; j < count; ++j) maxDy += (std::max)(1.0, (*rows)[j]->item.ActualHeight());
                     double clampedDy = std::clamp(dy, minDy, maxDy);
+                    int64_t prevTarget = std::clamp(drag->target, int64_t{0}, count - 1);
                     int64_t target = idx;
                     if (clampedDy > 0) {
                         double acc = 0;
                         for (int64_t j = idx + 1; j < count; ++j) {
                             double h = (std::max)(1.0, (*rows)[j]->item.ActualHeight());
-                            if (clampedDy >= acc + h / 2.0) target = j;
+                            double hyst = (std::min)(4.0, h * 0.25);
+                            double threshold = acc + h / 2.0 + (prevTarget >= j ? -hyst : hyst);
+                            if (clampedDy >= threshold) target = j;
                             acc += h;
                         }
                     } else if (clampedDy < 0) {
                         double acc = 0;
                         for (int64_t j = idx - 1; j >= 0; --j) {
                             double h = (std::max)(1.0, (*rows)[j]->item.ActualHeight());
-                            if (-clampedDy >= acc + h / 2.0) target = j;
+                            double hyst = (std::min)(4.0, h * 0.25);
+                            double threshold = acc + h / 2.0 + (prevTarget <= j ? -hyst : hyst);
+                            if (-clampedDy >= threshold) target = j;
                             acc += h;
                         }
                     }
                     drag->target = target;
                     for (int64_t j = 0; j < count; ++j) {
-                        auto move = (*rows)[j]->item.RenderTransform().as<media::TranslateTransform>();
-                        if (j == idx) move.Y(clampedDy);
-                        else if (idx < j && j <= target) move.Y(-draggedH);
-                        else if (target <= j && j < idx) move.Y(draggedH);
-                        else move.Y(0);
+                        double wantY = 0.0;
+                        if (j == idx) wantY = clampedDy;
+                        else if (idx < j && j <= target) wantY = -draggedH;
+                        else if (target <= j && j < idx) wantY = draggedH;
+                        setRowOffset((*rows)[j]->item, wantY);
                     }
                 };
-                auto settle = [weakRows, indexCell, drag, commitMove](bool commit) {
-                    if (!drag->on) return;
+                auto settle = [weakHost, weakRows, weakRow, indexCell, drag, commitMove, setRowOffset, resetRowVisuals](bool commit) {
+                    auto self = weakRow.lock();
+                    if (!drag->on || !self || drag->activeRow.lock().get() != self.get()) return;
                     drag->on = false;
                     drag->pointerId.reset();
-                    if (auto rows = weakRows.lock()) {
-                        for (auto const& r : *rows) {
-                            r->item.RenderTransform().as<media::TranslateTransform>().Y(0);
-                            controls::Canvas::SetZIndex(r->item, 0);
-                        }
-                    }
+                    drag->activeRow.reset();
                     int64_t idx = *indexCell;
                     auto target = drag->target;
                     drag->target = idx;
-                    // Defer committing outside the grip's own pointer event.
-                    if (commit && target != idx) Host::Post([commitMove, idx, target] { commitMove(idx, target); });
+                    auto rows = weakRows.lock();
+                    if (commit && target != idx && rows && idx >= 0 && idx < static_cast<int64_t>(rows->size()) && target >= 0
+                        && target < static_cast<int64_t>(rows->size())) {
+                        // Hold visual landing transforms until the reactive list update
+                        // reorders host.Children() in place, then reset in the same frame.
+                        int64_t count = static_cast<int64_t>(rows->size());
+                        double draggedH = (std::max)(1.0, (*rows)[idx]->item.ActualHeight());
+                        double landingDy = 0.0;
+                        if (target > idx) {
+                            for (int64_t k = idx + 1; k <= target; ++k) {
+                                landingDy += (std::max)(1.0, (*rows)[k]->item.ActualHeight());
+                            }
+                        } else {
+                            for (int64_t k = target; k < idx; ++k) {
+                                landingDy -= (std::max)(1.0, (*rows)[k]->item.ActualHeight());
+                            }
+                        }
+                        for (int64_t j = 0; j < count; ++j) {
+                            double wantY = 0.0;
+                            if (j == idx) wantY = landingDy;
+                            else if (idx < j && j <= target) wantY = -draggedH;
+                            else if (target <= j && j < idx) wantY = draggedH;
+                            setRowOffset((*rows)[j]->item, wantY);
+                        }
+                        drag->pending = true;
+                        uint64_t gen = ++drag->pendingGen;
+                        Host::After(std::chrono::milliseconds(400), [drag, weakHost, weakRows, resetRowVisuals, gen] {
+                            if (!drag->alive || drag->on || !drag->pending || drag->pendingGen != gen) return;
+                            drag->pending = false;
+                            if (weakHost.get()) {
+                                if (auto currentRows = weakRows.lock()) resetRowVisuals(*currentRows);
+                            }
+                        });
+                        // Defer committing outside the grip's own pointer event.
+                        Host::Post([commitMove, idx, target] { commitMove(idx, target); });
+                        return;
+                    }
+                    drag->pending = false;
+                    ++drag->pendingGen;
+                    if (rows) resetRowVisuals(*rows);
                 };
-                grip.PointerPressed([drag, indexCell, weakItem, weakHost](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+                grip.PointerPressed([drag, weakRow, weakRows, clearPending, indexCell, weakItem, weakHost](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
                     auto host = weakHost.get();
                     auto item = weakItem.get();
-                    if (!host || !item || drag->on) return;
+                    auto self = weakRow.lock();
+                    if (!host || !item || !self || drag->on) return;
                     auto point = args.GetCurrentPoint(host);
                     if (args.Pointer().PointerDeviceType() == PointerKind::Mouse && !point.Properties().IsLeftButtonPressed()) return;
                     auto grip = sender.as<xaml::UIElement>();
                     if (!grip.CapturePointer(args.Pointer())) return;
+                    if (drag->pending) {
+                        if (auto rows = weakRows.lock()) clearPending(*rows);
+                        else {
+                            drag->pending = false;
+                            ++drag->pendingGen;
+                        }
+                    }
                     drag->on = true;
+                    drag->activeRow = weakRow;
                     drag->pointerId = args.Pointer().PointerId();
                     drag->start = point.Position().Y;
                     drag->target = *indexCell;
                     controls::Canvas::SetZIndex(item, 1);
                     args.Handled(true);
                 });
-                grip.PointerMoved([drag, follow, weakHost](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
-                    if (!drag->on || !drag->pointerId || args.Pointer().PointerId() != *drag->pointerId) return;
+                grip.PointerMoved([drag, weakRow, follow, weakHost](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+                    auto self = weakRow.lock();
+                    if (!drag->on || !self || drag->activeRow.lock().get() != self.get() || !drag->pointerId
+                        || args.Pointer().PointerId() != *drag->pointerId) return;
                     if (auto host = weakHost.get()) follow(args.GetCurrentPoint(host).Position().Y);
                     args.Handled(true);
                 });
-                grip.PointerReleased([drag, settle](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
-                    if (!drag->on || !drag->pointerId || args.Pointer().PointerId() != *drag->pointerId) return;
+                grip.PointerReleased([drag, weakRow, settle](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+                    auto self = weakRow.lock();
+                    if (!drag->on || !self || drag->activeRow.lock().get() != self.get() || !drag->pointerId
+                        || args.Pointer().PointerId() != *drag->pointerId) return;
                     args.Handled(true);
                     // Commit before releasing capture: ReleasePointerCapture raises
                     // PointerCaptureLost synchronously, which must see drag->on == false.
@@ -8716,12 +8797,16 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                     settle(false);
                     if (auto g = weakGrip.get()) g.ReleasePointerCaptures();
                 };
-                grip.PointerCaptureLost([drag, settle](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
-                    if (!drag->on || !drag->pointerId || args.Pointer().PointerId() != *drag->pointerId) return;
+                grip.PointerCaptureLost([drag, weakRow, settle](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+                    auto self = weakRow.lock();
+                    if (!drag->on || !self || drag->activeRow.lock().get() != self.get() || !drag->pointerId
+                        || args.Pointer().PointerId() != *drag->pointerId) return;
                     settle(false);
                 });
-                grip.PointerCanceled([drag, settle](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
-                    if (!drag->on || !drag->pointerId || args.Pointer().PointerId() != *drag->pointerId) return;
+                grip.PointerCanceled([drag, weakRow, settle](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+                    auto self = weakRow.lock();
+                    if (!drag->on || !self || drag->activeRow.lock().get() != self.get() || !drag->pointerId
+                        || args.Pointer().PointerId() != *drag->pointerId) return;
                     settle(false);
                 });
 
@@ -8753,18 +8838,65 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                     if (r && r->cancelDrag) r->cancelDrag();
                 }
                 auto children = host.Children();
-                for (uint32_t i = 0; i < static_cast<uint32_t>(nextRows.size()); ++i) {
-                    nextRows[i]->item.RenderTransform().as<media::TranslateTransform>().Y(0);
-                    controls::Canvas::SetZIndex(nextRows[i]->item, 0);
-                    xaml::UIElement want = nextRows[i]->item;
-                    if (i < children.Size() && children.GetAt(i) == want) continue;
-                    uint32_t at = 0;
-                    if (children.IndexOf(want, at)) children.RemoveAt(at);
-                    children.InsertAt(i, want);
+                uint32_t nextCount = static_cast<uint32_t>(nextRows.size());
+                bool handledSingleMove = false;
+                if (children.Size() == nextCount && nextCount >= 2) {
+                    std::vector<xaml::UIElement> cur;
+                    cur.reserve(nextCount);
+                    for (uint32_t i = 0; i < nextCount; ++i) cur.push_back(children.GetAt(i));
+                    auto wantAt = [&](uint32_t i) -> xaml::UIElement { return nextRows[i]->item; };
+                    uint32_t first = nextCount;
+                    uint32_t last = 0;
+                    for (uint32_t i = 0; i < nextCount; ++i) {
+                        if (cur[i] != wantAt(i)) {
+                            if (first == nextCount) first = i;
+                            last = i;
+                        }
+                    }
+                    if (first == nextCount) {
+                        handledSingleMove = true;
+                    } else if (first < last) {
+                        bool movedDown = (cur[first] == wantAt(last));
+                        for (uint32_t k = first; movedDown && k < last; ++k) {
+                            if (cur[k + 1] != wantAt(k)) movedDown = false;
+                        }
+                        if (movedDown) {
+                            children.Move(first, last);
+                            handledSingleMove = true;
+                        } else {
+                            bool movedUp = (cur[last] == wantAt(first));
+                            for (uint32_t k = first; movedUp && k < last; ++k) {
+                                if (cur[k] != wantAt(k + 1)) movedUp = false;
+                            }
+                            if (movedUp) {
+                                children.Move(last, first);
+                                handledSingleMove = true;
+                            }
+                        }
+                    }
                 }
-                while (children.Size() > nextRows.size()) {
-                    children.RemoveAt(children.Size() - 1);
+                if (!handledSingleMove) {
+                    for (uint32_t i = 0; i < nextCount; ++i) {
+                        xaml::UIElement want = nextRows[i]->item;
+                        if (i < children.Size() && children.GetAt(i) == want) continue;
+                        uint32_t at = 0;
+                        if (children.IndexOf(want, at)) {
+                            if (at != i) children.Move(at, i);
+                        } else {
+                            children.InsertAt(i, want);
+                        }
+                    }
+                    while (children.Size() > nextRows.size()) {
+                        children.RemoveAt(children.Size() - 1);
+                    }
                 }
+            }
+            if (drag->pending && !drag->on) {
+                drag->pending = false;
+                ++drag->pendingGen;
+                resetRowVisuals(nextRows);
+            } else if (orderChanged) {
+                resetRowVisuals(nextRows);
             }
 
             *rowsByKey = std::move(nextByKey);

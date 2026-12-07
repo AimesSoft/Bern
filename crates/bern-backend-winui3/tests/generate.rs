@@ -6385,3 +6385,94 @@ fn winui3_badge_subtle_theme_isolation_and_reorderable_grip_regressions() {
         "settle(true) must run before ReleasePointerCapture in PointerReleased:\n{release}"
     );
 }
+
+#[test]
+fn winui3_reorderable_holds_landing_and_moves_in_place_without_flicker() {
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let reorder_start = widgets
+        .find("inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props, Build row)")
+        .expect("Reorderable definition");
+    let reorder_end = widgets[reorder_start..]
+        .find("struct BottomSheetProps")
+        .map(|offset| reorder_start + offset)
+        .expect("end of Reorderable");
+    let reorder = &widgets[reorder_start..reorder_end];
+
+    // 1. Reordering existing rows must use UIElementCollection::Move in place
+    // (including a single-element minimal Move fast path) and never detach/reinsert
+    // existing rows via RemoveAt + InsertAt.
+    assert!(
+        !reorder.contains("if (children.IndexOf(want, at)) children.RemoveAt(at);"),
+        "Reorderable must not detach existing rows with RemoveAt before InsertAt:\n{reorder}"
+    );
+    for expected in [
+        "children.Move(first, last);",
+        "children.Move(last, first);",
+        "if (at != i) children.Move(at, i);",
+        "if (std::abs(move.Y() - targetY) > 0.1) move.Y(targetY);",
+        "double hyst = (std::min)(4.0, h * 0.25);",
+    ] {
+        assert!(
+            reorder.contains(expected),
+            "Reorderable missing `{expected}`:\n{reorder}"
+        );
+    }
+
+    // 2. settle(true) with target != idx must hold landingDy and mark drag->pending
+    // with a weak-guarded fallback timer instead of resetting transforms before Host::Post.
+    let settle_start = reorder
+        .find("auto settle = [")
+        .expect("settle lambda in Reorderable");
+    let settle_end = reorder[settle_start..]
+        .find("grip.PointerPressed(")
+        .map(|offset| settle_start + offset)
+        .expect("end of settle lambda");
+    let settle = &reorder[settle_start..settle_end];
+    let landing_pos = settle
+        .find("double landingDy = 0.0;")
+        .expect("landingDy calculation in settle");
+    let pending_pos = settle
+        .find("drag->pending = true;")
+        .expect("drag->pending = true in settle");
+    let timer_pos = settle
+        .find("Host::After(std::chrono::milliseconds(400),")
+        .expect("fallback timer in settle");
+    let post_pos = settle
+        .find("Host::Post([commitMove, idx, target] { commitMove(idx, target); });")
+        .expect("Host::Post commitMove in settle");
+    let cancel_reset_pos = settle
+        .find("if (rows) resetRowVisuals(*rows);")
+        .expect("cancel/no-op resetRowVisuals in settle");
+    assert!(
+        landing_pos < pending_pos
+            && pending_pos < timer_pos
+            && timer_pos < post_pos
+            && post_pos < cancel_reset_pos,
+        "settle must compute landingDy, arm pending+fallback timer, and Host::Post commit before returning (leaving immediate reset only for cancel/no-op):\n{settle}"
+    );
+
+    // 3. Reactive::Run must reorder host.Children() first and then atomically clear
+    // drag->pending and reset transforms in the same frame.
+    let order_pos = reorder
+        .find("if (orderChanged)")
+        .expect("if (orderChanged) in Reorderable");
+    let move_pos = reorder[order_pos..]
+        .find("children.Move(")
+        .map(|offset| order_pos + offset)
+        .expect("children.Move inside orderChanged");
+    let pending_clear_pos = reorder[order_pos..]
+        .find("if (drag->pending && !drag->on)")
+        .map(|offset| order_pos + offset)
+        .expect("pending clear after orderChanged");
+    let reset_after_move_pos = reorder[pending_clear_pos..]
+        .find("resetRowVisuals(nextRows);")
+        .map(|offset| pending_clear_pos + offset)
+        .expect("resetRowVisuals(nextRows) in pending clear");
+    assert!(
+        order_pos < move_pos
+            && move_pos < pending_clear_pos
+            && pending_clear_pos < reset_after_move_pos,
+        "Reactive::Run must move children in place before clearing pending transforms in the same frame:\n{}",
+        &reorder[order_pos..]
+    );
+}
