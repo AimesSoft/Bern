@@ -3325,3 +3325,28 @@ pub fn plain_card() -> impl View {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_pane_drag_uses_updated_state_and_incremental_ratio() {
+    let views_kt = include_str!("../templates/BernViews.kt");
+    assert!(
+        views_kt.contains("import androidx.compose.runtime.rememberUpdatedState"),
+        "BernViews.kt must import rememberUpdatedState"
+    );
+    let split_section = views_kt
+        .split("fun BernSplitPane(")
+        .nth(1)
+        .and_then(|rest| rest.split("fun <T> BernReorderable(").next())
+        .expect("BernSplitPane section missing");
+    for expected in [
+        "val latestRatio by rememberUpdatedState(ratio)",
+        "val latestWriteRatio by rememberUpdatedState(writeRatio)",
+        "onDragStart = {",
+        "latestWriteRatio(draggingRatio)",
+    ] {
+        assert!(
+            split_section.contains(expected),
+            "BernSplitPane missing `{expected}`"
+        );
+    }
+}

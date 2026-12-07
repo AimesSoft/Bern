@@ -4747,3 +4747,29 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&output);
 }
+
+#[test]
+fn split_pane_uses_global_drag_clamped_start_and_paired_cursor() {
+    let style_swift = include_str!("../templates/BernStyle.swift");
+    let split_section = style_swift
+        .split("struct BernSplitPane<First: View, Second: View>: View")
+        .nth(1)
+        .and_then(|rest| rest.split("struct BernReorderable<").next())
+        .expect("BernSplitPane section missing");
+    for expected in [
+        "DragGesture(minimumDistance: 0, coordinateSpace: .global)",
+        "dragStartRatio = Double(effectiveRatio(total: total))",
+        "private var cursorPushed: Bool = false",
+        ".onDisappear {",
+        "setResizeCursor(false)",
+    ] {
+        assert!(
+            split_section.contains(expected),
+            "BernSplitPane missing `{expected}`"
+        );
+    }
+    assert!(
+        !split_section.contains("DragGesture(minimumDistance: 0)"),
+        "BernSplitPane must not use local-coordinate DragGesture on a moving handle"
+    );
+}

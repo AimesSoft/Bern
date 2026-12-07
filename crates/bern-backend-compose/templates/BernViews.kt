@@ -192,6 +192,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -4033,13 +4034,22 @@ fun BernSplitPane(
         val lo = (minFirst / usableDp).toDouble().coerceIn(0.05, 0.90)
         val hi = (1.0 - (minSecond / usableDp).toDouble()).coerceIn(lo, 0.95)
         val frac = ratio.coerceIn(lo, hi).toFloat()
+        val latestRatio by rememberUpdatedState(ratio)
+        val latestWriteRatio by rememberUpdatedState(writeRatio)
         val dragMod = Modifier.pointerInput(vertical, usableDp, lo, hi) {
-            detectDragGestures { change, dragAmount ->
-                change.consume()
-                val usablePx = with(this) { usableDp.toPx() }.coerceAtLeast(1f)
-                val delta = if (vertical) dragAmount.y else dragAmount.x
-                writeRatio((ratio + (delta / usablePx).toDouble()).coerceIn(lo, hi))
-            }
+            var draggingRatio = latestRatio.coerceIn(lo, hi)
+            detectDragGestures(
+                onDragStart = {
+                    draggingRatio = latestRatio.coerceIn(lo, hi)
+                },
+                onDrag = { change, dragAmount ->
+                    change.consume()
+                    val usablePx = with(this) { usableDp.toPx() }.coerceAtLeast(1f)
+                    val delta = if (vertical) dragAmount.y else dragAmount.x
+                    draggingRatio = (draggingRatio + (delta / usablePx).toDouble()).coerceIn(lo, hi)
+                    latestWriteRatio(draggingRatio)
+                },
+            )
         }
         if (vertical) {
             Column(Modifier.fillMaxSize()) {

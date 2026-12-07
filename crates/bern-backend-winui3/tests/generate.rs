@@ -4060,6 +4060,40 @@ fn split_pane_fills_both_axes_and_area_wraps_for_refill() {
     );
 }
 
+/// `SplitPane` sets resize cursors, disables touch manipulation hijacking,
+/// ignores non-left mouse buttons, offsets pointer coordinates by half the
+/// splitter width, and cleans up drag state on cancel and capture loss.
+#[test]
+fn split_pane_cursor_capture_and_cancel_guards() {
+    let widgets_inl = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let split_start = widgets_inl
+        .find("inline void SplitPane(")
+        .expect("SplitPane template exists");
+    let split_end = widgets_inl[split_start..]
+        .find("struct ReorderableProps")
+        .map(|offset| split_start + offset)
+        .expect("SplitPane ends before ReorderableProps");
+    let split_body = &widgets_inl[split_start..split_end];
+    for needle in [
+        "ProtectedCursor",
+        "SizeWestEast",
+        "SizeNorthSouth",
+        "IDC_SIZENS",
+        "IDC_SIZEWE",
+        "ManipulationModes::None",
+        "IsLeftButtonPressed",
+        "PointerCaptureLost",
+        "PointerCanceled",
+        "ActualThemeChanged",
+        "- 4.0",
+    ] {
+        assert!(
+            split_body.contains(needle),
+            "WinUI SplitPane missing `{needle}`"
+        );
+    }
+}
+
 /// `ScrollView` passes `page`, `wheel: cross`, and `drag_scroll` (both literal
 /// and dynamic boolean bindings) into `ScrollProps`.
 #[test]

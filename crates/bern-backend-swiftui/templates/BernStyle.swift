@@ -13184,11 +13184,28 @@ struct BernSplitPane<First: View, Second: View>: View {
 
     @State private var localRatio: Double = 0.5
     @State private var dragStartRatio: Double? = nil
+    #if os(macOS)
+    @State private var cursorPushed: Bool = false
+    #endif
 
     private var currentRatio: Double {
         let raw = externalRatio?.wrappedValue ?? localRatio
         return min(max(raw.isFinite ? raw : 0.5, 0.05), 0.95)
     }
+
+    #if os(macOS)
+    private func setResizeCursor(_ active: Bool) {
+        if active {
+            guard !cursorPushed else { return }
+            (vertical ? NSCursor.resizeUpDown : NSCursor.resizeLeftRight).push()
+            cursorPushed = true
+        } else {
+            guard cursorPushed else { return }
+            NSCursor.pop()
+            cursorPushed = false
+        }
+    }
+    #endif
 
     private func writeRatio(_ next: Double) {
         let clamped = min(max(next.isFinite ? next : 0.5, 0.05), 0.95)
@@ -13220,7 +13237,7 @@ struct BernSplitPane<First: View, Second: View>: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: firstSize)
                         .clipped()
-                    dividerHandle(total: usable)
+                    dividerHandle(total: total)
                     second()
                         .frame(maxWidth: .infinity)
                         .frame(height: secondSize)
@@ -13232,7 +13249,7 @@ struct BernSplitPane<First: View, Second: View>: View {
                         .frame(width: firstSize)
                         .frame(maxHeight: .infinity)
                         .clipped()
-                    dividerHandle(total: usable)
+                    dividerHandle(total: total)
                     second()
                         .frame(width: secondSize)
                         .frame(maxHeight: .infinity)
@@ -13245,6 +13262,7 @@ struct BernSplitPane<First: View, Second: View>: View {
 
     @ViewBuilder
     private func dividerHandle(total: CGFloat) -> some View {
+        let usable = max(1, total - 8)
         let handle = ZStack {
             Color.clear
             Rectangle()
@@ -13255,25 +13273,24 @@ struct BernSplitPane<First: View, Second: View>: View {
         .contentShape(Rectangle())
         #if os(macOS)
         .onHover { inside in
-            if inside {
-                (vertical ? NSCursor.resizeUpDown : NSCursor.resizeLeftRight).push()
-            } else {
-                NSCursor.pop()
-            }
+            setResizeCursor(inside)
+        }
+        .onDisappear {
+            setResizeCursor(false)
         }
         #endif
         #if !os(tvOS)
         handle.gesture(
-            DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .onChanged { value in
                     if dragStartRatio == nil {
-                        dragStartRatio = currentRatio
+                        dragStartRatio = Double(effectiveRatio(total: total))
                     }
-                    let base = dragStartRatio ?? currentRatio
+                    let base = dragStartRatio ?? Double(effectiveRatio(total: total))
                     let delta = vertical ? value.translation.height : value.translation.width
-                    let raw = base + Double(delta / max(1, total))
-                    let lo = Double(min(0.9, max(0.05, minFirst / max(1, total))))
-                    let hi = Double(max(CGFloat(lo), min(0.95, 1.0 - (minSecond / max(1, total)))))
+                    let raw = base + Double(delta / usable)
+                    let lo = Double(min(0.9, max(0.05, minFirst / usable)))
+                    let hi = Double(max(CGFloat(lo), min(0.95, 1.0 - (minSecond / usable))))
                     writeRatio(min(max(raw, lo), hi))
                 }
                 .onEnded { _ in

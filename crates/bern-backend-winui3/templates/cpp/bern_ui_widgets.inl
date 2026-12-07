@@ -8328,6 +8328,14 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
 
     controls::Border splitter;
     splitter.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+    splitter.ManipulationMode(xaml::Input::ManipulationModes::None);
+#if BERN_WINUI
+    splitter.as<xaml::IUIElementProtected>().ProtectedCursor(
+        winrt::Microsoft::UI::Input::InputSystemCursor::Create(
+            vertical
+                ? winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeNorthSouth
+                : winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeWestEast));
+#endif
     controls::Border bar;
     bar.Background(media::SolidColorBrush(ColorOf(ctx.win, IsDark(grid), Paint("text.primary"), 0.14)));
     if (vertical) {
@@ -8400,26 +8408,95 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
     }
     Reactive::Run([readRatio, applySplit] { applySplit(readRatio()); });
 
-    auto dragging = std::make_shared<bool>(false);
-    splitter.PointerPressed([dragging, splitter](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
-        *dragging = true;
-        splitter.CapturePointer(args.Pointer());
+    struct Drag {
+        bool dragging = false;
+        bool hovering = false;
+        std::optional<uint32_t> pointerId;
+    };
+    auto drag = std::make_shared<Drag>();
+    auto weakGrid = winrt::make_weak(grid);
+    auto weakSplitter = winrt::make_weak(splitter);
+    auto weakBar = winrt::make_weak(bar);
+    auto updateBar = [win = ctx.win, weakGrid, weakBar, drag]() {
+        auto g = weakGrid.get();
+        auto b = weakBar.get();
+        if (!g || !b) return;
+        double alpha = drag->dragging ? 0.55 : (drag->hovering ? 0.32 : 0.14);
+        b.Background(media::SolidColorBrush(ColorOf(win, IsDark(g), Paint("text.primary"), alpha)));
+    };
+    grid.Loaded([updateBar](auto&&, auto&&) { updateBar(); });
+    grid.ActualThemeChanged([updateBar](auto&&, auto&&) { updateBar(); });
+    auto finishDrag = [drag, updateBar]() {
+        if (!drag->dragging) return;
+        drag->dragging = false;
+        drag->pointerId.reset();
+        updateBar();
+    };
+    splitter.PointerEntered([drag, updateBar, vertical](IInspectable const&, xaml::Input::PointerRoutedEventArgs const&) {
+        drag->hovering = true;
+        updateBar();
+#if !BERN_WINUI
+        SetCursor(LoadCursorW(nullptr, vertical ? IDC_SIZENS : IDC_SIZEWE));
+#else
+        (void)vertical;
+#endif
+    });
+    splitter.PointerExited([drag, updateBar](IInspectable const&, xaml::Input::PointerRoutedEventArgs const&) {
+        drag->hovering = false;
+        updateBar();
+    });
+    splitter.PointerPressed([drag, weakSplitter, updateBar](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
+        if (drag->dragging) return;
+        if (args.Pointer().PointerDeviceType() == PointerKind::Mouse
+            && !args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed()) {
+            return;
+        }
+        auto sp = weakSplitter.get();
+        if (!sp || !sp.CapturePointer(args.Pointer())) return;
+        drag->dragging = true;
+        drag->pointerId = args.Pointer().PointerId();
+        updateBar();
         args.Handled(true);
     });
-    splitter.PointerMoved([dragging, grid, vertical, minFirstCell, minSecondCell, writeRatio](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
-        if (!*dragging) return;
-        auto pt = args.GetCurrentPoint(grid).Position();
-        double total = vertical ? grid.ActualHeight() : grid.ActualWidth();
+    splitter.PointerMoved([drag, weakGrid, vertical, minFirstCell, minSecondCell, writeRatio](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
+#if !BERN_WINUI
+        if (drag->hovering || drag->dragging) {
+            SetCursor(LoadCursorW(nullptr, vertical ? IDC_SIZENS : IDC_SIZEWE));
+        }
+#endif
+        if (!drag->dragging || !drag->pointerId || args.Pointer().PointerId() != *drag->pointerId) return;
+        auto g = weakGrid.get();
+        if (!g) return;
+        auto pt = args.GetCurrentPoint(g).Position();
+        double total = vertical ? g.ActualHeight() : g.ActualWidth();
         double usable = (std::max)(1.0, total - 8.0);
-        double pos = vertical ? pt.Y : pt.X;
+        double pos = (vertical ? pt.Y : pt.X) - 4.0;
         double lo = (std::min)(0.9, (std::max)(0.05, *minFirstCell / usable));
         double hi = (std::max)(lo, (std::min)(0.95, 1.0 - (*minSecondCell / usable)));
         writeRatio((std::clamp)(pos / usable, lo, hi));
         args.Handled(true);
     });
-    splitter.PointerReleased([dragging, splitter](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
-        *dragging = false;
-        splitter.ReleasePointerCapture(args.Pointer());
+    splitter.PointerReleased([drag, weakSplitter, finishDrag](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
+        if (!drag->dragging || !drag->pointerId || args.Pointer().PointerId() != *drag->pointerId) return;
+        args.Handled(true);
+        // End drag state before releasing capture: ReleasePointerCapture may raise
+        // PointerCaptureLost synchronously, which must see drag->dragging == false.
+        finishDrag();
+        if (auto sp = weakSplitter.get()) sp.ReleasePointerCapture(args.Pointer());
+    });
+    splitter.PointerCanceled([drag, weakSplitter, finishDrag, updateBar](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
+        drag->hovering = false;
+        if (drag->dragging && (!drag->pointerId || args.Pointer().PointerId() == *drag->pointerId)) {
+            finishDrag();
+            if (auto sp = weakSplitter.get()) sp.ReleasePointerCapture(args.Pointer());
+        } else {
+            updateBar();
+        }
+    });
+    splitter.PointerCaptureLost([drag, finishDrag](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
+        if (!drag->dragging) return;
+        if (drag->pointerId && args.Pointer().PointerId() != *drag->pointerId) return;
+        finishDrag();
     });
 
     MarkFill(grid);

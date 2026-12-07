@@ -651,3 +651,32 @@ fn split_pane_scroll_native_view_and_row_divider_layout_rules() {
         "layoutIntent must recognize .bern-native-view in bern.js"
     );
 }
+
+#[test]
+fn split_pane_js_uses_shrinkable_flex_half_handle_offset_and_lostpointercapture() {
+    let js = include_str!("../templates/bern.js");
+    let split_start = js
+        .find("export function SplitPane(")
+        .expect("SplitPane exists in bern.js");
+    let split_end = js[split_start..]
+        .find("export function Reorderable(")
+        .map(|offset| split_start + offset)
+        .expect("SplitPane ends before Reorderable");
+    let split_body = &js[split_start..split_end];
+    for expected in [
+        "paneA.style.flex = `${r.toFixed(4)} 1 0%`;",
+        "paneB.style.flex = `${(1 - r).toFixed(4)} 1 0%`;",
+        "const usable = Math.max(1, total - 8);",
+        "- 4;",
+        "\"lostpointercapture\"",
+    ] {
+        assert!(
+            split_body.contains(expected),
+            "Web SplitPane missing `{expected}`"
+        );
+    }
+    assert!(
+        !split_body.contains("paneA.style.flex = `0 0 "),
+        "Web SplitPane must not use non-shrinking flex: 0 0 on paneA"
+    );
+}
