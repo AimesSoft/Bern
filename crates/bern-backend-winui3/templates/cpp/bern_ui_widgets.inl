@@ -3702,20 +3702,13 @@ inline Segments MakeCapsuleSegments(Ctx const& ctx, std::vector<Str> const& labe
     };
     xaml::ScalarTransition fade;
     fade.Duration(std::chrono::milliseconds(150));
-    auto noneBrush = kWinUI ? L"SubtleFillColorTransparentBrush" : L"SystemControlTransparentBrush";
-    auto hoverBrush = RoleKey("fill.subtle");
-    auto textBrush = kWinUI ? L"TextFillColorPrimaryBrush" : L"SystemControlForegroundBaseHighBrush";
-    auto segButtonXaml = Styles::LightweightXaml({
-        {L"ToggleButtonBackground", noneBrush}, {L"ToggleButtonBackgroundPointerOver", hoverBrush},
-        {L"ToggleButtonBackgroundPressed", hoverBrush}, {L"ToggleButtonBackgroundChecked", noneBrush},
-        {L"ToggleButtonBackgroundCheckedPointerOver", noneBrush}, {L"ToggleButtonBackgroundCheckedPressed", noneBrush},
-        {L"ToggleButtonForeground", textBrush}, {L"ToggleButtonForegroundPointerOver", textBrush},
-        {L"ToggleButtonForegroundPressed", textBrush}, {L"ToggleButtonForegroundChecked", textBrush},
-        {L"ToggleButtonForegroundCheckedPointerOver", textBrush}, {L"ToggleButtonForegroundCheckedPressed", textBrush},
-        {L"ToggleButtonBorderBrush", noneBrush}, {L"ToggleButtonBorderBrushPointerOver", noneBrush},
-        {L"ToggleButtonBorderBrushPressed", noneBrush}, {L"ToggleButtonBorderBrushChecked", noneBrush},
-        {L"ToggleButtonBorderBrushCheckedPointerOver", noneBrush}, {L"ToggleButtonBorderBrushCheckedPressed", noneBrush},
-    });
+    winrt::Windows::UI::Color const none{0, 0, 0, 0};
+    winrt::Windows::UI::Color const hoverDark = kWinUI ? winrt::Windows::UI::Color{0x0F, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x1E, 0xFF, 0xFF, 0xFF};
+    winrt::Windows::UI::Color const hoverLight = kWinUI ? winrt::Windows::UI::Color{0x09, 0x00, 0x00, 0x00} : winrt::Windows::UI::Color{0x14, 0x00, 0x00, 0x00};
+    winrt::Windows::UI::Color const textDark{0xFF, 0xFF, 0xFF, 0xFF};
+    winrt::Windows::UI::Color const textLight = kWinUI ? winrt::Windows::UI::Color{0xE4, 0x00, 0x00, 0x00} : winrt::Windows::UI::Color{0xFF, 0x00, 0x00, 0x00};
+    auto hoverKey = RoleKey("fill.subtle");
+    auto textKey = kWinUI ? L"TextFillColorPrimaryBrush" : L"SystemControlForegroundBaseHighBrush";
     for (size_t i = 0; i < labels.size(); ++i) {
         controls::Grid cell;
         controls::Border thumb;
@@ -3732,7 +3725,26 @@ inline Segments MakeCapsuleSegments(Ctx const& ctx, std::vector<Str> const& labe
         thumb.Opacity(0);
         thumb.OpacityTransition(fade);
         controls::Primitives::ToggleButton button;
-        Styles::Restyle(button, segButtonXaml);
+        Styles::ApplyIsolatedThemeBrushes(button, {
+            {L"ToggleButtonBackground", "transparent", nullptr, none, none},
+            {L"ToggleButtonBackgroundPointerOver", "fill.subtle", hoverKey, hoverDark, hoverLight},
+            {L"ToggleButtonBackgroundPressed", "fill.subtle", hoverKey, hoverDark, hoverLight},
+            {L"ToggleButtonBackgroundChecked", "transparent", nullptr, none, none},
+            {L"ToggleButtonBackgroundCheckedPointerOver", "transparent", nullptr, none, none},
+            {L"ToggleButtonBackgroundCheckedPressed", "transparent", nullptr, none, none},
+            {L"ToggleButtonForeground", "text.primary", textKey, textDark, textLight},
+            {L"ToggleButtonForegroundPointerOver", "text.primary", textKey, textDark, textLight},
+            {L"ToggleButtonForegroundPressed", "text.primary", textKey, textDark, textLight},
+            {L"ToggleButtonForegroundChecked", "text.primary", textKey, textDark, textLight},
+            {L"ToggleButtonForegroundCheckedPointerOver", "text.primary", textKey, textDark, textLight},
+            {L"ToggleButtonForegroundCheckedPressed", "text.primary", textKey, textDark, textLight},
+            {L"ToggleButtonBorderBrush", "transparent", nullptr, none, none},
+            {L"ToggleButtonBorderBrushPointerOver", "transparent", nullptr, none, none},
+            {L"ToggleButtonBorderBrushPressed", "transparent", nullptr, none, none},
+            {L"ToggleButtonBorderBrushChecked", "transparent", nullptr, none, none},
+            {L"ToggleButtonBorderBrushCheckedPointerOver", "transparent", nullptr, none, none},
+            {L"ToggleButtonBorderBrushCheckedPressed", "transparent", nullptr, none, none},
+        });
         button.MinWidth(0);
         button.MinHeight(0);
         button.Padding(xaml::Thickness{14, 4, 14, 4});
@@ -3983,19 +3995,39 @@ inline void Picker(Parent const& p, Ctx const& ctx, PickerProps props) {
         for (size_t i = 0; i < options->size(); ++i) {
             controls::Primitives::ToggleButton button;
             if (capsules) {
-                auto rest = RoleKey("fill.subtle");
-                auto over = kWinUI ? L"SubtleFillColorTertiaryBrush" : L"SystemControlBackgroundListMediumBrush";
-                auto on = kWinUI ? L"TextFillColorPrimaryBrush" : L"SystemControlForegroundBaseHighBrush";
-                auto onOver = kWinUI ? L"TextFillColorSecondaryBrush" : L"SystemControlForegroundBaseMediumHighBrush";
-                auto onText = kWinUI ? L"SolidBackgroundFillColorBaseBrush" : L"SystemControlPageBackgroundChromeLowBrush";
-                auto none = kWinUI ? L"SubtleFillColorTransparentBrush" : L"SystemControlTransparentBrush";
-                Styles::Restyle(button, Styles::LightweightXaml({{L"ToggleButtonBackground", rest}, {L"ToggleButtonBackgroundPointerOver", over},
-                    {L"ToggleButtonBackgroundPressed", over}, {L"ToggleButtonBackgroundChecked", on}, {L"ToggleButtonBackgroundCheckedPointerOver", onOver},
-                    {L"ToggleButtonBackgroundCheckedPressed", onOver}, {L"ToggleButtonForegroundChecked", onText},
-                    {L"ToggleButtonForegroundCheckedPointerOver", onText}, {L"ToggleButtonForegroundCheckedPressed", onText},
-                    {L"ToggleButtonBorderBrush", none}, {L"ToggleButtonBorderBrushPointerOver", none}, {L"ToggleButtonBorderBrushPressed", none},
-                    {L"ToggleButtonBorderBrushChecked", none}, {L"ToggleButtonBorderBrushCheckedPointerOver", none},
-                    {L"ToggleButtonBorderBrushCheckedPressed", none}}));
+                winrt::Windows::UI::Color const none{0, 0, 0, 0};
+                winrt::Windows::UI::Color const restDark = kWinUI ? winrt::Windows::UI::Color{0x0F, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x1E, 0xFF, 0xFF, 0xFF};
+                winrt::Windows::UI::Color const restLight = kWinUI ? winrt::Windows::UI::Color{0x09, 0x00, 0x00, 0x00} : winrt::Windows::UI::Color{0x14, 0x00, 0x00, 0x00};
+                winrt::Windows::UI::Color const overDark = kWinUI ? winrt::Windows::UI::Color{0x0A, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x33, 0xFF, 0xFF, 0xFF};
+                winrt::Windows::UI::Color const overLight = kWinUI ? winrt::Windows::UI::Color{0x06, 0x00, 0x00, 0x00} : winrt::Windows::UI::Color{0x28, 0x00, 0x00, 0x00};
+                winrt::Windows::UI::Color const onDark{0xFF, 0xFF, 0xFF, 0xFF};
+                winrt::Windows::UI::Color const onLight = kWinUI ? winrt::Windows::UI::Color{0xE4, 0x00, 0x00, 0x00} : winrt::Windows::UI::Color{0xFF, 0x00, 0x00, 0x00};
+                winrt::Windows::UI::Color const onOverDark = kWinUI ? winrt::Windows::UI::Color{0xC5, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0xB8, 0xFF, 0xFF, 0xFF};
+                winrt::Windows::UI::Color const onOverLight = kWinUI ? winrt::Windows::UI::Color{0x9E, 0x00, 0x00, 0x00} : winrt::Windows::UI::Color{0x99, 0x00, 0x00, 0x00};
+                winrt::Windows::UI::Color const onTextDark = kWinUI ? winrt::Windows::UI::Color{0xFF, 0x20, 0x20, 0x20} : winrt::Windows::UI::Color{0xFF, 0x1F, 0x1F, 0x1F};
+                winrt::Windows::UI::Color const onTextLight = kWinUI ? winrt::Windows::UI::Color{0xFF, 0xF3, 0xF3, 0xF3} : winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF};
+                auto restKey = RoleKey("fill.subtle");
+                auto overKey = kWinUI ? L"SubtleFillColorTertiaryBrush" : L"SystemControlBackgroundListMediumBrush";
+                auto onKey = kWinUI ? L"TextFillColorPrimaryBrush" : L"SystemControlForegroundBaseHighBrush";
+                auto onOverKey = kWinUI ? L"TextFillColorSecondaryBrush" : L"SystemControlForegroundBaseMediumHighBrush";
+                auto onTextKey = kWinUI ? L"SolidBackgroundFillColorBaseBrush" : L"SystemControlPageBackgroundChromeLowBrush";
+                Styles::ApplyIsolatedThemeBrushes(button, {
+                    {L"ToggleButtonBackground", "fill.subtle", restKey, restDark, restLight},
+                    {L"ToggleButtonBackgroundPointerOver", "fill.strong", overKey, overDark, overLight},
+                    {L"ToggleButtonBackgroundPressed", "fill.strong", overKey, overDark, overLight},
+                    {L"ToggleButtonBackgroundChecked", "text.primary", onKey, onDark, onLight},
+                    {L"ToggleButtonBackgroundCheckedPointerOver", "text.secondary", onOverKey, onOverDark, onOverLight},
+                    {L"ToggleButtonBackgroundCheckedPressed", "text.secondary", onOverKey, onOverDark, onOverLight},
+                    {L"ToggleButtonForegroundChecked", "surface.canvas", onTextKey, onTextDark, onTextLight},
+                    {L"ToggleButtonForegroundCheckedPointerOver", "surface.canvas", onTextKey, onTextDark, onTextLight},
+                    {L"ToggleButtonForegroundCheckedPressed", "surface.canvas", onTextKey, onTextDark, onTextLight},
+                    {L"ToggleButtonBorderBrush", "transparent", nullptr, none, none},
+                    {L"ToggleButtonBorderBrushPointerOver", "transparent", nullptr, none, none},
+                    {L"ToggleButtonBorderBrushPressed", "transparent", nullptr, none, none},
+                    {L"ToggleButtonBorderBrushChecked", "transparent", nullptr, none, none},
+                    {L"ToggleButtonBorderBrushCheckedPointerOver", "transparent", nullptr, none, none},
+                    {L"ToggleButtonBorderBrushCheckedPressed", "transparent", nullptr, none, none},
+                });
                 button.CornerRadius(xaml::CornerRadius{14, 14, 14, 14});
                 button.Padding(xaml::Thickness{10, 4, 10, 5});
                 button.MinWidth(0);
@@ -7199,7 +7231,7 @@ inline void Toolbar(Parent const&, Ctx const& ctx, Build const& children) {
 inline void LeadingToolbar(Parent const&, Ctx const& ctx, Build const& children) {
     if (!ctx.page) return;
     auto holder = ctx.page->AddTools(true);
-    if (auto framework = holder.try_as<xaml::FrameworkElement>()) Styles::Restyle(framework, Styles::SubtleXaml());
+    if (auto framework = holder.try_as<xaml::FrameworkElement>()) Styles::MakeSubtle(framework);
     std::weak_ptr<Page> weak = ctx.page;
     Reactive::Run([holder, ctx, weak] {
         auto next = ctx.Shown() ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
@@ -7530,7 +7562,13 @@ inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& lab
                 if (capsule) plain.CornerRadius(xaml::CornerRadius{size / 2.0, size / 2.0, size / 2.0, size / 2.0});
             });
         else if (look.shape && look.shape->capsule)
-            plain.CornerRadius(xaml::CornerRadius{999, 999, 999, 999});
+            plain.SizeChanged([](IInspectable const& sender, xaml::SizeChangedEventArgs const& args) {
+                auto btn = sender.as<controls::Button>();
+                auto s = args.NewSize();
+                double r = (std::min)(s.Width, s.Height) * 0.5;
+                if (r > 0.0 && std::abs(btn.CornerRadius().TopLeft - r) > 0.25)
+                    btn.CornerRadius(xaml::CornerRadius{r, r, r, r});
+            });
         if (text && icon && !ctx.hasTooltip) Reactive::Run([plain, text] { controls::ToolTipService::SetToolTip(plain, winrt::box_value(text())); });
         button = plain;
     } else {
@@ -7882,7 +7920,7 @@ inline void Badge(Parent const& p, Ctx const& ctx, BadgeProps props) {
         : tone == "error" ? "status.error"
         : "text.secondary";
     controls::Border pill;
-    pill.CornerRadius(xaml::CornerRadius{999, 999, 999, 999});
+    pill.CornerRadius(xaml::CornerRadius{4, 4, 4, 4});
     pill.Padding(xaml::Thickness{8, 2, 8, 2});
     pill.BorderThickness(xaml::Thickness{1, 1, 1, 1});
     pill.HorizontalAlignment(xaml::HorizontalAlignment::Left);
@@ -8517,18 +8555,36 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                 grid.ColumnDefinitions().Append(c0);
                 grid.ColumnDefinitions().Append(c1);
 
-                // The grip: focusable for keyboard reordering (Up/Down) and
-                // pointer-capturing for drag reordering.
-                controls::Button grip;
-                Styles::MakeSubtle(grip);
+                // The grip: focusable ContentControl for keyboard reordering
+                // (Up/Down) and pointer-capturing for drag reordering. Using
+                // ContentControl instead of Button avoids
+                // ButtonBase::OnPointerReleased releasing capture before the
+                // drag release handler commits the move.
+                controls::ContentControl grip;
+                grip.IsTabStop(true);
                 grip.MinWidth(0);
                 grip.MinHeight(0);
-                grip.Padding(xaml::Thickness{12, 4, 8, 4});
                 grip.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+                grip.HorizontalContentAlignment(xaml::HorizontalAlignment::Stretch);
+                grip.VerticalContentAlignment(xaml::VerticalAlignment::Stretch);
+                grip.ManipulationMode(xaml::Input::ManipulationModes::None);
+#if BERN_WINUI
+                grip.as<xaml::IUIElementProtected>().ProtectedCursor(
+                    winrt::Microsoft::UI::Input::InputSystemCursor::Create(winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeNorthSouth));
+#else
+                auto resizeCursor = [](auto&&, auto&&) { SetCursor(LoadCursorW(nullptr, IDC_SIZENS)); };
+                grip.PointerEntered(resizeCursor);
+                grip.PointerMoved(resizeCursor);
+#endif
                 auto glyph = Icons::Icon("line.2.horizontal", 14);
                 glyph.VerticalAlignment(xaml::VerticalAlignment::Center);
                 if (auto style = Styles::Themed(L"IconElement", {{L"Foreground", Keys::SecondaryText}})) glyph.Style(style);
-                grip.Content(glyph);
+                controls::Border gripBox;
+                gripBox.Background(media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+                gripBox.Padding(xaml::Thickness{12, 4, 8, 4});
+                gripBox.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+                gripBox.Child(glyph);
+                grip.Content(gripBox);
                 xaml::Automation::AutomationProperties::SetName(grip, L"Reorder");
                 controls::Grid::SetColumn(grip, 0);
                 grid.Children().Append(grip);
@@ -8547,6 +8603,7 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
 
                 struct Drag {
                     bool on = false;
+                    std::optional<uint32_t> pointerId;
                     double start = 0;
                     int64_t target = 0;
                 };
@@ -8613,6 +8670,7 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                 auto settle = [weakRows, indexCell, drag, commitMove](bool commit) {
                     if (!drag->on) return;
                     drag->on = false;
+                    drag->pointerId.reset();
                     if (auto rows = weakRows.lock()) {
                         for (auto const& r : *rows) {
                             r->item.RenderTransform().as<media::TranslateTransform>().Y(0);
@@ -8625,43 +8683,47 @@ inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props,
                     // Defer committing outside the grip's own pointer event.
                     if (commit && target != idx) Host::Post([commitMove, idx, target] { commitMove(idx, target); });
                 };
-                grip.AddHandler(xaml::UIElement::PointerPressedEvent(),
-                    winrt::box_value(xaml::Input::PointerEventHandler([drag, indexCell, weakItem, weakHost](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
-                        auto host = weakHost.get();
-                        auto item = weakItem.get();
-                        if (!host || !item) return;
-                        auto point = args.GetCurrentPoint(host);
-                        if (args.Pointer().PointerDeviceType() == PointerKind::Mouse && !point.Properties().IsLeftButtonPressed()) return;
-                        auto grip = sender.as<xaml::UIElement>();
-                        if (!grip.CapturePointer(args.Pointer())) return;
-                        drag->on = true;
-                        drag->start = point.Position().Y;
-                        drag->target = *indexCell;
-                        controls::Canvas::SetZIndex(item, 1);
-                        args.Handled(true);
-                    })),
-                    true);
-                grip.AddHandler(xaml::UIElement::PointerMovedEvent(),
-                    winrt::box_value(xaml::Input::PointerEventHandler([drag, follow, weakHost](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
-                        if (!drag->on) return;
-                        if (auto host = weakHost.get()) follow(args.GetCurrentPoint(host).Position().Y);
-                        args.Handled(true);
-                    })),
-                    true);
-                grip.AddHandler(xaml::UIElement::PointerReleasedEvent(),
-                    winrt::box_value(xaml::Input::PointerEventHandler([settle](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
-                        args.Handled(true);
-                        sender.as<xaml::UIElement>().ReleasePointerCapture(args.Pointer());
-                        settle(true);
-                    })),
-                    true);
+                grip.PointerPressed([drag, indexCell, weakItem, weakHost](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+                    auto host = weakHost.get();
+                    auto item = weakItem.get();
+                    if (!host || !item || drag->on) return;
+                    auto point = args.GetCurrentPoint(host);
+                    if (args.Pointer().PointerDeviceType() == PointerKind::Mouse && !point.Properties().IsLeftButtonPressed()) return;
+                    auto grip = sender.as<xaml::UIElement>();
+                    if (!grip.CapturePointer(args.Pointer())) return;
+                    drag->on = true;
+                    drag->pointerId = args.Pointer().PointerId();
+                    drag->start = point.Position().Y;
+                    drag->target = *indexCell;
+                    controls::Canvas::SetZIndex(item, 1);
+                    args.Handled(true);
+                });
+                grip.PointerMoved([drag, follow, weakHost](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+                    if (!drag->on || !drag->pointerId || args.Pointer().PointerId() != *drag->pointerId) return;
+                    if (auto host = weakHost.get()) follow(args.GetCurrentPoint(host).Position().Y);
+                    args.Handled(true);
+                });
+                grip.PointerReleased([drag, settle](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+                    if (!drag->on || !drag->pointerId || args.Pointer().PointerId() != *drag->pointerId) return;
+                    args.Handled(true);
+                    // Commit before releasing capture: ReleasePointerCapture raises
+                    // PointerCaptureLost synchronously, which must see drag->on == false.
+                    settle(true);
+                    sender.as<xaml::UIElement>().ReleasePointerCapture(args.Pointer());
+                });
                 auto weakGrip = winrt::make_weak(grip);
                 created->cancelDrag = [weakGrip, settle] {
-                    if (auto g = weakGrip.get()) g.ReleasePointerCaptures();
                     settle(false);
+                    if (auto g = weakGrip.get()) g.ReleasePointerCaptures();
                 };
-                grip.PointerCaptureLost([settle](auto&&, auto&&) { settle(false); });
-                grip.PointerCanceled([settle](auto&&, auto&&) { settle(false); });
+                grip.PointerCaptureLost([drag, settle](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+                    if (!drag->on || !drag->pointerId || args.Pointer().PointerId() != *drag->pointerId) return;
+                    settle(false);
+                });
+                grip.PointerCanceled([drag, settle](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+                    if (!drag->on || !drag->pointerId || args.Pointer().PointerId() != *drag->pointerId) return;
+                    settle(false);
+                });
 
                 nextByKey.emplace(uniqueKey, created);
                 nextRows.push_back(std::move(created));

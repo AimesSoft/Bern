@@ -4389,8 +4389,12 @@ inline xaml::UIElement build(Props const&, Actions const&, Theme const& theme) {
     }
     let core = include_str!("../templates/cpp/bern_ui_core.inl");
     assert!(
-        core.contains(r#"for (auto theme : {L"Default", L"Dark", L"Light"})"#),
-        "LightweightXaml must include explicit Dark theme dictionary"
+        !core.contains("LightweightXaml(") && !core.contains("SubtleXaml("),
+        "detached LightweightXaml/SubtleXaml must be removed in favor of isolated per-theme brushes"
+    );
+    assert!(
+        motion.contains("inline void ApplyIsolatedThemeBrushes("),
+        "bern_ui_motion.inl must define ApplyIsolatedThemeBrushes"
     );
     assert!(
         motion.contains(r#"for (auto [theme, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}})"#),
@@ -6036,29 +6040,35 @@ fn win10_islands_dark_theme_brushes_and_focused_text_controls_are_isolated() {
         "MakeCapsuleSegments must bind live control.thumb/control.border under hasRuntimePalette:\n{capsule}"
     );
 
-    // 5. SubtleXaml uses concrete per-theme SolidColorBrush entries on !kWinUI
-    // while keeping kWinUI LightweightXaml intact.
-    let subtle_start = core
-        .find("inline std::wstring SubtleXaml()")
-        .expect("SubtleXaml definition");
-    let subtle_end = core[subtle_start..]
-        .find("inline void Install(")
+    // 5. Styles::MakeSubtle routes both kWinUI and !kWinUI through isolated
+    // per-theme brushes (no detached <StaticResource> evaluation) while keeping
+    // the exact Windows 10 !kWinUI hover/press RGBA fallbacks.
+    let subtle_start = motion
+        .find("inline void MakeSubtle(xaml::FrameworkElement const& element)")
+        .expect("MakeSubtle definition in bern_ui_motion.inl");
+    let subtle_end = motion[subtle_start..]
+        .find("inline void MakeCritical(")
         .map(|offset| subtle_start + offset)
-        .expect("end of SubtleXaml");
-    let subtle = &core[subtle_start..subtle_end];
+        .expect("end of MakeSubtle");
+    let subtle = &motion[subtle_start..subtle_end];
     for expected in [
-        "if constexpr (kWinUI)",
-        r##"L"#1EFFFFFF""##,
-        r##"L"#33FFFFFF""##,
-        r##"L"#14000000""##,
-        r##"L"#28000000""##,
-        "ResourceDictionary.ThemeDictionaries",
+        "ApplyIsolatedThemeBrushes(element,",
+        "{0x1E, 0xFF, 0xFF, 0xFF}",
+        "{0x33, 0xFF, 0xFF, 0xFF}",
+        "{0x14, 0x00, 0x00, 0x00}",
+        "{0x28, 0x00, 0x00, 0x00}",
+        r#"L"SubtleFillColorSecondaryBrush""#,
+        r#"L"SubtleFillColorTertiaryBrush""#,
     ] {
         assert!(
             subtle.contains(expected),
-            "SubtleXaml missing `{expected}`:\n{subtle}"
+            "MakeSubtle missing `{expected}`:\n{subtle}"
         );
     }
+    assert!(
+        !subtle.contains("<StaticResource") && !core.contains("LightweightXaml("),
+        "MakeSubtle must not rely on detached <StaticResource> / LightweightXaml"
+    );
 }
 
 #[test]
@@ -6241,4 +6251,137 @@ fn win10_islands_caption_buttons_mount_order_modals_and_popovers() {
             "PresenterTheme missing `{expected}`:\n{presenter}"
         );
     }
+}
+
+#[test]
+fn winui3_badge_subtle_theme_isolation_and_reorderable_grip_regressions() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let scene = include_str!("../templates/cpp/bern_ui_scene.inl");
+
+    // 1. No template uses CornerRadius{999...} (which XAML normalizes into a
+    // squished ellipse); Badge uses a Fluent 2 rounded rectangle {4, 4, 4, 4},
+    // and Menu's height-less capsule computes radius dynamically on SizeChanged.
+    for (name, src) in [
+        ("bern_ui_core.inl", core),
+        ("bern_ui_motion.inl", motion),
+        ("bern_ui_widgets.inl", widgets),
+        ("bern_ui_scene.inl", scene),
+    ] {
+        assert!(
+            !src.contains("CornerRadius{999"),
+            "{name} must not use CornerRadius{{999...}}"
+        );
+    }
+    let badge_start = widgets
+        .find("inline void Badge(Parent const& p, Ctx const& ctx, BadgeProps props)")
+        .expect("Badge definition");
+    let badge_end = widgets[badge_start..]
+        .find("inline winrt::hstring AvatarInitials(")
+        .map(|offset| badge_start + offset)
+        .expect("end of Badge");
+    let badge = &widgets[badge_start..badge_end];
+    assert!(
+        badge.contains("pill.CornerRadius(xaml::CornerRadius{4, 4, 4, 4});"),
+        "Badge must use Fluent 2 rounded rectangle CornerRadius{{4, 4, 4, 4}}:\n{badge}"
+    );
+    let menu_start = widgets
+        .find("inline void Menu(Parent const& p, Ctx const& ctx,")
+        .expect("Menu definition");
+    let menu_end = widgets[menu_start..]
+        .find("controls::MenuFlyout flyout;")
+        .map(|offset| menu_start + offset)
+        .expect("end of Menu trigger setup");
+    let menu = &widgets[menu_start..menu_end];
+    assert!(
+        menu.contains("else if (look.shape && look.shape->capsule)")
+            && menu.contains("plain.SizeChanged(")
+            && menu.contains("double r = (std::min)(s.Width, s.Height) * 0.5;"),
+        "Menu capsule without explicit height must compute half-dimension radius on SizeChanged:\n{menu}"
+    );
+
+    // 2. Styles::MakeSubtle (both kWinUI and !kWinUI), MakeCritical, Segmented
+    // capsule buttons, and Picker capsule chips use ApplyIsolatedThemeBrushes
+    // (no detached <StaticResource> evaluation) with Default/Dark/Light
+    // isolation and live B::hasRuntimePalette / B::RoleBrush integration.
+    assert!(
+        !core.contains("LightweightXaml(")
+            && !core.contains("SubtleXaml(")
+            && !widgets.contains("LightweightXaml(")
+            && !widgets.contains("SubtleXaml(")
+            && !scene.contains("SubtleXaml("),
+        "detached LightweightXaml / SubtleXaml helpers must not be used"
+    );
+    let helper_start = motion
+        .find("inline void ApplyIsolatedThemeBrushes(")
+        .expect("ApplyIsolatedThemeBrushes definition");
+    let helper_end = motion[helper_start..]
+        .find("// Shared elements, scroll effects and element decoration")
+        .map(|offset| helper_start + offset)
+        .expect("end of Styles block in bern_ui_motion.inl");
+    let isolated_block = &motion[helper_start..helper_end];
+    assert!(
+        !isolated_block.contains("<StaticResource"),
+        "ApplyIsolatedThemeBrushes/MakeSubtle/MakeCritical must never emit <StaticResource>:\n{isolated_block}"
+    );
+    for expected in [
+        "if (B::hasRuntimePalette && spec.role) return B::RoleBrush(spec.role, dark);",
+        "B::LookupSystemBrushColor(spec.systemKey, dark)",
+        r#"for (auto [themeName, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}})"#,
+        "inline void MakeSubtle(xaml::FrameworkElement const& element)",
+        "inline void MakeCritical(controls::Button const& button)",
+    ] {
+        assert!(
+            isolated_block.contains(expected),
+            "isolated theme brush helpers missing `{expected}`:\n{isolated_block}"
+        );
+    }
+
+    // 3. Reorderable grip uses a focusable ContentControl (not Button), sets
+    // ManipulationModes::None, tracks pointerId, and settles/commits before
+    // ReleasePointerCapture so synchronous PointerCaptureLost cannot cancel it.
+    let reorder_start = widgets
+        .find("inline void Reorderable(Parent const& p, Ctx const& ctx, ReorderableProps props, Build row)")
+        .expect("Reorderable definition");
+    let reorder_end = widgets[reorder_start..]
+        .find("struct BottomSheetProps")
+        .map(|offset| reorder_start + offset)
+        .expect("end of Reorderable");
+    let reorder = &widgets[reorder_start..reorder_end];
+    assert!(
+        !reorder.contains("controls::Button grip;"),
+        "Reorderable grip must not use controls::Button:\n{reorder}"
+    );
+    for expected in [
+        "controls::ContentControl grip;",
+        "grip.IsTabStop(true);",
+        "grip.ManipulationMode(xaml::Input::ManipulationModes::None);",
+        "std::optional<uint32_t> pointerId;",
+        "drag->pointerId = args.Pointer().PointerId();",
+        "args.Pointer().PointerId() != *drag->pointerId",
+    ] {
+        assert!(
+            reorder.contains(expected),
+            "Reorderable missing `{expected}`:\n{reorder}"
+        );
+    }
+    let release_start = reorder
+        .find("grip.PointerReleased(")
+        .expect("PointerReleased handler in Reorderable");
+    let release_end = reorder[release_start..]
+        .find("auto weakGrip = winrt::make_weak(grip);")
+        .map(|offset| release_start + offset)
+        .expect("end of PointerReleased handler");
+    let release = &reorder[release_start..release_end];
+    let settle_pos = release
+        .find("settle(true);")
+        .expect("settle(true) in PointerReleased");
+    let release_cap_pos = release
+        .find("ReleasePointerCapture(args.Pointer());")
+        .expect("ReleasePointerCapture in PointerReleased");
+    assert!(
+        settle_pos < release_cap_pos,
+        "settle(true) must run before ReleasePointerCapture in PointerReleased:\n{release}"
+    );
 }
