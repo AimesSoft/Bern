@@ -1436,55 +1436,19 @@ inline std::wstring Xaml() {
 </ResourceDictionary>)";
 }
 
-/// Lightweight styling: control resources `key → theme resource`, in each
-/// theme.
-inline std::wstring LightweightXaml(std::initializer_list<std::pair<wchar_t const*, wchar_t const*>> resources) {
-    std::wstring entries;
-    for (auto const& [key, value] : resources)
-        entries += std::wstring(L"<StaticResource x:Key=\"") + key + L"\" ResourceKey=\"" + value + L"\" />";
-    std::wstring themes;
-    for (auto theme : {L"Default", L"Dark", L"Light"}) themes += std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\">" + entries + L"</ResourceDictionary>";
-    return LR"(<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><ResourceDictionary.ThemeDictionaries>)" +
-        themes + L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary>";
-}
+/// An isolated per-theme lightweight brush entry (`Default`/`Dark` vs `Light`),
+/// avoiding detached `<StaticResource>` evaluation against the OS theme.
+struct ThemedBrushSpec {
+    wchar_t const* key;
+    char const* role;
+    wchar_t const* systemKey;
+    winrt::Windows::UI::Color darkFallback;
+    winrt::Windows::UI::Color lightFallback;
+};
 
-/// A borderless button: transparent at rest and when disabled, the subtle
-/// fills on hover and press, in every theme.
-inline std::wstring SubtleXaml() {
-    if constexpr (kWinUI) {
-        auto rest = L"SubtleFillColorTransparentBrush";
-        auto over = L"SubtleFillColorSecondaryBrush";
-        auto pressed = L"SubtleFillColorTertiaryBrush";
-        return LightweightXaml({{L"ButtonBackground", rest}, {L"ButtonBackgroundPointerOver", over}, {L"ButtonBackgroundPressed", pressed},
-            {L"ButtonBackgroundDisabled", rest}, {L"ButtonBorderBrush", rest}, {L"ButtonBorderBrushPointerOver", rest},
-            {L"ButtonBorderBrushPressed", rest}, {L"ButtonBorderBrushDisabled", rest}});
-    } else {
-        // In Windows 10 system XAML (`!kWinUI`), `<StaticResource>` inside a
-        // standalone `XamlReader::Load` theme dictionary evaluates eagerly
-        // against the application's OS theme rather than the element's
-        // `RequestedTheme`, causing hover/press fills to leak across light and
-        // dark modes. Emit concrete per-theme `SolidColorBrush` entries instead.
-        std::wstring themes;
-        for (auto [theme, over, pressed] : {
-                 std::tuple{L"Default", L"#1EFFFFFF", L"#33FFFFFF"},
-                 std::tuple{L"Dark", L"#1EFFFFFF", L"#33FFFFFF"},
-                 std::tuple{L"Light", L"#14000000", L"#28000000"},
-             }) {
-            themes += std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\">"
-                L"<SolidColorBrush x:Key=\"ButtonBackground\" Color=\"#00000000\" />"
-                L"<SolidColorBrush x:Key=\"ButtonBackgroundPointerOver\" Color=\"" + over + L"\" />"
-                L"<SolidColorBrush x:Key=\"ButtonBackgroundPressed\" Color=\"" + pressed + L"\" />"
-                L"<SolidColorBrush x:Key=\"ButtonBackgroundDisabled\" Color=\"#00000000\" />"
-                L"<SolidColorBrush x:Key=\"ButtonBorderBrush\" Color=\"#00000000\" />"
-                L"<SolidColorBrush x:Key=\"ButtonBorderBrushPointerOver\" Color=\"#00000000\" />"
-                L"<SolidColorBrush x:Key=\"ButtonBorderBrushPressed\" Color=\"#00000000\" />"
-                L"<SolidColorBrush x:Key=\"ButtonBorderBrushDisabled\" Color=\"#00000000\" />"
-                L"</ResourceDictionary>";
-        }
-        return LR"(<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><ResourceDictionary.ThemeDictionaries>)" +
-            themes + L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary>";
-    }
-}
+inline void ApplyIsolatedThemeBrushes(xaml::FrameworkElement const& element, std::initializer_list<ThemedBrushSpec> specs);
+inline void MakeSubtle(xaml::FrameworkElement const& element);
+inline void MakeCritical(controls::Button const& button);
 
 inline void Install(xaml::ResourceDictionary const& resources) {
     try {
@@ -1551,14 +1515,6 @@ inline void Restyle(xaml::FrameworkElement const& element, std::wstring const& x
     } catch (winrt::hresult_error const& error) {
         Report("styles: " + Utf8(error.message()));
     }
-}
-
-inline void MakeSubtle(controls::Button const& button) { Restyle(button, SubtleXaml()); }
-
-/// A button whose text and icon use the critical color of the theme.
-inline void MakeCritical(controls::Button const& button) {
-    Restyle(button, LightweightXaml({{L"ButtonForeground", Keys::Critical}, {L"ButtonForegroundPointerOver", Keys::Critical},
-        {L"ButtonForegroundPressed", Keys::Critical}}));
 }
 
 /// A style setting properties of `target` elements to theme resources: it

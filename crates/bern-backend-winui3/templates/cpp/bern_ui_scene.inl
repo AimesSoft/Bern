@@ -1190,7 +1190,7 @@ struct ControlGroupProps {
 /// unless `height` says.
 inline void ControlGroup(Parent const& p, Ctx const& ctx, ControlGroupProps props, Build const& children) {
     auto row = MakeFlex(true, ctx.inTitleBar ? 0 : 2);
-    Styles::Restyle(row, Styles::SubtleXaml());
+    Styles::MakeSubtle(row);
     row.HorizontalAlignment(xaml::HorizontalAlignment::Left);
     row.VerticalAlignment(ctx.inTitleBar ? xaml::VerticalAlignment::Top : xaml::VerticalAlignment::Center);
     if (ctx.inTitleBar) {

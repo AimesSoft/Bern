@@ -1866,6 +1866,95 @@ inline std::vector<std::pair<std::wstring, Paint>> ButtonResources(StyleDef cons
 
 }
 
+namespace Styles {
+
+/// Apply strictly per-theme (`Default`/`Dark` vs `Light`) lightweight styling
+/// brushes to `element` without detached `<StaticResource>` evaluation. When a
+/// runtime palette is bound, semantic roles bind directly to live
+/// `B::RoleBrush` instances so palette updates repaint immediately with zero
+/// cross-theme bleed; otherwise each theme resolves its own system brush color
+/// via `B::LookupSystemBrushColor` with exact per-platform fallbacks.
+inline void ApplyIsolatedThemeBrushes(xaml::FrameworkElement const& element, std::initializer_list<ThemedBrushSpec> specs) {
+    if (!element || specs.size() == 0) return;
+    try {
+        media::SolidColorBrush transparent{nullptr};
+        auto getTransparent = [&]() -> media::SolidColorBrush const& {
+            if (!transparent) transparent = media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
+            return transparent;
+        };
+        std::vector<std::pair<wchar_t const*, media::SolidColorBrush>> darkEntries;
+        std::vector<std::pair<wchar_t const*, media::SolidColorBrush>> lightEntries;
+        darkEntries.reserve(specs.size());
+        lightEntries.reserve(specs.size());
+        std::map<std::pair<std::wstring, int>, media::SolidColorBrush> resolvedCache;
+        auto resolve = [&](ThemedBrushSpec const& spec, bool dark) -> media::SolidColorBrush {
+            if (spec.role && std::string_view(spec.role) == "transparent") return getTransparent();
+            if (B::hasRuntimePalette && spec.role) return B::RoleBrush(spec.role, dark);
+            if (spec.systemKey) {
+                auto cacheKey = std::pair<std::wstring, int>{spec.systemKey, dark ? 1 : 0};
+                if (auto it = resolvedCache.find(cacheKey); it != resolvedCache.end()) return it->second;
+                auto color = dark ? spec.darkFallback : spec.lightFallback;
+                if (auto hit = B::LookupSystemBrushColor(spec.systemKey, dark)) color = *hit;
+                media::SolidColorBrush brush(color);
+                resolvedCache.emplace(std::move(cacheKey), brush);
+                return brush;
+            }
+            return media::SolidColorBrush(dark ? spec.darkFallback : spec.lightFallback);
+        };
+        for (auto const& spec : specs) {
+            darkEntries.emplace_back(spec.key, resolve(spec, true));
+            lightEntries.emplace_back(spec.key, resolve(spec, false));
+        }
+        xaml::ResourceDictionary dict;
+        for (auto [themeName, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}}) {
+            xaml::ResourceDictionary inner;
+            for (auto const& [key, brush] : (dark ? darkEntries : lightEntries)) {
+                inner.Insert(winrt::box_value(key), brush);
+            }
+            dict.ThemeDictionaries().Insert(winrt::box_value(themeName), inner);
+        }
+        element.Resources().MergedDictionaries().Append(dict);
+    } catch (winrt::hresult_error const& error) {
+        Report("styles: " + Utf8(error.message()));
+    }
+}
+
+/// A borderless button (or container supplying subtle button resources):
+/// transparent at rest and when disabled, with strictly theme-isolated hover
+/// and press fills in every theme.
+inline void MakeSubtle(xaml::FrameworkElement const& element) {
+    winrt::Windows::UI::Color const none{0, 0, 0, 0};
+    winrt::Windows::UI::Color const overDark = kWinUI ? winrt::Windows::UI::Color{0x0F, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x1E, 0xFF, 0xFF, 0xFF};
+    winrt::Windows::UI::Color const overLight = kWinUI ? winrt::Windows::UI::Color{0x09, 0x00, 0x00, 0x00} : winrt::Windows::UI::Color{0x14, 0x00, 0x00, 0x00};
+    winrt::Windows::UI::Color const pressedDark = kWinUI ? winrt::Windows::UI::Color{0x0A, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x33, 0xFF, 0xFF, 0xFF};
+    winrt::Windows::UI::Color const pressedLight = kWinUI ? winrt::Windows::UI::Color{0x06, 0x00, 0x00, 0x00} : winrt::Windows::UI::Color{0x28, 0x00, 0x00, 0x00};
+    wchar_t const* overKey = kWinUI ? L"SubtleFillColorSecondaryBrush" : nullptr;
+    wchar_t const* pressedKey = kWinUI ? L"SubtleFillColorTertiaryBrush" : nullptr;
+    ApplyIsolatedThemeBrushes(element, {
+        {L"ButtonBackground", "transparent", nullptr, none, none},
+        {L"ButtonBackgroundPointerOver", "fill.subtle", overKey, overDark, overLight},
+        {L"ButtonBackgroundPressed", "fill.strong", pressedKey, pressedDark, pressedLight},
+        {L"ButtonBackgroundDisabled", "transparent", nullptr, none, none},
+        {L"ButtonBorderBrush", "transparent", nullptr, none, none},
+        {L"ButtonBorderBrushPointerOver", "transparent", nullptr, none, none},
+        {L"ButtonBorderBrushPressed", "transparent", nullptr, none, none},
+        {L"ButtonBorderBrushDisabled", "transparent", nullptr, none, none},
+    });
+}
+
+/// A button whose text and icon use the critical color of the theme.
+inline void MakeCritical(controls::Button const& button) {
+    winrt::Windows::UI::Color const criticalDark{0xFF, 0xFF, 0x99, 0xA4};
+    winrt::Windows::UI::Color const criticalLight{0xFF, 0xC4, 0x2B, 0x1C};
+    ApplyIsolatedThemeBrushes(button, {
+        {L"ButtonForeground", "status.error", Keys::Critical, criticalDark, criticalLight},
+        {L"ButtonForegroundPointerOver", "status.error", Keys::Critical, criticalDark, criticalLight},
+        {L"ButtonForegroundPressed", "status.error", Keys::Critical, criticalDark, criticalLight},
+    });
+}
+
+}
+
 // ---------------------------------------------------------------------------
 // Shared elements, scroll effects and element decoration
 
