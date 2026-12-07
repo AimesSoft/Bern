@@ -8519,8 +8519,8 @@ export function SplitPane(p, ctx, { id, axis = "horizontal", ratio, minFirst = 1
 
   effect(() => {
     const r = clampRatio(ratioField.get(), 0);
-    paneA.style.flex = `0 0 ${(r * 100).toFixed(2)}%`;
-    paneB.style.flex = "1 1 0%";
+    paneA.style.flex = `${r.toFixed(4)} 1 0%`;
+    paneB.style.flex = `${(1 - r).toFixed(4)} 1 0%`;
     const minA = Math.max(0, Number(readValue(minFirst) ?? 120));
     const minB = Math.max(0, Number(readValue(minSecond) ?? 120));
     if (vertical) {
@@ -8538,8 +8538,9 @@ export function SplitPane(p, ctx, { id, axis = "horizontal", ratio, minFirst = 1
     const rect = root.getBoundingClientRect();
     const total = vertical ? rect.height : rect.width;
     if (total <= 0) return;
-    const pos = vertical ? event.clientY - rect.top : event.clientX - rect.left;
-    ratioField.set(clampRatio(pos / total, total));
+    const usable = Math.max(1, total - 8);
+    const pos = (vertical ? event.clientY - rect.top : event.clientX - rect.left) - 4;
+    ratioField.set(clampRatio(pos / usable, usable));
   };
   handle.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
@@ -8554,10 +8555,15 @@ export function SplitPane(p, ctx, { id, axis = "horizontal", ratio, minFirst = 1
   const stopDrag = (event) => {
     if (!dragging) return;
     dragging = false;
-    if (event?.pointerId != null) handle.releasePointerCapture?.(event.pointerId);
+    if (event?.pointerId != null && event.type !== "lostpointercapture") {
+      try {
+        handle.releasePointerCapture?.(event.pointerId);
+      } catch {}
+    }
   };
   handle.addEventListener("pointerup", stopDrag);
   handle.addEventListener("pointercancel", stopDrag);
+  handle.addEventListener("lostpointercapture", stopDrag);
   handle.addEventListener("keydown", (event) => {
     const cur = clampRatio(ratioField.peek(), 0);
     if (event.key === "ArrowLeft" || event.key === "ArrowUp") {

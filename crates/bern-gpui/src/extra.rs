@@ -22,9 +22,9 @@ use gpui::prelude::*;
 use gpui::{
     Anchor, AnchoredPositionMode, App, Bounds, Context, FontWeight, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Render, Window, anchored, canvas, deferred, div, point,
-    px, relative,
+    px,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -33,6 +33,8 @@ thread_local! {
     static TREE_SELECTION: RefCell<HashMap<String, Value>> = RefCell::new(HashMap::new());
     static TREE_EXPANDED: RefCell<HashMap<String, Vec<Value>>> = RefCell::new(HashMap::new());
     static SPLIT_RATIO: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
+    static SPLIT_DRAGGING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static SPLIT_BOUNDS: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
     static TOOLTIP_HOVERED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     static TOOLTIP_EXPANDED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     static TOOLTIP_GENERATIONS: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
@@ -1410,8 +1412,8 @@ pub fn split_pane(c: &Ctx, key: &'static str, props: SplitPaneProps, first: El, 
         let min_a = f64::from(props.min_first.max(0.0));
         let min_b = f64::from(props.min_second.max(0.0));
         if total > min_a + min_b && total > 0.0 {
-            lo = lo.max(min_a / total);
-            hi = hi.min(1.0 - min_b / total);
+            lo = (min_a / total).clamp(0.05, 0.90);
+            hi = (1.0 - min_b / total).clamp(0.05, 0.95).max(lo);
         }
         r = r.clamp(lo, hi);
         r
@@ -1461,14 +1463,11 @@ pub fn split_pane(c: &Ctx, key: &'static str, props: SplitPaneProps, first: El, 
         });
     }
 
-    let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
-    let dragging = Rc::new(Cell::new(false));
-    let measured = Rc::clone(&bounds);
-    let drag_down = Rc::clone(&dragging);
-    let drag_move = Rc::clone(&dragging);
-    let drag_up = Rc::clone(&dragging);
-    let drag_up_out = Rc::clone(&dragging);
-    let bounds_move = Rc::clone(&bounds);
+    let key_measure = store_key.clone();
+    let key_down = store_key.clone();
+    let key_move = store_key.clone();
+    let key_up = store_key.clone();
+    let key_up_out = store_key.clone();
     let write_move = Rc::clone(&write_ratio);
     let vertical = props.vertical;
     let min_first = props.min_first;
@@ -1483,19 +1482,22 @@ pub fn split_pane(c: &Ctx, key: &'static str, props: SplitPaneProps, first: El, 
         if total <= 1.0 {
             return current;
         }
-        let offset = if vertical {
+        let usable = (total - 8.0).max(1.0);
+        let offset = (if vertical {
             f64::from(pos.y - b.origin.y)
         } else {
             f64::from(pos.x - b.origin.x)
-        };
+        }) - 4.0;
         let min_a = f64::from(min_first.max(0.0));
         let min_b = f64::from(min_second.max(0.0));
-        let (lo, hi) = if total > min_a + min_b {
-            ((min_a / total).max(0.05), (1.0 - min_b / total).min(0.95))
+        let (lo, hi) = if usable > min_a + min_b {
+            let lo = (min_a / usable).clamp(0.05, 0.90);
+            let hi = (1.0 - min_b / usable).clamp(0.05, 0.95).max(lo);
+            (lo, hi)
         } else {
             (0.05, 0.95)
         };
-        (offset / total).clamp(lo, hi)
+        (offset / usable).clamp(lo, hi)
     };
 
     let sp_ir = ir_split_pane(SplitPaneSpec {
@@ -1518,42 +1520,51 @@ pub fn split_pane(c: &Ctx, key: &'static str, props: SplitPaneProps, first: El, 
         .children(rule_node.map(|n| GpuiRenderer::new(c).render(n)))
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             cx.stop_propagation();
-            drag_down.set(true);
+            SPLIT_DRAGGING.with(|s| {
+                s.borrow_mut().insert(key_down.clone());
+            });
         });
 
-    let pane_a = div()
+    let ratio_a = (current as f32).clamp(0.05, 0.95);
+    let ratio_b = 1.0 - ratio_a;
+
+    let mut pane_a = div()
         .flex()
         .flex_col()
-        .flex_none()
+        .flex_basis(px(0.0))
+        .flex_shrink(1.0)
         .overflow_hidden()
         .when(vertical, |el| {
             el.w_full()
-                .h(relative(current as f32))
+                .min_w(px(0.0))
                 .min_h(px(props.min_first.max(0.0)))
         })
         .when(!vertical, |el| {
             el.h_full()
-                .w(relative(current as f32))
+                .min_h(px(0.0))
                 .min_w(px(props.min_first.max(0.0)))
         })
         .child(first);
+    pane_a.style().flex_grow = Some(ratio_a);
 
-    let pane_b = div()
+    let mut pane_b = div()
         .flex()
         .flex_col()
-        .flex_1()
-        .min_w(px(if vertical {
-            0.0
-        } else {
-            props.min_second.max(0.0)
-        }))
-        .min_h(px(if vertical {
-            props.min_second.max(0.0)
-        } else {
-            0.0
-        }))
+        .flex_basis(px(0.0))
+        .flex_shrink(1.0)
         .overflow_hidden()
+        .when(vertical, |el| {
+            el.w_full()
+                .min_w(px(0.0))
+                .min_h(px(props.min_second.max(0.0)))
+        })
+        .when(!vertical, |el| {
+            el.h_full()
+                .min_h(px(0.0))
+                .min_w(px(props.min_second.max(0.0)))
+        })
         .child(second);
+    pane_b.style().flex_grow = Some(ratio_b);
 
     let element = div()
         .id(c.element_id(key))
@@ -1565,23 +1576,44 @@ pub fn split_pane(c: &Ctx, key: &'static str, props: SplitPaneProps, first: El, 
         .min_w(px(0.0))
         .min_h(px(0.0))
         .child(
-            canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
-                .absolute()
-                .size_full(),
+            canvas(
+                move |b, _, _| {
+                    SPLIT_BOUNDS.with(|m| {
+                        m.borrow_mut().insert(key_measure.clone(), b);
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
         )
         .child(pane_a)
         .child(handle)
         .child(pane_b)
         .on_mouse_move(move |event: &MouseMoveEvent, _, _| {
-            if drag_move.get() && event.pressed_button == Some(MouseButton::Left) {
-                write_move(ratio_at(event.position, bounds_move.get()));
+            let is_dragging = SPLIT_DRAGGING.with(|s| s.borrow().contains(&key_move));
+            if !is_dragging {
+                return;
+            }
+            if event.pressed_button != Some(MouseButton::Left) {
+                SPLIT_DRAGGING.with(|s| {
+                    s.borrow_mut().remove(&key_move);
+                });
+                return;
+            }
+            if let Some(b) = SPLIT_BOUNDS.with(|m| m.borrow().get(&key_move).copied()) {
+                write_move(ratio_at(event.position, b));
             }
         })
         .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _, _| {
-            drag_up.set(false);
+            SPLIT_DRAGGING.with(|s| {
+                s.borrow_mut().remove(&key_up);
+            });
         })
         .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, _, _| {
-            drag_up_out.set(false);
+            SPLIT_DRAGGING.with(|s| {
+                s.borrow_mut().remove(&key_up_out);
+            });
         });
     c.grow().apply(element).into_any_element()
 }

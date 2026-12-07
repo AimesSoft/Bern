@@ -4187,6 +4187,9 @@ pub fn SplitPane(p: &Parent, ctx: &Ctx, props: SplitPaneProps, first: Build, sec
 
     let local_ratio = Rc::new(crate::reactive::Cell::new(0.5_f64));
     let syncing = Rc::new(Cell::new(false));
+    let applied_initial = Rc::new(Cell::new(false));
+    let last_total = Rc::new(Cell::new(0_i32));
+    let pending_sync = Rc::new(Cell::new(false));
     let read_ratio: Rc<dyn Fn() -> f64> = {
         let ctx = ctx.clone();
         let ext = props.ratio;
@@ -4195,6 +4198,22 @@ pub fn SplitPane(p: &Parent, ctx: &Ctx, props: SplitPaneProps, first: Build, sec
             let v = match ext {
                 Some(f) => crate::value::as_f64(&ctx.session(f.session, f.field)),
                 None => local.get(),
+            };
+            if v.is_finite() {
+                v.clamp(0.05, 0.95)
+            } else {
+                0.5
+            }
+        })
+    };
+    let peek_ratio: Rc<dyn Fn() -> f64> = {
+        let win = Rc::clone(ctx.win());
+        let ext = props.ratio;
+        let local = Rc::clone(&local_ratio);
+        Rc::new(move || {
+            let v = match ext {
+                Some(f) => crate::value::as_f64(&win.cell(f).peek()),
+                None => local.peek(),
             };
             if v.is_finite() {
                 v.clamp(0.05, 0.95)
@@ -4220,45 +4239,121 @@ pub fn SplitPane(p: &Parent, ctx: &Ctx, props: SplitPaneProps, first: Build, sec
             }
         })
     };
+    let apply_position: Rc<dyn Fn(&gtk::Paned, f64) -> bool> = {
+        let syncing = Rc::clone(&syncing);
+        let applied_initial = Rc::clone(&applied_initial);
+        let last_total = Rc::clone(&last_total);
+        let min_first = Rc::clone(&min_first);
+        let min_second = Rc::clone(&min_second);
+        let vert = props.vertical;
+        Rc::new(move |pw: &gtk::Paned, raw: f64| -> bool {
+            let total = if vert { pw.height() } else { pw.width() };
+            if total <= 10 {
+                return false;
+            }
+            let total_f = f64::from(total);
+            let min_a = min_first.get().max(0.0);
+            let min_b = min_second.get().max(0.0);
+            let (lo, hi) = if total_f > min_a + min_b {
+                (
+                    (min_a / total_f).clamp(0.05, 0.90),
+                    (1.0 - min_b / total_f).clamp(0.05, 0.95),
+                )
+            } else {
+                (0.05, 0.95)
+            };
+            let hi = hi.max(lo);
+            let r = if raw.is_finite() {
+                raw.clamp(lo, hi)
+            } else {
+                0.5_f64.clamp(lo, hi)
+            };
+            let target = (total_f * r).round() as i32;
+            last_total.set(total);
+            applied_initial.set(true);
+            if (pw.position() - target).abs() > 1 {
+                syncing.set(true);
+                pw.set_position(target);
+                syncing.set(false);
+            }
+            true
+        })
+    };
     {
         let paned_eff = paned.clone();
         let read = Rc::clone(&read_ratio);
-        let syncing = Rc::clone(&syncing);
-        let vert = props.vertical;
+        let apply = Rc::clone(&apply_position);
         effect(move || {
             let r = read();
-            let total = if vert {
-                paned_eff.height()
-            } else {
-                paned_eff.width()
-            };
-            if total > 10 {
-                syncing.set(true);
-                paned_eff.set_position((f64::from(total) * r).round() as i32);
-                syncing.set(false);
+            let _ = apply(&paned_eff, r);
+        });
+    }
+    {
+        let apply = Rc::clone(&apply_position);
+        let peek = Rc::clone(&peek_ratio);
+        let applied_initial = Rc::clone(&applied_initial);
+        paned.connect_map(move |pw| {
+            if applied_initial.get() {
+                return;
             }
+            if apply(pw, peek()) {
+                return;
+            }
+            let apply_tick = Rc::clone(&apply);
+            let peek_tick = Rc::clone(&peek);
+            let applied_tick = Rc::clone(&applied_initial);
+            pw.add_tick_callback(move |w, _| {
+                if applied_tick.get() || !w.is_mapped() {
+                    return glib::ControlFlow::Break;
+                }
+                if apply_tick(w, peek_tick()) {
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
         });
     }
     {
         let write = Rc::clone(&write_ratio);
+        let peek = Rc::clone(&peek_ratio);
+        let apply = Rc::clone(&apply_position);
         let syncing = Rc::clone(&syncing);
+        let applied_initial = Rc::clone(&applied_initial);
+        let last_total = Rc::clone(&last_total);
+        let pending_sync = Rc::clone(&pending_sync);
         let vert = props.vertical;
         paned.connect_position_notify(move |pw| {
             if syncing.get() {
                 return;
             }
             let total = if vert { pw.height() } else { pw.width() };
-            if total > 10 {
-                write(f64::from(pw.position()) / f64::from(total));
+            if total <= 10 {
+                return;
             }
+            let prev_total = last_total.get();
+            if !applied_initial.get() || (total - prev_total).abs() > 1 {
+                last_total.set(total);
+                if !pending_sync.get() {
+                    pending_sync.set(true);
+                    let pw_later = pw.clone();
+                    let apply_later = Rc::clone(&apply);
+                    let peek_later = Rc::clone(&peek);
+                    let pending_later = Rc::clone(&pending_sync);
+                    glib::idle_add_local_once(move || {
+                        pending_later.set(false);
+                        let _ = apply_later(&pw_later, peek_later());
+                    });
+                }
+                return;
+            }
+            write(f64::from(pw.position()) / f64::from(total));
         });
     }
     p.add(&paned);
     if let Some(id) = props.id {
         let write_cli = Rc::clone(&write_ratio);
-        let win_val = Rc::clone(ctx.win());
-        let ext = props.ratio;
-        let local = Rc::clone(&local_ratio);
+        let peek_cli = Rc::clone(&peek_ratio);
         controls::register(
             ctx,
             id,
@@ -4267,13 +4362,7 @@ pub fn SplitPane(p: &Parent, ctx: &Ctx, props: SplitPaneProps, first: Build, sec
             None,
             Actions {
                 set_number: Some(Rc::new(move |v| write_cli(v))),
-                value: Some(Rc::new(move || {
-                    let v = match ext {
-                        Some(f) => crate::value::as_f64(&win_val.cell(f).peek()),
-                        None => local.peek(),
-                    };
-                    Some(format!("{:.3}", v.clamp(0.05, 0.95)))
-                })),
+                value: Some(Rc::new(move || Some(format!("{:.3}", peek_cli())))),
                 ..Actions::default()
             },
         );
