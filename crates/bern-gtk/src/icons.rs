@@ -27,13 +27,17 @@ pub(crate) fn install(
     }
     let dir = gtk::glib::user_cache_dir()
         .join("bern-icons")
-        .join(format!("{app_id}-{fingerprint:016x}"));
-    let _ = std::fs::create_dir_all(&dir);
+        .join(format!("{app_id}-v2-{fingerprint:016x}"));
+    // Place symbolic SVGs under the standard freedesktop `hicolor/scalable/actions`
+    // hierarchy so GTK 4's `GtkIconTheme` marks them `is_symbolic == true` and
+    // tints them dynamically with the active light/dark foreground color.
+    let icons_dir = dir.join("hicolor").join("scalable").join("actions");
+    let _ = std::fs::create_dir_all(&icons_dir);
     let mut mapped = Vec::with_capacity(icons.len());
     for (index, (bern_name, svg)) in icons.iter().enumerate() {
         let theme_name: &'static str =
             Box::leak(format!("bern-app-icon-{index}-symbolic").into_boxed_str());
-        let file = dir.join(format!("{theme_name}.svg"));
+        let file = icons_dir.join(format!("{theme_name}.svg"));
         let _ = std::fs::write(&file, svg.as_bytes());
         mapped.push((*bern_name, theme_name));
     }

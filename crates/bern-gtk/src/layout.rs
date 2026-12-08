@@ -591,16 +591,24 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-/// Whether `widget` is an unsized `Canvas` backdrop (`CanvasArea`), which
-/// fills both ways to cover the size the other layers give the stack without
+/// Whether `widget` is an unsized `Canvas` backdrop (`CanvasArea`), directly
+/// or wrapped in a `MotionBox` (e.g. via `opacity:` / `animate:`), which fills
+/// both ways to cover the size the other layers give the stack without
 /// expanding the stack itself. General `gtk::DrawingArea` widgets (such as
 /// `NativeView` surfaces) are real content and are not treated as backdrops.
 fn is_backdrop(widget: &gtk::Widget) -> bool {
-    widget.is::<crate::canvas::CanvasArea>()
-        && widget.is_hexpand_set()
-        && widget.hexpands()
-        && widget.is_vexpand_set()
-        && widget.vexpands()
+    let mut current = widget.clone();
+    while current.is::<crate::motion::MotionBox>() {
+        let Some(child) = current.first_child() else {
+            return false;
+        };
+        current = child;
+    }
+    current.is::<crate::canvas::CanvasArea>()
+        && current.is_hexpand_set()
+        && current.hexpands()
+        && current.is_vexpand_set()
+        && current.vexpands()
 }
 
 /// Whether `widget` is a rail, or an element wrapping one in its motion.
