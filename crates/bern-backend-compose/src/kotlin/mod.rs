@@ -618,6 +618,11 @@ impl<'a> Generator<'a> {
                         std::slice::from_ref(&component.body),
                         &mut std::collections::HashSet::from([component.name.clone()]),
                     );
+                let keeps = fills
+                    && self.spaced_width(
+                        std::slice::from_ref(&component.body),
+                        &mut std::collections::HashSet::from([component.name.clone()]),
+                    );
                 let flex_root = matches!(
                     &component.body,
                     Node::Element(root)
@@ -651,7 +656,11 @@ impl<'a> Generator<'a> {
                         .unwrap_or_else(|| "Modifier".into());
                     let mut changed = ctx.query_modifier.is_some();
                     if ctx.scope == Scope::Row && fills && !flex_root {
-                        root_mod.push_str(".weight(1f)");
+                        root_mod.push_str(if keeps {
+                            ".weight(1f).bernRowKeeps()"
+                        } else {
+                            ".weight(1f)"
+                        });
                         changed = true;
                     }
                     if ctx.baseline && !fills {
@@ -682,7 +691,12 @@ impl<'a> Generator<'a> {
                         )
                     }
                     Scope::Row if fills && !query_root => {
-                        format!("Box(Modifier.weight(1f)) {{ {call} }}")
+                        let weight = if keeps {
+                            ".weight(1f).bernRowKeeps()"
+                        } else {
+                            ".weight(1f)"
+                        };
+                        format!("Box(Modifier{weight}) {{ {call} }}")
                     }
                     Scope::Column | Scope::Row | Scope::Other | Scope::Flow => call,
                 };
