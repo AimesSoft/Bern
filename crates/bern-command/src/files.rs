@@ -895,6 +895,18 @@ mod tests {
             Some(r"C:\Videos\a b.mkv")
         );
         assert_eq!(
+            file_path_text(
+                "file:///C:/Users/%E6%B5%81%E4%BA%91/AppData/Roaming/App/qr.png?v=1#top",
+                true
+            )
+            .as_deref(),
+            Some(r"C:\Users\流云\AppData\Roaming\App\qr.png")
+        );
+        assert_eq!(
+            file_path_text("file:///C%3A/Users/%E5%BD%B1.png", true).as_deref(),
+            Some(r"C:\Users\影.png")
+        );
+        assert_eq!(
             file_path_text("file://server/share/a.mkv", true).as_deref(),
             Some(r"\\server\share\a.mkv")
         );

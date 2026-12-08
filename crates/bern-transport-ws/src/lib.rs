@@ -266,33 +266,9 @@ fn serve(
     serve_files(&mut writer, &request, root)
 }
 
-/// Decode a `file://` URL into a local filesystem path.
+/// Decode a `file:` URL into a local filesystem path.
 pub(crate) fn file_path(url: &str) -> Option<PathBuf> {
-    let rest = url
-        .get(..7)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("file://"))
-        .and_then(|_| url.get(7..))?;
-    let rest = if let Some(after) = rest
-        .get(..10)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("localhost/"))
-        .and_then(|_| rest.get(9..))
-    {
-        after
-    } else {
-        rest
-    };
-    let rest = rest.split_once('#').map_or(rest, |(path, _)| path);
-    let rest = rest.split_once('?').map_or(rest, |(path, _)| path);
-    if rest.is_empty() {
-        return None;
-    }
-    let decoded = web_ui::decode(&rest.replace('+', "%2B"));
-    #[cfg(windows)]
-    let decoded = decoded.trim_start_matches('/').to_string();
-    if decoded.is_empty() {
-        return None;
-    }
-    Some(PathBuf::from(decoded))
+    bern_command::files::file_path(url)
 }
 
 fn in_app_storage(file: &std::path::Path) -> bool {

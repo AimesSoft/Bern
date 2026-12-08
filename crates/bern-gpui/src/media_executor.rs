@@ -841,7 +841,16 @@ mod platform {
                 ExecOp::Load { url } => {
                     st.version = req.source_version;
                     st.has_source = true;
-                    let bstr = BSTR::from(url.as_str());
+                    // Local files go to Media Foundation as decoded filesystem paths so
+                    // percent-encoded non-ASCII paths resolve reliably on Windows.
+                    let location = match url::Url::parse(url) {
+                        Ok(parsed) if parsed.scheme() == "file" => match parsed.to_file_path() {
+                            Ok(path) => path.to_string_lossy().into_owned(),
+                            Err(()) => url.clone(),
+                        },
+                        _ => url.clone(),
+                    };
+                    let bstr = BSTR::from(location.as_str());
                     unsafe {
                         let _ = st.engine.SetSource(&bstr);
                         let _ = st.engine.Load();
