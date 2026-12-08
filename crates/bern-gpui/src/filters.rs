@@ -405,7 +405,7 @@ pub(crate) fn blurred_text(
                     let _ = line.paint(
                         origin,
                         line_height,
-                        gpui::TextAlign::Left,
+                        style.text_align,
                         Some(bounds),
                         window,
                         cx,

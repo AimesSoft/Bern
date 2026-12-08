@@ -27,6 +27,14 @@ impl Generator<'_> {
         if let Some(font_family) = element.expr("font_family") {
             args.push(format!("fontFamily = {}", self.expr(font_family)));
         }
+        if let Some(align) = element.keyword("align") {
+            let value = match align {
+                "center" => "TextAlign.Center",
+                "trailing" => "TextAlign.End",
+                _ => "TextAlign.Start",
+            };
+            args.push(format!("textAlign = {value}"));
+        }
         let style = format!("bernTextStyle({})", args.join(", "));
         match element.expr("bold") {
             Some(bold) => format!("{style}.bernBold({})", self.expr(bold)),

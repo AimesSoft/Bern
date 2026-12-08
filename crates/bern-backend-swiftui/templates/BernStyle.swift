@@ -3200,6 +3200,7 @@ struct BernRubyText<Plain: View>: View, Animatable {
     let clock: @MainActor () -> Double
     let since: @MainActor () -> Double
     var fontFamily: String = ""
+    var align: TextAlignment = .leading
     @ViewBuilder var plain: () -> Plain
     #if os(macOS) || os(watchOS)
     @Environment(\.self) private var environment
@@ -3236,7 +3237,7 @@ struct BernRubyText<Plain: View>: View, Animatable {
             plain()
         } else {
             let document = BernRubyDocument(text: text, spans: spans, font: nativeFont,
-                                            lineHeight: lineHeight, limit: lines)
+                                            lineHeight: lineHeight, limit: lines, align: align)
             let number = lit()
             let route = BernLitRoute(number >= 0 ? path() : "")
             let clock = clock(), since = since()
@@ -3374,6 +3375,7 @@ private struct BernRubyInk: UIViewRepresentable {
             && view.lastFont.map { CFEqual($0, document.font) } == true
             && view.lastLineHeight == document.lineHeight
             && view.lastLimit == document.limit
+            && view.lastAlign == document.align
             && view.lastLit == lit
             && view.lastMarks == marks
         view.document = document
@@ -3385,6 +3387,7 @@ private struct BernRubyInk: UIViewRepresentable {
             view.lastFont = document.font
             view.lastLineHeight = document.lineHeight
             view.lastLimit = document.limit
+            view.lastAlign = document.align
             view.lastLit = lit
             view.lastMarks = marks
             view.setNeedsDisplay()
@@ -3401,6 +3404,7 @@ private final class BernRubyInkView: UIView {
     var lastFont: CTFont?
     var lastLineHeight: CGFloat?
     var lastLimit: Int?
+    var lastAlign: TextAlignment?
     var lastLit: Double?
     var lastMarks: Bool?
 
@@ -3435,6 +3439,7 @@ struct BernRubyDocument: @unchecked Sendable {
     let font: CTFont
     let lineHeight: CGFloat?
     let limit: Int?
+    var align: TextAlignment = .leading
 
     private struct LayoutEntry: @unchecked Sendable {
         let text: String
@@ -3442,6 +3447,7 @@ struct BernRubyDocument: @unchecked Sendable {
         let font: CTFont
         let lineHeight: CGFloat?
         let limit: Int?
+        let align: TextAlignment
         let width: CGFloat
         let color: CGColor
         let drawing: BernRubyDrawing
@@ -3457,6 +3463,7 @@ struct BernRubyDocument: @unchecked Sendable {
                 $0.width == width
                     && $0.lineHeight == lineHeight
                     && $0.limit == limit
+                    && $0.align == align
                     && $0.text == text
                     && $0.spans == spans
                     && CFEqual($0.font, font)
@@ -3561,12 +3568,22 @@ struct BernRubyDocument: @unchecked Sendable {
             y += height
             start = end
         }
+        let boxWidth = proposed.isFinite ? width : ceil(measuredWidth)
+        if align != .leading {
+            for index in rows.indices {
+                switch align {
+                case .leading: rows[index].xOffset = 0
+                case .center: rows[index].xOffset = max(0, (boxWidth - rows[index].width) / 2)
+                case .trailing: rows[index].xOffset = max(0, boxWidth - rows[index].width)
+                }
+            }
+        }
         let drawing = BernRubyDrawing(rows: rows, offsets: offsets,
-                                      size: CGSize(width: proposed.isFinite ? width : ceil(measuredWidth), height: ceil(y)))
+                                      size: CGSize(width: boxWidth, height: ceil(y)))
         Self.layoutLock.withLock {
             Self.layoutCache.append(LayoutEntry(
                 text: text, spans: spans, font: font, lineHeight: lineHeight,
-                limit: limit, width: width, color: color, drawing: drawing))
+                limit: limit, align: align, width: width, color: color, drawing: drawing))
             if Self.layoutCache.count > 128 {
                 Self.layoutCache.removeFirst()
             }
@@ -3591,6 +3608,7 @@ struct BernRubyDrawing: @unchecked Sendable {
         var range: NSRange
         var width: CGFloat
         var visible: [NSRange]
+        var xOffset: CGFloat = 0
 
         var imageBounds: CGRect {
             var bounds = CTLineGetImageBounds(line, nil)
@@ -3612,7 +3630,7 @@ struct BernRubyDrawing: @unchecked Sendable {
         defer { context.restoreGState() }
         context.setFillColor(color)
         for row in rows {
-            let band = CGRect(x: 0, y: row.baseline + 1, width: row.width, height: row.height * 0.15)
+            let band = CGRect(x: row.xOffset, y: row.baseline + 1, width: row.width, height: row.height * 0.15)
             context.addPath(CGPath(roundedRect: band, cornerWidth: band.height / 2, cornerHeight: band.height / 2, transform: nil))
             context.fillPath()
         }
@@ -3624,10 +3642,11 @@ struct BernRubyDrawing: @unchecked Sendable {
         context.textMatrix = .identity
         if let mark { drawMarks(in: context, color: mark) }
         for row in rows {
+            let xOffset = row.xOffset
             func drawLine(alpha: CGFloat) {
                 context.saveGState()
                 context.setAlpha(alpha)
-                context.translateBy(x: 0, y: row.baseline)
+                context.translateBy(x: xOffset, y: row.baseline)
                 context.scaleBy(x: 1, y: -1)
                 context.textPosition = .zero
                 CTLineDraw(row.line, context)
@@ -3669,7 +3688,7 @@ struct BernRubyDrawing: @unchecked Sendable {
             guard !merged.isEmpty else { drawLine(alpha: 0.4); continue }
             let highlight = CGMutablePath()
             for interval in merged {
-                highlight.addRect(CGRect(x: interval.0, y: row.top, width: interval.1 - interval.0, height: row.height))
+                highlight.addRect(CGRect(x: xOffset + interval.0, y: row.top, width: interval.1 - interval.0, height: row.height))
             }
             context.saveGState()
             context.addRect(context.boundingBoxOfClipPath)
@@ -3695,6 +3714,7 @@ private struct BernRubyLayout: Layout {
         var font: CTFont?
         var lineHeight: CGFloat?
         var limit: Int?
+        var align: TextAlignment = .leading
         var width: CGFloat?
         var size: CGSize = .zero
     }
@@ -3709,6 +3729,7 @@ private struct BernRubyLayout: Layout {
            cache.spans == document.spans,
            cache.lineHeight == document.lineHeight,
            cache.limit == document.limit,
+           cache.align == document.align,
            cache.font.map({ CFEqual($0, document.font) }) == true
         {
             return cache.size
@@ -3719,6 +3740,7 @@ private struct BernRubyLayout: Layout {
         cache.font = document.font
         cache.lineHeight = document.lineHeight
         cache.limit = document.limit
+        cache.align = document.align
         cache.width = width
         cache.size = size
         return size
@@ -3974,7 +3996,7 @@ private final class BernLitSurface: BernLitPlatformView {
     private let picture = CALayer()
     private let cuts = CALayer()
     /// What the picture is of, and what the cuts follow.
-    private var drawn: (text: String, lines: [BernLitGlyphs], size: CGSize, dark: Bool)?
+    private var drawn: (text: String, lines: [BernLitGlyphs], size: CGSize, dark: Bool, align: TextAlignment)?
     private var playing: (route: BernLitRoute, clock: Double, since: Double, width: CGFloat)?
 
     init() {
@@ -4012,11 +4034,13 @@ private final class BernLitSurface: BernLitPlatformView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let dark = shown.environment.colorScheme == .dark
+        let align = shown.environment.multilineTextAlignment
         let old = drawn
-        if old?.text != shown.text || old?.lines != shown.lines || old?.size != bounds.size || old?.dark != dark {
+        if old?.text != shown.text || old?.lines != shown.lines || old?.size != bounds.size || old?.dark != dark || old?.align != align {
+            let frameAlignment: Alignment = align == .center ? .center : align == .trailing ? .trailing : .leading
             let content = SwiftUI.Text(verbatim: shown.text)
                 .environment(\.self, shown.environment)
-                .frame(width: bounds.width, height: bounds.height)
+                .frame(width: bounds.width, height: bounds.height, alignment: frameAlignment)
             let renderer = ImageRenderer(content: content)
             renderer.scale = shown.environment.displayScale
             renderer.isOpaque = false
@@ -4024,7 +4048,7 @@ private final class BernLitSurface: BernLitPlatformView {
             picture.contentsScale = shown.environment.displayScale
             picture.frame = bounds
             cuts.frame = bounds
-            drawn = (shown.text, shown.lines, bounds.size, dark)
+            drawn = (shown.text, shown.lines, bounds.size, dark, align)
             playing = nil
         }
         let same = playing.map {
@@ -4046,18 +4070,19 @@ private final class BernLitSurface: BernLitPlatformView {
             let glyphs = Double(line.edges.count - 1)
             let start = before
             before += glyphs
+            let origin = line.edges.first ?? line.bounds.minX
             let width: (Double) -> CGFloat = { [bounds] place in
                 let left = place - start
                 if left <= 0 { return 0 }
-                if left >= glyphs { return bounds.width }
+                if left >= glyphs { return max(0, bounds.width - origin) }
                 let whole = Int(left)
-                return line.edges[whole] + (line.edges[whole + 1] - line.edges[whole]) * (left - Double(whole))
+                return max(0, line.edges[whole] + (line.edges[whole + 1] - line.edges[whole]) * (left - Double(whole)) - origin)
             }
             let cut = CALayer()
             cut.backgroundColor = CGColor(gray: 0, alpha: 1)
             cut.anchorPoint = .zero
             cut.bounds = CGRect(x: 0, y: 0, width: width(steps.last?.place ?? 0), height: line.bounds.height)
-            cut.position = CGPoint(x: 0, y: line.bounds.minY)
+            cut.position = CGPoint(x: origin, y: line.bounds.minY)
             cuts.addSublayer(cut)
             guard length > 0.002 else { continue }
             let motion = CAKeyframeAnimation(keyPath: "bounds.size.width")
@@ -10136,6 +10161,55 @@ private struct BernModalStage: Layout {
 /// row's height.
 struct BernRowSpacer: LayoutValueKey {
     static let defaultValue = false
+}
+
+/// Caps the width offered to its child without stretching narrower content,
+/// matching CSS `max-width` and keeping `BernRow` ideal/grows checks accurate.
+struct BernMaxWidth: Layout {
+    var maxWidth: CGFloat
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        guard maxWidth.isFinite && maxWidth > 0 else {
+            return child.sizeThatFits(proposal)
+        }
+        if let proposed = proposal.width {
+            return child.sizeThatFits(
+                ProposedViewSize(width: min(proposed, maxWidth), height: proposal.height)
+            )
+        }
+        let ideal = child.sizeThatFits(proposal)
+        if ideal.width <= maxWidth {
+            return ideal
+        }
+        return child.sizeThatFits(
+            ProposedViewSize(width: maxWidth, height: proposal.height)
+        )
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard let child = subviews.first else { return }
+        child.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(bounds.size)
+        )
+    }
+}
+
+extension View {
+    func bernMaxWidth(_ maxWidth: Double) -> some View {
+        BernMaxWidth(maxWidth: CGFloat(maxWidth)) { self }
+    }
 }
 
 /// A `Row`, laid out as rows are on the other targets: while the items

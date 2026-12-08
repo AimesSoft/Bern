@@ -451,6 +451,7 @@ const IMPORTS: &[&str] = &[
     "androidx.compose.foundation.layout.padding",
     "androidx.compose.foundation.layout.size",
     "androidx.compose.foundation.layout.width",
+    "androidx.compose.foundation.layout.widthIn",
     "androidx.compose.foundation.layout.height",
     "androidx.compose.foundation.layout.wrapContentHeight",
     "androidx.compose.foundation.lazy.LazyColumn",
@@ -477,6 +478,8 @@ const IMPORTS: &[&str] = &[
     "androidx.compose.ui.platform.testTag",
     "androidx.compose.ui.platform.LocalContext",
     "androidx.compose.ui.state.ToggleableState",
+    "androidx.compose.ui.text.style.TextAlign",
+    "androidx.compose.ui.unit.Dp",
     "androidx.compose.ui.unit.dp",
     "dev.bern.runtime.*",
 ];
@@ -513,6 +516,7 @@ const WEAR_IMPORTS: &[&str] = &[
     "androidx.compose.foundation.layout.padding",
     "androidx.compose.foundation.layout.size",
     "androidx.compose.foundation.layout.width",
+    "androidx.compose.foundation.layout.widthIn",
     "androidx.compose.foundation.layout.height",
     "androidx.compose.foundation.layout.wrapContentHeight",
     "androidx.compose.foundation.lazy.LazyColumn",
@@ -537,6 +541,8 @@ const WEAR_IMPORTS: &[&str] = &[
     "androidx.compose.ui.platform.testTag",
     "androidx.compose.ui.platform.LocalContext",
     "androidx.compose.ui.state.ToggleableState",
+    "androidx.compose.ui.text.style.TextAlign",
+    "androidx.compose.ui.unit.Dp",
     "androidx.compose.ui.unit.dp",
     "dev.bern.runtime.*",
 ];

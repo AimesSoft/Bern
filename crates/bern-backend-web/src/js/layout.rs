@@ -92,6 +92,7 @@ impl Generator<'_> {
                 ("padding_x", "paddingInline"),
                 ("padding_y", "paddingBlock"),
                 ("width", "width"),
+                ("max_width", "maxWidth"),
                 ("height", "height"),
             ],
         );
@@ -120,6 +121,7 @@ impl Generator<'_> {
                 ("padding_x", "paddingInline"),
                 ("padding_y", "paddingBlock"),
                 ("width", "width"),
+                ("max_width", "maxWidth"),
                 ("height", "height"),
             ],
         );

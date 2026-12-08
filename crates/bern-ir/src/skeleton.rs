@@ -1032,6 +1032,7 @@ fn project_container(element: &Element, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
         "padding_x",
         "padding_y",
         "width",
+        "max_width",
         "height",
         "align",
         "min_width",

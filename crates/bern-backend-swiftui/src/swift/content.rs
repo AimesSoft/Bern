@@ -10,6 +10,11 @@ impl Generator<'_> {
     pub(super) fn text_view(&self, out: &mut Out, element: &Element) {
         let content = self.text_prop(element, "content").unwrap_or_default();
         let ruby = element.expr("ruby").map(|value| self.expr(value));
+        let align = element.keyword("align").map(|align| match align {
+            "center" => ".center",
+            "trailing" => ".trailing",
+            _ => ".leading",
+        });
         if let Some(ruby) = &ruby {
             let style = element.keyword("style").unwrap_or("body");
             let entry = self
@@ -62,8 +67,11 @@ impl Generator<'_> {
                 .expr("font_family")
                 .map(|expr| format!(", fontFamily: {}", self.expr(expr)))
                 .unwrap_or_default();
+            let align_arg = align
+                .map(|align| format!(", align: {align}"))
+                .unwrap_or_default();
             out.open(format!(
-                "BernRubyText(text: {content}, ruby: {ruby}, size: {size}, style: {}, weight: {}, bold: {bold}, color: {color}, lineHeight: {height}, lines: {lines}, mark: {mark}, lit: {{ {lit} }}, path: {{ {path} }}, clock: {{ {clock} }}, since: {{ {since} }}{font_family_arg}) {{",
+                "BernRubyText(text: {content}, ruby: {ruby}, size: {size}, style: {}, weight: {}, bold: {bold}, color: {color}, lineHeight: {height}, lines: {lines}, mark: {mark}, lit: {{ {lit} }}, path: {{ {path} }}, clock: {{ {clock} }}, since: {{ {since} }}{font_family_arg}{align_arg}) {{",
                 string(style), string(weight)
             ));
         }
@@ -96,6 +104,9 @@ impl Generator<'_> {
                 ".bernLineHeight({height}, size: {})",
                 self.text_size(element)
             ));
+        }
+        if let Some(align) = align {
+            out.line(format!(".multilineTextAlignment({align})"));
         }
         if let Some(lines) = element.number("lines") {
             out.line(format!(".lineLimit({})", lines.max(1.0) as i64));

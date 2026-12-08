@@ -2713,3 +2713,75 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: PanelDraft
         .expect("top_bar WindowDef");
     assert!(top_line.contains("initial_open: false"), "{top_line}");
 }
+
+#[test]
+fn text_align_and_container_max_width_generate_for_gtk() {
+    let ui = r#"
+use bern::prelude::*;
+use stage_protocol::stage;
+
+#[bern::session]
+pub struct Draft {
+    pub limit: i64,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Layout" }, initial: open, width: 800, height: 600) {
+                Column(align: center, gap: 12) {
+                    Column(max_width: 560, gap: 8) {
+                        Text(content: tr! { "en" => "Default" })
+                        Text(content: tr! { "en" => "Leading" }, align: leading)
+                        Text(content: tr! { "en" => "Centered" }, align: center)
+                        Text(content: tr! { "en" => "Trailing" }, align: trailing)
+                    }
+                    Row(max_width: draft.limit, gap: 8) {
+                        Text(content: tr! { "en" => "Dynamic" })
+                    }
+                    ScrollView(axis: horizontal) {
+                        Row(max_width: 480, gap: 8) {
+                            ForEach(items: app.entries, key: id) |entry| {
+                                Text(content: entry.name)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let (config, compiled) = stage_project(
+        &root.join("target/bern-test/gtk-text-align-max-width-src"),
+        ui,
+    );
+    let app = bern_target_api::style::for_platforms(&compiled.app, &["linux"]);
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-text-align-max-width");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    for file in GtkLinux.generate(&app, &context).unwrap() {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    let generated = std::fs::read_to_string(output.join("app/src/ui.rs")).unwrap();
+    for expected in [
+        "align: None }",
+        "align: Some(\"leading\") }",
+        "align: Some(\"center\") }",
+        "align: Some(\"trailing\") }",
+        "max_width: Some(b::Num::Fixed(560.0)) }",
+        "max_width: Some(b::Num::Bound(b::get(|c| c.session(0, 0)))) }",
+        "b::LazyRowProps { gap: Some(b::Num::Fixed(8.0)), padding: b::Padding { all: None, x: None, y: None }, width: None, height: None, align: None, animate: None, max_width: Some(b::Num::Fixed(480.0)) }",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GTK generation lacks `{expected}`:\n{generated}"
+        );
+    }
+}

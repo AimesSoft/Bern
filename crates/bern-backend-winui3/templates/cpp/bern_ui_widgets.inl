@@ -333,6 +333,8 @@ struct TextProps {
     Get effect;
     /// `font_family`: optional font family override (`""` inherits window/default).
     Str fontFamily;
+    /// `align`: horizontal line alignment (`"leading"`, `"center"`, or `"trailing"`).
+    char const* align = nullptr;
 };
 
 /// `lit`: what stands after its whole characters in `text` faded.
@@ -1091,6 +1093,12 @@ inline void Text(Parent const& p, Ctx const& ctx, TextProps props) {
     if (props.markdown && content) content = [source = content] { return PlainMarkdown(source()); };
     auto block = TextOf(content);
     ApplyTextStyle(block, props.style);
+    if (props.align) {
+        std::string_view align = props.align;
+        if (align == "center") block.TextAlignment(xaml::TextAlignment::Center);
+        else if (align == "trailing") block.TextAlignment(xaml::TextAlignment::Right);
+        else if (align == "leading") block.TextAlignment(xaml::TextAlignment::Left);
+    }
     if (props.selectable) block.IsTextSelectionEnabled(true);
     if (props.lines) {
         block.MaxLines(static_cast<int32_t>((std::max)(1.0, *props.lines)));
@@ -1109,6 +1117,7 @@ inline void Text(Parent const& p, Ctx const& ctx, TextProps props) {
     if (props.lit.Given()) {
         over = TextOf(content);
         ApplyTextStyle(over, props.style);
+        if (props.align) over.TextAlignment(block.TextAlignment());
         over.IsHitTestVisible(false);
         over.Visibility(xaml::Visibility::Collapsed);
         auto place = std::make_shared<LitPlace>();
@@ -5013,6 +5022,7 @@ struct StackProps {
     Len gap;
     Len padding;
     Len width;
+    Len maxWidth;
     Len height;
     char const* align = nullptr;
     Motion const* animate = nullptr;
@@ -5067,6 +5077,7 @@ inline void Stack(Parent const& p, Ctx const& ctx, StackProps props, Build const
         keep.get().InvalidateMeasure();
     });
     BindLen(ctx, props.width, props.animate, [panel](double v) { panel.Width((std::max)(0.0, v)); });
+    BindLen(ctx, props.maxWidth, props.animate, [panel](double v) { panel.MaxWidth(v > 0.0 ? v : std::numeric_limits<double>::infinity()); });
     BindLen(ctx, props.height, props.animate, [panel](double v) { panel.Height((std::max)(0.0, v)); });
     std::string_view align = props.align ? props.align : "";
     if (column) {

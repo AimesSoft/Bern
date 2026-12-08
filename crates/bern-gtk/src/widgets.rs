@@ -156,6 +156,8 @@ pub struct TextProps {
     pub effect: Option<Str>,
     /// Optional font family override (`""` inherits window/platform default).
     pub font_family: Option<Str>,
+    /// Horizontal line alignment (`"leading"`, `"center"`, or `"trailing"`).
+    pub align: Option<&'static str>,
 }
 
 /// The size, line height and optional font family of a label's text, as Pango
@@ -260,7 +262,13 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
     let label = gtk::Label::new(None);
     label.set_wrap(true);
     label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    label.set_xalign(0.0);
+    let (xalign, justify) = match props.align {
+        Some("center") => (0.5, gtk::Justification::Center),
+        Some("trailing") => (1.0, gtk::Justification::Right),
+        _ => (0.0, gtk::Justification::Left),
+    };
+    label.set_xalign(xalign);
+    label.set_justify(justify);
     text_style(&label, props.style);
     if matches!(props.emphasis, Some("secondary") | Some("tertiary")) {
         label.add_css_class("dim-label");
@@ -550,6 +558,8 @@ mod ruby_text {
             let mut iter = layout.iter();
             loop {
                 if let Some(line) = iter.line_readonly() {
+                    let (_, line_logical) = iter.line_extents();
+                    let line_x = f64::from(line_logical.x()) / scale;
                     let start = line.start_index().max(0) as usize;
                     let end = start + line.length().max(0) as usize;
                     for (range, reading) in self.ranges.borrow().iter() {
@@ -611,9 +621,10 @@ mod ruby_text {
                             }
                             ink.set_attributes(Some(&reading_attrs));
                         }
-                        // Pango returns separate visual ranges for bidirectional text.
+                        // Pango returns separate visual ranges for bidirectional text,
+                        // relative to the start of the line rather than the layout.
                         for pair in line.x_ranges(a as i32, b as i32).as_chunks::<2>().0 {
-                            let left = f64::from(pair[0].min(pair[1])) / scale;
+                            let left = line_x + f64::from(pair[0].min(pair[1])) / scale;
                             let width = f64::from((pair[1] - pair[0]).abs()) / scale;
                             let (ink_width, _) = ink.pixel_size();
                             if width <= 0.0 || ink_width <= 0 {
@@ -4679,6 +4690,7 @@ pub struct StackProps {
     pub gap: Option<Num>,
     pub padding: Padding,
     pub width: Option<Num>,
+    pub max_width: Option<Num>,
     pub height: Option<Num>,
     pub align: Option<&'static str>,
     /// The spring bound lengths change with.
@@ -4716,6 +4728,27 @@ pub(crate) fn bind_size(
             let height = value.round().max(0.0) as i32;
             size.set((width, height));
             sized.set_size_request(width, height);
+        });
+    }
+}
+
+/// Cap the horizontal width of a `Sized` wrapper without fixing a minimum
+/// width; values `<= 0` leave the width uncapped.
+pub(crate) fn bind_max_width(
+    ctx: &Ctx,
+    sized: &crate::layout::Sized,
+    max_width: &Option<Num>,
+    animate: Option<Curve>,
+) {
+    if let Some(max_width) = max_width {
+        let bound = sized.clone();
+        bind_number(ctx, max_width, animate, sized, move |value| {
+            let cap = if value.is_finite() && value > 0.0 {
+                Some(value.round().max(1.0) as i32)
+            } else {
+                None
+            };
+            bound.set_max_width(cap);
         });
     }
 }
@@ -4773,13 +4806,16 @@ pub fn Stack(p: &Parent, ctx: &Ctx, props: StackProps, children: Build) {
         }
     };
     pad(ctx, &container, &props.padding, props.animate);
-    // A declared side is the size the column or row asks for, as wide as
-    // its content would like or not.
-    let outer: gtk::Widget = if props.width.is_some() || props.height.is_some() {
-        crate::layout::Sized::wrap(&container).upcast()
-    } else {
-        container
-    };
+    // A declared side or max width is the size the column or row asks for,
+    // as wide as its content would like or not.
+    let outer: gtk::Widget =
+        if props.width.is_some() || props.height.is_some() || props.max_width.is_some() {
+            let sized = crate::layout::Sized::wrap(&container);
+            bind_max_width(ctx, &sized, &props.max_width, props.animate);
+            sized.upcast()
+        } else {
+            container
+        };
     bind_size(ctx, &outer, &props.width, &props.height, props.animate);
     children(&inner, ctx);
     place(p, &outer);

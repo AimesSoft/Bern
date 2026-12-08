@@ -6512,3 +6512,146 @@ fn winui3_reorderable_holds_landing_and_moves_in_place_without_flicker() {
         &reorder[order_pos..]
     );
 }
+
+#[test]
+fn text_align_and_container_max_width_generate_cleanly() {
+    let dir = workspace().join("target/bern-test/winui3-align-maxwidth");
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "align_demo", version = 1)]
+pub mod align_demo {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Entry {
+        pub id: String,
+        #[content]
+        pub title: String,
+    }
+
+    #[state]
+    pub struct State {
+        pub cap: f64,
+        pub items: Vec<Entry>,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn refresh(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use align_demo_protocol::align_demo;
+
+#[component]
+pub fn app(app: align_demo::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Align" }, initial: open) {
+                Column(max_width: 600, align: center) {
+                    Text(content: tr! { "en" => "Default" })
+                    Text(content: tr! { "en" => "Leading" }, align: leading)
+                    Text(content: tr! { "en" => "Centered" }, align: center)
+                    Text(content: tr! { "en" => "Trailing" }, align: trailing)
+                    Column(max_width: app.cap) {
+                        Text(content: tr! { "en" => "Dynamic cap" })
+                    }
+                    Row(max_width: 320) {
+                        Text(content: tr! { "en" => "Capped row" })
+                    }
+                    ScrollView(axis: horizontal) {
+                        Row(gap: 12, max_width: 520) {
+                            ForEach(items: app.items, key: id) |item| {
+                                Text(content: item.title)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("align-demo-protocol", protocol),
+        ("align-demo-ui", ui),
+        ("align-demo-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"align_demo\"\nbundle_id = \"dev.bern.aligndemo\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Align\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"align-demo-protocol\"\nsource = \"align-demo-protocol/src/lib.rs\"\n[engine]\npackage = \"align-demo-core\"\ntype = \"align_demo_core::Engine\"\n[ui]\npackage = \"align-demo-ui\"\nsources = [\"align-demo-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.windows]\nplatform = \"windows\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let app = bern_target_api::style::for_platforms(&compiled.app, &["windows"]);
+    let generated = bern_backend_winui3::Generator::new(&app).interface();
+
+    for expected in [
+        ".align = \"leading\"",
+        ".align = \"center\"",
+        ".align = \"trailing\"",
+        "B::Stack(p, c, {.axis = \"column\", .maxWidth = B::Len(600.0), .align = \"center\"}, ",
+        "B::Stack(p, c, {.axis = \"column\", .maxWidth = B::Len(Get([](Ctx const& c) { return c.Engine(0); }))}, ",
+        "B::Stack(p, c, {.axis = \"row\", .maxWidth = B::Len(320.0)}, ",
+        "B::LazyRow(p, c, {.gap = B::Len(12.0), .maxWidth = B::Len(520.0)}, ",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "WinUI 3 generated output missing `{expected}`:\n{generated}"
+        );
+    }
+    // Only the 3 Texts with explicit align + 1 Column(align: center) emit `.align =`.
+    assert_eq!(
+        generated.matches(".align = ").count(),
+        4,
+        "Texts without align must not emit .align:\n{generated}"
+    );
+
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    for (src, needle) in [
+        (widgets, "char const* align = nullptr;"),
+        (
+            widgets,
+            "if (align == \"center\") block.TextAlignment(xaml::TextAlignment::Center);",
+        ),
+        (
+            widgets,
+            "else if (align == \"trailing\") block.TextAlignment(xaml::TextAlignment::Right);",
+        ),
+        (
+            widgets,
+            "else if (align == \"leading\") block.TextAlignment(xaml::TextAlignment::Left);",
+        ),
+        (
+            widgets,
+            "if (props.align) over.TextAlignment(block.TextAlignment());",
+        ),
+        (widgets, "over.TextAlignment(block.TextAlignment());"),
+        (widgets, "clone.TextAlignment(main.TextAlignment());"),
+        (widgets, "Len maxWidth;"),
+        (
+            widgets,
+            "BindLen(ctx, props.maxWidth, props.animate, [panel](double v) { panel.MaxWidth(v > 0.0 ? v : std::numeric_limits<double>::infinity()); });",
+        ),
+        (
+            features,
+            "BindLen(ctx, props.maxWidth, props.animate, [panel](double v) { panel.MaxWidth(v > 0.0 ? v : std::numeric_limits<double>::infinity()); });",
+        ),
+    ] {
+        assert!(src.contains(needle), "WinUI 3 template missing `{needle}`");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

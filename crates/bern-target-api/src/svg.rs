@@ -278,7 +278,9 @@ fn enclosing_max_width(app: &Application, target: &bern_ir::Element) -> Option<f
             element.kind.as_str(),
             "Column" | "Row" | "Stack" | "Positioned" | "ScaleBox"
         ) {
-            return prop_max_number(element, "width").filter(|w| *w > 0.0);
+            return prop_max_number(element, "width")
+                .or_else(|| prop_max_number(element, "max_width"))
+                .filter(|w| *w > 0.0);
         }
         None
     }

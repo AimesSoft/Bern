@@ -56,6 +56,7 @@ impl Generator<'_> {
                         self.expr(value)
                     ))
                 ),
+                ("align", Self::keyword(element, "align")),
             ])
         ));
     }

@@ -279,7 +279,7 @@ impl<'a> Generator<'a> {
                     let skeleton_flex = if wrapped {
                         self.element_flex(&real, ctx)
                     } else {
-                        ""
+                        String::new()
                     };
                     let skeleton_modifier = if skeleton_flex.is_empty() {
                         String::new()
@@ -396,7 +396,7 @@ impl<'a> Generator<'a> {
                 let appear_flex = if appear.is_some() {
                     self.element_flex(element, &own)
                 } else {
-                    ""
+                    String::new()
                 };
                 if let Some(name) = appear {
                     let staggered = if turns { ", staggered = true" } else { "" };

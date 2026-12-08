@@ -3490,3 +3490,169 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> 
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn text_align_and_container_max_width_generate_for_compose_and_wear() {
+    let dir = workspace().join("target/bern-test/compose-text-align-max-width");
+    let protocol = r#"
+#[bern::protocol(namespace = "stage", version = 1)]
+pub mod stage {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Entry {
+        pub id: i64,
+        #[content]
+        pub title: String,
+    }
+
+    #[state]
+    pub struct State {
+        pub items: Vec<Entry>,
+        #[content]
+        pub ruby: String,
+        pub lit: f64,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Draft {
+    pub query: String,
+    pub limit: i64,
+}
+
+#[component]
+pub fn capped_row_root(app: stage::Client) -> impl View {
+    ui! {
+        Row(max_width: 480, gap: 8) {
+            Text(content: tr! { "en" => "Lead" })
+            Spacer
+            Text(content: tr! { "en" => "Tail" }, align: trailing)
+        }
+    }
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, initial: open, title: tr! { "en" => "Layout" }) {
+                Column(align: center, gap: 16) {
+                    Column(max_width: 600, gap: 8) {
+                        Text(content: tr! { "en" => "Default" })
+                        Text(content: tr! { "en" => "Leading" }, align: leading)
+                        Text(content: tr! { "en" => "Centered" }, align: center)
+                        Text(content: tr! { "en" => "Trailing" }, align: trailing)
+                        Text(content: tr! { "en" => "**Bold**" }, markdown: true, align: center)
+                        Text(content: tr! { "en" => "Marked" }, mark: accent, align: trailing)
+                        Text(content: tr! { "en" => "Ruby" }, ruby: app.ruby, align: center)
+                        Text(content: tr! { "en" => "Lit" }, lit: app.lit, align: center)
+                    }
+                    Row(gap: 8) {
+                        Spacer
+                        Column(max_width: 560, gap: 8) {
+                            TextInput(id: field, label: tr! { "en" => "Query" }, value: draft.query)
+                        }
+                        Spacer
+                    }
+                    Row(max_width: draft.limit, gap: 8) {
+                        Text(content: tr! { "en" => "Dynamic" })
+                    }
+                    Row(max_width: 0, gap: 8) {
+                        Text(content: tr! { "en" => "Uncapped" })
+                    }
+                    Row(gap: 8) {
+                        Spacer
+                        capped_row_root(app: app)
+                        Spacer
+                    }
+                    ScrollView(axis: horizontal) {
+                        Row(max_width: 440, gap: 8) {
+                            ForEach(items: app.items, key: id) |entry| {
+                                Column(width: 140) {
+                                    Text(content: entry.title)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project_with(&dir, protocol, ui);
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["android"]);
+    for watch in [false, true] {
+        let kotlin = bern_backend_compose::Generator::new(&styled)
+            .with_watch(watch)
+            .generate("dev.bern.stage", 0);
+        for expected in [
+            "import androidx.compose.foundation.layout.widthIn",
+            "import androidx.compose.ui.text.style.TextAlign",
+            "import androidx.compose.ui.unit.Dp",
+            ", bernTextStyle(\"body\"), Color.Unspecified)",
+            "bernTextStyle(\"body\", textAlign = TextAlign.Start)",
+            "bernTextStyle(\"body\", textAlign = TextAlign.Center)",
+            "bernTextStyle(\"body\", textAlign = TextAlign.End)",
+            "Column(Modifier.widthIn(max = 600f.dp), verticalArrangement = Arrangement.spacedBy(8f.dp), horizontalAlignment = Alignment.Start)",
+            "Column(Modifier.weight(1f).bernRowMaxWidth(560f.dp).widthIn(max = 560f.dp), verticalArrangement = Arrangement.spacedBy(8f.dp), horizontalAlignment = Alignment.Start)",
+            "BernRow(Modifier.widthIn(max = (session_Draft.limit).toFloat().coerceAtLeast(0f).dp.let { if (it.value.isFinite() && it > 0.dp) it else Dp.Unspecified }), gap = 8f.dp, verticalAlignment = Alignment.CenterVertically)",
+            "BernRow(Modifier, gap = 8f.dp, verticalAlignment = Alignment.CenterVertically)",
+            "BernRow(Modifier.bernFlexible(column = false, keeps = true).bernFlexibleMaxWidth(480f.dp).widthIn(max = 480f.dp), gap = 8f.dp, verticalAlignment = Alignment.CenterVertically)",
+            "BernLazyRow(BernEngine.items, key = { entry -> BernKey.of(entry.id) }, gap = 8f.dp, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.widthIn(max = 440f.dp))",
+        ] {
+            assert!(
+                kotlin.contains(expected),
+                "Compose (watch={watch}) generation lacks `{expected}`:\n{kotlin}"
+            );
+        }
+        assert!(
+            kotlin.lines().any(|line| line.contains("BernMarkdownText(")
+                && line.contains("bernTextStyle(\"body\", textAlign = TextAlign.Center)")),
+            "BernMarkdownText must receive textAlign:\n{kotlin}"
+        );
+        assert!(
+            kotlin.lines().any(|line| line.contains("BernMarkedText(")
+                && line.contains("bernTextStyle(\"body\", textAlign = TextAlign.End)")),
+            "BernMarkedText must receive textAlign:\n{kotlin}"
+        );
+        assert!(
+            kotlin.lines().any(|line| line.contains("BernRubyText(")
+                && line.contains("bernTextStyle(\"body\", textAlign = TextAlign.Center)")
+                && line.contains("ruby = BernEngine.ruby")),
+            "BernRubyText must receive textAlign:\n{kotlin}"
+        );
+        assert!(
+            kotlin.lines().any(|line| line.contains("BernText(")
+                && line.contains("bernTextStyle(\"body\", textAlign = TextAlign.Center)")
+                && line.contains("lit = { (BernEngine.lit).toDouble() }")),
+            "Lit BernText must receive textAlign:\n{kotlin}"
+        );
+    }
+
+    let scene = include_str!("../templates/BernScene.kt");
+    for expected in [
+        "textAlign: TextAlign = TextAlign.Unspecified",
+        "fun Modifier.bernRowMaxWidth(max: Dp): Modifier",
+        "fun Modifier.bernFlexibleMaxWidth(max: Dp): Modifier",
+        "minWidth = if (d.fill && !capped) share else 0",
+    ] {
+        assert!(
+            scene.contains(expected),
+            "BernScene.kt missing `{expected}`"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

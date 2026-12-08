@@ -5189,3 +5189,53 @@ test("saveFile ignores AbortError, degrades non-abort errors and unsupported bro
   }
   assert.deepEqual(env.revoked, env.downloads.map((d) => d.href));
 });
+
+test("Text(align:) applies optional alignment classes and maxWidth binds cleanly without locking width", () => {
+  const { B, F, Element } = runtime();
+  const root = new Element("div");
+  const scope = new B.Scope();
+  const ctx = { win: "main", comp: "demo" };
+  const cap = B.cell(480);
+
+  B.within(scope, () => {
+    B.Text(root, ctx, { content: () => "Plain" });
+    B.Text(root, ctx, { content: () => "Lead", align: "leading" });
+    B.Text(root, ctx, { content: () => "Mid", align: "center" });
+    B.Text(root, ctx, { content: () => "End", align: "trailing" });
+    F.MarkedText(root, ctx, { content: () => "Marked", mark: "accent", align: "center" });
+    B.Stack(root, ctx, { axis: "column" }, (p) => {
+      F.bindLength(p, "maxWidth", () => cap.get(), null);
+    });
+    B.Stack(root, ctx, { axis: "row", maxWidth: () => cap.get() }, () => {});
+  });
+
+  const [plain, lead, mid, end, marked, col, row] = root.children;
+  assert.equal(plain.classList.contains("bern-text-align-leading"), false);
+  assert.equal(plain.classList.contains("bern-text-align-center"), false);
+  assert.equal(plain.classList.contains("bern-text-align-trailing"), false);
+  assert.equal(lead.classList.contains("bern-text-align-leading"), true);
+  assert.equal(mid.classList.contains("bern-text-align-center"), true);
+  assert.equal(end.classList.contains("bern-text-align-trailing"), true);
+  assert.equal(marked.children.some((child) => child.classList.contains("bern-text-align-center")), true);
+
+  // Positive maxWidth sets CSS maxWidth without adding bern-sized-width.
+  assert.equal(col.style.maxWidth, "480px");
+  assert.equal(col.classList.contains("bern-sized-width"), false);
+  assert.equal(row.style.maxWidth, "480px");
+  assert.equal(row.classList.contains("bern-sized-width"), false);
+
+  // Zero or negative maxWidth clears the cap.
+  cap.set(0);
+  assert.equal(col.style.maxWidth, "");
+  assert.equal(row.style.maxWidth, "");
+  cap.set(-120);
+  assert.equal(col.style.maxWidth, "");
+  assert.equal(row.style.maxWidth, "");
+
+  // Returning to positive restores the cap.
+  cap.set(360);
+  assert.equal(col.style.maxWidth, "360px");
+  assert.equal(row.style.maxWidth, "360px");
+
+  scope.dispose();
+});

@@ -215,6 +215,10 @@ export function bindLength(node, property, value, motion) {
   if (property === "width") node.classList.add("bern-sized-width");
   if (property === "height") node.classList.add("bern-sized-height");
   bindNumber(value, motion, (v) => {
+    if (property === "maxWidth") {
+      node.style.maxWidth = Number.isFinite(v) && v > 0 ? `${v}px` : "";
+      return;
+    }
     node.style[property] = `${Math.max(0, v)}px`;
     // Children read their container's gap, as a toolbar group does.
     if (property === "gap") node.style.setProperty("--bern-gap", `${Math.max(0, v)}px`);

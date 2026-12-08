@@ -1018,6 +1018,7 @@ pub struct LazyRowProps {
     pub gap: Option<Num>,
     pub padding: Padding,
     pub width: Option<Num>,
+    pub max_width: Option<Num>,
     pub height: Option<Num>,
     pub align: Option<&'static str>,
     pub animate: Option<Curve>,
@@ -1181,11 +1182,14 @@ pub fn LazyRow(
             imp.make.replace(None);
         }
     });
-    let outer: gtk::Widget = if props.width.is_some() || props.height.is_some() {
-        crate::layout::Sized::wrap(&row).upcast()
-    } else {
-        row.upcast()
-    };
+    let outer: gtk::Widget =
+        if props.width.is_some() || props.height.is_some() || props.max_width.is_some() {
+            let sized = crate::layout::Sized::wrap(&row);
+            crate::widgets::bind_max_width(ctx, &sized, &props.max_width, props.animate);
+            sized.upcast()
+        } else {
+            row.upcast()
+        };
     bind_size(ctx, &outer, &props.width, &props.height, props.animate);
     place(p, &outer);
 }
