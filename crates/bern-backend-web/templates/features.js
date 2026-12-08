@@ -483,7 +483,7 @@ function picture(url) {
 /// A file of the device the engine runs on, as a WebUI page reaches it: by
 /// its server, which keeps to the app's own folders.
 function servedFile(url) {
-  return typeof url === "string" && url.startsWith("file:")
+  return typeof url === "string" && /^file:/i.test(url)
     ? `__bern/file?url=${encodeURIComponent(url)}`
     : url;
 }

@@ -14,6 +14,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 
+#include <climits>
 #include <condition_variable>
 #include <cwctype>
 #include <thread>
@@ -992,13 +993,102 @@ std::string FileUrl(std::wstring const& path) {
     return Utf8(winrt::hstring(url));
 }
 
+static int HexDigit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+static bool EqualsAsciiIgnoreCase(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        unsigned char ca = static_cast<unsigned char>(a[i]);
+        unsigned char cb = static_cast<unsigned char>(b[i]);
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+static std::string PercentDecodeBytes(std::string_view text) {
+    std::string decoded;
+    decoded.reserve(text.size());
+    for (size_t i = 0; i < text.size();) {
+        if (text[i] == '%' && i + 2 < text.size()) {
+            int hi = HexDigit(text[i + 1]);
+            int lo = HexDigit(text[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                decoded.push_back(static_cast<char>((hi << 4) | lo));
+                i += 3;
+                continue;
+            }
+        }
+        decoded.push_back(text[i]);
+        ++i;
+    }
+    return decoded;
+}
+
+static std::optional<std::wstring> Utf8ToWideStrict(std::string_view bytes) {
+    if (bytes.empty()) return std::wstring();
+    if (bytes.find('\0') != std::string_view::npos) return std::nullopt;
+    if (bytes.size() > static_cast<size_t>(INT_MAX)) return std::nullopt;
+    int byteCount = static_cast<int>(bytes.size());
+    int wideCount = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), byteCount, nullptr, 0);
+    if (wideCount <= 0) return std::nullopt;
+    std::wstring result(static_cast<size_t>(wideCount), L'\0');
+    int written = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), byteCount, result.data(), wideCount);
+    if (written != wideCount) return std::nullopt;
+    return result;
+}
+
 std::optional<std::wstring> FilePath(std::string const& url) {
-    if (url.rfind("file:", 0) != 0) return std::nullopt;
-    std::wstring path(MAX_PATH * 4, L'\0');
-    DWORD length = static_cast<DWORD>(path.size());
-    if (FAILED(PathCreateFromUrlW(std::wstring(Wide(url)).c_str(), path.data(), &length, 0))) return std::nullopt;
-    path.resize(length);
-    return path;
+    std::string_view view(url);
+    if (view.size() < 5 || !EqualsAsciiIgnoreCase(view.substr(0, 5), "file:")) {
+        return std::nullopt;
+    }
+    std::string_view rest = view.substr(5);
+    size_t cut = rest.find_first_of("?#");
+    if (cut != std::string_view::npos) {
+        rest = rest.substr(0, cut);
+    }
+    std::string_view host;
+    std::string_view rawPath;
+    if (rest.size() >= 2 && rest[0] == '/' && rest[1] == '/') {
+        std::string_view authority = rest.substr(2);
+        size_t slash = authority.find('/');
+        if (slash == std::string_view::npos) {
+            return std::nullopt;
+        }
+        host = authority.substr(0, slash);
+        rawPath = authority.substr(slash);
+    } else {
+        rawPath = rest;
+    }
+    if (rawPath.empty() || rawPath[0] != '/') {
+        return std::nullopt;
+    }
+    auto widePath = Utf8ToWideStrict(PercentDecodeBytes(rawPath));
+    if (!widePath) return std::nullopt;
+    for (wchar_t& ch : *widePath) {
+        if (ch == L'/') ch = L'\\';
+    }
+    bool local = host.empty() || EqualsAsciiIgnoreCase(host, "localhost");
+    if (!local) {
+        auto wideHost = Utf8ToWideStrict(PercentDecodeBytes(host));
+        if (!wideHost || wideHost->empty()) return std::nullopt;
+        return L"\\\\" + *wideHost + *widePath;
+    }
+    // `\C:\dir` loses the root slash before the drive.
+    if (widePath->size() >= 3
+        && (((*widePath)[1] >= L'a' && (*widePath)[1] <= L'z')
+            || ((*widePath)[1] >= L'A' && (*widePath)[1] <= L'Z'))
+        && (*widePath)[2] == L':') {
+        return widePath->substr(1);
+    }
+    return *widePath;
 }
 
 /// The files on this process's command line, as `file:` URLs.
@@ -2148,13 +2238,14 @@ struct Stream : std::enable_shared_from_this<Stream> {
         loaded = true;
         try {
             Start();
-            std::wstring location{Wide(url)};
             // Local files go to the engine as paths.
-            if (url.rfind("file:", 0) == 0) {
-                wchar_t path[MAX_PATH * 2];
-                DWORD length = MAX_PATH * 2;
-                winrt::check_hresult(PathCreateFromUrlW(location.c_str(), path, &length, 0));
-                location = path;
+            std::wstring location;
+            if (auto path = Host::FilePath(url)) {
+                location = *path;
+            } else if (url.size() >= 5 && _strnicmp(url.c_str(), "file:", 5) == 0) {
+                winrt::check_hresult(E_INVALIDARG);
+            } else {
+                location = std::wstring(Wide(url));
             }
             BSTR source = SysAllocString(location.c_str());
             HRESULT result = engine->SetSource(source);
