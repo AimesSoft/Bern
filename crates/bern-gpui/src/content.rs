@@ -159,6 +159,23 @@ pub struct TextProps {
     pub effect: Option<String>,
     /// Optional font family override (`Text(font_family:)`): `""` inherits window/platform default.
     pub font_family: Option<String>,
+    /// Horizontal line alignment (`Text(align:)`): `None` keeps GPUI's default.
+    pub align: Option<gpui::TextAlign>,
+}
+
+/// Horizontal offset GPUI applies to a single shaped line of `line_width`
+/// inside a box of `container_width` for `align`.
+pub(crate) fn align_offset(
+    align: gpui::TextAlign,
+    container_width: gpui::Pixels,
+    line_width: gpui::Pixels,
+) -> gpui::Pixels {
+    let extra = (container_width - line_width).max(px(0.0));
+    match align {
+        gpui::TextAlign::Left => px(0.0),
+        gpui::TextAlign::Center => extra / 2.0,
+        gpui::TextAlign::Right => extra,
+    }
 }
 
 /// `Text`.
@@ -205,6 +222,10 @@ pub fn text(c: &Ctx, content: String, props: TextProps) -> El {
         .line_height(px(line))
         .font_weight(weight)
         .text_color(color);
+    let element = match props.align {
+        Some(align) => element.text_align(align),
+        None => element,
+    };
     // Never wider than its container: narrower than its single line, it
     // wraps, or with a number of lines ends in an ellipsis.
     let element = element.min_w(px(0.0)).max_w(gpui::relative(1.0));
@@ -442,6 +463,7 @@ fn ruby_ink(
         |_, _, _| {},
         move |bounds, (), window, cx| {
             let mut style = window.text_style();
+            let align = style.text_align;
             let size = style.font_size.to_pixels(window.rem_size());
             let offsets = if blur > 0.05 {
                 let taps = crate::filters::taps(blur, window.scale_factor());
@@ -511,6 +533,14 @@ fn ruby_ink(
                     if lines.is_some_and(|limit| row >= limit) {
                         return;
                     }
+                    let row_start_x = layout.x_for_index(start);
+                    let row_end_x = if end == paragraph.text.len() {
+                        layout.width
+                    } else {
+                        layout.x_for_index(end)
+                    };
+                    let row_width = (row_end_x - row_start_x).max(px(0.0));
+                    let row_align = align_offset(align, bounds.size.width, row_width);
                     for (range, reading) in &ranges {
                         let a = range.start.max(paragraph_offset + start);
                         let b = range.end.min(paragraph_offset + end);
@@ -550,7 +580,7 @@ fn ruby_ink(
                             );
                         }
                         let origin = point(
-                            bounds.origin.x + x1.min(x2) - layout.x_for_index(start)
+                            bounds.origin.x + row_align + x1.min(x2) - row_start_x
                                 + (width - ink.width) / 2.0,
                             bounds.origin.y + line * row as f32 + (line - size) / 2.0 - size * 0.55,
                         );
@@ -608,7 +638,12 @@ fn mark(content: String, color: gpui::Rgba, line: gpui::Pixels, lines: Option<us
                 ends.push(paragraph.text.len());
                 for end in ends {
                     let left = layout.x_for_index(start);
-                    let width = (layout.x_for_index(end) - left).min(bounds.size.width);
+                    let right = if end == paragraph.text.len() {
+                        layout.width
+                    } else {
+                        layout.x_for_index(end)
+                    };
+                    let width = (right - left).max(gpui::px(0.0)).min(bounds.size.width);
                     start = end;
                     if lines.is_some_and(|lines| row >= lines) {
                         return;
@@ -616,7 +651,7 @@ fn mark(content: String, color: gpui::Rgba, line: gpui::Pixels, lines: Option<us
                     if width > gpui::px(0.0) {
                         let band = line * 0.24;
                         let origin = gpui::point(
-                            bounds.origin.x + left - layout.x_for_index(0),
+                            bounds.origin.x + align_offset(style.text_align, bounds.size.width, width),
                             bounds.origin.y + line * row as f32 + line * 0.74,
                         );
                         window.paint_quad(
@@ -1316,7 +1351,8 @@ pub fn progress(c: &Ctx, value: Option<(f64, f64)>, label: Option<String>) -> El
 
 #[cfg(test)]
 mod ruby_tests {
-    use super::{ruby_markdown_ranges, ruby_ranges};
+    use super::{TextProps, align_offset, ruby_markdown_ranges, ruby_ranges};
+    use crate::units::px;
 
     #[test]
     fn scalar_ranges_become_utf8_ranges_without_touching_text() {
@@ -1337,5 +1373,30 @@ mod ruby_tests {
             ruby_markdown_ranges(source, "漢字", ranges),
             vec![(0..6, "かんじ".into())]
         );
+    }
+
+    #[test]
+    fn align_offset_matches_left_center_right_and_clamps_overflow() {
+        assert_eq!(
+            align_offset(gpui::TextAlign::Left, px(200.0), px(80.0)),
+            px(0.0)
+        );
+        assert_eq!(
+            align_offset(gpui::TextAlign::Center, px(200.0), px(80.0)),
+            px(60.0)
+        );
+        assert_eq!(
+            align_offset(gpui::TextAlign::Right, px(200.0), px(80.0)),
+            px(120.0)
+        );
+        assert_eq!(
+            align_offset(gpui::TextAlign::Center, px(80.0), px(120.0)),
+            px(0.0)
+        );
+        assert_eq!(
+            align_offset(gpui::TextAlign::Right, px(80.0), px(120.0)),
+            px(0.0)
+        );
+        assert_eq!(TextProps::default().align, None);
     }
 }

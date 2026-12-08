@@ -433,11 +433,32 @@ impl Generator<'_> {
         }
     }
 
-    /// `.width(…)` and `.height(…)` of a container that declares them.
+    /// The upper width cap of a `Column` or `Row` (`max_width`), or `None` when
+    /// omitted or statically `<= 0`. Dynamic values `<= 0` evaluate to
+    /// `Dp.Unspecified` so width stays uncapped.
+    fn max_width_dp(&self, element: &Element) -> Option<String> {
+        match element.prop("max_width")? {
+            Prop::Number { value } => {
+                (value.is_finite() && *value > 0.0).then(|| format!("{}.dp", float(*value)))
+            }
+            Prop::Expr { .. } => self.length(element, "max_width").map(|dp| {
+                format!(
+                    "{dp}.let {{ if (it.value.isFinite() && it > 0.dp) it else Dp.Unspecified }}"
+                )
+            }),
+            _ => None,
+        }
+    }
+
+    /// `.width(…)`, `.widthIn(max = …)` and `.height(…)` of a container that
+    /// declares them.
     fn size_modifiers(&self, element: &Element) -> String {
         let mut modifiers = String::new();
         if let Some(width) = self.length(element, "width") {
             modifiers.push_str(&format!(".width({width})"));
+        }
+        if let Some(max_width) = self.max_width_dp(element) {
+            modifiers.push_str(&format!(".widthIn(max = {max_width})"));
         }
         if let Some(height) = self.length(element, "height") {
             modifiers.push_str(&format!(".height({height})"));
@@ -447,7 +468,7 @@ impl Generator<'_> {
 
     /// The share of the column or row it stands in that a `Column` or `Row`
     /// takes there.
-    pub(super) fn line_flex(&self, element: &Element, ctx: &Ctx) -> &'static str {
+    pub(super) fn line_flex(&self, element: &Element, ctx: &Ctx) -> String {
         let column = element.kind == "Column";
         // A column in a column (a row in a row) holding a spacer takes the
         // room its siblings leave, as on the other targets, instead of all
@@ -475,37 +496,56 @@ impl Generator<'_> {
             && self.element_fills_width(element, &mut HashSet::new());
         let keeps_row = (fills_row || (!column && spaced))
             && self.element_spaced_width(element, &mut HashSet::new());
+        let max_width = self.max_width_dp(element);
         match ctx.scope {
             Scope::Column => {
                 if fills_col || (column && spaced) {
-                    ".weight(1f)"
+                    ".weight(1f)".into()
                 } else {
-                    ""
+                    String::new()
                 }
             }
             Scope::Row => {
                 if fills_row || (!column && spaced) {
-                    match (keeps_row, fills_col) {
-                        (true, true) => ".weight(1f).bernRowKeeps().fillMaxHeight()",
-                        (true, false) => ".weight(1f).bernRowKeeps()",
-                        (false, true) => ".weight(1f).fillMaxHeight()",
-                        (false, false) => ".weight(1f)",
+                    let mut modifier = String::from(".weight(1f)");
+                    if keeps_row {
+                        modifier.push_str(".bernRowKeeps()");
                     }
+                    if let Some(max_w) = &max_width {
+                        modifier.push_str(&format!(".bernRowMaxWidth({max_w})"));
+                    }
+                    if fills_col {
+                        modifier.push_str(".fillMaxHeight()");
+                    }
+                    modifier
                 } else if fills_col {
-                    ".fillMaxHeight()"
+                    ".fillMaxHeight()".into()
                 } else {
-                    ""
+                    String::new()
                 }
             }
-            Scope::Other | Scope::Flow => match (column, fills_col, spaced, keeps_row) {
-                (false, true, true, true) => ".bernFlexible(keeps = true).fillMaxHeight()",
-                (false, true, true, false) => ".bernFlexible().fillMaxHeight()",
-                (_, true, _, _) => ".bernFlexible(row = false).fillMaxHeight()",
-                (true, false, true, _) => ".bernFlexible(row = false)",
-                (false, false, true, true) => ".bernFlexible(column = false, keeps = true)",
-                (false, false, true, false) => ".bernFlexible(column = false)",
-                _ => "",
-            },
+            Scope::Other | Scope::Flow => {
+                let mut modifier = match (column, fills_col, spaced, keeps_row) {
+                    (false, true, true, true) => {
+                        String::from(".bernFlexible(keeps = true).fillMaxHeight()")
+                    }
+                    (false, true, true, false) => String::from(".bernFlexible().fillMaxHeight()"),
+                    (_, true, _, _) => String::from(".bernFlexible(row = false).fillMaxHeight()"),
+                    (true, false, true, _) => String::from(".bernFlexible(row = false)"),
+                    (false, false, true, true) => {
+                        String::from(".bernFlexible(column = false, keeps = true)")
+                    }
+                    (false, false, true, false) => String::from(".bernFlexible(column = false)"),
+                    _ => String::new(),
+                };
+                if !column
+                    && spaced
+                    && let Some(max_w) = &max_width
+                {
+                    modifier.push_str(&format!(".bernFlexibleMaxWidth({max_w})"));
+                }
+                modifier
+            }
         }
     }
 
@@ -687,9 +727,11 @@ impl Generator<'_> {
 
     /// The share of the row or column it stands in that an element takes
     /// there, which a box around it takes in its place.
-    pub(super) fn element_flex(&self, element: &Element, ctx: &Ctx) -> &'static str {
-        match element.kind.as_str() {
-            "Column" | "Row" => self.line_flex(element, ctx),
+    pub(super) fn element_flex(&self, element: &Element, ctx: &Ctx) -> String {
+        if matches!(element.kind.as_str(), "Column" | "Row") {
+            return self.line_flex(element, ctx);
+        }
+        let flex: &'static str = match element.kind.as_str() {
             "Stack" => self.stack_flex(element, ctx),
             "Button" => {
                 let fills = element.keyword("width") == Some("fill");
@@ -796,7 +838,8 @@ impl Generator<'_> {
                 ".weight(1f)"
             }
             _ => "",
-        }
+        };
+        flex.into()
     }
 
     pub(super) fn stack(&self, out: &mut Out, element: &Element, ctx: &Ctx) {

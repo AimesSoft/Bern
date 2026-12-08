@@ -4773,3 +4773,181 @@ fn split_pane_uses_global_drag_clamped_start_and_paired_cursor() {
         "BernSplitPane must not use local-coordinate DragGesture on a moving handle"
     );
 }
+
+#[test]
+fn text_align_and_container_max_width_generate_and_typecheck() {
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!(
+        "bern-swiftui-align-maxwidth-{}",
+        std::process::id()
+    ));
+    let output = std::env::temp_dir().join(format!(
+        "bern-swiftui-align-maxwidth-out-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+
+    let protocol = r#"
+#[bern::protocol(namespace = "layout_align", version = 1)]
+pub mod layout_align {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        #[content]
+        pub text: String,
+        pub annotations: String,
+        pub lit: f64,
+        #[content]
+        pub path: String,
+        pub clock: f64,
+        pub since: f64,
+        pub cap: f64,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn refresh(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use layout_align_protocol::layout_align;
+
+#[component]
+pub fn app(app: layout_align::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Layout" }, initial: open) {
+                Column(max_width: 600, align: center) {
+                    Text(content: tr! { "en" => "Default" })
+                    Text(content: tr! { "en" => "Leading" }, align: leading)
+                    Text(content: tr! { "en" => "Centered" }, align: center)
+                    Text(content: tr! { "en" => "Trailing" }, align: trailing)
+                    Text(content: app.text, markdown: true, align: center)
+                    Text(content: app.text, lit: app.lit, lit_path: app.path, lit_clock: app.clock, lit_since: app.since, align: center)
+                    Text(content: app.text, mark: accent, align: trailing)
+                    Text(content: app.text, ruby: app.annotations, align: center)
+                    Column(max_width: 0) {
+                        Text(content: tr! { "en" => "Unbounded" })
+                    }
+                    Column(max_width: app.cap, align: trailing) {
+                        Text(content: tr! { "en" => "Dynamic cap" })
+                    }
+                    Row(max_width: 320, align: top) {
+                        Text(content: tr! { "en" => "Capped row" })
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("layout-align-protocol", protocol),
+        ("layout-align-ui", ui),
+        ("layout-align-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"layout_align\"\nbundle_id = \"dev.bern.layoutalign\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Layout\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"layout-align-protocol\"\nsource = \"layout-align-protocol/src/lib.rs\"\n[engine]\npackage = \"layout-align-core\"\ntype = \"layout_align_core::Engine\"\n[ui]\npackage = \"layout-align-ui\"\nsources = [\"layout-align-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\n",
+    )
+    .unwrap();
+
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let target = config.targets[0].clone();
+    let problems = SwiftUiMacos.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
+    for file in &files {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &file.contents).unwrap();
+    }
+    let sources = output.join("Sources");
+    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    for expected in [
+        ".multilineTextAlignment(.leading)",
+        ".multilineTextAlignment(.center)",
+        ".multilineTextAlignment(.trailing)",
+        ", align: .center) {",
+        ".bernMaxWidth(600.0)",
+        ".frame(maxWidth: .infinity, alignment: .center)",
+        ".bernMaxWidth(Double(bernEngine.cap))",
+        ".bernMaxWidth(320.0)",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "missing `{expected}`:\n{generated}"
+        );
+    }
+    assert!(
+        !generated.contains("maxWidth: 0.0"),
+        "non-positive constant max_width must remain unbounded:\n{generated}"
+    );
+    // Count: 7 Text elements specify `align`, while Default / Unbounded / Dynamic cap / Capped row do not.
+    assert_eq!(
+        generated.matches(".multilineTextAlignment(").count(),
+        7,
+        "only Texts with explicit align should emit multilineTextAlignment:\n{generated}"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("xcrun");
+        cmd.args([
+            "swiftc",
+            "-typecheck",
+            "-swift-version",
+            "6",
+            "-parse-as-library",
+        ])
+        .arg("-target")
+        .arg(format!("arm64-apple-macos{MINIMUM_MACOS}"))
+        .arg("-module-cache-path")
+        .arg(cache::module_cache(&root))
+        .arg("-import-objc-header")
+        .arg(sources.join("bern.h"))
+        .arg(sources.join("BernRuntime.swift"))
+        .arg(sources.join("BernMedia.swift"))
+        .arg(sources.join("BernStyle.swift"))
+        .arg(sources.join("BernAppKit.swift"))
+        .arg(sources.join("BernGenerated.swift"));
+        let result = cmd.output().unwrap();
+        assert!(
+            result.status.success(),
+            "swiftc rejected generated align/max_width code:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+}

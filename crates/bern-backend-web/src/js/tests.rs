@@ -2165,3 +2165,90 @@ fn save_action_preserves_full_url_for_text_and_media_source_fields() {
         "MediaSource save field must continue wrapping url in an object:\n{code}"
     );
 }
+
+#[test]
+fn text_align_and_container_max_width_generate_expected_web_calls() {
+    let app = app();
+    let text_lit = |value: &str| dynamic_text(literal_expr(Value::Text(value.into()), Type::Text));
+
+    let mut plain = element("Text");
+    plain.props.insert("content".into(), text_lit("Default"));
+
+    let mut centered = element("Text");
+    centered
+        .props
+        .insert("content".into(), text_lit("Centered"));
+    centered.props.insert("align".into(), keyword("center"));
+
+    let mut trailing_marked = element("Text");
+    trailing_marked
+        .props
+        .insert("content".into(), text_lit("Marked"));
+    trailing_marked
+        .props
+        .insert("align".into(), keyword("trailing"));
+    trailing_marked
+        .props
+        .insert("mark".into(), keyword("accent"));
+
+    let mut column = element("Column");
+    column
+        .props
+        .insert("max_width".into(), Prop::Number { value: 480.0 });
+    column.children = vec![
+        Node::Element(plain),
+        Node::Element(centered),
+        Node::Element(trailing_marked),
+    ];
+
+    let mut row = element("Row");
+    row.props
+        .insert("max_width".into(), Prop::Number { value: 320.0 });
+
+    let mut plain_col = element("Column");
+    plain_col
+        .props
+        .insert("gap".into(), Prop::Number { value: 8.0 });
+
+    let mut out = Out::default();
+    Generator::new(&app).nodes(
+        &mut out,
+        &[
+            Node::Element(column),
+            Node::Element(row),
+            Node::Element(plain_col),
+        ],
+    );
+    let code = out.finish();
+
+    assert!(
+        code.contains("B.Text(p, ctx, { content: () => \"Default\" });"),
+        "omitting align must keep default Text output unchanged:\n{code}"
+    );
+    assert!(
+        code.contains("B.Text(p, ctx, { content: () => \"Centered\", align: \"center\" });"),
+        "Text(align: center) must pass align prop:\n{code}"
+    );
+    assert!(
+        code.contains("F.MarkedText(p, ctx, { content: () => \"Marked\", mark: \"accent\", align: \"trailing\" });"),
+        "MarkedText must forward align prop:\n{code}"
+    );
+    assert!(
+        code.contains("F.bindLength(p, \"maxWidth\", 480, null);"),
+        "Column(max_width:) must bind maxWidth:\n{code}"
+    );
+    assert!(
+        code.contains("F.bindLength(p, \"maxWidth\", 320, null);"),
+        "Row(max_width:) must bind maxWidth:\n{code}"
+    );
+    assert_eq!(
+        code.matches("\"maxWidth\"").count(),
+        2,
+        "Column without max_width must not bind maxWidth:\n{code}"
+    );
+
+    let css = include_str!("../../templates/bern.css");
+    assert!(css.contains(".bern-text-align-leading {\n  text-align: start;\n}"));
+    assert!(css.contains(".bern-text-align-center {\n  text-align: center;\n}"));
+    assert!(css.contains(".bern-text-align-trailing {\n  text-align: end;\n}"));
+}

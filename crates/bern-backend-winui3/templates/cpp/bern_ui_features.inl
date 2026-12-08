@@ -886,6 +886,7 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
         relayout();
     });
     BindLen(ctx, props.width, props.animate, [panel](double v) { panel.Width((std::max)(0.0, v)); });
+    BindLen(ctx, props.maxWidth, props.animate, [panel](double v) { panel.MaxWidth(v > 0.0 ? v : std::numeric_limits<double>::infinity()); });
     BindLen(ctx, props.height, props.animate, [panel](double v) { panel.Height((std::max)(0.0, v)); });
 
     auto rowsCtx = each.stagger ? Staggered(ctx, *each.stagger) : ctx;

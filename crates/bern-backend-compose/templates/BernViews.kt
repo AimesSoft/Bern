@@ -2975,7 +2975,8 @@ fun BernRubyText(
             if (it.color != Color.Unspecified) it.color else LocalContentColor.current)
     }
     val small = resolved.copy(fontSize = resolved.fontSize * 0.5f,
-        lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified, letterSpacing = 0.sp)
+        lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified, letterSpacing = 0.sp,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Unspecified)
     val path = litPath?.invoke() ?: ""
     val clock = litClock?.invoke() ?: 0.0
     val since = litSince?.invoke() ?: 0.0
@@ -3089,7 +3090,7 @@ fun BernRubyText(
         val body = measurer.measure(androidx.compose.ui.text.AnnotatedString(text), resolved,
             maxLines = lines ?: Int.MAX_VALUE,
             overflow = if (lines != null) androidx.compose.ui.text.style.TextOverflow.Ellipsis else androidx.compose.ui.text.style.TextOverflow.Clip,
-            constraints = androidx.compose.ui.unit.Constraints(maxWidth = constraints.maxWidth))
+            constraints = androidx.compose.ui.unit.Constraints(minWidth = constraints.minWidth, maxWidth = constraints.maxWidth))
         geometry[0] = body
         reserve = measurer.measure(androidx.compose.ui.text.AnnotatedString("M"), small).size.height.toFloat() + 1.dp.toPx()
         readings.clear()

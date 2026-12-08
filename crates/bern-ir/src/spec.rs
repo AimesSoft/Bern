@@ -698,6 +698,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             opt("padding_x", PropKind::Length),
             opt("padding_y", PropKind::Length),
             opt("width", PropKind::Length),
+            opt("max_width", PropKind::Length),
             opt("height", PropKind::Length),
             opt(
                 "align",
@@ -706,7 +707,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             opt("variant", PropKind::StyleVariant),
         ],
         Children::Any,
-        "Vertical arrangement; a `style!` variant may set its lengths per platform",
+        "Vertical arrangement; `max_width` caps its width without fixing a minimum; a `style!` variant may set its lengths per platform",
     ),
     spec(
         "Row",
@@ -716,6 +717,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             opt("padding_x", PropKind::Length),
             opt("padding_y", PropKind::Length),
             opt("width", PropKind::Length),
+            opt("max_width", PropKind::Length),
             opt("height", PropKind::Length),
             opt(
                 "align",
@@ -724,7 +726,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             opt("variant", PropKind::StyleVariant),
         ],
         Children::Any,
-        "Horizontal arrangement; `align: baseline` lines the texts up on the baseline of their first line; a `style!` variant may set its lengths per platform",
+        "Horizontal arrangement; `max_width` caps its width without fixing a minimum; `align: baseline` lines the texts up on the baseline of their first line; a `style!` variant may set its lengths per platform",
     ),
     spec(
         "Accordion",
@@ -1499,9 +1501,13 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             opt("selectable", PropKind::Flag),
             opt("effect", PropKind::TextValue),
             opt("font_family", PropKind::TextValue),
+            opt(
+                "align",
+                PropKind::Keyword(&["leading", "center", "trailing"]),
+            ),
         ],
         Children::None,
-        "Text with a semantic style; `font_family` overrides the font family (`\"\"` inherits the window default or platform default); `selectable: true` lets the user select and copy the text; `effect` adds a visual text treatment (`\"\"`/`\"none\"`, `\"shadow\"` soft drop shadow, or `\"outline\"` 8-direction 1px contrasting stroke); `ruby` is a JSON array of [start, end, reading] ranges above the unchanged content, using half-open Unicode scalar positions; empty or [] has no annotations; `lit` keeps that much of it in its color and fades the rest, or none of it when below zero, and `lit_path` with `lit_clock` and `lit_since` has the front end move that place by itself; for words sung one by one; `color` draws it in the accent or a status color (`status.success`, `status.warning`, `status.error`); `bold` sets it bold while it holds, changing with `animate`; `mark` draws a band of the color under each line; `lines` shows at most that many lines, ending the last with an ellipsis; `line_height` sets the height of each line, the extra split above and below it as in CSS; with `markdown` the content's inline Markdown — `**strong**`, `*emphasis*`, `` `code` ``, `~~struck~~` and `[links](address)`, a backslash taking the next mark literally — shows as the platform styles it",
+        "Text with a semantic style; `align` sets horizontal line alignment (`leading`, `center`, or `trailing`); `font_family` overrides the font family (`\"\"` inherits the window default or platform default); `selectable: true` lets the user select and copy the text; `effect` adds a visual text treatment (`\"\"`/`\"none\"`, `\"shadow\"` soft drop shadow, or `\"outline\"` 8-direction 1px contrasting stroke); `ruby` is a JSON array of [start, end, reading] ranges above the unchanged content, using half-open Unicode scalar positions; empty or [] has no annotations; `lit` keeps that much of it in its color and fades the rest, or none of it when below zero, and `lit_path` with `lit_clock` and `lit_since` has the front end move that place by itself; for words sung one by one; `color` draws it in the accent or a status color (`status.success`, `status.warning`, `status.error`); `bold` sets it bold while it holds, changing with `animate`; `mark` draws a band of the color under each line; `lines` shows at most that many lines, ending the last with an ellipsis; `line_height` sets the height of each line, the extra split above and below it as in CSS; with `markdown` the content's inline Markdown — `**strong**`, `*emphasis*`, `` `code` ``, `~~struck~~` and `[links](address)`, a backslash taking the next mark literally — shows as the platform styles it",
     ),
     spec(
         "Canvas",
@@ -2730,6 +2736,18 @@ pub fn check_shape(shape: &ElementShape<'_>) -> Vec<ShapeError> {
             ),
         });
     }
+    if matches!(spec.name, "Column" | "Row")
+        && shape.props.contains(&"width")
+        && shape.props.contains(&"max_width")
+    {
+        errors.push(ShapeError {
+            prop: Some("max_width".into()),
+            message: format!(
+                "`max_width` caps a flexible `{}`; omit it when `width` is fixed",
+                spec.name
+            ),
+        });
+    }
     if spec.name == "Skeleton" {
         if shape.props.contains(&"width") && shape.props.contains(&"fraction") {
             errors.push(ShapeError {
@@ -3348,5 +3366,41 @@ mod icon_decoration_tests {
                     && error.message.contains("track: true")),
             "expected track+distance conflict error, got: {errors:?}"
         );
+    }
+
+    #[test]
+    fn text_align_and_container_max_width_rules() {
+        for kind in ["Column", "Row"] {
+            let mut shape = ElementShape {
+                name: kind,
+                props: vec!["max_width"],
+                keywords: Vec::new(),
+                has_template: false,
+                children: Some(Vec::new()),
+                has_action: false,
+                parent: None,
+                is_root: false,
+            };
+            assert!(check_shape(&shape).is_empty());
+            shape.props.push("width");
+            let errors = check_shape(&shape);
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.prop.as_deref() == Some("max_width")),
+                "expected width+max_width conflict error for {kind}, got: {errors:?}"
+            );
+        }
+        let text = ElementShape {
+            name: "Text",
+            props: vec!["content", "align"],
+            keywords: vec![("align", "center")],
+            has_template: false,
+            children: None,
+            has_action: false,
+            parent: None,
+            is_root: false,
+        };
+        assert!(check_shape(&text).is_empty());
     }
 }

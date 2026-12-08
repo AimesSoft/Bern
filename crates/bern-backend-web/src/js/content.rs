@@ -49,6 +49,7 @@ impl Generator<'_> {
                 ),
                 ("effect", self.value_prop(element, "effect")),
                 ("fontFamily", self.value_prop(element, "font_family")),
+                ("align", Self::keyword(element, "align")),
             ])
         ));
     }

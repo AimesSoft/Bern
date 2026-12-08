@@ -1125,7 +1125,9 @@ mod sized {
     use super::*;
 
     #[derive(Default)]
-    pub struct Sized;
+    pub struct Sized {
+        pub max_width: Cell<Option<i32>>,
+    }
 
     #[glib::object_subclass]
     impl ObjectSubclass for Sized {
@@ -1156,9 +1158,23 @@ mod sized {
         }
 
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let max_w = self.max_width.get().filter(|&w| w > 0);
+            let child_for_size = match (orientation, max_w) {
+                (gtk::Orientation::Vertical, Some(max_w)) if for_size > 0 => for_size.min(max_w),
+                _ => for_size,
+            };
             let measured = match self.obj().first_child() {
-                Some(child) if child.should_layout() => child.measure(orientation, for_size),
+                Some(child) if child.should_layout() => child.measure(orientation, child_for_size),
                 _ => (0, 0, -1, -1),
+            };
+            let measured = match (orientation, max_w) {
+                (gtk::Orientation::Horizontal, Some(max_w)) => (
+                    measured.0,
+                    measured.1.min(max_w).max(measured.0),
+                    measured.2,
+                    measured.3,
+                ),
+                _ => measured,
             };
             declared(self.obj().upcast_ref(), orientation, measured)
         }
@@ -1174,15 +1190,44 @@ mod sized {
             if let Some(child) = self.obj().first_child()
                 && child.should_layout()
             {
-                child.allocate(width, height, baseline, None);
+                let child_width = match self.max_width.get() {
+                    Some(max_w) if max_w > 0 => {
+                        let min_w = child.measure(gtk::Orientation::Horizontal, -1).0;
+                        width.min(max_w.max(min_w))
+                    }
+                    _ => width,
+                };
+                let transform = if child_width < width {
+                    self.obj().parent().and_then(|parent| {
+                        let vertical = parent
+                            .downcast_ref::<gtk::Box>()
+                            .is_some_and(|b| b.orientation() == gtk::Orientation::Vertical)
+                            || parent
+                                .downcast_ref::<ReflowBox>()
+                                .is_some_and(|r| !r.horizontal());
+                        if !vertical {
+                            return None;
+                        }
+                        if parent.has_css_class("bern-cross-center") {
+                            translate(((width - child_width) as f32) * 0.5, 0.0)
+                        } else if parent.has_css_class("bern-cross-end") {
+                            translate((width - child_width) as f32, 0.0)
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                };
+                child.allocate(child_width, height, baseline, transform);
             }
         }
     }
 }
 
 glib::wrapper! {
-    /// One child at a declared width or height: what it asks for is that
-    /// side, not only the least it takes, whatever the child would like.
+    /// One child at a declared width, max width or height: what it asks for is
+    /// that side, not only the least it takes, whatever the child would like.
     pub struct Sized(ObjectSubclass<sized::Sized>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
@@ -1193,6 +1238,15 @@ impl Sized {
         let sized: Self = glib::Object::new();
         child.as_ref().set_parent(&sized);
         sized
+    }
+
+    /// Cap the horizontal width to `max_width` without setting a minimum width.
+    /// Values `<= 0` or `None` leave width uncapped.
+    pub fn set_max_width(&self, max_width: Option<i32>) {
+        let normalized = max_width.filter(|&w| w > 0);
+        if self.imp().max_width.replace(normalized) != normalized {
+            self.queue_resize();
+        }
     }
 }
 

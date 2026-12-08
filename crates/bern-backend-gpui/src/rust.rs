@@ -80,6 +80,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "padding_x",
             "padding_y",
             "width",
+            "max_width",
             "height",
             "align",
             "variant",
@@ -93,6 +94,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "padding_x",
             "padding_y",
             "width",
+            "max_width",
             "height",
             "align",
             "variant",
@@ -165,6 +167,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "selectable",
             "effect",
             "font_family",
+            "align",
             "lit",
             "lit_path",
             "lit_clock",
@@ -2622,8 +2625,13 @@ pub fn app() -> b::AppDef {{
                 // Realized by its enclosing container (`wrap_inspector`).
             }
             Node::Element(element) => {
+                let row_axis = if matches!(axis, Axis::Row) {
+                    ".in_row()"
+                } else {
+                    ""
+                };
                 let ctx = format!(
-                    "&c.grown({}){}",
+                    "&c.grown({}){row_axis}{}",
                     self.element_greed(element, axis)
                         .grow(axis, self.keeps(node, axis)),
                     self.corners_of(node)
@@ -2678,8 +2686,13 @@ pub fn app() -> b::AppDef {{
                 } else {
                     "c"
                 };
+                let row_axis = if matches!(axis, Axis::Row) {
+                    ".in_row()"
+                } else {
+                    ""
+                };
                 let call = format!(
-                    "{prefix}_{}(&c.child({}, {}, vec![{}]).grown({}){})",
+                    "{prefix}_{}(&c.child({}, {}, vec![{}]).grown({}){row_axis}{})",
                     component.name,
                     string(&component.name),
                     string(&site),
@@ -3677,7 +3690,7 @@ pub fn app() -> b::AppDef {{
                 self.children(&element.children, Axis::Row),
             ),
             "Text" => format!(
-                "b::text(c, {}, b::TextProps {{ style: b::TextStyle::{}, emphasis: b::Emphasis::{}, lines: {}, size: {}, color: {}, line_height: {}, markdown: {}, mark: {}, bold: {}, ruby: {}, selectable: {}, lit: {}, lit_path: {}, lit_clock: {}, lit_since: {}, effect: {}, font_family: {} }})",
+                "b::text(c, {}, b::TextProps {{ style: b::TextStyle::{}, emphasis: b::Emphasis::{}, lines: {}, size: {}, color: {}, line_height: {}, markdown: {}, mark: {}, bold: {}, ruby: {}, selectable: {}, lit: {}, lit_path: {}, lit_clock: {}, lit_since: {}, effect: {}, font_family: {}, align: {} }})",
                 text("content"),
                 pascal(element.keyword("style").unwrap_or("body")),
                 pascal(element.keyword("emphasis").unwrap_or("primary")),
@@ -3729,6 +3742,16 @@ pub fn app() -> b::AppDef {{
                     .expr("font_family")
                     .map(|expr| format!("Some(rt::plain(&{}))", self.expr(expr, at)))
                     .unwrap_or_else(|| "None".into()),
+                match element.keyword("align") {
+                    Some("leading") => "Some(b::gpui::TextAlign::Left)",
+                    Some("center") => "Some(b::gpui::TextAlign::Center)",
+                    Some("trailing") => "Some(b::gpui::TextAlign::Right)",
+                    Some(other) => {
+                        self.unsupported(format!("`Text(align: {other})`"), at);
+                        "None"
+                    }
+                    None => "None",
+                },
             ),
             "Label" => format!(
                 "b::label(c, {}, {}, b::TextStyle::{}, {}, {}, {})",
@@ -4732,8 +4755,13 @@ pub fn app() -> b::AppDef {{
                             (None, None, Some(to)) => format!("b::Placement::Span(0.0, {to})"),
                             _ => "b::Placement::At(0.0)".into(),
                         };
+                        let row_axis = if matches!(axis, Axis::Row) {
+                            ".in_row()"
+                        } else {
+                            ""
+                        };
                         let ctx = format!(
-                            "&c.grown({})",
+                            "&c.grown({}){row_axis}",
                             self.element_greed(child, axis).grow(axis, false)
                         );
                         if let Some(code) = self.element(child, &ctx) {
@@ -5549,12 +5577,13 @@ pub fn app() -> b::AppDef {{
         // `style!` lengths for this platform are already written in place
         // of the element's own (`bern_target_api::style::for_platforms`).
         format!(
-            "b::Flex {{ gap: {}, pad: b::Pad {{ all: {}, x: {}, y: {} }}, width: {}, height: {}, align: b::Align::{align} }}",
+            "b::Flex {{ gap: {}, pad: b::Pad {{ all: {}, x: {}, y: {} }}, width: {}, max_width: {}, height: {}, align: b::Align::{align} }}",
             self.number(element, "gap", 0.0),
             self.number(element, "padding", 0.0),
             self.optional_length(element, "padding_x"),
             self.optional_length(element, "padding_y"),
             self.length(element, "width"),
+            self.optional_length(element, "max_width"),
             self.length(element, "height"),
         )
     }
@@ -6095,7 +6124,106 @@ fn pascal(keyword: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::pascal;
+    use super::{Generator, pascal};
+    use bern_ir::{
+        AppInfo, Application, Element, Expr, ExprKind, Languages, Prop, SourceLocation, Text,
+        Theme, ThemeMode, WindowCatalog,
+    };
+    use bern_protocol::{LocalizedText, ProtocolDescriptor, Type, TypeTable, Value};
+    use std::collections::BTreeMap;
+
+    fn test_app() -> Application {
+        Application {
+            ir_version: bern_ir::IR_VERSION,
+            app: AppInfo {
+                id: "test".into(),
+                bundle_id: "test.app".into(),
+                name: LocalizedText::default(),
+                version: "1".into(),
+                icon: None,
+                platform_icons: BTreeMap::new(),
+                dark_icon: None,
+                dark_platform_icons: BTreeMap::new(),
+                alternate_icons: BTreeMap::new(),
+                publisher: None,
+                files_folder: false,
+                cleartext_http: false,
+                background_audio: false,
+                overlays: false,
+                photos: false,
+                local_network: false,
+                opens: Vec::new(),
+            },
+            languages: Languages {
+                supported: vec!["en".into()],
+                default: "en".into(),
+                strict: true,
+            },
+            theme: Theme {
+                mode: ThemeMode::System,
+                brand_seed: None,
+            },
+            protocol: ProtocolDescriptor {
+                descriptor_version: 1,
+                namespace: "test".into(),
+                version: 1,
+                types: TypeTable::default(),
+                state: vec![],
+                commands: vec![],
+                events: vec![],
+                modules: vec![],
+            },
+            types: TypeTable::default(),
+            sessions: vec![],
+            windows: WindowCatalog {
+                handle: "Windows".into(),
+                primary: "main".into(),
+                windows: vec![],
+                accent: None,
+                palette: None,
+                appearance: None,
+                icon: None,
+                font_family: None,
+                menu_bar: None,
+                status_item: None,
+            },
+            players: vec![],
+            components: vec![],
+            texts: vec![],
+            resources: vec![],
+            layouts: None,
+            contracts: vec![],
+            style: Default::default(),
+            native_files: vec![],
+        }
+    }
+
+    fn test_element(kind: &str) -> Element {
+        Element {
+            kind: kind.into(),
+            id: Some(kind.to_lowercase()),
+            path: kind.into(),
+            props: BTreeMap::new(),
+            template: None,
+            children: vec![],
+            action: None,
+            source: SourceLocation::default(),
+            skeleton: None,
+        }
+    }
+
+    fn text_prop(value: &str) -> Prop {
+        Prop::Text {
+            text: Text::Dynamic {
+                expr: Expr {
+                    ty: Type::Text,
+                    kind: ExprKind::Literal {
+                        value: Value::Text(value.into()),
+                    },
+                },
+            },
+        }
+    }
 
     #[test]
     fn text_supports_the_ruby_metadata_property() {
@@ -6104,6 +6232,55 @@ mod tests {
             .find(|(name, _)| *name == "Text")
             .unwrap();
         assert!(props.contains(&"ruby"));
+        assert!(props.contains(&"align"));
+    }
+
+    #[test]
+    fn column_and_row_support_max_width_and_text_emits_align() {
+        for container in ["Column", "Row"] {
+            let (_, props) = super::COMPONENTS
+                .iter()
+                .find(|(name, _)| *name == container)
+                .unwrap();
+            assert!(props.contains(&"max_width"));
+        }
+
+        let app = test_app();
+        let generator = Generator::new(&app, "macos");
+
+        let mut plain_text = test_element("Text");
+        plain_text
+            .props
+            .insert("content".into(), text_prop("Hello"));
+        let plain_code = generator.element(&plain_text, "c").unwrap();
+        assert!(plain_code.contains("align: None"), "{plain_code}");
+
+        for (keyword, expected) in [
+            ("leading", "align: Some(b::gpui::TextAlign::Left)"),
+            ("center", "align: Some(b::gpui::TextAlign::Center)"),
+            ("trailing", "align: Some(b::gpui::TextAlign::Right)"),
+        ] {
+            let mut aligned = test_element("Text");
+            aligned.props.insert("content".into(), text_prop("Hello"));
+            aligned.props.insert(
+                "align".into(),
+                Prop::Keyword {
+                    value: keyword.into(),
+                },
+            );
+            let code = generator.element(&aligned, "c").unwrap();
+            assert!(code.contains(expected), "{code}");
+        }
+
+        let mut col = test_element("Column");
+        col.props
+            .insert("max_width".into(), Prop::Number { value: 480.0 });
+        let col_code = generator.flex(&col);
+        assert!(col_code.contains("max_width: Some(480.0)"), "{col_code}");
+
+        let plain_row = test_element("Row");
+        let row_code = generator.flex(&plain_row);
+        assert!(row_code.contains("max_width: None"), "{row_code}");
     }
 
     #[test]

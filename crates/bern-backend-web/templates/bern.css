@@ -903,6 +903,18 @@ button:disabled {
   margin: 0;
 }
 
+.bern-text-align-leading {
+  text-align: start;
+}
+
+.bern-text-align-center {
+  text-align: center;
+}
+
+.bern-text-align-trailing {
+  text-align: end;
+}
+
 .bern-text-effect-shadow {
   text-shadow:
     0 1px 2px color-mix(in srgb, var(--bern-surface-canvas) 65%, transparent),

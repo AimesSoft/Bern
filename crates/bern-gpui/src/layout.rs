@@ -193,8 +193,45 @@ pub struct Flex {
     pub gap: f32,
     pub pad: Pad,
     pub width: Len,
+    pub max_width: Option<f32>,
     pub height: Len,
     pub align: Align,
+}
+
+fn valid_max_width(max_width: Option<f32>) -> Option<f32> {
+    max_width.filter(|width| width.is_finite() && *width > 0.0)
+}
+
+fn apply_grow_and_max_width(c: &Ctx, props: Flex, inner: Div) -> El {
+    let Some(max_w) = valid_max_width(props.max_width) else {
+        return c.faded(c.grow().apply(inner)).into_any_element();
+    };
+    let grow = c.grow();
+    let horizontal_flex = grow.width || (grow.flex && c.is_in_row());
+    if horizontal_flex {
+        return c
+            .faded(grow.apply(inner))
+            .max_w(px(max_w))
+            .into_any_element();
+    }
+    // Without horizontal `w_full` or row `flex_1`, GPUI only stores a single
+    // `max_w` per box. Keep `max_w(100%)` and vertical `grow` on an outer
+    // flex wrapper so narrow parents still shrink and wrap text (including
+    // columns holding vertical `Spacer`s), while the inner box caps width
+    // at `max_w`.
+    let inner = if grow.flex || grow.height {
+        inner.max_w(px(max_w)).flex_1().min_h(px(0.0))
+    } else {
+        inner.max_w(px(max_w))
+    };
+    let outer = c.faded(grow.apply(
+        div()
+            .flex()
+            .flex_col()
+            .min_w(px(0.0))
+            .max_w(gpui::relative(1.0)),
+    ));
+    outer.child(inner).into_any_element()
 }
 
 fn sized(element: Div, width: Len, height: Len) -> Div {
@@ -288,18 +325,17 @@ fn flex(c: &Ctx, props: Flex, children: Vec<El>) -> Div {
         _ => element.items_start(),
     };
     let element = padded(element, props.pad);
-    let element = c.faded(c.grow().apply(element));
     sized(element, props.width, props.height).children(children)
 }
 
 /// `Column`: children top to bottom.
 pub fn column(c: &Ctx, props: Flex, children: Vec<El>) -> El {
-    flex(c, props, children).flex_col().into_any_element()
+    apply_grow_and_max_width(c, props, flex(c, props, children).flex_col())
 }
 
 /// `Row`: children from the leading edge.
 pub fn row(c: &Ctx, props: Flex, children: Vec<El>) -> El {
-    flex(c, props, children).flex_row().into_any_element()
+    apply_grow_and_max_width(c, props, flex(c, props, children).flex_row())
 }
 
 /// `Flow`: children from the leading edge, or from `align`, wrapping onto
@@ -316,6 +352,7 @@ pub fn flow(c: &Ctx, props: Flex, children: Vec<El>) -> El {
     )
     .flex_row()
     .flex_wrap();
+    let element = c.faded(c.grow().apply(element));
     match line {
         Align::Center => element.justify_center(),
         Align::End => element.justify_end(),
@@ -1046,8 +1083,7 @@ pub fn lazy_row(
         element
     };
     let element = padded(element, props.pad);
-    let element = c.faded(c.grow().apply(element));
-    sized(element, props.width, props.height).into_any_element()
+    apply_grow_and_max_width(c, props, sized(element, props.width, props.height))
 }
 
 /// A `Grid` whose items are one `ForEach`: in a scroll view it builds only
@@ -1404,5 +1440,16 @@ mod tests {
         assert!(!record_extent(&mut map, "g".into(), 639.6));
         assert!(record_extent(&mut map, "g".into(), 641.0));
         assert_eq!(map.get("g"), Some(&641.0));
+    }
+
+    #[test]
+    fn valid_max_width_only_accepts_finite_positive_lengths() {
+        assert_eq!(Flex::default().max_width, None);
+        assert_eq!(valid_max_width(None), None);
+        assert_eq!(valid_max_width(Some(0.0)), None);
+        assert_eq!(valid_max_width(Some(-12.0)), None);
+        assert_eq!(valid_max_width(Some(f32::NAN)), None);
+        assert_eq!(valid_max_width(Some(f32::INFINITY)), None);
+        assert_eq!(valid_max_width(Some(480.0)), Some(480.0));
     }
 }

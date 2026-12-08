@@ -296,6 +296,8 @@ struct Inner {
     /// How the element built with this context takes its container's
     /// space.
     grow: Grow,
+    /// Whether `grow.flex` runs horizontally along a parent `Row`.
+    in_row: bool,
     /// The radius of each corner of its box (top-left, top-right,
     /// bottom-right, bottom-left) where it lies on a rounded corner of a
     /// container: what it paints there is rounded too, as GPUI clips only to
@@ -394,6 +396,7 @@ impl Ctx {
             scroller: None,
             under_bars: false,
             grow: Grow::NONE,
+            in_row: false,
             round: [0.0; 4],
             inner: [0.0; 4],
             modal: false,
@@ -742,13 +745,27 @@ impl Ctx {
     }
 
     pub fn grown(&self, grow: Grow) -> Self {
-        if self.0.grow == grow && self.0.fade.is_none() && !self.0.blur_own {
+        if self.0.grow == grow && !self.0.in_row && self.0.fade.is_none() && !self.0.blur_own {
             return self.clone();
         }
         self.with(|inner| {
             inner.grow = grow;
+            inner.in_row = false;
             inner.blur_own = false;
         })
+    }
+
+    pub fn in_row(&self) -> Self {
+        if self.0.in_row {
+            return self.clone();
+        }
+        self.with(|inner| {
+            inner.in_row = true;
+        })
+    }
+
+    pub(crate) fn is_in_row(&self) -> bool {
+        self.0.in_row
     }
 
     /// The context of an element blurred with `radius` points (`blur`),

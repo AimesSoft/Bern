@@ -1840,8 +1840,11 @@ export function bindRubyText(node, content, ruby, markdown = false) {
   });
 }
 
-export function Text(p, ctx, { content, ruby, style, emphasis, color, fontSize, lines, lineHeight, markdown, bold, animate, selectable, effect: textEffect, fontFamily }) {
-  const node = el("p", { class: `bern-text bern-${STYLE_CLASS[style] ?? "body"} bern-emphasis-${emphasis ?? "primary"}${selectable ? " bern-selectable" : ""}` });
+export function Text(p, ctx, { content, ruby, style, emphasis, color, fontSize, lines, lineHeight, markdown, bold, animate, selectable, effect: textEffect, fontFamily, align }) {
+  const alignClass = align === "leading" || align === "center" || align === "trailing"
+    ? ` bern-text-align-${align}`
+    : "";
+  const node = el("p", { class: `bern-text bern-${STYLE_CLASS[style] ?? "body"} bern-emphasis-${emphasis ?? "primary"}${selectable ? " bern-selectable" : ""}${alignClass}` });
   textColor(node, color);
   bindRubyText(node, content, ruby, markdown);
   // With `animate`, a bound size springs and the weight eases to bold.
@@ -3208,7 +3211,12 @@ function readValue(value) {
 function length(node, property, value) {
   if (value === undefined) return;
   effect(() => {
-    const px = `${Math.max(0, Number(readValue(value)) || 0)}px`;
+    const n = Number(readValue(value)) || 0;
+    if (property === "maxWidth") {
+      node.style.maxWidth = Number.isFinite(n) && n > 0 ? `${n}px` : "";
+      return;
+    }
+    const px = `${Math.max(0, n)}px`;
     node.style[property] = px;
     // Children read their container's gap, as a toolbar group does to
     // keep its spacing from the next group.
@@ -3398,11 +3406,12 @@ export function FocusRegion(p, ctx, children) {
   }
 }
 
-export function Stack(p, ctx, { axis, gap, padding, paddingX, paddingY, align }, children) {
+export function Stack(p, ctx, { axis, gap, padding, paddingX, paddingY, align, maxWidth }, children) {
   const node = el("div", {
     class: `bern-stack bern-${axis === "column" ? "vstack" : "hstack"} bern-align-${align ?? (axis === "column" ? "leading" : "center")}`,
   });
   length(node, "gap", gap);
+  length(node, "maxWidth", maxWidth);
   paddingOf(node, { padding, paddingX, paddingY });
   children(node, { ...ctx, inGroup: false });
   trackLayout(node, axis === "column" ? "column" : "row");

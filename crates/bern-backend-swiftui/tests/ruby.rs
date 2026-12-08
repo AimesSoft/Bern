@@ -77,6 +77,7 @@ pub fn app(app: ruby::Client, windows: AppWindows) -> impl View {
                     Text(content: app.text, ruby: app.annotations, lit: app.lit,
                          lit_path: app.path, lit_clock: app.clock, lit_since: app.since)
                     Text(content: app.text, ruby: app.annotations, lit: app.lit)
+                    Text(content: app.text, ruby: app.annotations, align: center)
                 }
             }
         }
@@ -166,6 +167,8 @@ fn assert_generated(output: &Path, sources: &str) {
         "SwiftUI.Text(verbatim: BernText.text(bernEngine.text))",
         "BernLitText(text: BernText.text(bernEngine.text)",
         "bernLit(BernText.text(bernEngine.text), Double(bernEngine.lit))",
+        ", align: .center) {",
+        ".multilineTextAlignment(.center)",
     ] {
         assert!(
             generated.contains(expected),
@@ -475,6 +478,49 @@ private extension BernRubyText {
         }
         let route = BernLitRoute("0 0 2 4")
         precondition(route.place(at: 1) == 2)
+        // Horizontal alignment shifts base glyphs, readings, marks and lit highlight clips.
+        let alignText = "東京"
+        let alignSpans = BernRubySpan.parse(#"[[0,2,"とうきょう"]]"#, text: alignText)
+        let boxWidth: CGFloat = 240
+        let leadingDraw = BernRubyDocument(text: alignText, spans: alignSpans, font: font, lineHeight: nil, limit: nil, align: .leading)
+            .layout(width: boxWidth, color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        let centerDraw = BernRubyDocument(text: alignText, spans: alignSpans, font: font, lineHeight: nil, limit: nil, align: .center)
+            .layout(width: boxWidth, color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        let trailingDraw = BernRubyDocument(text: alignText, spans: alignSpans, font: font, lineHeight: nil, limit: nil, align: .trailing)
+            .layout(width: boxWidth, color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        precondition(leadingDraw.rows[0].xOffset == 0)
+        precondition(abs(centerDraw.rows[0].xOffset - (boxWidth - centerDraw.rows[0].width) / 2) < 0.01)
+        precondition(abs(trailingDraw.rows[0].xOffset - (boxWidth - trailingDraw.rows[0].width)) < 0.01)
+        for (draw, expectedCenter) in [
+            (leadingDraw, leadingDraw.rows[0].width / 2),
+            (centerDraw, boxWidth / 2),
+            (trailingDraw, boxWidth - trailingDraw.rows[0].width / 2),
+        ] {
+            let bmpW = 240, bmpH = 80
+            let bmp = CGContext(data: nil, width: bmpW, height: bmpH, bitsPerComponent: 8,
+                                bytesPerRow: bmpW * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            bmp.translateBy(x: 0, y: CGFloat(bmpH))
+            bmp.scaleBy(x: 1, y: -1)
+            draw.draw(in: bmp, mark: CGColor(red: 0, green: 1, blue: 0, alpha: 1), lit: 1.0)
+            let bytes = bmp.data!.assumingMemoryBound(to: UInt8.self)
+            var minX = bmpW, maxX = -1, brightCount = 0, dimCount = 0
+            for y in 0..<bmpH {
+                for x in 0..<bmpW {
+                    let i = (y * bmpW + x) * 4
+                    let a = bytes[i + 3]
+                    if a > 20 {
+                        minX = min(minX, x)
+                        maxX = max(maxX, x)
+                    }
+                    if bytes[i] > 200 && bytes[i + 2] > 200 { brightCount += 1 }
+                    else if a > 20 && a <= 115 && bytes[i] > 30 && bytes[i + 2] > 30 { dimCount += 1 }
+                }
+            }
+            precondition(minX < maxX && brightCount > 10 && dimCount > 10, "aligned ruby must draw both bright and dim glyphs")
+            let midX = Double(minX + maxX) / 2.0
+            precondition(abs(midX - Double(expectedCenter)) <= 6.0, "aligned ruby midpoint \(midX) must match \(expectedCenter)")
+        }
         print("native ruby passed")
     }
 }

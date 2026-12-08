@@ -153,6 +153,8 @@ Flow(gap: 10) {
 | `Grid(min_width: 300, gap: 12, masonry: true)` | Masonry layout: cards of different heights each keep their own height and go into the currently shortest column; GTK and Windows lay them out row by row as an ordinary grid |
 | `Row { Text(…) Spacer Switch(…) }` | The leading text takes the place of the `Spacer` and wraps within the remaining width, while the switch keeps its own width, like a row in the system settings; SwiftUI and Compose lay it out this way |
 | `Text(font_size:, lines:)` | The font size can be bound to a length, and lines sets the maximum number of lines; a dynamic font size requires scaled_scene |
+| `Text(align:)` | Sets horizontal line alignment (`leading`, `center`, or `trailing`) without changing default layout when omitted |
+| `Column(max_width:)` / `Row(max_width:)` | Caps the container's width at a positive length without fixing a minimum width, shrinking naturally in narrower parents (`<= 0` removes the cap) |
 | `Row(align: baseline)` | Aligns by the baseline of the first line of text |
 | `padding_x` / `padding_y` | Set horizontal and vertical padding separately on the layout containers that support them; see the property table |
 

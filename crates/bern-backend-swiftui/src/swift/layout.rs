@@ -8,11 +8,19 @@ use bern_ir::{Application, Element, ExprKind, Node, Prop};
 use bern_protocol::{Type, Value};
 
 impl Generator<'_> {
-    /// A container's declared `width` and `height`.
+    /// A container's declared `width`, `max_width` and `height`.
     fn frame(&self, out: &mut Out, element: &Element) {
         let width = self.length(element, "width");
         let height = self.length(element, "height");
-        if width.is_none() && height.is_none() {
+        let max_width = match element.prop("max_width") {
+            Some(Prop::Number { value }) if *value > 0.0 && value.is_finite() => {
+                Some(double(*value))
+            }
+            Some(Prop::Number { .. }) => None,
+            Some(Prop::Expr { expr }) => Some(format!("Double({})", self.expr(expr))),
+            _ => None,
+        };
+        if width.is_none() && height.is_none() && max_width.is_none() {
             return;
         }
         // A stack of a given size places its layers by its alignment in
@@ -41,11 +49,16 @@ impl Generator<'_> {
             ),
             _ => String::new(),
         };
-        out.line(format!(
-            ".frame(width: {}, height: {}{alignment})",
-            width.unwrap_or_else(|| "nil".into()),
-            height.unwrap_or_else(|| "nil".into())
-        ));
+        if width.is_some() || height.is_some() {
+            out.line(format!(
+                ".frame(width: {}, height: {}{alignment})",
+                width.unwrap_or_else(|| "nil".into()),
+                height.unwrap_or_else(|| "nil".into())
+            ));
+        }
+        if let Some(max_width) = max_width {
+            out.line(format!(".bernMaxWidth({max_width})"));
+        }
     }
 
     /// `padding` on every edge; `padding_x` and `padding_y` on the

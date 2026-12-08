@@ -43,13 +43,14 @@ impl Generator<'_> {
                 (each.expr("items"), &each.template, each.prop("key"))
         {
             let props = format!(
-                "b::LazyRowProps {{ gap: {}, padding: {}, width: {}, height: {}, align: {}, animate: {} }}",
+                "b::LazyRowProps {{ gap: {}, padding: {}, width: {}, height: {}, align: {}, animate: {}, max_width: {} }}",
                 some(self.num(element, "gap")),
                 self.padding(element),
                 some(self.num(element, "width")),
                 some(self.num(element, "height")),
                 Self::keyword(element, "align"),
                 self.animate(element),
+                some(self.num(element, "max_width")),
             );
             self.children(
                 out,
@@ -71,7 +72,7 @@ impl Generator<'_> {
         self.container_children(
             out,
             &format!(
-                "b::Stack(p, c, b::StackProps {{ axis: {}, gap: {}, padding: {}, width: {}, height: {}, align: {}, animate: {}, reflow: {} }}, ",
+                "b::Stack(p, c, b::StackProps {{ axis: {}, gap: {}, padding: {}, width: {}, height: {}, align: {}, animate: {}, reflow: {}, max_width: {} }}, ",
                 string(if element.kind == "Column" { "column" } else { "row" }),
                 some(self.num(element, "gap")),
                 self.padding(element),
@@ -80,6 +81,7 @@ impl Generator<'_> {
                 Self::keyword(element, "align"),
                 self.animate(element),
                 some(Self::reflow(element).map(|token| self.motion(token))),
+                some(self.num(element, "max_width")),
             ),
             element,
             ");",
