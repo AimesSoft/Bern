@@ -3542,10 +3542,12 @@ fn dark_app_icon_accepts_shorthand_and_platform_table() {
         Some("dark.png")
     );
 
-    let bad = compile_with(
+    let bad = match compile_with(
         "\n[app.icon]\ndefault = \"light.png\"\n[app.icon.dark]\nunknown = \"dark.png\"\n",
-    )
-    .unwrap_err();
+    ) {
+        Ok(_) => panic!("expected an error for unknown dark icon platform"),
+        Err(errors) => errors,
+    };
     let msg = bad
         .iter()
         .map(ToString::to_string)

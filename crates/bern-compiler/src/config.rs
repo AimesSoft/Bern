@@ -2364,16 +2364,17 @@ mod tests {
         let text = format!("# Bern.toml\nicon = {value}\n");
         let raw: Manifest = toml::from_str(&text).unwrap();
         let mut errors = Vec::new();
-        let (every, platforms) = app_icons(
+        let checked = app_icons(
             &dir,
             "Bern.toml",
             &text,
             ("app", "icon"),
             &raw.icon,
+            true,
             &mut errors,
         );
         let _ = std::fs::remove_dir_all(&dir);
-        (every, platforms, errors)
+        (checked.default, checked.platforms, errors)
     }
 
     /// Check `[app].icon = entry` in a project holding `files`.
