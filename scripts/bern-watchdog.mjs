@@ -363,7 +363,6 @@ function isBernRepoRoot(dirPath) {
     if (fs.existsSync(cargoPath)) {
       const content = fs.readFileSync(cargoPath, 'utf8');
       if (
-        content.includes('AimesSoft/Bern') ||
         content.includes('crates/bern-backend-') ||
         (content.includes('crates/bern-ir') && content.includes('crates/bern-compiler'))
       ) {
@@ -478,15 +477,15 @@ function extractPathsFromCommand(cmd) {
 
 function analyzeCommandForBernMutation(cmd, cwd, defaultBernRepo) {
   if (!cmd || typeof cmd !== 'string') {
-    return { isBernWrite: false, isCommitOrMerge: false, bernRepo: null };
+    return { isBernWrite: false, isCodeMutation: false, isCommitOrMerge: false, bernRepo: null };
   }
 
   // Ignore watchdog self-audit CLI or watchdog test invocations
   if (WATCHDOG_CLI_RE.test(cmd) && /\baudit\b/.test(cmd)) {
-    return { isBernWrite: false, isCommitOrMerge: false, bernRepo: null };
+    return { isBernWrite: false, isCodeMutation: false, isCommitOrMerge: false, bernRepo: null };
   }
   if (WATCHDOG_TEST_RE.test(cmd) && /\bnode\s+--test\b/.test(cmd)) {
-    return { isBernWrite: false, isCommitOrMerge: false, bernRepo: null };
+    return { isBernWrite: false, isCodeMutation: false, isCommitOrMerge: false, bernRepo: null };
   }
 
   const segments = cmd
@@ -497,6 +496,7 @@ function analyzeCommandForBernMutation(cmd, cwd, defaultBernRepo) {
   let activeDir = cwd ? path.resolve(cwd) : '';
   let matchedRepo = null;
   let isBernWrite = false;
+  let isCodeMutation = false;
   let isCommitOrMerge = false;
 
   const GIT_MUTATION_RE =
@@ -505,8 +505,6 @@ function analyzeCommandForBernMutation(cmd, cwd, defaultBernRepo) {
   const GH_PR_MUTATION_RE = /(?:^|\s)gh\s+pr\s+(create|merge)(?:\s|$)/;
   const FILE_WRITE_CMD_RE =
     /(?:^|\s)(?:patch\s|sed\s+-[^\s]*i|perl\s+-[^\s]*i|git\s+apply\b)/;
-
-  const mentionsBernRemote = /AimesSoft\/Bern/i.test(cmd);
 
   for (const seg of segments) {
     const cdMatch = seg.match(/^cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))$/);
@@ -542,7 +540,13 @@ function analyzeCommandForBernMutation(cmd, cwd, defaultBernRepo) {
     if (!segRepo && activeDir) {
       segRepo = findBernRepoForPath(activeDir, defaultBernRepo);
     }
-    if (!segRepo && mentionsBernRemote && defaultBernRepo && isBernRepoRoot(defaultBernRepo)) {
+    if (
+      !segRepo &&
+      GH_PR_MUTATION_RE.test(seg) &&
+      /AimesSoft\/Bern/i.test(seg) &&
+      defaultBernRepo &&
+      isBernRepoRoot(defaultBernRepo)
+    ) {
       segRepo = path.resolve(defaultBernRepo);
     }
 
@@ -564,9 +568,13 @@ function analyzeCommandForBernMutation(cmd, cwd, defaultBernRepo) {
         'revert',
         'push',
       ]);
+      const treeMutSubs = new Set(['cherry-pick', 'merge', 'rebase', 'apply', 'am', 'revert']);
       if (validMutSubs.has(actualSub)) {
         isBernWrite = true;
         matchedRepo = segRepo;
+        if (treeMutSubs.has(actualSub)) {
+          isCodeMutation = true;
+        }
         if (actualSub !== 'apply') {
           isCommitOrMerge = true;
         }
@@ -583,12 +591,14 @@ function analyzeCommandForBernMutation(cmd, cwd, defaultBernRepo) {
 
     if (FILE_WRITE_CMD_RE.test(seg) && !seg.includes('.gemini')) {
       isBernWrite = true;
+      isCodeMutation = true;
       matchedRepo = segRepo;
     }
   }
 
   return {
     isBernWrite,
+    isCodeMutation,
     isCommitOrMerge,
     bernRepo: matchedRepo,
   };
@@ -828,7 +838,9 @@ function parseTranscript(transcriptPath, cfg) {
             if (analysis.isCommitOrMerge) {
               result.hadCommitOrMerge = true;
             }
-            result.lastDirtyStepIdx = Math.max(result.lastDirtyStepIdx, stepIdx);
+            if (analysis.isCodeMutation) {
+              result.lastDirtyStepIdx = Math.max(result.lastDirtyStepIdx, stepIdx);
+            }
           }
         } else if (name === 'invoke_subagent') {
           const role = String(unwrapArg(args.Role ?? '') || '');
@@ -1986,9 +1998,10 @@ function buildStopReason(report, reportPath) {
     `[Bern Watchdog] 检测到本轮任务改动了 Bern 框架（共 ${report.stats.totalChangedFiles} 个文件，涉及后端: ${touchedB}，风险等级: ${report.riskLevel}，签名: ${report.diffSignature}），尚未执行任务完成后看门狗调查。` +
     `${riskSummary}` +
     `完整静态审计报告已写入：${reportPath}（也可手动运行 \`node scripts/bern-watchdog.mjs audit\` 复查）。` +
-    `请依据仓库根 \`AGENTS.md\` 与 \`.agents/skills/bern-regression-guard/SKILL.md\` 立即执行以下两步后再结束本轮：\n` +
+    `请依据仓库根 \`AGENTS.md\` 与 \`.agents/skills/bern-regression-guard/SKILL.md\` 立即执行以下三步后再结束本轮：\n` +
     `1. 派发独立只读 \`research\` 子代理（\`Role: "Bern Watchdog Auditor"\`）读取上述报告及对应 git diff（范围 \`${report.modeLabel}\`），执行 6 维盲审并输出 \`PASS / WARN / FAIL\`；\n` +
-    `2. 若发现真实回归（\`FAIL\`），先修复根因或向用户说明权衡后再结束；若为 \`PASS / WARN\`，请在最终回复中附上简明看门狗调查结论，并关闭该只读子代理。`
+    `2. 若发现真实回归（\`FAIL\`），先修复根因或向用户说明权衡后再结束；若为 \`PASS / WARN\`，关闭该只读子代理；\n` +
+    `3. 【重要·保留完整用户汇报】Stop 钩子已拦截你上一条草稿回复，用户通常只能看到本轮放行后的最终回复。审计放行后输出的最终回复必须是面向用户的**完整、自包含答复**（完整说明问题根因、修复改动、影响范围与验证状态），再在末尾附上简明看门狗调查结论；**严禁只回复“看门狗已通过/复核完成”而省略问题根因和主体说明**。`
   );
 }
 
@@ -2011,6 +2024,7 @@ function handlePostTool(payload, cfg) {
   let dirtyRepo = null;
   let relFile = null;
   let isDocsOnly = false;
+  let isCodeMutation = true;
   let hadCommitOrMerge = false;
 
   if (toolName === 'edit_file' || toolName === 'write_file') {
@@ -2030,6 +2044,7 @@ function handlePostTool(payload, cfg) {
     const analysis = analyzeCommandForBernMutation(cmd, cwd, cfg.defaultBernRepo);
     if (!analysis.isBernWrite || !analysis.bernRepo) return {};
     dirtyRepo = analysis.bernRepo;
+    isCodeMutation = Boolean(analysis.isCodeMutation);
     hadCommitOrMerge = analysis.isCommitOrMerge;
   } else {
     return {};
@@ -2051,7 +2066,7 @@ function handlePostTool(payload, cfg) {
 
   addUnique(prev.bernRepos, dirtyRepo);
 
-  const shouldMarkDirty = !isDocsOnly || Boolean(cfg.blockDocsOnlyChanges);
+  const shouldMarkDirty = isCodeMutation && (!isDocsOnly || Boolean(cfg.blockDocsOnlyChanges));
   if (relFile) {
     if (isDocsOnly) {
       addUnique(prev.docsOnlyFiles, relFile);

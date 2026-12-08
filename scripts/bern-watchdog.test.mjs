@@ -562,6 +562,7 @@ describe('bern-watchdog post-tool and stop hook protocol', () => {
       assert.match(out1.reason, /node scripts\/bern-watchdog\.mjs audit/);
       assert.match(out1.reason, /AGENTS\.md/);
       assert.match(out1.reason, /\.agents\/skills\/bern-regression-guard\/SKILL\.md/);
+      assert.match(out1.reason, /完整、自包含答复/);
       assert.ok(fs.existsSync(path.join(artifactDir, 'scratch', 'bern_watchdog_report.md')));
 
       // 5. Second Stop with the exact same diffSignature must allow stop (anti-loop)
@@ -604,6 +605,190 @@ describe('bern-watchdog post-tool and stop hook protocol', () => {
         env: { BERN_WATCHDOG_STATE_PATH: statePath },
       });
       assert.deepEqual(JSON.parse(stopOtherConv.stdout), {});
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores downstream apps whose Cargo.toml depends on AimesSoft/Bern', () => {
+    const tmp = makeTempDir();
+    const statePath = path.join(tmp, 'state.json');
+    const appRepo = path.join(tmp, 'downstream-app');
+    try {
+      fs.mkdirSync(path.join(appRepo, 'src'), { recursive: true });
+      git(appRepo, ['init']);
+      git(appRepo, ['config', 'user.email', 'test@example.com']);
+      git(appRepo, ['config', 'user.name', 'Test User']);
+      const cargoToml = path.join(appRepo, 'Cargo.toml');
+      fs.writeFileSync(
+        cargoToml,
+        [
+          '[workspace]',
+          'members = ["src"]',
+          '[workspace.dependencies]',
+          'bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "0000000000000000000000000000000000000000" }',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      git(appRepo, ['add', '.']);
+      git(appRepo, ['commit', '-m', 'init']);
+
+      // Update Bern rev in downstream app Cargo.toml
+      fs.writeFileSync(
+        cargoToml,
+        fs
+          .readFileSync(cargoToml, 'utf8')
+          .replace(
+            '0000000000000000000000000000000000000000',
+            '1111111111111111111111111111111111111111',
+          ),
+        'utf8',
+      );
+
+      const postEdit = runWatchdog(['post-tool'], {
+        input: JSON.stringify({
+          conversationId: 'conv-downstream',
+          stepIdx: 1,
+          toolCall: { name: 'edit_file', args: { Path: cargoToml } },
+        }),
+        env: { BERN_WATCHDOG_STATE_PATH: statePath },
+      });
+      assert.equal(postEdit.status, 0);
+      assert.deepEqual(JSON.parse(postEdit.stdout), {});
+
+      const postCommit = runWatchdog(['post-tool'], {
+        input: JSON.stringify({
+          conversationId: 'conv-downstream',
+          stepIdx: 2,
+          cwd: appRepo,
+          toolCall: {
+            name: 'run_command',
+            args: { CommandLine: `git -C ${appRepo} commit -m "bump AimesSoft/Bern"` },
+          },
+        }),
+        env: { BERN_WATCHDOG_STATE_PATH: statePath },
+      });
+      assert.equal(postCommit.status, 0);
+      assert.deepEqual(JSON.parse(postCommit.stdout), {});
+
+      const stopRes = runWatchdog(['stop'], {
+        input: JSON.stringify({
+          conversationId: 'conv-downstream',
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          continuationActive: false,
+          cwd: appRepo,
+        }),
+        env: { BERN_WATCHDOG_STATE_PATH: statePath },
+      });
+      assert.equal(stopRes.status, 0);
+      assert.deepEqual(JSON.parse(stopRes.stdout), {});
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('does not invalidate a completed auditor after publish-only git commit/push/pr merge', () => {
+    const tmp = makeTempDir();
+    const statePath = path.join(tmp, 'cache', 'state.json');
+    const repoDir = path.join(tmp, 'bern-repo');
+    const artifactDir = path.join(tmp, 'artifacts');
+    const transcriptPath = path.join(tmp, 'transcript.jsonl');
+    const auditorId = '11111111-2222-3333-4444-555555555555';
+    try {
+      createMockBernRepo(repoDir);
+      const widgetsPath = path.join(
+        repoDir,
+        'crates',
+        'bern-backend-winui3',
+        'templates',
+        'cpp',
+        'bern_ui_widgets.inl',
+      );
+      fs.writeFileSync(
+        widgetsPath,
+        fs.readFileSync(widgetsPath, 'utf8').replace('TintOpacity(0.5f);', 'TintOpacity(0.35f);'),
+        'utf8',
+      );
+      git(repoDir, ['add', '.']);
+      git(repoDir, ['commit', '-m', 'fix widget']);
+
+      const transcriptLines = [
+        JSON.stringify({
+          step_index: 5,
+          tool_calls: [{ name: 'edit_file', args: { Path: widgetsPath } }],
+        }),
+        JSON.stringify({
+          step_index: 10,
+          tool_calls: [
+            {
+              name: 'invoke_subagent',
+              args: { Role: 'Bern Watchdog Auditor', TypeName: 'research', Prompt: 'audit' },
+            },
+          ],
+        }),
+        JSON.stringify({
+          step_index: 11,
+          content: `Created the following subagent:\n{"conversationId": "${auditorId}"}`,
+        }),
+        JSON.stringify({
+          step_index: 12,
+          source: 'SYSTEM',
+          content: `[Message] sender=${auditorId} content=PASS`,
+        }),
+        JSON.stringify({
+          step_index: 15,
+          tool_calls: [
+            {
+              name: 'run_command',
+              args: {
+                CommandLine: `git -C ${repoDir} commit -m "fix" && git -C ${repoDir} push && gh pr merge 99 --repo AimesSoft/Bern --squash`,
+              },
+            },
+          ],
+        }),
+      ];
+      fs.writeFileSync(transcriptPath, `${transcriptLines.join('\n')}\n`, 'utf8');
+
+      // Record post-tool for both edit (step 5) and publish-only commit/push (step 15)
+      runWatchdog(['post-tool'], {
+        input: JSON.stringify({
+          conversationId: 'conv-audited-commit',
+          stepIdx: 5,
+          toolCall: { name: 'edit_file', args: { Path: widgetsPath } },
+        }),
+        env: { BERN_WATCHDOG_STATE_PATH: statePath },
+      });
+      runWatchdog(['post-tool'], {
+        input: JSON.stringify({
+          conversationId: 'conv-audited-commit',
+          stepIdx: 15,
+          cwd: repoDir,
+          toolCall: {
+            name: 'run_command',
+            args: {
+              CommandLine: `git -C ${repoDir} commit -m "fix" && git -C ${repoDir} push && gh pr merge 99 --repo AimesSoft/Bern --squash`,
+            },
+          },
+        }),
+        env: { BERN_WATCHDOG_STATE_PATH: statePath },
+      });
+
+      const stopRes = runWatchdog(['stop'], {
+        input: JSON.stringify({
+          conversationId: 'conv-audited-commit',
+          transcriptPath,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          continuationActive: false,
+          artifactDirectoryPath: artifactDir,
+          cwd: repoDir,
+        }),
+        env: { BERN_WATCHDOG_STATE_PATH: statePath },
+      });
+      assert.equal(stopRes.status, 0);
+      assert.deepEqual(JSON.parse(stopRes.stdout), {});
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

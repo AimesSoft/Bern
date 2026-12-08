@@ -103,5 +103,5 @@ Required 6 audit dimensions:
 
 ### Step 3: Gate Enforcement & Cleanup
 - **`FAIL` verdict or `CRITICAL` scanner finding**: **do not finish, commit, or merge**. Fix the root cause and re-run Steps 1 and 2 until cleared (or present the exact trade-off and obtain user approval).
-- **`PASS` or `WARN` verdict**: ready to proceed. Include a concise Watchdog audit summary (verdict, audited areas, and any remaining `WARN` notes) in your final reply and PR description.
+- **`PASS` or `WARN` verdict**: ready to proceed. Your final reply to the user must be complete and self-contained (stating root cause, changes made, scope, and verification status) with a concise Watchdog audit summary appended (verdict, audited areas, and any remaining `WARN` notes) — especially after a `Stop`-hook continuation, never reply with only a bare "Watchdog passed" stub that drops the main explanation.
 - **Subagent cleanup**: once the audit is complete and no follow-up questions remain, close the read-only `Bern Watchdog Auditor` subagent.
