@@ -1837,6 +1837,46 @@ pub struct ColorPickerProps {
     pub corner: Option<f64>,
 }
 
+/// Release GTK's internal `GtkColorSwatch` minimum size request (`31x15`) and
+/// empty checkmark image floor (`16x16`) on a compact `ColorDialogButton`, so
+/// the outer `set_size_request(w, h)` controls the exact rendered dimensions.
+fn release_compact_color_swatch_floor(widget: &gtk::Widget) {
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        if current.css_name() == "colorswatch" {
+            // Setting `(0, 0)` (not `(-1, -1)`) prevents `GtkColorSwatch` from
+            // falling back to its built-in `48x32` default minimum size.
+            current.set_size_request(0, 0);
+            let mut inner = current.first_child();
+            while let Some(sub) = inner {
+                if let Some(image) = sub.downcast_ref::<gtk::Image>()
+                    && image.storage_type() == gtk::ImageType::Empty
+                {
+                    image.set_pixel_size(0);
+                }
+                inner = sub.next_sibling();
+            }
+        }
+        release_compact_color_swatch_floor(&current);
+        child = current.next_sibling();
+    }
+}
+
+fn color_picker_css(name: &str, compact: bool, radius: f64) -> String {
+    if compact {
+        format!(
+            "#{name} {{ min-width: 0; min-height: 0; padding: 0; }}\n\
+             #{name} button {{ min-width: 0; min-height: 0; padding: 0; border-radius: {radius}px; }}\n\
+             #{name} colorswatch {{ min-width: 0; min-height: 0; border-radius: {radius}px; }}\n\
+             #{name} colorswatch > overlay {{ border-radius: {radius}px; }}\n"
+        )
+    } else {
+        format!(
+            "#{name} button, #{name} colorswatch, #{name} colorswatch > overlay {{ border-radius: {radius}px; }}\n"
+        )
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn ColorPicker(p: &Parent, ctx: &Ctx, props: ColorPickerProps, commit: Option<Act>) {
     let Some(model) = props.model else { return };
@@ -1857,29 +1897,18 @@ pub fn ColorPicker(p: &Parent, ctx: &Ctx, props: ColorPickerProps, commit: Optio
             .map(|v| v.max(1.0).round() as i32);
         if compact {
             button.set_size_request(w.unwrap_or(-1), h.unwrap_or(-1));
+            release_compact_color_swatch_floor(button.upcast_ref());
         }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let css_id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("bern-color-picker-{css_id}");
         button.set_widget_name(&name);
         if let Some(display) = gtk::gdk::Display::default() {
-            let mut css = String::new();
             let radius = props
                 .corner
                 .unwrap_or(if compact { 2.0 } else { 6.0 })
                 .max(0.0);
-            if compact {
-                let mw = w.unwrap_or(0);
-                let mh = h.unwrap_or(0);
-                css.push_str(&format!(
-                    "#{name} button {{ min-width: {mw}px; min-height: {mh}px; padding: 0; border-radius: {radius}px; }}\n\
-                     #{name} colorswatch {{ min-width: {mw}px; min-height: {mh}px; border-radius: {radius}px; }}\n"
-                ));
-            } else {
-                css.push_str(&format!(
-                    "#{name} button, #{name} colorswatch {{ border-radius: {radius}px; }}\n"
-                ));
-            }
+            let css = color_picker_css(&name, compact, radius);
             let provider = gtk::CssProvider::new();
             provider.load_from_string(&css);
             gtk::style_context_add_provider_for_display(
@@ -6070,5 +6099,28 @@ mod tests {
         assert_eq!(display(&Value::unit_variant(1), None), "");
         assert_eq!(label("Mood", 7), "");
         assert_eq!(label("Weather", 0), "");
+    }
+
+    #[test]
+    fn color_picker_css_zeroes_compact_floors_and_rounds_overlay() {
+        let compact = color_picker_css("bern-color-picker-7", true, 1.0);
+        assert!(
+            compact.contains("#bern-color-picker-7 { min-width: 0; min-height: 0; padding: 0; }")
+        );
+        assert!(compact.contains(
+            "#bern-color-picker-7 button { min-width: 0; min-height: 0; padding: 0; border-radius: 1px; }"
+        ));
+        assert!(compact.contains(
+            "#bern-color-picker-7 colorswatch { min-width: 0; min-height: 0; border-radius: 1px; }"
+        ));
+        assert!(
+            compact.contains("#bern-color-picker-7 colorswatch > overlay { border-radius: 1px; }")
+        );
+
+        let corner_only = color_picker_css("bern-color-picker-8", false, 3.0);
+        assert!(!corner_only.contains("min-width"));
+        assert!(corner_only.contains(
+            "#bern-color-picker-8 button, #bern-color-picker-8 colorswatch, #bern-color-picker-8 colorswatch > overlay { border-radius: 3px; }"
+        ));
     }
 }
