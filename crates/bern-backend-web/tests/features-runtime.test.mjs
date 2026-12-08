@@ -4546,7 +4546,7 @@ test("runtime palette injects scoped theme variables, aliases, and clears on inv
 });
 
 test("menu bar merges roles, opens nested submenus, fires reactive shortcuts, and closes cleanly", () => {
-  const { B, F, Element, document, listeners } = runtime();
+  const { B, F, Element, document, navigator, listeners } = runtime();
   const nav = new Element("nav");
   nav.className = "bern-menubar";
   const portal = new Element("div");
@@ -4652,7 +4652,7 @@ test("menu bar merges roles, opens nested submenus, fires reactive shortcuts, an
     };
     for (const fn of [...(document.listeners.keydown ?? [])]) fn(event);
   };
-  const cmdMod = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? { meta: true } : { ctrl: true };
+  const cmdMod = /Mac|iPhone|iPad/.test(navigator?.platform ?? "") ? { meta: true } : { ctrl: true };
   dispatchKey("s", "KeyS", cmdMod);
   assert.equal(saved, 1);
 
