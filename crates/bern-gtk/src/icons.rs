@@ -33,6 +33,10 @@ pub(crate) fn install(
     // tints them dynamically with the active light/dark foreground color.
     let icons_dir = dir.join("hicolor").join("scalable").join("actions");
     let _ = std::fs::create_dir_all(&icons_dir);
+    let _ = std::fs::write(
+        dir.join("hicolor").join("index.theme"),
+        "[Icon Theme]\nName=Hicolor\nHidden=true\nDirectories=scalable/actions\n\n[scalable/actions]\nSize=20\nContext=Actions\nType=Scalable\n",
+    );
     let mut mapped = Vec::with_capacity(icons.len());
     for (index, (bern_name, svg)) in icons.iter().enumerate() {
         let theme_name: &'static str =
