@@ -158,14 +158,14 @@ fn animated_svg_generates_for_every_presenter_without_webview() {
         );
         if name == "web_app" {
             assert!(
-                !text.contains("features = [\"boa\"]"),
+                !text.contains("features = [\"quickjs\"]"),
                 "{name}: browser uses Worker"
             );
             assert!(text.contains("new Worker(url)"));
         } else {
             assert!(
-                text.contains("features = [\"boa\"]"),
-                "{name}: native targets must use Boa"
+                text.contains("features = [\"quickjs\"]"),
+                "{name}: native targets must use QuickJS-NG"
             );
             assert!(!text.contains("bernScriptDispatch"));
             assert!(!text.contains("\"script\""));
@@ -189,7 +189,7 @@ fn animated_svg_generates_for_every_presenter_without_webview() {
                 .map(|f| String::from_utf8_lossy(&f.contents))
                 .collect::<Vec<_>>()
                 .join("\n");
-            assert!(text.contains("features = [\"boa\"]"));
+            assert!(text.contains("features = [\"quickjs\"]"));
             assert!(!text.contains("bernScriptDispatch"));
             context.target.webview = None;
         }

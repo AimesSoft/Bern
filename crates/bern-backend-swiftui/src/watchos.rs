@@ -886,7 +886,7 @@ fn swiftc(
     ];
     args.extend(if context.release {
         vec![
-            "-O".to_string(),
+            "-Osize".to_string(),
             "-g".into(),
             "-Xlinker".into(),
             "-dead_strip".into(),

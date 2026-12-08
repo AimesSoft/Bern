@@ -12,10 +12,13 @@ default = []
 # Turned on by the project Bern generates, for native targets.
 # An application asks for `javascript = true` and leaves the host to Bern; only
 # its tests, with no target to run in, turn this on, as a dev-dependency.
-boa = ["dep:boa_engine", "dep:boa_gc"]
+quickjs = []
+# Legacy alias retained so existing test dev-dependencies keep building on QuickJS-NG.
+boa = ["quickjs"]
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-boa_engine = { version = "0.22", default-features = false, optional = true }
-boa_gc = { version = "0.22", optional = true }
+
+[build-dependencies]
+cc = "1"

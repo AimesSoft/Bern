@@ -78,11 +78,14 @@ fn the_host_installs_the_applications_folders() {
 fn web_ui_javascript_configures_only_the_native_host() {
     let (compiled, context) = compile_planner_web_ui(true, false);
 
-    // 1. Standard generate(): host gets boa, page WASM crate and bern.js do not.
+    // 1. Standard generate(): host gets quickjs, page WASM crate and bern.js do not.
     let files = WebBrowser.generate(&compiled.app, &context).unwrap();
     let host_cargo = file_text(&files, "glue/host/Cargo.toml");
     assert!(host_cargo.contains("bern-script"), "{host_cargo}");
-    assert!(host_cargo.contains(r#"features = ["boa"]"#), "{host_cargo}");
+    assert!(
+        host_cargo.contains(r#"features = ["quickjs"]"#),
+        "{host_cargo}"
+    );
 
     let host_rs = file_text(&files, "glue/host/src/host.rs");
     assert!(
@@ -96,7 +99,7 @@ fn web_ui_javascript_configures_only_the_native_host() {
     let bern_js = file_text(&files, "bern.js");
     assert!(!bern_js.contains("startScriptHost"), "{bern_js}");
 
-    // 2. Eject (Source): rust/host gets boa; rust/page and runtime/bern.js do not.
+    // 2. Eject (Source): rust/host gets quickjs; rust/page and runtime/bern.js do not.
     let source_eject = WebBrowser
         .eject(
             &compiled.app,
@@ -115,7 +118,7 @@ fn web_ui_javascript_configures_only_the_native_host() {
         "{ejected_host_cargo}"
     );
     assert!(
-        ejected_host_cargo.contains(r#"features = ["boa"]"#),
+        ejected_host_cargo.contains(r#"features = ["quickjs"]"#),
         "{ejected_host_cargo}"
     );
     let ejected_page_cargo = file_text(&source_eject.files, "rust/page/Cargo.toml");

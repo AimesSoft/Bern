@@ -310,6 +310,7 @@ fn generate_vcxproj(spec: &VsProjSpec) -> String {
         ("Release", "ARM64", true),
     ] {
         let opt = if release { "MinSpace" } else { "Disabled" };
+        let rtti = if release { "false" } else { "true" };
         let debug_macro = if release { "NDEBUG;" } else { "" };
         let debug_info = if release { "None" } else { "OldStyle" };
         let link_debug = if release { "false" } else { "true" };
@@ -320,6 +321,7 @@ fn generate_vcxproj(spec: &VsProjSpec) -> String {
       <ExceptionHandling>Sync</ExceptionHandling>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <Optimization>{opt}</Optimization>
+      <RuntimeTypeInfo>{rtti}</RuntimeTypeInfo>
       <DebugInformationFormat>{debug_info}</DebugInformationFormat>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>

@@ -8,7 +8,11 @@ pub fn dependency(context: &BuildContext) -> String {
     format!(
         "bern-script = {{ {}, features = [{}] }}\n",
         context.framework.dependency("bern-script"),
-        if backend == "boa" { "\"boa\"" } else { "" }
+        if backend == "quickjs" {
+            "\"quickjs\""
+        } else {
+            ""
+        }
     )
 }
 
@@ -18,7 +22,7 @@ pub fn webview(_context: &BuildContext) -> bool {
 
 pub const RUNTIME: &str = bern_script::HOST_RUNTIME;
 
-/// Identity inputs of the Windows script host (`boa` runs in Rust, so no C++
+/// Identity inputs of the Windows script host (`quickjs` runs in Rust/C, so no C++
 /// WebView2 bridge is injected).
 pub const WINDOWS_SOURCES: [&str; 1] = [include_str!("script.rs")];
 

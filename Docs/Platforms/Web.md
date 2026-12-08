@@ -46,7 +46,7 @@ web_mode = "app"
 platform = "browser"
 ui = "web"
 web_mode = "ui"
-# javascript = true              # Optional: runs bern::script on Boa inside <app>-host
+# javascript = true              # Optional: runs bern::script on QuickJS-NG inside <app>-host
 ```
 
 ### Embedding WebUI inside a native app
@@ -105,7 +105,7 @@ For `web_mode = "ui"`, the standalone native host (`<app>-host`) listens on `127
 - **Windows and dialogs**: Secondary windows and `Dialog` views render as accessible virtual dialogs inside the viewport.
 - **Files and storage**: Local persistence uses same-origin `localStorage` in `web_mode = "app"` and native file storage in `web_mode = "ui"`. Browser file pickers expose `blob:` URLs that plug straight into `MediaSource` and `bern::files::read`. Save actions (`save:`) store File System Access API handles under `save:page/...` when available so `bern::files::write` can overwrite the same file repeatedly, and automatically fall back to browser file downloads (`download:...`) when the API is unavailable or disallowed.
 - **Orientation & TV**: `Window(landscape: true)` calls the Screen Orientation API where supported by mobile browsers; TV browsers activate `Layout(size: tv)` and `font(tv:)`.
-- **Animated SVG & JavaScript**: Animated `Svg` compiles to `BSVG` bytecode rendered by pure-Rust `bern-svg` (no heavy runtime library). `javascript = true` runs `bern::script` in an isolated Web Worker on `web_mode = "app"`, and in-process on Boa inside the native `<app>-host` process on `web_mode = "ui"` (skipping the WASM page crate).
+- **Animated SVG & JavaScript**: Animated `Svg` compiles to `BSVG` bytecode rendered by pure-Rust `bern-svg` (no heavy runtime library). `javascript = true` runs `bern::script` in an isolated Web Worker on `web_mode = "app"`, and in-process on QuickJS-NG inside the native `<app>-host` process on `web_mode = "ui"` (skipping the WASM page crate).
 - **Web extensions & native views**: Mount custom DOM/Web Component views via `NativeView(web: "...")` ([Native views](../Topics/Native-Views.md)), or bundle third-party JS/WASM assets with `web_extension` ([Web extensions](../Topics/Web-Extensions.md)).
 - **Menu bar**: `MenuBar` renders a desktop top menu bar above the page on wide viewports (with nested submenus, check marks, dynamic items, file actions, keyboard navigation, and global shortcuts), merging into the same top strip when a window switcher or settings button is present; on narrow viewports the bar hides automatically and `window.menu_bar` updates reactively so the app can fall back to compact in-page menus.
 - **Not applicable**: `StatusItem` and `Switch(login_item: true)` are accepted cleanly as no-ops.

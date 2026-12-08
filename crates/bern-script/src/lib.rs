@@ -1,7 +1,7 @@
-//! Persistent JavaScript contexts. Builds select Boa on native targets or a
-//! Web Worker on the browser target. Values cross the boundary as JSON, each
-//! context has independent globals, and `globalThis.bern.cli(...)` invokes the
-//! application's in-process command catalog according to the context's
+//! Persistent JavaScript contexts. Builds select QuickJS-NG on native targets
+//! or a Web Worker on the browser target. Values cross the boundary as JSON,
+//! each context has independent globals, and `globalThis.bern.cli(...)` invokes
+//! the application's in-process command catalog according to the context's
 //! [`CliPolicy`].
 
 mod cli;
@@ -73,9 +73,9 @@ impl Evaluation {
     }
 }
 
-#[cfg(not(feature = "boa"))]
+#[cfg(not(feature = "quickjs"))]
 static NEXT: AtomicU64 = AtomicU64::new(1);
-#[cfg(not(feature = "boa"))]
+#[cfg(not(feature = "quickjs"))]
 fn next() -> String {
     NEXT.fetch_add(1, Ordering::Relaxed).to_string()
 }
@@ -83,10 +83,10 @@ fn next() -> String {
 /// One isolated, persistent JavaScript context.
 pub struct Context {
     policy: Arc<RwLock<CliPolicy>>,
-    #[cfg(not(feature = "boa"))]
+    #[cfg(not(feature = "quickjs"))]
     id: String,
-    #[cfg(feature = "boa")]
-    worker: std::sync::mpsc::Sender<boa::Message>,
+    #[cfg(feature = "quickjs")]
+    worker: std::sync::mpsc::Sender<quickjs::Message>,
 }
 
 impl Context {
@@ -98,9 +98,9 @@ impl Context {
     /// Create a context whose `bern.cli(...)` calls are governed by `policy`.
     pub fn with_policy(policy: CliPolicy) -> std::result::Result<Self, Error> {
         let policy = Arc::new(RwLock::new(policy));
-        #[cfg(feature = "boa")]
-        let worker = boa::worker(Arc::clone(&policy))?;
-        #[cfg(not(feature = "boa"))]
+        #[cfg(feature = "quickjs")]
+        let worker = quickjs::worker(Arc::clone(&policy))?;
+        #[cfg(not(feature = "quickjs"))]
         let id = {
             let mut hub = hub().lock().unwrap();
             if !hub.available {
@@ -114,9 +114,9 @@ impl Context {
         };
         Ok(Self {
             policy,
-            #[cfg(not(feature = "boa"))]
+            #[cfg(not(feature = "quickjs"))]
             id,
-            #[cfg(feature = "boa")]
+            #[cfg(feature = "quickjs")]
             worker,
         })
     }
@@ -137,10 +137,10 @@ impl Context {
             waker: None,
         }));
         let source = source.into();
-        #[cfg(feature = "boa")]
+        #[cfg(feature = "quickjs")]
         if self
             .worker
-            .send(boa::Message::Eval {
+            .send(quickjs::Message::Eval {
                 source,
                 state: state.clone(),
             })
@@ -148,7 +148,7 @@ impl Context {
         {
             finish(&state, Err(Error("JavaScript context stopped".into())));
         }
-        #[cfg(not(feature = "boa"))]
+        #[cfg(not(feature = "quickjs"))]
         {
             let mut hub = hub().lock().unwrap();
             if hub.available {
@@ -170,11 +170,11 @@ impl Context {
 
 impl Drop for Context {
     fn drop(&mut self) {
-        #[cfg(feature = "boa")]
+        #[cfg(feature = "quickjs")]
         {
-            let _ = self.worker.send(boa::Message::Stop);
+            let _ = self.worker.send(quickjs::Message::Stop);
         }
-        #[cfg(not(feature = "boa"))]
+        #[cfg(not(feature = "quickjs"))]
         {
             let states = {
                 let mut hub = hub().lock().unwrap();
@@ -218,7 +218,7 @@ struct CliReplyPayload {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Outbound {
-    #[cfg(not(feature = "boa"))]
+    #[cfg(not(feature = "quickjs"))]
     Eval {
         id: String,
         context: String,
@@ -229,7 +229,7 @@ enum Outbound {
     },
 }
 
-#[cfg(not(feature = "boa"))]
+#[cfg(not(feature = "quickjs"))]
 impl Outbound {
     fn context(&self) -> &str {
         match self {
@@ -491,20 +491,63 @@ pub mod host {
     }
 }
 
-#[cfg(feature = "boa")]
-mod boa {
+#[cfg(feature = "quickjs")]
+mod quickjs {
     use super::*;
-    use boa_engine::{
-        Context as JsContext, JsArgs, JsNativeError, JsValue, NativeFunction, Source,
-        builtins::promise::{PromiseState, ResolvingFunctions},
-        js_string,
-        object::{ObjectInitializer, builtins::JsPromise},
-        property::Attribute,
-    };
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
+    use std::cell::RefCell;
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::{Duration, Instant};
+
+    const BERN_QJS_OK: c_int = 0;
+    const BERN_QJS_PENDING: c_int = 2;
+
+    const NATIVE_BOOTSTRAP: &str = include_str!("native_bootstrap.js");
+
+    #[repr(C)]
+    struct BernQjs {
+        _private: [u8; 0],
+    }
+
+    type BernCliStartFn = unsafe extern "C" fn(
+        user_data: *mut c_void,
+        call_id: u64,
+        input_json: *const c_char,
+        input_len: usize,
+        err_buf: *mut c_char,
+        err_buf_cap: usize,
+    ) -> c_int;
+
+    unsafe extern "C" {
+        fn bern_qjs_new(
+            bootstrap_src: *const c_char,
+            bootstrap_len: usize,
+            cli_start: BernCliStartFn,
+            cli_user_data: *mut c_void,
+            out_err: *mut *mut c_char,
+        ) -> *mut BernQjs;
+        fn bern_qjs_free(qjs: *mut BernQjs);
+        fn bern_qjs_free_str(s: *mut c_char);
+        fn bern_qjs_eval(
+            qjs: *mut BernQjs,
+            source: *const c_char,
+            source_len: usize,
+            out_str: *mut *mut c_char,
+            out_eval_id: *mut u64,
+        ) -> c_int;
+        fn bern_qjs_settle_cli(
+            qjs: *mut BernQjs,
+            call_id: u64,
+            is_ok: c_int,
+            payload_json: *const c_char,
+            payload_len: usize,
+            err_code: *const c_char,
+            err_msg: *const c_char,
+        );
+        fn bern_qjs_poll_eval(qjs: *mut BernQjs, eval_id: u64, out_str: *mut *mut c_char) -> c_int;
+        fn bern_qjs_drop_eval(qjs: *mut BernQjs, eval_id: u64);
+        fn bern_qjs_gc(qjs: *mut BernQjs);
+    }
 
     pub(crate) enum Message {
         Eval {
@@ -519,13 +562,119 @@ mod boa {
     }
 
     struct PendingCli {
-        resolvers: ResolvingFunctions,
         deadline: Instant,
         timeout_ms: u64,
     }
 
-    type PendingCliMap = Rc<RefCell<BTreeMap<u64, PendingCli>>>;
-    type PendingEvalList = Vec<(JsPromise, Shared)>;
+    struct CliBridgeState {
+        reply_tx: mpsc::Sender<Message>,
+        policy: Arc<RwLock<CliPolicy>>,
+        pending_cli: RefCell<BTreeMap<u64, PendingCli>>,
+    }
+
+    struct QjsHandle(*mut BernQjs);
+
+    impl Drop for QjsHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { bern_qjs_free(self.0) };
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+
+    unsafe fn take_c_string(ptr: *mut c_char) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let text = unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { bern_qjs_free_str(ptr) };
+        text
+    }
+
+    fn write_err_buf(err_buf: *mut c_char, err_buf_cap: usize, error: &CliError) {
+        if err_buf.is_null() || err_buf_cap == 0 {
+            return;
+        }
+        let json = serde_json::to_string(error).unwrap_or_else(|_| {
+            r#"{"code":"cli_error","message":"CLI dispatch failed"}"#.to_string()
+        });
+        let bytes = json.as_bytes();
+        let copy_len = bytes.len().min(err_buf_cap - 1);
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), err_buf, copy_len);
+            *err_buf.add(copy_len) = 0;
+        }
+    }
+
+    unsafe extern "C" fn cli_start_trampoline(
+        user_data: *mut c_void,
+        call_id: u64,
+        input_json: *const c_char,
+        input_len: usize,
+        err_buf: *mut c_char,
+        err_buf_cap: usize,
+    ) -> c_int {
+        if user_data.is_null() || input_json.is_null() {
+            write_err_buf(
+                err_buf,
+                err_buf_cap,
+                &CliError::new("cli_unavailable", "CLI host is not installed"),
+            );
+            return 1;
+        }
+        let bridge = unsafe { &*(user_data as *const CliBridgeState) };
+        let slice = unsafe { std::slice::from_raw_parts(input_json.cast::<u8>(), input_len) };
+        let input: CliInput = match serde_json::from_slice(slice) {
+            Ok(input) => input,
+            Err(error) => {
+                write_err_buf(
+                    err_buf,
+                    err_buf_cap,
+                    &CliError::invalid_params(error.to_string()),
+                );
+                return 1;
+            }
+        };
+
+        let current_policy = Arc::new(bridge.policy.read().unwrap().clone());
+        if bridge.pending_cli.borrow().len() >= current_policy.max_in_flight() {
+            write_err_buf(
+                err_buf,
+                err_buf_cap,
+                &CliError::new(
+                    "too_many_requests",
+                    format!(
+                        "too many concurrent bern.cli calls (limit {})",
+                        current_policy.max_in_flight()
+                    ),
+                ),
+            );
+            return 1;
+        }
+
+        let timeout_ms = current_policy.timeout_ms();
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        bridge.pending_cli.borrow_mut().insert(
+            call_id,
+            PendingCli {
+                deadline,
+                timeout_ms,
+            },
+        );
+
+        let tx = bridge.reply_tx.clone();
+        host::dispatch_cli(
+            input,
+            current_policy,
+            Box::new(move |result| {
+                let _ = tx.send(Message::CliReply { call_id, result });
+            }),
+        );
+        0
+    }
 
     pub(crate) fn worker(
         policy: Arc<RwLock<CliPolicy>>,
@@ -544,27 +693,46 @@ mod boa {
         reply_tx: mpsc::Sender<Message>,
         policy: Arc<RwLock<CliPolicy>>,
     ) {
-        let mut context = JsContext::default();
-        context
-            .runtime_limits_mut()
-            .set_loop_iteration_limit(1_000_000);
-        context.runtime_limits_mut().set_recursion_limit(512);
-
-        let pending_cli: PendingCliMap = Rc::new(RefCell::new(BTreeMap::new()));
-        let next_call_id = Rc::new(Cell::new(1u64));
-        install_bern_global(
-            &mut context,
+        let bridge = Box::new(CliBridgeState {
             reply_tx,
             policy,
-            Rc::clone(&pending_cli),
-            next_call_id,
-        );
+            pending_cli: RefCell::new(BTreeMap::new()),
+        });
 
-        let mut pending_evals: PendingEvalList = Vec::new();
+        let mut bootstrap_nul = NATIVE_BOOTSTRAP.as_bytes().to_vec();
+        bootstrap_nul.push(0);
+        let mut init_err: *mut c_char = std::ptr::null_mut();
+        let raw = unsafe {
+            bern_qjs_new(
+                bootstrap_nul.as_ptr().cast::<c_char>(),
+                NATIVE_BOOTSTRAP.len(),
+                cli_start_trampoline,
+                (&*bridge as *const CliBridgeState) as *mut c_void,
+                &mut init_err,
+            )
+        };
+        if raw.is_null() {
+            let msg = unsafe { take_c_string(init_err) };
+            // Drain incoming messages so callers do not hang if bootstrap ever failed.
+            while let Ok(message) = rx.recv() {
+                match message {
+                    Message::Stop => break,
+                    Message::Eval { state, .. } => {
+                        finish(&state, Err(Error(format!("QuickJS init failed: {msg}"))));
+                    }
+                    Message::CliReply { .. } => {}
+                }
+            }
+            return;
+        }
+        let qjs = QjsHandle(raw);
+
+        let mut pending_evals: Vec<(u64, Shared)> = Vec::new();
         let mut runs: u32 = 0;
 
         loop {
-            let next_deadline = pending_cli
+            let next_deadline = bridge
+                .pending_cli
                 .borrow()
                 .values()
                 .map(|entry| entry.deadline)
@@ -587,385 +755,191 @@ mod boa {
                 match message {
                     Message::Stop => break,
                     Message::Eval { source, state } => {
-                        handle_eval(
-                            &source,
-                            state,
-                            &mut context,
-                            &pending_cli,
-                            &mut pending_evals,
-                        );
+                        handle_eval(&source, state, &qjs, &bridge, &mut pending_evals);
                         runs = runs.wrapping_add(1);
                     }
                     Message::CliReply { call_id, result } => {
-                        let entry = pending_cli.borrow_mut().remove(&call_id);
-                        if let Some(entry) = entry {
-                            settle_cli_promise(entry.resolvers, result, &mut context);
-                            let _ = context.run_jobs();
+                        let entry = bridge.pending_cli.borrow_mut().remove(&call_id);
+                        if entry.is_some() {
+                            settle_cli(&qjs, call_id, result);
                         }
                     }
                 }
             }
 
-            expire_timed_out_cli(&pending_cli, &mut context);
-            settle_pending_evals(&mut pending_evals, &pending_cli, &mut context);
+            expire_timed_out_cli(&qjs, &bridge);
+            settle_pending_evals(&qjs, &bridge, &mut pending_evals);
 
             if runs > 0
                 && runs.is_multiple_of(64)
-                && pending_cli.borrow().is_empty()
+                && bridge.pending_cli.borrow().is_empty()
                 && pending_evals.is_empty()
             {
-                boa_gc::force_collect();
+                unsafe { bern_qjs_gc(qjs.0) };
             }
         }
 
-        pending_cli.borrow_mut().clear();
-        for (_, state) in pending_evals.drain(..) {
+        bridge.pending_cli.borrow_mut().clear();
+        for (eval_id, state) in pending_evals.drain(..) {
+            unsafe { bern_qjs_drop_eval(qjs.0, eval_id) };
             finish(&state, Err(Error("JavaScript context stopped".into())));
         }
-        drop(context);
-        boa_gc::force_collect();
+        // Drop QjsHandle strictly before `bridge` so the opaque pointer remains valid during teardown.
+        drop(qjs);
+        drop(bridge);
     }
 
-    fn install_bern_global(
-        context: &mut JsContext,
-        reply_tx: mpsc::Sender<Message>,
-        policy: Arc<RwLock<CliPolicy>>,
-        pending_cli: PendingCliMap,
-        next_call_id: Rc<Cell<u64>>,
-    ) {
-        // SAFETY: Captured values are non-GC Rust handles (`mpsc::Sender`, `Arc`, `Rc<Cell>`) plus
-        // `pending_cli`, which is explicitly cleared before `context` is dropped on worker shutdown.
-        let cli_fn = unsafe {
-            NativeFunction::from_closure(move |_this, args, ctx| {
-                let input = match parse_cli_args(args, ctx) {
-                    Ok(input) => input,
-                    Err(error) => return Ok(reject_promise(&error, ctx)),
-                };
-                let current_policy = Arc::new(policy.read().unwrap().clone());
-                if pending_cli.borrow().len() >= current_policy.max_in_flight() {
-                    return Ok(reject_promise(
-                        &CliError::new(
-                            "too_many_requests",
-                            format!(
-                                "too many concurrent bern.cli calls (limit {})",
-                                current_policy.max_in_flight()
-                            ),
-                        ),
-                        ctx,
-                    ));
-                }
-                let call_id = next_call_id.get();
-                next_call_id.set(call_id.wrapping_add(1));
-                let (promise, resolvers) = JsPromise::new_pending(ctx);
-                let timeout_ms = current_policy.timeout_ms();
-                let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-                pending_cli.borrow_mut().insert(
-                    call_id,
-                    PendingCli {
-                        resolvers,
-                        deadline,
-                        timeout_ms,
-                    },
-                );
-                let tx = reply_tx.clone();
-                host::dispatch_cli(
-                    input,
-                    current_policy,
-                    Box::new(move |result| {
-                        let _ = tx.send(Message::CliReply { call_id, result });
-                    }),
-                );
-                Ok(promise.into())
-            })
-        };
-
-        let bern_object = ObjectInitializer::new(context)
-            .function(cli_fn, js_string!("cli"), 1)
-            .build();
-        let _ = context.register_global_property(
-            js_string!("bern"),
-            bern_object,
-            Attribute::READONLY | Attribute::ENUMERABLE,
-        );
-    }
-
-    fn parse_cli_args(
-        args: &[JsValue],
-        context: &mut JsContext,
-    ) -> std::result::Result<CliInput, CliError> {
-        let first = args.get_or_undefined(0);
-        if first.is_string() {
-            let target = first
-                .to_string(context)
-                .map_err(|e| CliError::invalid_params(e.to_string()))?
-                .to_std_string_escaped();
-            let second = args.get_or_undefined(1);
-            if second.is_undefined() || second.is_null() {
-                return Ok(CliInput::Line { line: target });
-            }
-            if !second.is_object() || second.as_object().is_some_and(|obj| obj.is_array()) {
-                return Err(CliError::invalid_params(
-                    "second argument to bern.cli must be a parameter object",
-                ));
-            }
-            let json = second
-                .to_json(context)
-                .map_err(|e| CliError::invalid_params(e.to_string()))?
-                .unwrap_or(Value::Null);
-            let Value::Object(params) = json else {
-                return Err(CliError::invalid_params(
-                    "second argument to bern.cli must be a plain JSON object",
-                ));
-            };
-            let third = args.get_or_undefined(2);
-            let session = if third.is_undefined() || third.is_null() {
-                None
-            } else if third.is_string() {
-                let s = third
-                    .to_string(context)
-                    .map_err(|e| CliError::invalid_params(e.to_string()))?
-                    .to_std_string_escaped();
-                (!s.is_empty()).then_some(s)
-            } else if third.is_object() {
-                let opts = third
-                    .to_json(context)
-                    .map_err(|e| CliError::invalid_params(e.to_string()))?
-                    .unwrap_or(Value::Null);
-                match opts {
-                    Value::Object(map) => match map.get("session") {
-                        None | Some(Value::Null) => None,
-                        Some(Value::String(s)) => (!s.is_empty()).then_some(s.clone()),
-                        Some(_) => {
-                            return Err(CliError::invalid_params(
-                                "options.session must be a string",
-                            ));
-                        }
-                    },
-                    _ => {
-                        return Err(CliError::invalid_params(
-                            "third argument to bern.cli must be an options object or session id",
-                        ));
-                    }
-                }
-            } else {
-                return Err(CliError::invalid_params(
-                    "third argument to bern.cli must be an options object or session id",
-                ));
-            };
-            Ok(CliInput::Command {
-                target,
-                params,
-                session,
-            })
-        } else if first.as_object().is_some_and(|obj| obj.is_array()) {
-            let second = args.get_or_undefined(1);
-            if !second.is_undefined() && !second.is_null() {
-                return Err(CliError::invalid_params(
-                    "array form of bern.cli does not take a second argument",
-                ));
-            }
-            let json = first
-                .to_json(context)
-                .map_err(|e| CliError::invalid_params(e.to_string()))?
-                .unwrap_or(Value::Null);
-            let Value::Array(items) = json else {
-                return Err(CliError::invalid_params(
-                    "bern.cli argument list must be an array",
-                ));
-            };
-            let mut parsed = Vec::with_capacity(items.len());
-            for item in items {
-                match item {
-                    Value::String(s) => parsed.push(s),
-                    Value::Number(n) => parsed.push(n.to_string()),
-                    Value::Bool(b) => parsed.push(b.to_string()),
-                    _ => {
-                        return Err(CliError::invalid_params(
-                            "bern.cli argument array elements must be strings, numbers or booleans",
-                        ));
-                    }
-                }
-            }
-            Ok(CliInput::Args { args: parsed })
-        } else {
-            Err(CliError::invalid_params(
-                "bern.cli expects a command string or an argument array",
-            ))
-        }
-    }
-
-    fn make_cli_error(error: &CliError, context: &mut JsContext) -> JsValue {
-        let object = JsNativeError::error()
-            .with_message(error.message.clone())
-            .into_opaque(context);
-        let _ = object.set(
-            js_string!("code"),
-            JsValue::from(js_string!(error.code.as_str())),
-            false,
-            context,
-        );
-        object.into()
-    }
-
-    fn reject_promise(error: &CliError, context: &mut JsContext) -> JsValue {
-        let (promise, resolvers) = JsPromise::new_pending(context);
-        let err = make_cli_error(error, context);
-        let _ = resolvers
-            .reject
-            .call(&JsValue::undefined(), &[err], context);
-        promise.into()
-    }
-
-    fn settle_cli_promise(
-        resolvers: ResolvingFunctions,
-        result: std::result::Result<Value, CliError>,
-        context: &mut JsContext,
-    ) {
+    fn settle_cli(qjs: &QjsHandle, call_id: u64, result: std::result::Result<Value, CliError>) {
         match result {
-            Ok(value) => match JsValue::from_json(&value, context) {
-                Ok(js_val) => {
-                    let _ = resolvers
-                        .resolve
-                        .call(&JsValue::undefined(), &[js_val], context);
-                }
-                Err(error) => {
-                    let err = make_cli_error(
-                        &CliError::new("invalid_result", error.to_string()),
-                        context,
+            Ok(value) => match serde_json::to_string(&value) {
+                Ok(payload) => unsafe {
+                    bern_qjs_settle_cli(
+                        qjs.0,
+                        call_id,
+                        1,
+                        payload.as_ptr().cast::<c_char>(),
+                        payload.len(),
+                        std::ptr::null(),
+                        std::ptr::null(),
                     );
-                    let _ = resolvers
-                        .reject
-                        .call(&JsValue::undefined(), &[err], context);
+                },
+                Err(error) => {
+                    let code = CString::new("invalid_result").unwrap();
+                    let msg = CString::new(error.to_string().replace('\0', " ")).unwrap();
+                    unsafe {
+                        bern_qjs_settle_cli(
+                            qjs.0,
+                            call_id,
+                            0,
+                            std::ptr::null(),
+                            0,
+                            code.as_ptr(),
+                            msg.as_ptr(),
+                        );
+                    }
                 }
             },
             Err(error) => {
-                let err = make_cli_error(&error, context);
-                let _ = resolvers
-                    .reject
-                    .call(&JsValue::undefined(), &[err], context);
+                let code = CString::new(error.code.replace('\0', " ")).unwrap();
+                let msg = CString::new(error.message.replace('\0', " ")).unwrap();
+                unsafe {
+                    bern_qjs_settle_cli(
+                        qjs.0,
+                        call_id,
+                        0,
+                        std::ptr::null(),
+                        0,
+                        code.as_ptr(),
+                        msg.as_ptr(),
+                    );
+                }
             }
         }
     }
 
-    fn expire_timed_out_cli(pending_cli: &PendingCliMap, context: &mut JsContext) {
+    fn expire_timed_out_cli(qjs: &QjsHandle, bridge: &CliBridgeState) {
         let now = Instant::now();
-        let expired_ids: Vec<u64> = pending_cli
-            .borrow()
-            .iter()
-            .filter_map(|(&id, entry)| (entry.deadline <= now).then_some(id))
-            .collect();
-        if expired_ids.is_empty() {
-            return;
-        }
-        let expired: Vec<PendingCli> = {
-            let mut map = pending_cli.borrow_mut();
-            expired_ids
-                .into_iter()
-                .filter_map(|id| map.remove(&id))
+        let expired: Vec<(u64, u64)> = {
+            let mut map = bridge.pending_cli.borrow_mut();
+            let ids: Vec<u64> = map
+                .iter()
+                .filter_map(|(&id, entry)| (entry.deadline <= now).then_some(id))
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| map.remove(&id).map(|entry| (id, entry.timeout_ms)))
                 .collect()
         };
-        for entry in expired {
-            settle_cli_promise(
-                entry.resolvers,
+        for (call_id, timeout_ms) in expired {
+            settle_cli(
+                qjs,
+                call_id,
                 Err(CliError::new(
                     "cli_timeout",
-                    format!("bern.cli timed out after {} ms", entry.timeout_ms),
+                    format!("bern.cli timed out after {timeout_ms} ms"),
                 )),
-                context,
             );
         }
-        let _ = context.run_jobs();
     }
 
-    fn value_to_result(value: JsValue, context: &mut JsContext) -> Result {
-        if value.is_undefined() {
-            return Ok(Value::Null);
-        }
-        value
-            .to_json(context)
-            .map(|v| v.unwrap_or(Value::Null))
-            .map_err(|e| Error(e.to_string()))
-    }
-
-    fn format_rejection(error: JsValue, context: &mut JsContext) -> Error {
-        Error(
-            error
-                .to_string(context)
-                .map(|s| s.to_std_string_escaped())
-                .unwrap_or_else(|e| e.to_string()),
-        )
+    fn parse_eval_json(raw: String) -> Result {
+        serde_json::from_str(&raw).map_err(|e| Error(e.to_string()))
     }
 
     fn handle_eval(
         source: &str,
         state: Shared,
-        context: &mut JsContext,
-        pending_cli: &PendingCliMap,
-        pending_evals: &mut PendingEvalList,
+        qjs: &QjsHandle,
+        bridge: &CliBridgeState,
+        pending_evals: &mut Vec<(u64, Shared)>,
     ) {
-        let value = match context.eval(Source::from_bytes(source)) {
-            Ok(value) => value,
-            Err(error) => {
-                finish(&state, Err(Error(error.to_string())));
-                return;
-            }
+        let mut source_nul = source.as_bytes().to_vec();
+        source_nul.push(0);
+        let mut out_str: *mut c_char = std::ptr::null_mut();
+        let mut eval_id: u64 = 0;
+
+        let rc = unsafe {
+            bern_qjs_eval(
+                qjs.0,
+                source_nul.as_ptr().cast::<c_char>(),
+                source.len(),
+                &mut out_str,
+                &mut eval_id,
+            )
         };
-        if let Err(error) = context.run_jobs() {
-            finish(&state, Err(Error(error.to_string())));
-            return;
-        }
-        if let Some(object) = value.as_object()
-            && let Ok(promise) = JsPromise::from_object(object.clone())
-        {
-            match promise.state() {
-                PromiseState::Fulfilled(val) => finish(&state, value_to_result(val, context)),
-                PromiseState::Rejected(err) => finish(&state, Err(format_rejection(err, context))),
-                PromiseState::Pending => {
-                    if pending_cli.borrow().is_empty() {
-                        finish(
-                            &state,
-                            Err(Error(
-                                "Promise did not settle; no external async host is installed"
-                                    .into(),
-                            )),
-                        );
-                    } else {
-                        pending_evals.push((promise, state));
-                    }
-                }
+
+        if rc == BERN_QJS_OK {
+            let text = unsafe { take_c_string(out_str) };
+            finish(&state, parse_eval_json(text));
+        } else if rc == BERN_QJS_PENDING {
+            if bridge.pending_cli.borrow().is_empty() {
+                unsafe { bern_qjs_drop_eval(qjs.0, eval_id) };
+                finish(
+                    &state,
+                    Err(Error(
+                        "Promise did not settle; no external async host is installed".into(),
+                    )),
+                );
+            } else {
+                pending_evals.push((eval_id, state));
             }
-            return;
+        } else {
+            let err = unsafe { take_c_string(out_str) };
+            finish(&state, Err(Error(err)));
         }
-        finish(&state, value_to_result(value, context));
     }
 
     fn settle_pending_evals(
-        pending_evals: &mut PendingEvalList,
-        pending_cli: &PendingCliMap,
-        context: &mut JsContext,
+        qjs: &QjsHandle,
+        bridge: &CliBridgeState,
+        pending_evals: &mut Vec<(u64, Shared)>,
     ) {
-        let no_more_cli = pending_cli.borrow().is_empty();
+        let no_more_cli = bridge.pending_cli.borrow().is_empty();
         let mut index = 0;
         while index < pending_evals.len() {
-            match pending_evals[index].0.state() {
-                PromiseState::Fulfilled(val) => {
-                    let (_, state) = pending_evals.remove(index);
-                    finish(&state, value_to_result(val, context));
-                }
-                PromiseState::Rejected(err) => {
-                    let (_, state) = pending_evals.remove(index);
-                    finish(&state, Err(format_rejection(err, context)));
-                }
-                PromiseState::Pending if no_more_cli => {
-                    let (_, state) = pending_evals.remove(index);
+            let eval_id = pending_evals[index].0;
+            let mut out_str: *mut c_char = std::ptr::null_mut();
+            let rc = unsafe { bern_qjs_poll_eval(qjs.0, eval_id, &mut out_str) };
+            if rc == BERN_QJS_OK {
+                let (_, state) = pending_evals.remove(index);
+                let text = unsafe { take_c_string(out_str) };
+                finish(&state, parse_eval_json(text));
+            } else if rc == BERN_QJS_PENDING {
+                if no_more_cli {
+                    let (id, state) = pending_evals.remove(index);
+                    unsafe { bern_qjs_drop_eval(qjs.0, id) };
                     finish(
                         &state,
                         Err(Error(
                             "Promise did not settle; no external async host is installed".into(),
                         )),
                     );
+                } else {
+                    index += 1;
                 }
-                PromiseState::Pending => index += 1,
+            } else {
+                let (_, state) = pending_evals.remove(index);
+                let err = unsafe { take_c_string(out_str) };
+                finish(&state, Err(Error(err)));
             }
         }
     }

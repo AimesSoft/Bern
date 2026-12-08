@@ -26,18 +26,18 @@ javascript = true
 
 | 目标 | JS 后端 |
 | --- | --- |
-| macOS / iOS / tvOS / watchOS | Boa 0.22，纯 Rust 进程内编译 |
-| Windows / Linux / Android / Wear OS | Boa 0.22，纯 Rust 进程内编译 |
-| 桌面端 GPUI（macOS / Windows / Linux） | Boa 0.22，纯 Rust 进程内编译 |
-| WebUI（`web_mode = "ui"`，独立 `<app>-host`） | Boa 0.22，纯 Rust 进程内编译 |
+| macOS / iOS / tvOS / watchOS | QuickJS-NG，进程内编译 |
+| Windows / Linux / Android / Wear OS | QuickJS-NG，进程内编译 |
+| 桌面端 GPUI（macOS / Windows / Linux） | QuickJS-NG，进程内编译 |
+| WebUI（`web_mode = "ui"`，独立 `<app>-host`） | QuickJS-NG，进程内编译 |
 | Web（`web_mode = "app"`） | 浏览器 Web Worker |
 
 关键构建规则：
 
 - `javascript` 默认关闭。应用只需在 `Bern.toml` 里打开 `javascript = true`，具体宿主由 Bern 按目标选定；如果在包里手动为 `bern-script` 配置 Cargo feature，`bern build` 会直接拒绝。
-- 没有构建目标上下文的独立单元测试可以在 `[dev-dependencies]` 中启用 `bern-script/boa`。
-- 所有原生目标统一在进程内启用 `bern-script/boa`，执行脚本不会拉起隐藏的系统 WebView 进程群（如 `msedgewebview2.exe`、`WKWebView` XPC 进程或 `WebKitWebProcess`）；仅运行在浏览器内的 `platform = "browser"`（`web_mode = "app"`）使用 Web Worker。
-- 脚本上下文要求引擎与脚本宿主位于同一进程。远程 `web_mode = "ui"` 页面本身不做远程脚本路由；独立 WebUI 引擎宿主在进程内以 Boa 运行脚本，并通过 `Sessions` 将 `bern.cli` 会话命令路由到已连接的页面。
+- 没有构建目标上下文的独立单元测试可以在 `[dev-dependencies]` 中启用 `bern-script/quickjs`。
+- 所有原生目标统一在进程内启用 `bern-script/quickjs`，执行脚本不会拉起隐藏的系统 WebView 进程群（如 `msedgewebview2.exe`、`WKWebView` XPC 进程或 `WebKitWebProcess`）；仅运行在浏览器内的 `platform = "browser"`（`web_mode = "app"`）使用 Web Worker。
+- 脚本上下文要求引擎与脚本宿主位于同一进程。远程 `web_mode = "ui"` 页面本身不做远程脚本路由；独立 WebUI 引擎宿主在进程内以 QuickJS-NG 运行脚本，并通过 `Sessions` 将 `bern.cli` 会话命令路由到已连接的页面。
 
 ## 脚本上下文基础
 
@@ -77,7 +77,7 @@ const sessions = await bern.cli("sessions");
 const helpText = await bern.cli("help");
 ```
 
-`bern.cli` 始终返回 `Promise`，从而保证同一份脚本在原生 Boa 与浏览器 Web Worker 上行为一致。调用失败时 reject 为携带 `.code`（如 `permission_denied`、`invalid_params`、`unknown_command`、`cli_timeout` 或 `cli_unavailable`）与 `.message` 的 JavaScript `Error`。
+`bern.cli` 始终返回 `Promise`，从而保证同一份脚本在原生 QuickJS-NG 与浏览器 Web Worker 上行为一致。调用失败时 reject 为携带 `.code`（如 `permission_denied`、`invalid_params`、`unknown_command`、`cli_timeout` 或 `cli_unavailable`）与 `.message` 的 JavaScript `Error`。
 
 ## 黑白名单策略
 
@@ -120,7 +120,7 @@ let plugin = Context::with_policy(
 
 ## 运行模型与超时
 
-- **原生目标与 `web_mode = "ui"` `<app>-host`（Boa）**：每个上下文运行在带事件循环的轻量独立工作线程上，并限制循环次数与递归深度。支持普通表达式、JSON、连续 `await bern.cli(...)` 链以及求值期间调度的异步回调；依赖未安装外部宿主的 Promise 返回错误。
+- **原生目标与 `web_mode = "ui"` `<app>-host`（QuickJS-NG）**：每个上下文运行在带事件循环的轻量独立工作线程上，并限制执行中断、调用栈与内存上限。支持普通表达式、JSON、连续 `await bern.cli(...)` 链以及求值期间调度的异步回调；依赖未安装外部宿主的 Promise 返回错误。
 - **Web 端（`web_mode = "app"`）**：每个上下文使用独立 Web Worker，异步结果（含 `bern.cli` 调用）通过宿主桥回传。脚本求值超时 30 秒，`bern.cli` 超时遵循 `CliPolicy::with_timeout_ms`（默认 10 秒），释放上下文或停止宿主会取消所有待处理请求。浏览器宿主提供单调时钟，因此 WebAssembly 不依赖 `std::time::Instant`。
 
 ## 编译期 `window.webview` 分支
@@ -129,6 +129,6 @@ UI 声明可使用 `if window.webview { ... } else { ... }`。这是编译期条
 
 ## 验证范围
 
-验证命令：`cargo test -p bern-script`、`cargo test -p bern-script --features boa`、`cargo test -p bern-adapter-cli`、`cargo test -p bern-cli --test svg_targets`、`node --test crates/bern-script/tests/browser.test.mjs`。
+验证命令：`cargo test -p bern-script`、`cargo test -p bern-script --features quickjs`、`cargo test -p bern-adapter-cli`、`cargo test -p bern-cli --test svg_targets`、`node --test crates/bern-script/tests/browser.test.mjs`。
 
-2026-11-21 验证：CI 中的工作区测试、`bern-script --features boa` 测试、`bern-adapter-cli::script` 测试与 `browser.test.mjs` Worker 测试全部通过，覆盖进程内 `bern.cli` 全部调用形态、`CliPolicy` 黑白名单／状态／目录过滤、动态拦截器、超时、Boa 持久上下文事件循环与浏览器 Worker 桥接。
+2026-12-08 验证：工作区测试、`bern-script --features quickjs` 测试、`bern-adapter-cli::script` 测试与 `browser.test.mjs` Worker 测试全部通过，覆盖进程内 `bern.cli` 全部调用形态、`CliPolicy` 黑白名单／状态／目录过滤、动态拦截器、超时、QuickJS-NG 持久上下文事件循环与浏览器 Worker 桥接。

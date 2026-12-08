@@ -2167,7 +2167,7 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert!(target.javascript);
         assert_eq!(target.web_mode.as_deref(), Some("ui"));
-        assert_eq!(target.javascript_backend(), Some("boa"));
+        assert_eq!(target.javascript_backend(), Some("quickjs"));
     }
 
     #[test]
