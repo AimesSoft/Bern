@@ -181,10 +181,13 @@ val LocalBernFlex = staticCompositionLocalOf<Any?> { null }
 /// Takes the free room along the column (`column`) or row (`row`) it is
 /// laid out in, as a scroll view does on the other targets.
 @Composable
-fun Modifier.bernFlexible(column: Boolean = true, row: Boolean = true): Modifier =
+fun Modifier.bernFlexible(column: Boolean = true, row: Boolean = true, keeps: Boolean = false): Modifier =
     when (val scope = LocalBernFlex.current) {
         is ColumnScope -> if (column) with(scope) { this@bernFlexible.weight(1f) } else this
-        is RowScope -> if (row) with(scope) { this@bernFlexible.weight(1f) } else this
+        is RowScope -> if (row) with(scope) {
+            val weighted = this@bernFlexible.weight(1f)
+            if (keeps && scope === BernRowScopeInstance) weighted.bernRowKeeps() else weighted
+        } else this
         else -> this
     }
 
@@ -727,6 +730,7 @@ internal data class BernRowData(
     val spacer: Boolean = false,
     val yields: Boolean = false,
     val ellipsizes: Boolean = false,
+    val keeps: Boolean = false,
 ) {
     fun linePosition(placeable: Placeable): Int = when {
         alignmentLineBlock != null -> alignmentLineBlock.invoke(placeable)
@@ -748,6 +752,11 @@ private object BernRowYieldsModifier : ParentDataModifier {
 private object BernRowEllipsizesModifier : ParentDataModifier {
     override fun Density.modifyParentData(parentData: Any?): Any =
         ((parentData as? BernRowData) ?: BernRowData()).copy(yields = true, ellipsizes = true)
+}
+
+private object BernRowKeepsModifier : ParentDataModifier {
+    override fun Density.modifyParentData(parentData: Any?): Any =
+        ((parentData as? BernRowData) ?: BernRowData()).copy(keeps = true)
 }
 
 private data class BernRowWeightModifier(val weight: Float, val fill: Boolean) : ParentDataModifier {
@@ -784,6 +793,11 @@ fun Modifier.bernRowSpacer(): Modifier = this.then(BernRowSpacerModifier)
 /// `ellipsizes` items (with `lines`) truncate before unclamped labels wrap.
 fun Modifier.bernRowYields(ellipsizes: Boolean = false): Modifier =
     this.then(if (ellipsizes) BernRowEllipsizesModifier else BernRowYieldsModifier)
+
+/// Marks a weighted `BernRow` child that only fills width through `Spacer`s
+/// inside it: beside a spacer of the row it keeps its own natural width first
+/// and only shares what is left, instead of splitting from zero with spacers.
+fun Modifier.bernRowKeeps(): Modifier = this.then(BernRowKeepsModifier)
 
 internal object BernRowScopeInstance : RowScope {
     override fun Modifier.weight(weight: Float, fill: Boolean): Modifier =
@@ -829,6 +843,42 @@ private fun bernShareWidths(indices: List<Int>, weights: LongArray, budget: Int,
         out[index] = share
         left -= share
         remaining -= w
+    }
+}
+
+/// Shares `free` across the weighted children of a `BernRow`: each child starts
+/// from `kept[i]` (its natural width when it only fills through inner spacers
+/// beside a spacer of this row, and `0` otherwise) and receives an equal share
+/// of what remains by weight. When `free` cannot cover what is kept, spacers
+/// and other zero-kept items get `0` and kept items shrink in proportion.
+private fun bernShareWeighted(
+    weighted: List<Int>,
+    data: Array<BernRowData?>,
+    kept: IntArray,
+    free: Int,
+    out: IntArray,
+) {
+    if (weighted.isEmpty()) return
+    val keptTotal = weighted.sumOf { kept[it].toLong() }
+    if (keptTotal >= free.toLong()) {
+        val keptItems = weighted.filter { kept[it] > 0 }
+        val keptWeights = LongArray(out.size) { kept[it].toLong() }
+        for (i in weighted) out[i] = 0
+        if (keptItems.isNotEmpty()) bernShareWidths(keptItems, keptWeights, free, out)
+        return
+    }
+    var spare = (free.toLong() - keptTotal).toInt()
+    var remainingWeight = weighted.sumOf { data[it]!!.weight.toDouble() }
+    for (i in weighted) {
+        val w = data[i]!!.weight.toDouble()
+        val extra = if (remainingWeight > 0.0 && spare > 0) {
+            (spare * w / remainingWeight).roundToInt().coerceIn(0, spare)
+        } else {
+            0
+        }
+        out[i] = kept[i] + extra
+        spare -= extra
+        remainingWeight -= w
     }
 }
 
@@ -936,18 +986,16 @@ fun BernRow(
                             weighted.add(i)
                         }
                     }
-                    var free = (room - fixedUsed).coerceAtLeast(0)
-                    var remainingWeight = weighted.sumOf { data[it]!!.weight.toDouble() }
+                    val free = (room - fixedUsed).coerceAtLeast(0)
+                    val hasSpacer = (0 until n).any { data[it]?.spacer == true }
+                    val kept = IntArray(n) { i ->
+                        if (hasSpacer && data[i]?.keeps == true) measurables[i].bernIntrinsicWidth(max = true, intrinsicH) else 0
+                    }
+                    val weightedShares = IntArray(n)
+                    bernShareWeighted(weighted, data, kept, free, weightedShares)
                     for (i in weighted) {
                         val d = data[i]!!
-                        val w = d.weight.toDouble()
-                        val share = if (remainingWeight > 0.0 && free > 0) {
-                            (free * w / remainingWeight).roundToInt().coerceIn(0, free)
-                        } else {
-                            0
-                        }
-                        free -= share
-                        remainingWeight -= w
+                        val share = weightedShares[i]
                         placeables[i] = measurables[i].measure(
                             Constraints(
                                 minWidth = if (d.fill) share else 0,
@@ -1002,7 +1050,9 @@ fun BernRow(
                 if (n == 0) return 0
                 val gapPx = gap.roundToPx()
                 val totalGap = (gapPx.toLong() * (n - 1)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val hasSpacer = measurables.any { (it.parentData as? BernRowData)?.spacer == true }
                 var fixed = 0L
+                var kept = 0L
                 var totalWeight = 0f
                 var maxUnit = 0f
                 for (m in measurables) {
@@ -1013,10 +1063,14 @@ fun BernRow(
                         fixed += childW
                     } else {
                         totalWeight += w
-                        maxUnit = max(maxUnit, childW / w)
+                        if (hasSpacer && d?.keeps == true) {
+                            kept += childW
+                        } else {
+                            maxUnit = max(maxUnit, childW / w)
+                        }
                     }
                 }
-                val weighted = (maxUnit * totalWeight).roundToInt().toLong()
+                val weighted = kept + (maxUnit * totalWeight).roundToInt().toLong()
                 return (fixed + weighted + totalGap).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             }
 
@@ -1057,19 +1111,12 @@ fun BernRow(
                         weighted.add(i)
                     }
                 }
-                var free = (room - fixedUsed).coerceAtLeast(0)
-                var remainingWeight = weighted.sumOf { data[it]!!.weight.toDouble() }
-                for (i in weighted) {
-                    val w = data[i]!!.weight.toDouble()
-                    val share = if (remainingWeight > 0.0 && free > 0) {
-                        (free * w / remainingWeight).roundToInt().coerceIn(0, free)
-                    } else {
-                        0
-                    }
-                    childWidths[i] = share
-                    free -= share
-                    remainingWeight -= w
+                val free = (room - fixedUsed).coerceAtLeast(0)
+                val hasSpacer = (0 until n).any { data[it]?.spacer == true }
+                val kept = IntArray(n) { i ->
+                    if (hasSpacer && data[i]?.keeps == true) measurables[i].bernIntrinsicWidth(max = true, Constraints.Infinity) else 0
                 }
+                bernShareWeighted(weighted, data, kept, free, childWidths)
                 var tallest = 0
                 for (i in 0 until n) {
                     tallest = max(tallest, measurables[i].bernIntrinsicHeight(maxHeight, childWidths[i]))

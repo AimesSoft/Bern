@@ -3350,3 +3350,143 @@ fn split_pane_drag_uses_updated_state_and_incremental_ratio() {
         );
     }
 }
+
+#[test]
+fn row_keeps_natural_width_for_spaced_containers_beside_spacers() {
+    let dir = workspace().join("target/bern-test/compose-row-keeps");
+    let ui = r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Draft {
+    pub query: String,
+}
+
+#[component]
+pub fn conditional_steps(app: stage::Client) -> impl View {
+    ui! {
+        Column(gap: 0) {
+            if app.count > 0 {
+                Column(gap: 8, align: center) {
+                    Button(id: save_btn, label: tr! { "en" => "Save" }, prominence: prominent) => app.add()
+                    Text(content: tr! { "en" => "Pick the saved picture" }, style: footnote)
+                }
+            } else {
+                Row(gap: 16, align: center) {
+                    Spacer
+                    Label(title: tr! { "en" => "Open" }, icon: "iphone", style: caption)
+                    Label(title: tr! { "en" => "Scan" }, icon: "qrcode", style: caption)
+                    Spacer
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn spaced_row_root(app: stage::Client) -> impl View {
+    ui! {
+        Row(gap: 12, align: center) {
+            Spacer
+            Text(content: tr! { "en" => "Centered row" })
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, initial: open, title: tr! { "en" => "Demo" }) {
+                Column(gap: 16) {
+                    Row(padding_x: 20, padding_y: 24) {
+                        Spacer
+                        Column(gap: 20, align: center) {
+                            Text(content: tr! { "en" => "Modal Title" }, style: title2)
+                            conditional_steps(app: app)
+                        }
+                        Spacer
+                    }
+                    Row(gap: 8) {
+                        Spacer
+                        conditional_steps(app: app)
+                        Spacer
+                    }
+                    Row(gap: 8) {
+                        Spacer
+                        spaced_row_root(app: app)
+                        Spacer
+                    }
+                    Row(gap: 8) {
+                        Spacer
+                        Column(gap: 12, align: leading) {
+                            TextInput(id: field, label: tr! { "en" => "Query" }, value: draft.query)
+                            Row(gap: 8) {
+                                Spacer
+                                Text(content: tr! { "en" => "Hint" })
+                                Spacer
+                            }
+                        }
+                        Spacer
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project(&dir, ui);
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let kotlin = bern_backend_compose::Generator::new(&compiled.app).generate("dev.bern.stage", 0);
+
+    let win = kotlin.split("fun BernWindow0()").nth(1).unwrap();
+    assert!(
+        win.contains(
+            "Column(Modifier.weight(1f).bernRowKeeps(), verticalArrangement = Arrangement.spacedBy(20f.dp), horizontalAlignment = Alignment.CenterHorizontally)"
+        ),
+        "Column only filling through inner spacers must mark bernRowKeeps:\n{win}"
+    );
+    assert!(
+        win.contains("Box(Modifier.weight(1f).bernRowKeeps()) { AppView_conditional_steps() }"),
+        "Component only filling through inner spacers must mark bernRowKeeps:\n{win}"
+    );
+    assert!(
+        win.contains("Spacer(Modifier.weight(1f).bernRowSpacer())"),
+        "Row spacers must keep bernRowSpacer:\n{win}"
+    );
+    assert!(
+        win.contains(
+            "Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12f.dp), horizontalAlignment = Alignment.Start)"
+        ),
+        "Column with self-filling TextInput must NOT mark bernRowKeeps:\n{win}"
+    );
+
+    let row_root = kotlin
+        .split("fun AppView_spaced_row_root()")
+        .nth(1)
+        .unwrap()
+        .split("// MARK: - Windows")
+        .next()
+        .unwrap();
+    assert!(
+        row_root.contains("BernRow(Modifier.bernFlexible(column = false, keeps = true)"),
+        "Flex-root spaced Row component must pass keeps = true to bernFlexible:\n{row_root}"
+    );
+
+    let scene = include_str!("../templates/BernScene.kt");
+    for expected in [
+        "fun Modifier.bernFlexible(column: Boolean = true, row: Boolean = true, keeps: Boolean = false)",
+        "fun Modifier.bernRowKeeps(): Modifier = this.then(BernRowKeepsModifier)",
+        "private fun bernShareWeighted(",
+        "val hasSpacer = (0 until n).any { data[it]?.spacer == true }",
+        "if (hasSpacer && data[i]?.keeps == true)",
+    ] {
+        assert!(
+            scene.contains(expected),
+            "BernScene.kt missing `{expected}`"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

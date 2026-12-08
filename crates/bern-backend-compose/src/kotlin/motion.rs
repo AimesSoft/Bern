@@ -121,14 +121,36 @@ impl Generator<'_> {
         let fills_w = bodies
             .iter()
             .any(|body| self.fills_width(body, &mut std::collections::HashSet::new()));
+        let keeps_w = fills_w && {
+            let mut spaced = false;
+            let mut only_spaced = true;
+            for body in &bodies {
+                if self.fills_width(body, &mut std::collections::HashSet::new()) {
+                    if self.spaced_width(body, &mut std::collections::HashSet::new()) {
+                        spaced = true;
+                    } else {
+                        only_spaced = false;
+                        break;
+                    }
+                }
+            }
+            spaced && only_spaced
+        };
         let animated_flex = if ctx.layer {
             ""
         } else {
             match ctx.scope {
                 Scope::Column if fills_h => ".weight(1f)",
+                Scope::Row if fills_w && keeps_w && fills_h => {
+                    ".weight(1f).bernRowKeeps().fillMaxHeight()"
+                }
+                Scope::Row if fills_w && keeps_w => ".weight(1f).bernRowKeeps()",
                 Scope::Row if fills_w && fills_h => ".weight(1f).fillMaxHeight()",
                 Scope::Row if fills_w => ".weight(1f)",
                 Scope::Row if fills_h => ".fillMaxHeight()",
+                Scope::Other | Scope::Flow if fills_h && fills_w && keeps_w => {
+                    ".bernFlexible(keeps = true).fillMaxHeight()"
+                }
                 Scope::Other | Scope::Flow if fills_h && fills_w => {
                     ".bernFlexible().fillMaxHeight()"
                 }

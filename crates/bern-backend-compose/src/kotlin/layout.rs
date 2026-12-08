@@ -155,6 +155,157 @@ impl Generator<'_> {
         }
     }
 
+    /// Whether `nodes` stretch horizontally only through `Spacer`s inside them:
+    /// what they hold still has a natural width of its own, so beside a spacer
+    /// of an enclosing row they keep that width first and only share what is
+    /// left.
+    pub(super) fn spaced_width(&self, nodes: &[Node], seen: &mut HashSet<String>) -> bool {
+        self.spaced_width_in(nodes, false, seen)
+    }
+
+    pub(super) fn element_spaced_width(
+        &self,
+        element: &Element,
+        seen: &mut HashSet<String>,
+    ) -> bool {
+        if element.prop("width").is_some() {
+            return false;
+        }
+        match element.kind.as_str() {
+            "Row" => self.spaced_width_in(&element.children, true, seen),
+            "Column" | "ForEach" | "Drop" | "Layout" | "Refreshable" => {
+                self.spaced_width_in(&element.children, false, seen)
+            }
+            "Stack" => {
+                let non_backdrop: Vec<&Node> = element
+                    .children
+                    .iter()
+                    .filter(|node| !is_backdrop_layer(node))
+                    .collect();
+                if non_backdrop.is_empty() {
+                    false
+                } else {
+                    self.spaced_width_among(&non_backdrop, false, seen)
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn node_spaced_width(&self, node: &Node, seen: &mut HashSet<String>) -> bool {
+        match node {
+            Node::Element(element) => self.element_spaced_width(element, seen),
+            Node::Component(reference) => {
+                if !seen.insert(reference.component.clone()) {
+                    return false;
+                }
+                let result = self
+                    .app
+                    .component(&reference.component)
+                    .is_some_and(|component| self.node_spaced_width(&component.body, seen));
+                seen.remove(&reference.component);
+                result
+            }
+            Node::If(branch) => {
+                let arms: Vec<&Node> = branch
+                    .branches
+                    .iter()
+                    .flat_map(|(_, body)| body.iter())
+                    .chain(branch.otherwise.iter())
+                    .collect();
+                self.spaced_width_among(&arms, false, seen)
+            }
+            Node::IfLet(branch) => {
+                let arms: Vec<&Node> = branch.then.iter().chain(branch.otherwise.iter()).collect();
+                self.spaced_width_among(&arms, false, seen)
+            }
+            Node::Match(choice) => {
+                let arms: Vec<&Node> = choice.arms.iter().flat_map(|arm| arm.body.iter()).collect();
+                self.spaced_width_among(&arms, false, seen)
+            }
+        }
+    }
+
+    fn spaced_width_in(&self, nodes: &[Node], in_row: bool, seen: &mut HashSet<String>) -> bool {
+        let refs: Vec<&Node> = nodes.iter().collect();
+        self.spaced_width_among(&refs, in_row, seen)
+    }
+
+    fn spaced_width_among(
+        &self,
+        nodes: &[&Node],
+        in_row: bool,
+        seen: &mut HashSet<String>,
+    ) -> bool {
+        let mut spaced = false;
+        for node in nodes {
+            match node {
+                Node::Element(element) if element.kind == "Spacer" => {
+                    spaced = spaced || in_row;
+                }
+                Node::Element(element) if element.kind == "ForEach" && in_row => {
+                    if self.fills_width(&element.children, &mut HashSet::new())
+                        || has_direct_spacer(&element.children)
+                    {
+                        if !self.spaced_width_in(&element.children, true, seen) {
+                            return false;
+                        }
+                        spaced = true;
+                    }
+                }
+                Node::If(branch) => {
+                    if self.fills_width(std::slice::from_ref(*node), &mut HashSet::new())
+                        || (in_row && has_direct_spacer(std::slice::from_ref(*node)))
+                    {
+                        let arms: Vec<&Node> = branch
+                            .branches
+                            .iter()
+                            .flat_map(|(_, body)| body.iter())
+                            .chain(branch.otherwise.iter())
+                            .collect();
+                        if !self.spaced_width_among(&arms, in_row, seen) {
+                            return false;
+                        }
+                        spaced = true;
+                    }
+                }
+                Node::IfLet(branch) => {
+                    if self.fills_width(std::slice::from_ref(*node), &mut HashSet::new())
+                        || (in_row && has_direct_spacer(std::slice::from_ref(*node)))
+                    {
+                        let arms: Vec<&Node> =
+                            branch.then.iter().chain(branch.otherwise.iter()).collect();
+                        if !self.spaced_width_among(&arms, in_row, seen) {
+                            return false;
+                        }
+                        spaced = true;
+                    }
+                }
+                Node::Match(choice) => {
+                    if self.fills_width(std::slice::from_ref(*node), &mut HashSet::new())
+                        || (in_row && has_direct_spacer(std::slice::from_ref(*node)))
+                    {
+                        let arms: Vec<&Node> =
+                            choice.arms.iter().flat_map(|arm| arm.body.iter()).collect();
+                        if !self.spaced_width_among(&arms, in_row, seen) {
+                            return false;
+                        }
+                        spaced = true;
+                    }
+                }
+                _ => {
+                    if self.fills_width(std::slice::from_ref(*node), &mut HashSet::new()) {
+                        if !self.node_spaced_width(node, seen) {
+                            return false;
+                        }
+                        spaced = true;
+                    }
+                }
+            }
+        }
+        spaced
+    }
+
     /// Whether `element` is weighted directly on a `BernRow` when emitted in
     /// `Scope::Row`.
     pub(super) fn element_weighted_in_row(&self, element: &Element) -> bool {
@@ -322,6 +473,8 @@ impl Generator<'_> {
         let fills_row = ctx.scope == Scope::Row
             && element.prop("width").is_none()
             && self.element_fills_width(element, &mut HashSet::new());
+        let keeps_row = (fills_row || (!column && spaced))
+            && self.element_spaced_width(element, &mut HashSet::new());
         match ctx.scope {
             Scope::Column => {
                 if fills_col || (column && spaced) {
@@ -332,10 +485,11 @@ impl Generator<'_> {
             }
             Scope::Row => {
                 if fills_row || (!column && spaced) {
-                    if fills_col {
-                        ".weight(1f).fillMaxHeight()"
-                    } else {
-                        ".weight(1f)"
+                    match (keeps_row, fills_col) {
+                        (true, true) => ".weight(1f).bernRowKeeps().fillMaxHeight()",
+                        (true, false) => ".weight(1f).bernRowKeeps()",
+                        (false, true) => ".weight(1f).fillMaxHeight()",
+                        (false, false) => ".weight(1f)",
                     }
                 } else if fills_col {
                     ".fillMaxHeight()"
@@ -343,11 +497,13 @@ impl Generator<'_> {
                     ""
                 }
             }
-            Scope::Other | Scope::Flow => match (column, fills_col, spaced) {
-                (false, true, true) => ".bernFlexible().fillMaxHeight()",
-                (_, true, _) => ".bernFlexible(row = false).fillMaxHeight()",
-                (true, false, true) => ".bernFlexible(row = false)",
-                (false, false, true) => ".bernFlexible(column = false)",
+            Scope::Other | Scope::Flow => match (column, fills_col, spaced, keeps_row) {
+                (false, true, true, true) => ".bernFlexible(keeps = true).fillMaxHeight()",
+                (false, true, true, false) => ".bernFlexible().fillMaxHeight()",
+                (_, true, _, _) => ".bernFlexible(row = false).fillMaxHeight()",
+                (true, false, true, _) => ".bernFlexible(row = false)",
+                (false, false, true, true) => ".bernFlexible(column = false, keeps = true)",
+                (false, false, true, false) => ".bernFlexible(column = false)",
                 _ => "",
             },
         }
@@ -507,14 +663,22 @@ impl Generator<'_> {
         }
         let fills_w = element.prop("width").is_none()
             && self.element_fills_width(element, &mut HashSet::new());
+        let keeps_w = fills_w && self.element_spaced_width(element, &mut HashSet::new());
         let fills_h = !ctx.scroll_content
             && element.prop("height").is_none()
             && self.fills_height(&element.children, &mut HashSet::new());
         match ctx.scope {
+            Scope::Row if fills_w && keeps_w && fills_h => {
+                ".weight(1f).bernRowKeeps().fillMaxHeight()"
+            }
+            Scope::Row if fills_w && keeps_w => ".weight(1f).bernRowKeeps()",
             Scope::Row if fills_w && fills_h => ".weight(1f).fillMaxHeight()",
             Scope::Row if fills_w => ".weight(1f)",
             Scope::Row if fills_h => ".fillMaxHeight()",
             Scope::Column if fills_h => ".weight(1f)",
+            Scope::Other | Scope::Flow if fills_h && fills_w && keeps_w => {
+                ".bernFlexible(keeps = true).fillMaxHeight()"
+            }
             Scope::Other | Scope::Flow if fills_h && fills_w => ".bernFlexible().fillMaxHeight()",
             Scope::Other | Scope::Flow if fills_h => ".bernFlexible(row = false).fillMaxHeight()",
             _ => "",
@@ -582,11 +746,19 @@ impl Generator<'_> {
                 let fills_h = !ctx.scroll_content
                     && self.fills_height(&element.children, &mut HashSet::new());
                 let fills_w = self.fills_width(&element.children, &mut HashSet::new());
+                let keeps_w = fills_w && self.element_spaced_width(element, &mut HashSet::new());
                 match ctx.scope {
                     Scope::Column if fills_h => ".weight(1f)",
+                    Scope::Row if fills_w && keeps_w && fills_h => {
+                        ".weight(1f).bernRowKeeps().fillMaxHeight()"
+                    }
+                    Scope::Row if fills_w && keeps_w => ".weight(1f).bernRowKeeps()",
                     Scope::Row if fills_w && fills_h => ".weight(1f).fillMaxHeight()",
                     Scope::Row if fills_w => ".weight(1f)",
                     Scope::Row if fills_h => ".fillMaxHeight()",
+                    Scope::Other | Scope::Flow if fills_h && fills_w && keeps_w => {
+                        ".bernFlexible(keeps = true).fillMaxHeight()"
+                    }
                     Scope::Other | Scope::Flow if fills_h && fills_w => {
                         ".bernFlexible().fillMaxHeight()"
                     }
@@ -1570,11 +1742,19 @@ impl Generator<'_> {
             let skel_flex = if wrapped {
                 let fills_h = !ctx.scroll_content && self.fills_height(body, &mut HashSet::new());
                 let fills_w = self.fills_width(body, &mut HashSet::new());
+                let keeps_w = fills_w && self.spaced_width(body, &mut HashSet::new());
                 match ctx.scope {
                     Scope::Column if fills_h => ".weight(1f)",
+                    Scope::Row if fills_w && keeps_w && fills_h => {
+                        ".weight(1f).bernRowKeeps().fillMaxHeight()"
+                    }
+                    Scope::Row if fills_w && keeps_w => ".weight(1f).bernRowKeeps()",
                     Scope::Row if fills_w && fills_h => ".weight(1f).fillMaxHeight()",
                     Scope::Row if fills_w => ".weight(1f)",
                     Scope::Row if fills_h => ".fillMaxHeight()",
+                    Scope::Other | Scope::Flow if fills_h && fills_w && keeps_w => {
+                        ".bernFlexible(keeps = true).fillMaxHeight()"
+                    }
                     Scope::Other | Scope::Flow if fills_h && fills_w => {
                         ".bernFlexible().fillMaxHeight()"
                     }
