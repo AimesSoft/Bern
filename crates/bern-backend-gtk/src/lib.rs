@@ -230,14 +230,19 @@ pub fn icon_file(app: &Application) -> PathBuf {
     PathBuf::from("icons").join(format!("{}.png", app.app.bundle_id))
 }
 
+/// Optional dark-mode application icon beside the executable:
+/// `icons/<bundle id>-dark.png`.
+pub fn dark_icon_file(app: &Application) -> PathBuf {
+    PathBuf::from("icons").join(format!("{}-dark.png", app.app.bundle_id))
+}
+
 /// Where a declared icon theme folder goes beside the executable, for the
 /// package to install: `icons/hicolor`.
 const THEME_DIR: &str = "icons/hicolor";
 
 /// The icons of a declared icon theme folder, each with its place in
-/// `hicolor`, named after the application (`48x48/apps/<bundle id>.png`).
-fn theme_files(app: &Application, dir: &Path) -> Result<Vec<(icon::ThemeIcon, PathBuf)>, String> {
-    let id = &app.app.bundle_id;
+/// `hicolor`, named after `id` (`48x48/apps/<id>.png`).
+fn theme_files_named(id: &str, dir: &Path) -> Result<Vec<(icon::ThemeIcon, PathBuf)>, String> {
     Ok(icon::theme_icons(dir)?
         .into_iter()
         .map(|one| {
@@ -250,6 +255,12 @@ fn theme_files(app: &Application, dir: &Path) -> Result<Vec<(icon::ThemeIcon, Pa
             (one, place)
         })
         .collect())
+}
+
+/// The icons of a declared icon theme folder, each with its place in
+/// `hicolor`, named after the application (`48x48/apps/<bundle id>.png`).
+fn theme_files(app: &Application, dir: &Path) -> Result<Vec<(icon::ThemeIcon, PathBuf)>, String> {
+    theme_files_named(&app.app.bundle_id, dir)
 }
 
 fn executable(app: &Application) -> String {
@@ -471,6 +482,46 @@ impl Target for GtkLinux {
                     path: PathBuf::from(&product).join(icon_file(app)),
                     contents: icon::largest(&images).png.to_vec(),
                 });
+            }
+        }
+        // Optional dark-mode application icon (`<bundle id>-dark`), beside
+        // the default icon for desktops that show the window icon in dark chrome.
+        if let Some(dark_source) = icon::dark_source(app, "linux", &context.project_dir) {
+            let dark_id = format!("{}-dark", app.app.bundle_id);
+            match dark_source {
+                icon::Source::Native(dir) => {
+                    let icons = theme_files_named(&dark_id, &dir).map_err(|message| {
+                        failed(format!("the Linux dark icon {} {message}", dir.display()))
+                    })?;
+                    let largest = icons
+                        .iter()
+                        .filter(|(one, _)| !one.symbolic)
+                        .filter_map(|(one, _)| one.size.map(|size| (size, &one.path)))
+                        .max_by_key(|(size, _)| *size)
+                        .map(|(_, path)| path)
+                        .expect("an icon theme has a PNG");
+                    files.push(GeneratedFile {
+                        path: PathBuf::from(&product).join(dark_icon_file(app)),
+                        contents: read(&dir.join(largest))?,
+                    });
+                    for (one, place) in &icons {
+                        files.push(GeneratedFile {
+                            path: PathBuf::from(&product).join(THEME_DIR).join(place),
+                            contents: read(&dir.join(&one.path))?,
+                        });
+                    }
+                }
+                icon::Source::Png(_) => {
+                    if let Some(images) =
+                        icon::dark_images(app, "linux", &context.project_dir).map_err(failed)?
+                    {
+                        files.push(GeneratedFile {
+                            path: PathBuf::from(&product).join(dark_icon_file(app)),
+                            contents: icon::largest(&images).png.to_vec(),
+                        });
+                    }
+                }
+                icon::Source::Logo => {}
             }
         }
         // The icons `WindowSet(icon:)` switches to, beside the application's
@@ -711,7 +762,7 @@ impl Target for GtkLinux {
             let root = stage.join("deb");
             let installed = PathBuf::from("/opt").join(id);
             // Every icon of a declared icon theme, or the one PNG at its size.
-            let icons: Vec<(PathBuf, Vec<u8>)> =
+            let mut icons: Vec<(PathBuf, Vec<u8>)> =
                 match icon::source(app, "linux", &context.project_dir) {
                     icon::Source::Native(dir) => {
                         let mut icons = Vec::new();
@@ -734,6 +785,30 @@ impl Target for GtkLinux {
                         )]
                     }
                 };
+            if let Some(dark_source) = icon::dark_source(app, "linux", &context.project_dir) {
+                let dark_id = format!("{id}-dark");
+                match dark_source {
+                    icon::Source::Native(dir) => {
+                        for (_, place) in theme_files_named(&dark_id, &dir)
+                            .map_err(|message| vec![Diagnostic::error(message)])?
+                        {
+                            let contents =
+                                std::fs::read(bundle.join(THEME_DIR).join(&place)).map_err(read)?;
+                            icons.push((place, contents));
+                        }
+                    }
+                    icon::Source::Png(_) => {
+                        let icon_bytes =
+                            std::fs::read(bundle.join(dark_icon_file(app))).map_err(read)?;
+                        let size = icon::png_size(&icon_bytes).map_or(256, |(width, _)| width);
+                        icons.push((
+                            PathBuf::from(format!("{size}x{size}/apps/{dark_id}.png")),
+                            icon_bytes,
+                        ));
+                    }
+                    icon::Source::Logo => {}
+                }
+            }
             let architecture = match std::env::consts::ARCH {
                 "aarch64" => "arm64",
                 "x86_64" => "amd64",

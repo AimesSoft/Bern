@@ -39,6 +39,10 @@ publisher = "Example Inc"   # 写入 .deb 的 Maintainer 元数据
 default = "assets/icon.png"
 linux = "assets/icons/hicolor"   # 可选：正方形 PNG 或 hicolor 图标主题目录
 
+[app.icon.dark]
+default = "assets/icon-dark.png"
+linux = "assets/icons/hicolor-dark"  # 可选：深色模式窗口与托盘图标
+
 [targets.linux]
 platform = "linux"
 ui = "gtk"

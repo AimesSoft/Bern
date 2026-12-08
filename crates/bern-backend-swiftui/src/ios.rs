@@ -300,16 +300,35 @@ impl Target for SwiftUiIos {
         } else {
             let images = icon::images(app, "ios", &context.project_dir, icon::Shape::Masked)
                 .map_err(failed)?;
+            let dark_png = match icon::dark_source(app, "ios", &context.project_dir) {
+                Some(icon::Source::Png(_)) => icon::dark_images(app, "ios", &context.project_dir)
+                    .map_err(failed)?
+                    .map(|imgs| icon::largest(&imgs).png.to_vec()),
+                _ => None,
+            };
+            let dark_entry = if dark_png.is_some() {
+                format!(
+                    ",\n    {{\n      \"appearances\" : [\n        {{\n          \"appearance\" : \"luminosity\",\n          \"value\" : \"dark\"\n        }}\n      ],\n      \"filename\" : \"{ICON_NAME}-dark.png\",\n      \"idiom\" : \"universal\",\n      \"platform\" : \"ios\",\n      \"size\" : \"1024x1024\"\n    }}"
+                )
+            } else {
+                String::new()
+            };
             files.push(GeneratedFile::text(
                 set.join("Contents.json"),
                 format!(
-                    "{{\n  \"images\" : [\n    {{\n      \"filename\" : \"{ICON_NAME}.png\",\n      \"idiom\" : \"universal\",\n      \"platform\" : \"ios\",\n      \"size\" : \"1024x1024\"\n    }}\n  ],\n  \"info\" : {{\n    \"author\" : \"bern\",\n    \"version\" : 1\n  }}\n}}\n"
+                    "{{\n  \"images\" : [\n    {{\n      \"filename\" : \"{ICON_NAME}.png\",\n      \"idiom\" : \"universal\",\n      \"platform\" : \"ios\",\n      \"size\" : \"1024x1024\"\n    }}{dark_entry}\n  ],\n  \"info\" : {{\n    \"author\" : \"bern\",\n    \"version\" : 1\n  }}\n}}\n"
                 ),
             ));
             files.push(GeneratedFile {
                 path: set.join(format!("{ICON_NAME}.png")),
                 contents: icon::largest(&images).png.to_vec(),
             });
+            if let Some(contents) = dark_png {
+                files.push(GeneratedFile {
+                    path: set.join(format!("{ICON_NAME}-dark.png")),
+                    contents,
+                });
+            }
         }
         // The icons `WindowSet(icon:)` switches to, under their asset names:
         // an Icon Composer document beside the catalog, a declared

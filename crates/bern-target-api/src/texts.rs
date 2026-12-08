@@ -1696,6 +1696,8 @@ pub(crate) mod tests {
                 version: "1".into(),
                 icon: None,
                 platform_icons: Default::default(),
+                dark_icon: None,
+                dark_platform_icons: Default::default(),
                 alternate_icons: Default::default(),
                 publisher: None,
                 files_folder: false,

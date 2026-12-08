@@ -256,12 +256,20 @@ struct RawOpens {
 }
 
 /// `[app].icon`: one square PNG for every platform, or `[app.icon]` with
-/// `default` for every platform and an entry per platform name.
+/// `default` for every platform, an entry per platform name, and an optional
+/// `dark` string or `[app.icon.dark]` table for dark-mode appearance icons.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawIconEntry {
+    One(String),
+    Table(BTreeMap<String, String>),
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum RawIcon {
     One(String),
-    Platforms(BTreeMap<String, String>),
+    Platforms(BTreeMap<String, RawIconEntry>),
 }
 
 #[derive(Debug, Deserialize)]
@@ -370,6 +378,11 @@ pub struct Config {
     /// The other entries of `[app.icon]`: platform name to a checked square
     /// PNG, or a file or folder in the platform's own form, relative to `dir`.
     pub platform_icons: BTreeMap<String, String>,
+    /// `[app.icon].dark` or `[app.icon.dark].default`: a checked square PNG
+    /// relative to `dir`, for dark-mode window chrome and icons.
+    pub dark_icon: Option<String>,
+    /// The per-platform entries of `[app.icon.dark]`.
+    pub dark_platform_icons: BTreeMap<String, String>,
     /// `[app.alternate_icons.<name>]`: name to its checked entries, as
     /// `[app.icon]` has them, with `default` for every platform.
     pub alternate_icons: BTreeMap<String, BTreeMap<String, String>>,
@@ -617,55 +630,124 @@ fn manifest_location(file: &str, text: &str, offset: usize) -> SourceLocation {
     }
 }
 
+/// Checked entries parsed from `[app].icon` or `[app.alternate_icons.<name>]`.
+#[derive(Default)]
+struct CheckedIcons {
+    default: Option<String>,
+    platforms: BTreeMap<String, String>,
+    dark_default: Option<String>,
+    dark_platforms: BTreeMap<String, String>,
+}
+
 /// Check `[app].icon`: one square PNG for every platform, or `[app.icon]`
-/// with `default` for every platform and an icon per platform name. Returns
-/// the one for every platform and the platforms' own.
+/// with `default` for every platform, an icon per platform name, and optional
+/// `dark` / `[app.icon.dark]` entries (when `allow_dark` is true).
 fn app_icons(
     dir: &Path,
     manifest: &str,
     text: &str,
     (parent, leaf): (&str, &str),
     entry: &toml::Spanned<RawIcon>,
+    allow_dark: bool,
     errors: &mut Vec<Diagnostic>,
-) -> (Option<String>, BTreeMap<String, String>) {
+) -> CheckedIcons {
     let declared = manifest_location(manifest, text, entry.span().start);
-    let mut platforms = BTreeMap::new();
+    let mut out = CheckedIcons::default();
     match entry.get_ref() {
-        RawIcon::One(written) => (
-            app_icon(
+        RawIcon::One(written) => {
+            out.default = app_icon(
                 dir,
                 &format!("[{parent}].{leaf}"),
                 None,
                 written,
                 &declared,
                 errors,
-            ),
-            platforms,
-        ),
+            );
+        }
         RawIcon::Platforms(table) => {
-            let mut every = None;
-            for (key, written) in table {
+            for (key, value) in table {
                 let name = format!("[{parent}.{leaf}].{key}");
+                if key == "dark" && allow_dark {
+                    match value {
+                        RawIconEntry::One(written) => {
+                            out.dark_default =
+                                app_icon(dir, &name, None, written, &declared, errors);
+                        }
+                        RawIconEntry::Table(dark_table) => {
+                            for (dark_key, written) in dark_table {
+                                let dark_name = format!("[{parent}.{leaf}.dark].{dark_key}");
+                                if dark_key == "default" {
+                                    out.dark_default =
+                                        app_icon(dir, &dark_name, None, written, &declared, errors);
+                                } else if bern_target_api::icon::PLATFORMS
+                                    .contains(&dark_key.as_str())
+                                {
+                                    if let Some(icon) = app_icon(
+                                        dir,
+                                        &dark_name,
+                                        Some(dark_key),
+                                        written,
+                                        &declared,
+                                        errors,
+                                    ) {
+                                        out.dark_platforms.insert(dark_key.clone(), icon);
+                                    }
+                                } else {
+                                    errors.push(
+                                        Diagnostic::error(format!(
+                                            "{dark_name}: `{dark_key}` is not a platform; use `default` or one of {}",
+                                            bern_target_api::icon::PLATFORMS.join(", ")
+                                        ))
+                                        .at(declared.clone()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let written = match value {
+                    RawIconEntry::One(written) => written,
+                    RawIconEntry::Table(_) => {
+                        errors.push(
+                            Diagnostic::error(format!(
+                                "{name}: expected a path string, not a table"
+                            ))
+                            .at(declared.clone()),
+                        );
+                        continue;
+                    }
+                };
                 if key == "default" {
-                    every = app_icon(dir, &name, None, written, &declared, errors);
+                    out.default = app_icon(dir, &name, None, written, &declared, errors);
                 } else if bern_target_api::icon::PLATFORMS.contains(&key.as_str()) {
                     if let Some(icon) = app_icon(dir, &name, Some(key), written, &declared, errors)
                     {
-                        platforms.insert(key.clone(), icon);
+                        out.platforms.insert(key.clone(), icon);
                     }
                 } else {
+                    let allowed = if allow_dark {
+                        format!(
+                            "`default`, `dark` or one of {}",
+                            bern_target_api::icon::PLATFORMS.join(", ")
+                        )
+                    } else {
+                        format!(
+                            "`default` or one of {}",
+                            bern_target_api::icon::PLATFORMS.join(", ")
+                        )
+                    };
                     errors.push(
                         Diagnostic::error(format!(
-                            "{name}: `{key}` is not a platform; use `default` or one of {}",
-                            bern_target_api::icon::PLATFORMS.join(", ")
+                            "{name}: `{key}` is not a platform; use {allowed}"
                         ))
                         .at(declared.clone()),
                     );
                 }
             }
-            (every, platforms)
         }
     }
+    out
 }
 
 /// Check one icon: a file or folder inside the project, reached without
@@ -1600,12 +1682,26 @@ pub fn load_excluding(path: &Path, excluded: &[String]) -> Result<Config, Vec<Di
         .as_ref()
         .map(|raw| resources(&dir, &manifest, &text, raw, &mut errors))
         .unwrap_or_default();
-    let (icon, platform_icons) = raw
+    let checked_icons = raw
         .app
         .icon
         .as_ref()
-        .map(|entry| app_icons(&dir, &manifest, &text, ("app", "icon"), entry, &mut errors))
+        .map(|entry| {
+            app_icons(
+                &dir,
+                &manifest,
+                &text,
+                ("app", "icon"),
+                entry,
+                true,
+                &mut errors,
+            )
+        })
         .unwrap_or_default();
+    let icon = checked_icons.default;
+    let platform_icons = checked_icons.platforms;
+    let dark_icon = checked_icons.dark_default;
+    let dark_platform_icons = checked_icons.dark_platforms;
     let mut alternate_icons = BTreeMap::new();
     for (name, entry) in raw.app.alternate_icons.iter().flatten() {
         // `WindowSet(icon:)` names it by an enum variant: `DarkSkin` is
@@ -1624,15 +1720,17 @@ pub fn load_excluding(path: &Path, excluded: &[String]) -> Result<Config, Vec<Di
             );
             continue;
         }
-        let (every, mut entries) = app_icons(
+        let alt = app_icons(
             &dir,
             &manifest,
             &text,
             ("app.alternate_icons", name),
             entry,
+            false,
             &mut errors,
         );
-        if let Some(every) = every {
+        let mut entries = alt.platforms;
+        if let Some(every) = alt.default {
             entries.insert("default".to_string(), every);
         }
         if !entries.is_empty() {
@@ -1672,6 +1770,8 @@ pub fn load_excluding(path: &Path, excluded: &[String]) -> Result<Config, Vec<Di
         name: raw.app.name,
         icon,
         platform_icons,
+        dark_icon,
+        dark_platform_icons,
         alternate_icons,
         publisher: raw
             .app

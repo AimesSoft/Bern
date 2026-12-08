@@ -3497,6 +3497,64 @@ fn the_icon_comes_from_an_enum_naming_alternate_icons() {
 }
 
 #[test]
+fn dark_app_icon_accepts_shorthand_and_platform_table() {
+    let make_png = || {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&1024u32.to_be_bytes());
+        png.extend_from_slice(&1024u32.to_be_bytes());
+        png
+    };
+    let compile_with = |manifest: &str| {
+        let ui = wrap("Spacer");
+        let dir = write_project(PROTOCOL, &ui, manifest);
+        std::fs::write(dir.join("light.png"), make_png()).unwrap();
+        std::fs::write(dir.join("dark.png"), make_png()).unwrap();
+        let result = config::load(&dir.join("Bern.toml")).and_then(|c| compile(&c));
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    };
+    let shorthand = compile_with("\n[app.icon]\ndefault = \"light.png\"\ndark = \"dark.png\"\n")
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    assert_eq!(shorthand.app.app.icon.as_deref(), Some("light.png"));
+    assert_eq!(shorthand.app.app.dark_icon.as_deref(), Some("dark.png"));
+
+    let table = compile_with(
+        "\n[app.icon]\ndefault = \"light.png\"\n[app.icon.dark]\ndefault = \"dark.png\"\nwindows = \"dark.png\"\nlinux = \"dark.png\"\n",
+    )
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+    assert_eq!(table.app.app.dark_icon.as_deref(), Some("dark.png"));
+    assert_eq!(
+        table
+            .app
+            .app
+            .dark_platform_icons
+            .get("windows")
+            .map(String::as_str),
+        Some("dark.png")
+    );
+    assert_eq!(
+        table
+            .app
+            .app
+            .dark_platform_icons
+            .get("linux")
+            .map(String::as_str),
+        Some("dark.png")
+    );
+
+    let bad = compile_with(
+        "\n[app.icon]\ndefault = \"light.png\"\n[app.icon.dark]\nunknown = \"dark.png\"\n",
+    )
+    .unwrap_err();
+    let msg = bad
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(msg.contains("not a platform"), "{msg}");
+}
+
+#[test]
 fn navigation_items_may_come_and_go() {
     let sidebar = |props: &str, items: &str| {
         wrap(&format!(

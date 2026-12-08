@@ -216,6 +216,8 @@ pub struct AppDef {
     /// The picture of `[app.icon]` among the resources, when it can be
     /// shown.
     pub app_icon: Option<&'static str>,
+    /// Optional dark-mode picture of `[app.icon.dark]` among the resources.
+    pub app_icon_dark: Option<&'static str>,
     /// The icon the window set chooses at run time (`WindowSet(icon:)`),
     /// as a picture among the resources.
     pub window_icon: Option<fn(&Ctx) -> Option<&'static str>>,

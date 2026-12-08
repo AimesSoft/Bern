@@ -578,6 +578,12 @@ pub(crate) fn eject_windows(
         path: "resources/app.ico".into(),
         contents: app_ico(app, context)?,
     });
+    if let Some(contents) = crate::dark_app_ico(app, context)? {
+        files.push(GeneratedFile {
+            path: "resources/app-dark.ico".into(),
+            contents,
+        });
+    }
     for status in status_icos(app, context)? {
         let name = status
             .path

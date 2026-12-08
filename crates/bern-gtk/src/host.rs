@@ -441,6 +441,47 @@ fn keep_adwaita_icons() {
     }
 }
 
+thread_local! {
+    /// Active non-default icon name chosen by `WindowSet(icon:)`.
+    static ACTIVE_ALTERNATE_ICON: RefCell<Option<&'static str>> = const { RefCell::new(None) };
+}
+
+/// Set or clear an explicit alternate icon override from `WindowSet(icon:)`,
+/// then apply the effective window icon.
+pub(crate) fn set_window_icon_override(name: Option<&'static str>) {
+    ACTIVE_ALTERNATE_ICON.with(|slot| *slot.borrow_mut() = name);
+    sync_app_icon();
+}
+
+/// Apply the current application icon to GTK defaults and all open windows:
+/// any explicit `WindowSet(icon:)` alternate icon takes precedence; otherwise
+/// `<bundle_id>-dark` is chosen in dark mode when installed.
+pub(crate) fn sync_app_icon() {
+    let override_name = ACTIVE_ALTERNATE_ICON.with(|slot| *slot.borrow());
+    let bundle_id = host().def.bundle_id;
+    let chosen: String = match override_name {
+        Some(name) => name.to_string(),
+        None => {
+            let dark_name = format!("{bundle_id}-dark");
+            let use_dark = crate::theme::is_dark()
+                && gtk::gdk::Display::default().is_some_and(|display| {
+                    gtk::IconTheme::for_display(&display).has_icon(&dark_name)
+                });
+            if use_dark {
+                dark_name
+            } else {
+                bundle_id.to_string()
+            }
+        }
+    };
+    gtk::Window::set_default_icon_name(&chosen);
+    for window in gtk::Window::list_toplevels() {
+        if let Ok(window) = window.downcast::<gtk::Window>() {
+            window.set_icon_name(Some(&chosen));
+        }
+    }
+}
+
 /// The application icon: `icons/<bundle id>.png` beside the executable joins
 /// the icon theme's search path, and windows take it as their icon.
 fn install_icon(bundle_id: &str) {
@@ -461,7 +502,8 @@ fn install_icon(bundle_id: &str) {
             );
         }
     }
-    gtk::Window::set_default_icon_name(bundle_id);
+    crate::theme::watch();
+    sync_app_icon();
 }
 
 /// Accent colors from the brand color, for libadwaita's named colors.

@@ -244,7 +244,7 @@ pub(crate) fn notify_changed() {
     glib::idle_add_local_once(bump);
 }
 
-fn watch() {
+pub(crate) fn watch() {
     if WATCHING.with(|watching| watching.replace(true)) {
         return;
     }
@@ -252,6 +252,7 @@ fn watch() {
     manager.connect_dark_notify(|_| {
         crate::style::reload();
         reload_accent();
+        crate::host::sync_app_icon();
         // After GTK restyled with the new colors.
         glib::idle_add_local_once(bump);
     });

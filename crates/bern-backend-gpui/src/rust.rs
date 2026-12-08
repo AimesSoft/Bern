@@ -1602,6 +1602,7 @@ pub fn app() -> b::AppDef {{
         font_family: {font_family},
         appearance: {appearance},
         app_icon: {app_icon},
+        app_icon_dark: {app_icon_dark},
         window_icon: {window_icon},
         menu_bar: {menu_bar},
         status_item: {status_item},
@@ -1673,6 +1674,11 @@ pub fn app() -> b::AppDef {{
             app_icon = crate::icon_pictures(app, self.platform)
                 .into_iter()
                 .find(|(shipped, _)| shipped.starts_with("icons/app."))
+                .map(|(shipped, _)| format!("Some({})", string(&shipped)))
+                .unwrap_or_else(|| "None".into()),
+            app_icon_dark = crate::icon_pictures(app, self.platform)
+                .into_iter()
+                .find(|(shipped, _)| shipped.starts_with("icons/app-dark."))
                 .map(|(shipped, _)| format!("Some({})", string(&shipped)))
                 .unwrap_or_else(|| "None".into()),
             window_icon = if app.windows.icon.is_some() {

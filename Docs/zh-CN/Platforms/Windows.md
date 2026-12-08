@@ -33,6 +33,10 @@ publisher = "Example Inc"
 default = "assets/icon.png"
 windows = "assets/app.ico"   # 可选：PNG 或多尺寸 .ico
 
+[app.icon.dark]
+default = "assets/icon-dark.png"
+windows = "assets/app-dark.ico"  # 可选：深色模式标题栏与窗口图标
+
 [targets.windows]
 platform = "windows"
 ui = "winui3"

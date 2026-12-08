@@ -2778,12 +2778,8 @@ fn follow_theme(ctx: &Ctx, theme: &'static crate::ThemeDef) {
                 return;
             };
             untrack(|| {
-                gtk::Window::set_default_icon_name(name);
-                for window in gtk::Window::list_toplevels() {
-                    if let Ok(window) = window.downcast::<gtk::Window>() {
-                        window.set_icon_name(Some(name));
-                    }
-                }
+                let override_name = (*name != crate::host::host().def.bundle_id).then_some(*name);
+                crate::host::set_window_icon_override(override_name);
             });
         });
     }

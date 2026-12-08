@@ -5619,6 +5619,8 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
             version: "0.1.0".into(),
             icon: None,
             platform_icons: BTreeMap::new(),
+            dark_icon: None,
+            dark_platform_icons: BTreeMap::new(),
             alternate_icons: BTreeMap::new(),
             publisher: None,
             files_folder: false,

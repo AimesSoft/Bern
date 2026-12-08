@@ -107,3 +107,30 @@ fn alternate_icons_sit_beside_the_application_icon() {
     assert!(ui.contains(&format!("(1, \"{id}-ultramarine\")")), "{ui}");
     let _ = std::fs::remove_dir_all(&art);
 }
+
+/// Optional `[app.icon.dark]` emits `icons/<bundle id>-dark.png` beside the default icon.
+#[test]
+fn dark_app_icon_sits_beside_the_application_icon() {
+    let root = workspace();
+    let art = root.join("target/bern-test/gtk-dark-app-icon");
+    let _ = std::fs::remove_dir_all(&art);
+    std::fs::create_dir_all(&art).unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend_from_slice(&1024u32.to_be_bytes());
+    png.extend_from_slice(&1024u32.to_be_bytes());
+    std::fs::write(art.join("dark.png"), png).unwrap();
+    let config = bern_compiler::config::load(&root.join("examples/gallery/Bern.toml")).unwrap();
+    let mut compiled =
+        bern_compiler::compile(&config).unwrap_or_else(|errors| panic!("{errors:?}"));
+    compiled.app.app.dark_icon = Some(art.join("dark.png").display().to_string());
+    let output = root.join("target/bern-test/gtk-dark-app-icon-out");
+    let files = GtkLinux
+        .generate(
+            &compiled.app,
+            &context(&config, &compiled, "linux", &output),
+        )
+        .unwrap();
+    let id = &compiled.app.app.bundle_id;
+    assert!(has(&files, &format!("icons/{id}-dark.png")));
+    let _ = std::fs::remove_dir_all(&art);
+}
