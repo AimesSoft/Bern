@@ -455,6 +455,8 @@ pub(crate) fn surface(style: &'static StyleDef, widget: &crate::layout::Layers) 
     pane_surface(style, widget);
     if style.bare() {
         widget.set_shadow(style.base.shadow);
+    } else {
+        widget.set_solid(true);
     }
 }
 

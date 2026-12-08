@@ -50,8 +50,10 @@ pub fn Pointer(p: &Parent, ctx: &Ctx, props: PointerProps, build: Build) {
     let mut menu = Some(props.menu).filter(|menu| !menu.is_empty());
     let wheels = up.is_some() || down.is_some();
     for widget in region.widgets() {
-        // Content that otherwise takes no input, such as a progress ring.
+        // Content that otherwise takes no input, such as a progress ring,
+        // or a transparent box/stack hosting pointer gestures.
         widget.set_can_target(true);
+        crate::layout::hold_input(&widget);
         if let Some(run) = &double {
             double_taps(&widget, Rc::clone(run));
         }

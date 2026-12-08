@@ -140,11 +140,13 @@ impl ClearBox {
     }
 }
 
-/// Have `widget` take input all over: what watches the pointer over a column
-/// or row needs it there between the items too.
+/// Have `widget` take input all over: what watches the pointer over a column,
+/// row or stack needs it there between the items too.
 pub(crate) fn hold_input(widget: &gtk::Widget) {
     if let Some(column) = widget.downcast_ref::<ClearBox>() {
         column.imp().solid.set(true);
+    } else if let Some(layers) = widget.downcast_ref::<Layers>() {
+        layers.set_solid(true);
     }
 }
 
@@ -163,6 +165,10 @@ mod layers {
         pub block: Cell<bool>,
         /// The shadow what the layers draw casts.
         pub shadow: Cell<Option<crate::style::Shadow>>,
+        /// Whether empty space inside the stack takes pointer input (true for
+        /// styled surfaces and stacks with pointer/hover listeners; false for
+        /// transparent layout stacks so events reach lower layers).
+        pub solid: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -181,6 +187,10 @@ mod layers {
     }
 
     impl WidgetImpl for Layers {
+        fn contains(&self, x: f64, y: f64) -> bool {
+            self.solid.get() && self.parent_contains(x, y)
+        }
+
         fn request_mode(&self) -> gtk::SizeRequestMode {
             gtk::SizeRequestMode::HeightForWidth
         }
@@ -361,6 +371,15 @@ impl Layers {
         if self.imp().shadow.replace(shadow) != shadow {
             self.queue_draw();
         }
+    }
+
+    /// Whether empty space inside the stack takes pointer input.
+    pub(crate) fn set_solid(&self, solid: bool) {
+        self.imp().solid.set(solid);
+    }
+
+    pub(crate) fn is_solid(&self) -> bool {
+        self.imp().solid.get()
     }
 
     /// Where layers that do not fill the stack stand in it.
@@ -572,10 +591,12 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-/// Whether `widget` is a drawing without a size, which fills both ways:
-/// among the layers of a stack, their backdrop.
+/// Whether `widget` is an unsized `Canvas` backdrop (`CanvasArea`), which
+/// fills both ways to cover the size the other layers give the stack without
+/// expanding the stack itself. General `gtk::DrawingArea` widgets (such as
+/// `NativeView` surfaces) are real content and are not treated as backdrops.
 fn is_backdrop(widget: &gtk::Widget) -> bool {
-    (widget.is::<gtk::DrawingArea>() || widget.is::<crate::canvas::CanvasArea>())
+    widget.is::<crate::canvas::CanvasArea>()
         && widget.is_hexpand_set()
         && widget.hexpands()
         && widget.is_vexpand_set()

@@ -390,14 +390,36 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-/// Whether `widget` is a placed element, or wraps one in its motion: it
-/// takes the whole of the stack it stands in.
+/// Whether `widget` is a placed element, wraps one in its motion, or is an
+/// unstyled transparent stack of placed elements: it takes the whole of the
+/// stack it stands in so its placed children stay anchored at `(0, 0)`.
 pub(crate) fn is_positioned(widget: &gtk::Widget) -> bool {
-    widget.is::<PositionedWidget>()
+    if widget.is::<PositionedWidget>()
         || (widget.is::<crate::motion::MotionBox>()
             && widget
                 .first_child()
                 .is_some_and(|child| child.is::<PositionedWidget>()))
+    {
+        return true;
+    }
+    if let Some(layers) = widget.downcast_ref::<crate::layout::Layers>() {
+        if layers.is_solid() || layers.width_request() >= 0 || layers.height_request() >= 0 {
+            return false;
+        }
+        let mut child = layers.first_child();
+        let mut any = false;
+        while let Some(current) = child {
+            if current.should_layout() {
+                if !is_positioned(&current) {
+                    return false;
+                }
+                any = true;
+            }
+            child = current.next_sibling();
+        }
+        return any;
+    }
+    false
 }
 
 #[derive(Default)]
