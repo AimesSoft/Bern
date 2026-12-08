@@ -46,7 +46,7 @@ node scripts/bern-watchdog.mjs audit --range origin/master...HEAD
 
 **Step 3 — Enforce the gate:**
 - Any `CRITICAL` scanner finding or `FAIL` audit verdict **blocks** finishing, committing, or merging until fixed at the root cause (or the trade-off is explicitly reported and approved by the user).
-- Include the Watchdog verdict summary in the final response and PR description.
+- Include the Watchdog verdict summary in the final response and PR description. When finishing after a `Stop`-hook Watchdog continuation, keep the final user-facing reply complete and self-contained (root cause, changes, and verification status) — never drop the main report to reply only "Watchdog passed".
 
 ## Quick Reference
 
