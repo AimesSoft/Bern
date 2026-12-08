@@ -54,5 +54,5 @@ Bern 不为渲染界面内嵌浏览器或 JS 引擎，也不会把任意 Rust �
 ## 6. 统一多窗口与交付边界
 
 - **声明式多窗口**：`WindowSet` 与 `Window` 只需写一次。原生多窗口平台（macOS、Windows、Linux、iPadOS）生成原生系统窗口；单场景平台（iPhone、Android、Web、watchOS、tvOS）自动映射为符合平台习惯的虚拟窗口（sheet、全屏覆盖或对话框），并保持完全一致的窗口身份、关闭确认协议与 CLI 命令。
-- **按需脚本引擎**：未配置 `javascript = true` 的应用零 JS 运行时依赖。开启后原生端统一使用进程内 Boa（Web 端使用 Web Worker），并受 Rust 宿主侧 `CliPolicy` 黑白名单约束。
+- **按需脚本引擎**：未配置 `javascript = true` 的应用零 JS 运行时依赖。开启后原生端统一使用进程内 QuickJS-NG（Web 端使用 Web Worker），并受 Rust 宿主侧 `CliPolicy` 黑白名单约束。
 - **自包含资源与文件抽象**：随包资源在 `Bern.toml`（`[resources]`）中显式声明并经 `Resources` 按名解析，不依赖特定平台包目录布局；`MediaSource` 统一抽象本地路径、随包资源、Android `content://` URI 与 Web `blob:` URL。

@@ -553,7 +553,7 @@ impl TargetConfig {
             if self.platform == "browser" && self.web_mode.as_deref() != Some("ui") {
                 "browser"
             } else {
-                "boa"
+                "quickjs"
             }
         })
     }
@@ -969,11 +969,11 @@ mod tests {
         let mut web_ui = config("browser", Some("web"));
         web_ui.web_mode = Some("ui".into());
         web_ui.javascript = true;
-        assert_eq!(web_ui.javascript_backend(), Some("boa"));
+        assert_eq!(web_ui.javascript_backend(), Some("quickjs"));
 
         let mut macos = config("macos", None);
         macos.javascript = true;
-        assert_eq!(macos.javascript_backend(), Some("boa"));
+        assert_eq!(macos.javascript_backend(), Some("quickjs"));
     }
 
     #[test]

@@ -54,5 +54,5 @@ Omissions that normally leak to runtime are enforced at compile time by `bern ch
 ## 6. Unified multi-window & deployment rules
 
 - **Declarative multi-window**: `WindowSet` and `Window` declare windows once. Platforms with native multi-window (macOS, Windows, Linux, iPadOS) create native OS windows; single-scene platforms (iPhone, Android, Web, watchOS, tvOS) map secondary windows to platform-idiomatic virtual windows (sheets, full-screen covers, dialogs) while preserving identical window identity, close confirmation, and CLI commands.
-- **Opt-in scripting**: applications without `javascript = true` link zero JS engine. Enabling scripting embeds in-process Boa on native targets (Web Worker on Web) gated by host-side `CliPolicy` rules.
+- **Opt-in scripting**: applications without `javascript = true` link zero JS engine. Enabling scripting embeds in-process QuickJS-NG on native targets (Web Worker on Web) gated by host-side `CliPolicy` rules.
 - **Self-contained media & assets**: bundled resources are explicitly declared in `Bern.toml` (`[resources]`) and resolved via `Resources` without assuming OS bundle layouts; `MediaSource` unifies local paths, bundled resources, Android `content://` URIs, and Web `blob:` URLs.

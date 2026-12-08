@@ -26,18 +26,18 @@ javascript = true
 
 | Target | JS backend |
 | --- | --- |
-| macOS / iOS / tvOS / watchOS | Boa 0.22, pure Rust compiled in process |
-| Windows / Linux / Android / Wear OS | Boa 0.22, pure Rust compiled in process |
-| Desktop GPUI (macOS / Windows / Linux) | Boa 0.22, pure Rust compiled in process |
-| WebUI (`web_mode = "ui"`, standalone `<app>-host`) | Boa 0.22, pure Rust compiled in process |
+| macOS / iOS / tvOS / watchOS | QuickJS-NG, compiled in process |
+| Windows / Linux / Android / Wear OS | QuickJS-NG, compiled in process |
+| Desktop GPUI (macOS / Windows / Linux) | QuickJS-NG, compiled in process |
+| WebUI (`web_mode = "ui"`, standalone `<app>-host`) | QuickJS-NG, compiled in process |
 | Web (`web_mode = "app"`) | Browser Web Worker |
 
 Key build rules:
 
 - `javascript` is off by default. An application only toggles `javascript = true` in `Bern.toml`; Bern selects the backend per target, and `bern build` rejects packages that set features directly on `bern-script`.
-- Standalone unit tests that run outside a target may enable `bern-script/boa` under `[dev-dependencies]`.
-- Every native target enables `bern-script/boa` in process, so script execution never spawns hidden system WebView processes (`msedgewebview2.exe`, `WKWebView` XPC helpers or `WebKitWebProcess`). Only `platform = "browser"` (`web_mode = "app"`) uses a Web Worker.
-- Scripting targets run the engine and script host in the same process. Remote `web_mode = "ui"` pages do not perform remote script routing; instead, the standalone WebUI engine host runs scripts in process on Boa and routes `bern.cli` session calls to connected pages through `Sessions`.
+- Standalone unit tests that run outside a target may enable `bern-script/quickjs` under `[dev-dependencies]`.
+- Every native target enables `bern-script/quickjs` in process, so script execution never spawns hidden system WebView processes (`msedgewebview2.exe`, `WKWebView` XPC helpers or `WebKitWebProcess`). Only `platform = "browser"` (`web_mode = "app"`) uses a Web Worker.
+- Scripting targets run the engine and script host in the same process. Remote `web_mode = "ui"` pages do not perform remote script routing; instead, the standalone WebUI engine host runs scripts in process on QuickJS-NG and routes `bern.cli` session calls to connected pages through `Sessions`.
 
 ## Script context basics
 
@@ -77,7 +77,7 @@ const sessions = await bern.cli("sessions");
 const helpText = await bern.cli("help");
 ```
 
-`bern.cli` always returns a `Promise`, so the same script runs identically on native Boa and browser Web Workers. Failures reject with a JavaScript `Error` carrying `.code` (such as `permission_denied`, `invalid_params`, `unknown_command`, `cli_timeout` or `cli_unavailable`) and `.message`.
+`bern.cli` always returns a `Promise`, so the same script runs identically on native QuickJS-NG and browser Web Workers. Failures reject with a JavaScript `Error` carrying `.code` (such as `permission_denied`, `invalid_params`, `unknown_command`, `cli_timeout` or `cli_unavailable`) and `.message`.
 
 ## Allowlist and denylist policies
 
@@ -120,7 +120,7 @@ let plugin = Context::with_policy(
 
 ## Execution model and timeouts
 
-- **Native targets and `web_mode = "ui"` `<app>-host` (Boa)**: each context runs on a lightweight worker thread with an event loop and enforces loop iteration and recursion limits. It supports plain expressions, JSON, chained `await bern.cli(...)` calls and async callbacks scheduled during evaluation; Promises that depend on an uninstalled external host return an error.
+- **Native targets and `web_mode = "ui"` `<app>-host` (QuickJS-NG)**: each context runs on a lightweight worker thread with an event loop and enforces execution interrupt, stack size, and memory limits. It supports plain expressions, JSON, chained `await bern.cli(...)` calls and async callbacks scheduled during evaluation; Promises that depend on an uninstalled external host return an error.
 - **Web (`web_mode = "app"`)**: each context uses a dedicated Web Worker and exchanges asynchronous results (including `bern.cli` requests) over the host bridge. Script evaluations time out after 30 seconds, `bern.cli` calls follow `CliPolicy::with_timeout_ms` (default 10 seconds), and dropping a context or stopping the host cancels pending requests. The browser host supplies a monotonic clock so WebAssembly does not depend on `std::time::Instant`.
 
 ## Compile-time `window.webview` branches
@@ -129,6 +129,6 @@ UI declarations can branch on `if window.webview { ... } else { ... }`. This con
 
 ## Verification
 
-Commands: `cargo test -p bern-script`, `cargo test -p bern-script --features boa`, `cargo test -p bern-adapter-cli`, `cargo test -p bern-cli --test svg_targets`, `node --test crates/bern-script/tests/browser.test.mjs`.
+Commands: `cargo test -p bern-script`, `cargo test -p bern-script --features quickjs`, `cargo test -p bern-adapter-cli`, `cargo test -p bern-cli --test svg_targets`, `node --test crates/bern-script/tests/browser.test.mjs`.
 
-Verified on 2026-11-21: workspace tests, `bern-script --features boa` tests, `bern-adapter-cli::script` tests and `browser.test.mjs` Worker tests passed in CI, covering in-process `bern.cli` invocation forms, `CliPolicy` allowlist/denylist/state/catalog filtering, dynamic filters, timeouts, Boa persistent contexts/event loops and browser Worker bridging across native and Web targets.
+Verified on 2026-12-08: workspace tests, `bern-script --features quickjs` tests, `bern-adapter-cli::script` tests and `browser.test.mjs` Worker tests passed, covering in-process `bern.cli` invocation forms, `CliPolicy` allowlist/denylist/state/catalog filtering, dynamic filters, timeouts, QuickJS-NG persistent contexts/event loops and browser Worker bridging across native and Web targets.

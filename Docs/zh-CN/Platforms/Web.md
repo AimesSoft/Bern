@@ -46,7 +46,7 @@ web_mode = "app"
 platform = "browser"
 ui = "web"
 web_mode = "ui"
-# javascript = true              # 可选：在原生 <app>-host 进程内通过 Boa 运行 bern::script
+# javascript = true              # 可选：在原生 <app>-host 进程内通过 QuickJS-NG 运行 bern::script
 ```
 
 ### 将 WebUI 嵌入原生应用
@@ -105,7 +105,7 @@ target/bern/web_app/bin/tasks window screenshot --output web.png
 - **窗口与对话框**：副窗口与 `Dialog` 在视口内渲染为具备无障碍语义的虚拟对话框。
 - **文件与存储**：`web_mode = "app"` 使用同源 `localStorage` 做本地持久化，`web_mode = "ui"` 直接使用原生文件存储。浏览器文件选择器返回 `blob:` URL，可直接交给 `MediaSource` 与 `bern::files::read` 使用。保存动作（`save:`）在浏览器支持时通过 File System Access API 将句柄保存在 `save:page/...` 下，使 `bern::files::write` 可重复覆写同一文件；在接口不可用或受限时自动降级为浏览器原生下载（`download:...`）。
 - **横屏与电视适配**：`Window(landscape: true)` 在支持的移动浏览器中调用 Screen Orientation API；电视浏览器会自动启用 `Layout(size: tv)` 与 `font(tv:)`。
-- **动态 SVG 与 JavaScript**：动态 `Svg` 编译为 `BSVG` 字节码，由纯 Rust `bern-svg` 渲染。开启 `javascript = true` 时，`web_mode = "app"` 在隔离的 Web Worker 中运行 `bern::script`，`web_mode = "ui"` 则在原生 `<app>-host` 进程内通过 Boa 运行（不把脚本运行时编入 WASM 页面 crate）。
+- **动态 SVG 与 JavaScript**：动态 `Svg` 编译为 `BSVG` 字节码，由纯 Rust `bern-svg` 渲染。开启 `javascript = true` 时，`web_mode = "app"` 在隔离的 Web Worker 中运行 `bern::script`，`web_mode = "ui"` 则在原生 `<app>-host` 进程内通过 QuickJS-NG 运行（不把脚本运行时编入 WASM 页面 crate）。
 - **Web 扩展与原生视图**：可通过 `NativeView(web: "...")` 挂载自定义 DOM / Web Component 视图（详见 [原生视图](../Topics/Native-Views.md)），或使用 `web_extension` 集成第三方 JS/WASM 扩展（详见 [Web 扩展](../Topics/Web-Extensions.md)）。
 - **菜单栏**：`MenuBar` 在宽屏桌面视口下于页面上方渲染顶部菜单栏（支持多级子菜单、勾选状态、动态条件项、文件动作、键盘导航与全局快捷键），并与窗口切换器或设置按钮融合进同一顶栏行；在窄屏视口下自动隐藏，并通过 `window.menu_bar` 响应式更新，便于应用平滑回退到页内紧凑菜单。
 - **不适用能力**：`StatusItem` 与 `Switch(login_item: true)` 会被安全视作不适用而不报错。

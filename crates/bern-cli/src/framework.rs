@@ -221,14 +221,14 @@ mod tests {
             }] })
         };
         assert!(check_script_host(&metadata(json!([]), Value::Null)).is_ok());
-        let error = check_script_host(&metadata(json!(["boa"]), Value::Null)).unwrap_err();
+        let error = check_script_host(&metadata(json!(["quickjs"]), Value::Null)).unwrap_err();
         assert!(
             error.contains("`my-core`") && error.contains("javascript = true"),
             "{error}"
         );
-        assert!(check_script_host(&metadata(json!(["boa"]), Value::Null)).is_err());
+        assert!(check_script_host(&metadata(json!(["quickjs"]), Value::Null)).is_err());
         // A test has no target to run in.
-        assert!(check_script_host(&metadata(json!(["boa"]), json!("dev"))).is_ok());
+        assert!(check_script_host(&metadata(json!(["quickjs"]), json!("dev"))).is_ok());
     }
 
     #[test]

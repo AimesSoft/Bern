@@ -66,11 +66,11 @@ fn cli_policy_and_line_splitting_rules() {
     assert!(!state_policy.allows_state_field("account.token"));
 }
 
-#[cfg(feature = "boa")]
-static BOA_CLI_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(feature = "quickjs")]
+static NATIVE_CLI_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
-#[cfg(feature = "boa")]
+#[cfg(feature = "quickjs")]
 fn persistent_contexts_values_promises_errors_and_limits() {
     let first = Context::new().unwrap();
     let second = Context::new().unwrap();
@@ -97,10 +97,10 @@ fn persistent_contexts_values_promises_errors_and_limits() {
     assert_eq!(result(first.eval("6 * 7")).unwrap(), 42);
 }
 
-#[cfg(feature = "boa")]
+#[cfg(feature = "quickjs")]
 struct MockCli;
 
-#[cfg(feature = "boa")]
+#[cfg(feature = "quickjs")]
 impl CliDispatcher for MockCli {
     fn dispatch(
         &self,
@@ -169,9 +169,9 @@ impl CliDispatcher for MockCli {
 }
 
 #[test]
-#[cfg(feature = "boa")]
-fn boa_bern_cli_supports_forms_policies_dynamic_updates_async_listeners_and_timeouts() {
-    let _guard = BOA_CLI_LOCK.lock().unwrap();
+#[cfg(feature = "quickjs")]
+fn quickjs_bern_cli_supports_forms_policies_dynamic_updates_async_listeners_and_timeouts() {
+    let _guard = NATIVE_CLI_LOCK.lock().unwrap();
     let _reg = bern_script::host::install_cli(Arc::new(MockCli));
 
     // Default policy allows everything.
@@ -276,11 +276,11 @@ fn boa_bern_cli_supports_forms_policies_dynamic_updates_async_listeners_and_time
     assert_eq!(timed, "cli_timeout");
 }
 
-#[cfg(not(feature = "boa"))]
+#[cfg(not(feature = "quickjs"))]
 static HOST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
-#[cfg(not(feature = "boa"))]
+#[cfg(not(feature = "quickjs"))]
 fn host_routing_disposal_and_shutdown() {
     use bern_script::host;
     let _guard = HOST_LOCK.lock().unwrap();
@@ -308,10 +308,10 @@ fn host_routing_disposal_and_shutdown() {
     assert!(Context::new().is_err());
 }
 
-#[cfg(not(feature = "boa"))]
+#[cfg(not(feature = "quickjs"))]
 struct HostMockCli;
 
-#[cfg(not(feature = "boa"))]
+#[cfg(not(feature = "quickjs"))]
 impl CliDispatcher for HostMockCli {
     fn dispatch(
         &self,
@@ -343,7 +343,7 @@ impl CliDispatcher for HostMockCli {
 }
 
 #[test]
-#[cfg(not(feature = "boa"))]
+#[cfg(not(feature = "quickjs"))]
 fn host_cli_routing_policy_and_timeout() {
     use bern_script::host;
     let _guard = HOST_LOCK.lock().unwrap();
