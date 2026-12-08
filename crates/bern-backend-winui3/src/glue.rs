@@ -270,7 +270,11 @@ call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" {arch} >nul || goto failed
 
 /// The compiler options of every source, the precompiled header's included.
 pub fn compile_options(release: bool, frontends: Frontends) -> String {
-    let opt = if release { "/O1 /DNDEBUG" } else { "/Od /Z7" };
+    let opt = if release {
+        "/O1 /GR- /DNDEBUG"
+    } else {
+        "/Od /Z7"
+    };
     format!(
         "/nologo /c /std:c++20 /EHsc /MT {opt} /Gy /Gw /bigobj /permissive- /utf-8 /W3 /wd4505 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DBERN_WITH_WINUI={} /DBERN_WITH_ISLANDS={}",
         u8::from(frontends.winui),
@@ -591,5 +595,15 @@ mod tests {
         assert_eq!(version_parts("2.0.0-beta.1"), [2, 0, 0]);
         assert_eq!(version_parts("3"), [3, 0, 0]);
         assert_eq!(version_parts("nightly"), [1, 0, 0]);
+    }
+
+    #[test]
+    fn release_compile_options_disable_rtti() {
+        let frontends = Frontends {
+            winui: true,
+            islands: true,
+        };
+        assert!(compile_options(true, frontends).contains("/GR-"));
+        assert!(!compile_options(false, frontends).contains("/GR-"));
     }
 }
