@@ -4239,7 +4239,8 @@ pub fn SplitPane(p: &Parent, ctx: &Ctx, props: SplitPaneProps, first: Build, sec
             }
         })
     };
-    let apply_position: Rc<dyn Fn(&gtk::Paned, f64) -> bool> = {
+    type ApplyPosition = Rc<dyn Fn(&gtk::Paned, f64) -> bool>;
+    let apply_position: ApplyPosition = {
         let syncing = Rc::clone(&syncing);
         let applied_initial = Rc::clone(&applied_initial);
         let last_total = Rc::clone(&last_total);
