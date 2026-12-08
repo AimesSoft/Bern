@@ -33,6 +33,10 @@ publisher = "Example Inc"
 default = "assets/icon.png"
 windows = "assets/app.ico"   # Optional: PNG or multi-size .ico
 
+[app.icon.dark]
+default = "assets/icon-dark.png"
+windows = "assets/app-dark.ico"  # Optional: dark-mode title bar and window icon
+
 [targets.windows]
 platform = "windows"
 ui = "winui3"

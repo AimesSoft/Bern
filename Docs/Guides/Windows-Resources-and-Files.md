@@ -84,10 +84,18 @@ tvos = "assets/AppIcon.brandassets"  # PNG (auto-layered) or .brandassets
 windows = "assets/app.ico"           # PNG or .ico
 linux = "assets/hicolor"             # PNG or hicolor icon theme dir
 android = "assets/android-res"       # PNG or Android res dir
-web = "assets/icon.svg"              # PNG, SVG, or favicon folder
+browser = "assets/icon.svg"          # PNG, SVG, or favicon folder
+
+# Optional dark-mode icon for platforms whose native icon format does not
+# embed light and dark appearances together (Windows, Linux, GPUI, PNG Web/iOS).
+# Shorthand `dark = "assets/icon-dark.png"` inside `[app.icon]` is also accepted.
+[app.icon.dark]
+default = "assets/icon-dark.png"
+windows = "assets/app-dark.ico"      # Optional: PNG or .ico
+linux = "assets/hicolor-dark"        # Optional: PNG or hicolor icon theme dir
 ```
 
-Runtime alternate icons can be declared under `[app.alternate_icons]` and switched via `WindowSet(icon:)`.
+Runtime alternate icons can be declared under `[app.alternate_icons]` and switched via `WindowSet(icon:)`. When `[app.icon.dark]` (or `[app.icon].dark`) is declared and no alternate icon is active, Windows title bars/frames/status icons, Linux GTK window/status icons, GPUI window icons, PNG Web favicons, and PNG iOS asset catalogs switch automatically between the light and dark icons according to the active appearance.
 
 ## 5. Picking, saving, dropping & opening files
 

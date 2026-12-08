@@ -514,6 +514,17 @@ pub struct AppInfo {
     /// form, as a `/`-separated path relative to `Bern.toml`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub platform_icons: BTreeMap<String, String>,
+    /// Optional dark-mode application icon from `[app.icon].dark` or
+    /// `[app.icon.dark].default`: a square PNG relative to `Bern.toml`, used
+    /// by targets whose native icon format does not carry light and dark
+    /// appearances together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_icon: Option<String>,
+    /// Platform name to the dark-mode icon that platform uses instead, from
+    /// `[app.icon.dark]`: a square PNG, or a file or folder in the platform's
+    /// own form, as a `/`-separated path relative to `Bern.toml`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dark_platform_icons: BTreeMap<String, String>,
     /// Icons the application can switch to at run time, from
     /// `[app.alternate_icons.<name>]`: name to its entries, each as
     /// `[app.icon]` has them (`default` and platform names, `/`-separated

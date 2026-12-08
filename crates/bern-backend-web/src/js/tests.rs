@@ -19,6 +19,8 @@ fn app() -> Application {
             version: "1".into(),
             icon: None,
             platform_icons: BTreeMap::new(),
+            dark_icon: None,
+            dark_platform_icons: BTreeMap::new(),
             alternate_icons: BTreeMap::new(),
             publisher: None,
             files_folder: false,

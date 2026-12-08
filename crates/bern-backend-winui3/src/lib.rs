@@ -253,6 +253,27 @@ fn app_ico(app: &Application, context: &BuildContext) -> Result<Vec<u8>, Vec<Dia
     }
 }
 
+/// Optional dark-mode application icon: a declared `.ico` as it is, or the
+/// declared dark PNG packed into one.
+pub(crate) fn dark_app_ico(
+    app: &Application,
+    context: &BuildContext,
+) -> Result<Option<Vec<u8>>, Vec<Diagnostic>> {
+    let failed = |message: String| vec![Diagnostic::error(message)];
+    let Some(source) = icon::dark_source(app, "windows", &context.project_dir) else {
+        return Ok(None);
+    };
+    match source {
+        icon::Source::Native(path) => std::fs::read(&path)
+            .map(Some)
+            .map_err(|error| failed(format!("cannot read the icon {}: {error}", path.display()))),
+        icon::Source::Png(_) => Ok(icon::dark_images(app, "windows", &context.project_dir)
+            .map_err(failed)?
+            .map(|images| icon::ico(&images))),
+        icon::Source::Logo => Ok(None),
+    }
+}
+
 /// `StatusItem(image:)`'s icons for a light and a dark taskbar: the SVG's
 /// shape in black and in white at the sizes of the notification area.
 fn status_icos(
@@ -491,6 +512,12 @@ impl Target for WinUi3Windows {
             ),
             GeneratedFile::text("app/app_ui.inl", generator.interface()),
         ];
+        if let Some(contents) = dark_app_ico(app, context)? {
+            files.push(GeneratedFile {
+                path: "app/app-dark.ico".into(),
+                contents,
+            });
+        }
         files.extend(status_icos(app, context)?);
         files.push(GeneratedFile::text(
             "app/runtime/bern_ui_svg.inl",

@@ -266,6 +266,12 @@ pub(crate) fn icon_pictures(app: &Application, platform: &str) -> Vec<(String, S
     if let Some(name) = shown(&[app.app.platform_icons.get(platform), app.app.icon.as_ref()]) {
         pictures.push((format!("icons/app.{}", extension(&name)), name));
     }
+    if let Some(name) = shown(&[
+        app.app.dark_platform_icons.get(platform),
+        app.app.dark_icon.as_ref(),
+    ]) {
+        pictures.push((format!("icons/app-dark.{}", extension(&name)), name));
+    }
     for (_, alternate) in bern_target_api::icon::choices(app) {
         let Some(alternate) = alternate else { continue };
         let Some(entries) = app.app.alternate_icons.get(&alternate) else {

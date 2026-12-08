@@ -52,6 +52,27 @@ pub fn source(app: &Application, platform: &str, project_dir: &Path) -> Source {
     }
 }
 
+/// The dark-mode icon written for `platform`: its own entry under
+/// `[app.icon.dark]`, else `[app.icon.dark].default` / `[app.icon].dark`.
+/// Paths are relative to `Bern.toml`.
+pub fn dark_declared<'a>(app: &'a Application, platform: &str) -> Option<&'a str> {
+    app.app
+        .dark_platform_icons
+        .get(platform)
+        .or(app.app.dark_icon.as_ref())
+        .map(String::as_str)
+}
+
+/// Where `platform`'s dark-mode icon comes from, if declared.
+pub fn dark_source(app: &Application, platform: &str, project_dir: &Path) -> Option<Source> {
+    let name = dark_declared(app, platform)?;
+    Some(if is_png_name(name) {
+        Source::Png(project_dir.join(name))
+    } else {
+        Source::Native(project_dir.join(name))
+    })
+}
+
 /// The `[app.alternate_icons]` name a `WindowSet(icon:)` variant names:
 /// `Skin` is `skin`, `DarkSkin` is `dark_skin`.
 pub fn alternate_name(variant: &str) -> String {
@@ -232,6 +253,35 @@ pub fn images(
         }
         Source::Native(path) => Err(format!(
             "the {platform} icon {} is not a PNG",
+            path.display()
+        )),
+    }
+}
+
+/// `platform`'s dark-mode icon as PNG images when declared as a square PNG,
+/// or `Ok(None)` when no dark-mode icon is declared.
+pub fn dark_images(
+    app: &Application,
+    platform: &str,
+    project_dir: &Path,
+) -> Result<Option<Vec<Image>>, String> {
+    let Some(src) = dark_source(app, platform, project_dir) else {
+        return Ok(None);
+    };
+    match src {
+        Source::Logo => Ok(None),
+        Source::Png(path) => {
+            let png = std::fs::read(&path)
+                .map_err(|error| format!("cannot read the icon {}: {error}", path.display()))?;
+            let size =
+                check(&png).map_err(|message| format!("icon {}: {message}", path.display()))?;
+            Ok(Some(vec![Image {
+                size,
+                png: Cow::Owned(png),
+            }]))
+        }
+        Source::Native(path) => Err(format!(
+            "the {platform} dark icon {} is not a PNG",
             path.display()
         )),
     }

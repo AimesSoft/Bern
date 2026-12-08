@@ -1832,6 +1832,10 @@ struct Win {
     std::wstring iconFile;
     HICON bigIcon = nullptr, smallIcon = nullptr;
     uint64_t iconGeneration = 0;
+    /// Last applied dark-mode state (-1 unset, 0 light, 1 dark) for the
+    /// default PE application icon when no `WindowSet(icon:)` override is set.
+    int titleIconDark = -1;
+    int frameIconDark = -1;
     /// Whether the window's native title bar chrome is currently hidden.
     bool chromeHidden = false;
     /// The window's native `MenuBar` (when declared on `WindowSet`), whether

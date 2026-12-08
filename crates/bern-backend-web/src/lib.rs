@@ -169,11 +169,39 @@ fn page_icons(
         }
         let svg = std::fs::read(&path)
             .map_err(|error| failed(format!("cannot read the icon {}: {error}", path.display())))?;
+        let mut files = vec![GeneratedFile {
+            path: "favicon.svg".into(),
+            contents: svg,
+        }];
+        if let Some(dark_decl) = app.app.dark_platform_icons.get("browser") {
+            let dark_path = context.project_dir.join(dark_decl);
+            if dark_path.is_file() {
+                let dark_bytes = std::fs::read(&dark_path).map_err(|error| {
+                    failed(format!(
+                        "cannot read the icon {}: {error}",
+                        dark_path.display()
+                    ))
+                })?;
+                let is_png = icon::is_png_name(dark_decl);
+                let (file, kind) = if is_png {
+                    ("icon-dark.png", "image/png")
+                } else {
+                    ("favicon-dark.svg", "image/svg+xml")
+                };
+                files.push(GeneratedFile {
+                    path: file.into(),
+                    contents: dark_bytes,
+                });
+                return Ok((
+                    files,
+                    format!(
+                        "<link rel=\"icon\" type=\"image/svg+xml\" media=\"(prefers-color-scheme: light)\" href=\"favicon.svg?v={version}\">\n<link rel=\"icon\" type=\"{kind}\" media=\"(prefers-color-scheme: dark)\" href=\"{file}?v={version}\">\n"
+                    ),
+                ));
+            }
+        }
         return Ok((
-            vec![GeneratedFile {
-                path: "favicon.svg".into(),
-                contents: svg,
-            }],
+            files,
             format!(
                 "<link rel=\"icon\" type=\"image/svg+xml\" href=\"favicon.svg?v={version}\">\n"
             ),
@@ -182,20 +210,82 @@ fn page_icons(
     let round =
         icon::images(app, "browser", &context.project_dir, icon::Shape::AsDrawn).map_err(failed)?;
     let largest = icon::largest(&round);
-    let png = format!(
-        "<link rel=\"icon\" type=\"image/png\" sizes=\"{size}x{size}\" href=\"icon.png?v={version}\">\n",
-        size = largest.size
-    );
     let mut files = vec![GeneratedFile {
         path: "icon.png".into(),
         contents: largest.png.to_vec(),
     }];
     if !icon::is_default(app, "browser") {
+        if let Some(dark_src) = icon::dark_source(app, "browser", &context.project_dir) {
+            match dark_src {
+                icon::Source::Png(dark_path) => {
+                    let dark_bytes = std::fs::read(&dark_path).map_err(|error| {
+                        failed(format!(
+                            "cannot read the icon {}: {error}",
+                            dark_path.display()
+                        ))
+                    })?;
+                    let dark_size = icon::png_size(&dark_bytes)
+                        .map(|(w, h)| format!(" sizes=\"{w}x{h}\""))
+                        .unwrap_or_default();
+                    files.push(GeneratedFile {
+                        path: "icon-dark.png".into(),
+                        contents: dark_bytes,
+                    });
+                    let light_png = format!(
+                        "<link rel=\"icon\" type=\"image/png\" sizes=\"{size}x{size}\" media=\"(prefers-color-scheme: light)\" href=\"icon.png?v={version}\">\n",
+                        size = largest.size
+                    );
+                    let dark_png = format!(
+                        "<link rel=\"icon\" type=\"image/png\"{dark_size} media=\"(prefers-color-scheme: dark)\" href=\"icon-dark.png?v={version}\">\n"
+                    );
+                    return Ok((
+                        files,
+                        format!(
+                            "{light_png}{dark_png}<link rel=\"apple-touch-icon\" href=\"icon.png?v={version}\">\n"
+                        ),
+                    ));
+                }
+                icon::Source::Native(dark_path) if dark_path.is_file() => {
+                    let dark_svg = std::fs::read(&dark_path).map_err(|error| {
+                        failed(format!(
+                            "cannot read the icon {}: {error}",
+                            dark_path.display()
+                        ))
+                    })?;
+                    files.push(GeneratedFile {
+                        path: "favicon-dark.svg".into(),
+                        contents: dark_svg,
+                    });
+                    let light_png = format!(
+                        "<link rel=\"icon\" type=\"image/png\" sizes=\"{size}x{size}\" media=\"(prefers-color-scheme: light)\" href=\"icon.png?v={version}\">\n",
+                        size = largest.size
+                    );
+                    let dark_link = format!(
+                        "<link rel=\"icon\" type=\"image/svg+xml\" media=\"(prefers-color-scheme: dark)\" href=\"favicon-dark.svg?v={version}\">\n"
+                    );
+                    return Ok((
+                        files,
+                        format!(
+                            "{light_png}{dark_link}<link rel=\"apple-touch-icon\" href=\"icon.png?v={version}\">\n"
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let png = format!(
+            "<link rel=\"icon\" type=\"image/png\" sizes=\"{size}x{size}\" href=\"icon.png?v={version}\">\n",
+            size = largest.size
+        );
         return Ok((
             files,
             format!("{png}<link rel=\"apple-touch-icon\" href=\"icon.png?v={version}\">\n"),
         ));
     }
+    let png = format!(
+        "<link rel=\"icon\" type=\"image/png\" sizes=\"{size}x{size}\" href=\"icon.png?v={version}\">\n",
+        size = largest.size
+    );
     let square = icon::default_images(icon::Shape::Masked);
     let touch = square
         .iter()

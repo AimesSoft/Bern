@@ -364,11 +364,14 @@ inline void ApplyBorderlessCorners(HWND hwnd) {
     DwmSetWindowAttribute(hwnd, 33, &pref, sizeof(pref));
 }
 
-inline void UpdateFrameTheme(Win const& win) {
+inline void SyncDarkWindowIcons(Win& win);
+
+inline void UpdateFrameTheme(Win& win) {
     if (!win.hwnd || !win.root) return;
     BOOL dark = IsWindowDark(win) ? TRUE : FALSE;
     // DWMWA_USE_IMMERSIVE_DARK_MODE: 20 from Windows 10 20H1, 19 before.
     if (FAILED(DwmSetWindowAttribute(win.hwnd, 20, &dark, sizeof dark))) DwmSetWindowAttribute(win.hwnd, 19, &dark, sizeof dark);
+    SyncDarkWindowIcons(win);
 }
 
 #if !BERN_WINUI
@@ -1630,9 +1633,30 @@ inline std::wstring ExeSiblingPath(std::wstring const& file) {
     return own.substr(0, own.find_last_of(L"\\/") + 1) + file;
 }
 
+inline std::string UnifiedLook(Win const& win);
+
+inline bool HasDarkAppIcon() {
+    static bool const has = FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(4), RT_GROUP_ICON) != nullptr;
+    return has;
+}
+
+inline int DefaultIconResource(bool dark) {
+    return (dark && HasDarkAppIcon()) ? 4 : 1;
+}
+
+inline bool TitleBarIsDark(Win const& win) {
+    std::string mode = win.appearanceMode;
+    if (win.covering.Peek() > 0) {
+        if (!win.coverings.empty() && !win.coverings.back().appearance.empty()) mode = win.coverings.back().appearance;
+    } else if (std::string under = UnifiedLook(win); !under.empty()) {
+        mode = under;
+    }
+    return mode == "dark" ? true : mode == "light" ? false : (win.root && B::IsDark(win.root));
+}
+
 /// Extract the closest-size icon entry from an `.ico` file on disk (or
-/// PE resource 1 when `file` is empty) and apply it to the XAML title bar.
-inline std::vector<uint8_t> ReadIconImageBytes(std::wstring const& file, int side) {
+/// PE resource 1 / 4 when `file` is empty) and apply it to the XAML title bar.
+inline std::vector<uint8_t> ReadIconImageBytes(std::wstring const& file, int side, bool dark = false) {
     std::vector<uint8_t> bytes;
     if (!file.empty()) {
         std::wstring path = ExeSiblingPath(file);
@@ -1679,7 +1703,7 @@ inline std::vector<uint8_t> ReadIconImageBytes(std::wstring const& file, int sid
         }
     }
     auto instance = GetModuleHandleW(nullptr);
-    HRSRC group = FindResourceW(instance, MAKEINTRESOURCEW(1), RT_GROUP_ICON);
+    HRSRC group = FindResourceW(instance, MAKEINTRESOURCEW(DefaultIconResource(dark)), RT_GROUP_ICON);
     if (!group) return {};
     auto directory = static_cast<PBYTE>(LockResource(LoadResource(instance, group)));
     int id = directory ? LookupIconIdFromDirectoryEx(directory, TRUE, side, side, LR_DEFAULTCOLOR) : 0;
@@ -1724,8 +1748,8 @@ inline void FitTitleIcon(controls::TitleBar const& titleBar) {
     }
 }
 
-inline winrt::fire_and_forget ShowTitleIcon(controls::TitleBar titleBar, int side, std::wstring file = {}, std::weak_ptr<Win> weakWin = {}, uint64_t generation = 0) {
-    auto bytes = ReadIconImageBytes(file, side);
+inline winrt::fire_and_forget ShowTitleIcon(controls::TitleBar titleBar, int side, std::wstring file = {}, std::weak_ptr<Win> weakWin = {}, uint64_t generation = 0, bool dark = false) {
+    auto bytes = ReadIconImageBytes(file, side, dark);
     if (bytes.empty()) co_return;
     try {
         winrt::Windows::Storage::Streams::InMemoryRandomAccessStream stream;
@@ -1753,8 +1777,8 @@ inline winrt::fire_and_forget ShowTitleIcon(controls::TitleBar titleBar, int sid
     }
 }
 #else
-inline winrt::fire_and_forget ShowUnifiedTitleIcon(controls::Image iconImage, int side, std::wstring file = {}, std::weak_ptr<Win> weakWin = {}, uint64_t generation = 0) {
-    auto bytes = ReadIconImageBytes(file, side);
+inline winrt::fire_and_forget ShowUnifiedTitleIcon(controls::Image iconImage, int side, std::wstring file = {}, std::weak_ptr<Win> weakWin = {}, uint64_t generation = 0, bool dark = false) {
+    auto bytes = ReadIconImageBytes(file, side, dark);
     if (bytes.empty()) co_return;
     try {
         winrt::Windows::Storage::Streams::InMemoryRandomAccessStream stream;
@@ -1779,12 +1803,17 @@ inline winrt::fire_and_forget ShowUnifiedTitleIcon(controls::Image iconImage, in
 }
 #endif
 
-/// The application icon (resource 1), or the `.ico` `file` beside the
-/// executable, for the title bar, the taskbar and Alt+Tab, at the sizes of
-/// the window's display.
+/// The application icon (resource 1, or resource 4 when dark and declared),
+/// or the `.ico` `file` beside the executable, for the title bar, the taskbar
+/// and Alt+Tab, at the sizes of the window's display.
 inline void SetWindowIcons(Win& win, std::wstring const& file = {}) {
     if (!win.hwnd) return;
     win.iconFile = file;
+    bool winDark = IsWindowDark(win);
+    bool barDark = TitleBarIsDark(win);
+    int resId = DefaultIconResource(winDark);
+    win.frameIconDark = file.empty() ? (winDark ? 1 : 0) : -1;
+    win.titleIconDark = file.empty() ? (barDark ? 1 : 0) : -1;
     auto instance = GetModuleHandleW(nullptr);
     auto dpi = GetDpiForWindow(win.hwnd);
     std::wstring path = ExeSiblingPath(file);
@@ -1797,7 +1826,7 @@ inline void SetWindowIcons(Win& win, std::wstring const& file = {}) {
             }
         }
         owned = false;
-        return static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, side, side, LR_SHARED));
+        return static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(resId), IMAGE_ICON, side, side, LR_SHARED));
     };
     bool ownedBig = false, ownedSmall = false;
     HICON large = load(SM_CXICON, ownedBig);
@@ -1823,7 +1852,7 @@ inline void SetWindowIcons(Win& win, std::wstring const& file = {}) {
         for (auto const& candidate : all) {
             if (candidate.get() == &win) { weak = candidate; break; }
         }
-        ShowTitleIcon(win.titleBar, static_cast<int>(std::lround(16 * win.Scale())), file, weak, ++win.iconGeneration);
+        ShowTitleIcon(win.titleBar, static_cast<int>(std::lround(16 * win.Scale())), file, weak, ++win.iconGeneration, barDark);
     }
 #else
     if (win.unifiedTitleIcon) {
@@ -1831,12 +1860,42 @@ inline void SetWindowIcons(Win& win, std::wstring const& file = {}) {
         for (auto const& candidate : all) {
             if (candidate.get() == &win) { weak = candidate; break; }
         }
-        ShowUnifiedTitleIcon(win.unifiedTitleIcon, static_cast<int>(std::lround(16 * win.Scale())), file, weak, ++win.iconGeneration);
+        ShowUnifiedTitleIcon(win.unifiedTitleIcon, static_cast<int>(std::lround(16 * win.Scale())), file, weak, ++win.iconGeneration, barDark);
     }
 #endif
     if (oldBig && oldBig != large) DestroyIcon(oldBig);
     if (oldSmall && oldSmall != compact) DestroyIcon(oldSmall);
     if (win.Def().id == app->catalog.primary) StatusArea::SetAppIcon(file);
+}
+
+inline void SyncDarkWindowIcons(Win& win) {
+    if (!win.hwnd || win.closed || !win.iconFile.empty() || !HasDarkAppIcon()) return;
+    bool winDark = IsWindowDark(win);
+    if (win.frameIconDark != (winDark ? 1 : 0)) {
+        SetWindowIcons(win, win.iconFile);
+        return;
+    }
+    bool barDark = TitleBarIsDark(win);
+    int wantBar = barDark ? 1 : 0;
+    if (win.titleIconDark == wantBar) return;
+    win.titleIconDark = wantBar;
+#if BERN_WINUI
+    if (win.titleBar) {
+        std::weak_ptr<Win> weak;
+        for (auto const& candidate : all) {
+            if (candidate.get() == &win) { weak = candidate; break; }
+        }
+        ShowTitleIcon(win.titleBar, static_cast<int>(std::lround(16 * win.Scale())), win.iconFile, weak, ++win.iconGeneration, barDark);
+    }
+#else
+    if (win.unifiedTitleIcon) {
+        std::weak_ptr<Win> weak;
+        for (auto const& candidate : all) {
+            if (candidate.get() == &win) { weak = candidate; break; }
+        }
+        ShowUnifiedTitleIcon(win.unifiedTitleIcon, static_cast<int>(std::lround(16 * win.Scale())), win.iconFile, weak, ++win.iconGeneration, barDark);
+    }
+#endif
 }
 
 #if BERN_WINUI
@@ -2674,13 +2733,7 @@ inline std::string UnifiedLook(Win const& win) {
 /// the window, in the page's: they stand on it.
 inline void ShowCaptionTheme(Win& win) {
     if (!win.window || win.owner) return;
-    std::string mode = win.appearanceMode;
-    if (win.covering.Peek() > 0) {
-        if (!win.coverings.empty() && !win.coverings.back().appearance.empty()) mode = win.coverings.back().appearance;
-    } else if (std::string under = UnifiedLook(win); !under.empty()) {
-        mode = under;
-    }
-    bool dark = mode == "dark" ? true : mode == "light" ? false : (win.root && B::IsDark(win.root));
+    bool dark = TitleBarIsDark(win);
     if (win.titleBar) {
         win.titleBar.RequestedTheme(dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light);
         bool hasPanel = B::customPalette.find("surface.panel") != B::customPalette.end();
@@ -2691,6 +2744,7 @@ inline void ShowCaptionTheme(Win& win) {
             ? media::Brush(B::RoleBrush(hasPanel ? "surface.panel" : "surface.canvas", dark))
             : media::Brush(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
     }
+    SyncDarkWindowIcons(win);
     try {
         using winrt::Microsoft::UI::Windowing::TitleBarTheme;
         auto bar = win.window.AppWindow().TitleBar();
@@ -2724,13 +2778,7 @@ inline std::string UnifiedLook(Win const& win) {
 
 inline void ShowCaptionTheme(Win& win) {
     if (win.owner) return;
-    std::string mode = win.appearanceMode;
-    if (win.covering.Peek() > 0) {
-        if (!win.coverings.empty() && !win.coverings.back().appearance.empty()) mode = win.coverings.back().appearance;
-    } else if (std::string under = UnifiedLook(win); !under.empty()) {
-        mode = under;
-    }
-    bool dark = mode == "dark" ? true : mode == "light" ? false : (win.root && B::IsDark(win.root));
+    bool dark = TitleBarIsDark(win);
     auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
     if (win.captionButtons) {
         win.captionButtons.RequestedTheme(theme);
@@ -2745,6 +2793,7 @@ inline void ShowCaptionTheme(Win& win) {
             ? media::Brush(B::RoleBrush(hasPanel ? "surface.panel" : "surface.canvas", dark))
             : media::Brush(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
     }
+    SyncDarkWindowIcons(win);
 }
 #endif
 
@@ -6229,7 +6278,14 @@ inline HICON Icon() {
         }
     }
     if (appIconHandle) { DestroyIcon(appIconHandle); appIconHandle = nullptr; }
-    return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, side, side, LR_SHARED));
+    int resource = 1;
+    if (WindowManager::HasDarkAppIcon()) {
+        DWORD light = 0, size = sizeof light;
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme",
+            RRF_RT_REG_DWORD, nullptr, &light, &size);
+        resource = light ? 1 : 4;
+    }
+    return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(resource), IMAGE_ICON, side, side, LR_SHARED));
 }
 
 inline void SetAppIcon(std::wstring const& file) {
@@ -6382,7 +6438,9 @@ inline LRESULT CALLBACK Proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         return 0;
     }
     // The taskbar turned light or dark: its own picture in the other colour.
-    if (message == WM_SETTINGCHANGE && app->statusItem->image && lparam
+    if (message == WM_SETTINGCHANGE
+        && (app->statusItem->image || (appIconFile.empty() && WindowManager::HasDarkAppIcon()))
+        && lparam
         && wcscmp(reinterpret_cast<wchar_t const*>(lparam), L"ImmersiveColorSet") == 0) {
         auto data = Data(NIF_ICON);
         data.hIcon = Icon();

@@ -39,6 +39,10 @@ publisher = "Example Inc"   # Used in .deb Maintainer metadata
 default = "assets/icon.png"
 linux = "assets/icons/hicolor"   # Optional: square PNG or hicolor icon theme directory
 
+[app.icon.dark]
+default = "assets/icon-dark.png"
+linux = "assets/icons/hicolor-dark"  # Optional: dark-mode window and status icon
+
 [targets.linux]
 platform = "linux"
 ui = "gtk"

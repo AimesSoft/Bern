@@ -114,3 +114,41 @@ fn alternate_icons_wait_in_templates() {
     );
     let _ = std::fs::remove_dir_all(&art);
 }
+
+/// PNG `[app.icon]` with `[app.icon.dark]` emits prefers-color-scheme links.
+#[test]
+fn dark_png_app_icon_emits_color_scheme_links() {
+    let root = workspace();
+    let art = root.join("target/bern-test/web-dark-app-icon");
+    let _ = std::fs::remove_dir_all(&art);
+    std::fs::create_dir_all(&art).unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend_from_slice(&1024u32.to_be_bytes());
+    png.extend_from_slice(&1024u32.to_be_bytes());
+    std::fs::write(art.join("light.png"), &png).unwrap();
+    std::fs::write(art.join("dark.png"), &png).unwrap();
+    let config = bern_compiler::config::load(&root.join("examples/gallery/Bern.toml")).unwrap();
+    let mut compiled =
+        bern_compiler::compile(&config).unwrap_or_else(|errors| panic!("{errors:?}"));
+    compiled.app.app.icon = Some(art.join("light.png").display().to_string());
+    compiled.app.app.platform_icons.remove("browser");
+    compiled.app.app.dark_icon = Some(art.join("dark.png").display().to_string());
+    let output = root.join("target/bern-test/web-dark-app-icon-out");
+    let files = WebBrowser
+        .generate(
+            &compiled.app,
+            &context(&config, &compiled, "web_app", &output),
+        )
+        .unwrap();
+    assert!(has(&files, "icon-dark.png"));
+    let index = text(&files, "index.html");
+    assert!(
+        index.contains("media=\"(prefers-color-scheme: light)\" href=\"icon.png?v="),
+        "{index}"
+    );
+    assert!(
+        index.contains("media=\"(prefers-color-scheme: dark)\" href=\"icon-dark.png?v="),
+        "{index}"
+    );
+    let _ = std::fs::remove_dir_all(&art);
+}

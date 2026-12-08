@@ -676,8 +676,15 @@ impl Render for WindowView {
         // menu bar's items read and write the primary window's state.
         let def = crate::host::host().def;
         if self.def.id == def.primary {
+            let default_icon = if ctx.theme_is_dark() {
+                def.app_icon_dark.or(def.app_icon)
+            } else {
+                def.app_icon
+            };
             if let Some(icon) = def.window_icon {
-                crate::native::show_icon(icon(&ctx).or(def.app_icon));
+                crate::native::show_icon(icon(&ctx).or(default_icon));
+            } else if def.app_icon_dark.is_some() && def.app_icon.is_some() {
+                crate::native::show_icon(default_icon);
             }
             if let Some(menu_bar) = def.menu_bar {
                 crate::bar::show(menu_bar(&ctx), cx);

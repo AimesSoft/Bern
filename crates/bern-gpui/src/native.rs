@@ -118,7 +118,9 @@ thread_local! {
 /// application's own icon is the bundle's.
 pub(crate) fn show_icon(name: Option<&'static str>) {
     let name = name.filter(|name| {
-        !(crate::host::bundled() && Some(*name) == crate::host::host().def.app_icon)
+        let def = crate::host::host().def;
+        !(crate::host::bundled()
+            && (Some(*name) == def.app_icon || Some(*name) == def.app_icon_dark))
     });
     let changed = ICON.with(|icon| icon.replace(name) != name);
     #[cfg(target_os = "macos")]

@@ -257,7 +257,7 @@ pub(crate) fn show(def: &'static StatusItemDef) {
             name: name.clone(),
             title: String::new(),
             pixmaps: if def.image.is_empty() {
-                pixmaps(host.def.bundle_id)
+                app_pixmaps(host.def.bundle_id, bar_is_dark(0))
             } else {
                 picture(def.image, bar_is_dark(0))
             },
@@ -915,15 +915,21 @@ fn bar_is_dark(scheme: u32) -> bool {
     gnome || scheme == 1
 }
 
-/// Draw `StatusItem(image:)` in the colour of the bar now and whenever the
-/// desktop's colour scheme changes.
+/// Draw `StatusItem(image:)` or a dark-aware application icon in the colour
+/// of the bar now and whenever the desktop's colour scheme changes.
 fn follow_color_scheme(connection: &gio::DBusConnection) {
     let def = with_item(|item| item.def);
-    let Some(def) = def.filter(|def| !def.image.is_empty()) else {
+    let bundle_id = host().def.bundle_id;
+    let Some(def) = def.filter(|def| !def.image.is_empty() || has_dark_app_icon(bundle_id)) else {
         return;
     };
     let apply = move |scheme: u32| {
-        let pixmaps = picture(def.image, bar_is_dark(scheme));
+        let dark = bar_is_dark(scheme);
+        let pixmaps = if def.image.is_empty() {
+            app_pixmaps(bundle_id, dark)
+        } else {
+            picture(def.image, dark)
+        };
         let changed = with_item(|item| {
             let changed = item.pixmaps != pixmaps;
             item.pixmaps = pixmaps;
@@ -1006,6 +1012,26 @@ fn picture(image: &[(i32, &'static [u8])], dark: bool) -> Vec<(i32, i32, Vec<u8>
             Some((pixbuf.width(), pixbuf.height(), pixels))
         })
         .collect()
+}
+
+fn has_dark_app_icon(bundle_id: &str) -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.parent()
+                .map(|dir| dir.join("icons").join(format!("{bundle_id}-dark.png")))
+        })
+        .is_some_and(|path| path.is_file())
+}
+
+fn app_pixmaps(bundle_id: &str, dark: bool) -> Vec<(i32, i32, Vec<u8>)> {
+    if dark {
+        let dark_pixmaps = pixmaps(&format!("{bundle_id}-dark"));
+        if !dark_pixmaps.is_empty() {
+            return dark_pixmaps;
+        }
+    }
+    pixmaps(bundle_id)
 }
 
 /// The application icon beside the executable, at the sizes status areas
