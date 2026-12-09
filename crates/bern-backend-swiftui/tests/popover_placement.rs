@@ -96,6 +96,8 @@ extension EnvironmentValues {
 }
 @MainActor var tooltipHideCount = 0
 @MainActor func bernHideActiveMacProgressiveTooltip() { tooltipHideCount += 1 }
+nonisolated(unsafe) var sawDarkPopoverBg = false
+nonisolated(unsafe) var sawLightPopoverBg = false
 @MainActor enum BernFocusAppearance {
     static var appliedWindows = 0
     static func apply(to window: NSWindow) { appliedWindows += 1 }
@@ -155,6 +157,30 @@ extension EnvironmentValues {
         let stale = NSPopover()
         coordinator.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: stale))
         precondition(isOpen && ctx.popoverOwner == owner, "stale popoverDidClose must not clobber active popover")
+
+        // Verify that a dynamic popover background resolves in `dark` even when the
+        // captured `EnvironmentValues` snapshot carries a stale `.light` colorScheme
+        // (e.g. app switched to dark appearance while macOS system stays light).
+        coordinator.dismiss(animated: false)
+        sawDarkPopoverBg = false
+        sawLightPopoverBg = false
+        let dynamicBg = BernColor(color: Color(nsColor: NSColor(name: nil) { appearance in
+            if appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
+                sawDarkPopoverBg = true
+                return NSColor(srgbRed: 0.23, green: 0.23, blue: 0.23, alpha: 1)
+            } else {
+                sawLightPopoverBg = true
+                return NSColor(srgbRed: 0.96, green: 0.96, blue: 0.97, alpha: 1)
+            }
+        }))
+        isOpen = true
+        coordinator.update(
+            anchor: anchor, requested: binding, placement: "below", dark: true,
+            background: dynamicBg, windowContext: ctx, ownerId: owner,
+            environment: EnvironmentValues(), panel: { Text("Dark Styled") }
+        )
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        precondition(sawDarkPopoverBg && !sawLightPopoverBg, "styled popover background must resolve with dark appearance instead of stale captured light colorScheme")
 
         coordinator.teardown()
         precondition(ctx.popoverOwner == nil)
