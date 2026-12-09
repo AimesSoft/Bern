@@ -2356,10 +2356,11 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 req("key", PropKind::KeyField),
                 req("move_from", PropKind::IntField),
                 req("move_to", PropKind::IntField),
+                opt("move_buttons", PropKind::Flag),
                 FEATURE,
             ],
             Children::Any,
-            "Drag-to-reorder list whose rows can be moved by dragging or accessible controls; writes the source and destination zero-based indices into `move_from` and `move_to` before running the required action",
+            "Drag-to-reorder list whose rows can be moved by dragging or accessible controls; optional `move_buttons` (true unless false) hides the trailing up/down buttons on drag-capable backends; writes the source and destination zero-based indices into `move_from` and `move_to` before running the required action",
         )
     },
     ComponentSpec {

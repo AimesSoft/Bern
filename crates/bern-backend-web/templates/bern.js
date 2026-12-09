@@ -8599,7 +8599,7 @@ export function SplitPane(p, ctx, { id, axis = "horizontal", ratio, minFirst = 1
   p.append(root);
 }
 
-export function Reorderable(p, ctx, { id, label, items, key, from, to }, row, onMove) {
+export function Reorderable(p, ctx, { id, label, items, key, from, to, moveButtons = true }, row, onMove) {
   const root = el("div", { class: "bern-reorderable bern-fill-width", role: "list" });
   bindAttr(root, "aria-label", label);
   const keyText = (value) => String(value);
@@ -8636,15 +8636,21 @@ export function Reorderable(p, ctx, { id, label, items, key, from, to }, row, on
           const rowEl = el("div", { class: "bern-reorder-row", role: "listitem", draggable: "true" });
           const grip = el("span", { class: "bern-reorder-grip", "aria-hidden": "true" }, icon("chevron.up.chevron.down", 14));
           const content = el("div", { class: "bern-reorder-content" });
-          const upBtn = el("button", { class: "bern-reorder-btn", type: "button", "aria-label": "Move up" }, icon("chevron.up", 14));
-          const downBtn = el("button", { class: "bern-reorder-btn", type: "button", "aria-label": "Move down" }, icon("chevron.down", 14));
-          const actions = el("div", { class: "bern-reorder-actions" }, upBtn, downBtn);
+          const upBtn = moveButtons
+            ? el("button", { class: "bern-reorder-btn", type: "button", "aria-label": "Move up" }, icon("chevron.up", 14))
+            : null;
+          const downBtn = moveButtons
+            ? el("button", { class: "bern-reorder-btn", type: "button", "aria-label": "Move down" }, icon("chevron.down", 14))
+            : null;
+          const actions = moveButtons
+            ? el("div", { class: "bern-reorder-actions" }, upBtn, downBtn)
+            : null;
           const rowKey = () => keyText(key(value.peek()));
           const rowCtx = { ...ctx, key: rowKey, keys: [...(ctx.keys ?? []), rowKey] };
           within(owner, () => row(content, rowCtx, () => value.get()));
           state = { value, owner, rowEl, upBtn, downBtn, index: idx };
-          upBtn.addEventListener("click", () => commitMove(state.index, state.index - 1));
-          downBtn.addEventListener("click", () => commitMove(state.index, state.index + 1));
+          upBtn?.addEventListener("click", () => commitMove(state.index, state.index - 1));
+          downBtn?.addEventListener("click", () => commitMove(state.index, state.index + 1));
           rowEl.addEventListener("dragstart", (event) => {
             dragFrom = state.index;
             event.dataTransfer?.setData("text/plain", String(state.index));
@@ -8664,11 +8670,15 @@ export function Reorderable(p, ctx, { id, label, items, key, from, to }, row, on
             }
           });
           rowEl.addEventListener("dragend", () => { dragFrom = null; });
-          rowEl.append(grip, content, actions);
+          if (actions) {
+            rowEl.append(grip, content, actions);
+          } else {
+            rowEl.append(grip, content);
+          }
         }
         state.index = idx;
-        state.upBtn.disabled = idx === 0;
-        state.downBtn.disabled = idx === list.length - 1;
+        if (state.upBtn) state.upBtn.disabled = idx === 0;
+        if (state.downBtn) state.downBtn.disabled = idx === list.length - 1;
         next.set(kt, state);
         order.push(state);
         frag.append(state.rowEl);

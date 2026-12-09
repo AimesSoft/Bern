@@ -730,6 +730,8 @@ fun <T> BernReorderable(
     target: String,
     label: String,
     items: List<T>,
+    // Wear OS has no vertical drag handle, so the move button always remains visible.
+    @Suppress("UNUSED_PARAMETER") moveButtons: Boolean = true,
     onMove: (Long, Long) -> Unit,
     row: @Composable RowScope.(T) -> Unit,
 ) {

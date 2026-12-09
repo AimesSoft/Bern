@@ -621,6 +621,12 @@ impl Generator<'_> {
             ("key", Some(format!("(v) => v.{key_name}"))),
             ("from", self.field(element, "move_from")),
             ("to", self.field(element, "move_to")),
+            (
+                "moveButtons",
+                element
+                    .keyword("move_buttons")
+                    .map(|v| (v == "true").to_string()),
+            ),
         ]);
         out.open(format!(
             "B.Reorderable(p, ctx, {props}, (p, ctx, {}) => {{",

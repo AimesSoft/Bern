@@ -13588,6 +13588,7 @@ struct BernReorderable<Item, Key: Hashable, Row: View>: View {
     let label: String
     let items: [Item]
     let keyOf: (Item) -> Key
+    var moveButtons: Bool = true
     let onMove: @MainActor @Sendable (Int64, Int64) -> Void
     @ViewBuilder var row: (Item) -> Row
 
@@ -13643,27 +13644,34 @@ struct BernReorderable<Item, Key: Hashable, Row: View>: View {
                         #endif
                     row(item)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 2) {
-                        Button {
-                            triggerMove(index, index - 1)
-                        } label: {
-                            Image(systemName: "chevron.up")
-                                .font(.system(size: 11, weight: .semibold))
-                                .frame(width: 22, height: 22)
+                    #if os(tvOS)
+                    let showMoveButtons = true
+                    #else
+                    let showMoveButtons = moveButtons
+                    #endif
+                    if showMoveButtons {
+                        HStack(spacing: 2) {
+                            Button {
+                                triggerMove(index, index - 1)
+                            } label: {
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .frame(width: 22, height: 22)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(index == 0)
+                            Button {
+                                triggerMove(index, index + 1)
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .frame(width: 22, height: 22)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(index + 1 >= items.count)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(index == 0)
-                        Button {
-                            triggerMove(index, index + 1)
-                        } label: {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 11, weight: .semibold))
-                                .frame(width: 22, height: 22)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(index + 1 >= items.count)
+                        .foregroundStyle(.secondary)
                     }
-                    .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)

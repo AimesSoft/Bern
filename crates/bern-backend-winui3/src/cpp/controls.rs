@@ -733,6 +733,8 @@ impl Generator<'_> {
         ) else {
             return;
         };
+        // WinUI 3 reorders via the focusable leading grip (pointer drag + Up/Down keys)
+        // and never renders trailing move buttons, so `move_buttons` needs no extra field.
         let props = designated(&[
             ("id", Some(self.id(element))),
             ("label", self.text_prop(element, "label")),

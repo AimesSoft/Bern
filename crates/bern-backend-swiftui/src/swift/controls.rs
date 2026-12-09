@@ -1544,8 +1544,9 @@ impl Generator<'_> {
         let key_prop = member(key_name);
         let var = member(&template.var);
         let act = self.action(action);
+        let move_buttons = element.keyword("move_buttons") != Some("false");
         out.open(format!(
-            "BernReorderable(target: {}, label: {label}, items: {items}, keyOf: {{ $0.{key_prop} }}, onMove: {{ fromIndex, toIndex in {from_field} = fromIndex; {to_field} = toIndex; {act} }}) {{ {var} in",
+            "BernReorderable(target: {}, label: {label}, items: {items}, keyOf: {{ $0.{key_prop} }}, moveButtons: {move_buttons}, onMove: {{ fromIndex, toIndex in {from_field} = fromIndex; {to_field} = toIndex; {act} }}) {{ {var} in",
             self.target(element, ctx)
         ));
         out.open("SwiftUI.HStack(spacing: 6) {");

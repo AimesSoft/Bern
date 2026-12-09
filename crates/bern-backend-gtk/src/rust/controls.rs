@@ -622,7 +622,7 @@ impl Generator<'_> {
         self.children(
             out,
             &format!(
-                "b::Reorderable(p, c, b::ReorderableProps {{ id: {}, label: {}, items: {}, key: {key_idx}, var: {}, from: {}, to: {}, action: {} }}, ",
+                "b::Reorderable(p, c, b::ReorderableProps {{ id: {}, label: {}, items: {}, key: {key_idx}, var: {}, from: {}, to: {}, move_buttons: {}, action: {} }}, ",
                 self.id(element),
                 some(self.text_prop(element, "label")),
                 self.getter(items),
@@ -631,6 +631,7 @@ impl Generator<'_> {
                     .unwrap_or_else(|| "b::Field { session: 0, field: 0 }".into()),
                 self.field(element, "move_to")
                     .unwrap_or_else(|| "b::Field { session: 0, field: 0 }".into()),
+                element.keyword("move_buttons") != Some("false"),
                 self.action(element),
             ),
             &element.children,

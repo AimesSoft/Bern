@@ -3490,7 +3490,8 @@ pub fn main_view(app: player_proto::Client, #[session] draft: Draft) -> impl Vie
                 items: app.rows,
                 key: id,
                 move_from: draft.move_from,
-                move_to: draft.move_to
+                move_to: draft.move_to,
+                move_buttons: false
             ) |item| {
                 Text(content: item.title)
                 Spacer()
@@ -3622,6 +3623,7 @@ struct CanvasNativeView: View {
         "let tags: [String]",
         "BernIconLabel(title: BernText.string(\"main_view.0.3.title\"), icon: \"line.2.horizontal\")",
         "BernIconLabel(title: BernText.string(\"main_view.0.4.title\"), icon: \"icons/custom.svg\")",
+        "moveButtons: false,",
     ] {
         assert!(
             generated.contains(expected),

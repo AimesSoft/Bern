@@ -1453,7 +1453,8 @@ pub fn player_bar(app: player::Client, #[session] draft: Draft) -> impl View {
                     items: app.queue,
                     key: id,
                     move_from: draft.from_idx,
-                    move_to: draft.to_idx
+                    move_to: draft.to_idx,
+                    move_buttons: false
                 ) |item| {
                     Text(content: item.title)
                     Spacer
@@ -1586,6 +1587,7 @@ ui = "gpui"
         "b::PickerStyle::Chips",
         "b::language_picker(c,",
         "b::reorderable(c, \"queue\",",
+        "move_buttons: false",
         "hold_after: 0.25",
         "border: Some((b::Color::Role(\"control.border\"), 1.0))",
         "pub tags: Vec<String>",

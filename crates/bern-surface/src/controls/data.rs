@@ -391,14 +391,25 @@ pub fn reorderable(_spec: ReorderableSpec) -> SurfaceNode {
         .into_node()
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct ReorderRowSpec {
     pub is_source: bool,
     pub is_target: bool,
+    pub move_buttons: bool,
+}
+
+impl Default for ReorderRowSpec {
+    fn default() -> Self {
+        Self {
+            is_source: false,
+            is_target: false,
+            move_buttons: true,
+        }
+    }
 }
 
 pub fn reorder_row(spec: ReorderRowSpec) -> SurfaceNode {
-    BoxNode::new("bern-reorder-row")
+    let mut row = BoxNode::new("bern-reorder-row")
         .with_layout(Layout {
             direction: Axis::Horizontal,
             align: Align::Center,
@@ -426,9 +437,11 @@ pub fn reorder_row(spec: ReorderRowSpec) -> SurfaceNode {
             size: 13.0,
             color: ColorValue::Role("icon.secondary"),
         }))
-        .child(SurfaceNode::Slot(SlotId("content")))
-        .child(SurfaceNode::Slot(SlotId("actions")))
-        .into_node()
+        .child(SurfaceNode::Slot(SlotId("content")));
+    if spec.move_buttons {
+        row = row.child(SurfaceNode::Slot(SlotId("actions")));
+    }
+    row.into_node()
 }
 
 #[derive(Clone, Copy, Debug, Default)]

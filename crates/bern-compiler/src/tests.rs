@@ -6345,6 +6345,17 @@ pub mod demo {
                     ) |row| {
                         Text(content: row.label)
                     } => app.move_item(draft.from, draft.to)
+                    Reorderable(
+                        id: compact_list,
+                        label: tr! { "en" => "Compact", "ja" => "Compact" },
+                        items: app.rows,
+                        key: id,
+                        move_from: draft.from,
+                        move_to: draft.to,
+                        move_buttons: false
+                    ) |row| {
+                        Text(content: row.label)
+                    } => app.move_item(draft.from, draft.to)
                     if draft.open {
                         BottomSheet(detents: medium, drag_indicator: true) {
                             Text(content: tr! { "en" => "Sheet", "ja" => "Sheet" })
