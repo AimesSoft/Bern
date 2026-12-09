@@ -4418,6 +4418,7 @@ pub struct ReorderableProps {
     pub var: &'static str,
     pub from: Field,
     pub to: Field,
+    pub move_buttons: bool,
     pub action: Option<Act>,
 }
 
@@ -4462,6 +4463,7 @@ pub fn Reorderable(p: &Parent, ctx: &Ctx, props: ReorderableProps, row: Build) {
         let items = props.items;
         let key_idx = props.key;
         let var = props.var;
+        let move_buttons = props.move_buttons;
         let commit_move = Rc::clone(&commit_move);
         let count_cell = Rc::clone(&count_cell);
         effect(move || {
@@ -4502,21 +4504,23 @@ pub fn Reorderable(p: &Parent, ctx: &Ctx, props: ReorderableProps, row: Build) {
                     scopes.borrow_mut().push(scope);
                     card.append(&content);
 
-                    let up = gtk::Button::new();
-                    up.add_css_class("flat");
-                    up.set_child(Some(&icons::image("chevron.up")));
-                    up.set_sensitive(i > 0);
-                    let cm_up = Rc::clone(&commit_move);
-                    up.connect_clicked(move |_| cm_up(i as i64, i as i64 - 1));
-                    card.append(&up);
+                    if move_buttons {
+                        let up = gtk::Button::new();
+                        up.add_css_class("flat");
+                        up.set_child(Some(&icons::image("chevron.up")));
+                        up.set_sensitive(i > 0);
+                        let cm_up = Rc::clone(&commit_move);
+                        up.connect_clicked(move |_| cm_up(i as i64, i as i64 - 1));
+                        card.append(&up);
 
-                    let down = gtk::Button::new();
-                    down.add_css_class("flat");
-                    down.set_child(Some(&icons::image("chevron.down")));
-                    down.set_sensitive(i + 1 < total);
-                    let cm_down = Rc::clone(&commit_move);
-                    down.connect_clicked(move |_| cm_down(i as i64, i as i64 + 1));
-                    card.append(&down);
+                        let down = gtk::Button::new();
+                        down.add_css_class("flat");
+                        down.set_child(Some(&icons::image("chevron.down")));
+                        down.set_sensitive(i + 1 < total);
+                        let cm_down = Rc::clone(&commit_move);
+                        down.connect_clicked(move |_| cm_down(i as i64, i as i64 + 1));
+                        card.append(&down);
+                    }
 
                     // Native GTK4 drag-and-drop reordering on each row.
                     let drag = gtk::DragSource::new();

@@ -1623,6 +1623,7 @@ pub struct ReorderableProps {
     pub key_field: usize,
     pub from: Field,
     pub to: Field,
+    pub move_buttons: bool,
 }
 
 /// `Reorderable`: reorderable vertical list with pointer drag-to-reorder,
@@ -1693,42 +1694,50 @@ pub fn reorderable(
         let kt = crate::value::key_text(&crate::value::at(item.clone(), &[props.key_field]));
         let row_ctx = c.with_key(kt.clone());
         let content = row(&row_ctx, item);
-        let can_up = idx > 0;
-        let can_down = idx + 1 < count;
-        let commit_up = Rc::clone(&commit_move);
-        let commit_down = Rc::clone(&commit_move);
-        let up_btn = div()
-            .id(c.element_id(&format!("{id}.up.{kt}")))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(24.0))
-            .rounded(px(5.0))
-            .child(icons::icon("chevron.up", 12.0, c.color("icon.secondary")))
-            .when(can_up, |el| {
-                el.hover(move |s| s.bg(hover)).on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    commit_up(idx, idx - 1);
+        let actions = props.move_buttons.then(|| {
+            let can_up = idx > 0;
+            let can_down = idx + 1 < count;
+            let commit_up = Rc::clone(&commit_move);
+            let commit_down = Rc::clone(&commit_move);
+            let up_btn = div()
+                .id(c.element_id(&format!("{id}.up.{kt}")))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(24.0))
+                .rounded(px(5.0))
+                .child(icons::icon("chevron.up", 12.0, c.color("icon.secondary")))
+                .when(can_up, |el| {
+                    el.hover(move |s| s.bg(hover)).on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        commit_up(idx, idx - 1);
+                    })
                 })
-            })
-            .when(!can_up, |el| el.opacity(0.35));
-        let down_btn = div()
-            .id(c.element_id(&format!("{id}.down.{kt}")))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(24.0))
-            .rounded(px(5.0))
-            .child(icons::icon("chevron.down", 12.0, c.color("icon.secondary")))
-            .when(can_down, |el| {
-                el.hover(move |s| s.bg(hover)).on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    commit_down(idx, idx + 1);
+                .when(!can_up, |el| el.opacity(0.35));
+            let down_btn = div()
+                .id(c.element_id(&format!("{id}.down.{kt}")))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(24.0))
+                .rounded(px(5.0))
+                .child(icons::icon("chevron.down", 12.0, c.color("icon.secondary")))
+                .when(can_down, |el| {
+                    el.hover(move |s| s.bg(hover)).on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        commit_down(idx, idx + 1);
+                    })
                 })
-            })
-            .when(!can_down, |el| el.opacity(0.35));
+                .when(!can_down, |el| el.opacity(0.35));
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(2.0))
+                .child(up_btn)
+                .child(down_btn)
+        });
         let is_source = active_drag.is_some_and(|(from, _)| from == idx);
         let is_target = active_drag.is_some_and(|(from, over)| from != over && over == idx);
         let drag_down_key = list_key.clone();
@@ -1738,6 +1747,7 @@ pub fn reorderable(
         let row_ir = ir_reorder_row(ReorderRowSpec {
             is_source,
             is_target,
+            move_buttons: props.move_buttons,
         });
         rows_els.push(
             as_box(&row_ir)
@@ -1801,14 +1811,7 @@ pub fn reorderable(
                         .min_w(px(0.0))
                         .children(content),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(2.0))
-                        .child(up_btn)
-                        .child(down_btn),
-                )
+                .when_some(actions, |el, actions| el.child(actions))
                 .into_any_element(),
         );
     }

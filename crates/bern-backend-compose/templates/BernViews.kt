@@ -4099,6 +4099,7 @@ fun <T> BernReorderable(
     target: String,
     label: String,
     items: List<T>,
+    moveButtons: Boolean = true,
     onMove: (Long, Long) -> Unit,
     row: @Composable RowScope.(T) -> Unit,
 ) {
@@ -4184,19 +4185,21 @@ fun <T> BernReorderable(
                     ) {
                         row(item)
                     }
-                    IconButton(
-                        onClick = { commitMove(index, index - 1) },
-                        enabled = index > 0,
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                    IconButton(
-                        onClick = { commitMove(index, index + 1) },
-                        enabled = index + 1 < items.size,
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                    if (moveButtons) {
+                        IconButton(
+                            onClick = { commitMove(index, index - 1) },
+                            enabled = index > 0,
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = { commitMove(index, index + 1) },
+                            enabled = index + 1 < items.size,
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }

@@ -3506,12 +3506,39 @@ test("M4 controls: TreeView, SplitPane, Reorderable, BottomSheet, Refreshable", 
   splitCtrl.actions.setNumber(5.0);
   assert.equal(splitRatio.peek(), 0.95);
 
-  // Reorderable emits from/to BigInt indices via CLI edit("from:to").
+  // Reorderable emits from/to BigInt indices via CLI edit("from:to") and renders move buttons by default.
+  const reorderEl = root.children[2];
+  assert.equal(reorderEl.children[0].children.length, 3);
   const reorderCtrl = B.controlEntries().find((e) => e.target() === "demo.queue");
   reorderCtrl.actions.edit("2:0");
   assert.deepEqual(moves, [[2, 0]]);
   assert.equal(moveFrom.peek(), 2n);
   assert.equal(moveTo.peek(), 0n);
+
+  // Reorderable with moveButtons: false omits the trailing up/down buttons while keeping drag rows intact.
+  const compactRoot = new Element("div");
+  B.within(scope, () => {
+    B.Reorderable(
+      compactRoot,
+      ctx,
+      {
+        id: "compact_queue",
+        label: () => "Compact Queue",
+        items: () => queueItems.get(),
+        key: (v) => v.id,
+        from: moveFrom,
+        to: moveTo,
+        moveButtons: false,
+      },
+      (p, _ctx, item) => {
+        const span = new Element("span");
+        B.bindText(span, () => item().title);
+        p.append(span);
+      },
+      () => { moves.push([Number(moveFrom.peek()), Number(moveTo.peek())]); },
+    );
+  });
+  assert.equal(compactRoot.children[0].children[0].children.length, 2);
 
   // BottomSheet opens on frame, exposes drag indicator, and triggers dismiss on cancel.
   while (frames.length) frames.shift()();

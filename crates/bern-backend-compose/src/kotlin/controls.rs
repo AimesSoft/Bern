@@ -911,8 +911,9 @@ impl Generator<'_> {
         let items = self.expr(items_expr);
         let var = member(&template.var);
         let act = self.action(action);
+        let move_buttons = element.keyword("move_buttons") != Some("false");
         out.open(format!(
-            "BernReorderable(target = {}, label = {label}, items = {items}, onMove = {{ fromIndex, toIndex -> {from_field} = fromIndex; {to_field} = toIndex; {act} }}) {{ {var} ->",
+            "BernReorderable(target = {}, label = {label}, items = {items}, moveButtons = {move_buttons}, onMove = {{ fromIndex, toIndex -> {from_field} = fromIndex; {to_field} = toIndex; {act} }}) {{ {var} ->",
             self.target(element, ctx)
         ));
         self.nodes(out, &element.children, &ctx.within(Scope::Row));

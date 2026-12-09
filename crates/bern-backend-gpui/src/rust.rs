@@ -743,7 +743,15 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     ),
     (
         "Reorderable",
-        &["id", "label", "items", "key", "move_from", "move_to"],
+        &[
+            "id",
+            "label",
+            "items",
+            "key",
+            "move_from",
+            "move_to",
+            "move_buttons",
+        ],
     ),
     ("BottomSheet", &["detents", "drag_indicator"]),
     ("Refreshable", &["id", "refreshing"]),
@@ -4423,8 +4431,9 @@ pub fn app() -> b::AppDef {{
                     self.unsupported("this `Reorderable`".into(), at);
                     return None;
                 };
+                let move_buttons = element.keyword("move_buttons") != Some("false");
                 format!(
-                    "b::reorderable(c, {}, b::ReorderableProps {{ label: {}, key_field: {key_field}, from: {}, to: {} }}, rt::as_list({}), &|c: &b::Ctx, item: V| {{ let c = &c.with_local({}, item); {} }}, {})",
+                    "b::reorderable(c, {}, b::ReorderableProps {{ label: {}, key_field: {key_field}, from: {}, to: {}, move_buttons: {move_buttons} }}, rt::as_list({}), &|c: &b::Ctx, item: V| {{ let c = &c.with_local({}, item); {} }}, {})",
                     id(),
                     text("label"),
                     field_ref(self.session_index(&from_field.session), from_field.field),
