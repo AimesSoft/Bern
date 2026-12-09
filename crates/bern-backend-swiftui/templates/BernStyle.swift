@@ -2681,6 +2681,7 @@ private struct BernWholeMoveTransition: Transition {
             let offset = phase.isIdentity ? CGSize.zero : bernAway(edge, size: proxy.size, by: distanceFactor)
             return content.offset(offset)
         }
+        .ignoresSafeArea(.container)
     }
 }
 
