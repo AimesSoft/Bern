@@ -4981,6 +4981,10 @@ test("SplitPane -> Row -> Stack -> Column -> ScrollView/NativeView layout chain,
     "Unsized modals and dialogs must keep flex: 1 1 auto for ScrollView inside Column"
   );
   assert.ok(
+    featuresCss.includes(".bern-popover-panel:not(.bern-sized-height) .bern-vstack:not(.bern-sized-height) > .bern-scroll:not(.bern-sized-height) {\n  flex: 1 1 auto;\n}"),
+    "Unsized popovers must keep flex: 1 1 auto for ScrollView inside unsized Column"
+  );
+  assert.ok(
     featuresCss.includes(".bern-hstack > :is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {\n  align-self: stretch;\n  min-height: 0;\n}"),
     "Row height-filling children must set min-height: 0"
   );
