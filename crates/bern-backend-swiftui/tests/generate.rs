@@ -237,6 +237,12 @@ fn rows_give_items_their_widths_and_sized_stacks_start_them() {
         "{row}"
     );
     assert!(row.contains("SwiftUI.HStack(spacing: 0) {"), "{row}");
+    assert_eq!(
+        row.matches(".layoutValue(key: BernRowDivider.self, value: true)")
+            .count(),
+        1,
+        "{row}"
+    );
     // Spacers of the row and of the column shrink to nothing, as on the
     // other targets: the system's least is a gap of 8 points on macOS and
     // 60 on tvOS, which squeezed a narrow row's texts.

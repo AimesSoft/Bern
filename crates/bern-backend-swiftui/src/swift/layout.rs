@@ -117,7 +117,14 @@ impl Generator<'_> {
                     "SwiftUI.LazyHStack(alignment: {alignment}{spacing}) {{"
                 ));
             } else {
-                out.open(format!("BernRow(alignment: {alignment}{spacing}) {{"));
+                let fills_height = if element.prop("height").is_some() {
+                    ", fillsHeight: true"
+                } else {
+                    ""
+                };
+                out.open(format!(
+                    "BernRow(alignment: {alignment}{spacing}{fills_height}) {{"
+                ));
             }
             self.nodes(
                 out,

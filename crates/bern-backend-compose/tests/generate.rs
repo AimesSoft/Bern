@@ -3801,3 +3801,71 @@ pub mod locate {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn row_divider_marks_bern_row_divider() {
+    let dir = workspace().join("target/bern-test/compose-row-divider");
+    let protocol = r#"
+use bern_protocol::protocol;
+protocol!(stage {
+    state {}
+    actions {}
+});
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use stage as stage;
+
+#[windows]
+pub enum AppWindows { Main }
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Stage" }, initial: open) {
+                Column {
+                    Row(gap: 6) {
+                        Text(content: tr! { "en" => "Left" })
+                        Divider
+                        Text(content: tr! { "en" => "Right" })
+                    }
+                    Divider
+                }
+            }
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project_with(&dir, protocol, ui);
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["android"]);
+    for watch in [false, true] {
+        let kotlin = bern_backend_compose::Generator::new(&styled)
+            .with_watch(watch)
+            .generate("dev.bern.stage", 0);
+        assert!(
+            kotlin.contains("VerticalDivider(Modifier.bernRowDivider())"),
+            "Compose (watch={watch}) Row divider must apply bernRowDivider():\n{kotlin}"
+        );
+        assert!(
+            kotlin.contains("HorizontalDivider()"),
+            "Compose (watch={watch}) Column divider must remain HorizontalDivider():\n{kotlin}"
+        );
+    }
+
+    let scene = include_str!("../templates/BernScene.kt");
+    for expected in [
+        "val divider: Boolean = false,",
+        "fun Modifier.bernRowDivider(): Modifier",
+        "minHeight = rowH, maxHeight = rowH",
+    ] {
+        assert!(
+            scene.contains(expected),
+            "BernScene.kt missing `{expected}`"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

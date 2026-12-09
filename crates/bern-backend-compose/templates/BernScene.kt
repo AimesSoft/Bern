@@ -737,6 +737,7 @@ internal data class BernRowData(
     val alignmentLine: AlignmentLine? = null,
     val alignmentLineBlock: ((Measured) -> Int)? = null,
     val spacer: Boolean = false,
+    val divider: Boolean = false,
     val yields: Boolean = false,
     val ellipsizes: Boolean = false,
     val keeps: Boolean = false,
@@ -752,6 +753,11 @@ internal data class BernRowData(
 private object BernRowSpacerModifier : ParentDataModifier {
     override fun Density.modifyParentData(parentData: Any?): Any =
         ((parentData as? BernRowData) ?: BernRowData()).copy(spacer = true)
+}
+
+private object BernRowDividerModifier : ParentDataModifier {
+    override fun Density.modifyParentData(parentData: Any?): Any =
+        ((parentData as? BernRowData) ?: BernRowData()).copy(divider = true)
 }
 
 private object BernRowYieldsModifier : ParentDataModifier {
@@ -802,6 +808,11 @@ private class BernRowLineBlockModifier(val block: (Measured) -> Int) : ParentDat
 /// Marks a `Spacer` in a `BernRow`: when the row is too narrow, yielding words
 /// before a single spacer give way before anything after it.
 fun Modifier.bernRowSpacer(): Modifier = this.then(BernRowSpacerModifier)
+
+/// Marks a `Divider` in a `BernRow`: it takes its thickness along the row,
+/// never drives the row's height from a bounded parent constraint, and fills
+/// the row's final height once the other children are measured.
+fun Modifier.bernRowDivider(): Modifier = this.then(BernRowDividerModifier)
 
 /// Marks a direct `BernRow` child whose words can give up width when the row
 /// is narrower than its unweighted items, leaving controls at their own width;
@@ -984,10 +995,17 @@ fun BernRow(
                 val totalGap = (gapPx.toLong() * (n - 1)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 val data = Array(n) { measurables[it].parentData as? BernRowData }
                 val placeables = arrayOfNulls<Placeable>(n)
+                val dividerMaxW = IntArray(n) { -1 }
                 val childMaxH = constraints.maxHeight
                 if (!constraints.hasBoundedWidth) {
                     val unbounded = Constraints(minWidth = 0, maxWidth = Constraints.Infinity, minHeight = 0, maxHeight = childMaxH)
-                    for (i in 0 until n) placeables[i] = measurables[i].measure(unbounded)
+                    for (i in 0 until n) {
+                        if (data[i]?.divider == true) {
+                            dividerMaxW[i] = Constraints.Infinity
+                        } else {
+                            placeables[i] = measurables[i].measure(unbounded)
+                        }
+                    }
                 } else {
                     val room = (constraints.maxWidth - totalGap).coerceAtLeast(0)
                     val intrinsicH = if (constraints.hasFixedHeight) childMaxH else Constraints.Infinity
@@ -1016,11 +1034,16 @@ fun BernRow(
                                 val left = (room - fixedUsed).coerceAtLeast(0)
                                 (left - reservedAfter).coerceIn(0, left)
                             }
-                            val p = measurables[i].measure(
-                                Constraints(minWidth = 0, maxWidth = maxW, minHeight = 0, maxHeight = childMaxH),
-                            )
-                            placeables[i] = p
-                            fixedUsed += p.width
+                            if (data[i]?.divider == true) {
+                                dividerMaxW[i] = maxW
+                                fixedUsed += ideal[i].coerceAtMost(maxW)
+                            } else {
+                                val p = measurables[i].measure(
+                                    Constraints(minWidth = 0, maxWidth = maxW, minHeight = 0, maxHeight = childMaxH),
+                                )
+                                placeables[i] = p
+                                fixedUsed += p.width
+                            }
                         } else {
                             weighted.add(i)
                         }
@@ -1055,10 +1078,10 @@ fun BernRow(
                 var maxChildH = 0
                 var beforeBaseline = 0
                 var afterBaseline = 0
-                var widthSum = 0L
+                var hasNonDivider = false
                 for (i in 0 until n) {
-                    val p = placeables[i]!!
-                    widthSum += p.width
+                    val p = placeables[i] ?: continue
+                    if (data[i]?.spacer != true) hasNonDivider = true
                     maxChildH = max(maxChildH, p.height)
                     val pos = data[i]?.linePosition(p) ?: AlignmentLine.Unspecified
                     if (pos != AlignmentLine.Unspecified) {
@@ -1066,8 +1089,30 @@ fun BernRow(
                         afterBaseline = max(afterBaseline, p.height - pos)
                     }
                 }
+                if (!hasNonDivider) {
+                    for (i in 0 until n) {
+                        if (placeables[i] != null) continue
+                        val p = measurables[i].measure(
+                            Constraints(minWidth = 0, maxWidth = dividerMaxW[i].coerceAtLeast(0), minHeight = 0, maxHeight = childMaxH),
+                        )
+                        placeables[i] = p
+                        maxChildH = max(maxChildH, p.height)
+                    }
+                }
                 val contentH = max(maxChildH, beforeBaseline + afterBaseline)
                 val rowH = contentH.coerceIn(constraints.minHeight, constraints.maxHeight)
+                if (hasNonDivider) {
+                    for (i in 0 until n) {
+                        if (placeables[i] != null) continue
+                        placeables[i] = measurables[i].measure(
+                            Constraints(minWidth = 0, maxWidth = dividerMaxW[i].coerceAtLeast(0), minHeight = rowH, maxHeight = rowH),
+                        )
+                    }
+                }
+                var widthSum = 0L
+                for (i in 0 until n) {
+                    widthSum += placeables[i]!!.width
+                }
                 val contentW = (widthSum + totalGap).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 val rowW = contentW.coerceIn(constraints.minWidth, constraints.maxWidth)
                 return layout(rowW, rowH) {
@@ -1128,7 +1173,9 @@ fun BernRow(
                 val n = measurables.size
                 if (n == 0) return 0
                 if (width == Constraints.Infinity) {
-                    return measurables.maxOf { it.bernIntrinsicHeight(maxHeight, Constraints.Infinity) }
+                    val nonDividers = measurables.filter { (it.parentData as? BernRowData)?.divider != true }
+                    val pool = if (nonDividers.isNotEmpty()) nonDividers else measurables
+                    return pool.maxOf { it.bernIntrinsicHeight(maxHeight, Constraints.Infinity) }
                 }
                 val gapPx = gap.roundToPx()
                 val totalGap = (gapPx.toLong() * (n - 1)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -1169,8 +1216,10 @@ fun BernRow(
                     else 0
                 }
                 bernShareWeighted(weighted, data, kept, caps, free, childWidths)
+                val hasNonDivider = (0 until n).any { data[it]?.divider != true }
                 var tallest = 0
                 for (i in 0 until n) {
+                    if (hasNonDivider && data[i]?.divider == true) continue
                     tallest = max(tallest, measurables[i].bernIntrinsicHeight(maxHeight, childWidths[i]))
                 }
                 return tallest

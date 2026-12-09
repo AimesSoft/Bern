@@ -315,7 +315,10 @@ impl<'a> Generator<'a> {
                 // In a row lined up on its baseline, each unweighted child is;
                 // a yielding unweighted child also tells `BernRow` its words
                 // can give way before controls do.
-                let baseline = ctx.baseline && !repeats && !self.element_weighted_in_row(element);
+                let baseline = ctx.baseline
+                    && !repeats
+                    && element.kind != "Divider"
+                    && !self.element_weighted_in_row(element);
                 let yields = ctx.scope == Scope::Row
                     && !repeats
                     && self.element_yields_width(element, &mut std::collections::HashSet::new());
@@ -863,7 +866,7 @@ impl<'a> Generator<'a> {
             // Android windows have no buttons of their own.
             "WindowButtons" => {}
             "Divider" => match ctx.scope {
-                Scope::Row => out.line("VerticalDivider()"),
+                Scope::Row => out.line("VerticalDivider(Modifier.bernRowDivider())"),
                 _ => out.line("HorizontalDivider()"),
             },
             "ScrollView"
