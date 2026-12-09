@@ -4151,7 +4151,7 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] shelf: Shelf
         "Get dragScroll;",
         "ScrollPageTarget(",
         "ScrollItemSpans(*scroll)",
-        "scroll->tracksItems = props.snap || props.position.has_value() || props.page.has_value();",
+        "scroll->tracksItems = props.snap || props.position.has_value() || props.page.has_value() || static_cast<bool>(props.scrollTo);",
         "CancelButtonCaptures(viewer);",
         "node.try_as<controls::Primitives::ScrollBar>()",
         "node.try_as<controls::RichEditBox>()",
@@ -6654,4 +6654,81 @@ pub fn app(app: align_demo::Client, windows: AppWindows) -> impl View {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scroll_view_generates_scroll_to_key_and_scope_icon() {
+    let ui = r#"
+use bern::prelude::*;
+use inline_app_protocol::inline_app;
+
+#[bern::session]
+pub struct JumpDraft {
+    pub restore_id: String,
+    pub jump_key: i64,
+}
+
+#[component]
+pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: JumpDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Jump" }, initial: open) {
+                Column(gap: 8) {
+                    IconButton(id: locate, icon: "scope", label: tr! { "en" => "Locate" }) => app.bump()
+                    ScrollView(
+                        restore_key: draft.restore_id,
+                        scroll_to: app.count,
+                        scroll_key: draft.jump_key,
+                        anchor: 0.35,
+                        arrival: nudge,
+                    ) {
+                        Column(gap: 4) {
+                            Text(content: tr! { "en" => "Row" })
+                        }
+                    }
+                    ScrollView(
+                        axis: horizontal,
+                        scroll_to: app.count,
+                        scroll_key: draft.jump_key,
+                    ) {
+                        Row(gap: 8) {
+                            Text(content: tr! { "en" => "Card" })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let (problems, files) = generate_inline("scroll-to-key", ui, "", &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let generated = generated_text(&files, "app/app_ui.inl");
+    for expected in [
+        r#".icon = "scope""#,
+        r#"B::ScrollView(p, c, {.arrival = "nudge", .nudgeMotion = &M_jelly, .anchor = 0.35, .restoreKey = [](Ctx const& c) { return c.Session(0, 0); }, .scrollTo = [](Ctx const& c) { return c.Engine(0); }, .scrollKey = [](Ctx const& c) { return c.Session(0, 1); }},"#,
+        r#"B::ScrollView(p, c, {.axis = "horizontal", .nudgeMotion = &M_jelly, .scrollTo = [](Ctx const& c) { return c.Engine(0); }, .scrollKey = [](Ctx const& c) { return c.Session(0, 1); }},"#,
+    ] {
+        assert!(
+            generated.contains(expected),
+            "WinUI 3 generated UI lacks `{expected}`:\n{generated}"
+        );
+    }
+
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    for part in [
+        "Get scrollTo;",
+        "Get scrollKey;",
+        "scroll->tracksItems = props.snap || props.position.has_value() || props.page.has_value() || static_cast<bool>(props.scrollTo);",
+        "if (props.scrollTo && props.scrollKey)",
+        "if (!st->initialized)",
+        "if (cancelPositionTravel) cancelPositionTravel();",
+        "if (cancelRestorePending) cancelRestorePending();",
+        "if (auto item = RevealItem(*scroll, targetKey))",
+        "if (nudges) NudgeOnce(item, nudgeMotion);",
+        "viewer.RemoveHandler(xaml::UIElement::PointerWheelChangedEvent(), winrt::box_value(wheelCancel));",
+        "viewer.RemoveHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(pressCancel));",
+    ] {
+        assert!(features.contains(part), "WinUI 3 template lacks `{part}`");
+    }
 }

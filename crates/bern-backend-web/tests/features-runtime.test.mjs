@@ -4042,6 +4042,84 @@ test("ScrollView crossWheel maps vertical mouse wheel to horizontal scroll and p
   scope.dispose();
 });
 
+test("ScrollView scrollTo + scrollKey skips mount, scrolls to anchor, nudges on arrival or clamp, and cancels on user wheel", () => {
+  const { B, F, Element, timers } = runtime();
+  const root = new Element("root");
+  const target = B.cell(5);
+  const tick = B.cell(0);
+  const scope = new B.Scope();
+  let scrollCalls = 0;
+  const rows = [];
+  // 6 items, each height 120, content total 720, viewport 300 -> maxOffset 420.
+  B.within(scope, () => F.ScrollView(root, {}, {
+    scrollTo: () => target.get(),
+    scrollKey: () => tick.get(),
+    arrival: "nudge",
+    nudgeMotion: [0.35, 0.72],
+  }, (node) => {
+    node.rect = { left: 0, top: 0, width: 400, height: 300 };
+    node.scrollTop = 0;
+    node.scrollHeight = 720;
+    const origScrollTo = node.scrollTo.bind(node);
+    node.scrollTo = (opts) => { scrollCalls++; return origScrollTo(opts); };
+    for (let index = 1; index <= 6; index++) {
+      const row = new Element("div");
+      row.setAttribute("data-bern-item", index);
+      row.bernKey = index;
+      row.getBoundingClientRect = () => ({
+        left: 0,
+        top: (index - 1) * 120 - node.scrollTop,
+        width: 400,
+        height: 120,
+      });
+      node.append(row);
+      rows.push(row);
+    }
+  }));
+  const scroll = root.children[0];
+
+  // Initial mount must not scroll or nudge.
+  assert.equal(scrollCalls, 0);
+  assert.equal(rows[4].bernLayers, undefined);
+
+  // Changing scrollKey scrolls item 5 (top 480, height 120) to default center anchor (0.5):
+  // raw = 480 - (300 - 120) * 0.5 = 390, clamped to [0, 420] -> 390.
+  tick.set(1);
+  assert.equal(scrollCalls, 1);
+  assert.equal(scroll.lastScroll.top, 390);
+  assert.equal(scroll.lastScroll.behavior, "smooth");
+
+  // Scroll event + rest timer settles arrival and triggers nudge on item 5.
+  scroll.dispatch("scroll", {});
+  for (const timer of timers.splice(0)) if (!timer.cancelled) timer.callback();
+  assert.equal(rows[4].bernLayers?.layers.get("nudge")?.sx.target, 1.06);
+
+  // Re-triggering with the same scrollTo (already at 390, delta < 1) still nudges directly.
+  rows[4].bernLayers.layers.get("nudge").sx.target = 1;
+  tick.set(2);
+  assert.equal(scrollCalls, 1, "already at target offset should not re-issue scrollTo");
+  assert.equal(rows[4].bernLayers.layers.get("nudge").sx.target, 1.06);
+
+  // Clamped tail item (item 6: raw = 600 - 90 = 510 -> clamped 420) still nudges on arrival.
+  target.set(6);
+  tick.set(3);
+  assert.equal(scroll.lastScroll.top, 420);
+  scroll.dispatch("scroll", {});
+  for (const timer of timers.splice(0)) if (!timer.cancelled) timer.callback();
+  assert.equal(rows[5].bernLayers?.layers.get("nudge")?.sx.target, 1.06);
+
+  // User wheel interrupts pending scrollTo arrival and suppresses nudge on item 1.
+  target.set(1);
+  tick.set(4);
+  assert.equal(scroll.lastScroll.top, 0);
+  scroll.dispatch("wheel", { deltaY: 20 });
+  scroll.dispatch("scroll", {});
+  for (const timer of timers.splice(0)) if (!timer.cancelled) timer.callback();
+  assert.equal(rows[0].bernLayers, undefined);
+
+  scope.dispose();
+});
+
 test("ScrollView dragScroll drags horizontally with threshold, restores snap, and suppresses synthetic click", () => {
   const { B, F, Element, document, timers } = runtime();
   const root = new Element("root");

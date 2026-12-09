@@ -96,6 +96,7 @@ pub const GLYPHS: &[(&str, u32)] = &[
     ("repeat", 0xE8EE),
     ("repeat.1", 0xE8ED),
     ("scissors", 0xE8C6),
+    ("scope", 0xE81D),
     ("server.rack", 0xE965),
     ("shield", 0xEA18),
     ("shuffle", 0xE8B1),

@@ -134,6 +134,7 @@ const ICONS: &[(&str, &str, Fill)] = &[
     ("shield", lucide!("shield"), Fill::None),
     ("tv", lucide!("tv"), Fill::None),
     ("scissors", lucide!("scissors"), Fill::None),
+    ("scope", lucide!("locate-fixed"), Fill::None),
     (
         "arrow.up.right.square",
         lucide!("square-arrow-out-up-right"),

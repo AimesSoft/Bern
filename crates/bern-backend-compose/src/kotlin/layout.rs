@@ -1496,6 +1496,12 @@ impl Generator<'_> {
             };
             extra.push_str(&format!(", restoreKey = {key}"));
         }
+        if let Some(expr) = element.expr("scroll_to") {
+            extra.push_str(&format!(", scrollTo = {}", self.expr(expr)));
+        }
+        if let Some(expr) = element.expr("scroll_key") {
+            extra.push_str(&format!(", scrollKey = {}", self.expr(expr)));
+        }
         out.open(format!(
             "BernScroll({horizontal}, {snap}, {position}, {on_position}, {}, {arrival}, 0.dp, {flexible}{extra}) {{",
             crate::style::motion(self.app, "smooth")

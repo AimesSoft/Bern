@@ -224,13 +224,15 @@ fn apply_grow_and_max_width(c: &Ctx, props: Flex, inner: Div) -> El {
     } else {
         inner.max_w(px(max_w))
     };
-    let outer = c.faded(grow.apply(
-        div()
-            .flex()
-            .flex_col()
-            .min_w(px(0.0))
-            .max_w(gpui::relative(1.0)),
-    ));
+    let outer = c.faded(
+        grow.apply(
+            div()
+                .flex()
+                .flex_col()
+                .min_w(px(0.0))
+                .max_w(gpui::relative(1.0)),
+        ),
+    );
     outer.child(inner).into_any_element()
 }
 

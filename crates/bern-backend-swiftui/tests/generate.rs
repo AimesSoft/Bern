@@ -4951,3 +4951,291 @@ pub fn app(app: layout_align::Client, windows: AppWindows) -> impl View {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&output);
 }
+
+#[test]
+fn scroll_view_scroll_to_key_generates_for_apple_targets_and_ios16() {
+    use bern_backend_swiftui::SwiftUiWatchos;
+
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!("bern-swiftui-scroll-to-{}", std::process::id()));
+    let output =
+        std::env::temp_dir().join(format!("bern-swiftui-scroll-to-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+
+    let protocol = r#"
+#[bern::protocol(namespace = "scroll_jump", version = 1)]
+pub mod scroll_jump {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct RowItem {
+        pub id: i64,
+        #[content]
+        pub title: String,
+    }
+
+    #[state]
+    pub struct State {
+        pub rows: Vec<RowItem>,
+        pub active_id: i64,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn open(&mut self, id: i64) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use scroll_jump_protocol::scroll_jump;
+
+#[bern::session]
+pub struct Draft {
+    pub restore_id: String,
+    pub jump_key: i64,
+    pub selected: i64,
+}
+
+#[component]
+pub fn app(app: scroll_jump::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Jump" }, initial: open) {
+                Column(gap: 8) {
+                    IconButton(id: locate, icon: "scope", label: tr! { "en" => "Locate" }) => draft.jump_key.set(1)
+                    ScrollView(
+                        restore_key: draft.restore_id,
+                        scroll_to: app.active_id,
+                        scroll_key: draft.jump_key,
+                        anchor: 0.35,
+                        arrival: nudge,
+                    ) {
+                        Column(gap: 4) {
+                            ForEach(items: app.rows, key: id) |row| {
+                                Button(id: open_row, label: row.title) => app.open(row.id)
+                            }
+                        }
+                    }
+                    ScrollView(
+                        axis: horizontal,
+                        position: draft.selected,
+                        scroll_to: app.active_id,
+                        scroll_key: draft.jump_key,
+                        arrival: nudge,
+                    ) {
+                        Row(gap: 8) {
+                            ForEach(items: app.rows, key: id) |row| {
+                                Button(id: open_horiz, label: row.title) => app.open(row.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("scroll-jump-protocol", protocol),
+        ("scroll-jump-ui", ui),
+        ("scroll-jump-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"[app]
+id = "scroll_jump"
+bundle_id = "dev.bern.scrolljump"
+version = "0.1.0"
+name = { "en" = "Jump" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "scroll-jump-protocol"
+source = "scroll-jump-protocol/src/lib.rs"
+
+[engine]
+package = "scroll-jump-core"
+type = "scroll_jump_core::Engine"
+
+[ui]
+package = "scroll-jump-ui"
+sources = ["scroll-jump-ui/src/lib.rs"]
+root = "app"
+
+[targets.macos]
+platform = "macos"
+
+[targets.ios]
+platform = "ios"
+frontends = ["swiftui", "swiftui-16"]
+
+[targets.watchos]
+platform = "watchos"
+"#,
+    )
+    .unwrap();
+
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+
+    for (platform, backend) in [
+        ("macos", &SwiftUiMacos as &dyn Target),
+        ("ios", &SwiftUiIos as &dyn Target),
+        ("watchos", &SwiftUiWatchos as &dyn Target),
+    ] {
+        let target = config
+            .targets
+            .iter()
+            .find(|t| t.name == platform)
+            .unwrap()
+            .clone();
+        let problems = backend.check(&compiled.app, &target);
+        assert!(problems.is_empty(), "{platform}: {problems:?}");
+
+        let platform_out = output.join(platform);
+        let context = BuildContext {
+            project_dir: config.dir.clone(),
+            workspace_dir: root.clone(),
+            output_dir: platform_out.clone(),
+            target,
+            protocol_package: config.protocol_package.name.clone(),
+            protocol_path: config.protocol_package.dir.clone(),
+            protocol_module: compiled.protocol_module.clone(),
+            engine_package: config.engine_package.name.clone(),
+            engine_path: config.engine_package.dir.clone(),
+            engine_type: config.engine_type.clone(),
+            modules: Vec::new(),
+            framework: Framework::Path(root.join("crates")),
+            release: false,
+        };
+        let files = backend.generate(&compiled.app, &context).unwrap();
+        for file in &files {
+            let path = platform_out.join(&file.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &file.contents).unwrap();
+        }
+
+        let generated_paths: Vec<PathBuf> = if platform == "ios" {
+            vec![
+                platform_out.join("Sources/BernGenerated.swift"),
+                platform_out.join("Sources17/BernGenerated.swift"),
+            ]
+        } else {
+            vec![platform_out.join("Sources/BernGenerated.swift")]
+        };
+        for path in generated_paths {
+            let generated = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                generated.contains(
+                    ".bernScrollRestore(session_Draft.restoreId, axis: .vertical, hasPosition: false)"
+                ),
+                "{platform} ({}):\n{generated}",
+                path.display()
+            );
+            assert!(
+                generated.contains(
+                    ".bernScrollTo(bernEngine.activeId, key: session_Draft.jumpKey, anchor: UnitPoint(x: 0.5, y: 0.35), motion: BernMotion(period: 0.45, damping: 1.0), arrival: BernMotion(period: 0.42, damping: 0.42), hasItems: false)"
+                ),
+                "{platform} ({}):\n{generated}",
+                path.display()
+            );
+            assert!(
+                generated.contains(
+                    ".bernScrollTo(bernEngine.activeId, key: session_Draft.jumpKey, anchor: UnitPoint(x: 0.5, y: 0.5), motion: BernMotion(period: 0.45, damping: 1.0), arrival: BernMotion(period: 0.42, damping: 0.42), hasItems: true)"
+                ),
+                "{platform} ({}):\n{generated}",
+                path.display()
+            );
+            assert_eq!(
+                generated.matches(".bernScrollItem(row.id)").count(),
+                2,
+                "{platform} ({}): both scroll_to ScrollViews must attach .bernScrollItem:\n{generated}",
+                path.display()
+            );
+        }
+    }
+
+    // Verify iOS 16 rewrite of `BernScrollTo` and `BernScrollItems`.
+    let ios16_style = std::fs::read_to_string(output.join("ios/Sources/BernStyle.swift")).unwrap();
+    for expected in [
+        "final class BernScrollItems: ObservableObject {",
+        "@StateObject private var ownItems = BernScrollItems()",
+        ".bernOnChange(of: key) { _, next in",
+        ".coordinateSpace(name: bernScrollSpace)",
+        "proxy.scrollTo(wanted, anchor: targetAnchor)",
+    ] {
+        assert!(
+            ios16_style.contains(expected),
+            "iOS 16 BernStyle.swift lacks `{expected}`"
+        );
+    }
+    for forbidden in [
+        "@ObservationIgnored",
+        "@Published private var scrollToTarget",
+        "@Published private var scrollToEpoch",
+        "@Published private var scrollToReady",
+    ] {
+        assert!(
+            !ios16_style.contains(forbidden),
+            "iOS 16 BernStyle.swift must not contain `{forbidden}`"
+        );
+    }
+
+    support::check_ios(&root, &output.join("ios"));
+
+    #[cfg(target_os = "macos")]
+    {
+        let sources = output.join("macos/Sources");
+        let result = Command::new("xcrun")
+            .args([
+                "swiftc",
+                "-typecheck",
+                "-swift-version",
+                "6",
+                "-parse-as-library",
+            ])
+            .arg("-target")
+            .arg(format!("arm64-apple-macos{MINIMUM_MACOS}"))
+            .arg("-module-cache-path")
+            .arg(cache::module_cache(&root))
+            .arg("-import-objc-header")
+            .arg(sources.join("bern.h"))
+            .arg(sources.join("BernRuntime.swift"))
+            .arg(sources.join("BernMedia.swift"))
+            .arg(sources.join("BernStyle.swift"))
+            .arg(sources.join("BernAppKit.swift"))
+            .arg(sources.join("BernGenerated.swift"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "swiftc rejected generated scroll_to Swift:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+}

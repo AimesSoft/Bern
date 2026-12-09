@@ -351,6 +351,28 @@ impl Region {
         }
         before
     }
+
+    /// Locate `target` inside this region tree, returning its owning region,
+    /// its slot index inside that region, and its flat container index.
+    fn find_widget(self: &Rc<Self>, target: &gtk::Widget) -> Option<(Rc<Self>, usize, usize)> {
+        let mut before = self.offset();
+        let items = self.items.borrow();
+        for (slot, item) in items.iter().enumerate() {
+            match item {
+                Item::Widget(widget) if widget == target => {
+                    return Some((Rc::clone(self), slot, before));
+                }
+                Item::Widget(_) => before += 1,
+                Item::Region(region) => {
+                    if let Some(found) = region.find_widget(target) {
+                        return Some(found);
+                    }
+                    before += region.count();
+                }
+            }
+        }
+        None
+    }
 }
 
 /// A container and a region inside it.
@@ -770,6 +792,48 @@ impl Parent {
         self.region.items.borrow_mut().retain(
             |item| !matches!(item, Item::Region(region) if Rc::ptr_eq(region, &child.region)),
         );
+    }
+
+    /// Ensure `target` (or its first child, such as a `ListBoxRow`'s content)
+    /// is a `MotionBox` so scroll arrival nudges can animate it, wrapping in
+    /// place without disturbing region bookkeeping.
+    pub(crate) fn ensure_motion(&self, target: &gtk::Widget) -> gtk::Widget {
+        if target.is::<crate::motion::MotionBox>()
+            || target
+                .first_child()
+                .is_some_and(|child| child.is::<crate::motion::MotionBox>())
+        {
+            return target.clone();
+        }
+        if let Some(row) = target.downcast_ref::<gtk::ListBoxRow>()
+            && let Some(child) = row.child()
+        {
+            row.set_child(None::<&gtk::Widget>);
+            let motion = crate::motion::MotionBox::wrap(&child);
+            row.set_child(Some(&motion));
+            return target.clone();
+        }
+        let Some((owner, slot, index)) = self.region.find_widget(target) else {
+            return target.clone();
+        };
+        self.sink.remove(target);
+        if let Some(parent) = target.parent() {
+            if let Some(row) = parent.downcast_ref::<gtk::ListBoxRow>() {
+                row.set_child(None::<&gtk::Widget>);
+            } else if let Some(cell) = parent.downcast_ref::<gtk::FlowBoxChild>() {
+                cell.set_child(None::<&gtk::Widget>);
+            } else {
+                target.unparent();
+            }
+        }
+        let motion = crate::motion::MotionBox::wrap(target);
+        if target.has_css_class(OWN_WIDTH) {
+            motion.add_css_class(OWN_WIDTH);
+        }
+        let wrapped: gtk::Widget = motion.upcast();
+        owner.items.borrow_mut()[slot] = Item::Widget(wrapped.clone());
+        self.insert_at(&wrapped, index);
+        wrapped
     }
 }
 

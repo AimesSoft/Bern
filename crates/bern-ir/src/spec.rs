@@ -922,9 +922,11 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             opt("wheel", PropKind::Keyword(&["axis", "cross"])),
             opt("drag_scroll", PropKind::Bool),
             opt("restore_key", PropKind::KeyValue),
+            opt("scroll_to", PropKind::KeyValue),
+            opt("scroll_key", PropKind::KeyValue),
         ],
         Children::Any,
-        "Scrolling container; `open_at` is where it opens: the point at that fraction of the content at the same fraction of the view, 0 the start, 0.5 the middle at the middle, 1 the end; `open_center` opens with the point at that fraction of the content in the middle of the view, or as near the middle as the content reaches, so the point is always in view; it may be bound, and is read once as the view opens; `restore_key` persists and restores the scroll offset along the scroll axis across mounts and key switches within the window (an empty text key disables persistence); with `snap`, scrolling comes to rest with an item at the start or center; `position` holds the key of the item at rest, and where nothing snaps also while scrolling, and setting it scrolls to that item, which with `arrival: nudge` gives a nudge when it arrives; `anchor` is where along the view, as a fraction from 0 at its start to 1 at its end, the item of `position` stands when nothing snaps, as near as the content reaches; `browsing` is a session flag that is true while the person scrolls by hand and false once the scrolling stops, not when setting `position` scrolls; `indicators: hidden` scrolls without showing the scroll bar, for a shelf that has its own paging buttons; `indicators: mouse` shows it only while a mouse is in use, which cannot drag the shelf as a finger does, and hides it for touch; `page` binds an integer session field whose increments or decrements page forward or backward across laid-out items in the viewport; `wheel: cross` also maps vertical mouse wheel turns to horizontal scrolling while preserving native trackpad gestures; `drag_scroll: true` lets desktop left-button pointer dragging scroll content like touch with a drag threshold",
+        "Scrolling container; `open_at` is where it opens: the point at that fraction of the content at the same fraction of the view, 0 the start, 0.5 the middle at the middle, 1 the end; `open_center` opens with the point at that fraction of the content in the middle of the view, or as near the middle as the content reaches, so the point is always in view; it may be bound, and is read once as the view opens; `restore_key` persists and restores the scroll offset along the scroll axis across mounts and key switches within the window (an empty text key disables persistence); with `snap`, scrolling comes to rest with an item at the start or center; `position` holds the key of the item at rest, and where nothing snaps also while scrolling, and setting it scrolls to that item, which with `arrival: nudge` gives a nudge when it arrives; `scroll_to` with `scroll_key` performs on-demand scrolling without interfering with `restore_key` on initial mount or writing back during user scrolling: each time `scroll_key` changes after mount, the view scrolls the item matching `scroll_to` to `anchor` (even when `scroll_to` is unchanged) and nudges it when `arrival: nudge` is set; `anchor` is where along the view, as a fraction from 0 at its start to 1 at its end, the item of `position` or `scroll_to` stands when nothing snaps, as near as the content reaches; `browsing` is a session flag that is true while the person scrolls by hand and false once the scrolling stops, not when setting `position` scrolls; `indicators: hidden` scrolls without showing the scroll bar, for a shelf that has its own paging buttons; `indicators: mouse` shows it only while a mouse is in use, which cannot drag the shelf as a finger does, and hides it for touch; `page` binds an integer session field whose increments or decrements page forward or backward across laid-out items in the viewport; `wheel: cross` also maps vertical mouse wheel turns to horizontal scrolling while preserving native trackpad gestures; `drag_scroll: true` lets desktop left-button pointer dragging scroll content like touch with a drag threshold",
     ),
     spec(
         "SplitView",
@@ -2635,23 +2637,36 @@ pub fn check_shape(shape: &ElementShape<'_>) -> Vec<ShapeError> {
             });
         }
     }
-    if spec.name == "ScrollView"
-        && shape.props.contains(&"anchor")
-        && (!shape.props.contains(&"position") || shape.props.contains(&"snap"))
-    {
-        errors.push(ShapeError {
-            prop: Some("anchor".into()),
-            message: "`anchor` is where the item of `position` stands without `snap`; add `position: draft.x` and leave out `snap`".into(),
-        });
-    }
-    if spec.name == "ScrollView"
-        && shape.props.contains(&"arrival")
-        && !shape.props.contains(&"position")
-    {
-        errors.push(ShapeError {
-            prop: Some("arrival".into()),
-            message: "`arrival` nudges the item that setting `position` scrolls to; add `position: draft.x`".into(),
-        });
+    if spec.name == "ScrollView" {
+        let has_scroll_to = shape.props.contains(&"scroll_to");
+        let has_scroll_key = shape.props.contains(&"scroll_key");
+        if has_scroll_to && !has_scroll_key {
+            errors.push(ShapeError {
+                prop: Some("scroll_to".into()),
+                message: "`scroll_to` triggers when `scroll_key` changes; add `scroll_key: ...`"
+                    .into(),
+            });
+        }
+        if has_scroll_key && !has_scroll_to {
+            errors.push(ShapeError {
+                prop: Some("scroll_key".into()),
+                message: "`scroll_key` triggers scrolling to `scroll_to`; add `scroll_to: ...`"
+                    .into(),
+            });
+        }
+        let has_target = shape.props.contains(&"position") || has_scroll_to;
+        if shape.props.contains(&"anchor") && (!has_target || shape.props.contains(&"snap")) {
+            errors.push(ShapeError {
+                prop: Some("anchor".into()),
+                message: "`anchor` is where the item of `position` or `scroll_to` stands without `snap`; add `position: draft.x` or `scroll_to: ...` and leave out `snap`".into(),
+            });
+        }
+        if shape.props.contains(&"arrival") && !has_target {
+            errors.push(ShapeError {
+                prop: Some("arrival".into()),
+                message: "`arrival` nudges the item scrolled to by `position` or `scroll_to`; add `position: draft.x` or `scroll_to: ...`".into(),
+            });
+        }
     }
     if spec.name == "Progress" {
         let ring = shape.keywords.contains(&("style", "ring"));

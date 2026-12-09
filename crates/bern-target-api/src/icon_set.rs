@@ -88,6 +88,7 @@ pub const NAMES: &[&str] = &[
     "power",
     "puzzlepiece.extension",
     "scissors",
+    "scope",
     "server.rack",
     "shield",
     "sidebar.right",

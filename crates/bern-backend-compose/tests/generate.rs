@@ -3656,3 +3656,148 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> 
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn scroll_view_scroll_to_and_scope_icon_generate_clean_kotlin() {
+    let dir =
+        std::env::temp_dir().join(format!("bern-compose-scroll-to-key-{}", std::process::id()));
+    let ui = r#"
+use bern::prelude::*;
+use locate_protocol::locate;
+
+#[bern::session]
+pub struct Draft {
+    pub target_id: i64,
+    pub scroll_token: i64,
+    pub restore: String,
+}
+
+#[component]
+pub fn app(app: locate::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Locate" }, initial: open) {
+                Column(gap: 8) {
+                    IconButton(id: locate_btn, icon: "scope", label: tr! { "en" => "Locate" }) => draft.scroll_token.add(1)
+                    ScrollView(
+                        scroll_to: draft.target_id,
+                        scroll_key: draft.scroll_token,
+                        arrival: nudge,
+                        anchor: 0.35,
+                        restore_key: draft.restore,
+                    ) {
+                        Column(gap: 8) {
+                            ForEach(items: app.rows, key: id) |row| {
+                                Text(content: row.title)
+                            }
+                        }
+                    }
+                    ScrollView(scroll_to: 42, scroll_key: draft.scroll_token) {
+                        Column(gap: 8) {
+                            ForEach(items: app.rows, key: id) |row| {
+                                Text(content: row.title)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let protocol = r#"
+#[bern::protocol(namespace = "locate", version = 1)]
+pub mod locate {
+    #[value]
+    pub struct Entry {
+        pub id: i64,
+        #[content]
+        pub title: String,
+    }
+    #[state]
+    pub struct State {
+        pub rows: Vec<Entry>,
+    }
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("locate-protocol", protocol),
+        ("locate-ui", ui),
+        ("locate-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"locate\"\nbundle_id = \"dev.bern.locate\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Locate\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"locate-protocol\"\nsource = \"locate-protocol/src/lib.rs\"\n[engine]\npackage = \"locate-core\"\ntype = \"locate_core::Engine\"\n[ui]\npackage = \"locate-ui\"\nsources = [\"locate-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.android]\nplatform = \"android\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem.severity == bern_target_api::Severity::Warning),
+        "{problems:?}"
+    );
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["android"]);
+    let prepared = bern_target_api::svg::prepare(&styled, &android(&config));
+    let kotlin = bern_backend_compose::Generator::new(&prepared).generate("dev.bern.locate", 0);
+    assert_eq!(
+        kotlin
+            .matches("BernScroll(false, null, null, null,")
+            .count(),
+        2,
+        "both scroll_to ScrollViews should lower to BernScroll:\n{kotlin}"
+    );
+    for expected in [
+        "anchor = 0.35f, restoreKey = session_Draft.restore, scrollTo = session_Draft.targetId, scrollKey = session_Draft.scrollToken",
+        "scrollTo = 42L, scrollKey = session_Draft.scrollToken",
+        "Modifier.bernScrollItem(row.id)",
+        "\"scope\"",
+    ] {
+        assert!(
+            kotlin.contains(expected),
+            "Compose ScrollView scroll_to generation lacks `{expected}`:\n{kotlin}"
+        );
+    }
+    let nudged_line = kotlin
+        .lines()
+        .find(|line| line.contains("scrollTo = session_Draft.targetId"))
+        .expect("scroll_to BernScroll line");
+    assert_eq!(
+        nudged_line.matches("BernMotion(").count(),
+        2,
+        "scroll_to + arrival: nudge should pass both smooth and arrival motions:\n{nudged_line}"
+    );
+    let features = include_str!("../templates/BernFeatures.kt");
+    for symbol in [
+        "fun offsetAt(key: Any, atFraction: Float): Float?",
+        "scrollTo: Any? = null,",
+        "scrollKey: Any? = null,",
+        "LaunchedEffect(scrollKey)",
+    ] {
+        assert!(
+            features.contains(symbol),
+            "BernFeatures.kt missing `{symbol}`"
+        );
+    }
+    let views = include_str!("../templates/BernViews.kt");
+    assert!(
+        views.contains("private val myLocation by lazy"),
+        "BernViews.kt missing `myLocation` icon definition"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
