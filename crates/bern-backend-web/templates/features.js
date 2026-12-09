@@ -2071,6 +2071,8 @@ B.hooks.idle = (win, seconds, enabled = () => true) => {
   };
   const events = ["pointermove", "pointerdown", "wheel", "touchstart"];
   const keydown = (event) => { if (!quietKeyEvents.has(event)) rest(); };
+  const idleWatcher = { element: win.element, rest };
+  idleWatchers.add(idleWatcher);
   const leave = (event) => {
     if (event.pointerType === "mouse") {
       mouseOver = null;
@@ -2088,6 +2090,7 @@ B.hooks.idle = (win, seconds, enabled = () => true) => {
   effect(() => { const next = enabled(); if (next !== previousEnabled) { previousEnabled = next; rest(); } });
   onCleanup(() => {
     clearTimeout(timer);
+    idleWatchers.delete(idleWatcher);
     for (const name of ["pointermove", "pointerdown"]) win.element.removeEventListener(name, track, { capture: true });
     for (const name of events) win.element.removeEventListener(name, rest, { capture: true });
     win.element.removeEventListener("keydown", keydown, { capture: true });
@@ -3861,6 +3864,16 @@ const shortcuts = [];
 /// Keydown events consumed by a `quiet` shortcut (or a bare modifier held for
 /// an enabled modified `quiet` shortcut): `window.idle` treats them as no input.
 const quietKeyEvents = new WeakSet();
+/// Active `window.idle` watchers, woken directly when a non-quiet shortcut
+/// stops keydown propagation at `document` capture before it reaches `win.element`.
+const idleWatchers = new Set();
+function wakeIdleForKey(event) {
+  for (const watcher of idleWatchers) {
+    if (watcher.element === event.target || watcher.element.contains?.(event.target)) {
+      watcher.rest();
+    }
+  }
+}
 const apple = /Mac|iPhone|iPad/.test(navigator.platform);
 const KEY_NAMES = {
   " ": "space", Escape: "escape", Enter: "return", Tab: "tab", Backspace: "delete", Delete: "delete",
@@ -3957,7 +3970,9 @@ export function shortcut(spec, run, active, quiet = false, hold = null, holdAfte
     const keys = pressed(event);
     if (activeHold && activeHold.key === keys) {
       if (activeHold.entry.quiet) quietKeyEvents.add(event);
+      else wakeIdleForKey(event);
       event.preventDefault();
+      event.stopPropagation?.();
       return;
     }
     const found = [...shortcuts].reverse().find((one) => one.keys() === keys && (!one.active || one.active()));
@@ -3965,7 +3980,9 @@ export function shortcut(spec, run, active, quiet = false, hold = null, holdAfte
     const editing = event.target?.closest?.("input, textarea, [contenteditable]");
     if (editing && !/^(cmd|ctrl|alt)\+/.test(keys)) return;
     if (found.quiet) quietKeyEvents.add(event);
+    else wakeIdleForKey(event);
     event.preventDefault();
+    event.stopPropagation?.();
     if (found.hold) {
       if (event.repeat) return;
       cancelHold();

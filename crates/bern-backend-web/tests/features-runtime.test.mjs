@@ -2271,6 +2271,50 @@ test("quiet shortcuts (bare, modified, and self-disabling) do not wake an idle w
   scope.dispose();
 });
 
+test("a consumed shortcut stops propagation while still waking an idle window", () => {
+  const { B, F, Element, document, timers } = runtime();
+  const root = new Element("div");
+  const child = new Element("div");
+  root.append(child);
+  root.contains = (node) => node === root || node === child;
+  const win = { element: root, idle: B.cell(false) };
+  let shortcutRuns = 0;
+  let bubbleRuns = 0;
+  const scope = new B.Scope();
+  B.within(scope, () => {
+    B.hooks.idle(win, 3);
+    F.shortcut("cmd+z", () => shortcutRuns++);
+  });
+  timers.at(-1).callback();
+  assert.equal(win.idle.peek(), true, "window starts idle after timeout");
+  const dispatch = (init) => {
+    const event = {
+      target: child,
+      prevented: false,
+      stopped: false,
+      preventDefault() { this.prevented = true; },
+      stopPropagation() { this.stopped = true; },
+      ...init,
+    };
+    for (const listener of document.listeners.keydown ?? []) listener(event);
+    if (!event.stopped) {
+      for (const listener of [...(root.events.keydown ?? [])]) listener(event);
+      bubbleRuns++;
+    }
+    return event;
+  };
+  const matched = dispatch({ key: "z", code: "KeyZ", metaKey: true });
+  assert.equal(matched.prevented, true);
+  assert.equal(matched.stopped, true, "consumed shortcut stops propagation before descendant/window listeners");
+  assert.equal(shortcutRuns, 1);
+  assert.equal(bubbleRuns, 0, "downstream keydown listener must not run twice for a consumed shortcut");
+  assert.equal(win.idle.peek(), false, "non-quiet consumed shortcut still wakes an idle window");
+  const unmatched = dispatch({ key: "x", code: "KeyX" });
+  assert.equal(unmatched.stopped, false, "unmatched key continues propagating normally");
+  assert.equal(bubbleRuns, 1);
+  scope.dispose();
+});
+
 test("a shortcut input takes the next keys, keeps the shortcut on Escape and clears it on Delete", () => {
   const { B, F, Element, document } = runtime();
   document.removeEventListener = function (name, callback) {
