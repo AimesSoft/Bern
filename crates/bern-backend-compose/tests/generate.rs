@@ -3805,19 +3805,8 @@ pub mod locate {
 #[test]
 fn row_divider_marks_bern_row_divider() {
     let dir = workspace().join("target/bern-test/compose-row-divider");
-    let protocol = r#"
-use bern_protocol::protocol;
-protocol!(stage {
-    state {}
-    actions {}
-});
-"#;
     let ui = r#"
 use bern::prelude::*;
-use stage as stage;
-
-#[windows]
-pub enum AppWindows { Main }
 
 #[component]
 pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
@@ -3837,7 +3826,7 @@ pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
     }
 }
 "#;
-    let (config, compiled) = stage_project_with(&dir, protocol, ui);
+    let (config, compiled) = stage_project(&dir, ui);
     let problems = ComposeAndroid.check(&compiled.app, &android(&config));
     assert!(problems.is_empty(), "{problems:?}");
 
