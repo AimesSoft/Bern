@@ -2785,3 +2785,75 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> 
         );
     }
 }
+
+/// `ScrollView` passes `scroll_to`, `scroll_key`, `arrival: nudge`, `anchor`,
+/// and `restore_key` into `b::ScrollProps`, and the `"scope"` icon passes GTK checks.
+#[test]
+fn scroll_view_generates_scroll_to_and_scroll_key() {
+    let ui = r#"
+use bern::prelude::*;
+use stage_protocol::stage;
+
+#[bern::session]
+pub struct LocateDraft {
+    pub target_id: i64,
+    pub scroll_token: i64,
+    pub restore: String,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: LocateDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Locate" }, initial: open) {
+                Column {
+                    IconButton(id: locate, icon: "scope", label: tr! { "en" => "Locate" }) => draft.scroll_token.add(1)
+                    ScrollView(
+                        scroll_to: draft.target_id,
+                        scroll_key: draft.scroll_token,
+                        arrival: nudge,
+                        anchor: 0.35,
+                        restore_key: draft.restore,
+                    ) {
+                        Column {
+                            Text(content: tr! { "en" => "Item" })
+                        }
+                    }
+                    ScrollView(scroll_to: 42, scroll_key: draft.scroll_token) {
+                        Column {
+                            Text(content: tr! { "en" => "Literal" })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let (config, compiled) = stage_project(&root.join("target/bern-test/gtk-scroll-to-src"), ui);
+    let app = compiled.app.on_platform("linux");
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-scroll-to");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    for file in GtkLinux.generate(&app, &context).unwrap() {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    let generated = std::fs::read_to_string(output.join("app/src/ui.rs")).unwrap();
+    for expected in [
+        "position: None, arrival_nudge: true,",
+        "anchor: Some(0.35),",
+        "restore_key: Some(b::str(|c| rt::key_text(&c.session(0, 2)))), scroll_to: Some(b::get(|c| c.session(0, 0))), scroll_key: Some(b::get(|c| c.session(0, 1)))",
+        "restore_key: None, scroll_to: Some(b::get(|c| V::Int(42))), scroll_key: Some(b::get(|c| c.session(0, 1)))",
+        "icon: \"scope\"",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GTK ScrollView scroll_to generation lacks `{expected}`:\n{generated}"
+        );
+    }
+}

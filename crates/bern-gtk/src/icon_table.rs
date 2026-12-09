@@ -104,6 +104,7 @@
     ("repeat", "media-playlist-repeat-symbolic"),
     ("repeat.1", "media-playlist-repeat-song-symbolic"),
     ("scissors", "edit-cut-symbolic"),
+    ("scope", "find-location-symbolic"),
     ("server.rack", "network-server-symbolic"),
     ("shield", "security-high-symbolic"),
     ("shuffle", "media-playlist-shuffle-symbolic"),

@@ -4217,6 +4217,15 @@ extension View {
         modifier(BernScrollPosition(position: position, anchor: anchor, motion: motion, arrival: arrival))
     }
 
+    /// Scrolls on demand to `target` at `anchor` whenever `key` changes after
+    /// mount, playing `arrival` when set without interfering with initial mount
+    /// or writing back during manual scrolling.
+    func bernScrollTo<Target: Hashable & Sendable, Trigger: Equatable>(
+        _ target: Target, key: Trigger, anchor: UnitPoint, motion: BernMotion, arrival: BernMotion? = nil, hasItems: Bool = false
+    ) -> some View {
+        modifier(BernScrollTo(target: target, key: key, anchor: anchor, motion: motion, arrival: arrival, hasItems: hasItems))
+    }
+
     /// While `on` holds the view turns about its center, one turn every
     /// `period` seconds, counterclockwise below zero; it stops where it is,
     /// and stays still with reduced motion.
@@ -4645,18 +4654,77 @@ final class BernScrollItems {
     @ObservationIgnored private var coming: AnyHashable?
     @ObservationIgnored private var nudges = false
     @ObservationIgnored private var watch = 0
+    /// Pending on-demand `scroll_to` arrival state, kept separate from
+    /// `BernScrollPosition`'s `coming`/`stops` tracking.
+    @ObservationIgnored private var scrollToTarget: AnyHashable?
+    @ObservationIgnored private var scrollToEpoch = 0
+    @ObservationIgnored private var scrollToReady = false
 
     func registerArrival(_ key: AnyHashable, _ handler: @escaping @MainActor () -> Void) {
         arrivalHandlers[key] = handler
+        if key == scrollToTarget && scrollToReady {
+            scrollToEpoch += 1
+            scrollToReady = false
+            scheduleScrollToArrival(epoch: scrollToEpoch, delayMs: 80)
+        }
     }
 
     func unregisterArrival(_ key: AnyHashable) {
         arrivalHandlers.removeValue(forKey: key)
     }
 
+    func nextScrollToToken() -> Int {
+        scrollToEpoch += 1
+        scrollToTarget = nil
+        scrollToReady = false
+        return scrollToEpoch
+    }
+
+    func isCurrentScrollTo(_ token: Int) -> Bool {
+        scrollToEpoch == token
+    }
+
+    func beginScrollToArrival(_ key: AnyHashable, token: Int, reduced: Bool) {
+        guard scrollToEpoch == token else { return }
+        scrollToTarget = key
+        scrollToReady = false
+        scheduleScrollToArrival(epoch: token, delayMs: reduced ? 50 : 180)
+    }
+
+    func cancelScrollToArrival() {
+        scrollToEpoch += 1
+        scrollToTarget = nil
+        scrollToReady = false
+    }
+
+    private func scheduleScrollToArrival(epoch: Int, delayMs: Int) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self, self.scrollToEpoch == epoch, let key = self.scrollToTarget else { return }
+            if let handler = self.arrivalHandlers[key] {
+                self.scrollToTarget = nil
+                self.scrollToReady = false
+                self.arrived = key
+                self.arrivals += 1
+                handler()
+            } else {
+                // Lazy stack/grid row has not materialized yet: wait briefly
+                // for `.onAppear` to register its arrival handler.
+                self.scrollToReady = true
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(800))
+                    guard let self, self.scrollToEpoch == epoch else { return }
+                    self.scrollToTarget = nil
+                    self.scrollToReady = false
+                }
+            }
+        }
+    }
+
     /// Setting the position scrolls to `key`: it arrives once it stops,
     /// with a nudge unless it is where the view starts.
     func expect(_ key: AnyHashable, nudge: Bool = true) {
+        cancelScrollToArrival()
         coming = key
         nudges = nudge
         wait()
@@ -4704,7 +4772,10 @@ final class BernScrollItems {
 
     /// The person took over the scrolling; nothing arrives.
     func cancelArrival() {
-        if !clearing { coming = nil }
+        if !clearing {
+            coming = nil
+            cancelScrollToArrival()
+        }
     }
 
     private func wait() {
@@ -4729,6 +4800,11 @@ final class BernScrollItems {
         frames[key] = frame
         scheduleSettle()
         if key == coming { wait() }
+        if key == scrollToTarget {
+            scrollToEpoch += 1
+            scrollToReady = false
+            scheduleScrollToArrival(epoch: scrollToEpoch, delayMs: 150)
+        }
     }
 
     func reportContent(_ key: AnyHashable, _ frame: CGRect) {
@@ -5139,6 +5215,119 @@ private struct BernScrollPosition<ID: Hashable & Sendable>: ViewModifier {
             Task { @MainActor in go() }
         } else {
             go()
+        }
+    }
+}
+
+/// On-demand scroll to `target` at `anchor` each time `key` changes after
+/// mount. Initial mount only records `key` so `restore_key`, `open_at`,
+/// `open_center`, and `position` remain untouched.
+private struct BernScrollTo<Target: Hashable & Sendable, Trigger: Equatable>: ViewModifier {
+    let target: Target
+    let key: Trigger
+    let anchor: UnitPoint
+    let motion: BernMotion
+    let arrival: BernMotion?
+    let hasItems: Bool
+    @Environment(\.bernScrollItems) private var parentItems
+    @State private var ownItems = BernScrollItems()
+    @State private var mounted = false
+    @State private var lastKey: Trigger?
+    @State private var scrollTask: Task<Void, Never>?
+    @BernReducedMotion private var reduce
+
+    func body(content: Content) -> some View {
+        let usesParent = hasItems && parentItems != nil
+        let items = usesParent ? (parentItems ?? ownItems) : ownItems
+        if let arrival {
+            if !usesParent {
+                if ownItems.arrival != arrival { ownItems.arrival = arrival }
+            } else if items.arrival == nil {
+                items.arrival = arrival
+            }
+        } else if !usesParent, ownItems.arrival != nil {
+            ownItems.arrival = nil
+        }
+        return ScrollViewReader { proxy in
+            scrollContent(content, items: items, usesParent: usesParent)
+                .onAppear {
+                    if !mounted {
+                        mounted = true
+                        lastKey = key
+                    }
+                }
+                .onDisappear {
+                    cancelPending(items: items)
+                }
+                .onChange(of: key) { _, next in
+                    guard mounted else {
+                        lastKey = next
+                        return
+                    }
+                    guard lastKey != next else { return }
+                    lastKey = next
+                    triggerScroll(proxy: proxy, items: items)
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func scrollContent(_ content: Content, items: BernScrollItems, usesParent: Bool) -> some View {
+        let wrapped = phaseObserved(content, items: items)
+        if usesParent {
+            wrapped
+        } else {
+            wrapped
+                .environment(\.bernScrollItems, ownItems)
+                .coordinateSpace(.named(bernScrollSpace))
+        }
+    }
+
+    @ViewBuilder
+    private func phaseObserved(_ content: Content, items: BernScrollItems) -> some View {
+        #if os(watchOS)
+        content.onScrollPhaseChange { _, phase in
+            if phase == .tracking || phase == .interacting || phase == .decelerating {
+                cancelPending(items: items)
+            }
+        }
+        #else
+        if #available(macOS 15.0, iOS 18.0, tvOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                if phase == .tracking || phase == .interacting || phase == .decelerating {
+                    cancelPending(items: items)
+                }
+            }
+        } else {
+            content
+        }
+        #endif
+    }
+
+    private func cancelPending(items: BernScrollItems) {
+        scrollTask?.cancel()
+        scrollTask = nil
+        items.cancelScrollToArrival()
+    }
+
+    private func triggerScroll(proxy: ScrollViewProxy, items: BernScrollItems) {
+        scrollTask?.cancel()
+        items.clearTarget()
+        let token = items.nextScrollToToken()
+        let wanted = target
+        let reduced = reduce || bernForcedReduceMotion
+        let animation = reduced ? nil : motion.animation
+        let wantsArrival = arrival != nil
+        let targetAnchor = anchor
+        scrollTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, items.isCurrentScrollTo(token) else { return }
+            if wantsArrival {
+                items.beginScrollToArrival(AnyHashable(wanted), token: token, reduced: reduced)
+            }
+            withAnimation(animation) {
+                proxy.scrollTo(wanted, anchor: targetAnchor)
+            }
         }
     }
 }

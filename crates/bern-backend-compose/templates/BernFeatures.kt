@@ -2518,9 +2518,12 @@ class BernScrollState(val horizontal: Boolean, val center: Boolean, val anchor: 
     fun known(key: Any): Boolean = items.containsKey(key)
 
     /// The scroll offset that puts `key`'s item at the anchor.
-    fun offset(key: Any): Float? {
+    fun offset(key: Any): Float? = offsetAt(key, fraction)
+
+    /// The scroll offset that puts `key`'s item at `atFraction`.
+    fun offsetAt(key: Any, atFraction: Float): Float? {
         val bounds = items[key] ?: estimates.firstNotNullOfOrNull { it(key) } ?: return null
-        val at = start(bounds) - (length - size(bounds)) * fraction
+        val at = start(bounds) - (length - size(bounds)) * atFraction
         return at.coerceIn(0f, scroll.maxValue.toFloat())
     }
 
@@ -2655,16 +2658,20 @@ fun BernScroll(
     arrival: BernMotion?,
     gap: Dp,
     modifier: Modifier = Modifier,
-    anchor: Float = 0f,
+    anchor: Float? = null,
     onBrowsing: ((Boolean) -> Unit)? = null,
     page: Long? = null,
     restoreKey: String? = null,
+    scrollTo: Any? = null,
+    scrollKey: Any? = null,
     content: @Composable () -> Unit,
 ) {
+    val effectiveAnchor = anchor ?: 0f
+    val scrollToFraction = if (snap == "center") 0.5f else (anchor ?: 0.5f)
     val window = LocalBernWindow.current
-    val state = remember(horizontal, anchor) {
+    val state = remember(horizontal, effectiveAnchor) {
         val initial = restoreKey?.takeIf { it.isNotEmpty() }?.let { window.scrollOffsets[it] } ?: 0
-        BernScrollState(horizontal, snap == "center", anchor, initial)
+        BernScrollState(horizontal, snap == "center", effectiveAnchor, initial)
     }
     if (restoreKey != null) {
         BernScrollRestoreEffect(
@@ -2682,6 +2689,8 @@ fun BernScroll(
     var reported by remember { mutableStateOf<Any?>(null) }
     var lastPage by remember(state) { mutableStateOf(page) }
     var pendingPageTarget by remember(state) { mutableStateOf<Float?>(null) }
+    var lastScrollKey by remember(state) { mutableStateOf(scrollKey) }
+    val currentScrollTo by rememberUpdatedState(scrollTo)
     // Stand at the first position once its item and the view are laid
     // out.
     LaunchedEffect(state) {
@@ -2719,6 +2728,38 @@ fun BernScroll(
         state.scrolling = true
         try {
             if (reduce) state.scroll.scrollTo(target.toInt()) else state.scroll.animateScrollTo(target.toInt(), motion.spec())
+        } finally {
+            state.scrolling = false
+        }
+        if (arrival != null) state.arrive(wanted)
+    }
+    // Changing `scrollKey` after mount scrolls to `scrollTo` (and nudges on arrival).
+    LaunchedEffect(scrollKey) {
+        if (scrollKey == lastScrollKey) return@LaunchedEffect
+        lastScrollKey = scrollKey
+        val wanted = currentScrollTo ?: return@LaunchedEffect
+        pendingPageTarget = null
+        // An item of a lazy container not composed yet: jump near its estimate,
+        // then wait a few frames so it composes and reports exact bounds.
+        if (!state.known(wanted)) {
+            val near = state.offsetAt(wanted, scrollToFraction) ?: return@LaunchedEffect
+            state.scrolling = true
+            try {
+                state.scroll.scrollTo(near.toInt())
+                repeat(3) { androidx.compose.runtime.withFrameNanos { } }
+            } finally {
+                state.scrolling = false
+            }
+            if (state.scroll.isScrollInProgress) return@LaunchedEffect
+        }
+        val target = state.offsetAt(wanted, scrollToFraction) ?: return@LaunchedEffect
+        state.scrolling = true
+        try {
+            if (reduce) {
+                state.scroll.scrollTo(target.toInt())
+            } else {
+                state.scroll.animateScrollTo(target.toInt(), motion.spec())
+            }
         } finally {
             state.scrolling = false
         }

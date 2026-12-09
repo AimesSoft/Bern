@@ -401,15 +401,22 @@ impl Generator<'_> {
             } => string(text),
             _ => format!("() => String({} ?? \"\")", self.expr(expr)),
         });
+        let scroll_to = self.value_prop(element, "scroll_to");
+        let scroll_key = self.value_prop(element, "scroll_key");
+        let has_scroll_to = scroll_to.is_some() && scroll_key.is_some();
         let snapping =
             element.keyword("snap").is_some() || position.is_some() || browsing.is_some();
-        let tracked = snapping || page.is_some() || cross_wheel || drag_scroll.is_some();
+        let tracked =
+            snapping || has_scroll_to || page.is_some() || cross_wheel || drag_scroll.is_some();
         let props = Self::props(vec![
             ("axis", Self::keyword(element, "axis")),
             ("snap", Self::keyword(element, "snap")),
             ("position", position),
             ("arrival", Self::keyword(element, "arrival")),
-            ("nudgeMotion", snapping.then(|| self.motion("jelly"))),
+            (
+                "nudgeMotion",
+                (snapping || has_scroll_to).then(|| self.motion("jelly")),
+            ),
             (
                 "hideIndicators",
                 (element.keyword("indicators") == Some("hidden")).then(|| "true".into()),
@@ -426,6 +433,8 @@ impl Generator<'_> {
             ("crossWheel", cross_wheel.then(|| "true".into())),
             ("dragScroll", drag_scroll),
             ("restoreKey", restore_key),
+            ("scrollTo", scroll_to),
+            ("scrollKey", scroll_key),
         ]);
         let first = self.layout_lines(element, &[]);
         self.children_with(

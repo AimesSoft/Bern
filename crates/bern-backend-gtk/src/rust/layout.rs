@@ -317,7 +317,7 @@ impl Generator<'_> {
         self.children(
             out,
             &format!(
-                "b::ScrollView(p, c, b::ScrollProps {{ axis: {}, snap: {}, position: {}, arrival_nudge: {}, hide_indicators: {}, mouse_indicators: {}, nudge_motion: {}, smooth: {}, open_at: {}, open_center: {}, anchor: {}, browsing: {}, page: {}, cross_wheel: {}, drag_scroll: {}, restore_key: {} }}, ",
+                "b::ScrollView(p, c, b::ScrollProps {{ axis: {}, snap: {}, position: {}, arrival_nudge: {}, hide_indicators: {}, mouse_indicators: {}, nudge_motion: {}, smooth: {}, open_at: {}, open_center: {}, anchor: {}, browsing: {}, page: {}, cross_wheel: {}, drag_scroll: {}, restore_key: {}, scroll_to: {}, scroll_key: {} }}, ",
                 Self::keyword(element, "axis"),
                 Self::keyword(element, "snap"),
                 some(self.field(element, "position")),
@@ -334,6 +334,8 @@ impl Generator<'_> {
                 element.keyword("wheel") == Some("cross"),
                 self.value(element, "drag_scroll"),
                 some(element.expr("restore_key").map(|value| format!("b::str(|c| rt::key_text(&{}))", self.expr(value)))),
+                self.value(element, "scroll_to"),
+                self.value(element, "scroll_key"),
             ),
             &element.children,
             ");",

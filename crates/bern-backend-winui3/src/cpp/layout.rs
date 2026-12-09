@@ -482,6 +482,14 @@ impl Generator<'_> {
                         "restoreKey",
                         element.expr("restore_key").map(|expr| self.getter(expr)),
                     ),
+                    (
+                        "scrollTo",
+                        element.expr("scroll_to").map(|expr| self.getter(expr)),
+                    ),
+                    (
+                        "scrollKey",
+                        element.expr("scroll_key").map(|expr| self.getter(expr)),
+                    ),
                 ])
             ),
             &element.children,

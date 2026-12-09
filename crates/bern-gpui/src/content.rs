@@ -651,7 +651,8 @@ fn mark(content: String, color: gpui::Rgba, line: gpui::Pixels, lines: Option<us
                     if width > gpui::px(0.0) {
                         let band = line * 0.24;
                         let origin = gpui::point(
-                            bounds.origin.x + align_offset(style.text_align, bounds.size.width, width),
+                            bounds.origin.x
+                                + align_offset(style.text_align, bounds.size.width, width),
                             bounds.origin.y + line * row as f32 + line * 0.74,
                         );
                         window.paint_quad(

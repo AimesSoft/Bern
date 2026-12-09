@@ -2901,8 +2901,9 @@ export function ScreenBrightness(p, ctx, { available }) {
 /// `page` steps forward or backward by full viewports of laid-out items,
 /// `crossWheel` maps vertical mouse wheel turns to horizontal scroll, and
 /// `dragScroll` enables desktop left-button pointer dragging.
-export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion, hideIndicators, mouseIndicators, openAt, openCenter, anchor: share, browsing, page, crossWheel, dragScroll, restoreKey }, children) {
+export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion, hideIndicators, mouseIndicators, openAt, openCenter, anchor: share, browsing, page, crossWheel, dragScroll, restoreKey, scrollTo: readScrollTo, scrollKey: readScrollKey }, children) {
   const horizontal = axis === "horizontal";
+  const hasScrollTo = typeof readScrollTo === "function" && typeof readScrollKey === "function";
   const node = el("div", { class: `bern-scroll bern-scroll-${axis ?? "vertical"} bern-fill-width bern-fill-height` });
   if (hideIndicators) node.classList.add("bern-scroll-indicators-hidden");
   if (mouseIndicators) B.followPointer(node);
@@ -2922,6 +2923,13 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
     clearTimeout(pageTimer);
     pageTimer = 0;
   };
+  let scrollToPending = null;
+  let scrollToTimer = 0;
+  const cancelScrollTo = () => {
+    scrollToPending = null;
+    clearTimeout(scrollToTimer);
+    scrollToTimer = 0;
+  };
   if (horizontal && crossWheel) {
     const onWheel = (event) => {
       if (event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -2932,6 +2940,7 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
       if (event.deltaMode === 1) delta *= 40;
       else if (event.deltaMode === 2) delta *= node.clientWidth;
       clearPendingPage();
+      cancelScrollTo();
       node.scrollLeft = Math.min(max, Math.max(0, (node.scrollLeft ?? 0) + delta));
       event.preventDefault();
     };
@@ -2994,6 +3003,7 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
         node.style.scrollSnapType = "none";
         node.style.userSelect = "none";
         clearPendingPage();
+        cancelScrollTo();
         hand?.start();
       }
       event.preventDefault();
@@ -3053,11 +3063,12 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
       document.removeEventListener("visibilitychange", onHidden);
     });
   }
-  if (!snap && !position && !page) return;
+  if (!snap && !position && !page && !hasScrollTo) return;
   // A position binding follows the leading item unless center snapping
-  // was explicitly requested.
+  // was explicitly requested. On-demand `scrollTo` centers by default.
   const anchor = snap ?? "start";
   const fraction = anchor === "center" ? 0.5 : share ?? 0;
+  const scrollToFraction = anchor === "center" ? 0.5 : share ?? 0.5;
   /// Rows of this scroll view's lists, not of nested scroll views.
   const items = () => [...node.querySelectorAll("[data-bern-item]")]
     .filter((item) => item.closest(".bern-scroll") === node);
@@ -3065,12 +3076,20 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
   const extent = (rect) => (horizontal ? rect.width : rect.height);
   const current = () => (horizontal ? (node.scrollLeft ?? 0) : (node.scrollTop ?? 0));
   /// The scroll offset that puts `item` at the anchor.
-  const offsetOf = (item) => {
+  const offsetOf = (item, frac = fraction) => {
     const port = node.getBoundingClientRect();
     const rect = layoutRect(item);
     const start = along(rect) - along(port) + current();
-    if (fraction === 0) return start - (horizontal ? parseFloat(getComputedStyle(node).paddingLeft) : parseFloat(getComputedStyle(node).paddingTop));
-    return start - (extent(port) - extent(rect)) * fraction;
+    if (frac === 0) return start - (horizontal ? parseFloat(getComputedStyle(node).paddingLeft) : parseFloat(getComputedStyle(node).paddingTop));
+    return start - (extent(port) - extent(rect)) * frac;
+  };
+  const clampOffset = (offset) => {
+    const viewport = horizontal ? node.clientWidth : node.clientHeight;
+    const scrollExtent = horizontal ? node.scrollWidth : node.scrollHeight;
+    if (typeof scrollExtent === "number" && Number.isFinite(scrollExtent) && viewport > 0) {
+      return Math.min(Math.max(0, scrollExtent - viewport), Math.max(0, offset));
+    }
+    return Math.max(0, offset);
   };
   const nearest = () => {
     let best = null;
@@ -3112,7 +3131,7 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
     resize.disconnect();
     tagged.disconnect();
   });
-  if (!position && !page) return;
+  if (!position && !page && !hasScrollTo) return;
   let placed = false;
   let travelling = null;
   let travellingArrival = false;
@@ -3193,10 +3212,21 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
   // snaps, and once scrolling rests otherwise.
   let resting = 0;
   const rest = () => {
-    if (placed && !snap && !travelling) tell();
+    if (placed && !snap && !travelling && !scrollToPending) tell();
+    if (scrollToPending && scrollToTimer) {
+      clearTimeout(scrollToTimer);
+      scrollToTimer = 0;
+    }
     clearTimeout(resting);
     resting = setTimeout(() => {
       if (!placed && position) return;
+      if (scrollToPending) {
+        const arrived = scrollToPending;
+        cancelScrollTo();
+        clearPendingPage();
+        if (arrival === "nudge") nudgeOnce(arrived, nudgeMotion);
+        return;
+      }
       const item = nearest();
       if (travelling) {
         // A scroll the field or page asked for has arrived.
@@ -3216,8 +3246,67 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
   onCleanup(() => {
     clearTimeout(resting);
     clearPendingPage();
+    cancelScrollTo();
     node.removeEventListener("scroll", rest);
   });
+  if (hasScrollTo) {
+    let hasScrollKey = false;
+    let lastScrollKey;
+    const cancelOnUserScroll = () => cancelScrollTo();
+    node.addEventListener("wheel", cancelOnUserScroll, { passive: true });
+    node.addEventListener("touchstart", cancelOnUserScroll, { passive: true });
+    node.addEventListener("pointerdown", cancelOnUserScroll, { passive: true });
+    node.addEventListener("keydown", cancelOnUserScroll, { passive: true });
+    onCleanup(() => {
+      cancelScrollTo();
+      node.removeEventListener("wheel", cancelOnUserScroll);
+      node.removeEventListener("touchstart", cancelOnUserScroll);
+      node.removeEventListener("pointerdown", cancelOnUserScroll);
+      node.removeEventListener("keydown", cancelOnUserScroll);
+    });
+    effect(() => {
+      const key = readScrollKey();
+      if (!hasScrollKey) {
+        hasScrollKey = true;
+        lastScrollKey = key;
+        return;
+      }
+      if (eq(key, lastScrollKey)) return;
+      lastScrollKey = key;
+      untrack(() => {
+        const targetKey = readScrollTo();
+        const item = items().find((one) => eq(one.bernKey, targetKey)) ?? B.revealLazy(node, targetKey);
+        if (!item) return;
+        clearPendingPage();
+        cancelScrollTo();
+        travelling = null;
+        travellingArrival = false;
+        const targetOffset = clampOffset(offsetOf(item, scrollToFraction));
+        if (Math.abs(targetOffset - current()) < 1) {
+          if (arrival === "nudge") nudgeOnce(item, nudgeMotion);
+          return;
+        }
+        if (reduced) {
+          node.scrollTo({
+            [horizontal ? "left" : "top"]: targetOffset,
+            behavior: "instant",
+          });
+          return;
+        }
+        scrollToPending = item;
+        scrollToTimer = setTimeout(() => {
+          scrollToTimer = 0;
+          if (scrollToPending !== item) return;
+          scrollToPending = null;
+          if (arrival === "nudge") nudgeOnce(item, nudgeMotion);
+        }, 450);
+        node.scrollTo({
+          [horizontal ? "left" : "top"]: targetOffset,
+          behavior: "smooth",
+        });
+      });
+    });
+  }
   if (page) {
     let lastPage = Number(page.peek());
     const cancelPage = () => clearPendingPage();
@@ -3235,6 +3324,7 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
         if (!delta) return;
         const result = computePageTarget(delta);
         if (!result) return;
+        cancelScrollTo();
         pendingTargetOffset = result.offset;
         clearTimeout(pageTimer);
         pageTimer = setTimeout(() => { pendingTargetOffset = null; pageTimer = 0; }, 450);
@@ -3261,6 +3351,7 @@ export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion,
       const item = items().find((one) => eq(one.bernKey, key)) ?? B.revealLazy(node, key);
       if (!item || item === nearest() && Math.abs(offsetOf(item) - current()) < 1) return;
       clearPendingPage();
+      cancelScrollTo();
       travelling = item;
       travellingArrival = true;
       scrollTo(item, true);

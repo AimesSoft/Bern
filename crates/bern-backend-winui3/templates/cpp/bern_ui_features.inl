@@ -136,6 +136,10 @@ struct ScrollProps {
     Get dragScroll;
     /// `restore_key`: persist and restore the scroll offset along the scroll axis.
     Get restoreKey;
+    /// `scroll_to`: item key scrolled into view when `scroll_key` changes.
+    Get scrollTo;
+    /// `scroll_key`: trigger token whose changes after mount scroll to `scroll_to`.
+    Get scrollKey;
 };
 
 struct ScrollSpan {
@@ -1190,12 +1194,13 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
     auto scroll = std::make_shared<ScrollInfo>();
     scroll->viewer = winrt::make_weak(scroller);
     scroll->horizontal = horizontal;
-    scroll->tracksItems = props.snap || props.position.has_value() || props.page.has_value();
+    scroll->tracksItems = props.snap || props.position.has_value() || props.page.has_value() || static_cast<bool>(props.scrollTo);
     auto inner = ctx;
     inner.scroll = scroll;
     children(Parent::Of(panel), inner);
     p.Add(scroller);
     bool hasInitialSavedRestore = false;
+    std::function<void()> cancelRestorePending;
     if (props.restoreKey) {
         static std::unordered_map<std::string, double> fallbackScrollOffsets;
         auto win = ctx.win;
@@ -1239,6 +1244,10 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
             winrt::event_token viewToken{};
         };
         auto restore = std::make_shared<RestoreState>();
+        cancelRestorePending = [restore] {
+            restore->pendingTarget.reset();
+            restore->lastApplied.reset();
+        };
         auto weak = winrt::make_weak(scroller);
         auto currentOffset = [horizontal](controls::ScrollViewer const& viewer) -> double {
             return (std::max)(0.0, horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset());
@@ -1765,6 +1774,210 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
                 if (writePosition && !targetKey.empty()) writePosition(targetKey);
                 return 0;
             });
+        });
+    }
+    if (props.scrollTo && props.scrollKey) {
+        struct ScrollToState {
+            bool initialized = false;
+            std::string lastKey;
+            uint64_t version = 0;
+            bool inFlight = false;
+            bool revealing = false;
+            winrt::weak_ref<xaml::UIElement> pendingItem;
+            std::optional<double> expectedOffset;
+            bool live = true;
+            winrt::event_token viewToken{};
+        };
+        auto st = std::make_shared<ScrollToState>();
+        auto weak = winrt::make_weak(scroller);
+        double fraction = (std::clamp)(props.anchor.value_or(0.5), 0.0, 1.0);
+        bool nudges = props.arrival && std::string_view(props.arrival) == "nudge";
+        auto nudgeMotion = props.nudgeMotion;
+        auto getTarget = props.scrollTo;
+        auto getKey = props.scrollKey;
+        std::weak_ptr<bool> winAlive = ctx.win ? std::weak_ptr<bool>(ctx.win->life) : std::weak_ptr<bool>();
+        bool hasWin = ctx.win != nullptr;
+        auto isAlive = [st, winAlive, hasWin]() {
+            return st->live && (!hasWin || !winAlive.expired());
+        };
+        auto cancelPending = [st] {
+            ++st->version;
+            st->inFlight = false;
+            st->revealing = false;
+            st->pendingItem = nullptr;
+            st->expectedOffset.reset();
+        };
+        auto finishArrival = [st, nudges, nudgeMotion](xaml::UIElement const& item) {
+            st->inFlight = false;
+            st->revealing = false;
+            st->pendingItem = nullptr;
+            st->expectedOffset.reset();
+            if (nudges) NudgeOnce(item, nudgeMotion);
+        };
+        auto performScroll = [scroll, weak, st, fraction, nudges, finishArrival, isAlive, cancelPositionTravel, cancelRestorePending](
+            xaml::UIElement const& item, uint64_t ver) {
+            if (!isAlive() || st->version != ver) return;
+            auto viewer = weak.get();
+            if (!viewer || !viewer.IsLoaded()) return;
+            auto offset = OffsetOf(*scroll, item, fraction);
+            if (!offset) {
+                if (!scroll->dragging) scroll->byCode = false;
+                return;
+            }
+            double now = scroll->horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
+            bool smooth = !Reduced();
+            if (cancelPositionTravel) cancelPositionTravel();
+            if (cancelRestorePending) cancelRestorePending();
+            if (std::abs(*offset - now) <= 1.0) {
+                if (!scroll->dragging) scroll->byCode = false;
+                if (nudges) finishArrival(item);
+                return;
+            }
+            st->inFlight = true;
+            if (nudges) {
+                st->pendingItem = winrt::make_weak(item);
+                st->expectedOffset = *offset;
+            } else {
+                st->pendingItem = nullptr;
+                st->expectedOffset.reset();
+            }
+            scroll->byCode = true;
+            bool moved = scroll->horizontal
+                ? viewer.ChangeView(*offset, nullptr, nullptr, !smooth)
+                : viewer.ChangeView(nullptr, *offset, nullptr, !smooth);
+            if (!moved) {
+                st->inFlight = false;
+                if (!scroll->dragging) scroll->byCode = false;
+                if (nudges) finishArrival(item);
+                return;
+            }
+            if (!smooth) {
+                Host::Post([scroll, st, ver, itemWeak = winrt::make_weak(item), finishArrival, isAlive] {
+                    if (!isAlive() || st->version != ver) return;
+                    if (!scroll->dragging) scroll->byCode = false;
+                    if (auto target = st->pendingItem.get()) {
+                        if (target == itemWeak.get()) finishArrival(target);
+                    } else {
+                        st->inFlight = false;
+                    }
+                });
+            }
+        };
+        st->viewToken = scroller.ViewChanged([weak, st, scroll, fraction, finishArrival, cancelPending](auto&&, controls::ScrollViewerViewChangedEventArgs const& args) {
+            if (!st->live) return;
+            if (scroll->dragging || (args.IsIntermediate() && !scroll->byCode)) {
+                if (st->inFlight || st->pendingItem.get()) cancelPending();
+                return;
+            }
+            if (args.IsIntermediate()) return;
+            if (!st->inFlight) return;
+            st->inFlight = false;
+            if (!scroll->dragging) scroll->byCode = false;
+            auto target = st->pendingItem.get();
+            if (!target) {
+                st->expectedOffset.reset();
+                return;
+            }
+            auto viewer = weak.get();
+            if (!viewer) {
+                st->pendingItem = nullptr;
+                st->expectedOffset.reset();
+                return;
+            }
+            double now = scroll->horizontal ? viewer.HorizontalOffset() : viewer.VerticalOffset();
+            auto at = OffsetOf(*scroll, target, fraction);
+            double want = at.value_or(st->expectedOffset.value_or(now));
+            if (std::abs(want - now) <= 4.0) {
+                finishArrival(target);
+            } else {
+                st->pendingItem = nullptr;
+                st->expectedOffset.reset();
+            }
+        });
+        auto wheelCancel = xaml::Input::PointerEventHandler([scroll, st, cancelPending](IInspectable const&, xaml::Input::PointerRoutedEventArgs const&) {
+            if (!st->live) return;
+            if ((st->inFlight || st->revealing) && !scroll->dragging) scroll->byCode = false;
+            cancelPending();
+        });
+        auto pressCancel = xaml::Input::PointerEventHandler([weak, scroll, st, cancelPending](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
+            if (!st->live) return;
+            if (args.Pointer().PointerDeviceType() != PointerKind::Mouse) {
+                if ((st->inFlight || st->revealing) && !scroll->dragging) scroll->byCode = false;
+                cancelPending();
+                return;
+            }
+            auto viewer = weak.get();
+            if (!viewer) return;
+            for (auto node = args.OriginalSource().try_as<xaml::DependencyObject>();
+                 node && node != viewer;
+                 node = media::VisualTreeHelper::GetParent(node)) {
+                if (node.try_as<controls::Primitives::ScrollBar>()) {
+                    if ((st->inFlight || st->revealing) && !scroll->dragging) scroll->byCode = false;
+                    cancelPending();
+                    return;
+                }
+            }
+        });
+        scroller.AddHandler(xaml::UIElement::PointerWheelChangedEvent(), winrt::box_value(wheelCancel), true);
+        scroller.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(pressCancel), true);
+        Reactive::Run([ctx, getKey, getTarget, scroll, weak, st, performScroll, cancelPending, cancelRestorePending, isAlive] {
+            std::string nextKey = R::KeyText(getKey(ctx));
+            Reactive::Untrack([&] {
+                if (!isAlive()) return 0;
+                if (!st->initialized) {
+                    st->initialized = true;
+                    st->lastKey = nextKey;
+                    return 0;
+                }
+                if (nextKey == st->lastKey) return 0;
+                st->lastKey = nextKey;
+                std::string targetKey = R::KeyText(getTarget(ctx));
+                cancelPending();
+                uint64_t ver = st->version;
+                Host::Post([scroll, weak, st, targetKey, ver, performScroll, cancelRestorePending, isAlive] {
+                    if (!isAlive() || st->version != ver) return;
+                    auto viewer = weak.get();
+                    if (!viewer || !viewer.IsLoaded()) return;
+                    for (auto const& [itemKey, item] : ItemsOf(*scroll)) {
+                        if (itemKey == targetKey) {
+                            performScroll(item, ver);
+                            return;
+                        }
+                    }
+                    if (!targetKey.empty()) {
+                        scroll->byCode = true;
+                        if (auto item = RevealItem(*scroll, targetKey)) {
+                            if (cancelRestorePending) cancelRestorePending();
+                            st->revealing = true;
+                            Host::After(std::chrono::milliseconds(40), [scroll, performScroll, st, ver, weakItem = winrt::make_weak(item), isAlive] {
+                                if (!isAlive() || st->version != ver) return;
+                                st->revealing = false;
+                                if (auto ready = weakItem.get()) performScroll(ready, ver);
+                                else if (!scroll->dragging) scroll->byCode = false;
+                            });
+                        } else if (!scroll->dragging) {
+                            scroll->byCode = false;
+                        }
+                    }
+                });
+                return 0;
+            });
+        });
+        Reactive::OnCleanup([weak, st, wheelCancel, pressCancel] {
+            st->live = false;
+            ++st->version;
+            st->inFlight = false;
+            st->revealing = false;
+            st->pendingItem = nullptr;
+            st->expectedOffset.reset();
+            if (auto viewer = weak.get()) {
+                if (st->viewToken.value) {
+                    viewer.ViewChanged(st->viewToken);
+                    st->viewToken = {};
+                }
+                viewer.RemoveHandler(xaml::UIElement::PointerWheelChangedEvent(), winrt::box_value(wheelCancel));
+                viewer.RemoveHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(pressCancel));
+            }
         });
     }
     if (props.dragScroll) {

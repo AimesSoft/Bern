@@ -654,6 +654,9 @@ impl Generator<'_> {
         };
         let snap = element.keyword("snap");
         let position = self.field(element, "position");
+        let scroll_to = element.expr("scroll_to");
+        let scroll_key = element.expr("scroll_key");
+        let has_scroll_to = scroll_to.is_some() && scroll_key.is_some();
         let browsing = self.field(element, "browsing");
         let page = self.field(element, "page");
         let restore_key = element.expr("restore_key").map(|expr| {
@@ -715,12 +718,12 @@ impl Generator<'_> {
             _ => false,
         };
         let content_space = marks_top.then_some(".coordinateSpace(.named(bernScrollContentSpace))");
-        if snap.is_some() || position.is_some() || page.is_some() {
+        if snap.is_some() || position.is_some() || page.is_some() || has_scroll_to {
             // The items to rest on, page across, and scroll to are those of
             // the layout inside.
             let content_ctx = Ctx {
                 snap_level: if snap.is_some() { 2 } else { 0 },
-                scroll_items: position.is_some() || page.is_some(),
+                scroll_items: position.is_some() || page.is_some() || has_scroll_to,
                 ..ctx.clone()
             };
             out.open("SwiftUI.Group {");
@@ -788,6 +791,27 @@ impl Generator<'_> {
         }
         if wheel_cross {
             out.line(".bernScrollWheelCross()");
+        }
+        if let (Some(target), Some(key)) = (scroll_to, scroll_key) {
+            let at = element.number("anchor").unwrap_or(0.5).clamp(0.0, 1.0);
+            let anchor = if horizontal {
+                format!("UnitPoint(x: {}, y: 0.5)", double(at))
+            } else {
+                format!("UnitPoint(x: 0.5, y: {})", double(at))
+            };
+            let arrival = match element.keyword("arrival") {
+                Some(_) => {
+                    format!(", arrival: {}", crate::style::motion(self.app, "jelly"))
+                }
+                None => String::new(),
+            };
+            let has_items = position.is_some() || page.is_some();
+            out.line(format!(
+                ".bernScrollTo({}, key: {}, anchor: {anchor}, motion: {}{arrival}, hasItems: {has_items})",
+                self.expr(target),
+                self.expr(key),
+                crate::style::motion(self.app, "smooth")
+            ));
         }
         if let Some(page) = &page {
             out.line(format!(

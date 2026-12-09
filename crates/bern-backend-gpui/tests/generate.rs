@@ -2237,3 +2237,162 @@ ui = "gpui"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn scroll_view_generates_scroll_to_and_scroll_key() {
+    let protocol = r#"
+#[bern::protocol(namespace = "list", version = 1)]
+pub mod list {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct RowItem {
+        pub id: i64,
+        #[content]
+        pub title: String,
+    }
+
+    #[state]
+    pub struct State {
+        pub rows: Vec<RowItem>,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use list_protocol::list;
+
+#[bern::session]
+pub struct ListDraft {
+    pub target: i64,
+    pub tick: i64,
+}
+
+#[component]
+pub fn app(app: list::Client, windows: AppWindows, #[session] draft: ListDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "List" }, initial: open) {
+                Column {
+                    IconButton(id: locate, icon: "scope", label: tr! { "en" => "Locate" }) => draft.tick.add(1)
+                    ScrollView(
+                        restore_key: "rows",
+                        scroll_to: draft.target,
+                        scroll_key: draft.tick,
+                        anchor: 0.35,
+                        arrival: nudge,
+                    ) {
+                        Column(gap: 8) {
+                            ForEach(items: app.rows, key: id) |row| {
+                                Text(content: row.title)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!("bern-gpui-scroll-to-key-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("list-protocol", protocol),
+        ("list-ui", ui),
+        ("list-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "list"
+bundle_id = "dev.bern.list"
+version = "0.1.0"
+name = { "en" = "List" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "list-protocol"
+source = "list-protocol/src/lib.rs"
+
+[engine]
+package = "list-core"
+type = "list_core::Engine"
+
+[ui]
+package = "list-ui"
+sources = ["list-ui/src/lib.rs"]
+root = "app"
+
+[targets.macos]
+platform = "macos"
+ui = "gpui"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["macos"]);
+    let target = config.targets[0].clone();
+    let problems = Gpui::MACOS.check(&styled, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let files = Gpui::MACOS
+        .generate(
+            &styled,
+            &BuildContext {
+                project_dir: config.dir.clone(),
+                workspace_dir: root.clone(),
+                output_dir: dir.join("out"),
+                target,
+                protocol_package: config.protocol_package.name.clone(),
+                protocol_path: config.protocol_package.dir.clone(),
+                protocol_module: compiled.protocol_module.clone(),
+                engine_package: config.engine_package.name.clone(),
+                engine_path: config.engine_package.dir.clone(),
+                engine_type: config.engine_type.clone(),
+                modules: Vec::new(),
+                framework: Framework::Path(root.join("crates")),
+                release: false,
+            },
+        )
+        .unwrap();
+    let code = files
+        .iter()
+        .find(|f| f.path.ends_with("ui.rs"))
+        .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+        .unwrap();
+    assert!(code.contains("b::scroll_view("), "{code}");
+    assert!(code.contains("scroll_to: Some(c.session(0, 0))"), "{code}");
+    assert!(code.contains("scroll_key: Some(c.session(0, 1))"), "{code}");
+    assert!(code.contains("anchor: Some(0.35)"), "{code}");
+    assert!(code.contains("arrival: true"), "{code}");
+    assert!(code.contains("position: None"), "{code}");
+    assert!(code.contains("restore_key: Some("), "{code}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

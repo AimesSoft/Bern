@@ -145,6 +145,7 @@ pub const ICONS: &[(&str, &str)] = &[
     ("repeat", "repeatAll"),
     ("repeat.1", "repeatOne"),
     ("scissors", "contentCut"),
+    ("scope", "myLocation"),
     ("server.rack", "dns"),
     ("shield", "shield"),
     ("shuffle", "shuffle"),

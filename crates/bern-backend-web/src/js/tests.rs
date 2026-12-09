@@ -1606,6 +1606,95 @@ fn scroll_view_passes_page_cross_wheel_and_drag_scroll() {
 }
 
 #[test]
+fn scroll_view_passes_scroll_to_and_scroll_key() {
+    let mut app = app();
+    app.sessions.push(SessionDef {
+        name: "draft".into(),
+        fields: vec![
+            SessionFieldDef {
+                name: "target".into(),
+                ty: Type::Int,
+                initial: Value::Int(5),
+            },
+            SessionFieldDef {
+                name: "tick".into(),
+                ty: Type::Int,
+                initial: Value::Int(0),
+            },
+        ],
+    });
+    let mut scroll = element("ScrollView");
+    scroll.props.insert(
+        "restore_key".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Text,
+                kind: ExprKind::Literal {
+                    value: Value::Text("items".into()),
+                },
+            },
+        },
+    );
+    scroll.props.insert(
+        "scroll_to".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Int,
+                kind: ExprKind::Binding {
+                    binding: Binding::Session {
+                        session: "draft".into(),
+                        field: 0,
+                        path: vec![],
+                    },
+                },
+            },
+        },
+    );
+    scroll.props.insert(
+        "scroll_key".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Int,
+                kind: ExprKind::Binding {
+                    binding: Binding::Session {
+                        session: "draft".into(),
+                        field: 1,
+                        path: vec![],
+                    },
+                },
+            },
+        },
+    );
+    scroll
+        .props
+        .insert("anchor".into(), Prop::Number { value: 0.35 });
+    scroll.props.insert(
+        "arrival".into(),
+        Prop::Keyword {
+            value: "nudge".into(),
+        },
+    );
+    let mut out = Out::default();
+    Generator::new(&app).nodes(&mut out, &[Node::Element(scroll)]);
+    let code = out.finish();
+    for expected in [
+        "F.ScrollView(p, ctx,",
+        "restoreKey: \"items\"",
+        "scrollTo: () => ctx.s.draft.target.get()",
+        "scrollKey: () => ctx.s.draft.tick.get()",
+        "anchor: 0.35",
+        "arrival: \"nudge\"",
+        "nudgeMotion:",
+    ] {
+        assert!(code.contains(expected), "missing `{expected}`:\n{code}");
+    }
+    assert!(
+        !code.contains("position:"),
+        "unexpected position prop:\n{code}"
+    );
+}
+
+#[test]
 fn window_set_palette_checks_and_generates_theme_binding() {
     use crate::WebBrowser;
     use bern_target_api::{Target, TargetConfig};

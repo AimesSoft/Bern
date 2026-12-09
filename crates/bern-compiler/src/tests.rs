@@ -6869,6 +6869,107 @@ pub fn shelf(app: demo::Client, #[session] shelf: Shelf) -> impl View {{
 }
 
 #[test]
+fn scroll_view_scroll_to_and_scroll_key_property() {
+    let source = |scroll: &str| {
+        format!(
+            r#"
+            use bern::prelude::*;
+            use demo_protocol::demo;
+
+            #[bern::session]
+            pub struct ListDraft {{
+                pub target: i64,
+                pub tick: i64,
+                pub label: String,
+                pub flag: bool,
+            }}
+
+            #[component]
+            pub fn app(app: demo::Client) -> impl View {{
+                ui! {{
+                    WindowSet(handle: AppWindows, primary: main) {{
+                        Window(id: main, title: tr! {{ "en" => "Main", "ja" => "メイン" }}, initial: open) {{
+                            list(app: app)
+                        }}
+                    }}
+                }}
+            }}
+
+            #[component]
+            pub fn list(app: demo::Client, #[session] draft: ListDraft) -> impl View {{
+                ui! {{
+                    {scroll}
+                }}
+            }}
+            "#
+        )
+    };
+
+    let compiled = compile_ui(&source(
+        r#"
+        Column {
+            ScrollView(restore_key: "items", scroll_to: draft.target, scroll_key: draft.tick, anchor: 0.35, arrival: nudge) {
+                Spacer
+            }
+            ScrollView(scroll_to: draft.label, scroll_key: "k1") {
+                Spacer
+            }
+        }
+        "#,
+    ))
+    .expect("valid scroll_to + scroll_key scroll views");
+
+    let mut targets = Vec::new();
+    compiled.app.walk(&mut |node, _| {
+        if let ir::Node::Element(el) = node
+            && el.kind == "ScrollView"
+        {
+            targets.push((
+                el.expr("scroll_to").cloned(),
+                el.expr("scroll_key").cloned(),
+                el.number("anchor"),
+                el.keyword("arrival").map(str::to_string),
+            ));
+        }
+    });
+    assert_eq!(targets.len(), 2);
+    assert!(matches!(&targets[0].0, Some(expr) if expr.ty == Type::Int));
+    assert!(matches!(&targets[0].1, Some(expr) if expr.ty == Type::Int));
+    assert_eq!(targets[0].2, Some(0.35));
+    assert_eq!(targets[0].3.as_deref(), Some("nudge"));
+    assert!(matches!(&targets[1].0, Some(expr) if expr.ty == Type::Text));
+    assert!(matches!(&targets[1].1, Some(expr) if expr.ty == Type::Text));
+
+    for (scroll, expected) in [
+        (
+            r#"ScrollView(scroll_to: draft.target) { Spacer }"#,
+            "add `scroll_key: ...`",
+        ),
+        (
+            r#"ScrollView(scroll_key: draft.tick) { Spacer }"#,
+            "add `scroll_to: ...`",
+        ),
+        (
+            r#"ScrollView(scroll_to: draft.flag, scroll_key: draft.tick) { Spacer }"#,
+            "scroll_to",
+        ),
+        (
+            r#"ScrollView(scroll_to: draft.target, scroll_key: draft.flag) { Spacer }"#,
+            "scroll_key",
+        ),
+    ] {
+        let message = compile_ui(&source(scroll))
+            .err()
+            .expect("expected compile error")
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(message.contains(expected), "{scroll}: {message}");
+    }
+}
+
+#[test]
 fn borderless_floating_attached_windows_hovered_and_text_effect() {
     let valid = compile_ui(
         r#"

@@ -514,7 +514,12 @@ pub fn Each(
                         });
                         // Rows are the items a scroll view comes to rest on.
                         if let (Some(scroll), Some(first)) = (scroll, child.widgets().first()) {
-                            scroll.add_item(key_value, first);
+                            let item = if scroll.arrival_nudge {
+                                child.ensure_motion(first)
+                            } else {
+                                first.clone()
+                            };
+                            scroll.add_item(key_value, &item);
                         }
                     }
                 };

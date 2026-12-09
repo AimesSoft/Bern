@@ -570,7 +570,12 @@ pub fn LazyGrid(
                     motion::with_entering(entering, || build(&parent, &row_ctx));
                     // Rows are the items a scroll view comes to rest on.
                     if let (Some(scroll), Some(first)) = (scroll, holder.first_child()) {
-                        scroll.add_item(key_value, &first);
+                        let item = if scroll.arrival_nudge {
+                            parent.ensure_motion(&first)
+                        } else {
+                            first
+                        };
+                        scroll.add_item(key_value, &item);
                     }
                 })
             });
@@ -1110,7 +1115,12 @@ pub fn LazyRow(
                 owner.run(|| {
                     motion::with_entering(entering, || build(&parent, &item_ctx));
                     if let (Some(scroll), Some(first)) = (scroll, holder.first_child()) {
-                        scroll.add_item(key_value, &first);
+                        let item = if scroll.arrival_nudge {
+                            parent.ensure_motion(&first)
+                        } else {
+                            first
+                        };
+                        scroll.add_item(key_value, &item);
                     }
                 })
             });
@@ -1259,6 +1269,8 @@ pub(crate) mod tests {
             cross_wheel: false,
             drag_scroll: None,
             restore_key: None,
+            scroll_to: None,
+            scroll_key: None,
         };
         let grid_slot: Rc<RefCell<Option<LazyGrid>>> = Rc::default();
         let found = Rc::clone(&grid_slot);
@@ -1362,6 +1374,8 @@ pub(crate) mod tests {
             cross_wheel: false,
             drag_scroll: None,
             restore_key: None,
+            scroll_to: None,
+            scroll_key: None,
         };
         let row_slot: Rc<RefCell<Option<LazyRow>>> = Rc::default();
         let found = Rc::clone(&row_slot);

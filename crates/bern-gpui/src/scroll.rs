@@ -61,6 +61,10 @@ pub struct ScrollProps {
     /// Persist and restore the scroll offset along the scroll axis under this
     /// key within the enclosing window (`restore_key`).
     pub restore_key: Option<String>,
+    /// Key of the child item to scroll to when `scroll_key` changes (`scroll_to`).
+    pub scroll_to: Option<Value>,
+    /// Trigger token whose change after mount scrolls to `scroll_to` (`scroll_key`).
+    pub scroll_key: Option<Value>,
 }
 
 impl ScrollProps {
@@ -69,6 +73,14 @@ impl ScrollProps {
         match self.snap {
             Snap::Center => 0.5,
             _ => self.anchor.unwrap_or(0.0),
+        }
+    }
+
+    /// Where along an item and the view `scroll_to` aligns them (center by default).
+    fn scroll_to_fraction(&self) -> f32 {
+        match self.snap {
+            Snap::Center => 0.5,
+            _ => self.anchor.unwrap_or(0.5),
         }
     }
 }
@@ -123,6 +135,10 @@ struct State {
     last_applied_restore: Option<f32>,
     /// `Win::frame_seq` when this scroll view was last rendered (to detect unmount/remount).
     last_seen_frame: u64,
+    /// Last observed `scroll_key` token for on-demand `scroll_to`.
+    last_scroll_key: Option<Value>,
+    /// Pending target item key from a changed `scroll_key`, awaiting layout.
+    pending_scroll_to: Option<Value>,
 }
 
 /// Active left-button pointer drag-scroll gesture.
@@ -468,6 +484,7 @@ fn bump_scroll(
         state.scrolling = true;
         // Scrolling by hand ends scrolling to a position or page.
         state.pending = None;
+        state.pending_scroll_to = None;
         state.glide = None;
         state.pending_target_offset = None;
         state.pending_restore = None;
@@ -576,6 +593,23 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                     state.pending_restore = None;
                 }
             }
+            if let Some(scroll_key) = &props.scroll_key {
+                if remounted || state.last_scroll_key.is_none() {
+                    state.last_scroll_key = Some(scroll_key.clone());
+                    state.pending_scroll_to = None;
+                } else if state.last_scroll_key.as_ref() != Some(scroll_key) {
+                    state.last_scroll_key = Some(scroll_key.clone());
+                    state.pending_scroll_to = props.scroll_to.clone();
+                    state.scrolling = false;
+                    state.pending_target_offset = None;
+                    state.glide = None;
+                    state.pending_restore = None;
+                    state.last_applied_restore = None;
+                }
+            } else {
+                state.last_scroll_key = None;
+                state.pending_scroll_to = None;
+            }
         }
         state.handle.clone()
     });
@@ -605,7 +639,8 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
     let listen_scroll = resting
         || (horizontal && props.cross_wheel)
         || props.page.is_some()
-        || props.restore_key.is_some();
+        || props.restore_key.is_some()
+        || props.scroll_to.is_some();
     let content = if listen_scroll {
         let c = c.clone();
         let key = key.clone();
@@ -665,6 +700,7 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                 SCROLLS.with(|scrolls| {
                     if let Some(state) = scrolls.borrow_mut().get_mut(&key) {
                         state.pending = None;
+                        state.pending_scroll_to = None;
                         state.glide = None;
                         state.pending_target_offset = None;
                         state.pending_restore = None;
@@ -763,6 +799,7 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                                 drag.dragging = true;
                                 started = true;
                                 state.pending = None;
+                                state.pending_scroll_to = None;
                                 state.glide = None;
                                 state.pending_target_offset = None;
                                 state.pending_restore = None;
@@ -995,6 +1032,7 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                                 point(cur_offset.x, gpui::px(-target_pos))
                             };
                             state.pending = None;
+                            state.pending_scroll_to = None;
                             if let Some(field) = props.position
                                 && state.shown.as_ref() != Some(&target_key)
                             {
@@ -1042,12 +1080,61 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                     if props.snap == Snap::None
                         && state.scrolling
                         && state.pending.is_none()
+                        && state.pending_scroll_to.is_none()
                         && let Some(field) = props.position
                         && let Some((item, _)) = nearest(state, fraction, horizontal)
                         && state.shown.as_ref() != Some(&item)
                     {
                         state.shown = Some(item.clone());
                         report = Some((field, item));
+                    }
+                    if let Some(target) = state.pending_scroll_to.clone() {
+                        let scroll_to_fraction = props.scroll_to_fraction();
+                        if let Some(item) = state
+                            .items
+                            .iter()
+                            .find(|(item, _)| *item == target)
+                            .map(|(_, bounds)| *bounds)
+                        {
+                            state.pending_scroll_to = None;
+                            let current_offset = state.handle.offset();
+                            let offset = offset_for(state, item, scroll_to_fraction, horizontal);
+                            let delta = (along(offset, horizontal)
+                                - along(current_offset, horizontal))
+                            .abs();
+                            if delta < 1.0 || crate::native::reduce_motion() {
+                                if delta >= 0.01 {
+                                    state.handle.set_offset(offset);
+                                }
+                                if state.arrival {
+                                    *state
+                                        .arrivals
+                                        .entry(crate::value::key_text(&target))
+                                        .or_insert(0) += 1;
+                                    window.request_animation_frame();
+                                }
+                                return (delta >= 0.01 || state.arrival).then_some(());
+                            }
+                            state.glide = Some(Glide {
+                                from: current_offset,
+                                to: offset,
+                                progress: crate::motion::Spring::toward(0.0, 1.0, now),
+                                item: state.arrival.then_some(target),
+                            });
+                            window.request_animation_frame();
+                            return Some(());
+                        } else if let Some(near) = crate::layout::lazy_reach(&key, &target) {
+                            let offset = offset_for(state, near, scroll_to_fraction, horizontal);
+                            let current_offset = state.handle.offset();
+                            if (along(offset, horizontal) - along(current_offset, horizontal)).abs()
+                                >= 0.5
+                            {
+                                state.handle.set_offset(offset);
+                                window.request_animation_frame();
+                                return Some(());
+                            }
+                            state.pending_scroll_to = None;
+                        }
                     }
                     let pending = state.pending.clone()?;
                     let Some(item) = state

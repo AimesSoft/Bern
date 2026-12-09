@@ -1619,6 +1619,9 @@ pub struct ScrollScope {
     /// Set while such a grid moves the view to a row it builds: not a
     /// scroll by hand, so the view does not rest on another item then.
     pub(crate) by_code: std::cell::Cell<bool>,
+    /// Whether `arrival: nudge` is enabled on this scroll view, so item rows
+    /// ensure a `MotionBox` for the arrival nudge.
+    pub(crate) arrival_nudge: bool,
 }
 
 impl ScrollScope {
@@ -1703,6 +1706,10 @@ pub struct ScrollProps {
     pub drag_scroll: Option<Get>,
     /// `restore_key`: persist and restore the scroll offset along the scroll axis.
     pub restore_key: Option<Str>,
+    /// `scroll_to`: the key of the item scrolled to whenever `scroll_key` changes.
+    pub scroll_to: Option<Get>,
+    /// `scroll_key`: trigger token whose changes after mount scroll to `scroll_to`.
+    pub scroll_key: Option<Get>,
 }
 
 #[allow(non_snake_case)]
@@ -1754,6 +1761,7 @@ pub fn ScrollView(p: &Parent, ctx: &Ctx, props: ScrollProps, children: Build) {
         changed: crate::reactive::Version::new(),
         reveal: RefCell::new(Vec::new()),
         by_code: std::cell::Cell::new(false),
+        arrival_nudge: props.arrival_nudge,
     });
     children(
         &Parent::of_box(&content),
@@ -1778,6 +1786,7 @@ pub fn ScrollView(p: &Parent, ctx: &Ctx, props: ScrollProps, children: Build) {
         || props.browsing.is_some()
         || (horizontal && props.cross_wheel)
         || props.drag_scroll.is_some()
+        || (props.scroll_to.is_some() && props.scroll_key.is_some())
     {
         snapping(ctx, &scope, &content, horizontal, &props);
     }
@@ -2130,18 +2139,23 @@ fn snapping(
     } else {
         props.anchor.unwrap_or(0.0)
     };
+    let scroll_to_fraction = if center {
+        0.5
+    } else {
+        props.anchor.unwrap_or(0.5)
+    };
     let adjustment = if horizontal {
         view.hadjustment()
     } else {
         view.vadjustment()
     };
-    // The scroll offset that puts `item` at the anchor.
+    // The scroll offset that puts `item` at the given anchor fraction.
     // Measured in the content, which the scroll offset does not move, and
     // past the content's margins.
-    let offset_of = {
+    let offset_of_at = {
         let content = content.clone();
         let adjustment = adjustment.clone();
-        move |item: &gtk::Widget| -> Option<f64> {
+        Rc::new(move |item: &gtk::Widget, at_fraction: f64| -> Option<f64> {
             let rect = item.compute_bounds(&content)?;
             let (start, size) = if horizontal {
                 (
@@ -2154,10 +2168,13 @@ fn snapping(
                     rect.height() as f64,
                 )
             };
-            Some(start - (adjustment.page_size() - size) * fraction)
-        }
+            Some(start - (adjustment.page_size() - size) * at_fraction)
+        })
     };
-    let offset_of = Rc::new(offset_of);
+    let offset_of = {
+        let offset_of_at = Rc::clone(&offset_of_at);
+        Rc::new(move |item: &gtk::Widget| -> Option<f64> { offset_of_at(item, fraction) })
+    };
     // Room before the first and after the last item, so they can come to
     // the center too.
     let margins: Option<Rc<dyn Fn() -> bool>> = snap.then(|| {
@@ -2272,6 +2289,9 @@ fn snapping(
     let page_seq: Rc<Cell<u64>> = Rc::new(Cell::new(0));
     let wheel_target: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
     let wheel_seq: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+    let scroll_to_seq: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+    let scroll_to_active: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+    let scroll_to_reveal: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
     let stop_spring: Rc<dyn Fn()> = {
         let animation = Rc::clone(&animation);
         let adjustment = adjustment.clone();
@@ -2280,6 +2300,27 @@ fn snapping(
             wheel_target.set(None);
             if let Some(spring) = animation.borrow().as_ref() {
                 spring.set_quietly(adjustment.value());
+            }
+        })
+    };
+    let cancel_scroll_to: Rc<dyn Fn()> = {
+        let scroll_to_seq = Rc::clone(&scroll_to_seq);
+        let scroll_to_active = Rc::clone(&scroll_to_active);
+        let scroll_to_reveal = Rc::clone(&scroll_to_reveal);
+        let stop_spring = Rc::clone(&stop_spring);
+        Rc::new(move || {
+            let had_reveal = if let Some(source) = scroll_to_reveal.borrow_mut().take() {
+                source.remove();
+                true
+            } else {
+                false
+            };
+            let was_active = scroll_to_active.replace(false);
+            if was_active || had_reveal {
+                scroll_to_seq.set(scroll_to_seq.get().wrapping_add(1));
+                if was_active {
+                    stop_spring();
+                }
             }
         })
     };
@@ -2388,13 +2429,17 @@ fn snapping(
         let moved_by_grid = Rc::downgrade(scope);
         let write_position = Rc::clone(&write_position);
         let settle_rest = Rc::clone(&settle_rest);
+        let cancel_scroll_to = Rc::clone(&cancel_scroll_to);
         adjustment.connect_value_changed(move |_| {
             if moving_by_us.get()
-                || !placed.get()
                 || moved_by_grid
                     .upgrade()
                     .is_some_and(|scope| scope.by_code.get())
             {
+                return;
+            }
+            cancel_scroll_to();
+            if !placed.get() {
                 return;
             }
             pending_page_target.set(None);
@@ -2489,6 +2534,142 @@ fn snapping(
                         }
                     })),
                 );
+            });
+        });
+    }
+    // On-demand scrolling triggered only when `scroll_key` changes after mount.
+    if let (Some(scroll_to_get), Some(scroll_key_get)) =
+        (props.scroll_to.clone(), props.scroll_key.clone())
+    {
+        let wheel_cancel =
+            gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        wheel_cancel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        {
+            let cancel_scroll_to = Rc::clone(&cancel_scroll_to);
+            wheel_cancel.connect_scroll(move |_, _, _| {
+                cancel_scroll_to();
+                glib::Propagation::Proceed
+            });
+        }
+        view.add_controller(wheel_cancel);
+        {
+            let cancel_scroll_to = Rc::clone(&cancel_scroll_to);
+            on_cleanup(move || cancel_scroll_to());
+        }
+        let go_to_item: Rc<dyn Fn(gtk::Widget, u64)> = {
+            let offset_of_at = Rc::clone(&offset_of_at);
+            let scroll_to = Rc::clone(&scroll_to);
+            let adjustment = adjustment.clone();
+            let rest_offset = Rc::clone(&rest_offset);
+            let scroll_to_seq = Rc::clone(&scroll_to_seq);
+            let scroll_to_active = Rc::clone(&scroll_to_active);
+            let arrival_nudge = props.arrival_nudge;
+            let nudge_motion = props.nudge_motion;
+            Rc::new(move |item: gtk::Widget, my_seq: u64| {
+                if scroll_to_seq.get() != my_seq {
+                    return;
+                }
+                let Some(offset) = offset_of_at(&item, scroll_to_fraction) else {
+                    scroll_to_active.set(false);
+                    return;
+                };
+                let upper = (adjustment.upper() - adjustment.page_size()).max(0.0);
+                let clamped = offset.clamp(adjustment.lower(), upper);
+                if (clamped - adjustment.value()).abs() < 1.0 {
+                    scroll_to_active.set(false);
+                    rest_offset.set(adjustment.value());
+                    if arrival_nudge {
+                        motion::nudge_widget(&item, nudge_motion);
+                    }
+                    return;
+                }
+                let arrived = item.clone();
+                let rest_offset = Rc::clone(&rest_offset);
+                let settled = adjustment.clone();
+                let done_seq = Rc::clone(&scroll_to_seq);
+                let done_active = Rc::clone(&scroll_to_active);
+                scroll_to(
+                    offset,
+                    true,
+                    Some(Box::new(move || {
+                        if done_seq.get() != my_seq {
+                            return;
+                        }
+                        done_active.set(false);
+                        rest_offset.set(settled.value());
+                        if arrival_nudge {
+                            motion::nudge_widget(&arrived, nudge_motion);
+                        }
+                    })),
+                );
+            })
+        };
+        let last_key: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+        let at = at.clone();
+        let scope = Rc::clone(scope);
+        let pending_page_target = Rc::clone(&pending_page_target);
+        let wheel_target = Rc::clone(&wheel_target);
+        let resting = Rc::clone(&resting);
+        let scroll_to_seq = Rc::clone(&scroll_to_seq);
+        let scroll_to_active = Rc::clone(&scroll_to_active);
+        let scroll_to_reveal = Rc::clone(&scroll_to_reveal);
+        effect(move || {
+            let next_key = scroll_key_get(&at);
+            untrack(|| {
+                {
+                    let mut prev = last_key.borrow_mut();
+                    match prev.as_ref() {
+                        None => {
+                            *prev = Some(next_key);
+                            return;
+                        }
+                        Some(existing) if *existing == next_key => return,
+                        Some(_) => {
+                            *prev = Some(next_key);
+                        }
+                    }
+                }
+                if let Some(source) = scroll_to_reveal.borrow_mut().take() {
+                    source.remove();
+                }
+                if let Some(source) = resting.borrow_mut().take() {
+                    source.remove();
+                }
+                pending_page_target.set(None);
+                wheel_target.set(None);
+                let my_seq = scroll_to_seq.get().wrapping_add(1);
+                scroll_to_seq.set(my_seq);
+                scroll_to_active.set(true);
+                let target = scroll_to_get(&at);
+                if let Some((_, item)) = scope
+                    .items()
+                    .into_iter()
+                    .find(|(candidate, _)| *candidate == target)
+                {
+                    go_to_item(item, my_seq);
+                } else if let Some(item) = scope.revealed(&target) {
+                    let weak_item = item.downgrade();
+                    let go = Rc::clone(&go_to_item);
+                    let seq = Rc::clone(&scroll_to_seq);
+                    let active = Rc::clone(&scroll_to_active);
+                    let slot = Rc::clone(&scroll_to_reveal);
+                    *scroll_to_reveal.borrow_mut() = Some(glib::timeout_add_local_once(
+                        Duration::from_millis(40),
+                        move || {
+                            slot.borrow_mut().take();
+                            if seq.get() != my_seq {
+                                return;
+                            }
+                            let Some(item) = weak_item.upgrade() else {
+                                active.set(false);
+                                return;
+                            };
+                            go(item, my_seq);
+                        },
+                    ));
+                } else {
+                    scroll_to_active.set(false);
+                }
             });
         });
     }
@@ -2751,6 +2932,7 @@ fn snapping(
             let adjustment = adjustment.clone();
             let dragging = Rc::clone(&dragging);
             let stop_spring = Rc::clone(&stop_spring);
+            let cancel_scroll_to = Rc::clone(&cancel_scroll_to);
             let pending_target = Rc::clone(&pending_page_target);
             let resting = Rc::clone(&resting);
             let at = at.clone();
@@ -2792,6 +2974,7 @@ fn snapping(
                     }
                     state.borrow_mut().dragging = true;
                     dragging.set(true);
+                    cancel_scroll_to();
                     stop_spring();
                     pending_target.set(None);
                     if let Some(source) = resting.borrow_mut().take() {
