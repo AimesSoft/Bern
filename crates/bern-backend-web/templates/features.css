@@ -173,14 +173,18 @@
 
 /* Inside a bounded column, scroll views and split panes take the remaining
    height rather than expanding from their full content size and pushing
-   fixed siblings out of view. Unsized modals and dialogs keep `auto` basis
-   so they still size to their content up to their max-height. */
+   fixed siblings out of view. Unsized modals, dialogs, and popovers keep
+   `auto` basis so they still size to their content up to their max-height. */
 .bern-vstack > :is(.bern-scroll, .bern-split-pane):not(.bern-sized-height) {
   flex: 1 1 0;
   min-height: 0;
 }
 
 :is(.bern-modal, .bern-window-dialog):not(.bern-sized-height) .bern-vstack > .bern-scroll:not(.bern-sized-height) {
+  flex: 1 1 auto;
+}
+
+.bern-popover-panel:not(.bern-sized-height) .bern-vstack:not(.bern-sized-height) > .bern-scroll:not(.bern-sized-height) {
   flex: 1 1 auto;
 }
 
