@@ -611,6 +611,7 @@ impl<'a> Generator<'a> {
                 out.open("SwiftUI.HStack(spacing: 0) {");
                 out.line("SwiftUI.Divider()");
                 out.close("}");
+                out.line(".layoutValue(key: BernRowDivider.self, value: true)");
             }
             "Divider" => out.line("SwiftUI.Divider()"),
             "ScrollView" => self.scroll_view(out, element, ctx),

@@ -10352,6 +10352,13 @@ struct BernRowSpacer: LayoutValueKey {
     static let defaultValue = false
 }
 
+/// Marks a `Divider` in a `Row`: it takes its thickness along the row,
+/// never stretches the row's height to a tall parent proposal, and fills
+/// the row's final height when placed.
+struct BernRowDivider: LayoutValueKey {
+    static let defaultValue = false
+}
+
 /// Caps the width offered to its child without stretching narrower content,
 /// matching CSS `max-width` and keeping `BernRow` ideal/grows checks accurate.
 struct BernMaxWidth: Layout {
@@ -10410,6 +10417,7 @@ extension View {
 struct BernRow: Layout {
     var alignment: VerticalAlignment = .center
     var spacing: CGFloat? = nil
+    var fillsHeight: Bool = false
 
     struct Item {
         var ideal: CGFloat
@@ -10452,6 +10460,10 @@ struct BernRow: Layout {
             // took the room of the texts beside it in a narrow row.
             if subview[BernRowSpacer.self] {
                 return Item(ideal: 0, least: 0, most: .infinity, grows: true, spacer: true)
+            }
+            if subview[BernRowDivider.self] {
+                let width = subview.sizeThatFits(ProposedViewSize(width: nil, height: nil)).width
+                return Item(ideal: width, least: width, most: width, grows: false, spacer: false)
             }
             let least = subview.sizeThatFits(ProposedViewSize(width: 0, height: height)).width
             let ideal = subview.sizeThatFits(ProposedViewSize(width: nil, height: height)).width
@@ -10527,12 +10539,21 @@ struct BernRow: Layout {
         let gaps = gaps(subviews)
         var above: CGFloat = 0, below: CGFloat = 0
         var extents: [CGFloat] = [], guides: [CGFloat] = []
+        var hasContent = false
+        var hasDivider = false
         for (subview, offer) in zip(subviews, offered) {
             if subview[BernRowSpacer.self] {
                 extents.append(offer)
                 guides.append(0)
                 continue
             }
+            if subview[BernRowDivider.self] {
+                hasDivider = true
+                extents.append(offer)
+                guides.append(0)
+                continue
+            }
+            hasContent = true
             let dimensions = subview.dimensions(in: ProposedViewSize(width: offer, height: height))
             let guide = dimensions[alignment]
             above = max(above, guide)
@@ -10540,9 +10561,36 @@ struct BernRow: Layout {
             extents.append(dimensions.width)
             guides.append(guide)
         }
-        let tops = zip(subviews, guides).map { subview, guide in subview[BernRowSpacer.self] ? 0 : above - guide }
+        if !hasContent {
+            for (index, subview) in subviews.enumerated() where subview[BernRowDivider.self] {
+                let dimensions = subview.dimensions(in: ProposedViewSize(width: offered[index], height: height))
+                let guide = dimensions[alignment]
+                above = max(above, guide)
+                below = max(below, dimensions.height - guide)
+                extents[index] = dimensions.width
+            }
+        }
+        let contentHeight = above + below
+        let rowHeight: CGFloat
+        if hasContent, fillsHeight, hasDivider, let height, height.isFinite {
+            rowHeight = max(contentHeight, height)
+        } else {
+            rowHeight = contentHeight
+        }
+        let slack = max(0, rowHeight - contentHeight)
+        let extraTop: CGFloat
+        if alignment == .top {
+            extraTop = 0
+        } else if alignment == .bottom {
+            extraTop = slack
+        } else {
+            extraTop = slack / 2
+        }
+        let tops = zip(subviews, guides).map { subview, guide in
+            (subview[BernRowSpacer.self] || subview[BernRowDivider.self]) ? 0 : extraTop + (above - guide)
+        }
         let length = extents.reduce(0, +) + gaps.reduce(0, +)
-        let arranged: Arranged = (CGSize(width: length, height: above + below), offered, tops, extents)
+        let arranged: Arranged = (CGSize(width: length, height: rowHeight), offered, tops, extents)
         cache.arranged[offer] = arranged
         return arranged
     }
@@ -10566,7 +10614,9 @@ struct BernRow: Layout {
     ) -> CGFloat? {
         guard guide == .firstTextBaseline || guide == .lastTextBaseline else { return nil }
         let layout = arrange(bounds.width, proposal.height, subviews, &cache)
-        guard let index = subviews.indices.first(where: { !subviews[$0][BernRowSpacer.self] }) else { return nil }
+        guard let index = subviews.indices.first(where: {
+            !subviews[$0][BernRowSpacer.self] && !subviews[$0][BernRowDivider.self]
+        }) else { return nil }
         let offer = ProposedViewSize(width: layout.widths[index], height: proposal.height)
         return bounds.minY + layout.tops[index] + subviews[index].dimensions(in: offer)[guide]
     }
@@ -10576,11 +10626,11 @@ struct BernRow: Layout {
         let gaps = gaps(subviews)
         var x = bounds.minX
         for index in subviews.indices {
-            let spacer = subviews[index][BernRowSpacer.self]
+            let stretches = subviews[index][BernRowSpacer.self] || subviews[index][BernRowDivider.self]
             subviews[index].place(
                 at: CGPoint(x: x, y: bounds.minY + layout.tops[index]),
                 anchor: .topLeading,
-                proposal: ProposedViewSize(width: layout.widths[index], height: spacer ? bounds.height : proposal.height))
+                proposal: ProposedViewSize(width: layout.widths[index], height: stretches ? bounds.height : proposal.height))
             x += layout.extents[index] + (index < gaps.count ? gaps[index] : 0)
         }
     }

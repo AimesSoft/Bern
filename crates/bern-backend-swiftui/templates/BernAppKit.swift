@@ -3871,6 +3871,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
 
         private func makeRootView() -> AnyView {
             let captured = environment
+            let resolvedScheme: ColorScheme = dark ? .dark : .light
             let fill = background
             let view = panel()
                 .environment(\.bernDetailFooter, nil)
@@ -3882,6 +3883,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                         fill.color
                     }
                 }
+                .environment(\.colorScheme, resolvedScheme)
                 .transformEnvironment(\.self) { $0 = captured }
             return AnyView(view)
         }
