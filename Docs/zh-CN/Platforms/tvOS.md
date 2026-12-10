@@ -72,7 +72,7 @@ target/bern/tvos/bin/tasks --engine tvos window screenshot --output tvos.png
   - 在隐藏控制条的全屏播放页面中，可利用全屏焦点承接方向键作为快进/快退快捷键。
 - **窗口与浮层**：副窗口以 `fullScreenCover` 打开；`Popover` 转为 Sheet；`Table` 降级为单列可聚焦按钮列表。
 - **媒体与 SVG**：自定义 `MediaKernel` 会获得 `CAMetalLayer` 与 `CADisplayLink` 帧时钟。动态 `Svg` 编译为纯 Rust `BSVG` 字节码运行（不依赖 WebKit）；静态 SVG 编译期栅格化为 PNG。
-- **不可用能力**：`file_pick`、`paste:`、`WebPage`、`MenuBar`、`StatusItem`、`wheel`、`slider_hover`、`scroll_anchor`、`scroll_browsing`、`bound_blur` 与运行时切换图标在 tvOS 上不可用。将这些键鼠专属 UI 留在非 `tv` 分支即可无警告通过 `bern check --target tvos`。
+- **不可用能力**：`file_pick`、`paste:`、`WebPage`、`MenuBar`、`StatusItem`、`wheel`、`slider_hover`、`scroll_browsing`、`bound_blur` 与运行时切换图标在 tvOS 上不可用。将这些键鼠专属 UI 留在非 `tv` 分支即可无警告通过 `bern check --target tvos`。
 - **原生视图**：可通过 `NativeView(tvos: "...")` 挂载同仓的 SwiftUI/UIKit tvOS 视图。详见 [原生视图](../Topics/Native-Views.md)。
 
 ## 打包与签名

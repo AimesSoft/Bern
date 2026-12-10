@@ -87,7 +87,7 @@
 | `hover` | 元素上的指针悬停动作 `Hover(delay:)` | —（忽略，警告） | —（忽略，警告） | —（忽略，警告） | —（忽略，警告） | —（忽略，警告） | —（忽略，警告） | —（忽略，警告） |
 | `slider_hover` | `Slider(hover:)` 写入指针沿轨道的悬停比例 `Option<f64>` | 支持 | 支持 | —（保持 `None`，警告） | 支持 | 支持 | 支持 | 支持 |
 | `player_state` | 在界面声明里直接读取 `players.<id>.<field>` | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
-| `scroll_anchor` | 将锚定项停靠在滚动视口指定比例处（`ScrollView(anchor:)`） | 支持 | 支持 | — | 支持 | 支持 | 支持 | 支持 |
+| `scroll_anchor` | 将锚定项停靠在滚动视口指定比例处（`ScrollView(anchor:)`） | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
 | `scroll_browsing` | 报告用户是否正在手动滚动（`ScrollView(browsing:)`） | 支持 | 支持 | — | 支持 | 支持 | 支持 | 支持 |
 | `bound_blur` | 跟随数值表达式变化的动态模糊（`blur:`） | 支持 | 支持 | — | 支持 | 支持 | 支持 | 支持 |
 | `text_bold` | 随条件切换粗体的 `Text(bold:)` | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |

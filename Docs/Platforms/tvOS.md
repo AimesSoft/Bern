@@ -72,7 +72,7 @@ Useful debugging environment variables:
   - On full-screen media screens where controls are hidden, a full-screen focus target lets directional arrows act as seek/skip shortcuts.
 - **Windows and overlays**: Secondary windows open as `fullScreenCover`; `Popover` opens as a sheet; `Table` lowers to a single-column list of focusable row buttons.
 - **Media and SVG**: Custom `MediaKernel` receives a `CAMetalLayer` and `CADisplayLink` frame clock. Animated `Svg` compiles to pure-Rust `BSVG` bytecode (no WebKit dependency); static SVGs rasterize to PNGs.
-- **Unavailable capabilities**: `file_pick`, `paste:`, `WebPage`, `MenuBar`, `StatusItem`, `wheel`, `slider_hover`, `scroll_anchor`, `scroll_browsing`, `bound_blur`, and runtime alternate icons are not available on tvOS. Keep pointer-only UI inside non-`tv` `Adaptive` branches so `bern check --target tvos` stays clean.
+- **Unavailable capabilities**: `file_pick`, `paste:`, `WebPage`, `MenuBar`, `StatusItem`, `wheel`, `slider_hover`, `scroll_browsing`, `bound_blur`, and runtime alternate icons are not available on tvOS. Keep pointer-only UI inside non-`tv` `Adaptive` branches so `bern check --target tvos` stays clean.
 - **Native views**: Co-located SwiftUI/UIKit tvOS views mount via `NativeView(tvos: "...")`. See [Native views](../Topics/Native-Views.md).
 
 ## Packaging and signing

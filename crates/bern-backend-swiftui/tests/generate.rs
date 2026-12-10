@@ -4962,7 +4962,7 @@ pub fn app(app: layout_align::Client, windows: AppWindows) -> impl View {
 
 #[test]
 fn scroll_view_scroll_to_key_generates_for_apple_targets_and_ios16() {
-    use bern_backend_swiftui::SwiftUiWatchos;
+    use bern_backend_swiftui::{SwiftUiTvos, SwiftUiWatchos};
 
     let root = workspace();
     let dir = std::env::temp_dir().join(format!("bern-swiftui-scroll-to-{}", std::process::id()));
@@ -5090,6 +5090,9 @@ platform = "macos"
 platform = "ios"
 frontends = ["swiftui", "swiftui-16"]
 
+[targets.tvos]
+platform = "tvos"
+
 [targets.watchos]
 platform = "watchos"
 "#,
@@ -5111,6 +5114,7 @@ platform = "watchos"
     for (platform, backend) in [
         ("macos", &SwiftUiMacos as &dyn Target),
         ("ios", &SwiftUiIos as &dyn Target),
+        ("tvos", &SwiftUiTvos as &dyn Target),
         ("watchos", &SwiftUiWatchos as &dyn Target),
     ] {
         let target = config
