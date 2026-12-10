@@ -87,7 +87,7 @@ The optional GPUI target (`ui = "gpui"`, macOS, Windows, Linux) now reaches desk
 | `hover` | `Hover(delay:)` pointer hover actions on elements | — (ignored, warning) | — (ignored, warning) | — (ignored, warning) | — (ignored, warning) | — (ignored, warning) | — (ignored, warning) | — (ignored, warning) |
 | `slider_hover` | `Slider(hover:)` reporting the pointer position along the track as `Option<f64>` | Supported | Supported | — (stays `None`, warning) | Supported | Supported | Supported | Supported |
 | `player_state` | Reading `players.<id>.<field>` directly in declarations | Supported | Supported | Supported | Supported | Supported | Supported | Supported |
-| `scroll_anchor` | Keeping the anchored item at a fraction of the scroll view (`ScrollView(anchor:)`) | Supported | Supported | — | Supported | Supported | Supported | Supported |
+| `scroll_anchor` | Keeping the anchored item at a fraction of the scroll view (`ScrollView(anchor:)`) | Supported | Supported | Supported | Supported | Supported | Supported | Supported |
 | `scroll_browsing` | Reporting manual scrolling in a session bool (`ScrollView(browsing:)`) | Supported | Supported | — | Supported | Supported | Supported | Supported |
 | `bound_blur` | Dynamic blur driven by a numeric expression (`blur:`) | Supported | Supported | — | Supported | Supported | Supported | Supported |
 | `text_bold` | Conditional bold weight on `Text(bold:)` | Supported | Supported | Supported | Supported | Supported | Supported | Supported |

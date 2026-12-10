@@ -95,6 +95,7 @@ pub(crate) const FEATURES: &[&str] = &[
     feature::RUNTIME_IMAGES,
     feature::PICTURE_FILLS,
     feature::COVER_IMAGES,
+    feature::SCROLL_ANCHOR,
     feature::SCROLL_SNAP,
     feature::RAILS,
     feature::POPOVER_BUTTON,
