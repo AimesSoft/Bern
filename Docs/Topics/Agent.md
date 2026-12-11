@@ -39,7 +39,7 @@ agent.settings.save(&draft)?;
 let run = agent.start("Read the current application state", on_event);
 ```
 
-Use `KeyChange::Replace(value)` to supply a key and `Clear` for a keyless endpoint. Changing the base URL requires an explicit key choice. The view reports `has_key` and `persistent_secrets`. Web and tvOS retain entered credentials for the current session. Other supported native hosts use Bern's app-scoped credential store.
+Use `KeyChange::Replace(value)` to supply a key and `Clear` for a keyless endpoint. Changing the base URL requires an explicit key choice. The view reports `has_key` and `persistent_secrets`. Web and tvOS retain entered credentials for the current session. Other supported native hosts use Bern's app-scoped credential store. iOS and watchOS simulator builds embed the app’s Keychain identifier.
 
 Forward events to the UI event loop. `TextDelta` carries reply fragments. `AwaitingApproval` includes the exact action and request ID. Call `run.respond(id, approved)` with the user's decision or `run.cancel()` to stop. Already dispatched mutations can finish. A run ends once with `Completed`, `Cancelled` or `Failed`.
 

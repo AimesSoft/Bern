@@ -265,6 +265,7 @@ impl Target for SwiftUiWatchos {
                 resources::info_plist_watchos(app, &product, MINIMUM_WATCHOS),
             ),
         ];
+        files.extend(resources::simulator_keychain_file(app, context));
         let lock = context.workspace_dir.join("Cargo.lock");
         if let Ok(contents) = std::fs::read(&lock) {
             for lock_path in ["glue/Cargo.lock", "tools/Cargo.lock"] {
@@ -430,7 +431,7 @@ impl Target for SwiftUiWatchos {
             args
         };
         let executable = bundle.join(&product);
-        let swiftc = swiftc(
+        let mut swiftc = swiftc(
             app,
             &product,
             context,
@@ -439,6 +440,7 @@ impl Target for SwiftUiWatchos {
             &rust_output,
             &executable,
         );
+        resources::link_simulator_keychain(context, &mut swiftc);
         let linked_symbols = bundle.join(format!("{product}.dSYM"));
         let symbols = output.join(format!("{product}.app.dSYM"));
         let run =

@@ -39,7 +39,7 @@ agent.settings.save(&draft)?;
 let run = agent.start("Read the current application state", on_event);
 ```
 
-`KeyChange::Replace(value)` 写入密钥，`Clear` 可配置免鉴权服务。改动 API 地址时需要明确选择密钥。读取接口返回 `has_key` 和 `persistent_secrets`。Web 和 tvOS 将输入的密钥保留在当前会话，其他受支持的原生宿主使用 Bern 的应用凭据存储。
+`KeyChange::Replace(value)` 写入密钥，`Clear` 可配置免鉴权服务。改动 API 地址时需要明确选择密钥。读取接口返回 `has_key` 和 `persistent_secrets`。Web 和 tvOS 将输入的密钥保留在当前会话，其他受支持的原生宿主使用 Bern 的应用凭据存储。iOS 和 watchOS 模拟器构建会写入本应用的钥匙串标识。
 
 把事件转交给 UI 事件循环。`TextDelta` 包含回复片段，`AwaitingApproval` 携带具体动作和请求 ID。用户选择后调用 `run.respond(id, approved)`，中断时调用 `run.cancel()`。已分发的写命令可能继续完成。每次任务只产生一个最终事件，取值为 `Completed`、`Cancelled` 或 `Failed`。
 
