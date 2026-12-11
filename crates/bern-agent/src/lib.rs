@@ -2,6 +2,14 @@
 mod model;
 #[cfg(feature = "javascript")]
 mod plugins;
+mod registry;
+mod session;
+mod skills;
+mod web;
+pub use registry::SnapshotStore;
+pub use session::{Plan, Session, SessionSnapshot};
+pub use skills::{Skill, Skills};
+pub use web::{SearchHit, SearchProvider, SearchService};
 mod run;
 mod settings;
 pub use bern_protocol::cli::{CliCall, CliInput, CliPolicy, CliTargetKind};
