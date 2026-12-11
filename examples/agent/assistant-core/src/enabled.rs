@@ -17,7 +17,7 @@ pub struct AssistantEngine {
 impl Default for AssistantEngine {
     fn default() -> Self {
         let (events, incoming) = mpsc::channel();
-        Self {
+        let mut engine = Self {
             state: State {
                 endpoint: String::new(),
                 model: String::new(),
@@ -28,18 +28,17 @@ impl Default for AssistantEngine {
             run: None,
             events,
             incoming,
-        }
+        };
+        engine.wake_settings();
+        engine
     }
 }
 fn error(e: agent::Error) -> CommandError {
     CommandError::new(e.code, e.message)
 }
 impl AssistantEngine {
-    fn settings(&self) -> Result<std::sync::Arc<agent::Settings>, CommandError> {
-        Ok(agent::current().map_err(error)?.settings)
-    }
     fn draft(&self, endpoint: String, model: String, key: String) -> Result<Draft, CommandError> {
-        let current = self.settings()?.load().map_err(error)?;
+        let current = agent::settings().load().map_err(error)?;
         let endpoint = if endpoint.is_empty() {
             current.base_url.clone()
         } else {
@@ -76,7 +75,7 @@ impl AssistantEngine {
 impl assistant::Commands for AssistantEngine {
     fn save(&mut self, endpoint: String, model: String, key: String) -> Result<(), CommandError> {
         let d = self.draft(endpoint, model, key)?;
-        self.settings()?.save(&d).map_err(error)?;
+        agent::settings().save(&d).map_err(error)?;
         self.state.reply = "Saved".into();
         self.wake_settings();
         Ok(())
@@ -86,7 +85,7 @@ impl assistant::Commands for AssistantEngine {
             return Err(CommandError::new("busy", "Another operation is running"));
         }
         let d = self.draft(endpoint, model, key)?;
-        let settings = self.settings()?;
+        let settings = agent::settings();
         let sink = self.sink();
         self.state.busy = true;
         let test = settings.test_draft(d, move |result| {
@@ -102,7 +101,7 @@ impl assistant::Commands for AssistantEngine {
         Ok(())
     }
     fn clear_key(&mut self) -> Result<(), CommandError> {
-        let settings = self.settings()?;
+        let settings = agent::settings();
         let v = settings.load().map_err(error)?;
         settings
             .save(&Draft {
@@ -144,7 +143,7 @@ impl assistant::Commands for AssistantEngine {
 }
 impl AssistantEngine {
     fn wake_settings(&mut self) {
-        if let Ok(s) = self.settings().and_then(|s| s.load().map_err(error)) {
+        if let Ok(s) = agent::settings().load() {
             self.state.endpoint = s.base_url;
             self.state.model = s.model;
             self.state.has_key = s.has_key

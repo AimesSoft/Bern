@@ -24,7 +24,7 @@ For shared engine code that supports both enabled and disabled targets, declare 
 
 ## Host UI
 
-Get the agent after the engine host has started. Load the public form values, let the user edit them, then test the draft or save it. A saved profile takes effect on the next run. A synchronous UI handler can use `settings.test_draft(draft, callback)` and cancel the request through the returned handle. The example includes a native secure text input and a connection test.
+Call `bern::agent::settings().load()?` during engine construction to populate the form. Once the host has started, `agent.settings` shares the same settings. Load the public values, let the user edit them, then test the draft or save it. A saved profile takes effect on the next run. A synchronous UI handler can use `settings.test_draft(draft, callback)` and cancel the request through the returned handle. The example includes a native secure text input and a connection test.
 
 ```rust
 let agent = bern::agent::current()?;

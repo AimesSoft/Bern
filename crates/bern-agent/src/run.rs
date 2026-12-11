@@ -204,7 +204,14 @@ impl Agent {
         cli: Arc<dyn CommandDispatcher>,
         store: Arc<dyn SettingsStore>,
     ) -> Self {
-        let settings = Arc::new(Settings::new(config.clone(), store));
+        Self::from_settings(Arc::new(Settings::new(config, store)), model, cli)
+    }
+    fn from_settings(
+        settings: Arc<Settings>,
+        model: Arc<dyn ModelClient>,
+        cli: Arc<dyn CommandDispatcher>,
+    ) -> Self {
+        let config = settings.config.clone();
         Self {
             settings,
             model,
@@ -591,7 +598,6 @@ fn input(v: &Value) -> Result<CliInput> {
         session,
     })
 }
-static DEFAULTS: OnceLock<Mutex<Config>> = OnceLock::new();
 struct HostedCli(std::sync::Weak<InProcessCli>);
 impl HostedCli {
     fn get(&self) -> Result<Arc<InProcessCli>> {
@@ -618,11 +624,6 @@ struct Installed {
     agent: Agent,
 }
 static APPLICATION: OnceLock<Mutex<Option<Installed>>> = OnceLock::new();
-/// Called by the generated engine factory.
-#[doc(hidden)]
-pub fn configure(config: Config) {
-    *DEFAULTS.get_or_init(Default::default).lock().unwrap() = config
-}
 /// Obtain the current application's installed assistant.
 pub fn current() -> Result<Agent> {
     let cli = bern_adapter_cli::in_process::host::current().ok_or_else(|| {
@@ -633,21 +634,17 @@ pub fn current() -> Result<Agent> {
     })?;
     let mut slot = APPLICATION.get_or_init(Default::default).lock().unwrap();
     let owner = Arc::downgrade(&cli);
+    let settings = crate::settings();
     if let Some(agent) = slot.as_ref()
         && owner.ptr_eq(&agent.owner)
+        && Arc::ptr_eq(&agent.agent.settings, &settings)
     {
         return Ok(agent.agent.clone());
     }
-    let config = DEFAULTS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .clone();
-    let agent = Agent::new(
-        config,
+    let agent = Agent::from_settings(
+        settings,
         Arc::new(OpenAiCompatible),
         Arc::new(HostedCli(owner.clone())),
-        Arc::new(ApplicationStore::default()),
     );
     #[cfg(feature = "javascript")]
     let agent = agent.with_plugins(Arc::new(Plugins::application()?));

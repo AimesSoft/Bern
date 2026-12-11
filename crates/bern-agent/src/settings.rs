@@ -1,7 +1,7 @@
 use super::*;
 use bern_command::{secrets, storage::Store};
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 pub use bern_protocol::agent::AgentConfig as Config;
 #[derive(Clone, Serialize, Deserialize)]
@@ -117,10 +117,34 @@ impl SettingsStore for ApplicationStore {
     }
 }
 pub struct Settings {
-    config: Config,
+    pub(crate) config: Config,
     store: Arc<dyn SettingsStore>,
     lock: Mutex<()>,
 }
+fn application_settings_slot() -> &'static Mutex<Arc<Settings>> {
+    static SETTINGS: OnceLock<Mutex<Arc<Settings>>> = OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        Mutex::new(Arc::new(Settings::new(
+            Config::default(),
+            Arc::new(ApplicationStore::default()),
+        )))
+    })
+}
+
+/// Access the app's API settings during engine construction or from a UI event.
+pub fn settings() -> Arc<Settings> {
+    application_settings_slot().lock().unwrap().clone()
+}
+
+/// Called by the generated engine factory after private storage is installed.
+#[doc(hidden)]
+pub fn configure(config: Config) {
+    let mut slot = application_settings_slot().lock().unwrap();
+    if slot.config != config {
+        *slot = Arc::new(Settings::new(config, slot.store.clone()));
+    }
+}
+
 fn endpoint(value: &str) -> Result<String> {
     bern_protocol::agent::endpoint(value).map_err(|message| Error::new("invalid_endpoint", message))
 }

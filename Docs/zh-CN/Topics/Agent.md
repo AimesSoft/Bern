@@ -24,7 +24,7 @@ step_timeout_ms = 30000
 
 ## 接入设置页和对话框
 
-引擎宿主启动后获取助手，读取公开表单值。用户可以测试草稿，也可以保存后在下一次任务使用。同步 UI 事件可调用 `settings.test_draft(draft, callback)`，返回的句柄支持 `cancel()`。示例包含原生密钥输入框和连接测试。
+应用可在引擎构造时调用 `bern::agent::settings().load()?` 填充设置页，也可在宿主启动后通过 `agent.settings` 访问同一份配置。用户可以测试草稿，也可以保存后在下一次任务使用。同步 UI 事件可调用 `settings.test_draft(draft, callback)`，返回的句柄支持 `cancel()`。示例包含原生密钥输入框和连接测试。
 
 ```rust
 let agent = bern::agent::current()?;

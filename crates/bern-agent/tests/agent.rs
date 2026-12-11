@@ -564,3 +564,16 @@ fn cancelling_a_draft_test_interrupts_an_open_request_and_preserves_the_profile(
     let _ = release.send(());
     server.join().unwrap();
 }
+
+#[test]
+fn the_settings_form_is_available_before_the_command_host_starts() {
+    let config = Config {
+        model: "startup fixture".into(),
+        ..Config::default()
+    };
+    configure(config.clone());
+    let before = settings();
+    configure(config);
+    assert!(Arc::ptr_eq(&before, &settings()));
+    assert!(current().is_err());
+}
