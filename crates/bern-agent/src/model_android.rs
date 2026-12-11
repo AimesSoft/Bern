@@ -30,7 +30,7 @@ impl Drop for Disconnect {
 pub(super) async fn transport(
     request: HttpRequest,
     cancel: Cancel,
-    text: Option<TextSink>,
+    sink: Option<ModelDeltaSink>,
 ) -> Result<Value> {
     let connection = Arc::new(Mutex::new(None));
     let stop = Cancel::new();
@@ -53,7 +53,7 @@ pub(super) async fn transport(
                 stop.check()?;
                 *slot = Some(env.new_global_ref(&conn).map_err(network)?);
             }
-            let result = exchange(&mut env, &conn, request, cancel, stop, text);
+            let result = exchange(&mut env, &conn, request, cancel, stop, sink);
             let _ = env.exception_clear();
             let _ = env.call_method(&conn, "disconnect", "()V", &[]);
             connection.lock().unwrap().take();
@@ -70,7 +70,7 @@ fn exchange(
     request: HttpRequest,
     cancel: Cancel,
     stop: Cancel,
-    text: Option<TextSink>,
+    sink: Option<ModelDeltaSink>,
 ) -> Result<Value> {
     for (name, flag) in [
         ("setInstanceFollowRedirects", false),
@@ -122,7 +122,7 @@ fn exchange(
         .call_method(conn, "getResponseCode", "()I", &[])
         .and_then(|v| v.i())
         .map_err(network)?;
-    status(code as u16)?;
+    status(code as u16, request.page_fetch)?;
     let ct = env
         .call_method(conn, "getContentType", "()Ljava/lang/String;", &[])
         .and_then(|v| v.l())
@@ -138,7 +138,7 @@ fn exchange(
         .map_err(network)?;
     let buffer = env.new_byte_array(8192).map_err(network)?;
     let mut data = [0i8; 8192];
-    let mut decoder = Decoder::new(&ct, text);
+    let mut decoder = Decoder::new(&ct, sink);
     loop {
         stop.check()?;
         cancel.check()?;

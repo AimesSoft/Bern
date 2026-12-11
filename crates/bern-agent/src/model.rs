@@ -2,6 +2,22 @@ use super::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// Display fields returned by the provider for one chat completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelDelta<'a> {
+    Text(&'a str),
+    Reasoning(&'a str),
+    /// Provider-executed tool progress (never a request for local execution).
+    WebCall {
+        call: &'a Value,
+        finished: bool,
+    },
+    UrlCitation(&'a Value),
+    ReasoningStepDone,
+}
+
+pub type ModelDeltaSink = Arc<dyn Fn(ModelDelta<'_>) + Send + Sync>;
+
 pub trait ModelClient: Send + Sync {
     fn complete(
         &self,
@@ -10,6 +26,22 @@ pub trait ModelClient: Send + Sync {
         cancel: Cancel,
         text: TextSink,
     ) -> Task<'_, Result<Value>>;
+
+    /// Override to stream the provider's reasoning field as well as reply text.
+    fn complete_stream(
+        &self,
+        account: Account,
+        request: Value,
+        cancel: Cancel,
+        sink: ModelDeltaSink,
+    ) -> Task<'_, Result<Value>> {
+        self.complete(
+            account,
+            request,
+            cancel,
+            Arc::new(move |s| sink(ModelDelta::Text(s))),
+        )
+    }
 }
 pub struct OpenAiCompatible;
 impl ModelClient for OpenAiCompatible {
@@ -20,15 +52,35 @@ impl ModelClient for OpenAiCompatible {
         cancel: Cancel,
         text: TextSink,
     ) -> Task<'_, Result<Value>> {
+        self.complete_stream(
+            account,
+            request,
+            cancel,
+            Arc::new(move |delta| {
+                if let ModelDelta::Text(s) = delta {
+                    text(s);
+                }
+            }),
+        )
+    }
+
+    fn complete_stream(
+        &self,
+        account: Account,
+        request: Value,
+        cancel: Cancel,
+        sink: ModelDeltaSink,
+    ) -> Task<'_, Result<Value>> {
         Box::pin(transport(
             HttpRequest::chat(account, request),
             cancel,
-            Some(text),
+            Some(sink),
         ))
     }
 }
-/// Platform transports share request construction; lookup requests never receive model credentials.
+/// Platform transports share the same request and HTTP error classification.
 pub(crate) struct HttpRequest {
+    page_fetch: bool,
     url: String,
     headers: Vec<(&'static str, String)>,
     body: Option<String>,
@@ -43,6 +95,7 @@ impl HttpRequest {
             headers.push(("Authorization", format!("Bearer {key}")));
         }
         Self {
+            page_fetch: false,
             url: format!("{}/chat/completions", account.base_url),
             headers,
             body: Some(request.to_string()),
@@ -53,9 +106,65 @@ impl HttpRequest {
         if self.body.is_some() { "POST" } else { "GET" }
     }
 }
+/// All credentials stay on the fixed official origin. The target page is a JSON argument.
+pub(crate) async fn deepseek_lookup(
+    account: &Account,
+    search: bool,
+    input: &str,
+    cancel: Cancel,
+) -> Result<Value> {
+    let key = account
+        .api_key
+        .as_deref()
+        .ok_or_else(|| Error::new("authentication", "DeepSeek requires an API key"))?;
+    let (endpoint, body) = if search {
+        (
+            "search",
+            json!({"query":input,"count":4,"need_content":false}),
+        )
+    } else {
+        ("fetch", json!({"url":input}))
+    };
+    let request = HttpRequest {
+        page_fetch: !search,
+        url: format!("https://api.deepseek.com/v1/tools/{endpoint}"),
+        headers: vec![
+            ("Accept", "application/json".into()),
+            ("Content-Type", "application/json".into()),
+            ("Authorization", format!("Bearer {key}")),
+        ],
+        body: Some(body.to_string()),
+    };
+    let response = transport(request, cancel, None).await?;
+    if !search {
+        let content = response["content"].as_str().ok_or_else(protocol)?;
+        return Ok(
+            json!([{"url":input,"title":response["title"],"content":content.chars().take(4000).collect::<String>()}]),
+        );
+    }
+    let results = response["results"].as_array().ok_or_else(protocol)?;
+    let rows: Vec<_> = results
+        .iter()
+        .filter(|row| row["url"].as_str().is_some_and(crate::web::public_url))
+        .take(4)
+        .map(|row| {
+            let summary = row["summary"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| row["snippet"].as_str())
+                .unwrap_or_default();
+            json!({
+                "url": row["url"], "title": row["title"], "date": row["date"],
+                "summary": summary.chars().take(700).collect::<String>()
+            })
+        })
+        .collect();
+    Ok(json!(rows))
+}
 pub(crate) async fn web_json(url: String, cancel: Cancel) -> Result<Value> {
     transport(
         HttpRequest {
+            page_fetch: false,
             url,
             headers: vec![("Accept", "application/json".into())],
             body: None,
@@ -69,11 +178,14 @@ const MAX_REPLY: usize = 1024 * 1024;
 fn protocol() -> Error {
     Error::new("invalid_response", "Invalid or incomplete chat completion")
 }
-fn status(n: u16) -> Result<()> {
+fn status(n: u16, page_fetch: bool) -> Result<()> {
     if (200..300).contains(&n) {
         return Ok(());
     }
     let code = match n {
+        403 if page_fetch => "page_access_denied",
+        404 if page_fetch => "page_unavailable",
+        402 => "insufficient_balance",
         401 | 403 => "authentication",
         404 => "model_or_endpoint",
         429 => "rate_limited",
@@ -93,23 +205,33 @@ struct Decoder {
     event: String,
     size: usize,
     content: String,
+    reasoning_content: Option<String>,
+    server_calls: Option<Value>,
+    web_actions: BTreeMap<String, Value>,
+    completed_web: std::collections::BTreeSet<String>,
+    annotations: Option<Value>,
     calls: BTreeMap<u64, Call>,
     finished: bool,
     done: bool,
-    text: Option<TextSink>,
+    sink: Option<ModelDeltaSink>,
 }
 impl Decoder {
-    fn new(content_type: &str, text: Option<TextSink>) -> Self {
+    fn new(content_type: &str, sink: Option<ModelDeltaSink>) -> Self {
         Self {
-            stream: text.is_some() && content_type.starts_with("text/event-stream"),
+            stream: sink.is_some() && content_type.starts_with("text/event-stream"),
             bytes: Vec::new(),
             event: String::new(),
             size: 0,
             content: String::new(),
+            reasoning_content: None,
+            server_calls: None,
+            web_actions: BTreeMap::new(),
+            completed_web: Default::default(),
+            annotations: None,
             calls: BTreeMap::new(),
             finished: false,
             done: false,
-            text,
+            sink,
         }
     }
     fn feed(&mut self, chunk: &[u8]) -> Result<()> {
@@ -147,6 +269,34 @@ impl Decoder {
         }
         Ok(())
     }
+    fn web_call(&mut self, call: &Value, finished: bool) {
+        let (Some(sink), Some(id)) = (&self.sink, call["id"].as_str()) else {
+            return;
+        };
+        if finished {
+            if self.completed_web.contains(id) {
+                return;
+            }
+            let action = self.web_actions.remove(id);
+            if call["action"]["type"].is_string() {
+                sink(ModelDelta::WebCall { call, finished });
+            } else if let Some(action) = action {
+                let mut completed = call.clone();
+                completed["action"] = action;
+                sink(ModelDelta::WebCall {
+                    call: &completed,
+                    finished,
+                });
+            } else {
+                return;
+            }
+            self.completed_web.insert(id.to_owned());
+        } else if call["action"]["type"].is_string() {
+            self.web_actions
+                .insert(id.to_owned(), call["action"].clone());
+            sink(ModelDelta::WebCall { call, finished });
+        }
+    }
     fn event(&mut self) -> Result<()> {
         let event = std::mem::take(&mut self.event);
         let data = event.trim();
@@ -168,11 +318,52 @@ impl Decoder {
             return Ok(());
         };
         let d = &c["delta"];
+        // Some compatible providers require this field to be replayed with tool history.
+        if let Some(part) = d["reasoning_content"].as_str() {
+            if let Some(sink) = &self.sink
+                && !part.is_empty()
+            {
+                sink(ModelDelta::Reasoning(part));
+            }
+            self.reasoning_content
+                .get_or_insert_with(String::new)
+                .push_str(part);
+        }
         if let Some(s) = d["content"].as_str() {
             self.content.push_str(s);
-            if let Some(text) = &self.text {
-                text(s)
+            if let Some(sink) = &self.sink {
+                sink(ModelDelta::Text(s))
             }
+        }
+        let event = &c["server_tool_event"];
+        match event["type"].as_str() {
+            Some("step_reasoning_done") => {
+                // The final message carries only the last step at top level.
+                self.reasoning_content = None;
+                if let Some(sink) = &self.sink {
+                    sink(ModelDelta::ReasoningStepDone);
+                }
+            }
+            Some(kind @ ("call_started" | "call_completed")) => {
+                self.web_call(&event["call"], kind == "call_completed");
+            }
+            _ => {}
+        }
+        if let Some(steps) = d["server_tool_calls"].as_array() {
+            for step in steps {
+                for call in step["calls"].as_array().into_iter().flatten() {
+                    self.web_call(call, true);
+                }
+            }
+            self.server_calls = Some(d["server_tool_calls"].clone());
+        }
+        if let Some(items) = d["annotations"].as_array() {
+            if let Some(sink) = &self.sink {
+                for item in items {
+                    sink(ModelDelta::UrlCitation(item));
+                }
+            }
+            self.annotations = Some(d["annotations"].clone());
         }
         if let Some(calls) = d["tool_calls"].as_array() {
             for part in calls {
@@ -204,7 +395,7 @@ impl Decoder {
     fn finish(mut self) -> Result<Value> {
         if !self.stream {
             let v: Value = serde_json::from_slice(&self.bytes).map_err(|_| protocol())?;
-            if self.text.is_none() {
+            if self.sink.is_none() {
                 return Ok(v);
             }
             let choice = &v["choices"][0];
@@ -218,8 +409,35 @@ impl Decoder {
             if message["role"] != "assistant" {
                 return Err(protocol());
             }
-            if let (Some(s), Some(text)) = (message["content"].as_str(), &self.text) {
-                text(s);
+            if let Some(sink) = &self.sink {
+                for step in message["server_tool_calls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(s) = step["reasoning_content"].as_str().filter(|s| !s.is_empty()) {
+                        sink(ModelDelta::Reasoning(s));
+                    }
+                    sink(ModelDelta::ReasoningStepDone);
+                    for call in step["calls"].as_array().into_iter().flatten() {
+                        sink(ModelDelta::WebCall {
+                            call,
+                            finished: true,
+                        });
+                    }
+                }
+                if let Some(part) = message["reasoning_content"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                {
+                    sink(ModelDelta::Reasoning(part));
+                }
+                if let Some(s) = message["content"].as_str() {
+                    sink(ModelDelta::Text(s));
+                }
+                for item in message["annotations"].as_array().into_iter().flatten() {
+                    sink(ModelDelta::UrlCitation(item));
+                }
             }
             return Ok(message.clone());
         }
@@ -229,6 +447,15 @@ impl Decoder {
             return Err(protocol());
         }
         let mut m = json!({"role":"assistant","content":self.content});
+        if let Some(extra) = self.reasoning_content {
+            m["reasoning_content"] = Value::String(extra);
+        }
+        if let Some(calls) = self.server_calls {
+            m["server_tool_calls"] = calls;
+        }
+        if let Some(items) = self.annotations {
+            m["annotations"] = items;
+        }
         if !self.calls.is_empty() {
             let mut calls = vec![];
             for (_, c) in self.calls {
@@ -248,7 +475,11 @@ mod apple;
 #[cfg(target_vendor = "apple")]
 use apple::transport;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-async fn transport(request: HttpRequest, cancel: Cancel, text: Option<TextSink>) -> Result<Value> {
+async fn transport(
+    request: HttpRequest,
+    cancel: Cancel,
+    sink: Option<ModelDeltaSink>,
+) -> Result<Value> {
     use futures_util::io::AsyncReadExt;
     use nyquest_interface::{
         Body, Method, Request,
@@ -293,14 +524,14 @@ async fn transport(request: HttpRequest, cancel: Cancel, text: Option<TextSink>)
     };
     cancel.check()?;
     let mut res = Box::pin(AsyncClient::request(&client, req).await.map_err(network)?);
-    status(res.status())?;
+    status(res.status(), request.page_fetch)?;
     let mut decoder = Decoder::new(
         res.get_header("content-type")
             .map_err(network)?
             .first()
             .map(String::as_str)
             .unwrap_or(""),
-        text,
+        sink,
     );
     let mut buf = [0; 8192];
     loop {
@@ -325,7 +556,11 @@ mod android;
 #[cfg(target_os = "android")]
 use android::transport;
 #[cfg(target_arch = "wasm32")]
-async fn transport(request: HttpRequest, cancel: Cancel, text: Option<TextSink>) -> Result<Value> {
+async fn transport(
+    request: HttpRequest,
+    cancel: Cancel,
+    sink: Option<ModelDeltaSink>,
+) -> Result<Value> {
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
@@ -361,14 +596,14 @@ async fn transport(request: HttpRequest, cancel: Cancel, text: Option<TextSink>)
         .map_err(network)?
         .dyn_into()
         .map_err(network)?;
-    status(resp.status())?;
+    status(resp.status(), request.page_fetch)?;
     let mut decoder = Decoder::new(
         &resp
             .headers()
             .get("Content-Type")
             .map_err(network)?
             .unwrap_or_default(),
-        text,
+        sink,
     );
     let reader: ReadableStreamDefaultReader = resp
         .body()
@@ -403,23 +638,136 @@ async fn transport(request: HttpRequest, cancel: Cancel, text: Option<TextSink>)
 mod tests {
     use super::*;
     #[test]
+    fn page_errors_identify_the_resource_that_failed() {
+        assert_eq!(status(403, true).unwrap_err().code, "page_access_denied");
+        assert_eq!(status(404, true).unwrap_err().code, "page_unavailable");
+        assert_eq!(status(401, true).unwrap_err().code, "authentication");
+        assert_eq!(status(404, false).unwrap_err().code, "model_or_endpoint");
+    }
+    #[test]
+    fn hosted_web_events_preserve_history_and_unicode_citations() {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = events.clone();
+        let mut decoder = Decoder::new(
+            "text/event-stream",
+            Some(Arc::new(move |event| {
+                captured.lock().unwrap().push(match event {
+                    ModelDelta::WebCall {
+                        finished: false, ..
+                    } => "started",
+                    ModelDelta::WebCall {
+                        call,
+                        finished: true,
+                    } => {
+                        assert_eq!(call["action"]["type"], "search");
+                        assert_eq!(call["status"], "completed");
+                        "completed"
+                    }
+                    ModelDelta::UrlCitation(_) => "citation",
+                    ModelDelta::ReasoningStepDone => "step",
+                    ModelDelta::Reasoning(_) => "reasoning",
+                    ModelDelta::Text(_) => "text",
+                });
+            })),
+        );
+        let call = json!({"id":"c","type":"deepseek_web_search","action":{"type":"search","queries":["sample"]},"status":"completed"});
+        let steps = json!([{"index":0,"calls":[call],"reasoning_content":"first"}]);
+        let annotations = json!([{"type":"url_citation","url_citation":{"title":"Source","url":"https://example.org","start_index":0,"end_index":1}}]);
+        for choice in [
+            json!({"delta":{"reasoning_content":"first"}}),
+            json!({"delta":{},"server_tool_event":{"type":"step_reasoning_done","step":0}}),
+            json!({"delta":{},"server_tool_event":{"type":"call_started","call":call}}),
+            json!({"delta":{},"server_tool_event":{"type":"call_completed","call":{"id":"c","status":"completed"}}}),
+            json!({"delta":{"reasoning_content":"last","content":"答"}}),
+            json!({"delta":{"server_tool_calls":steps,"annotations":annotations},"finish_reason":"stop"}),
+        ] {
+            decoder
+                .feed(format!("data: {}\n\n", json!({"choices":[choice]})).as_bytes())
+                .unwrap();
+        }
+        let answer = decoder.finish().unwrap();
+        assert_eq!(answer["reasoning_content"], "last");
+        assert_eq!(answer["server_tool_calls"], steps);
+        assert_eq!(answer["annotations"], annotations);
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                "reasoning",
+                "step",
+                "started",
+                "completed",
+                "reasoning",
+                "text",
+                "citation"
+            ]
+        );
+    }
+
+    #[test]
+    fn json_chat_emits_provider_reasoning_before_reply_and_skips_absent_fields() {
+        for part in [Some("sample field"), Some(""), None] {
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let collected = events.clone();
+            let mut decoder = Decoder::new(
+                "application/json",
+                Some(Arc::new(move |delta| {
+                    let (kind, s) = match delta {
+                        ModelDelta::Text(s) => ("reply", s),
+                        ModelDelta::Reasoning(s) => ("reasoning", s),
+                        _ => panic!("unexpected provider metadata"),
+                    };
+                    collected.lock().unwrap().push((kind, s.to_owned()));
+                })),
+            );
+            let mut message = json!({"role":"assistant","content":"answer"});
+            if let Some(part) = part {
+                message["reasoning_content"] = json!(part);
+            }
+            decoder
+                .feed(
+                    json!({"choices":[{"message":message,"finish_reason":"stop"}]})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap();
+            assert_eq!(decoder.finish().unwrap(), message);
+            let mut expected = Vec::new();
+            if let Some(part) = part.filter(|s| !s.is_empty()) {
+                expected.push(("reasoning", part.to_owned()));
+            }
+            expected.push(("reply", "answer".to_owned()));
+            assert_eq!(*events.lock().unwrap(), expected);
+        }
+    }
+    #[test]
     fn streaming_frames_can_split_utf8_and_interleave_tool_calls() {
-        let text = Arc::new(std::sync::Mutex::new(String::new()));
+        let text = Arc::new(std::sync::Mutex::new(Vec::new()));
         let target = text.clone();
         let mut d = Decoder::new(
             "text/event-stream",
-            Some(Arc::new(move |s| target.lock().unwrap().push_str(s))),
+            Some(Arc::new(move |delta| {
+                let part = match delta {
+                    ModelDelta::Text(s) => ("text", s.to_owned()),
+                    ModelDelta::Reasoning(s) => ("reasoning", s.to_owned()),
+                    _ => panic!("unexpected provider metadata"),
+                };
+                target.lock().unwrap().push(part);
+            })),
         );
-        let a = json!({"choices":[{"delta":{"content":"好","tool_calls":[{"index":1,"id":"b","function":{"name":"second","arguments":"{"}},{"index":0,"id":"a","function":{"name":"exec_","arguments":"{}"}}]}}]});
+        let a = json!({"choices":[{"delta":{"reasoning_content":"test-opaque","content":"好","tool_calls":[{"index":1,"id":"b","function":{"name":"second","arguments":"{"}},{"index":0,"id":"a","function":{"name":"exec_","arguments":"{}"}}]}}]});
         let b = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"cli"}},{"index":1,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]});
         let stream = format!(": comment\r\ndata: {a}\r\n\r\ndata: {b}\n\ndata: [DONE]\n\n");
         for byte in stream.as_bytes() {
             d.feed(&[*byte]).unwrap()
         }
         let m = d.finish().unwrap();
+        assert_eq!(m["reasoning_content"], "test-opaque");
         assert_eq!(m["tool_calls"][0]["function"]["name"], "exec_cli");
         assert_eq!(m["tool_calls"][1]["function"]["arguments"], "{}");
-        assert_eq!(*text.lock().unwrap(), "好");
+        assert_eq!(
+            *text.lock().unwrap(),
+            [("reasoning", "test-opaque".into()), ("text", "好".into())]
+        );
         let mut d = Decoder::new("text/event-stream", Some(Arc::new(|_| {})));
         d.feed(format!("data: {a}\n\n").as_bytes()).unwrap();
         assert!(d.finish().is_err());

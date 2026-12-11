@@ -6,7 +6,7 @@ name = { "zh-Hans" = "应用助手", "en" = "Assistant" }
 
 [languages]
 supported = ["zh-Hans", "en"]
-default = "en"
+default = "zh-Hans"
 
 [protocol]
 package = "assistant-protocol"
@@ -22,10 +22,13 @@ sources = ["assistant-ui/src/lib.rs"]
 root = "app"
 
 [agent]
-base_url = "https://api.openai.com/v1"
+base_url = "https://api.deepseek.com"
+model = "deepseek-flash"
+step_timeout_ms = 120000
 
 [targets.macos]
 platform = "macos"
+channels = ["ipc"]
 agent = true
 javascript = true
 

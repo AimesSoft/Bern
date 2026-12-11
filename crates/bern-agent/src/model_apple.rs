@@ -21,6 +21,7 @@ enum Frame {
     End,
 }
 struct Stream {
+    page_fetch: bool,
     events: mpsc::UnboundedSender<Result<Frame>>,
     received: AtomicUsize,
 }
@@ -67,7 +68,7 @@ define_class!(
                 .downcast_ref::<NSHTTPURLResponse>()
                 .ok_or_else(network)
                 .and_then(|response| {
-                    status(response.statusCode() as u16)?;
+                    status(response.statusCode() as u16, self.ivars().page_fetch)?;
                     let mime = response
                         .MIMEType()
                         .map(|value| value.to_string())
@@ -115,7 +116,7 @@ impl Drop for Session {
 pub(super) async fn transport(
     request: HttpRequest,
     cancel: Cancel,
-    text: Option<TextSink>,
+    sink: Option<ModelDeltaSink>,
 ) -> Result<Value> {
     cancel.check()?;
     let url = NSURL::URLWithString(&NSString::from_str(&request.url)).ok_or_else(network)?;
@@ -132,6 +133,7 @@ pub(super) async fn transport(
     }
     let (events, mut incoming) = mpsc::unbounded();
     let ivars = Stream {
+        page_fetch: request.page_fetch,
         events,
         received: AtomicUsize::new(0),
     };
@@ -152,7 +154,7 @@ pub(super) async fn transport(
     let Some(Frame::Headers(mime)) = incoming.next().await.transpose()? else {
         return Err(protocol());
     };
-    let mut decoder = Decoder::new(&mime, text);
+    let mut decoder = Decoder::new(&mime, sink);
     while let Some(frame) = incoming.next().await {
         cancel.check()?;
         match frame? {

@@ -614,6 +614,90 @@ fn run_in(agent: &Agent, session: &Session, input: &str) -> Vec<Event> {
     }
 }
 #[test]
+fn provider_web_tools_respect_endpoint_and_replay_signed_calls() {
+    let history = json!([{"index":0, "calls":[{
+        "id":"web", "type":"deepseek_read_url", "signature":"sample-signature",
+        "action":{"type":"read_link","url":"https://example.org"}, "status":"completed"
+    }]}]);
+    for (opt_in, endpoint, model_id, expected) in [
+        (true, "https://api.deepseek.com/v1", "deepseek-flash", true),
+        (false, "https://api.deepseek.com", "deepseek-flash", false),
+        (true, "https://model.test/v1", "deepseek-flash", false),
+        (true, "https://api.deepseek.com", "other", false),
+    ] {
+        let mut reply = final_text();
+        if expected {
+            reply["server_tool_calls"] = history.clone();
+        }
+        let (agent, model, _, _) = fixture(vec![reply, final_text()], 2, 1000);
+        agent
+            .settings
+            .save(&Draft {
+                base_url: endpoint.into(),
+                model: model_id.into(),
+                key: KeyChange::Clear,
+            })
+            .unwrap();
+        let agent = if opt_in {
+            agent.with_provider_web_tools()
+        } else {
+            agent
+        };
+        let session = Session::default();
+        run_in(&agent, &session, "Find a public reference");
+        let restored = Session::restore(session.snapshot().unwrap());
+        run_in(&agent, &restored, "Continue");
+        let requests = model.requests.lock().unwrap();
+        let tools = requests[0]["tools"].as_array().unwrap();
+        for kind in ["deepseek_web_search", "deepseek_read_url"] {
+            assert_eq!(tools.iter().any(|t| t["type"] == kind), expected);
+        }
+        assert!(tools.iter().any(|t| t["function"]["name"] == "exec_cli"));
+        if expected {
+            assert!(
+                requests[1]["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m.get("server_tool_calls") == Some(&history))
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_deepseek_lookup_checks_approval_and_endpoint_before_network() {
+    let lookup = tool("search_web", json!({"query":"recent releases"}));
+    for (endpoint, official) in [
+        ("https://api.deepseek.com/v1", true),
+        ("https://model.test/v1", false),
+    ] {
+        let (agent, model, _, _) = fixture(vec![lookup.clone(), final_text()], 2, 1000);
+        agent
+            .settings
+            .save(&Draft {
+                base_url: endpoint.into(),
+                model: "deepseek-flash".into(),
+                key: KeyChange::Clear,
+            })
+            .unwrap();
+        let events = drive(&agent.with_deepseek_web_api(), false);
+        let requests = model.requests.lock().unwrap();
+        let tools = requests[0]["tools"].as_array().unwrap();
+        for name in ["search_web", "read_web_page"] {
+            assert_eq!(
+                tools.iter().any(|t| t["function"]["name"] == name),
+                official
+            );
+        }
+        assert!(!tools.iter().any(|t| t["type"] == "deepseek_web_search"));
+        let asked = events.iter().any(|e| matches!(e, Event::AwaitingApproval { action:Action::WebSearch { source, .. }, .. } if source == "DeepSeek"));
+        assert_eq!(asked, official);
+        assert!(last_output(&requests[1])["error"].is_object());
+    }
+}
+
+#[test]
 fn host_and_model_plans_survive_followups_and_restore() {
     let (agent, model, _, _) = fixture(
         vec![

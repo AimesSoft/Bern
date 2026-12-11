@@ -8567,6 +8567,32 @@ private enum BernSymbolFillCache {
     }
 }
 
+/// Button styles propagate through the environment. Apply the trigger's
+/// style before attaching the presenter, so the panel inherits its own context.
+enum BernPopoverTriggerStyle: ViewModifier {
+    case toolbar
+    case button(BernButtonLook, height: CGFloat?)
+    case circle(diameter: CGFloat, plain: Bool)
+    case capsule(height: CGFloat, prominent: Bool)
+
+    @ViewBuilder func body(content: Content) -> some View {
+        switch self {
+        case .toolbar:
+            content
+        case let .button(look, height):
+            if let height {
+                content.bernButtonLook(look).frame(height: height)
+            } else {
+                content.bernButtonLook(look)
+            }
+        case let .circle(diameter, plain):
+            content.bernCircleControl(diameter: diameter, prominent: false, plain: plain)
+        case let .capsule(height, prominent):
+            content.bernCapsuleControl(height: height, prominent: prominent)
+        }
+    }
+}
+
 /// A button that shows its content in a popover, such as a volume slider.
 /// The content exists while the popover shows. `presented`, when given,
 /// opens and closes it and follows it; external entries open it with
@@ -8581,6 +8607,7 @@ struct BernPopoverButton<Content: View>: View {
     /// The icon's size in points, as an `IconButton`'s `font_size`.
     var iconSize: CGFloat? = nil
     var placement: String? = nil
+    let triggerStyle: BernPopoverTriggerStyle
     @ViewBuilder let content: () -> Content
     @Environment(\.colorScheme) private var scheme
     @Environment(\.bernWindowScheme) private var windowScheme
@@ -8620,6 +8647,7 @@ struct BernPopoverButton<Content: View>: View {
             .frame(minWidth: groupHeight, minHeight: groupHeight)
             .animation(.snappy(duration: 0.18), value: isOpen)
         }
+        .modifier(triggerStyle)
         .bernDefaultTooltip(label)
         .bernPopover(
             isPresented: showing,

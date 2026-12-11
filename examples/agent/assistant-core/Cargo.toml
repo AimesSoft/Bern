@@ -8,8 +8,9 @@ rust-version.workspace = true
 publish = false
 
 [features]
-bern-agent = ["bern/agent"]
+bern-agent = ["bern/agent", "dep:pulldown-cmark"]
 
 [dependencies]
 bern.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 assistant-protocol = { path = "../assistant-protocol" }

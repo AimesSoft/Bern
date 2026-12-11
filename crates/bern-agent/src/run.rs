@@ -156,22 +156,73 @@ fn default_policy(action: &Action) -> Decision {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    PlanChanged { plan: Plan },
-    SubtaskStarted { goal: String },
-    SubtaskFinished { goal: String, ok: bool },
-    ContextCompacted { messages: usize },
-    SkillRemembered { id: String },
-    SkillLearningSkipped { error: Error },
-    Thinking { step: u16 },
-    TextDelta { text: String },
-    ToolStarted { name: String },
-    ToolFinished { name: String, ok: bool },
-    PluginInstallRequested { id: String },
-    AwaitingApproval { id: u64, action: Action },
+    PlanChanged {
+        plan: Plan,
+    },
+    SubtaskStarted {
+        goal: String,
+    },
+    SubtaskFinished {
+        goal: String,
+        ok: bool,
+    },
+    ContextCompacted {
+        messages: usize,
+    },
+    SkillRemembered {
+        id: String,
+    },
+    SkillLearningSkipped {
+        error: Error,
+    },
+    Thinking {
+        step: u16,
+    },
+    ReasoningStepDone,
+    WebToolProgress {
+        id: String,
+        action: String,
+        detail: String,
+        status: String,
+    },
+    WebSource {
+        title: String,
+        url: String,
+    },
+    UrlCitation {
+        title: String,
+        url: String,
+        start_index: u64,
+        end_index: u64,
+    },
+    ReasoningDelta {
+        text: String,
+    },
+    TextDelta {
+        text: String,
+    },
+    ToolStarted {
+        name: String,
+    },
+    ToolFinished {
+        name: String,
+        ok: bool,
+    },
+    PluginInstallRequested {
+        id: String,
+    },
+    AwaitingApproval {
+        id: u64,
+        action: Action,
+    },
     PluginsChanged,
-    Completed { text: String },
+    Completed {
+        text: String,
+    },
     Cancelled,
-    Failed { error: Error },
+    Failed {
+        error: Error,
+    },
 }
 type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 struct RunState {
@@ -199,6 +250,13 @@ impl RunHandle {
         (self.0.sink)(event)
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProviderWeb {
+    Off,
+    Hosted,
+    Direct,
+}
+
 #[derive(Clone)]
 pub struct Agent {
     pub settings: Arc<Settings>,
@@ -208,6 +266,7 @@ pub struct Agent {
     policy: Arc<CliPolicy>,
     auth: Arc<dyn Authorizer>,
     search: Option<Arc<dyn SearchProvider>>,
+    provider_web_tools: ProviderWeb,
     skills: Option<Arc<Skills>>,
     history_bytes: usize,
     #[cfg(feature = "javascript")]
@@ -236,6 +295,7 @@ impl Agent {
             policy: Arc::new(CliPolicy::allow_all()),
             auth: Arc::new(default_policy),
             search: None,
+            provider_web_tools: ProviderWeb::Off,
             skills: None,
             history_bytes: 65536,
             #[cfg(feature = "javascript")]
@@ -250,6 +310,19 @@ impl Agent {
     #[cfg(feature = "javascript")]
     pub fn with_plugins(mut self, plugins: Arc<Plugins>) -> Self {
         self.plugins = Some(plugins);
+        self
+    }
+    /// Allow the model provider to perform its own web searches and URL reads
+    /// during a conversation, using the active account. Only supported endpoints
+    /// receive provider-specific tool declarations.
+    pub fn with_provider_web_tools(mut self) -> Self {
+        self.provider_web_tools = ProviderWeb::Hosted;
+        self
+    }
+    /// Expose the official DeepSeek Search and Fetch APIs to the model as ordinary functions.
+    /// Each request uses the configured official account and passes through WebSearch authorization.
+    pub fn with_deepseek_web_api(mut self) -> Self {
+        self.provider_web_tools = ProviderWeb::Direct;
         self
     }
     pub fn with_web_search(mut self, provider: Arc<dyn SearchProvider>) -> Self {

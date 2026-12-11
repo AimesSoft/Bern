@@ -569,41 +569,48 @@ impl Generator<'_> {
             .keyword("placement")
             .map(|where_| format!(", placement: {}", string(where_)))
             .unwrap_or_default();
+        let height = self.length(element, "height");
+        let capsule = element.keyword("shape") == Some("capsule");
+        let prominence = element.keyword("prominence");
+        let trigger = if ctx.toolbar {
+            ".toolbar".into()
+        } else if element.icon("icon").is_some() && (capsule || height.is_some()) {
+            format!(
+                ".circle(diameter: {}, plain: {})",
+                height.as_deref().unwrap_or("32.0"),
+                prominence == Some("plain")
+            )
+        } else if capsule {
+            format!(
+                ".capsule(height: {}, prominent: {})",
+                height.as_deref().unwrap_or("32.0"),
+                prominence == Some("prominent")
+            )
+        } else {
+            let look = match prominence {
+                Some("plain") => "flat",
+                _ if element.icon("icon").is_some() => "icon",
+                _ => "secondary",
+            };
+            format!(
+                ".button(.{look}, height: {})",
+                height.as_deref().unwrap_or("nil")
+            )
+        };
         out.open(format!(
-            "BernPopoverButton(label: {label}, systemImage: {icon}, presented: {presented}, target: {}, windowTheme: {window_theme}, style: {style}{icon_size}{placement}) {{",
+            "BernPopoverButton(label: {label}, systemImage: {icon}, presented: {presented}, target: {}, windowTheme: {window_theme}, style: {style}{icon_size}{placement}, triggerStyle: {trigger}) {{",
             self.target(element, ctx)
         ));
-        self.nodes(out, &element.children, ctx);
+        self.nodes(
+            out,
+            &element.children,
+            &Ctx {
+                toolbar: false,
+                shared: false,
+                ..ctx.clone()
+            },
+        );
         out.close("}");
-        if !ctx.toolbar {
-            let height = self.length(element, "height");
-            if element.icon("icon").is_some()
-                && (element.keyword("shape") == Some("capsule") || height.is_some())
-            {
-                let diameter = height.unwrap_or_else(|| "32.0".into());
-                if element.keyword("prominence") == Some("plain") {
-                    out.line(format!(
-                        ".bernCircleControl(diameter: {diameter}, prominent: false, plain: true)"
-                    ));
-                } else {
-                    out.line(format!(
-                        ".bernCircleControl(diameter: {diameter}, prominent: false)"
-                    ));
-                }
-            } else if element.keyword("shape") == Some("capsule") {
-                self.capsule_control(out, element, None);
-            } else {
-                // `plain` draws no background, as a plain `IconButton` beside it.
-                out.line(match element.keyword("prominence") {
-                    Some("plain") => ".bernButtonLook(.flat)",
-                    _ if element.icon("icon").is_some() => ".bernButtonLook(.icon)",
-                    _ => ".bernButtonLook(.secondary)",
-                });
-                if let Some(height) = height {
-                    out.line(format!(".frame(height: {height})"));
-                }
-            }
-        }
         if let Some(line) = self.shortcut_line(element, None) {
             out.line(line);
         }

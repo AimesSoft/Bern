@@ -117,3 +117,19 @@ impl SearchProvider for SearchService {
         )
     }
 }
+
+/// Validate the address submitted to the provider's fetch API or displayed as a source.
+pub(crate) fn public_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+}
