@@ -41,7 +41,7 @@ let run = agent.start("Read the current application state", on_event);
 
 `KeyChange::Replace(value)` 写入密钥，`Clear` 可配置免鉴权服务。改动 API 地址时需要明确选择密钥。读取接口返回 `has_key` 和 `persistent_secrets`。Web 和 tvOS 将输入的密钥保留在当前会话，其他受支持的原生宿主使用 Bern 的应用凭据存储。iOS 和 watchOS 模拟器构建会写入本应用的钥匙串标识。
 
-把事件转交给 UI 事件循环。`TextDelta` 包含回复片段，`AwaitingApproval` 携带具体动作和请求 ID。用户选择后调用 `run.respond(id, approved)`，中断时调用 `run.cancel()`。已分发的写命令可能继续完成。每次任务只产生一个最终事件，取值为 `Completed`、`Cancelled` 或 `Failed`。
+把事件转交给 UI 事件循环。服务商通过 `reasoning_content` 返回的思考内容按片段触发 `ReasoningDelta { text }`，正文触发 `TextDelta`。示例在每个模型步骤收到首个非空思考片段时展开「思考过程」，用户可随时折叠。后台请求和子任务的片段不会显示在主对话里。`AwaitingApproval` 携带具体动作和请求 ID。用户选择后调用 `run.respond(id, approved)`，中断时调用 `run.cancel()`。已分发的写命令可能继续完成。每次任务只产生一个最终事件，取值为 `Completed`、`Cancelled` 或 `Failed`。
 
 ## 命令与插件
 
@@ -57,7 +57,9 @@ export async function run(args) {
 
 校验时在独立 QuickJS-NG 上下文装载候选模块，并关闭命令访问。确认并持久化成功后发布新版本，发出 `PluginsChanged`。模型在下一轮即可使用 `run_js_plugin`，应用可用 `agent.list_plugins()?` 读取清单、版本及启用状态，调用 `agent.run_plugin(id, args, on_event)`。运行中支持列出、禁用、启用、覆盖和卸载。新任务会从私有存储恢复已开启的模块。Web 在独立 Worker 中运行编译为 WebAssembly 的 QuickJS-NG，脚本只能使用受控的应用命令和语言内置能力。浏览器通过应用存储命名空间及安全来源下的 Web Locks 写入。tvOS 可能回收缓存中的应用数据。
 
-执行 `bern run --manifest examples/agent/Bern.toml --target macos` 运行[示例](../../../examples/agent/Bern.toml)，也可选择 `web_app`。示例授权助手读取应用状态和命令说明。
+执行 `bern run --manifest examples/agent/Bern.toml --target macos` 运行[示例](../../../examples/agent/Bern.toml)，也可选择 `web_app`。控制台流式显示回复和工具活动。可以搜索示例片库、分批扫描样例文件，或添加和查询本次运行的备忘。写入备忘时会请求确认。在 API 设置中选择兼容的模型并保存密钥。对于工具调用时要求回传推理字段的服务，传输层会在绑定的会话中保留该字段，界面将其与回复正文分开显示，摘要请求会省略它。
+
+示例按 Markdown 排版流式回复，支持标题、列表、引用、代码块和表格。使用 DeepSeek 官方地址时，示例通过 `with_deepseek_web_api()` 将 `search_web` 和 `read_web_page` 与应用命令一起提供给模型。两者用已保存的账号调用 DeepSeek 的 Search 和 Fetch 接口。宿主通过 `WebToolProgress` 接收执行进度，通过 `WebSource` 接收查到的网页。示例允许这两类查询，并渲染回复中引用的链接。成功的搜索和抓取请求由 DeepSeek 单独计费，详见[网页搜索与抓取定价](https://api-docs.deepseek.com/zh-cn/guides/search/)。使用 `deepseek-flash` 构建聊天机器人时，也可选用 `with_provider_web_tools()`，由服务端安排搜索并通过 `UrlCitation` 返回按 Unicode 码点计数的引用范围。
 
 ## 会话、计划与子任务
 

@@ -1,61 +1,46 @@
-use assistant_protocol::assistant::{self, State};
-use bern::{
-    CommandError,
-    agent::{self, Draft, Event, KeyChange, RunHandle},
-};
-use std::sync::mpsc;
-enum Operation {
-    Chat(RunHandle),
-    Test(agent::Cancel),
-}
-pub struct AssistantEngine {
-    state: State,
+use super::*;
+use bern::agent::{self, Action, Decision, Draft, Event, KeyChange};
+#[derive(Default)]
+pub(super) struct Chat {
     session: agent::Session,
-    run: Option<Operation>,
-    events: mpsc::Sender<Event>,
-    incoming: mpsc::Receiver<Event>,
+    run: Option<agent::RunHandle>,
+    test: Option<agent::Cancel>,
+    approval_id: Option<u64>,
+    reply_id: Option<i64>,
+    reasoning_id: Option<i64>,
+    pub(super) dirty_markdown: std::collections::BTreeSet<usize>,
+    web_calls: std::collections::BTreeMap<String, usize>,
+    cited: std::collections::BTreeSet<String>,
 }
-impl Default for AssistantEngine {
-    fn default() -> Self {
-        let (events, incoming) = mpsc::channel();
-        let mut engine = Self {
-            state: State {
-                endpoint: String::new(),
-                model: String::new(),
-                has_key: false,
-                reply: String::new(),
-                busy: false,
-            },
-            session: agent::Session::default(),
-            run: None,
-            events,
-            incoming,
-        };
-        engine.wake_settings();
-        engine
-    }
-}
+
 fn error(e: agent::Error) -> CommandError {
     CommandError::new(e.code, e.message)
 }
 impl AssistantEngine {
+    pub(super) fn refresh_profile(&mut self) {
+        if let Ok(view) = agent::settings().load() {
+            self.state.endpoint = view.base_url;
+            self.state.model = view.model;
+            self.state.has_key = view.has_key;
+        }
+    }
     fn draft(&self, endpoint: String, model: String, key: String) -> Result<Draft, CommandError> {
         let current = agent::settings().load().map_err(error)?;
-        let endpoint = if endpoint.is_empty() {
-            current.base_url.clone()
+        let endpoint = if endpoint.trim().is_empty() {
+            current.base_url
         } else {
             endpoint
         };
         let key = if !key.is_empty() {
             KeyChange::Replace(key)
-        } else if !current.has_key {
-            KeyChange::Clear
-        } else {
+        } else if current.has_key {
             KeyChange::Keep
+        } else {
+            KeyChange::Clear
         };
         Ok(Draft {
             base_url: endpoint,
-            model: if model.is_empty() {
+            model: if model.trim().is_empty() {
                 current.model
             } else {
                 model
@@ -63,138 +48,298 @@ impl AssistantEngine {
             key,
         })
     }
-    fn sink(&self) -> impl Fn(Event) + Send + Sync + 'static {
-        let tx = self.events.clone();
-        let wake = bern::wake::waker();
-        move |e| {
-            let _ = tx.send(e);
-            if let Some(w) = &wake {
-                w.wake();
-            }
+    pub(super) fn save_settings(
+        &mut self,
+        endpoint: String,
+        model: String,
+        key: String,
+    ) -> Result<(), CommandError> {
+        let draft = self.draft(endpoint, model, key)?;
+        let previous = self.state.endpoint.clone();
+        agent::settings().save(&draft).map_err(error)?;
+        self.refresh_profile();
+        if self.state.endpoint != previous {
+            self.chat.session = agent::Session::default();
+            self.state.lines.clear();
+            self.state.empty = true;
         }
-    }
-}
-impl assistant::Commands for AssistantEngine {
-    fn save(&mut self, endpoint: String, model: String, key: String) -> Result<(), CommandError> {
-        let d = self.draft(endpoint, model, key)?;
-        let settings = agent::settings();
-        let previous = settings.load().map_err(error)?.base_url;
-        settings.save(&d).map_err(error)?;
-        if previous != settings.load().map_err(error)?.base_url {
-            self.session = agent::Session::default();
-        }
-        self.state.reply = "Saved".into();
-        self.wake_settings();
+        self.state.saved += 1;
+        self.state.notice = "配置已保存".into();
         Ok(())
     }
-    fn test(&mut self, endpoint: String, model: String, key: String) -> Result<(), CommandError> {
-        if self.state.busy {
-            return Err(CommandError::new("busy", "Another operation is running"));
-        }
-        let d = self.draft(endpoint, model, key)?;
-        let settings = agent::settings();
+    pub(super) fn test_settings(
+        &mut self,
+        endpoint: String,
+        model: String,
+        key: String,
+    ) -> Result<(), CommandError> {
+        let draft = self.draft(endpoint, model, key)?;
         let sink = self.sink();
         self.state.busy = true;
-        let test = settings.test_draft(d, move |result| {
-            sink(match result {
+        self.state.notice = "正在测试连接…".into();
+        self.chat.test = Some(agent::settings().test_draft(draft, move |result| {
+            sink(Update::Agent(match result {
                 Ok(()) => Event::Completed {
-                    text: "Connected".into(),
+                    text: "连接成功".into(),
                 },
-                Err(error) if error.code == "cancelled" => Event::Cancelled,
+                Err(e) if e.code == "cancelled" => Event::Cancelled,
                 Err(error) => Event::Failed { error },
-            })
-        });
-        self.run = Some(Operation::Test(test));
+            }))
+        }));
         Ok(())
     }
-    fn clear_key(&mut self) -> Result<(), CommandError> {
-        let settings = agent::settings();
-        let v = settings.load().map_err(error)?;
-        settings
+    pub(super) fn delete_key(&mut self) -> Result<(), CommandError> {
+        agent::settings()
             .save(&Draft {
-                base_url: v.base_url,
-                model: v.model,
+                base_url: self.state.endpoint.clone(),
+                model: self.state.model.clone(),
                 key: KeyChange::Clear,
             })
             .map_err(error)?;
-        self.wake_settings();
+        self.refresh_profile();
+        self.state.saved += 1;
+        self.state.notice = "已清除密钥".into();
         Ok(())
     }
-    fn ask(&mut self, prompt: String) -> Result<(), CommandError> {
-        if self.state.busy {
-            return Err(CommandError::new("busy", "Another operation is running"));
+    pub(super) fn start_chat(&mut self, prompt: String) -> Result<(), CommandError> {
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            return Ok(());
         }
         let agent = agent::current()
             .map_err(error)?
-            .with_web_search(std::sync::Arc::new(
-                agent::SearchService::wikipedia("en").map_err(error)?,
-            ))
+            .with_deepseek_web_api()
             .with_permissions(
-                agent::CliPolicy::allow_only(["help", "state"]).allow_state_only(["busy"]),
-                |a: &agent::Action| match a {
-                    agent::Action::Command {
+                agent::CliPolicy::allow_only([
+                    "help",
+                    "assistant.find_titles",
+                    "assistant.begin_scan",
+                    "assistant.scan_results",
+                    "assistant.list_notes",
+                    "assistant.add_note",
+                ]),
+                |action: &Action| match action {
+                    Action::WebSearch { source, .. } if source == "DeepSeek" => Decision::Allow,
+                    Action::Command { target, .. } if target == "assistant.add_note" => {
+                        Decision::Ask
+                    }
+                    Action::Command {
                         read_only: true, ..
-                    } => agent::Decision::Allow,
-                    agent::Action::WebSearch { .. } => agent::Decision::Allow,
-                    _ => agent::Decision::Deny,
+                    } => Decision::Allow,
+                    Action::Command { target, .. } if target == "assistant.begin_scan" => {
+                        Decision::Allow
+                    }
+                    _ => Decision::Deny,
                 },
             );
-        self.state.reply.clear();
+        self.state.notice.clear();
+        self.state.sent += 1;
         self.state.busy = true;
-        self.run = Some(Operation::Chat(agent.start_in(
-            self.session.clone(),
-            prompt,
-            self.sink(),
-        )));
+        self.state.chatting = true;
+        self.line(LineKind::User, "", prompt);
+        self.chat.reply_id = None;
+        self.chat.reasoning_id = None;
+        let sink = self.sink();
+        self.chat.run = Some(agent.start_in(self.chat.session.clone(), prompt, move |e| {
+            sink(Update::Agent(e))
+        }));
         Ok(())
     }
-    fn cancel(&mut self) -> Result<(), CommandError> {
-        if let Some(r) = &self.run {
-            match r {
-                Operation::Chat(r) => r.cancel(),
-                Operation::Test(t) => t.cancel(),
+    pub(super) fn stop_chat(&mut self) {
+        if let Some(h) = &self.chat.run {
+            h.cancel();
+        }
+        if let Some(h) = &self.chat.test {
+            h.cancel();
+        }
+    }
+    pub(super) fn respond(&mut self, allow: bool) -> Result<(), CommandError> {
+        let ok = self
+            .chat
+            .approval_id
+            .take()
+            .zip(self.chat.run.as_ref())
+            .is_some_and(|(id, r)| r.respond(id, allow));
+        self.state.approval = false;
+        self.state.approval_text.clear();
+        if ok {
+            Ok(())
+        } else {
+            Err(CommandError::new("approval_expired", "请求已结束"))
+        }
+    }
+    fn finish(&mut self) {
+        self.state.busy = false;
+        self.state.chatting = false;
+        self.state.approval = false;
+        self.state.approval_text.clear();
+        self.chat.run = None;
+        self.chat.test = None;
+        self.chat.approval_id = None;
+        self.chat.reply_id = None;
+        self.chat.reasoning_id = None;
+    }
+    fn append_delta(&mut self, id: Option<i64>, kind: LineKind, text: String) -> Option<i64> {
+        if text.is_empty() {
+            return id;
+        }
+        self.state.notice.clear();
+        if let Some(index) = id.and_then(|id| self.state.lines.iter().rposition(|r| r.id == id)) {
+            let row = &mut self.state.lines[index];
+            row.text.push_str(&text);
+            self.chat.dirty_markdown.insert(index);
+            if !matches!(kind, LineKind::Reasoning) || row.expanded {
+                self.state.scroll_tick += 1;
             }
-        }
-        Ok(())
-    }
-}
-impl AssistantEngine {
-    fn wake_settings(&mut self) {
-        if let Ok(s) = agent::settings().load() {
-            self.state.endpoint = s.base_url;
-            self.state.model = s.model;
-            self.state.has_key = s.has_key
+            id
+        } else {
+            self.chat.dirty_markdown.insert(self.state.lines.len());
+            Some(self.line(kind, "", text))
         }
     }
-}
-impl assistant::Engine for AssistantEngine {
-    fn state(&self) -> &State {
-        &self.state
-    }
-    fn wake(&mut self) {
-        if self.state.endpoint.is_empty() {
-            self.wake_settings()
-        }
-        while let Ok(e) = self.incoming.try_recv() {
-            match e {
-                Event::TextDelta { text } => self.state.reply.push_str(&text),
-                Event::Completed { text } => {
-                    self.state.reply = text;
-                    self.state.busy = false;
-                    self.run = None;
-                }
-                Event::Failed { error } => {
-                    self.state.reply = error.to_string();
-                    self.state.busy = false;
-                    self.run = None;
-                }
-                Event::Cancelled => {
-                    self.state.reply = "Cancelled".into();
-                    self.state.busy = false;
-                    self.run = None;
-                }
-                _ => {}
+
+    pub(super) fn handle(&mut self, e: Event) {
+        match e {
+            Event::Thinking { .. } => {
+                self.chat.web_calls.clear();
+                self.chat.cited.clear();
+                self.chat.reply_id = None;
+                self.chat.reasoning_id = None;
+                self.state.notice = "思考中…".into();
             }
+            Event::ReasoningStepDone => self.chat.reasoning_id = None,
+            Event::WebToolProgress {
+                id,
+                action,
+                detail,
+                status,
+            } => {
+                let name = match action.as_str() {
+                    "search" => "联网搜索",
+                    "find_in_page" => "页内查找",
+                    _ => "阅读网页",
+                };
+                let title = match status.as_str() {
+                    "failed" => format!("{name}失败"),
+                    "running" => format!("{name}中…"),
+                    _ => name.into(),
+                };
+                if let Some(&index) = self.chat.web_calls.get(&id) {
+                    let row = &mut self.state.lines[index];
+                    row.title = title;
+                    if !detail.is_empty() {
+                        row.text = detail;
+                    }
+                } else {
+                    self.chat.web_calls.insert(id, self.state.lines.len());
+                    self.line(LineKind::Tool, title, detail);
+                }
+                self.state.notice.clear();
+            }
+            Event::WebSource { title, url } | Event::UrlCitation { title, url, .. } => {
+                if self.chat.cited.insert(url.clone()) {
+                    self.line(LineKind::Source, "来源", markdown::link(&title, &url));
+                }
+            }
+            Event::ReasoningDelta { text } => {
+                self.chat.reasoning_id =
+                    self.append_delta(self.chat.reasoning_id, LineKind::Reasoning, text);
+            }
+            Event::TextDelta { text } => {
+                self.chat.reply_id =
+                    self.append_delta(self.chat.reply_id, LineKind::Assistant, text);
+            }
+            Event::ToolStarted { name } => {
+                self.state.notice = format!("执行 {name}…");
+            }
+            Event::ToolFinished { name, ok } => {
+                self.state.approval = false;
+                self.chat.approval_id = None;
+                if !ok {
+                    self.line(LineKind::Error, name, "工具调用失败");
+                }
+            }
+            Event::PlanChanged { plan } => {
+                self.line(
+                    LineKind::Status,
+                    "计划",
+                    plan.steps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| format!("{} {s}", if i < plan.completed { "✓" } else { "·" }))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+            }
+            Event::SubtaskStarted { goal } => {
+                self.line(LineKind::Tool, "delegate_task", goal);
+            }
+            Event::SubtaskFinished { goal, ok } => {
+                self.line(
+                    LineKind::Status,
+                    if ok {
+                        "子任务完成"
+                    } else {
+                        "子任务结束"
+                    },
+                    goal,
+                );
+            }
+            Event::ContextCompacted { messages } => {
+                self.line(LineKind::Status, "上下文摘要", format!("{messages} 条消息"));
+            }
+            Event::AwaitingApproval {
+                id,
+                action: Action::Command { target, params, .. },
+            } => {
+                self.chat.approval_id = Some(id);
+                self.state.approval = true;
+                self.state.approval_text = format!("{target}\n{params}");
+                self.state.notice = "等待确认".into();
+            }
+            Event::Completed { text } => {
+                if self.chat.test.is_some() {
+                    self.state.notice = text;
+                } else {
+                    if let Some(index) = self
+                        .chat
+                        .reply_id
+                        .and_then(|id| self.state.lines.iter().rposition(|r| r.id == id))
+                    {
+                        if self.state.lines[index].text != text {
+                            self.state.lines[index].text = text;
+                            self.chat.dirty_markdown.insert(index);
+                        }
+                    } else if !text.is_empty() {
+                        self.chat.dirty_markdown.insert(self.state.lines.len());
+                        self.line(LineKind::Assistant, "", text);
+                    }
+                    self.state.notice.clear();
+                }
+                self.finish();
+            }
+            Event::Failed { error } => {
+                let msg = match error.code.as_str() {
+                    "authentication" => "API 鉴权失败，请在 API 设置中检查密钥。".into(),
+                    "model_or_endpoint" | "settings_required" => {
+                        "请在 API 设置中检查模型和地址。".into()
+                    }
+                    _ => error.to_string(),
+                };
+                if self.state.chatting {
+                    self.line(LineKind::Error, "请求失败", &msg);
+                }
+                self.state.notice = msg;
+                self.finish();
+            }
+            Event::Cancelled => {
+                if self.state.chatting {
+                    self.line(LineKind::Status, "已停止", "");
+                }
+                self.state.notice = "已停止".into();
+                self.finish();
+            }
+            _ => {}
         }
     }
 }
