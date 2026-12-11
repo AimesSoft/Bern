@@ -13,12 +13,20 @@ default = []
 # An application asks for `javascript = true` and leaves the host to Bern; only
 # its tests, with no target to run in, turn this on, as a dev-dependency.
 quickjs = []
+sandbox = ["dep:futures-channel","dep:js-sys","dep:wasm-bindgen","dep:wasm-bindgen-futures"]
 # Legacy alias retained so existing test dev-dependencies keep building on QuickJS-NG.
 boa = ["quickjs"]
 
 [dependencies]
+bern-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [build-dependencies]
 cc = "1"
+
+[target.'cfg(target_arch="wasm32")'.dependencies]
+js-sys = {version="0.3",optional=true}
+wasm-bindgen = {version="0.2",optional=true}
+wasm-bindgen-futures = {version="0.4",optional=true}
+futures-channel = {version="0.3",optional=true}

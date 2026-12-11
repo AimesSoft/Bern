@@ -39,6 +39,10 @@ typedef struct {
     void *cli_user_data;
     uint32_t interrupt_ticks;
     uint32_t max_interrupt_ticks;
+#ifdef BERN_AGENT_SANDBOX
+    int (*cancelled)(const void *);
+    const void *cancel_state;
+#endif
     uint64_t next_eval_id;
     BernPendingPromise *pending;
     size_t pending_len;
@@ -74,6 +78,9 @@ static int interrupt_handler(JSContext *ctx, void *opaque) {
     if (!qjs || qjs->max_interrupt_ticks == 0) {
         return 0;
     }
+#ifdef BERN_AGENT_SANDBOX
+    if (qjs->cancelled && qjs->cancelled(qjs->cancel_state)) return 1;
+#endif
     qjs->interrupt_ticks += 1;
     return qjs->interrupt_ticks > qjs->max_interrupt_ticks ? 1 : 0;
 }
@@ -122,7 +129,10 @@ static int value_to_json_string(JSContext *ctx, JSValueConst val, char **out_str
 
 static int drain_jobs(BernQjs *qjs, char **out_err) {
     JSContext *job_ctx = NULL;
-    for (;;) {
+    for (unsigned jobs = 0;; jobs++) {
+#ifdef BERN_AGENT_SANDBOX
+        if (qjs->cancelled && (jobs >= 65536 || qjs->cancelled(qjs->cancel_state))) { if (out_err) *out_err = dup_cstr("job budget exceeded"); return BERN_QJS_ERR; }
+#endif
         int rc = JS_ExecutePendingJob(qjs->rt, &job_ctx);
         if (rc == 0) {
             return BERN_QJS_OK;
@@ -319,6 +329,7 @@ int bern_qjs_eval(
     BernQjs *qjs,
     const char *source,
     size_t source_len,
+    int module,
     char **out_str,
     uint64_t *out_eval_id
 ) {
@@ -326,7 +337,54 @@ int bern_qjs_eval(
     *out_eval_id = 0;
 
     qjs->interrupt_ticks = 0;
-    JSValue val = JS_Eval(qjs->ctx, source, source_len, "<bern>", JS_EVAL_TYPE_GLOBAL);
+    JSValue val;
+#ifdef BERN_AGENT_SANDBOX
+    if (module) {
+        JSValue compiled = JS_Eval(qjs->ctx, source, source_len, "<plugin>", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(compiled)) {
+            val = compiled;
+        } else {
+            JSModuleDef *def = JS_VALUE_GET_PTR(compiled);
+            val = JS_EvalFunction(qjs->ctx, compiled);
+            if (!JS_IsException(val)) {
+                char *error = NULL;
+                if (drain_jobs(qjs, &error) != BERN_QJS_OK) {
+                    JS_FreeValue(qjs->ctx, val);
+                    *out_str = error;
+                    return BERN_QJS_ERR;
+                }
+                JSPromiseStateEnum state = JS_PromiseState(qjs->ctx, val);
+                if (state == JS_PROMISE_REJECTED) {
+                    JSValue reason = JS_PromiseResult(qjs->ctx, val);
+                    *out_str = value_to_error_string(qjs->ctx, reason);
+                    JS_FreeValue(qjs->ctx, reason);
+                    JS_FreeValue(qjs->ctx, val);
+                    return BERN_QJS_ERR;
+                }
+                JS_FreeValue(qjs->ctx, val);
+                if (state == JS_PROMISE_PENDING) {
+                    *out_str = dup_cstr("plugin initialization must finish synchronously");
+                    return BERN_QJS_ERR;
+                }
+                JSValue ns = JS_GetModuleNamespace(qjs->ctx, def);
+                JSValue run = JS_GetPropertyStr(qjs->ctx, ns, "run");
+                JS_FreeValue(qjs->ctx, ns);
+                if (!JS_IsFunction(qjs->ctx, run)) {
+                    JS_FreeValue(qjs->ctx, run);
+                    *out_str = dup_cstr("plugin must export a run function");
+                    return BERN_QJS_ERR;
+                }
+                JSValue global = JS_GetGlobalObject(qjs->ctx);
+                int set = JS_DefinePropertyValueStr(qjs->ctx, global, "__bernPluginRun", run, JS_PROP_THROW);
+                JS_FreeValue(qjs->ctx, global);
+                val = set < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+            }
+        }
+    } else
+#endif
+    {
+        val = JS_Eval(qjs->ctx, source, source_len, "<bern>", JS_EVAL_TYPE_GLOBAL);
+    }
     if (JS_IsException(val)) {
         JSValue exc = JS_GetException(qjs->ctx);
         *out_str = value_to_error_string(qjs->ctx, exc);
@@ -459,3 +517,10 @@ void bern_qjs_gc(BernQjs *qjs) {
         JS_RunGC(qjs->rt);
     }
 }
+
+#ifdef BERN_AGENT_SANDBOX
+void bern_qjs_set_cancel(BernQjs *qjs, int (*cancelled)(const void *), const void *state) {
+    qjs->cancelled = cancelled;
+    qjs->cancel_state = state;
+}
+#endif

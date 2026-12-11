@@ -321,6 +321,14 @@ impl CliPolicy {
         Ok(())
     }
 
+    /// Copy the static rules for dispatching a canonical call whose dynamic
+    /// interceptor has already authorized it.
+    pub fn static_rules(&self) -> Self {
+        let mut rules = self.clone();
+        rules.filter = None;
+        rules
+    }
+
     /// Whether `field` may appear in `state` snapshots and filtered `catalog` responses.
     pub fn allows_state_field(&self, field: &str) -> bool {
         if self

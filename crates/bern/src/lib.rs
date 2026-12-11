@@ -55,3 +55,7 @@ pub mod __private;
 
 /// Target-selected JavaScript contexts.
 pub use bern_script as script;
+
+/// In-process application assistant and settings UI API.
+#[cfg(feature = "agent")]
+pub use bern_agent as agent;

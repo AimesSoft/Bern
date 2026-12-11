@@ -215,6 +215,16 @@ pub fn resources_expr(app: &Application) -> String {
 /// around the engine, or with modules the composite of the shell and every
 /// module engine.
 pub fn engine_expr(context: &crate::BuildContext) -> String {
+    let engine = unconfigured_engine(context);
+    if let Some(a) = &context.target.agent {
+        return format!(
+            "{{ ::bern::agent::configure(::bern::agent::Config {{ base_url: {:?}.into(), model: {:?}.into(), api_key_secret: {:?}.into(), max_steps: {}, step_timeout_ms: {} }}); {engine} }}",
+            a.base_url, a.model, a.api_key_secret, a.max_steps, a.step_timeout_ms
+        );
+    }
+    engine
+}
+fn unconfigured_engine(context: &crate::BuildContext) -> String {
     let adapter = |protocol: &str, engine: &str| {
         format!("{protocol}::Adapter(<{engine} as ::std::default::Default>::default())")
     };
@@ -270,15 +280,44 @@ pub fn descriptor_expr(context: &crate::BuildContext) -> String {
     )
 }
 
+/// Activate the engine package's optional integration code on agent targets.
+pub fn engine_dependency(context: &crate::BuildContext) -> String {
+    let mut dependency = format!("path = {:?}", path(&context.engine_path));
+    if context.target.agent.is_some()
+        && std::fs::read_to_string(context.engine_path.join("Cargo.toml"))
+            .ok()
+            .and_then(|s| s.parse::<toml::Table>().ok())
+            .is_some_and(|manifest| {
+                manifest
+                    .get("features")
+                    .and_then(|f| f.get("bern-agent"))
+                    .is_some()
+            })
+    {
+        dependency.push_str(", features = [\"bern-agent\"]");
+    }
+    dependency
+}
+
 /// Cargo dependency lines for the modules' protocol crates, their engine
 /// crates when `engines` is set, and `bern` itself, which composes them.
 pub fn module_dependencies(context: &crate::BuildContext, engines: bool) -> String {
-    if context.modules.is_empty() {
+    let agent = engines && context.target.agent.is_some();
+    if context.modules.is_empty() && !agent {
         return String::new();
     }
     let path = |path: &std::path::Path| path.display().to_string().replace('\\', "/");
+    let feature = if agent {
+        if context.target.javascript {
+            ", features = [\"agent-javascript\"]"
+        } else {
+            ", features = [\"agent\"]"
+        }
+    } else {
+        ""
+    };
     let mut lines = vec![format!(
-        "bern = {{ {} }}",
+        "bern = {{ {}{feature} }}",
         context.framework.dependency("bern")
     )];
     for module in &context.modules {

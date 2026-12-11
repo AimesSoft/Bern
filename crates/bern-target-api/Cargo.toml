@@ -13,7 +13,7 @@ bern-svg.workspace = true
 serde_json.workspace = true
 bern-ir.workspace = true
 bern-theme.workspace = true
-bern-protocol.workspace = true
+bern-protocol = { workspace = true, features = ["agent-config"] }
 # The JavaScript runtime the browser Web Worker host loads (no engine features).
 bern-script.workspace = true
 serde.workspace = true

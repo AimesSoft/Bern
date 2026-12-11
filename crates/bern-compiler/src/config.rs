@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
+    #[serde(default)]
+    agent: bern_protocol::agent::AgentConfig,
     app: RawApp,
     languages: RawLanguages,
     #[serde(default)]
@@ -338,6 +340,8 @@ struct RawTarget {
     webview: Option<bool>,
     #[serde(default)]
     javascript: bool,
+    #[serde(default)]
+    agent: bool,
     android: Option<bern_target_api::AndroidOptions>,
     abis: Option<Vec<String>>,
 }
@@ -1297,6 +1301,7 @@ fn target_config(name: String, target: RawTarget, errors: &mut Vec<Diagnostic>) 
         separate_packages,
         webview: target.webview,
         javascript: target.javascript,
+        agent: target.agent.then(Default::default),
         android: target.android,
         abis,
     }
@@ -1663,7 +1668,19 @@ pub fn load_excluding(path: &Path, excluded: &[String]) -> Result<Config, Vec<Di
     let targets: Vec<TargetConfig> = raw
         .targets
         .into_iter()
-        .map(|(name, target)| target_config(name, target, &mut errors))
+        .map(|(name, target)| {
+            let mut t = target_config(name, target, &mut errors);
+            if t.agent.is_some() {
+                if let Err(message) = raw.agent.validate() {
+                    errors.push(Diagnostic::error(format!("target `{}`: {message}", t.name)))
+                }
+                t.agent = Some(raw.agent.clone());
+                if matches!(t.platform.as_str(), "android" | "wearos") {
+                    t.android.get_or_insert_with(Default::default).network = true;
+                }
+            }
+            t
+        })
         .collect();
     check_web_ui(&targets, &mut errors);
     let libraries = library_manifests(&dir, &raw.libraries, &mut errors);

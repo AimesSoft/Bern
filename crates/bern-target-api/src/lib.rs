@@ -496,6 +496,7 @@ pub struct TargetConfig {
     pub webview: Option<bool>,
     /// Assemble the portable JavaScript host (off unless requested).
     pub javascript: bool,
+    pub agent: Option<bern_protocol::agent::AgentConfig>,
     /// Explicit Android host capabilities; absent on other platforms.
     pub android: Option<AndroidOptions>,
     /// The Android ABIs a release is built for, one APK each; empty for the
@@ -930,6 +931,7 @@ mod tests {
             web_extension: None,
             webview: None,
             javascript: false,
+            agent: None,
             android: None,
             abis: Vec::new(),
             channels: vec![],

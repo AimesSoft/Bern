@@ -452,6 +452,8 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # prebuilt XCFr
 
 Choose `--engine source` (default; works cross-host for every target) to keep editing Rust alongside native UI, or `--engine prebuilt` to embed compiled engine binaries so native developers can open and build with **no Rust or Bern installed**. See [Ejecting to standalone native projects](Docs/Topics/Eject.md).
 
+Enable the [built-in assistant](Docs/Topics/Agent.md) per target to connect a settings UI, run authorized application commands and install reusable script tools.
+
 ### Extending with JavaScript: in-process `bern.cli`
 
 Apps that do not enable scripting link zero JS runtime. When a target sets `javascript = true`, every `bern::script::Context` (in-process Boa on native targets, Web Worker on the Web) exposes `globalThis.bern.cli(...)` directly against the app's command catalog, with host-side allowlist/denylist control (`CliPolicy::allow_all()` by default):

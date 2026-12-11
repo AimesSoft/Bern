@@ -11,6 +11,7 @@ members = [
     "crates/bern-image",
     "crates/bern-svg",
     "crates/bern-script",
+    "crates/bern-agent",
     "crates/bern-runtime",
     "crates/bern-theme",
     "crates/bern-surface",
@@ -34,6 +35,9 @@ members = [
     "examples/showcase/showcase-core",
     "examples/showcase/showcase-ui",
     "examples/showcase/showcase-widgets",
+    "examples/agent/assistant-protocol",
+    "examples/agent/assistant-core",
+    "examples/agent/assistant-ui",
     "examples/hello/hello-protocol",
     "examples/hello/hello-core",
     "examples/hello/hello-ui",
@@ -84,6 +88,7 @@ bern-command = { version = "=0.5.2", path = "crates/bern-command" }
 bern-media = { version = "=0.5.2", path = "crates/bern-media" }
 bern-image = { version = "=0.5.2", path = "crates/bern-image" }
 bern-svg = { version = "=0.5.2", path = "crates/bern-svg" }
+bern-agent = { version = "=0.5.2", path = "crates/bern-agent" }
 bern-script = { version = "=0.5.2", path = "crates/bern-script" }
 bern-runtime = { version = "=0.5.2", path = "crates/bern-runtime" }
 bern-theme = { version = "=0.5.2", path = "crates/bern-theme" }

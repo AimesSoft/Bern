@@ -7,7 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+agent = ["dep:bern-agent"]
+agent-javascript = ["agent", "bern-agent/javascript"]
+
 [dependencies]
+bern-agent = {workspace=true, optional=true}
 bern-script.workspace = true
 bern-macros.workspace = true
 bern-protocol.workspace = true

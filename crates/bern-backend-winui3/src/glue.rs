@@ -71,7 +71,7 @@ path = "src/lib.rs"
 [dependencies]
 bern-ffi = {{ {ffi}{ipc}, features = ["picture"] }}
 {cli_dep}{protocol} = {{ path = "{protocol_path}" }}
-{engine} = {{ path = "{engine_path}" }}
+{engine} = {{ {engine_dependency} }}
 {modules}
 [workspace]
 
@@ -91,7 +91,7 @@ bern-ffi = {{ {ffi}{ipc}, features = ["picture"] }}
         protocol = context.protocol_package,
         protocol_path = path(&context.protocol_path),
         engine = context.engine_package,
-        engine_path = path(&context.engine_path),
+        engine_dependency = bern_target_api::glue::engine_dependency(context),
         modules = module_dependencies(context, true),
         profiles = bern_target_api::glue::profiles(context, "panic = \"unwind\"\n"),
     )

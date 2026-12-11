@@ -10,6 +10,7 @@ CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在每个拉取请
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test -p bern-agent --features javascript,bern-script/quickjs
 node --test crates/bern-svg/tests/*.test.mjs crates/bern-backend-web/tests/*.test.mjs
 node --test scripts/bern-watchdog.test.mjs
 node scripts/bern-watchdog.mjs audit

@@ -1,0 +1,60 @@
+[English](../../Topics/Agent.md) · **简体中文**
+
+# 内置助手
+
+在需要助手的目标上开启 `agent`。生成器会给引擎装配相应的 Cargo feature。`[agent]` 提供初始值，密钥由运行时提供。需要临时脚本和插件时再开启 `javascript`。
+
+```toml
+[targets.macos]
+platform = "macos"
+agent = true
+javascript = true
+
+[agent]
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+api_key_secret = "agent.api_key"
+max_steps = 12
+step_timeout_ms = 30000
+```
+
+助手访问 `{base_url}/chat/completions`。请选择支持函数工具调用的兼容模型。Apple 平台使用 URLSession，Windows 使用 Windows HTTP 客户端，Linux 使用 libcurl，Android 手机、手表和电视使用 HttpURLConnection。浏览器通过 Fetch 流式读取，服务端需允许页面来源。独立 WebUI 的助手运行在原生引擎宿主。
+
+同一引擎需要支持开启和关闭助手的目标时，在引擎包中声明可选 feature `bern-agent = ["bern/agent"]`。Bern 在生成启用助手的目标时自动打开它，应用使用 `#[cfg(feature = "bern-agent")]` 包含设置页和对话接口。
+
+## 接入设置页和对话框
+
+引擎宿主启动后获取助手，读取公开表单值。用户可以测试草稿，也可以保存后在下一次任务使用。同步 UI 事件可调用 `settings.test_draft(draft, callback)`，返回的句柄支持 `cancel()`。示例包含原生密钥输入框和连接测试。
+
+```rust
+let agent = bern::agent::current()?;
+let view = agent.settings.load()?;
+let draft = bern::agent::Draft {
+    base_url: view.base_url,
+    model: view.model,
+    key: bern::agent::KeyChange::Keep,
+};
+agent.settings.test(&draft).await?;
+agent.settings.save(&draft)?;
+let run = agent.start("Read the current application state", on_event);
+```
+
+`KeyChange::Replace(value)` 写入密钥，`Clear` 可配置免鉴权服务。改动 API 地址时需要明确选择密钥。读取接口返回 `has_key` 和 `persistent_secrets`。Web 和 tvOS 将输入的密钥保留在当前会话，其他受支持的原生宿主使用 Bern 的应用凭据存储。
+
+把事件转交给 UI 事件循环。`TextDelta` 包含回复片段，`AwaitingApproval` 携带具体动作和请求 ID。用户选择后调用 `run.respond(id, approved)`，中断时调用 `run.cancel()`。已分发的写命令可能继续完成。每次任务只产生一个最终事件，取值为 `Completed`、`Cancelled` 或 `Failed`。
+
+## 命令与插件
+
+系统消息含当前权限可见的应用命令说明和启用的插件清单。启动前可通过 `with_permissions` 指定命令策略和授权回调。默认允许查询和元信息，写操作及插件变更等待确认。脚本内部的每次 CLI 调用与直接调用共用解析和授权。单批最多 128 条命令，顺序执行；遇错后将剩余项标为跳过。
+
+`exec_js` 接收异步函数体，用 `return` 返回 JSON，用 `await bern.cli(...)` 操作应用。安装时向 `install_js_plugin` 提供清单和源码。清单包含 `id`、`name`、`description` 和对象参数 schema，源码导出 `run(args)`。支持的 schema 关键字包括 `type`、`properties`、`items`、`required`、`additionalProperties`、`enum` 和 `description`。
+
+```js
+export async function run(args) {
+  return {label: args.label, snapshot: await bern.cli("state")};
+}
+```
+
+校验时在独立 QuickJS-NG 上下文装载候选模块，并关闭命令访问。确认并持久化成功后发布新版本，发出 `PluginsChanged`。模型在下一轮即可使用 `run_js_plugin`，应用可用 `agent.list_plugins()?` 读取清单、版本及启用状态，调用 `agent.run_plugin(id, args, on_event)`。运行中支持列出、禁用、启用、覆盖和卸载。新任务会从私有存储恢复已开启的模块。Web 在独立 Worker 中运行编译为 WebAssembly 的 QuickJS-NG，脚本只能使用受控的应用命令和语言内置能力。浏览器通过应用存储命名空间及安全来源下的 Web Locks 写入。tvOS 可能回收缓存中的应用数据。
+
+执行 `bern run --manifest examples/agent/Bern.toml --target macos` 运行[示例](../../../examples/agent/Bern.toml)，也可选择 `web_app`。示例授权助手读取应用状态和命令说明。

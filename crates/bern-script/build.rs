@@ -39,5 +39,8 @@ fn main() {
         build.flag("-std=c11");
     }
 
+    if env::var_os("CARGO_FEATURE_SANDBOX").is_some() {
+        build.define("BERN_AGENT_SANDBOX", None);
+    }
     build.compile("bern_quickjs_ng");
 }
