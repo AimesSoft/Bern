@@ -1,6 +1,5 @@
 use super::*;
 use crate::run::{ToolContext, schema};
-use bern_command::storage::Store;
 use bern_protocol::cli::{CliDispatcher, CliError};
 use bern_script::sandbox::Sandbox;
 use serde_json::{Value, json};
@@ -26,56 +25,10 @@ struct Snapshot {
     revision: u64,
     plugins: BTreeMap<String, Plugin>,
 }
-pub trait PluginStore: Send + Sync {
-    #[cfg(target_arch = "wasm32")]
-    fn needs_browser_lock(&self) -> bool {
-        false
-    }
-    fn read(&self) -> Result<Option<Vec<u8>>>;
-    /// Replace the complete snapshot only if the previous bytes still match.
-    fn replace(&self, previous: Option<&[u8]>, next: &[u8]) -> Result<()>;
-}
+use crate::registry::PrivateStore;
+pub use crate::registry::SnapshotStore as PluginStore;
 fn conflict() -> Error {
-    Error::new(
-        "plugin_conflict",
-        "Plugin registry changed; list plugins and retry",
-    )
-}
-struct PrivateStore {
-    store: Store,
-    #[cfg(not(target_arch = "wasm32"))]
-    directory: std::path::PathBuf,
-}
-impl PluginStore for PrivateStore {
-    #[cfg(target_arch = "wasm32")]
-    fn needs_browser_lock(&self) -> bool {
-        true
-    }
-    fn read(&self) -> Result<Option<Vec<u8>>> {
-        Ok(self.store.read("agent.plugins")?)
-    }
-    fn replace(&self, previous: Option<&[u8]>, next: &[u8]) -> Result<()> {
-        #[cfg(not(target_arch = "wasm32"))]
-        let _lock = {
-            std::fs::create_dir_all(&self.directory).map_err(storage_error)?;
-            let lock = std::fs::File::options()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(self.directory.join(".lock"))
-                .map_err(storage_error)?;
-            lock.lock().map_err(storage_error)?;
-            lock
-        };
-        if self.read()?.as_deref() != previous {
-            return Err(conflict());
-        }
-        Ok(self.store.write("agent.plugins", next)?)
-    }
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn storage_error(e: std::io::Error) -> Error {
-    Error::new("plugin_storage", e.to_string())
+    crate::registry::conflict("plugins")
 }
 struct Registry {
     snapshot: Snapshot,
@@ -238,22 +191,7 @@ fn check_schema(schema: &Value, value: Option<&Value>, depth: usize) -> Result<(
 }
 impl Plugins {
     pub fn application() -> Result<Self> {
-        #[cfg(not(target_arch = "wasm32"))]
-        let store = {
-            let directory = bern_command::storage::data_dir()
-                .ok_or_else(|| invalid("Application data directory unavailable"))?
-                .join("agent")
-                .join("plugins");
-            PrivateStore {
-                store: Store::directory(&directory),
-                directory,
-            }
-        };
-        #[cfg(target_arch = "wasm32")]
-        let store = PrivateStore {
-            store: Store::host(),
-        };
-        Self::open(Arc::new(store))
+        Self::open(Arc::new(PrivateStore::application("plugins")?))
     }
     pub fn open(store: Arc<dyn PluginStore>) -> Result<Self> {
         let bytes = store.read()?;
@@ -465,7 +403,7 @@ impl Plugins {
         .await?;
         #[cfg(target_arch = "wasm32")]
         let _lease = if self.store.needs_browser_lock() {
-            Some(web_lock::acquire().await?)
+            Some(crate::registry::web_lock::acquire("plugins").await?)
         } else {
             None
         };
@@ -528,51 +466,4 @@ pub(crate) fn schemas() -> Vec<Value> {
             &["id", "enabled"],
         ),
     ]
-}
-
-#[cfg(target_arch = "wasm32")]
-mod web_lock {
-    use super::*;
-    use wasm_bindgen::prelude::*;
-    use wasm_bindgen_futures::JsFuture;
-    #[wasm_bindgen(inline_js = "
-        export function pluginLease(name){
-            const abort=new AbortController();
-            let release, enter;
-            const entered=new Promise(resolve=>{enter=resolve});
-            const wait=new Promise(resolve=>{release=resolve});
-            const work=navigator.locks.request(name,{signal:abort.signal},async()=>{enter();await wait});
-            return {ready:Promise.race([entered,work]),close:()=>{abort.abort();release();}};
-        }
-    ")]
-    extern "C" {
-        #[wasm_bindgen(catch,js_name=pluginLease)]
-        fn lease(name: &str) -> std::result::Result<Lease, JsValue>;
-        type Lease;
-        #[wasm_bindgen(method, getter)]
-        fn ready(this: &Lease) -> js_sys::Promise;
-        #[wasm_bindgen(method)]
-        fn close(this: &Lease);
-    }
-    pub(super) struct Guard(Lease);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            self.0.close()
-        }
-    }
-    pub(super) async fn acquire() -> Result<Guard> {
-        let name = format!(
-            "bern:plugins:{}",
-            bern_command::storage::application_id().unwrap_or_default()
-        );
-        let failure = |_| {
-            Error::new(
-                "plugin_storage",
-                "Could not obtain the browser storage lock",
-            )
-        };
-        let guard = Guard(lease(&name).map_err(failure)?);
-        JsFuture::from(guard.0.ready()).await.map_err(failure)?;
-        Ok(guard)
-    }
 }

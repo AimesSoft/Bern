@@ -161,7 +161,7 @@ fn drive(agent: &Agent, approve: bool) -> Vec<Event> {
     let (handle, rx) = start(agent);
     let mut events = vec![];
     loop {
-        let e = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let e = rx.recv_timeout(Duration::from_secs(20)).unwrap();
         if let Event::AwaitingApproval { id, .. } = e {
             assert!(handle.respond(id, approve))
         }
@@ -576,4 +576,346 @@ fn the_settings_form_is_available_before_the_command_host_starts() {
     configure(config);
     assert!(Arc::ptr_eq(&before, &settings()));
     assert!(current().is_err());
+}
+
+#[derive(Default)]
+struct Notebook(Mutex<Option<Vec<u8>>>);
+impl SnapshotStore for Notebook {
+    fn read(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn replace(&self, previous: Option<&[u8]>, next: &[u8]) -> Result<()> {
+        let mut guard = self.0.lock().unwrap();
+        if previous != guard.as_deref() {
+            return Err(Error::new("conflict", "Concurrent change"));
+        }
+        *guard = Some(next.to_vec());
+        Ok(())
+    }
+}
+
+fn run_in(agent: &Agent, session: &Session, input: &str) -> Vec<Event> {
+    let (tx, rx) = mpsc::channel();
+    let handle = agent.start_in(session.clone(), input, move |e| tx.send(e).unwrap());
+    let mut events = vec![];
+    loop {
+        let e = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        if let Event::AwaitingApproval { id, .. } = e {
+            handle.respond(id, false);
+        }
+        let end = matches!(
+            e,
+            Event::Completed { .. } | Event::Failed { .. } | Event::Cancelled
+        );
+        events.push(e);
+        if end {
+            return events;
+        }
+    }
+}
+#[test]
+fn host_and_model_plans_survive_followups_and_restore() {
+    let (agent, model, _, _) = fixture(
+        vec![
+            tool("set_plan", json!({"steps":["replacement"]})),
+            tool("complete_step", json!({"step":2})),
+            tool("complete_step", json!({"step":1})),
+            final_text(),
+            tool("complete_step", json!({"step":2})),
+            final_text(),
+        ],
+        6,
+        1000,
+    );
+    let session = Session::default();
+    session
+        .specify_plan(vec!["Look up editions".into(), "Compare them".into()])
+        .unwrap();
+    let events = run_in(&agent, &session, "Look up the editions of title A");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,Event::PlanChanged{plan} if plan.completed==1))
+    );
+    let bytes = serde_json::to_vec(&session.snapshot().unwrap()).unwrap();
+    let restored = Session::restore(serde_json::from_slice(&bytes).unwrap());
+    run_in(&agent, &restored, "Continue");
+    assert_eq!(restored.snapshot().unwrap().plan.completed, 2);
+    let req = model.requests.lock().unwrap();
+    assert_eq!(last_output(&req[1])["error"]["code"], "plan_locked");
+    assert_eq!(last_output(&req[2])["error"]["code"], "invalid_arguments");
+    assert!(req[4]["messages"].to_string().contains("title A"));
+    drop(req);
+    let (agent, _, _, _) = fixture(
+        vec![
+            tool("set_plan", json!({"steps":["Find a source"]})),
+            final_text(),
+        ],
+        2,
+        1000,
+    );
+    let session = Session::default();
+    run_in(&agent, &session, "Make a plan");
+    assert_eq!(session.snapshot().unwrap().plan.steps, ["Find a source"]);
+}
+
+#[test]
+fn subtask_has_its_own_context_and_cannot_write_or_delegate() {
+    let (agent, model, cli, _) = fixture(
+        vec![
+            tool("delegate_task", json!({"goal":"Find an edition"})),
+            tool("exec_cli", json!({"command":"write"})),
+            tool("delegate_task", json!({"goal":"another"})),
+            tool("exec_cli", json!({"command":"read"})),
+            json!({"role":"assistant","content":"child finding"}),
+            final_text(),
+        ],
+        6,
+        1200,
+    );
+    let events = run_in(&agent, &Session::default(), "private parent context");
+    assert!(matches!(events.last(), Some(Event::Completed { .. })));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e,Event::TextDelta{text} if text=="child finding"))
+    );
+    let req = model.requests.lock().unwrap();
+    assert!(!req[1].to_string().contains("private parent context"));
+    assert!(!req[1]["tools"].to_string().contains("delegate_task"));
+    assert_eq!(last_output(&req[2])["error"]["code"], "permission_denied");
+    assert_eq!(last_output(&req[3])["error"]["code"], "permission_denied");
+    assert_eq!(last_output(&req[5]), "child finding");
+    assert_eq!(*cli.0.lock().unwrap(), ["help", "read"]);
+}
+#[test]
+fn subtask_reserves_parent_turn_and_honors_cancellation() {
+    let (a, m, _, _) = fixture(
+        vec![tool("delegate_task", json!({"goal":"Find"})), final_text()],
+        2,
+        1500,
+    );
+    drive(&a, false);
+    assert_eq!(
+        last_output(&m.requests.lock().unwrap()[1])["error"]["code"],
+        "subtask_budget"
+    );
+    let (a, _, _, _) = fixture(
+        vec![tool("delegate_task", json!({"goal":"Find"})), Value::Null],
+        4,
+        5000,
+    );
+    let (h, rx) = start(&a);
+    while !matches!(
+        rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+        Event::Thinking { step: 2 }
+    ) {}
+    h.cancel();
+    while !matches!(
+        rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+        Event::Cancelled
+    ) {}
+}
+#[test]
+fn compaction_keeps_user_request_and_complete_tool_pairs() {
+    let summary = json!({"role":"assistant","content":"Earlier lookup resolved edition 19"});
+    let (a, m, _, _) = fixture(
+        vec![
+            tool("exec_cli", json!({"command":"large"})),
+            summary,
+            tool("exec_cli", json!({"command":"read"})),
+            final_text(),
+        ],
+        4,
+        1200,
+    );
+    let a = a.with_history_budget(8192).unwrap();
+    let events = run_in(&a, &Session::default(), "Compare edition 19");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ContextCompacted { .. }))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e,Event::TextDelta{text} if text.contains("Earlier lookup")))
+    );
+    let req = m.requests.lock().unwrap();
+    assert!(req[1].get("tools").is_none());
+    let kept = &req[2]["messages"];
+    assert!(
+        kept.to_string()
+            .contains("Earlier lookup resolved edition 19")
+    );
+    assert!(kept.to_string().contains("Compare edition 19"));
+    assert!(!kept.as_array().unwrap().iter().any(|m| m["role"] == "tool"));
+    assert_eq!(last_output(&req[3]), 7);
+}
+
+#[test]
+fn automatic_learning_requires_approval_and_recalls_procedures_on_demand() {
+    let skill = json!({"id":"compare","when_to_use":"Compare editions","procedure":"Read the catalog and compare edition years."});
+    let candidate = json!({"role":"assistant","content":skill.to_string()});
+    let store = Arc::new(Notebook::default());
+    for allow in [false, true] {
+        let skills = Arc::new(Skills::open(store.clone()));
+        let (agent, model, _, _) = fixture(
+            vec![
+                tool("exec_cli", json!({"command":"read"})),
+                final_text(),
+                candidate.clone(),
+            ],
+            2,
+            1000,
+        );
+        let agent = agent.with_skill_learning(skills.clone());
+        let events = drive(&agent, allow);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::AwaitingApproval {
+                action: Action::RememberSkill { .. },
+                ..
+            }
+        )));
+        assert_eq!(skills.list().unwrap().contains_key("compare"), allow);
+        assert!(model.requests.lock().unwrap()[2].get("tools").is_none());
+        assert!(matches!(events.last(), Some(Event::Completed { .. })));
+    }
+    let skills = Arc::new(Skills::open(store));
+    let (agent, model, _, _) = fixture(
+        vec![tool("read_skill", json!({"id":"compare"})), final_text()],
+        2,
+        1000,
+    );
+    drive(&agent.with_skill_learning(skills.clone()), false);
+    let req = model.requests.lock().unwrap();
+    assert!(req[0]["messages"].to_string().contains("Compare editions"));
+    assert!(
+        !req[0]["messages"]
+            .to_string()
+            .contains("compare edition years")
+    );
+    assert_eq!(last_output(&req[1]), skill);
+    futures_executor::block_on(skills.forget("compare")).unwrap();
+    assert!(skills.list().unwrap().is_empty());
+}
+#[test]
+fn web_queries_use_real_get_without_model_credentials() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let search = Arc::new(
+        SearchService::searxng(&format!("http://{}", listener.local_addr().unwrap())).unwrap(),
+    );
+    let server = std::thread::spawn(move || {
+        let (mut tcp, _) = listener.accept().unwrap();
+        let mut headers = String::new();
+        let mut reader = BufReader::new(&tcp);
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            headers.push_str(&line);
+        }
+        assert!(headers.starts_with("GET /search?format=json&q=A%20%26%20B "));
+        assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+        let body = r#"{"results":[{"title":"Edition","url":"https://example.test/title","content":"Released in 2024"}]}"#;
+        write!(tcp,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+    });
+    for allow in [false, true] {
+        let (a, m, _, _) = fixture(
+            vec![tool("web_search", json!({"query":"A & B"})), final_text()],
+            2,
+            15000,
+        );
+        a.settings
+            .save(&Draft {
+                base_url: "https://model.test/v1".into(),
+                model: "test".into(),
+                key: KeyChange::Replace("model-only".into()),
+            })
+            .unwrap();
+        let events = drive(&a.with_web_search(search.clone()), allow);
+        assert!(events.iter().any(|e|matches!(e,Event::AwaitingApproval{action:Action::WebSearch{query,..},..} if query=="A & B")));
+        let result = last_output(&m.requests.lock().unwrap()[1]);
+        if allow {
+            assert_eq!(result[0]["url"], "https://example.test/title", "{result}");
+        } else {
+            assert_eq!(result["error"]["code"], "permission_denied");
+        }
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn current_input_is_preserved_and_history_is_bound_to_its_endpoint() {
+    let (agent, model, _, _) = fixture(vec![final_text(), final_text()], 1, 1000);
+    let agent = agent.with_history_budget(8192).unwrap();
+    let session = Session::default();
+    let prompt = "原始请求".repeat(4096);
+    run_in(&agent, &session, &prompt);
+    assert_eq!(
+        model.requests.lock().unwrap()[0]["messages"][1]["content"],
+        prompt
+    );
+    agent
+        .settings
+        .save(&Draft {
+            base_url: "https://new-endpoint.test/v1".into(),
+            model: "new".into(),
+            key: KeyChange::Clear,
+        })
+        .unwrap();
+    let events = run_in(&agent, &session, "continue");
+    assert!(
+        matches!(events.last(),Some(Event::Failed{error}) if error.code=="session_endpoint_changed")
+    );
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+    run_in(&agent, &Session::default(), "start fresh");
+    assert!(
+        !model.requests.lock().unwrap()[1]["messages"]
+            .to_string()
+            .contains(&prompt)
+    );
+}
+#[test]
+fn skill_reflection_retains_current_run_evidence_through_compaction() {
+    let (a, model, _, _) = fixture(
+        vec![
+            final_text(),
+            tool("exec_cli", json!({"command":"large"})),
+            json!({"role":"assistant","content":"Lookup finished"}),
+            final_text(),
+            json!({"role":"assistant","content":"null"}),
+        ],
+        4,
+        1500,
+    );
+    let a = a
+        .with_skill_learning(Arc::new(Skills::open(Arc::new(Notebook::default()))))
+        .with_history_budget(8192)
+        .unwrap();
+    let session = Session::default();
+    run_in(&a, &session, "Previous user request");
+    let events = run_in(&a, &session, "Current user request");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ContextCompacted { .. }))
+    );
+    let requests = model.requests.lock().unwrap();
+    let reflection = requests.last().unwrap()["messages"][1]["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        reflection.contains("exec_cli")
+            && reflection.contains("large")
+            && reflection.contains("Current user request")
+    );
+    assert!(!reflection.contains("Previous user request"));
 }

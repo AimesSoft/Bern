@@ -28,10 +28,9 @@ impl Drop for Disconnect {
     }
 }
 pub(super) async fn transport(
-    account: Account,
-    request: Value,
+    request: HttpRequest,
     cancel: Cancel,
-    text: TextSink,
+    text: Option<TextSink>,
 ) -> Result<Value> {
     let connection = Arc::new(Mutex::new(None));
     let stop = Cancel::new();
@@ -41,9 +40,7 @@ pub(super) async fn transport(
         let result = (|| {
             let vm = vm()?;
             let mut env = vm.attach_current_thread().map_err(network)?;
-            let url = env
-                .new_string(format!("{}/chat/completions", account.base_url))
-                .map_err(network)?;
+            let url = env.new_string(&request.url).map_err(network)?;
             let obj = env
                 .new_object("java/net/URL", "(Ljava/lang/String;)V", &[(&url).into()])
                 .map_err(network)?;
@@ -56,7 +53,7 @@ pub(super) async fn transport(
                 stop.check()?;
                 *slot = Some(env.new_global_ref(&conn).map_err(network)?);
             }
-            let result = exchange(&mut env, &conn, account, request, cancel, stop, text);
+            let result = exchange(&mut env, &conn, request, cancel, stop, text);
             let _ = env.exception_clear();
             let _ = env.call_method(&conn, "disconnect", "()V", &[]);
             connection.lock().unwrap().take();
@@ -70,16 +67,15 @@ pub(super) async fn transport(
 fn exchange(
     env: &mut JNIEnv,
     conn: &JObject,
-    account: Account,
-    request: Value,
+    request: HttpRequest,
     cancel: Cancel,
     stop: Cancel,
-    text: TextSink,
+    text: Option<TextSink>,
 ) -> Result<Value> {
     for (name, flag) in [
         ("setInstanceFollowRedirects", false),
         ("setUseCaches", false),
-        ("setDoOutput", true),
+        ("setDoOutput", request.body.is_some()),
     ] {
         env.call_method(conn, name, "(Z)V", &[JValue::Bool(flag.into())])
             .map_err(network)?;
@@ -88,7 +84,7 @@ fn exchange(
         env.call_method(conn, method, "(I)V", &[120000.into()])
             .map_err(network)?;
     }
-    let post = env.new_string("POST").map_err(network)?;
+    let post = env.new_string(request.method()).map_err(network)?;
     env.call_method(
         conn,
         "setRequestMethod",
@@ -96,14 +92,7 @@ fn exchange(
         &[(&post).into()],
     )
     .map_err(network)?;
-    let mut headers = vec![
-        ("Content-Type", "application/json".to_owned()),
-        ("Accept", "text/event-stream, application/json".into()),
-    ];
-    if let Some(k) = account.api_key {
-        headers.push(("Authorization", format!("Bearer {k}")))
-    }
-    for (k, v) in headers {
+    for (k, v) in request.headers {
         let k = env.new_string(k).map_err(network)?;
         let v = env.new_string(v).map_err(network)?;
         env.call_method(
@@ -116,17 +105,19 @@ fn exchange(
     }
     cancel.check()?;
     stop.check()?;
-    let out = env
-        .call_method(conn, "getOutputStream", "()Ljava/io/OutputStream;", &[])
-        .and_then(|v| v.l())
-        .map_err(network)?;
-    let body = env
-        .byte_array_from_slice(request.to_string().as_bytes())
-        .map_err(network)?;
-    env.call_method(&out, "write", "([B)V", &[(&body).into()])
-        .map_err(network)?;
-    env.call_method(&out, "close", "()V", &[])
-        .map_err(network)?;
+    if let Some(body) = request.body {
+        let out = env
+            .call_method(conn, "getOutputStream", "()Ljava/io/OutputStream;", &[])
+            .and_then(|v| v.l())
+            .map_err(network)?;
+        let body = env
+            .byte_array_from_slice(body.as_bytes())
+            .map_err(network)?;
+        env.call_method(&out, "write", "([B)V", &[(&body).into()])
+            .map_err(network)?;
+        env.call_method(&out, "close", "()V", &[])
+            .map_err(network)?;
+    }
     let code = env
         .call_method(conn, "getResponseCode", "()I", &[])
         .and_then(|v| v.i())

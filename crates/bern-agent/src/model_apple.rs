@@ -11,7 +11,7 @@ use objc2_foundation::{
     NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSObject, NSObjectProtocol, NSString,
     NSURL, NSURLRequest, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
     NSURLSessionDataDelegate, NSURLSessionDataTask, NSURLSessionDelegate,
-    NSURLSessionResponseDisposition, NSURLSessionTask, NSURLSessionTaskDelegate, ns_string,
+    NSURLSessionResponseDisposition, NSURLSessionTask, NSURLSessionTaskDelegate,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -113,34 +113,23 @@ impl Drop for Session {
     }
 }
 pub(super) async fn transport(
-    account: Account,
-    request: Value,
+    request: HttpRequest,
     cancel: Cancel,
-    text: TextSink,
+    text: Option<TextSink>,
 ) -> Result<Value> {
     cancel.check()?;
-    let url = NSURL::URLWithString(&NSString::from_str(&format!(
-        "{}/chat/completions",
-        account.base_url
-    )))
-    .ok_or_else(network)?;
+    let url = NSURL::URLWithString(&NSString::from_str(&request.url)).ok_or_else(network)?;
     let req = NSMutableURLRequest::requestWithURL(&url);
-    req.setHTTPMethod(ns_string!("POST"));
-    req.setValue_forHTTPHeaderField(
-        Some(ns_string!("application/json")),
-        ns_string!("Content-Type"),
-    );
-    req.setValue_forHTTPHeaderField(
-        Some(ns_string!("text/event-stream, application/json")),
-        ns_string!("Accept"),
-    );
-    if let Some(key) = account.api_key {
+    req.setHTTPMethod(&NSString::from_str(request.method()));
+    for (name, value) in request.headers {
         req.setValue_forHTTPHeaderField(
-            Some(&NSString::from_str(&format!("Bearer {key}"))),
-            ns_string!("Authorization"),
+            Some(&NSString::from_str(&value)),
+            &NSString::from_str(name),
         );
     }
-    req.setHTTPBody(Some(&NSData::with_bytes(request.to_string().as_bytes())));
+    if let Some(body) = request.body {
+        req.setHTTPBody(Some(&NSData::with_bytes(body.as_bytes())));
+    }
     let (events, mut incoming) = mpsc::unbounded();
     let ivars = Stream {
         events,

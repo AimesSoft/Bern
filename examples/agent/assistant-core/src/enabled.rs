@@ -10,6 +10,7 @@ enum Operation {
 }
 pub struct AssistantEngine {
     state: State,
+    session: agent::Session,
     run: Option<Operation>,
     events: mpsc::Sender<Event>,
     incoming: mpsc::Receiver<Event>,
@@ -25,6 +26,7 @@ impl Default for AssistantEngine {
                 reply: String::new(),
                 busy: false,
             },
+            session: agent::Session::default(),
             run: None,
             events,
             incoming,
@@ -75,7 +77,12 @@ impl AssistantEngine {
 impl assistant::Commands for AssistantEngine {
     fn save(&mut self, endpoint: String, model: String, key: String) -> Result<(), CommandError> {
         let d = self.draft(endpoint, model, key)?;
-        agent::settings().save(&d).map_err(error)?;
+        let settings = agent::settings();
+        let previous = settings.load().map_err(error)?.base_url;
+        settings.save(&d).map_err(error)?;
+        if previous != settings.load().map_err(error)?.base_url {
+            self.session = agent::Session::default();
+        }
         self.state.reply = "Saved".into();
         self.wake_settings();
         Ok(())
@@ -117,18 +124,28 @@ impl assistant::Commands for AssistantEngine {
         if self.state.busy {
             return Err(CommandError::new("busy", "Another operation is running"));
         }
-        let agent = agent::current().map_err(error)?.with_permissions(
-            agent::CliPolicy::allow_only(["help", "state"]).allow_state_only(["busy"]),
-            |a: &agent::Action| match a {
-                agent::Action::Command {
-                    read_only: true, ..
-                } => agent::Decision::Allow,
-                _ => agent::Decision::Deny,
-            },
-        );
+        let agent = agent::current()
+            .map_err(error)?
+            .with_web_search(std::sync::Arc::new(
+                agent::SearchService::wikipedia("en").map_err(error)?,
+            ))
+            .with_permissions(
+                agent::CliPolicy::allow_only(["help", "state"]).allow_state_only(["busy"]),
+                |a: &agent::Action| match a {
+                    agent::Action::Command {
+                        read_only: true, ..
+                    } => agent::Decision::Allow,
+                    agent::Action::WebSearch { .. } => agent::Decision::Allow,
+                    _ => agent::Decision::Deny,
+                },
+            );
         self.state.reply.clear();
         self.state.busy = true;
-        self.run = Some(Operation::Chat(agent.start(prompt, self.sink())));
+        self.run = Some(Operation::Chat(agent.start_in(
+            self.session.clone(),
+            prompt,
+            self.sink(),
+        )));
         Ok(())
     }
     fn cancel(&mut self) -> Result<(), CommandError> {

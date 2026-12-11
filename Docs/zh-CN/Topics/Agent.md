@@ -58,3 +58,32 @@ export async function run(args) {
 校验时在独立 QuickJS-NG 上下文装载候选模块，并关闭命令访问。确认并持久化成功后发布新版本，发出 `PluginsChanged`。模型在下一轮即可使用 `run_js_plugin`，应用可用 `agent.list_plugins()?` 读取清单、版本及启用状态，调用 `agent.run_plugin(id, args, on_event)`。运行中支持列出、禁用、启用、覆盖和卸载。新任务会从私有存储恢复已开启的模块。Web 在独立 Worker 中运行编译为 WebAssembly 的 QuickJS-NG，脚本只能使用受控的应用命令和语言内置能力。浏览器通过应用存储命名空间及安全来源下的 Web Locks 写入。tvOS 可能回收缓存中的应用数据。
 
 执行 `bern run --manifest examples/agent/Bern.toml --target macos` 运行[示例](../../../examples/agent/Bern.toml)，也可选择 `web_app`。示例授权助手读取应用状态和命令说明。
+
+## 会话、计划与子任务
+
+每段对话保留一个 `Session`，追问时调用 `start_in(session.clone(), input, on_event)`。同一时刻一个会话只接受一次运行。任务之间，宿主可以将 `session.snapshot()?` 序列化到私有存储，再通过 `Session::restore(snapshot)` 恢复。快照包含对话内容，应从可信存储读取。会话与首次使用的模型端点绑定，切换端点后需要新建会话。原有的 `start` 每次创建新会话。
+
+模型通过 `set_plan` 制定计划，调用 `complete_step` 标记进度。宿主也可以用 `session.specify_plan(steps)?` 指定顺序，模型只能逐项推进该计划。`PlanChanged` 包含完整计划及已完成步数。计划记录模型报告的进度，每条应用命令仍按宿主权限执行。
+
+子任务独立接收目标并维护自己的历史，可以查询授权的应用状态和已启用的联网来源。主任务收到子任务的最终结论。子任务顺序执行，每项最多使用共享 `max_steps` 中的四轮，并为主任务保留一轮回复。子任务只能查询，不能继续委派、运行脚本或写入应用。`SubtaskStarted` 和 `SubtaskFinished` 标记子任务的事件范围。取消主任务也会中断子任务。
+
+历史超过 64 KiB 时，Agent 请当前模型概括之前的事实，在预算内保留最近的完整工具调用，并保留当前用户请求与计划。可用 `with_history_budget(bytes)?` 在 8 KiB 至 1 MiB 范围内指定阈值。阈值按序列化历史的字节数计算，当前用户请求、命令目录和工具说明另占模型输入。`ContextCompacted` 报告本次处理的历史消息数量。生成摘要和提炼技能各自受单步超时约束，会额外产生模型请求。
+
+## 联网来源与技能记忆
+
+```rust
+use bern::agent::{SearchService, Session, Skills};
+use std::sync::Arc;
+
+let skills = Arc::new(Skills::application()?);
+let assistant = bern::agent::current()?
+    .with_web_search(Arc::new(SearchService::wikipedia("zh")?))
+    .with_skill_learning(skills.clone());
+let session = Session::default();
+session.specify_plan(vec!["查找候选作品".into(), "比对发行日期".into()])?;
+let run = assistant.start_in(session.clone(), "查询选中的作品", on_event);
+```
+
+`web_search` 返回标题、摘要和来源链接。维基百科支持按语言免密钥查询。通用网页搜索可使用 `SearchService::searxng(base_url)?` 接入已启用 JSON 输出的实例，应用也可以实现自己的 `SearchProvider`。检索通过各平台 HTTP 接口将查询词发给宿主选定的来源。浏览器要求端点允许应用的来源。默认授权策略会在发出查询前通过 `Action::WebSearch` 请求确认。
+
+开启技能记忆后，顺利完成且调用过检索或应用工具的任务会额外请求模型一次，提炼可复用的操作流程。模型可以返回空候选。新增或更新技能前，宿主通过 `Action::RememberSkill` 看到完整候选内容。保存成功发出 `SkillRemembered` 和技能 ID。用户拒绝或提炼失败时发出 `SkillLearningSkipped`，原任务仍可正常完成。新会话先读取技能 ID 和适用场景，需要时用 `read_skill` 获取完整流程。管理界面可用 `skills.list()?` 列出技能，用 `skills.forget(id).await?` 删除。经验以纯文本存入应用私有存储，无需开启 JavaScript。可执行插件继续沿用原有安装和授权流程。

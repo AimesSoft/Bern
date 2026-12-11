@@ -58,3 +58,32 @@ export async function run(args) {
 Validation loads the candidate in an isolated QuickJS-NG context with command access disabled. After confirmation a successful store commit publishes the revision and emits `PluginsChanged`. The next model turn can use `run_js_plugin`; an app can read manifests, versions and enabled flags via `agent.list_plugins()?` and invoke `agent.run_plugin(id, args, on_event)`. List, disable, enable, replace or remove plugins at runtime. A new run restores enabled modules from private storage. Browser automation uses QuickJS-NG compiled to WebAssembly inside a disposable Worker. The guest has no browser networking, filesystem or system shell. Browser writes use the app storage namespace and Web Locks on a secure origin. tvOS can reclaim its cache-backed data directory.
 
 Run the [example](../../examples/agent/Bern.toml) with `bern run --manifest examples/agent/Bern.toml --target macos` or choose `web_app`. Its allowlist exposes application state and help.
+
+## Sessions, plans and delegated research
+
+Keep a `Session` per conversation and call `start_in(session.clone(), input, on_event)` for each follow-up. Only one run can own a session at a time. Between runs the host can serialize `session.snapshot()?` to private storage and reopen it with `Session::restore(snapshot)`. Snapshots include conversation content and should be restored only from trusted storage. A session is bound to its first model endpoint. Start a new session after switching endpoints. The existing `start` entry point creates a fresh session.
+
+The model can call `set_plan` and `complete_step`. A host can supply its own sequence using `session.specify_plan(steps)?`. The model can advance that sequence one step at a time. `PlanChanged` carries the full plan and its completed count. The plan records progress reported by the model. Application confirmations still govern individual commands.
+
+A delegated task starts with its own prompt and history. It can read authorized application state and search an enabled online source. The parent receives its final findings. Tasks run sequentially. Each child uses up to four of the shared `max_steps` turns and reserves one for the parent's response. Children cannot delegate, run scripts or write to the application. `SubtaskStarted` and `SubtaskFinished` bracket the child's events. Cancelling the main handle stops the child as well.
+
+When conversation history exceeds 64 KiB, the agent asks the configured model for a factual summary, keeps recent complete tool exchanges within budget, and preserves the current user request and plan. Use `with_history_budget(bytes)?` to choose 8 KiB–1 MiB. The threshold counts serialized history bytes. The current user request, command catalog and tool schemas are additional model input. A `ContextCompacted` event reports how many earlier messages were processed. Summary and skill-extraction requests each have a step timeout and are additional to the reasoning turn budget.
+
+## Online sources and learned skills
+
+```rust
+use bern::agent::{SearchService, Session, Skills};
+use std::sync::Arc;
+
+let skills = Arc::new(Skills::application()?);
+let assistant = bern::agent::current()?
+    .with_web_search(Arc::new(SearchService::wikipedia("en")?))
+    .with_skill_learning(skills.clone());
+let session = Session::default();
+session.specify_plan(vec!["Find candidate titles".into(), "Compare release dates".into()])?;
+let run = assistant.start_in(session.clone(), "Look up the selected title", on_event);
+```
+
+`web_search` returns titles, snippets and source URLs. Use a Wikipedia language edition for keyless lookup or `SearchService::searxng(base_url)?` for general web search through an instance with JSON output enabled. Applications can also implement `SearchProvider`. A search sends the query to the host-selected endpoint, using the platform HTTP transport. Browser endpoints must allow the app origin. The default authorizer asks with `Action::WebSearch` before sending the query.
+
+When learning is enabled, a successfully finished task that used a research or application tool triggers one private model request to identify a reusable procedure. The model may return no candidate. The host sees the full candidate in `Action::RememberSkill` before a new or updated skill is stored. `SkillRemembered` reports the committed ID. A failed or declined learning attempt emits `SkillLearningSkipped` and the original task can still complete. Future conversations see the ID and trigger text, then use `read_skill` for the full procedure. Use `skills.list()?` and `skills.forget(id).await?` for a management UI. Learned skills are plain text, work without JavaScript and use application-scoped storage. Executable plugins retain their separate installation and authorization flow.
