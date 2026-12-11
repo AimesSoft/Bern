@@ -13,8 +13,6 @@ mod disabled;
 mod enabled;
 #[cfg(feature = "bern-agent")]
 mod markdown;
-#[cfg(not(feature = "bern-agent"))]
-use disabled::Chat;
 #[cfg(feature = "bern-agent")]
 use enabled::Chat;
 
@@ -59,6 +57,7 @@ impl Scan {
 }
 pub struct AssistantEngine {
     state: State,
+    #[cfg(feature = "bern-agent")]
     chat: Chat,
     notes: Vec<String>,
     scan: Option<Scan>,
@@ -87,6 +86,7 @@ impl Default for AssistantEngine {
                 approval: false,
                 approval_text: String::new(),
             },
+            #[cfg(feature = "bern-agent")]
             chat: Chat::default(),
             notes: vec![],
             scan: None,
@@ -238,7 +238,10 @@ impl assistant::Commands for AssistantEngine {
     fn new_chat(&mut self) -> Result<(), CommandError> {
         self.available()?;
         self.stop_scan();
-        self.chat = Chat::default();
+        #[cfg(feature = "bern-agent")]
+        {
+            self.chat = Chat::default();
+        }
         self.state.lines.clear();
         self.state.empty = true;
         self.state.notice.clear();

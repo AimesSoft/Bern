@@ -1,6 +1,5 @@
 use super::*;
-#[derive(Default)]
-pub(super) struct Chat;
+
 fn unavailable() -> Result<(), CommandError> {
     Err(CommandError::new(
         "agent_unavailable",
