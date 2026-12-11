@@ -1,5 +1,14 @@
 //! Popover placement, native macOS NSPopover bridging, and controlled slider smoothing.
 #[test]
+fn popover_trigger_style_is_scoped_to_the_anchor_button() {
+    let runtime = include_str!("../templates/BernStyle.swift");
+    let (_, button) = runtime.split_once("struct BernPopoverButton<").unwrap();
+    let (anchor, _) = button.split_once(".bernPopover(").unwrap();
+    assert!(anchor.contains("SwiftUI.Button {"));
+    assert!(anchor.contains(".modifier(triggerStyle)"));
+}
+
+#[test]
 fn ios_popovers_leave_the_arrow_edge_to_the_system() {
     let source = include_str!("../templates/BernStyle.swift");
     let start = source

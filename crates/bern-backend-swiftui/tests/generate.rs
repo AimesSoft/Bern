@@ -2871,6 +2871,10 @@ pub fn main_view(app: controls::Client, #[session] draft: Draft) -> impl View {
                     PopoverButton(id: pop, label: tr! { "en" => "Filter" }, icon: "slider.horizontal.3", shape: capsule, height: 32) {
                         Text(content: tr! { "en" => "Filter body" })
                     }
+                    PopoverButton(id: options, label: tr! { "en" => "Options" }, icon: "gearshape") {
+                        Button(id: check, label: tr! { "en" => "Test connection" }) => app.toggle()
+                        Button(id: save, label: tr! { "en" => "Save" }, prominence: prominent) => app.toggle()
+                    }
                     Label(title: tr! { "en" => "OK" }, icon: "checkmark.circle.fill", color: status.success)
                     IconButton(id: fav, icon: "heart.fill", label: tr! { "en" => "Like" }, color: status.error) => app.toggle()
                     Image(source: draft.picture, width: 120, height: 80, saturation: app.amount, animate: smooth)
@@ -2950,7 +2954,10 @@ pub fn app(app: controls::Client, windows: AppWindows) -> impl View {
     for expected in [
         "BernSplitView(collapsed: SwiftUI.Binding(get: { session_Draft.collapsed }, set: { session_Draft.collapsed = $0 }), selectionID: AnyHashable(session_Draft.tab))",
         "SwiftUI.Toggle(isOn: SwiftUI.Binding(",
-        ".bernCircleControl(diameter: 32.0, prominent: false)",
+        "triggerStyle: .circle(diameter: 32.0, plain: false)",
+        "triggerStyle: .button(.icon, height: nil)",
+        ".bernButtonLook(.secondary)",
+        ".bernButtonLook(.prominent)",
         ".foregroundStyle(BernColor.role(\"status.success\").color)",
         ".foregroundStyle(BernColor.role(\"status.error\").color)",
         ".saturation(min(max(Double(",
