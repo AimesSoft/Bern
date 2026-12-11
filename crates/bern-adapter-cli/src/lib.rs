@@ -4,14 +4,21 @@
 //! running; it never creates a second engine. Exit codes: 0 success,
 //! 1 command failed, 2 usage error, 3 no connection.
 
+#[cfg(feature = "in-process")]
+pub mod in_process;
+
 #[cfg(feature = "script")]
 pub mod script;
 
 use bern_adapter_json::from_json;
 #[cfg(feature = "ipc")]
 use bern_adapter_json::{ClientMessage, ServerMessage};
-use bern_media::{MEDIA_SOURCE, media_catalog};
-use bern_protocol::{CommandSpec, ProtocolDescriptor, Type, TypeTable, session_catalog};
+use bern_media::MEDIA_SOURCE;
+#[cfg(any(feature = "ipc", test))]
+use bern_media::media_catalog;
+use bern_protocol::{CommandSpec, Type, TypeTable};
+#[cfg(any(feature = "ipc", test))]
+use bern_protocol::{ProtocolDescriptor, session_catalog};
 #[cfg(feature = "ipc")]
 use bern_transport_ipc::Client;
 #[cfg(feature = "ipc")]

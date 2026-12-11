@@ -248,6 +248,7 @@ fn linux() -> TargetConfig {
         web_extension: None,
         webview: None,
         javascript: false,
+        agent: None,
         android: None,
         abis: Vec::new(),
         channels: Vec::new(),

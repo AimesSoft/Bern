@@ -51,3 +51,6 @@ keyring = { version = "3", features = ["windows-native", "sync-secret-service", 
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[features]
+agent = []

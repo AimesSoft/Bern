@@ -3,7 +3,7 @@
 
 use crate::swift::Platform;
 use bern_ir::Application;
-use bern_target_api::Diagnostic;
+use bern_target_api::{BuildContext, Diagnostic, GeneratedFile};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -272,6 +272,42 @@ fn xml(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+const SIMULATOR_ENTITLEMENTS: &str = "Simulator.entitlements";
+
+/// Simulated Keychain access uses the app identifier in the executable's
+/// __TEXT section. Device provisioning supplies the production identifier.
+pub(crate) fn simulator_keychain_file(
+    app: &Application,
+    context: &BuildContext,
+) -> Option<GeneratedFile> {
+    context.target.agent.as_ref()?;
+    let id = xml(&app.app.bundle_id);
+    Some(GeneratedFile::text(
+        SIMULATOR_ENTITLEMENTS,
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>application-identifier</key><string>FAKETEAMID.{id}</string>
+</dict></plist>
+"#
+        ),
+    ))
+}
+
+pub(crate) fn link_simulator_keychain(context: &BuildContext, args: &mut Vec<String>) {
+    if context.target.agent.is_some() {
+        let file = context.output_dir.join(SIMULATOR_ENTITLEMENTS);
+        for flag in [
+            "-sectcreate",
+            "__TEXT",
+            "__entitlements",
+            &file.to_string_lossy(),
+        ] {
+            args.extend(["-Xlinker".to_owned(), flag.to_owned()]);
+        }
+    }
 }
 
 /// The Info.plist of a macOS app. `catalog_icon`: the icon is compiled into

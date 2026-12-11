@@ -76,6 +76,61 @@ fn write(output: &Path, files: &[GeneratedFile]) {
 }
 
 #[test]
+fn agent_simulators_embed_only_their_own_keychain_identity() {
+    let root = workspace();
+    let backends: [(&dyn Target, &str, &str); 2] = [
+        (&bern_backend_swiftui::SwiftUiIos, "agent", "ios"),
+        (&SwiftUiWatchos, "wearos", "watchos"),
+    ];
+    for (backend, example, target) in backends {
+        let (config, compiled) = compile(&root.join("examples").join(example).join("Bern.toml"));
+        let output = root
+            .join("target/bern-test/simulator-agent-signing")
+            .join(target);
+        let mut context = build_context(&config, &compiled, target, &output);
+        for enabled in [false, true] {
+            context.target.agent = enabled.then(Default::default);
+            let files = backend.generate(&compiled.app, &context).unwrap();
+            let file = files
+                .iter()
+                .find(|f| f.path == Path::new("Simulator.entitlements"));
+            assert_eq!(file.is_some(), enabled);
+            if let Some(file) = file {
+                let identity =
+                    format!("<string>FAKETEAMID.{}</string>", compiled.app.app.bundle_id);
+                assert!(
+                    std::str::from_utf8(&file.contents)
+                        .unwrap()
+                        .contains(&identity)
+                );
+            }
+            let plan = backend.plan(&compiled.app, &context).unwrap();
+            let link = plan
+                .steps
+                .iter()
+                .filter_map(|step| match step {
+                    BuildStep::Run { args, .. } if args.iter().any(|s| s == "__entitlements") => {
+                        Some(args)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(link.len(), usize::from(enabled));
+            if let Some(args) = link.first() {
+                let file = output.join("Simulator.entitlements");
+                assert!(args.windows(4).any(|a| a
+                    == [
+                        "-Xlinker",
+                        "__entitlements",
+                        "-Xlinker",
+                        file.to_str().unwrap()
+                    ]));
+            }
+        }
+    }
+}
+
+#[test]
 fn watch_example_generates_and_typechecks_for_the_apple_watch_simulator() {
     let root = workspace();
     let (config, compiled) = compile(&root.join("examples/wearos/Bern.toml"));

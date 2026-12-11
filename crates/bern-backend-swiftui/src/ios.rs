@@ -253,6 +253,7 @@ impl Target for SwiftUiIos {
                 resources::info_plist_ios(app, &product, frontends.minimum()),
             ),
         ]);
+        files.extend(resources::simulator_keychain_file(app, context));
         let lock = context.workspace_dir.join("Cargo.lock");
         if let Ok(contents) = std::fs::read(&lock)
             && !context.output_dir.join("glue/Cargo.lock").exists()
@@ -472,7 +473,7 @@ impl Target for SwiftUiIos {
         let frontends = FrontEnds::of(&context.target);
         let minimum = frontends.minimum();
         let frameworks = bundle.join("Frameworks");
-        let swiftc = swiftc(
+        let mut swiftc = swiftc(
             app,
             &product,
             context,
@@ -483,6 +484,7 @@ impl Target for SwiftUiIos {
             frontends,
             Part::App,
         );
+        resources::link_simulator_keychain(context, &mut swiftc);
         let linked_symbols = bundle.join(format!("{product}.dSYM"));
         let symbols = output.join(format!("{product}.app.dSYM"));
         let icon_set = output.join(ASSETS).join(format!("{ICON_NAME}.appiconset"));

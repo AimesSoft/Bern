@@ -4,14 +4,14 @@
 //! the application's in-process command catalog according to the context's
 //! [`CliPolicy`].
 
-mod cli;
-
-pub use cli::{
+pub use bern_protocol::cli::{
     CliCall, CliDispatcher, CliError, CliFilter, CliInput, CliPolicy, CliTargetKind,
     DEFAULT_CLI_TIMEOUT_MS, DEFAULT_MAX_IN_FLIGHT, split_line,
 };
 use serde::{Deserialize, Serialize};
 pub use serde_json::Value;
+#[cfg(feature = "sandbox")]
+pub mod sandbox;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -89,6 +89,13 @@ pub struct Context {
     worker: std::sync::mpsc::Sender<quickjs::Message>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum EvalMode {
+    Global,
+    #[cfg(all(feature = "quickjs", feature = "sandbox"))]
+    Module,
+}
+
 impl Context {
     /// Create a context with the default [`CliPolicy::allow_all`] policy.
     pub fn new() -> std::result::Result<Self, Error> {
@@ -99,7 +106,7 @@ impl Context {
     pub fn with_policy(policy: CliPolicy) -> std::result::Result<Self, Error> {
         let policy = Arc::new(RwLock::new(policy));
         #[cfg(feature = "quickjs")]
-        let worker = quickjs::worker(Arc::clone(&policy))?;
+        let worker = quickjs::worker(Arc::clone(&policy), quickjs::WorkerHost::Application)?;
         #[cfg(not(feature = "quickjs"))]
         let id = {
             let mut hub = hub().lock().unwrap();
@@ -132,16 +139,19 @@ impl Context {
     }
 
     pub fn eval(&self, source: impl Into<String>) -> Evaluation {
+        self.evaluate(source.into(), EvalMode::Global)
+    }
+    fn evaluate(&self, source: String, _mode: EvalMode) -> Evaluation {
         let state = Arc::new(Mutex::new(State {
             result: None,
             waker: None,
         }));
-        let source = source.into();
         #[cfg(feature = "quickjs")]
         if self
             .worker
             .send(quickjs::Message::Eval {
                 source,
+                mode: _mode,
                 state: state.clone(),
             })
             .is_err()
@@ -532,6 +542,7 @@ mod quickjs {
             qjs: *mut BernQjs,
             source: *const c_char,
             source_len: usize,
+            #[cfg(feature = "sandbox")] module: c_int,
             out_str: *mut *mut c_char,
             out_eval_id: *mut u64,
         ) -> c_int;
@@ -551,6 +562,7 @@ mod quickjs {
 
     pub(crate) enum Message {
         Eval {
+            mode: EvalMode,
             source: String,
             state: Shared,
         },
@@ -567,6 +579,7 @@ mod quickjs {
     }
 
     struct CliBridgeState {
+        host: WorkerHost,
         reply_tx: mpsc::Sender<Message>,
         policy: Arc<RwLock<CliPolicy>>,
         pending_cli: RefCell<BTreeMap<u64, PendingCli>>,
@@ -666,24 +679,37 @@ mod quickjs {
         );
 
         let tx = bridge.reply_tx.clone();
-        host::dispatch_cli(
-            input,
-            current_policy,
-            Box::new(move |result| {
-                let _ = tx.send(Message::CliReply { call_id, result });
-            }),
-        );
+        let done = Box::new(move |result| {
+            let _ = tx.send(Message::CliReply { call_id, result });
+        });
+        match &bridge.host {
+            WorkerHost::Application => host::dispatch_cli(input, current_policy, done),
+            #[cfg(feature = "sandbox")]
+            WorkerHost::Sandbox { dispatcher, .. } => {
+                dispatcher.dispatch(input, current_policy, done)
+            }
+        }
         0
     }
 
+    // With only the application host this enum takes no space in a worker.
+    pub(crate) enum WorkerHost {
+        Application,
+        #[cfg(feature = "sandbox")]
+        Sandbox {
+            dispatcher: Arc<dyn CliDispatcher>,
+            stop: Arc<std::sync::atomic::AtomicBool>,
+        },
+    }
     pub(crate) fn worker(
         policy: Arc<RwLock<CliPolicy>>,
+        host: WorkerHost,
     ) -> std::result::Result<mpsc::Sender<Message>, Error> {
         let (tx, rx) = mpsc::channel::<Message>();
         let reply_tx = tx.clone();
         std::thread::Builder::new()
             .name("bern-js".into())
-            .spawn(move || run_worker(rx, reply_tx, policy))
+            .spawn(move || run_worker(rx, reply_tx, policy, host))
             .map_err(|e| Error(e.to_string()))?;
         Ok(tx)
     }
@@ -692,8 +718,10 @@ mod quickjs {
         rx: mpsc::Receiver<Message>,
         reply_tx: mpsc::Sender<Message>,
         policy: Arc<RwLock<CliPolicy>>,
+        host: WorkerHost,
     ) {
         let bridge = Box::new(CliBridgeState {
+            host,
             reply_tx,
             policy,
             pending_cli: RefCell::new(BTreeMap::new()),
@@ -726,6 +754,21 @@ mod quickjs {
             return;
         }
         let qjs = QjsHandle(raw);
+        #[cfg(feature = "sandbox")]
+        if let WorkerHost::Sandbox { stop: flag, .. } = &bridge.host {
+            unsafe extern "C" {
+                fn bern_qjs_set_cancel(
+                    qjs: *mut BernQjs,
+                    cb: extern "C" fn(*const std::sync::atomic::AtomicBool) -> c_int,
+                    state: *const std::sync::atomic::AtomicBool,
+                );
+            }
+            extern "C" fn stopped(flag: *const std::sync::atomic::AtomicBool) -> c_int {
+                // The worker owns this Arc until after its interpreter has been freed.
+                unsafe { (*flag).load(Ordering::Acquire).into() }
+            }
+            unsafe { bern_qjs_set_cancel(raw, stopped, Arc::as_ptr(flag)) }
+        }
 
         let mut pending_evals: Vec<(u64, Shared)> = Vec::new();
         let mut runs: u32 = 0;
@@ -754,8 +797,12 @@ mod quickjs {
             if let Some(message) = message {
                 match message {
                     Message::Stop => break,
-                    Message::Eval { source, state } => {
-                        handle_eval(&source, state, &qjs, &bridge, &mut pending_evals);
+                    Message::Eval {
+                        source,
+                        state,
+                        mode,
+                    } => {
+                        handle_eval(&source, mode, state, &qjs, &bridge, &mut pending_evals);
                         runs = runs.wrapping_add(1);
                     }
                     Message::CliReply { call_id, result } => {
@@ -867,6 +914,7 @@ mod quickjs {
 
     fn handle_eval(
         source: &str,
+        _mode: EvalMode,
         state: Shared,
         qjs: &QjsHandle,
         bridge: &CliBridgeState,
@@ -882,6 +930,8 @@ mod quickjs {
                 qjs.0,
                 source_nul.as_ptr().cast::<c_char>(),
                 source.len(),
+                #[cfg(feature = "sandbox")]
+                matches!(_mode, EvalMode::Module).into(),
                 &mut out_str,
                 &mut eval_id,
             )

@@ -1,0 +1,57 @@
+[app]
+id = "assistant"
+bundle_id = "dev.bern.assistant"
+version = "0.1.0"
+name = { "zh-Hans" = "应用助手", "en" = "Assistant" }
+
+[languages]
+supported = ["zh-Hans", "en"]
+default = "en"
+
+[protocol]
+package = "assistant-protocol"
+source = "assistant-protocol/src/lib.rs"
+
+[engine]
+package = "assistant-core"
+type = "assistant_core::AssistantEngine"
+
+[ui]
+package = "assistant-ui"
+sources = ["assistant-ui/src/lib.rs"]
+root = "app"
+
+[agent]
+base_url = "https://api.openai.com/v1"
+
+[targets.macos]
+platform = "macos"
+agent = true
+javascript = true
+
+[targets.linux]
+platform = "linux"
+agent = true
+javascript = true
+
+[targets.windows]
+platform = "windows"
+agent = true
+javascript = true
+
+[targets.android]
+platform = "android"
+agent = true
+javascript = true
+
+[targets.ios]
+platform = "ios"
+agent = true
+javascript = true
+
+[targets.web_app]
+platform = "browser"
+ui = "web"
+web_mode = "app"
+agent = true
+javascript = true

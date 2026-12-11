@@ -147,6 +147,8 @@ pub mod entry {
     pub const QUERY: u32 = 5;
     pub const WEB: u32 = 6;
     pub const SCRIPT: u32 = 7;
+    #[cfg(feature = "agent")]
+    pub const AGENT: u32 = 8;
 
     pub fn name(entry: u32) -> &'static str {
         match entry {
@@ -155,6 +157,8 @@ pub mod entry {
             JSON => "json",
             WEB => "web",
             SCRIPT => "script",
+            #[cfg(feature = "agent")]
+            AGENT => "agent",
             TEST => "test",
             QUERY => "query",
             _ => "other",
@@ -426,6 +430,8 @@ pub(crate) fn job(catalog: u16, command: usize, context: &CallContext) -> Option
                 Entry::Json => entry::JSON,
                 Entry::Web => entry::WEB,
                 Entry::Script => entry::SCRIPT,
+                #[cfg(feature = "agent")]
+                Entry::Agent => entry::AGENT,
                 Entry::Test => entry::TEST,
             },
             hash(&context.request_id),

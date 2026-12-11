@@ -33,9 +33,9 @@ pub fn page_cargo_toml(context: &BuildContext, app: &Application, remote: bool) 
         String::new()
     } else {
         format!(
-            "{} = {{ path = \"{}\" }}\n",
+            "{} = {{ {} }}\n",
             context.engine_package,
-            path(&context.engine_path)
+            bern_target_api::glue::engine_dependency(context)
         )
     };
     format!(
@@ -272,7 +272,7 @@ bern-transport-ipc = {{ {ipc} }}
 bern-transport-ws = {{ {ws} }}
 bern-adapter-cli = {{ {cli}, features = ["script"] }}
 {protocol} = {{ path = "{protocol_path}" }}
-{engine} = {{ path = "{engine_path}" }}
+{engine} = {{ {engine_dependency} }}
 {modules}
 [workspace]
 
@@ -288,7 +288,7 @@ bern-adapter-cli = {{ {cli}, features = ["script"] }}
         protocol = context.protocol_package,
         protocol_path = path(&context.protocol_path),
         engine = context.engine_package,
-        engine_path = path(&context.engine_path),
+        engine_dependency = bern_target_api::glue::engine_dependency(context),
         modules = module_dependencies(context, true),
         profiles = bern_target_api::glue::profiles(context, ""),
     )

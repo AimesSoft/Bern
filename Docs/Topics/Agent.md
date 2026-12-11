@@ -1,0 +1,60 @@
+**English** · [简体中文](../zh-CN/Topics/Agent.md)
+
+# Built-in assistant
+
+Enable the assistant on each target that uses it. The generated engine selects the Cargo features. The settings table provides initial values. Credentials are supplied at runtime. Add the JavaScript switch to expose script and plugin tools.
+
+```toml
+[targets.macos]
+platform = "macos"
+agent = true
+javascript = true
+
+[agent]
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+api_key_secret = "agent.api_key"
+max_steps = 12
+step_timeout_ms = 30000
+```
+
+The assistant sends chat completions to `{base_url}/chat/completions`. Choose a compatible model that supports function tools. The native transport uses URLSession on Apple platforms, the Windows HTTP client on Windows, libcurl on Linux, and HttpURLConnection on Android devices, watches and televisions. The browser uses streaming Fetch and needs an endpoint that permits its origin. In standalone WebUI mode the assistant belongs to the native engine host.
+
+For shared engine code that supports both enabled and disabled targets, declare an optional `bern-agent = ["bern/agent"]` feature in the engine package. Bern enables it when generating that target. Gate the settings and chat integration with `#[cfg(feature = "bern-agent")]`.
+
+## Host UI
+
+Call `bern::agent::settings().load()?` during engine construction to populate the form. Once the host has started, `agent.settings` shares the same settings. Load the public values, let the user edit them, then test the draft or save it. A saved profile takes effect on the next run. A synchronous UI handler can use `settings.test_draft(draft, callback)` and cancel the request through the returned handle. The example includes a native secure text input and a connection test.
+
+```rust
+let agent = bern::agent::current()?;
+let view = agent.settings.load()?;
+let draft = bern::agent::Draft {
+    base_url: view.base_url,
+    model: view.model,
+    key: bern::agent::KeyChange::Keep,
+};
+agent.settings.test(&draft).await?;
+agent.settings.save(&draft)?;
+let run = agent.start("Read the current application state", on_event);
+```
+
+Use `KeyChange::Replace(value)` to supply a key and `Clear` for a keyless endpoint. Changing the base URL requires an explicit key choice. The view reports `has_key` and `persistent_secrets`. Web and tvOS retain entered credentials for the current session. Other supported native hosts use Bern's app-scoped credential store. iOS and watchOS simulator builds embed the app’s Keychain identifier.
+
+Forward events to the UI event loop. `TextDelta` carries reply fragments. `AwaitingApproval` includes the exact action and request ID. Call `run.respond(id, approved)` with the user's decision or `run.cancel()` to stop. Already dispatched mutations can finish. A run ends once with `Completed`, `Cancelled` or `Failed`.
+
+## Commands and plugins
+
+The system message includes policy-filtered application command help and the enabled plugin catalog. Pass a CLI policy and an authorizer to `with_permissions` before starting a run. Queries and metadata are allowed by default. Mutations and plugin changes wait for approval. Script calls go through the same resolver and authorization as direct calls. A CLI batch has at most 128 commands, runs in order, and marks the remaining items skipped after an error.
+
+`exec_js` takes an async function body. Return a JSON value and await `bern.cli` for application access. To install a reusable module, supply `install_js_plugin` with a manifest containing `id`, `name`, `description` and an object parameter schema, plus source exporting `run(args)`. Supported schema keywords are `type`, `properties`, `items`, `required`, `additionalProperties`, `enum` and `description`.
+
+```js
+export async function run(args) {
+  return {label: args.label, snapshot: await bern.cli("state")};
+}
+```
+
+Validation loads the candidate in an isolated QuickJS-NG context with command access disabled. After confirmation a successful store commit publishes the revision and emits `PluginsChanged`. The next model turn can use `run_js_plugin`; an app can read manifests, versions and enabled flags via `agent.list_plugins()?` and invoke `agent.run_plugin(id, args, on_event)`. List, disable, enable, replace or remove plugins at runtime. A new run restores enabled modules from private storage. Browser automation uses QuickJS-NG compiled to WebAssembly inside a disposable Worker. The guest has no browser networking, filesystem or system shell. Browser writes use the app storage namespace and Web Locks on a secure origin. tvOS can reclaim its cache-backed data directory.
+
+Run the [example](../../examples/agent/Bern.toml) with `bern run --manifest examples/agent/Bern.toml --target macos` or choose `web_app`. Its allowlist exposes application state and help.

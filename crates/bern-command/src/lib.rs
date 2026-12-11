@@ -105,6 +105,8 @@ pub enum Entry {
     Web,
     /// A JavaScript context calling the in-process CLI interface.
     Script,
+    #[cfg(feature = "agent")]
+    Agent,
     Test,
 }
 
@@ -116,6 +118,8 @@ impl Entry {
             Entry::Json => "json",
             Entry::Web => "web",
             Entry::Script => "script",
+            #[cfg(feature = "agent")]
+            Entry::Agent => "agent",
             Entry::Test => "test",
         }
     }

@@ -48,6 +48,16 @@ jobs:
       - run: cargo clippy -p bern-script --features quickjs --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
       - run: cargo test -p bern-script --features quickjs
+      - run: cargo test -p bern-agent --features javascript,bern-script/quickjs
+      - run: cargo clippy -p bern-agent --features javascript,bern-script/quickjs --all-targets -- -D warnings
+
+  agent-windows:
+    name: Agent on Windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p bern-agent --features javascript,bern-script/quickjs
 
   javascript:
     name: JavaScript runtimes

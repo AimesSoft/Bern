@@ -452,6 +452,8 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # 预编译 XCF
 
 默认 `--engine source`（支持跨宿主系统导出全平台工程）便于继续同步开发 Rust 引擎与原生界面；`--engine prebuilt` 则直接预编译并嵌入引擎二进制，让接手的原生开发者**无需安装 Rust 或 Bern** 即可直接打开构建。详见[导出为独立纯原生项目](Docs/zh-CN/Topics/Eject.md)。
 
+按目标启用[内置助手](Docs/zh-CN/Topics/Agent.md)，即可接入 API 设置页、运行已授权的应用命令并安装可复用的脚本插件。
+
 ### 用 JavaScript 扩展：进程内 `bern.cli`
 
 未启用脚本的应用不链接任何 JS 运行时。当目标配置 `javascript = true` 后，每个 `bern::script::Context`（原生目标统一进程内 Boa，Web 目标为浏览器 Worker）都会默认注入 `globalThis.bern.cli(...)`，直通应用命令目录，并由 Rust 侧黑白名单控制权限（默认 `CliPolicy::allow_all()`）：

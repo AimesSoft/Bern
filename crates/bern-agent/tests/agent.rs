@@ -1,0 +1,579 @@
+use bern_agent::*;
+use bern_protocol::Cancellation;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
+#[derive(Default)]
+struct Memory {
+    profile: Mutex<Option<Vec<u8>>>,
+    keys: Mutex<BTreeMap<String, String>>,
+    #[cfg(feature = "javascript")]
+    plugins: Mutex<Option<Vec<u8>>>,
+    #[cfg(feature = "javascript")]
+    fail_save: std::sync::atomic::AtomicBool,
+}
+impl SettingsStore for Memory {
+    fn read_profile(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self.profile.lock().unwrap().clone())
+    }
+    fn write_profile(&self, b: &[u8]) -> Result<()> {
+        *self.profile.lock().unwrap() = Some(b.to_vec());
+        Ok(())
+    }
+    fn read_secret(&self, k: &str) -> Result<Option<String>> {
+        Ok(self.keys.lock().unwrap().get(k).cloned())
+    }
+    fn write_secret(&self, k: &str, v: &str) -> Result<()> {
+        self.keys.lock().unwrap().insert(k.into(), v.into());
+        Ok(())
+    }
+    fn delete_secret(&self, k: &str) -> Result<()> {
+        self.keys.lock().unwrap().remove(k);
+        Ok(())
+    }
+    fn persistent_secrets(&self) -> bool {
+        true
+    }
+}
+#[cfg(feature = "javascript")]
+impl PluginStore for Memory {
+    fn read(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self.plugins.lock().unwrap().clone())
+    }
+    fn replace(&self, prev: Option<&[u8]>, next: &[u8]) -> Result<()> {
+        if self.fail_save.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::new("plugin_storage", "Injected write error"));
+        }
+        let mut bytes = self.plugins.lock().unwrap();
+        assert_eq!(bytes.as_deref(), prev);
+        *bytes = Some(next.to_vec());
+        Ok(())
+    }
+}
+#[derive(Default)]
+struct Cli(Mutex<Vec<String>>);
+impl CommandDispatcher for Cli {
+    fn resolve(&self, i: CliInput) -> Result<CliCall> {
+        let (target, params) = match i {
+            CliInput::Line { line } => (line, Default::default()),
+            CliInput::Command { target, params, .. } => (target, params),
+            _ => return Err(Error::new("invalid", "args")),
+        };
+        let kind = match target.as_str() {
+            "help" => CliTargetKind::Help,
+            "read" | "large" => CliTargetKind::EngineQuery,
+            "write" => CliTargetKind::EngineCommand,
+            _ => return Err(Error::new("unknown_command", target)),
+        };
+        Ok(CliCall {
+            target,
+            kind,
+            params,
+            session: None,
+            label: None,
+        })
+    }
+    fn execute(
+        &self,
+        c: CliCall,
+        policy: Arc<CliPolicy>,
+        _: Cancellation,
+    ) -> Task<'_, Result<Value>> {
+        Box::pin(async move {
+            policy.check(&c)?;
+            self.0.lock().unwrap().push(c.target.clone());
+            Ok(match c.target.as_str() {
+                "help" => json!("read: returns a number"),
+                "large" => json!("界".repeat(32000)),
+                _ => json!(7),
+            })
+        })
+    }
+}
+struct Model {
+    turns: Mutex<VecDeque<Value>>,
+    requests: Mutex<Vec<Value>>,
+}
+impl ModelClient for Model {
+    fn complete(
+        &self,
+        _: Account,
+        req: Value,
+        _: Cancel,
+        text: TextSink,
+    ) -> Task<'_, Result<Value>> {
+        self.requests.lock().unwrap().push(req);
+        Box::pin(async move {
+            let next = self.turns.lock().unwrap().pop_front().unwrap();
+            if next.is_null() {
+                return std::future::pending().await;
+            }
+            if let Some(s) = next["content"].as_str() {
+                text(s)
+            }
+            Ok(next)
+        })
+    }
+}
+fn tool(n: &str, args: Value) -> Value {
+    json!({"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":n,"arguments":args.to_string()}}]})
+}
+fn final_text() -> Value {
+    json!({"role":"assistant","content":"done"})
+}
+fn fixture(
+    turns: Vec<Value>,
+    steps: u16,
+    timeout: u32,
+) -> (Agent, Arc<Model>, Arc<Cli>, Arc<Memory>) {
+    let cli = Arc::new(Cli::default());
+    let store = Arc::new(Memory::default());
+    let model = Arc::new(Model {
+        turns: Mutex::new(turns.into()),
+        requests: Mutex::new(vec![]),
+    });
+    let agent = Agent::new(
+        Config {
+            model: "test".into(),
+            max_steps: steps,
+            step_timeout_ms: timeout,
+            ..Default::default()
+        },
+        model.clone(),
+        cli.clone(),
+        store.clone(),
+    );
+    (agent, model, cli, store)
+}
+fn start(agent: &Agent) -> (RunHandle, mpsc::Receiver<Event>) {
+    let (tx, rx) = mpsc::channel();
+    (
+        agent.start("test", move |e| {
+            let _ = tx.send(e);
+        }),
+        rx,
+    )
+}
+fn drive(agent: &Agent, approve: bool) -> Vec<Event> {
+    let (handle, rx) = start(agent);
+    let mut events = vec![];
+    loop {
+        let e = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        if let Event::AwaitingApproval { id, .. } = e {
+            assert!(handle.respond(id, approve))
+        }
+        let end = matches!(
+            e,
+            Event::Completed { .. } | Event::Failed { .. } | Event::Cancelled
+        );
+        events.push(e);
+        if end {
+            return events;
+        }
+    }
+}
+fn last_output(req: &Value) -> Value {
+    serde_json::from_str(
+        req["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap()
+}
+#[test]
+fn batch_error_feedback_repair_and_truncation() {
+    let (agent, model, cli, _) = fixture(
+        vec![
+            tool("exec_cli", json!({"commands":["read","missing","write"]})),
+            tool("exec_cli", json!({"command":"large"})),
+            final_text(),
+        ],
+        12,
+        3000,
+    );
+    assert!(matches!(
+        drive(&agent, false).last(),
+        Some(Event::Completed { .. })
+    ));
+    let requests = model.requests.lock().unwrap();
+    let batch = last_output(&requests[1]);
+    assert_eq!(batch[0]["value"], 7);
+    assert_eq!(batch[1]["error"]["code"], "unknown_command");
+    assert_eq!(batch[2]["skipped"], true);
+    assert_eq!(last_output(&requests[2])["truncated"], true);
+    assert_eq!(*cli.0.lock().unwrap(), ["help", "read", "large"]);
+}
+#[test]
+fn approval_limits_timeout_and_cancel() {
+    let (agent, model, cli, _) = fixture(
+        vec![tool("exec_cli", json!({"command":"write"})), final_text()],
+        2,
+        1000,
+    );
+    drive(&agent, false);
+    assert_eq!(
+        last_output(&model.requests.lock().unwrap()[1])["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(*cli.0.lock().unwrap(), ["help"]);
+    let (agent, _, _, _) = fixture(vec![tool("exec_cli", json!({"command":"write"}))], 1, 1000);
+    assert!(
+        matches!(drive(&agent,true).last(),Some(Event::Failed{error}) if error.code=="max_steps")
+    );
+    let (agent, _, _, _) = fixture(vec![Value::Null], 1, 20);
+    assert!(
+        matches!(drive(&agent,false).last(),Some(Event::Failed{error}) if error.code=="step_timeout")
+    );
+    let (agent, _, cli, _) = fixture(vec![tool("exec_cli", json!({"command":"write"}))], 1, 5000);
+    let (handle, rx) = start(&agent);
+    loop {
+        if let Event::AwaitingApproval { id, .. } = rx.recv_timeout(Duration::from_secs(3)).unwrap()
+        {
+            handle.cancel();
+            assert!(!handle.respond(id, true));
+            break;
+        }
+    }
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+        Event::Cancelled
+    ));
+    assert_eq!(*cli.0.lock().unwrap(), ["help"]);
+}
+#[test]
+fn settings_never_return_or_persist_plaintext_keys_in_profiles() {
+    let (agent, _, _, mem) = fixture(vec![], 1, 1000);
+    let s = agent.settings;
+    let d = Draft {
+        model: "one".into(),
+        base_url: "https://example.test/v1".into(),
+        key: KeyChange::Replace("secret-value".into()),
+    };
+    s.save(&d).unwrap();
+    assert!(s.load().unwrap().has_key);
+    assert!(
+        !String::from_utf8(mem.read_profile().unwrap().unwrap())
+            .unwrap()
+            .contains("secret-value")
+    );
+    let mut d = Draft {
+        key: KeyChange::Keep,
+        model: "two".into(),
+        ..d
+    };
+    s.save(&d).unwrap();
+    d.base_url = "https://other.test/v1".into();
+    assert_eq!(s.save(&d).unwrap_err().code, "key_choice_required");
+    assert_eq!(s.load().unwrap().model, "two");
+    d.key = KeyChange::Clear;
+    s.save(&d).unwrap();
+    assert!(!s.load().unwrap().has_key);
+}
+#[cfg(feature = "javascript")]
+#[test]
+fn repair_install_invoke_and_restore_with_real_quickjs() {
+    let manifest = json!({"id":"sum","name":"Sum","description":"Read and add","parameters":{"type":"object","properties":{"by":{"type":"integer"}},"required":["by"]}});
+    let good = "export async function run(args){return args.by + await bern.cli('read')}";
+    let run = json!({"id":"sum","args":{"by":4}});
+    let (a, m, _, store) = fixture(
+        vec![
+            tool(
+                "install_js_plugin",
+                json!({"manifest":manifest,"source":"export const run = ;"}),
+            ),
+            tool(
+                "install_js_plugin",
+                json!({"manifest":manifest,"source":good}),
+            ),
+            tool("run_js_plugin", run.clone()),
+            final_text(),
+        ],
+        8,
+        3000,
+    );
+    let a = a.with_plugins(Arc::new(Plugins::open(store.clone()).unwrap()));
+    let events = drive(&a, true);
+    assert!(matches!(events.last(), Some(Event::Completed { .. })));
+    assert_eq!(a.list_plugins().unwrap()[0]["manifest"]["id"], "sum");
+    let req = m.requests.lock().unwrap();
+    assert_eq!(last_output(&req[1])["error"]["code"], "javascript_error");
+    assert!(
+        req[2]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Read and add")
+    );
+    assert_eq!(last_output(&req[3]), 11);
+    let (a, m, cli, _) = fixture(
+        vec![
+            tool("run_js_plugin", run),
+            tool(
+                "exec_js",
+                json!({"source":"return await bern.cli('write')"}),
+            ),
+            tool("set_js_plugin_enabled", json!({"id":"sum","enabled":false})),
+            final_text(),
+        ],
+        8,
+        3000,
+    );
+    let a = a.with_plugins(Arc::new(Plugins::open(store).unwrap()));
+    drive(&a, false);
+    let req = m.requests.lock().unwrap();
+    assert_eq!(last_output(&req[1]), 11);
+    assert_eq!(last_output(&req[2])["error"]["code"], "javascript_error");
+    assert_eq!(*cli.0.lock().unwrap(), ["help", "read"]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_connection_uses_unsaved_key_and_preserves_profile() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut headers = String::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            headers.push_str(&line);
+        }
+        let len = headers
+            .lines()
+            .find_map(|l| {
+                l.to_lowercase()
+                    .strip_prefix("content-length:")
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+            })
+            .unwrap();
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body).unwrap();
+        assert!(headers.starts_with("POST /v1/chat/completions "));
+        assert!(
+            headers
+                .to_lowercase()
+                .contains("authorization: bearer test-credential")
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["model"],
+            "draft-model"
+        );
+        let response = r#"{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
+        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",response.len(),response).unwrap();
+    });
+    let (a, _, _, store) = fixture(vec![], 12, 30000);
+    futures_executor::block_on(a.settings.test(&Draft {
+        base_url: url,
+        model: "draft-model".into(),
+        key: KeyChange::Replace("test-credential".into()),
+    }))
+    .unwrap();
+    server.join().unwrap();
+    assert!(store.read_profile().unwrap().is_none());
+    assert!(store.keys.lock().unwrap().is_empty());
+}
+
+#[cfg(feature = "javascript")]
+#[test]
+fn failed_upgrade_preserves_old_plugin_and_disable_remove_are_durable() {
+    let manifest = json!({"id":"version","name":"Version","description":"Version number","parameters":{"type":"object"}});
+    let install = |n| {
+        tool(
+            "install_js_plugin",
+            json!({"manifest":manifest,"source":format!("export function run(){{return {n}}}")}),
+        )
+    };
+    let (a, _, _, store) = fixture(vec![install(1), final_text()], 2, 2000);
+    let plugins = Arc::new(Plugins::open(store.clone()).unwrap());
+    drive(&a.with_plugins(plugins.clone()), true);
+    store
+        .fail_save
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let (a, model, _, _) = fixture(
+        vec![
+            install(2),
+            tool("run_js_plugin", json!({"id":"version","args":{}})),
+            final_text(),
+        ],
+        3,
+        2000,
+    );
+    drive(&a.with_plugins(plugins.clone()), true);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(last_output(&requests[1])["error"]["code"], "plugin_storage");
+    assert_eq!(last_output(&requests[2]), 1);
+    drop(requests);
+    store
+        .fail_save
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let flag = |enabled| {
+        tool(
+            "set_js_plugin_enabled",
+            json!({"id":"version","enabled":enabled}),
+        )
+    };
+    let (a, m, _, _) = fixture(
+        vec![
+            flag(false),
+            tool("run_js_plugin", json!({"id":"version","args":{}})),
+            flag(true),
+            tool("remove_js_plugin", json!({"id":"version"})),
+            final_text(),
+        ],
+        5,
+        2000,
+    );
+    drive(&a.with_plugins(plugins), true);
+    let requests = m.requests.lock().unwrap();
+    assert!(
+        requests[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Version number")
+    );
+    assert!(
+        !requests[1]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Version number")
+    );
+    drop(requests);
+    assert_eq!(
+        last_output(&m.requests.lock().unwrap()[2])["error"]["code"],
+        "invalid_plugin"
+    );
+    assert_eq!(Plugins::open(store).unwrap().list(), json!([]));
+}
+
+#[test]
+fn denied_command_manual_is_not_sent_to_provider() {
+    let (a, m, cli, _) = fixture(vec![final_text()], 1, 1000);
+    let a = a.with_permissions(CliPolicy::allow_all(), |_: &Action| Decision::Deny);
+    assert!(matches!(
+        drive(&a, false).last(),
+        Some(Event::Completed { .. })
+    ));
+    assert!(cli.0.lock().unwrap().is_empty());
+    assert!(
+        !m.requests.lock().unwrap()[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("returns a number")
+    );
+}
+
+#[test]
+fn dynamic_policy_sees_one_labelled_call_per_action() {
+    let (a, _, cli, _) = fixture(
+        vec![tool("exec_cli", json!({"command":"read"})), final_text()],
+        2,
+        1000,
+    );
+    let checks = Arc::new(Mutex::new(Vec::new()));
+    let observed = checks.clone();
+    let policy = CliPolicy::allow_all()
+        .with_label("assistant")
+        .with_filter(move |call| {
+            assert_eq!(call.label.as_deref(), Some("assistant"));
+            observed.lock().unwrap().push(call.target.clone());
+            Ok(())
+        });
+    let a = a.with_permissions(policy, |_: &Action| Decision::Allow);
+    drive(&a, false);
+    assert_eq!(*checks.lock().unwrap(), ["help", "read"]);
+    assert_eq!(*cli.0.lock().unwrap(), ["help", "read"]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancelling_a_draft_test_interrupts_an_open_request_and_preserves_the_profile() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (accepted, connected) = mpsc::channel();
+    #[cfg(not(target_vendor = "apple"))]
+    let (release, blocked) = mpsc::channel::<()>();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (_socket, _) = listener.accept().unwrap();
+        accepted.send(()).unwrap();
+        #[cfg(not(target_vendor = "apple"))]
+        let _ = blocked.recv_timeout(Duration::from_secs(30));
+        #[cfg(target_vendor = "apple")]
+        {
+            use std::io::{ErrorKind, Read};
+            let mut socket = _socket;
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = [0; 1024];
+            loop {
+                match socket.read(&mut bytes) {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                        ) =>
+                    {
+                        break;
+                    }
+                    Err(e) => panic!("Cancelled Apple task left the connection open: {e}"),
+                }
+            }
+        }
+    });
+    let (a, _, _, store) = fixture(vec![], 12, 30000);
+    let (done, result) = mpsc::channel();
+    let test = a.settings.test_draft(
+        Draft {
+            base_url: url,
+            model: "draft".into(),
+            key: KeyChange::Clear,
+        },
+        move |r| {
+            let _ = done.send(r);
+        },
+    );
+    connected
+        .recv_timeout(Duration::from_secs(20))
+        .unwrap_or_else(|e| {
+            panic!(
+                "Provider did not receive draft request: {e:?}, result: {:?}",
+                result.try_recv()
+            );
+        });
+    test.cancel();
+    assert_eq!(
+        result
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap_err()
+            .code,
+        "cancelled"
+    );
+    assert!(store.read_profile().unwrap().is_none());
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = release.send(());
+    server.join().unwrap();
+}
+
+#[test]
+fn the_settings_form_is_available_before_the_command_host_starts() {
+    let config = Config {
+        model: "startup fixture".into(),
+        ..Config::default()
+    };
+    configure(config.clone());
+    let before = settings();
+    configure(config);
+    assert!(Arc::ptr_eq(&before, &settings()));
+    assert!(current().is_err());
+}

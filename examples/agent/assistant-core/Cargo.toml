@@ -1,0 +1,15 @@
+[package]
+name = "assistant-core"
+description = "Built-in assistant example: core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+bern-agent = ["bern/agent"]
+
+[dependencies]
+bern.workspace = true
+assistant-protocol = { path = "../assistant-protocol" }

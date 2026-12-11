@@ -54,3 +54,9 @@ pub fn fingerprint_bytes(bytes: &[u8]) -> u64 {
     }
     hash
 }
+
+/// In-process application command calls and access policies.
+pub mod cli;
+
+#[cfg(feature = "agent-config")]
+pub mod agent;
