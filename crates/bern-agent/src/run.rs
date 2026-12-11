@@ -1,6 +1,5 @@
 use super::*;
 use bern_adapter_cli::in_process::InProcessCli;
-use bern_command::Entry;
 use bern_protocol::Cancellation;
 use futures_channel::oneshot;
 use futures_util::{
@@ -96,10 +95,9 @@ impl CommandDispatcher for InProcessCli {
                 params: call.params,
                 session: call.session,
             };
-            self.dispatch_as(
+            self.dispatch_agent(
                 input,
                 policy,
-                Entry::Agent,
                 cancel,
                 Box::new(move |r| {
                     let _ = tx.send(r);

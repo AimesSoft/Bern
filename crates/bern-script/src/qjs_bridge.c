@@ -129,9 +129,11 @@ static int value_to_json_string(JSContext *ctx, JSValueConst val, char **out_str
 
 static int drain_jobs(BernQjs *qjs, char **out_err) {
     JSContext *job_ctx = NULL;
-    for (unsigned jobs = 0;; jobs++) {
 #ifdef BERN_AGENT_SANDBOX
+    for (unsigned jobs = 0;; jobs++) {
         if (qjs->cancelled && (jobs >= 65536 || qjs->cancelled(qjs->cancel_state))) { if (out_err) *out_err = dup_cstr("job budget exceeded"); return BERN_QJS_ERR; }
+#else
+    for (;;) {
 #endif
         int rc = JS_ExecutePendingJob(qjs->rt, &job_ctx);
         if (rc == 0) {
@@ -329,7 +331,9 @@ int bern_qjs_eval(
     BernQjs *qjs,
     const char *source,
     size_t source_len,
+#ifdef BERN_AGENT_SANDBOX
     int module,
+#endif
     char **out_str,
     uint64_t *out_eval_id
 ) {

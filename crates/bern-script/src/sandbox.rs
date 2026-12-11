@@ -14,7 +14,13 @@ impl Sandbox {
         {
             let policy = Arc::new(RwLock::new(CliPolicy::allow_all()));
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let worker = quickjs::worker(policy.clone(), Some(_dispatcher), Some(stop.clone()))?;
+            let worker = quickjs::worker(
+                policy.clone(),
+                quickjs::WorkerHost::Sandbox {
+                    dispatcher: _dispatcher,
+                    stop: stop.clone(),
+                },
+            )?;
             Ok(Self {
                 context: Context { policy, worker },
                 stop,
@@ -26,7 +32,16 @@ impl Sandbox {
     pub async fn evaluate(&self, _source: String, _module: bool) -> Result {
         #[cfg(feature = "quickjs")]
         {
-            self.context.evaluate(_source, _module).await
+            self.context
+                .evaluate(
+                    _source,
+                    if _module {
+                        EvalMode::Module
+                    } else {
+                        EvalMode::Global
+                    },
+                )
+                .await
         }
         #[cfg(not(feature = "quickjs"))]
         Err(Error("Native QuickJS host is disabled".into()))

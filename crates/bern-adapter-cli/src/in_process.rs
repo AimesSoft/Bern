@@ -46,6 +46,7 @@ impl InProcessCli {
     }
 
     /// Resolve all input forms before asking a host to authorize an operation.
+    #[cfg(feature = "agent-host")]
     pub fn resolve(&self, input: CliInput) -> Result<CliCall, CliError> {
         let call = self.resolve_input(input)?;
         Ok(CliCall {
@@ -198,7 +199,7 @@ fn help_for_policy(
     name: &str,
     descriptor: &ProtocolDescriptor,
     policy: &CliPolicy,
-    entry: Entry,
+    source: &CallSource,
 ) -> String {
     let filter = policy.filters_catalog();
     let allow = |id: &str, kind: CliTargetKind| !filter || policy.allows_target(id, kind);
@@ -209,16 +210,16 @@ fn help_for_policy(
         "{name}: control the running `{}` engine\n",
         descriptor.namespace
     );
-    let agent = entry.name() == "agent";
-    let usage = if agent {
-        r#"exec_cli({"command":"<command> [--param value]..."})"#
-    } else {
-        r#"bern.cli("[--session ID] <command> [--param value]...")"#
+    let usage = match source {
+        CallSource::Script => r#"bern.cli("[--session ID] <command> [--param value]...")"#,
+        #[cfg(feature = "agent-host")]
+        CallSource::Agent(_) => r#"exec_cli({"command":"<command> [--param value]..."})"#,
     };
     text.push_str(&format!("\nUsage: {usage}\n"));
     let entry_help = |text: &mut String, spec: &CommandSpec, types: &bern_protocol::TypeTable| {
         format_help_entry(text, spec, types);
-        if agent {
+        #[cfg(feature = "agent-host")]
+        if matches!(source, CallSource::Agent(_)) {
             text.push_str(&format!("      {} → {}\n", spec.id, spec.result.display()));
         }
     };
@@ -291,6 +292,12 @@ fn help_for_policy(
     text
 }
 
+enum CallSource {
+    Script,
+    #[cfg(feature = "agent-host")]
+    Agent(bern_protocol::Cancellation),
+}
+
 impl CliDispatcher for InProcessCli {
     fn dispatch(
         &self,
@@ -298,23 +305,26 @@ impl CliDispatcher for InProcessCli {
         policy: Arc<CliPolicy>,
         done: Box<dyn FnOnce(Result<Json, CliError>) + Send>,
     ) {
-        self.dispatch_as(
-            input,
-            policy,
-            Entry::Script,
-            bern_protocol::Cancellation::new(),
-            done,
-        )
+        self.dispatch_from(input, policy, CallSource::Script, done)
     }
 }
 
 impl InProcessCli {
-    pub fn dispatch_as(
+    #[cfg(feature = "agent-host")]
+    pub fn dispatch_agent(
         &self,
         input: CliInput,
         policy: Arc<CliPolicy>,
-        entry: Entry,
         cancellation: bern_protocol::Cancellation,
+        done: Box<dyn FnOnce(Result<Json, CliError>) + Send>,
+    ) {
+        self.dispatch_from(input, policy, CallSource::Agent(cancellation), done)
+    }
+    fn dispatch_from(
+        &self,
+        input: CliInput,
+        policy: Arc<CliPolicy>,
+        source: CallSource,
         done: Box<dyn FnOnce(Result<Json, CliError>) + Send>,
     ) {
         let descriptor = self.host.descriptor();
@@ -348,6 +358,11 @@ impl InProcessCli {
                         done(Err(CliError::new(error.code, error.message)));
                         return;
                     }
+                };
+                let (entry, cancellation) = match source {
+                    CallSource::Script => (Entry::Script, bern_protocol::Cancellation::new()),
+                    #[cfg(feature = "agent-host")]
+                    CallSource::Agent(token) => (Entry::Agent, token),
                 };
                 let request_id = self.next_request_id(&policy, entry);
                 self.host.dispatch_cancellable(
@@ -464,7 +479,7 @@ impl InProcessCli {
                     &self.program,
                     descriptor,
                     &policy,
-                    entry,
+                    &source,
                 ))));
             }
         }

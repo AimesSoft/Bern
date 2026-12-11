@@ -147,6 +147,7 @@ pub mod entry {
     pub const QUERY: u32 = 5;
     pub const WEB: u32 = 6;
     pub const SCRIPT: u32 = 7;
+    #[cfg(feature = "agent")]
     pub const AGENT: u32 = 8;
 
     pub fn name(entry: u32) -> &'static str {
@@ -156,6 +157,7 @@ pub mod entry {
             JSON => "json",
             WEB => "web",
             SCRIPT => "script",
+            #[cfg(feature = "agent")]
             AGENT => "agent",
             TEST => "test",
             QUERY => "query",

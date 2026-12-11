@@ -10,7 +10,7 @@ repository.workspace = true
 [features]
 default = ["ipc"]
 ipc = ["dep:bern-transport-ipc"]
-agent-host = ["in-process"]
+agent-host = ["in-process", "bern-command/agent"]
 in-process = ["dep:bern-command", "dep:bern-runtime"]
 script = ["in-process", "dep:bern-script"]
 
