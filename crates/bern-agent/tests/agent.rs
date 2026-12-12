@@ -64,6 +64,7 @@ impl CommandDispatcher for Cli {
         };
         let kind = match target.as_str() {
             "help" => CliTargetKind::Help,
+            "catalog" => CliTargetKind::Catalog,
             "read" | "large" => CliTargetKind::EngineQuery,
             "write" => CliTargetKind::EngineCommand,
             _ => return Err(Error::new("unknown_command", target)),
@@ -1407,3 +1408,6 @@ fn denied_plugin_changes_and_caught_script_errors_suppress_learning() {
         assert!(skills.list().unwrap().is_empty());
     }
 }
+
+#[path = "agent/discovery.rs"]
+mod discovery;

@@ -45,9 +45,38 @@ Use `KeyChange::Replace(value)` to supply a key and `Clear` for a keyless endpoi
 
 Forward events to the UI event loop. `ReasoningDelta { text }` carries the provider’s displayable `reasoning_content` fragments, and `TextDelta` carries the answer. The example opens a collapsible thinking section when the first nonempty fragment arrives in each model step. Background requests and delegated tasks do not stream into these sections. `AwaitingApproval` includes the exact action and request ID. Call `run.respond(id, approved)` with the user's decision or `run.cancel()` to stop. Already dispatched mutations can finish. A run ends once with `Completed`, `Cancelled` or `Failed`.
 
+## Finding commands and reading skills
+
+With `agent = true` the built-in assistant uses the running engine’s typed command catalog. It shares the command, parameter, state and type renderers with the [external CLI skill](../Guides/App-CLI-and-Skills.md). The generated engine supplies window kinds, languages, player IDs and any project guides. This works without IPC, JavaScript, skill learning or runtime file access. The build embeds no second copy of the generated manual.
+
+Each conversation receives a compact skill index and the available command IDs or namespaces. The model can request more detail.
+
+| Tool | Input and result |
+| --- | --- |
+| `list_skills` | Browse IDs, sources and summaries. |
+| `read_skill` | Pass an `id` such as `builtin:queries` or `developer:scan` to read Markdown. Learned procedures keep their saved IDs and fields. |
+| `search_commands` | Filter by `query`, `namespace` or `category` to find command IDs and CLI paths. |
+| `describe_command` | Pass a canonical `target` or CLI path to read parameters, results, errors, related types and a call template. |
+
+When a response contains a non-null `next_cursor`, repeat the same request with that value as `cursor`. Keep the other arguments unchanged. For long learned procedures, concatenate each page’s `procedure` in order. Each page repeats `id` and `when_to_use`. These tools let the model browse catalogs larger than a single `help` or `catalog` result. Reading documentation alone does not trigger learning.
+
+Place a UTF-8 guide at `skills/scan/SKILL.md` beside the project manifest. The folder name gives the ID suffix. A single-line front matter description or the first heading summarizes it. Only regular files in direct, non-symlink folders are embedded. Rebuild after editing. A guide can look like this.
+
+```markdown
+---
+description: Scan a collection in batches
+---
+# Scan
+Start a scan, then read pages from cursor zero until the result says done.
+```
+
+Built-in and developer skills are read-only. Their `builtin:` and `developer:` prefixes keep them separate from saved procedures. The provider can receive guide text, so keep private data and credentials out of it. A read-only child sees the query and allowed metadata sections. It cannot read developer guides, learned procedures or the parent's raw `help` and `catalog` results.
+
+Static `CliPolicy` rules select visible commands and state fields. Omitting `help` from an allowlist still permits discovery of allowed entries. Explicitly denying `help`, rejecting its dynamic filter check or declining the host’s read-only manual authorization hides the application manual. Execution always checks the real arguments separately. Custom `CommandDispatcher` implementations may supply `catalog()`. Without one, authorized help remains available under `builtin:application`.
+
 ## Commands and plugins
 
-The system message includes policy-filtered application command help and the enabled plugin catalog. Pass a CLI policy and an authorizer to `with_permissions` before starting a run. Queries and metadata are allowed by default. Mutations and plugin changes wait for approval. Script calls go through the same resolver and authorization as direct calls. A CLI batch has at most 128 commands, runs in order, and marks the remaining items skipped after an error.
+The system message includes the enabled plugin catalog. Pass a CLI policy and an authorizer to `with_permissions` before starting a run. Queries and metadata are allowed by default. Mutations and plugin changes wait for approval. Script calls go through the same resolver and authorization as direct calls. A CLI batch has at most 128 commands, runs in order, and marks the remaining items skipped after an error.
 
 `exec_js` takes an async function body. Return a JSON value and await `bern.cli` for application access. To install a reusable module, supply `install_js_plugin` with a manifest containing `id`, `name`, `description` and an object parameter schema, plus source exporting `run(args)`. Supported schema keywords are `type`, `properties`, `items`, `required`, `additionalProperties`, `enum` and `description`.
 

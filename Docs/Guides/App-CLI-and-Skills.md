@@ -19,6 +19,8 @@ When built (`bern build` / `bern run` / `bern package`), Bern outputs:
 - **App CLI**: `target/bern/<target>/bin/<app>` (and inside the shipped bundle on desktop, such as `Contents/Helpers/<app>` on macOS).
 - **Agent skill**: `target/bern/<target>/skills/<app>/SKILL.md` documenting every built-in UI/window/media command and every business command/query from your protocol.
 
+For the [built-in assistant](../Topics/Agent.md), enable `agent = true`. It reads the same protocol metadata in process and generates authorized documentation on demand, even when the target has no control channel.
+
 ## 2. Inspecting and driving mounted controls
 
 Always use the CLI from the same build as the running app. Agents and scripts inspect mounted controls by semantic target name rather than brittle screen coordinates:

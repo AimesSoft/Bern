@@ -16,7 +16,7 @@ node --test scripts/bern-watchdog.test.mjs
 node scripts/bern-watchdog.mjs audit
 ```
 
-For assistant learning changes, use a scripted model and in-memory storage. Check the number of model requests as well as approvals and saved procedures.
+For assistant learning changes, use a scripted model and in-memory storage. Check the number of model requests as well as approvals and saved procedures. For discovery changes, exercise the in-process CLI with a large catalog, a restricted policy, a read-only child and no IPC. Check that all six generators embed each developer guide once per enabled engine and omit generated CLI Markdown.
 
 The GTK runtime `crates/bern-gtk` is not a workspace member and is checked separately. It needs the development packages for GTK 4.14, libadwaita 1.5, libsoup 3 and WebKitGTK 6 (on Debian and Ubuntu, `libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libwebkitgtk-6.0-dev`):
 

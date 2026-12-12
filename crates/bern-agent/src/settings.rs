@@ -118,6 +118,7 @@ impl SettingsStore for ApplicationStore {
 }
 pub struct Settings {
     pub(crate) config: Config,
+    pub(crate) application: ApplicationSkills,
     store: Arc<dyn SettingsStore>,
     lock: Mutex<()>,
 }
@@ -139,9 +140,17 @@ pub fn settings() -> Arc<Settings> {
 /// Called by the generated engine factory after private storage is installed.
 #[doc(hidden)]
 pub fn configure(config: Config) {
+    configure_application(config, ApplicationSkills::default());
+}
+
+/// Install one immutable skill set with its matching host settings.
+#[doc(hidden)]
+pub fn configure_application(config: Config, application: ApplicationSkills) {
     let mut slot = application_settings_slot().lock().unwrap();
-    if slot.config != config {
-        *slot = Arc::new(Settings::new(config, slot.store.clone()));
+    if slot.config != config || slot.application != application {
+        let mut settings = Settings::new(config, slot.store.clone());
+        settings.application = application;
+        *slot = Arc::new(settings);
     }
 }
 
@@ -170,6 +179,7 @@ impl Settings {
     pub fn new(config: Config, store: Arc<dyn SettingsStore>) -> Self {
         Self {
             config,
+            application: ApplicationSkills::default(),
             store,
             lock: Mutex::new(()),
         }
