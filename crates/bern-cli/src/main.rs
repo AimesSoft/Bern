@@ -816,13 +816,14 @@ fn build(options: &Options) -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    let config = match bern_compiler::config::load_excluding(&manifest, &options.exclude_modules) {
-        Ok(config) => config,
-        Err(errors) => {
-            report(&errors);
-            return ExitCode::FAILURE;
-        }
-    };
+    let (config, settings) =
+        match bern_compiler::config::load_build(&manifest, &options.exclude_modules) {
+            Ok(config) => config,
+            Err(errors) => {
+                report(&errors);
+                return ExitCode::FAILURE;
+            }
+        };
     let compiled = match bern_compiler::compile(&config) {
         Ok(compiled) => compiled,
         Err(errors) => {
@@ -1040,7 +1041,8 @@ fn build(options: &Options) -> ExitCode {
                 Err(code) => return code,
             }
         }
-        let files = match target.generate(&app, &context) {
+        let request = settings.request(&context);
+        let files = match target.generate_with(&app, &request) {
             Ok(files) => files,
             Err(errors) => {
                 report(&errors);
@@ -1085,7 +1087,7 @@ fn build(options: &Options) -> ExitCode {
             files.len(),
             context.output_dir.display()
         );
-        let mut plan = match target.plan(&app, &context) {
+        let mut plan = match target.plan_with(&app, &request) {
             Ok(plan) => plan,
             Err(errors) => {
                 report(&errors);
@@ -1589,6 +1591,104 @@ mod module_option_tests {
     }
 
     #[test]
+    fn engine_manifests_round_trip_unicode_paths_and_isolate_agent_settings() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let (config, settings) =
+            bern_compiler::config::load_build(&repo.join("examples/agent/Bern.toml"), &[]).unwrap();
+        let compiled = bern_compiler::compile(&config).unwrap();
+        let framework = Framework::Path(repo.join("crates"));
+        let registry = registry();
+        let scratch = std::env::temp_dir().join(format!("bern-glue-{}", std::process::id()));
+        let engine = scratch.join("core\u{3000}e\u{301}");
+        std::fs::create_dir_all(&engine).unwrap();
+        std::fs::write(engine.join("Cargo.toml"), "[features]\nbern-agent = []\n").unwrap();
+        for (name, ui) in [
+            ("macos", "swiftui"),
+            ("macos", "gpui"),
+            ("windows", "winui3"),
+            ("linux", "gtk"),
+            ("android", "compose"),
+            ("web_app", "web"),
+            ("web_app", "web-ui"),
+        ] {
+            let mut target = config
+                .targets
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap()
+                .clone();
+            if ui == "gpui" {
+                target.ui = Some(ui.into());
+            }
+            if ui == "web-ui" {
+                target.web_mode = Some("ui".into());
+            }
+            if name == "android" {
+                assert!(target.android.as_ref().unwrap().network);
+            }
+            let backend = registry.resolve(&target).unwrap();
+            let app = compiled.app.on_platform(&target.platform);
+            let mut ctx = context(&config, &compiled, &repo, &target, &framework, false);
+            ctx.engine_path = engine.clone();
+            for enabled in [true, false] {
+                if !enabled {
+                    ctx.target.name = "plain".into();
+                }
+                let request = settings.request(&ctx);
+                assert_eq!(request.agent.is_some(), enabled);
+                let files = backend.generate_with(&app, &request).unwrap();
+                let mut engines = 0;
+                for file in &files {
+                    if !file.path.ends_with("Cargo.toml") {
+                        continue;
+                    }
+                    let manifest = std::str::from_utf8(&file.contents)
+                        .unwrap()
+                        .parse::<toml::Table>()
+                        .unwrap();
+                    let deps = &manifest["dependencies"];
+                    let Some(dep) = deps.get(&ctx.engine_package) else {
+                        assert!(
+                            deps.get("bern").is_none(),
+                            "unexpected engine integration in {:?}",
+                            file.path
+                        );
+                        continue;
+                    };
+                    engines += 1;
+                    assert_eq!(
+                        dep["path"].as_str().unwrap(),
+                        bern_target_api::glue::path(&engine)
+                    );
+                    assert_eq!(dep.get("features").is_some(), enabled);
+                    assert_eq!(deps.get("bern").is_some(), enabled);
+                    if enabled {
+                        assert_eq!(dep["features"][0].as_str(), Some("bern-agent"));
+                        assert_eq!(
+                            deps["bern"]["features"][0].as_str(),
+                            Some("agent-javascript")
+                        );
+                    }
+                }
+                assert_eq!(engines, 1, "{ui}");
+                assert_eq!(
+                    files
+                        .iter()
+                        .any(|file| file.path.extension().is_some_and(|ext| ext == "rs")
+                            && String::from_utf8_lossy(&file.contents)
+                                .contains("::bern::agent::configure(")),
+                    enabled,
+                    "{ui}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
     fn eject_source_produces_offline_self_contained_projects_for_all_backends() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -1613,7 +1713,6 @@ mod module_option_tests {
             web_extension: None,
             webview: None,
             javascript: false,
-            agent: None,
             android: None,
             abis: Vec::new(),
             channels: Vec::new(),

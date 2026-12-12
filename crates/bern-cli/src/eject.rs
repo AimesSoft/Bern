@@ -16,8 +16,8 @@ pub fn run(options: &Options) -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    let config =
-        match bern_compiler::config::load_excluding(&manifest_path, &options.exclude_modules) {
+    let (config, settings) =
+        match bern_compiler::config::load_build(&manifest_path, &options.exclude_modules) {
             Ok(config) => config,
             Err(errors) => {
                 report(&errors);
@@ -229,7 +229,7 @@ pub fn run(options: &Options) -> ExitCode {
             staging_dir: staging_dir.clone(),
         };
 
-        let mut ejected = match target.eject(&app, &ctx, &eject_options) {
+        let mut ejected = match target.eject_with(&app, &settings.request(&ctx), &eject_options) {
             Ok(ejected) => ejected,
             Err(errors) => {
                 report(&errors);

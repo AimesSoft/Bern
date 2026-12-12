@@ -403,6 +403,14 @@ impl Target for GtkLinux {
         app: &Application,
         context: &BuildContext,
     ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>> {
+        self.generate_with(app, &context.with_agent(None))
+    }
+
+    fn generate_with(
+        &self,
+        app: &Application,
+        context: &bern_target_api::BuildRequest<'_>,
+    ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>> {
         let app = &bern_target_api::svg::prepare(app, &context.target);
         bern_target_api::svg::validate(app, context)?;
         let product = product_name(app);
@@ -944,6 +952,15 @@ impl Target for GtkLinux {
         context: &BuildContext,
         options: &bern_target_api::EjectOptions,
     ) -> Result<bern_target_api::EjectedProject, Vec<Diagnostic>> {
+        self.eject_with(app, &context.with_agent(None), options)
+    }
+
+    fn eject_with(
+        &self,
+        app: &Application,
+        context: &bern_target_api::BuildRequest<'_>,
+        options: &bern_target_api::EjectOptions,
+    ) -> Result<bern_target_api::EjectedProject, Vec<Diagnostic>> {
         use bern_target_api::eject::{
             EjectEngine, EjectedProject, clean_generated_file, copy_declared_resources, readme,
             sanitized_context,
@@ -953,8 +970,9 @@ impl Target for GtkLinux {
                 "the GTK 4 frontend is native Rust source code and always requires Cargo; eject with `--engine source`",
             )]);
         }
-        let context = &sanitized_context(context, options);
-        let generated = self.generate(app, context)?;
+        let sanitized = sanitized_context(context, options);
+        let context = &sanitized.with_agent(context.agent);
+        let generated = self.generate_with(app, context)?;
         let app = &bern_target_api::svg::prepare(app, &context.target);
         let product = product_name(app);
         let exe = executable(app);

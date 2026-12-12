@@ -175,6 +175,9 @@ pub(crate) async fn web_json(url: String, cancel: Cancel) -> Result<Value> {
     .await
 }
 const MAX_REPLY: usize = 1024 * 1024;
+fn response_limit() -> Error {
+    Error::new("response_limit", "Provider response exceeds 1 MiB")
+}
 fn protocol() -> Error {
     Error::new("invalid_response", "Invalid or incomplete chat completion")
 }
@@ -237,10 +240,7 @@ impl Decoder {
     fn feed(&mut self, chunk: &[u8]) -> Result<()> {
         self.size = self.size.saturating_add(chunk.len());
         if self.size > MAX_REPLY {
-            return Err(Error::new(
-                "response_limit",
-                "Provider response exceeds 1 MiB",
-            ));
+            return Err(response_limit());
         }
         if !self.stream {
             self.bytes.extend_from_slice(chunk);
@@ -474,7 +474,12 @@ impl Decoder {
 mod apple;
 #[cfg(target_vendor = "apple")]
 use apple::transport;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(target_os = "linux")]
+#[path = "model_curl.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::transport;
+#[cfg(target_os = "windows")]
 async fn transport(
     request: HttpRequest,
     cancel: Cancel,
@@ -486,13 +491,7 @@ async fn transport(
         r#async::{AsyncBackend, AsyncClient, AsyncResponse},
         client::{CachingBehavior, ClientOptions},
     };
-    #[cfg(target_os = "windows")]
     let backend = nyquest_backend_winrt::WinrtBackend;
-    #[cfg(target_os = "linux")]
-    let backend = {
-        nyquest_backend_curl::init();
-        nyquest_backend_curl::CurlBackend::default()
-    };
     let network = |_| Error::new("network", "Could not communicate with the provider");
     let options = ClientOptions {
         follow_redirects: false,

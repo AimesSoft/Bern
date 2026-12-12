@@ -215,8 +215,13 @@ pub fn resources_expr(app: &Application) -> String {
 /// around the engine, or with modules the composite of the shell and every
 /// module engine.
 pub fn engine_expr(context: &crate::BuildContext) -> String {
+    engine_expr_with(&context.with_agent(None))
+}
+
+/// Generate the same glue with the selected target's engine integrations.
+pub fn engine_expr_with(context: &crate::BuildRequest<'_>) -> String {
     let engine = unconfigured_engine(context);
-    if let Some(a) = &context.target.agent {
+    if let Some(a) = context.agent {
         return format!(
             "{{ ::bern::agent::configure(::bern::agent::Config {{ base_url: {:?}.into(), model: {:?}.into(), api_key_secret: {:?}.into(), max_steps: {}, step_timeout_ms: {} }}); {engine} }}",
             a.base_url, a.model, a.api_key_secret, a.max_steps, a.step_timeout_ms
@@ -282,8 +287,13 @@ pub fn descriptor_expr(context: &crate::BuildContext) -> String {
 
 /// Activate the engine package's optional integration code on agent targets.
 pub fn engine_dependency(context: &crate::BuildContext) -> String {
-    let mut dependency = format!("path = {:?}", path(&context.engine_path));
-    if context.target.agent.is_some()
+    engine_dependency_with(&context.with_agent(None))
+}
+
+/// Generate the same glue with the selected target's engine integrations.
+pub fn engine_dependency_with(context: &crate::BuildRequest<'_>) -> String {
+    let mut dependency = format!("path = {}", crate::toml_string(&path(&context.engine_path)));
+    if context.agent.is_some()
         && std::fs::read_to_string(context.engine_path.join("Cargo.toml"))
             .ok()
             .and_then(|s| s.parse::<toml::Table>().ok())
@@ -302,7 +312,12 @@ pub fn engine_dependency(context: &crate::BuildContext) -> String {
 /// Cargo dependency lines for the modules' protocol crates, their engine
 /// crates when `engines` is set, and `bern` itself, which composes them.
 pub fn module_dependencies(context: &crate::BuildContext, engines: bool) -> String {
-    let agent = engines && context.target.agent.is_some();
+    module_dependencies_with(&context.with_agent(None), engines)
+}
+
+/// Generate the same glue with the selected target's engine integrations.
+pub fn module_dependencies_with(context: &crate::BuildRequest<'_>, engines: bool) -> String {
+    let agent = engines && context.agent.is_some();
     if context.modules.is_empty() && !agent {
         return String::new();
     }

@@ -263,6 +263,7 @@ dependencies = [
  "bern-protocol",
  "bern-script",
  "block2",
+ "curl",
  "futures-channel",
  "futures-executor",
  "futures-timer",
@@ -271,7 +272,6 @@ dependencies = [
  "jni",
  "js-sys",
  "ndk-context",
- "nyquest-backend-curl",
  "nyquest-backend-winrt",
  "nyquest-interface",
  "objc2",
@@ -1694,24 +1694,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "nyquest-backend-curl"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "673c2287d79c17cb0ffccee6f28225459908467e5d0afa136daa9d19968e8bb4"
-dependencies = [
- "curl",
- "curl-sys",
- "futures-channel",
- "futures-util",
- "libc",
- "memchr",
- "nyquest-interface",
- "pin-project-lite",
- "slab",
- "socket2",
 ]
 
 [[package]]

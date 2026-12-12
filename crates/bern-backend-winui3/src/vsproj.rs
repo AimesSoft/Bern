@@ -22,7 +22,7 @@ use bern_target_api::eject::{
     EjectEngine, EjectOptions, EjectedProject, clean_generated_file, copy_declared_resources,
     readme, sanitized_context,
 };
-use bern_target_api::{BuildContext, BuildStep, Diagnostic, GeneratedFile, icon, skill};
+use bern_target_api::{BuildRequest, BuildStep, Diagnostic, GeneratedFile, icon, skill};
 use std::path::{Path, PathBuf};
 
 /// Deterministic uppercase GUID formatted as `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`.
@@ -494,10 +494,11 @@ fn generate_vcxproj_filters(cpp_files: &[PathBuf], header_files: &[PathBuf]) -> 
 /// Eject `winui3 + windows` into a standalone Visual Studio solution.
 pub(crate) fn eject_windows(
     app: &Application,
-    context: &BuildContext,
+    context: &BuildRequest<'_>,
     options: &EjectOptions,
 ) -> Result<EjectedProject, Vec<Diagnostic>> {
-    let context = &sanitized_context(context, options);
+    let sanitized = sanitized_context(context, options);
+    let context = &sanitized.with_agent(context.agent);
     let app = &bern_target_api::svg::prepare(app, &context.target);
     bern_target_api::svg::validate(app, context)?;
 

@@ -18,6 +18,19 @@ fn official_deepseek(account: &Account) -> bool {
     )
 }
 
+fn direct_lookup(name: &str) -> bool {
+    matches!(name, "search_web" | "read_web_page")
+}
+
+fn learning_evidence(name: &str, ok: bool, child: bool) -> bool {
+    ok && !child
+        && (direct_lookup(name)
+            || matches!(
+                name,
+                "exec_cli" | "delegate_task" | "web_search" | "exec_js" | "run_js_plugin"
+            ))
+}
+
 fn invalid(message: &str) -> Error {
     Error::new("invalid_arguments", message)
 }
@@ -305,7 +318,7 @@ impl Dialogue<'_> {
                         self.delegate(&args, turns, limit).await
                     }
                     Ok(args)
-                        if matches!(name, "search_web" | "read_web_page")
+                        if direct_lookup(name)
                             && self.agent.provider_web_tools == ProviderWeb::Direct
                             && official_deepseek(&self.account) =>
                     {
@@ -334,14 +347,7 @@ impl Dialogue<'_> {
                 });
                 let output = result.unwrap_or_else(|e| json!({"error":e}));
                 let content = limited(output, 16384).to_string();
-                if ok
-                    && !child
-                    && self.agent.skills.is_some()
-                    && matches!(
-                        name,
-                        "exec_cli" | "delegate_task" | "web_search" | "exec_js" | "run_js_plugin"
-                    )
-                {
+                if self.agent.skills.is_some() && learning_evidence(name, ok, child) {
                     if evidence.len() == 8 {
                         evidence.pop_front();
                     }
@@ -550,4 +556,14 @@ impl Dialogue<'_> {
         self.run.emit(Event::SkillRemembered { id: skill.id });
         Ok(())
     }
+}
+
+#[test]
+fn only_successful_top_level_lookups_contribute_to_learning() {
+    for name in ["web_search", "search_web", "read_web_page"] {
+        assert!(learning_evidence(name, true, false));
+        assert!(!learning_evidence(name, false, false));
+        assert!(!learning_evidence(name, true, true));
+    }
+    assert!(!learning_evidence("read_skill", true, false));
 }

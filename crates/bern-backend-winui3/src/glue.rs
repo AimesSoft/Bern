@@ -6,11 +6,11 @@
 //! executable.
 
 use bern_ir::Application;
-use bern_target_api::BuildContext;
+use bern_target_api::BuildRequest;
 pub use bern_target_api::glue::cli_rs;
 use bern_target_api::glue::{
-    WindowPresentation, engine_expr, module_dependencies, path, players_expr, resources_expr,
-    session_spec,
+    WindowPresentation, engine_expr_with, module_dependencies_with, path, players_expr,
+    resources_expr, session_spec,
 };
 use std::path::Path;
 
@@ -38,11 +38,11 @@ fn xml(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-pub fn cargo_toml(context: &BuildContext, app: &Application) -> String {
+pub fn cargo_toml(context: &BuildRequest<'_>, app: &Application) -> String {
     cargo_toml_for(context, app, true)
 }
 
-pub fn cargo_toml_for(context: &BuildContext, app: &Application, with_cli: bool) -> String {
+pub fn cargo_toml_for(context: &BuildRequest<'_>, app: &Application, with_cli: bool) -> String {
     let bern = |name: &str| context.framework.dependency(name);
     let executable = app.app.id.replace('_', "-");
     let cli_bin = if with_cli {
@@ -91,13 +91,13 @@ bern-ffi = {{ {ffi}{ipc}, features = ["picture"] }}
         protocol = context.protocol_package,
         protocol_path = path(&context.protocol_path),
         engine = context.engine_package,
-        engine_dependency = bern_target_api::glue::engine_dependency(context),
-        modules = module_dependencies(context, true),
+        engine_dependency = bern_target_api::glue::engine_dependency_with(context),
+        modules = module_dependencies_with(context, true),
         profiles = bern_target_api::glue::profiles(context, "panic = \"unwind\"\n"),
     )
 }
 
-pub fn lib_rs(context: &BuildContext, app: &Application) -> String {
+pub fn lib_rs(context: &BuildRequest<'_>, app: &Application) -> String {
     let ipc = context
         .target
         .channels
@@ -151,7 +151,7 @@ fn spec() -> bern_ffi::AppSpec {{
 }}
 "#,
         namespace = app.protocol.namespace,
-        engine = engine_expr(context),
+        engine = engine_expr_with(context),
         bundle = app.app.bundle_id,
         session = session_spec(app, WindowPresentation::Native),
         players = players_expr(app),

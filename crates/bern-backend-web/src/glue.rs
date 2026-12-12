@@ -11,14 +11,14 @@
 //!   page's HTTP and WebSocket channel; plus the CLI.
 
 use bern_ir::Application;
-use bern_target_api::BuildContext;
 use bern_target_api::glue::{
-    WindowPresentation, descriptor_expr, engine_expr, module_dependencies, path, players_expr,
-    resources_expr, session_spec,
+    WindowPresentation, descriptor_expr, engine_expr_with, module_dependencies_with, path,
+    players_expr, resources_expr, session_spec,
 };
 pub use bern_target_api::glue::{cli_rs, program};
+use bern_target_api::{BuildContext, BuildRequest};
 
-pub fn page_cargo_toml(context: &BuildContext, app: &Application, remote: bool) -> String {
+pub fn page_cargo_toml(context: &BuildRequest<'_>, app: &Application, remote: bool) -> String {
     let ffi = context.framework.dependency("bern-ffi");
     let ffi = if remote {
         format!("bern-ffi = {{ {ffi}, default-features = false, features = [\"remote\"] }}")
@@ -35,7 +35,7 @@ pub fn page_cargo_toml(context: &BuildContext, app: &Application, remote: bool) 
         format!(
             "{} = {{ {} }}\n",
             context.engine_package,
-            bern_target_api::glue::engine_dependency(context)
+            bern_target_api::glue::engine_dependency_with(context)
         )
     };
     format!(
@@ -62,7 +62,7 @@ path = "src/lib.rs"
         version = app.app.version,
         protocol = context.protocol_package,
         protocol_path = path(&context.protocol_path),
-        modules = module_dependencies(context, !remote),
+        modules = module_dependencies_with(context, !remote),
         profiles = bern_target_api::glue::profiles(context, "opt-level = \"s\"\n"),
     )
 }
@@ -135,7 +135,7 @@ fn spec_fn(app: &Application) -> String {
     )
 }
 
-pub fn page_lib_rs(context: &BuildContext, app: &Application, remote: bool) -> String {
+pub fn page_lib_rs(context: &BuildRequest<'_>, app: &Application, remote: bool) -> String {
     let start = if remote {
         format!(
             r#"#[link(wasm_import_module = "bern")]
@@ -198,7 +198,7 @@ pub unsafe extern "C" fn bern_web_start(
     }}
 }}
 "#,
-            engine = engine_expr(context),
+            engine = engine_expr_with(context),
         )
     };
     let doc = if remote {
@@ -240,12 +240,12 @@ bern-adapter-cli = {{ {cli} }}
         cli = context.framework.dependency("bern-adapter-cli"),
         protocol = context.protocol_package,
         protocol_path = path(&context.protocol_path),
-        modules = module_dependencies(context, false),
+        modules = bern_target_api::glue::module_dependencies(context, false),
         profiles = bern_target_api::glue::profiles(context, "")
     )
 }
 
-pub fn host_cargo_toml(context: &BuildContext, app: &Application) -> String {
+pub fn host_cargo_toml(context: &BuildRequest<'_>, app: &Application) -> String {
     let bern = |name: &str| context.framework.dependency(name);
     let program = program(app);
     format!(
@@ -288,13 +288,13 @@ bern-adapter-cli = {{ {cli}, features = ["script"] }}
         protocol = context.protocol_package,
         protocol_path = path(&context.protocol_path),
         engine = context.engine_package,
-        engine_dependency = bern_target_api::glue::engine_dependency(context),
-        modules = module_dependencies(context, true),
+        engine_dependency = bern_target_api::glue::engine_dependency_with(context),
+        modules = module_dependencies_with(context, true),
         profiles = bern_target_api::glue::profiles(context, ""),
     )
 }
 
-pub fn host_rs(context: &BuildContext, app: &Application) -> String {
+pub fn host_rs(context: &BuildRequest<'_>, app: &Application) -> String {
     let ipc = context
         .target
         .channels
@@ -372,7 +372,7 @@ fn usage() -> ! {{
         namespace = app.protocol.namespace,
         bundle = app.app.bundle_id,
         program = program(app),
-        engine = engine_expr(context),
+        engine = engine_expr_with(context),
         resources = resources_expr(app),
         players = players_expr(app),
         ipc_doc = if ipc {

@@ -621,6 +621,14 @@ impl Target for WebBrowser {
         app: &Application,
         context: &BuildContext,
     ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>> {
+        self.generate_with(app, &context.with_agent(None))
+    }
+
+    fn generate_with(
+        &self,
+        app: &Application,
+        context: &bern_target_api::BuildRequest<'_>,
+    ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>> {
         let app = &bern_target_api::svg::prepare(app, &context.target);
         bern_target_api::svg::validate(app, context)?;
         let strings = strings::tables(app);
@@ -1088,11 +1096,21 @@ impl Target for WebBrowser {
         context: &BuildContext,
         options: &bern_target_api::EjectOptions,
     ) -> Result<bern_target_api::EjectedProject, Vec<Diagnostic>> {
+        self.eject_with(app, &context.with_agent(None), options)
+    }
+
+    fn eject_with(
+        &self,
+        app: &Application,
+        context: &bern_target_api::BuildRequest<'_>,
+        options: &bern_target_api::EjectOptions,
+    ) -> Result<bern_target_api::EjectedProject, Vec<Diagnostic>> {
         use bern_target_api::eject::{
             EjectEngine, EjectedProject, clean_generated_file, copy_declared_resources, readme,
             sanitized_context,
         };
-        let context = &sanitized_context(context, options);
+        let sanitized = sanitized_context(context, options);
+        let context = &sanitized.with_agent(context.agent);
         let app = &bern_target_api::svg::prepare(app, &context.target);
         bern_target_api::svg::validate(app, context)?;
         let remote = context.target.web_mode.as_deref() == Some("ui");

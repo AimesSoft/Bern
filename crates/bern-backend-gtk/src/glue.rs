@@ -2,20 +2,20 @@
 //! the session runtime in one executable, and the application CLI from the same command catalog.
 
 use bern_ir::Application;
-use bern_target_api::BuildContext;
+use bern_target_api::BuildRequest;
 pub use bern_target_api::glue::cli_rs;
 use bern_target_api::glue::{
-    WindowPresentation, engine_expr, module_dependencies, path, players_expr, resources_expr,
-    session_spec,
+    WindowPresentation, engine_expr_with, module_dependencies_with, path, players_expr,
+    resources_expr, session_spec,
 };
 use std::path::{Path, PathBuf};
 
-pub fn cargo_toml(context: &BuildContext, app: &Application) -> String {
+pub fn cargo_toml(context: &BuildRequest<'_>, app: &Application) -> String {
     cargo_toml_for(context, app, true, false)
 }
 
 pub fn cargo_toml_for(
-    context: &BuildContext,
+    context: &BuildRequest<'_>,
     app: &Application,
     with_cli: bool,
     ejected: bool,
@@ -94,18 +94,18 @@ bern-ffi = {{ {ffi}{ipc} }}
         protocol = context.protocol_package,
         protocol_path = path(&context.protocol_path),
         engine = context.engine_package,
-        engine_dependency = bern_target_api::glue::engine_dependency(context),
-        modules = module_dependencies(context, true),
+        engine_dependency = bern_target_api::glue::engine_dependency_with(context),
+        modules = module_dependencies_with(context, true),
         profiles = bern_target_api::glue::profiles(context, "panic = \"unwind\"\n"),
     )
 }
 
-pub fn main_rs(context: &BuildContext, app: &Application) -> String {
+pub fn main_rs(context: &BuildRequest<'_>, app: &Application) -> String {
     main_rs_for(context, app, app.protocol.fingerprint(), false)
 }
 
 pub fn main_rs_for(
-    context: &BuildContext,
+    context: &BuildRequest<'_>,
     app: &Application,
     fingerprint: u64,
     ejected: bool,
@@ -168,7 +168,7 @@ fn spec() -> bern_ffi::AppSpec {{
 }}
 "#,
         namespace = app.protocol.namespace,
-        engine = engine_expr(context),
+        engine = engine_expr_with(context),
         bundle = app.app.bundle_id,
         session = session_spec(app, WindowPresentation::Native),
         players = players_expr(app),

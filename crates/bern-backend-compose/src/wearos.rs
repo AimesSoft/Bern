@@ -87,7 +87,15 @@ impl Target for ComposeWearos {
         app: &Application,
         context: &BuildContext,
     ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>> {
-        ComposeAndroid.generate(app, context)
+        self.generate_with(app, &context.with_agent(None))
+    }
+
+    fn generate_with(
+        &self,
+        app: &Application,
+        context: &bern_target_api::BuildRequest<'_>,
+    ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>> {
+        ComposeAndroid.generate_with(app, context)
     }
 
     fn plan(
@@ -113,6 +121,15 @@ impl Target for ComposeWearos {
         context: &BuildContext,
         options: &bern_target_api::EjectOptions,
     ) -> Result<bern_target_api::EjectedProject, Vec<Diagnostic>> {
-        ComposeAndroid.eject(app, context, options)
+        self.eject_with(app, &context.with_agent(None), options)
+    }
+
+    fn eject_with(
+        &self,
+        app: &Application,
+        context: &bern_target_api::BuildRequest<'_>,
+        options: &bern_target_api::EjectOptions,
+    ) -> Result<bern_target_api::EjectedProject, Vec<Diagnostic>> {
+        ComposeAndroid.eject_with(app, context, options)
     }
 }
