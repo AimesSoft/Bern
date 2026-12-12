@@ -40,6 +40,8 @@ AI coding agents and automated contributors must also follow [`AGENTS.md`](AGENT
 
 ## Tests
 
+The Compose picture retry and scroll tests share a JVM test project configuration. On GitHub Actions, Gradle checks the Google-hosted Maven Central mirror before the primary endpoint for plugins and dependencies. Generated Android projects keep their own repository settings.
+
 - Tests must give the same result on any computer. Parts that need Xcode, the Android SDK or the Windows SDK check only what they can when the toolchain is missing, and must not fail because of it. Where only tool paths are needed, give the test an empty set of tool directories, as `crates/bern-cli/tests/svg_targets.rs` does.
 - For generator changes, prefer tests that check the generated code; for targets whose generated output can be compiled on the local machine, the tests compile it as well.
 

@@ -40,6 +40,8 @@ node scripts/bern-watchdog.mjs audit --range origin/master...HEAD
 
 ## 测试
 
+Compose 的图片重试和滚动测试共用 JVM 测试工程配置。在 GitHub Actions 上，Gradle 先从 Google 托管的 Maven Central 镜像解析插件和依赖，再查主站。生成的 Android 工程沿用自身的仓库配置。
+
 - 测试要在任何一台电脑上得到同样的结果。需要 Xcode、Android SDK 或 Windows SDK 的部分，在缺少工具链时只检查能检查的内容，不能因此失败。只需要工具路径的地方，像 `crates/bern-cli/tests/svg_targets.rs` 那样在测试里给一套空的工具目录。
 - 生成器的改动，最好用测试检查生成的代码；能在本机编译生成结果的目标，测试会顺带编译它。
 

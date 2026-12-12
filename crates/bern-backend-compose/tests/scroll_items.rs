@@ -51,7 +51,7 @@ fn removed_and_resized_items_do_not_take_part_in_snapping() {
     .unwrap();
     fs::write(
         root.join("settings.gradle.kts"),
-        "pluginManagement {\n    repositories {\n        val central = mavenCentral()\n        gradlePluginPortal()\n        exclusiveContent {\n            forRepositories(central)\n            filter { includeGroupAndSubgroups(\"org.jetbrains.kotlin\") }\n        }\n    }\n}\nrootProject.name = \"scroll-items\"\n",
+        include_str!("fixtures/jvm.settings.gradle.kts"),
     )
     .unwrap();
     fs::write(
@@ -59,7 +59,6 @@ fn removed_and_resized_items_do_not_take_part_in_snapping() {
         format!(
             r#"
 plugins {{ kotlin("jvm") version "{}"; application }}
-repositories {{ mavenCentral() }}
 application {{ mainClass.set("ScrollItemsKt") }}
 "#,
             bern_backend_compose::KOTLIN

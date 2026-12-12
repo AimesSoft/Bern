@@ -16,24 +16,11 @@ plugins {
     kotlin("jvm") version "{KOTLIN}"
     application
 }
-repositories { mavenCentral() }
 dependencies { implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0") }
 application { mainClass.set("dev.bern.runtime.PictureRetryKt") }
 "#;
 
-const SETTINGS: &str = r#"
-pluginManagement {
-    repositories {
-        val central = mavenCentral()
-        gradlePluginPortal()
-        exclusiveContent {
-            forRepositories(central)
-            filter { includeGroupAndSubgroups("org.jetbrains.kotlin") }
-        }
-    }
-}
-rootProject.name = "picture-retry"
-"#;
+const SETTINGS: &str = include_str!("fixtures/jvm.settings.gradle.kts");
 
 const TESTS: &str = r#"
 package dev.bern.runtime
