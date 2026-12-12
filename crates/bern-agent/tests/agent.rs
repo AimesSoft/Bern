@@ -84,6 +84,12 @@ impl CommandDispatcher for Cli {
     ) -> Task<'_, Result<Value>> {
         Box::pin(async move {
             policy.check(&c)?;
+            if c.params.get("timeout") == Some(&Value::Bool(true)) {
+                return Err(Error::new("step_timeout", "Expired"));
+            }
+            if c.params.get("invalid") == Some(&Value::Bool(true)) {
+                return Err(Error::new("validation", "Invalid selection"));
+            }
             self.0.lock().unwrap().push(c.target.clone());
             Ok(match c.target.as_str() {
                 "help" => json!("read: returns a number"),
@@ -838,7 +844,7 @@ fn compaction_keeps_user_request_and_complete_tool_pairs() {
 }
 
 #[test]
-fn automatic_learning_requires_approval_and_recalls_procedures_on_demand() {
+fn reviewed_learning_requires_approval_and_recalls_procedures_on_demand() {
     let skill = json!({"id":"compare","when_to_use":"Compare editions","procedure":"Read the catalog and compare edition years."});
     let candidate = json!({"role":"assistant","content":skill.to_string()});
     let store = Arc::new(Notebook::default());
@@ -1002,4 +1008,402 @@ fn skill_reflection_retains_current_run_evidence_through_compaction() {
             && reflection.contains("Current user request")
     );
     assert!(!reflection.contains("Previous user request"));
+}
+
+fn automatic_book() -> Arc<Skills> {
+    Arc::new(Skills::open(Arc::new(Notebook::default())))
+}
+
+fn candidate(id: &str, procedure: &str) -> Value {
+    let skill = json!({"id":id,"when_to_use":"Compare two editions","procedure":procedure});
+    json!({"role":"assistant","content":skill.to_string()})
+}
+
+#[test]
+fn automatic_learning_skips_ordinary_turns_before_reflection_and_keeps_recall() {
+    let skills = automatic_book();
+    let note = candidate(
+        "compare",
+        "Check publication years before comparing editions.",
+    );
+    let lookup = tool("exec_cli", json!({"commands":["read","read"]}));
+    let (a, model, _, _) = fixture(
+        vec![
+            lookup.clone(),
+            final_text(),
+            note,
+            lookup.clone(),
+            final_text(),
+            tool("read_skill", json!({"id":"compare"})),
+            final_text(),
+            lookup,
+            final_text(),
+        ],
+        2,
+        1000,
+    );
+    let a = a.with_automatic_skill_learning(skills.clone());
+    let session = Session::default();
+    for (prompt, count) in [
+        ("请记住这个方法", 3),
+        ("What can you do?", 5),
+        ("Recall the method", 7),
+        ("你能记住什么？", 9),
+    ] {
+        let events = run_in(&a, &session, prompt);
+        assert!(matches!(events.last(), Some(Event::Completed { .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::AwaitingApproval { .. }))
+        );
+        assert_eq!(model.requests.lock().unwrap().len(), count);
+    }
+    assert_eq!(skills.list().unwrap().len(), 1);
+    let requests = model.requests.lock().unwrap();
+    assert!(requests[2].get("tools").is_none());
+    assert_eq!(last_output(&requests[6])["id"], "compare");
+}
+
+#[test]
+fn automatic_learning_preserves_write_approval_and_custom_vetoes() {
+    for (allow, veto) in [(false, false), (true, false), (true, true)] {
+        let skills = automatic_book();
+        let (mut a, model, _, _) = fixture(
+            vec![
+                tool("exec_cli", json!({"command":"read"})),
+                tool("exec_cli", json!({"command":"write"})),
+                final_text(),
+                candidate("compare", "Check publication years first."),
+            ],
+            3,
+            1000,
+        );
+        if veto {
+            a = a.with_permissions(CliPolicy::allow_all(), |action: &Action| match action {
+                Action::RememberSkill { .. } => Decision::Deny,
+                Action::Command {
+                    read_only: true, ..
+                } => Decision::Allow,
+                _ => Decision::Ask,
+            });
+        }
+        let events = drive(&a.with_automatic_skill_learning(skills.clone()), allow);
+        assert!(matches!(events.last(), Some(Event::Completed { .. })));
+        let approvals = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::AwaitingApproval { action, .. } => Some(action),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(matches!(&approvals[..], [Action::Command { target, .. }] if target == "write"));
+        assert_eq!(
+            model.requests.lock().unwrap().len(),
+            if allow { 4 } else { 3 }
+        );
+        assert_eq!(
+            skills.list().unwrap().contains_key("compare"),
+            allow && !veto
+        );
+    }
+}
+
+#[test]
+fn automatic_learning_matches_preview_payload_and_rejects_failed_or_reverted_batches() {
+    fn classify(call: &CliCall) -> SkillStep<'_> {
+        match call.params.get("step").and_then(Value::as_str) {
+            Some("preview") => SkillStep::Preview(&call.params["data"]),
+            Some("commit") => SkillStep::Commit(&call.params["data"]),
+            Some("undo") => SkillStep::Discard,
+            _ => SkillStep::Ignore,
+        }
+    }
+    let command =
+        |step: &str, data: i32| json!({"target":"write","params":{"step":step,"data":data}});
+    let preview = command("preview", 1);
+    let commit = command("commit", 1);
+    for (batch, prompt, learn) in [
+        (json!([preview, commit]), "apply", true),
+        (json!([preview, commit]), "别保存", false),
+        (json!([preview, commit]), "请勿记录", false),
+        (json!([preview, commit]), "不要自动保存", false),
+        (
+            json!([preview, commit]),
+            "do not automatically save this",
+            false,
+        ),
+        (json!([preview, commit]), "这次别存", false),
+        (json!([preview, commit]), "不要学习", false),
+        (json!([preview, commit]), "不要写笔记", false),
+        (json!([preview, commit]), "don’t remember this", false),
+        (
+            json!([preview, command("commit", 2)]),
+            "请记住这个流程",
+            false,
+        ),
+        (
+            json!([preview, commit, command("commit", 2)]),
+            "apply",
+            false,
+        ),
+        (json!([preview, commit]), "不要记住这个操作", false),
+        (json!([preview, command("commit", 2)]), "apply", false),
+        (json!([preview, commit, command("undo", 1)]), "apply", false),
+        (json!([preview, commit, "missing"]), "apply", false),
+        (json!(["read"]), "remember this", false),
+    ] {
+        let skills = automatic_book();
+        let (a, model, _, _) = fixture(
+            vec![
+                tool("exec_cli", json!({"commands":batch})),
+                final_text(),
+                candidate("compare", "Check publication years first."),
+            ],
+            2,
+            1000,
+        );
+        let a = a
+            .with_automatic_skill_learning(skills.clone())
+            .with_skill_commands(classify)
+            .with_permissions(CliPolicy::allow_all(), |_: &Action| Decision::Allow);
+        let events = run_in(&a, &Session::default(), prompt);
+        assert!(matches!(events.last(), Some(Event::Completed { .. })));
+        assert_eq!(
+            model.requests.lock().unwrap().len(),
+            if learn { 3 } else { 2 }
+        );
+        assert_eq!(!skills.list().unwrap().is_empty(), learn);
+    }
+}
+
+#[test]
+fn automatic_notes_are_new_non_sensitive_and_do_not_replace_existing_procedures() {
+    let skills = automatic_book();
+    for (id, body) in [
+        ("compare", "Check publication years."),
+        ("compare", "Overwrite the procedure."),
+        ("copy", "CHECK publication years!"),
+        ("private", "Include the API key."),
+        ("link", "Open https://example.org/"),
+        ("instance", "Use 12345678-1234-1234-1234-123456789abc"),
+    ] {
+        let (a, _, _, _) = fixture(
+            vec![
+                tool("exec_cli", json!({"command":"read"})),
+                final_text(),
+                candidate(id, body),
+            ],
+            2,
+            1000,
+        );
+        let a = a.with_automatic_skill_learning(skills.clone());
+        let events = run_in(&a, &Session::default(), "Remember this procedure");
+        assert!(matches!(events.last(), Some(Event::Completed { .. })));
+        let saved = skills.list().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved["compare"].procedure, "Check publication years.");
+    }
+}
+
+#[test]
+fn web_learning_requires_an_explicit_request_for_a_lookup_alone() {
+    struct Source;
+    impl SearchProvider for Source {
+        fn source(&self) -> &str {
+            "reference"
+        }
+        fn search(&self, _: String, _: Cancel) -> Task<'_, Result<Vec<SearchHit>>> {
+            Box::pin(async {
+                Ok(vec![SearchHit {
+                    title: "Edition".into(),
+                    snippet: "reference".into(),
+                    url: "https://example.org/".into(),
+                }])
+            })
+        }
+    }
+    let skills = automatic_book();
+    let lookup = tool("web_search", json!({"query":"edition"}));
+    let (a, model, _, _) = fixture(
+        vec![
+            lookup.clone(),
+            final_text(),
+            lookup,
+            final_text(),
+            candidate("compare", "Check publication years."),
+        ],
+        2,
+        1000,
+    );
+    let a = a
+        .with_web_search(Arc::new(Source))
+        .with_automatic_skill_learning(skills.clone())
+        .with_permissions(CliPolicy::allow_all(), |_: &Action| Decision::Allow);
+    let session = Session::default();
+    run_in(&a, &session, "Find an edition");
+    assert_eq!(model.requests.lock().unwrap().len(), 2);
+    run_in(&a, &session, "Remember this search procedure");
+    assert_eq!(model.requests.lock().unwrap().len(), 5);
+    assert_eq!(skills.list().unwrap().len(), 1);
+}
+
+#[test]
+fn corrected_validation_qualifies_but_repeating_the_same_input_does_not() {
+    for (data, timeout, learn) in [(1, false, false), (2, false, true), (2, true, false)] {
+        let preview = |value, invalid, timeout| {
+            tool(
+                "exec_cli",
+                json!({"command":{
+                    "target":"write", "params":{"data":value,"invalid":invalid,"timeout":timeout}
+                }}),
+            )
+        };
+        let (a, model, _, _) = fixture(
+            vec![
+                preview(1, true, timeout),
+                preview(data, false, false),
+                final_text(),
+                candidate("selection", "Validate the revised selection."),
+            ],
+            3,
+            1000,
+        );
+        let skills = automatic_book();
+        let a = a
+            .with_automatic_skill_learning(skills.clone())
+            .with_skill_commands(|c| SkillStep::Preview(&c.params["data"]))
+            .with_permissions(CliPolicy::allow_all(), |_: &Action| Decision::Allow);
+        let events = drive(&a, false);
+        assert!(matches!(events.last(), Some(Event::Completed { .. })));
+        assert_eq!(
+            model.requests.lock().unwrap().len(),
+            if learn { 4 } else { 3 }
+        );
+        assert_eq!(!skills.list().unwrap().is_empty(), learn);
+    }
+}
+
+#[test]
+fn host_context_cannot_request_learning_and_explicit_review_still_applies() {
+    let skills = automatic_book();
+    let lookup = tool("exec_cli", json!({"command":"read"}));
+    let (a, model, _, _) = fixture(
+        vec![
+            lookup.clone(),
+            final_text(),
+            lookup,
+            final_text(),
+            candidate("compare", "Check publication years."),
+        ],
+        2,
+        1000,
+    );
+    let a = a
+        .with_permissions(CliPolicy::allow_all(), |action: &Action| match action {
+            Action::RememberSkill { .. } => Decision::Ask,
+            _ => Decision::Allow,
+        })
+        .with_automatic_skill_learning(skills.clone());
+    let (tx, rx) = mpsc::channel();
+    let session = Session::default();
+    let _handle = a.start_in_with_context(session.clone(), "Read", "Remember this", move |e| {
+        tx.send(e).unwrap()
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Event::Completed { .. } => break,
+            Event::AwaitingApproval { .. } | Event::Failed { .. } => panic!("unexpected event"),
+            _ => {}
+        }
+    }
+    let req = model.requests.lock().unwrap();
+    assert_eq!(req.len(), 2);
+    assert!(req[0]["messages"].to_string().contains("Remember this"));
+    drop(req);
+    let events = run_in(&a, &session, "Remember this procedure");
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::AwaitingApproval {
+            action: Action::RememberSkill { .. },
+            ..
+        }
+    )));
+    assert!(skills.list().unwrap().is_empty());
+    assert!(matches!(events.last(), Some(Event::Completed { .. })));
+}
+
+#[test]
+fn recall_questions_do_not_request_learning() {
+    for prompt in [
+        "Do you remember this procedure?",
+        "你能记住这个方法吗？",
+        "记住了哪些方法",
+        "记住的内容有哪些",
+        "Remember tomorrow's event?",
+        "下次遇到错误该怎么处理",
+        "以后遇到这种情况怎么办",
+        "记住了吗？",
+    ] {
+        let (a, model, _, _) = fixture(
+            vec![
+                tool("exec_cli", json!({"command":"read"})),
+                final_text(),
+                candidate("compare", "Check publication years."),
+            ],
+            2,
+            1000,
+        );
+        let skills = automatic_book();
+        let events = run_in(
+            &a.with_automatic_skill_learning(skills.clone()),
+            &Session::default(),
+            prompt,
+        );
+        assert!(matches!(events.last(), Some(Event::Completed { .. })));
+        assert_eq!(model.requests.lock().unwrap().len(), 2);
+        assert!(skills.list().unwrap().is_empty());
+    }
+}
+
+#[cfg(feature = "javascript")]
+#[test]
+fn denied_plugin_changes_and_caught_script_errors_suppress_learning() {
+    for command in [
+        tool(
+            "install_js_plugin",
+            json!({
+                "manifest":{"id":"count","name":"Count","description":"Count items","parameters":{"type":"object","properties":{}}},
+                "source":"export async function run(){return 1}"
+            }),
+        ),
+        tool(
+            "exec_js",
+            json!({"source":"try { await bern.cli('write') } catch (_) { return 1 }"}),
+        ),
+    ] {
+        let (a, model, _, store) = fixture(
+            vec![
+                tool("exec_cli", json!({"command":"read"})),
+                command,
+                final_text(),
+                candidate("compare", "Check publication years."),
+            ],
+            3,
+            3000,
+        );
+        let skills = automatic_book();
+        let a = a
+            .with_plugins(Arc::new(Plugins::open(store).unwrap()))
+            .with_automatic_skill_learning(skills.clone());
+        let events = run_in(&a, &Session::default(), "Remember this workflow");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::AwaitingApproval { .. }))
+        );
+        assert!(matches!(events.last(), Some(Event::Completed { .. })));
+        assert_eq!(model.requests.lock().unwrap().len(), 3);
+        assert!(skills.list().unwrap().is_empty());
+    }
 }

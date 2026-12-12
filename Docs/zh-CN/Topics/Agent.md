@@ -90,4 +90,11 @@ let run = assistant.start_in(session.clone(), "查询选中的作品", on_event)
 
 `web_search` 返回标题、摘要和来源链接。维基百科支持按语言免密钥查询。通用网页搜索可使用 `SearchService::searxng(base_url)?` 接入已启用 JSON 输出的实例，应用也可以实现自己的 `SearchProvider`。检索通过各平台 HTTP 接口将查询词发给宿主选定的来源。浏览器要求端点允许应用的来源。默认授权策略会在发出查询前通过 `Action::WebSearch` 请求确认。
 
-开启技能记忆后，顺利完成且成功调用过检索或应用工具的任务会额外请求模型一次，提炼可复用的操作流程。检索工具包括 `web_search`、`search_web` 和 `read_web_page`。提炼请求包含本轮对话，并单独列出主任务中成功的工具调用。子任务通过 `delegate_task` 提供其最终结果。模型可以返回空候选。新增或更新技能前，宿主通过 `Action::RememberSkill` 看到完整候选内容。保存成功发出 `SkillRemembered` 和技能 ID。用户拒绝或提炼失败时发出 `SkillLearningSkipped`，原任务仍可正常完成。新会话先读取技能 ID 和适用场景，需要时用 `read_skill` 获取完整流程。管理界面可用 `skills.list()?` 列出技能，用 `skills.forget(id).await?` 删除。经验以纯文本存入应用私有存储，无需开启 JavaScript。可执行插件继续沿用原有安装和授权流程。
+两种学习模式都在每轮主任务中加载已有流程目录。模型看到技能 ID 和适用场景，按需调用 `read_skill` 读取详情。应用可以用 `skills.list()?` 和 `skills.forget(id).await?` 管理私有存储中的纯文本记录。记录不会授予命令或插件权限。
+
+- `with_skill_learning(skills)` 保留逐次审核流程。检索或应用工具调用成功后，助手向模型请求候选流程。默认授权器在新增或更新前询问。
+- `with_automatic_skill_learning(skills)` 在额外请求模型前筛选本轮操作。普通查询、能力介绍和单次搜索跳过提炼。完成其他操作后成功执行的变更可以进入提炼。助手能识别常见的中英文记忆请求，用户要求记住某个方法时，成功的查询也可以进入提炼，包括 `web_search`、`search_web` 和 `read_web_page`。明确要求不保存时优先跳过。使用 `start_in_with_context(session, prompt, context, on_event)` 单独传入页面文字，让助手只从用户输入判断记忆意图。
+
+自动模式下，可以用 `with_skill_commands` 标注解析后的命令。用 `SkillStep::Preview(payload)` 和 `SkillStep::Commit(payload)` 标注预览与提交，两者的目标、会话和操作数据须一致。单独预览失败后，修正输入并通过验证也可以进入提炼。识别的验证错误码为 `validation`、`invalid`、`invalid_arguments` 和 `conflict`。排队中的工作标为 `Ignore`，撤销操作标为 `Discard`。提交与预览不匹配、批量调用失败或用户拒绝变更时跳过学习。由于脚本可能自行处理命令错误，自动模式也会跳过执行过脚本的轮次。这些标注不改变授权。
+
+提炼只使用本轮对话和最近八次成功的顶层工具调用结果，子任务通过最终结果提供依据。模型可以返回空候选。自动模式跳过已有 ID、重复流程和含明显敏感信息的候选，默认授权器允许保存其余新笔记。自定义授权器仍会收到 `Action::RememberSkill`，可以允许、询问或拒绝。保存后 `SkillRemembered` 报告技能 ID。拒绝保存或提炼失败时发出 `SkillLearningSkipped`，对话仍可正常完成。

@@ -11,6 +11,39 @@ pub struct Skill {
     pub procedure: String,
 }
 impl Skill {
+    fn automatic_candidate(&self, saved: &BTreeMap<String, Skill>) -> bool {
+        fn normalized(text: &str) -> String {
+            text.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect()
+        }
+        let procedure = normalized(&self.procedure);
+        if procedure.is_empty()
+            || saved.contains_key(&self.id)
+            || saved
+                .values()
+                .any(|s| normalized(&s.procedure) == procedure)
+        {
+            return false;
+        }
+        // A conservative backstop for obvious secrets, paths and instance IDs.
+        let text =
+            format!("{}\n{}\n{}", self.id, self.when_to_use, self.procedure).to_ascii_lowercase();
+        let sensitive = [
+            "\\", "/", "@", "api_key", "api key", "api-key", "bearer ", "token", "cookie",
+            "password", "私钥", "密码", "密钥", "令牌",
+        ];
+        !sensitive.iter().any(|marker| text.contains(marker))
+            && !text
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .any(|word| {
+                    word.starts_with("sk-")
+                        || (word.len() >= 32
+                            && word.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+                })
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         if self.id.is_empty()
             || self.id.len() > 64
@@ -68,12 +101,18 @@ impl Skills {
     pub fn list(&self) -> Result<BTreeMap<String, Skill>> {
         Self::decode(self.store.read()?.as_deref())
     }
-    pub(crate) fn edit(&self, id: &str, skill: Option<&Skill>) -> Result<Option<SkillEdit>> {
+    pub(crate) fn edit(
+        &self,
+        id: &str,
+        skill: Option<&Skill>,
+        automatic: bool,
+    ) -> Result<Option<SkillEdit>> {
         let previous = self.store.read()?;
         let mut all = Self::decode(previous.as_deref())?;
         if let Some(skill) = skill {
             skill.validate()?;
-            if all.get(id) == Some(skill) {
+            // Check the exact snapshot that commit will compare and replace.
+            if all.get(id) == Some(skill) || (automatic && !skill.automatic_candidate(&all)) {
                 return Ok(None);
             }
             if all.len() >= 32 && !all.contains_key(id) {
@@ -102,7 +141,7 @@ impl Skills {
     }
     /// Explicit host UI operation.
     pub async fn forget(&self, id: &str) -> Result<()> {
-        if let Some(edit) = self.edit(id, None)? {
+        if let Some(edit) = self.edit(id, None, false)? {
             self.commit(edit, &Cancel::new()).await?;
         }
         Ok(())
