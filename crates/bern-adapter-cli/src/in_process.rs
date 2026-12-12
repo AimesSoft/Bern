@@ -13,12 +13,18 @@ use bern_protocol::cli::{
     CliCall, CliDispatcher, CliError, CliInput, CliPolicy, CliTargetKind, split_line,
 };
 use bern_protocol::{
-    CommandSpec, Invocation, ProtocolDescriptor, SessionCommand, Type, session_catalog,
+    CommandSpec, Invocation, ProtocolDescriptor, SessionCommand, Type, TypeTable, session_catalog,
 };
 use bern_runtime::Sessions;
 use serde_json::{Map, Value as Json, json};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
+
+// These catalogs describe the built-in commands. Hosts, policy decisions and
+// live player/session state remain specific to each call.
+type Catalog = (TypeTable, Vec<CommandSpec>);
+static SESSION: LazyLock<Catalog> = LazyLock::new(session_catalog);
+static MEDIA: LazyLock<Catalog> = LazyLock::new(media_catalog);
 
 /// In-process [`CliDispatcher`] backed by a live engine, media hub and UI sessions.
 pub struct InProcessCli {
@@ -60,8 +66,8 @@ impl InProcessCli {
 
     fn resolve_input(&self, input: CliInput) -> Result<ResolvedCall<'static>, CliError> {
         let descriptor = self.host.descriptor();
-        let (session_types, session_specs) = session_catalog();
-        let (media_types, media_specs) = media_catalog();
+        let (session_types, session_specs) = &*SESSION;
+        let (media_types, media_specs) = &*MEDIA;
         let args = match input {
             CliInput::Line { line } => split_line(&line)?,
             CliInput::Args { args } => args,
@@ -73,7 +79,7 @@ impl InProcessCli {
                 let trimmed = target.trim();
                 let normalized = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
                 let Some(resolved) =
-                    find_target(descriptor, &media_specs, &session_specs, &normalized, true)
+                    find_target(descriptor, media_specs, session_specs, &normalized, true)
                 else {
                     return Err(CliError::new(
                         "unknown_command",
@@ -102,10 +108,10 @@ impl InProcessCli {
         };
         resolve_argv(
             descriptor,
-            &media_types,
-            &media_specs,
-            &session_types,
-            &session_specs,
+            media_types,
+            media_specs,
+            session_types,
+            session_specs,
             &args,
         )
     }
@@ -122,8 +128,8 @@ impl InProcessCli {
 
 enum ResolvedTarget<'a> {
     Engine(usize, &'a CommandSpec),
-    Media(MediaCommand, CommandSpec),
-    Session(SessionCommand, CommandSpec),
+    Media(MediaCommand, &'a CommandSpec),
+    Session(SessionCommand, &'a CommandSpec),
     State,
     Sessions,
     Catalog,
@@ -159,8 +165,8 @@ impl ResolvedTarget<'_> {
 
 fn find_target<'a>(
     descriptor: &'a ProtocolDescriptor,
-    media_specs: &[CommandSpec],
-    session_specs: &[CommandSpec],
+    media_specs: &'a [CommandSpec],
+    session_specs: &'a [CommandSpec],
     query: &str,
     by_id: bool,
 ) -> Option<ResolvedTarget<'a>> {
@@ -177,14 +183,14 @@ fn find_target<'a>(
         .find(|spec| spec.external.cli.join(" ") == query || (by_id && spec.id == query))
         && let Some(cmd) = MediaCommand::from_id(&spec.id)
     {
-        return Some(ResolvedTarget::Media(cmd, spec.clone()));
+        return Some(ResolvedTarget::Media(cmd, spec));
     }
     if let Some(spec) = session_specs
         .iter()
         .find(|spec| spec.external.cli.join(" ") == query || (by_id && spec.id == query))
         && let Some(cmd) = SessionCommand::from_id(&spec.id)
     {
-        return Some(ResolvedTarget::Session(cmd, spec.clone()));
+        return Some(ResolvedTarget::Session(cmd, spec));
     }
     match query {
         "state" => Some(ResolvedTarget::State),
@@ -204,8 +210,8 @@ fn help_for_policy(
     let filter = policy.filters_catalog();
     let allow = |id: &str, kind: CliTargetKind| !filter || policy.allows_target(id, kind);
 
-    let (session_types, session_specs) = session_catalog();
-    let (media_types, media_specs) = media_catalog();
+    let (session_types, session_specs) = &*SESSION;
+    let (media_types, media_specs) = &*MEDIA;
     let mut text = format!(
         "{name}: control the running `{}` engine\n",
         descriptor.namespace
@@ -254,7 +260,7 @@ fn help_for_policy(
     if !media.is_empty() {
         text.push_str("\nMedia commands (act on the engine's players):\n");
         for spec in media {
-            entry_help(&mut text, spec, &media_types);
+            entry_help(&mut text, spec, media_types);
         }
     }
 
@@ -265,7 +271,7 @@ fn help_for_policy(
     if !sessions.is_empty() {
         text.push_str("\nUI session commands (need a running UI):\n");
         for spec in sessions {
-            entry_help(&mut text, spec, &session_types);
+            entry_help(&mut text, spec, session_types);
         }
     }
 
@@ -328,8 +334,8 @@ impl InProcessCli {
         done: Box<dyn FnOnce(Result<Json, CliError>) + Send>,
     ) {
         let descriptor = self.host.descriptor();
-        let (session_types, session_specs) = session_catalog();
-        let (media_types, media_specs) = media_catalog();
+        let (session_types, session_specs) = &*SESSION;
+        let (media_types, media_specs) = &*MEDIA;
         let ResolvedCall {
             target,
             params,
@@ -382,7 +388,7 @@ impl InProcessCli {
                 );
             }
             ResolvedTarget::Media(command, spec) => {
-                let typed = match params_from_json(&spec, &params, &media_types) {
+                let typed = match params_from_json(spec, &params, media_types) {
                     Ok(typed) => typed,
                     Err(error) => {
                         done(Err(CliError::new(error.code, error.message)));
@@ -391,13 +397,13 @@ impl InProcessCli {
                 };
                 self.media.dispatch(command, typed, move |result| {
                     let mapped = result
-                        .map(|v| to_json(&v, &spec.result, &media_types))
+                        .map(|v| to_json(&v, &spec.result, media_types))
                         .map_err(|error| CliError::new(error.code, error.message));
                     done(mapped);
                 });
             }
             ResolvedTarget::Session(command, spec) => {
-                let typed = match params_from_json(&spec, &params, &session_types) {
+                let typed = match params_from_json(spec, &params, session_types) {
                     Ok(typed) => typed,
                     Err(error) => {
                         done(Err(CliError::new(error.code, error.message)));
@@ -410,7 +416,7 @@ impl InProcessCli {
                     typed,
                     Box::new(move |result| {
                         let mapped = result
-                            .map(|v| to_json(&v, &spec.result, &session_types))
+                            .map(|v| to_json(&v, &spec.result, session_types))
                             .map_err(|error| CliError::new(error.code, error.message));
                         done(mapped);
                     }),
@@ -447,8 +453,14 @@ impl InProcessCli {
             }
             ResolvedTarget::Catalog => {
                 let mut protocol = descriptor.clone();
-                let mut media_commands = media_specs;
-                let mut session_commands = session_specs;
+                let visible = |specs: &'static [CommandSpec], kind| {
+                    specs
+                        .iter()
+                        .filter(|spec| {
+                            !policy.filters_catalog() || policy.allows_target(&spec.id, kind)
+                        })
+                        .collect::<Vec<_>>()
+                };
                 if policy.filters_catalog() {
                     protocol.commands.retain(|spec| {
                         let kind = if spec.is_query() {
@@ -462,16 +474,11 @@ impl InProcessCli {
                     protocol
                         .state
                         .retain(|field| allow_state && policy.allows_state_field(&field.name));
-                    media_commands
-                        .retain(|spec| policy.allows_target(&spec.id, CliTargetKind::MediaCommand));
-                    session_commands.retain(|spec| {
-                        policy.allows_target(&spec.id, CliTargetKind::SessionCommand)
-                    });
                 }
                 done(Ok(json!({
                     "protocol": protocol,
-                    "media_commands": media_commands,
-                    "session_commands": session_commands,
+                    "media_commands": visible(media_specs, CliTargetKind::MediaCommand),
+                    "session_commands": visible(session_specs, CliTargetKind::SessionCommand),
                 })));
             }
             ResolvedTarget::Help => {
@@ -495,9 +502,9 @@ struct ResolvedCall<'a> {
 fn resolve_argv<'a>(
     descriptor: &'a ProtocolDescriptor,
     media_types: &bern_protocol::TypeTable,
-    media_specs: &[CommandSpec],
+    media_specs: &'a [CommandSpec],
     session_types: &bern_protocol::TypeTable,
-    session_specs: &[CommandSpec],
+    session_specs: &'a [CommandSpec],
     args: &[String],
 ) -> Result<ResolvedCall<'a>, CliError> {
     let options = parse(args).map_err(CliError::invalid_params)?;
@@ -595,7 +602,7 @@ mod tests {
     use bern_command::{EngineProtocol, QueryAnswer, current_entry};
     use bern_protocol::{
         CommandError, CommandPolicy, DESCRIPTOR_VERSION, ExternalNames, OperationKind, ParamSpec,
-        Scope, StateField, TypeTable, Value,
+        Scope, StateField, Value,
     };
     use bern_runtime::SessionHandler;
     use std::sync::OnceLock;
@@ -862,6 +869,28 @@ mod tests {
         let help_str = help_text.as_str().unwrap();
         assert!(help_str.contains("demo double"));
         assert!(!help_str.contains("demo add"));
+
+        // A restricted call cannot trim the catalogs used by later callers.
+        let all = run_cli(
+            &cli,
+            CliInput::Line {
+                line: "catalog".into(),
+            },
+            CliPolicy::allow_all(),
+        )
+        .unwrap();
+        assert_eq!(all["media_commands"], json!(media_catalog().1));
+        assert_eq!(all["session_commands"], json!(session_catalog().1));
+        let help = run_cli(
+            &cli,
+            CliInput::Line {
+                line: "help".into(),
+            },
+            CliPolicy::allow_all(),
+        )
+        .unwrap();
+        assert!(help.as_str().unwrap().contains("media players"));
+        assert!(help.as_str().unwrap().contains("ui language"));
     }
 }
 

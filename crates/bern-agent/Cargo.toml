@@ -25,19 +25,17 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 futures-executor = "0.3"
 futures-timer = "3"
 
-[target.'cfg(any(target_os="linux",target_os="windows"))'.dependencies]
-nyquest-interface = {version="0.5",features=["async-stream"]}
-futures-util = {version="0.3",default-features=false,features=["io"]}
-
 [target.'cfg(target_vendor="apple")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSData", "NSError", "NSObject", "NSOperation", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession"] }
 
 [target.'cfg(target_os="linux")'.dependencies]
-nyquest-backend-curl = {version="0.5",features=["async-stream"]}
+curl = { version = "0.4.51", features = ["poll_7_68_0"] }
 
 [target.'cfg(target_os="windows")'.dependencies]
+nyquest-interface = {version="0.5",features=["async-stream"]}
+futures-util = {version="0.3",default-features=false,features=["io"]}
 nyquest-backend-winrt = {version="0.5",features=["async-stream"]}
 
 [target.'cfg(target_os="android")'.dependencies]

@@ -221,7 +221,6 @@ fn tvos_and_gpui_play_animated_svg_natively_without_webkit() {
         target: bern_target_api::TargetConfig {
             platform: "tvos".into(),
             javascript: true,
-            agent: None,
             ..Default::default()
         },
         protocol_package: config.protocol_package.name.clone(),

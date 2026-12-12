@@ -3,7 +3,7 @@
 
 use crate::swift::Platform;
 use bern_ir::Application;
-use bern_target_api::{BuildContext, Diagnostic, GeneratedFile};
+use bern_target_api::{Diagnostic, GeneratedFile};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -280,9 +280,9 @@ const SIMULATOR_ENTITLEMENTS: &str = "Simulator.entitlements";
 /// __TEXT section. Device provisioning supplies the production identifier.
 pub(crate) fn simulator_keychain_file(
     app: &Application,
-    context: &BuildContext,
+    context: &bern_target_api::BuildRequest<'_>,
 ) -> Option<GeneratedFile> {
-    context.target.agent.as_ref()?;
+    context.agent.as_ref()?;
     let id = xml(&app.app.bundle_id);
     Some(GeneratedFile::text(
         SIMULATOR_ENTITLEMENTS,
@@ -296,8 +296,11 @@ pub(crate) fn simulator_keychain_file(
     ))
 }
 
-pub(crate) fn link_simulator_keychain(context: &BuildContext, args: &mut Vec<String>) {
-    if context.target.agent.is_some() {
+pub(crate) fn link_simulator_keychain(
+    context: &bern_target_api::BuildRequest<'_>,
+    args: &mut Vec<String>,
+) {
+    if context.agent.is_some() {
         let file = context.output_dir.join(SIMULATOR_ENTITLEMENTS);
         for flag in [
             "-sectcreate",

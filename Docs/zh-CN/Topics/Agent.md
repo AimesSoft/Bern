@@ -22,6 +22,8 @@ step_timeout_ms = 30000
 
 同一引擎需要支持开启和关闭助手的目标时，在引擎包中声明可选 feature `bern-agent = ["bern/agent"]`。Bern 在生成启用助手的目标时自动打开它，应用使用 `#[cfg(feature = "bern-agent")]` 包含设置页和对话接口。
 
+通过 Rust API 构建项目时，宿主可调用 `bern_compiler::config::load_build`，将 `settings.request(&context)` 的引用传给 `generate_with`、`plan_with` 和 `eject_with`。请求按目标名称选取助手设置。未启用助手的项目仍可使用原有的 `TargetConfig`、`BuildContext` 结构体字面量和生成方法。
+
 ## 接入设置页和对话框
 
 应用可在引擎构造时调用 `bern::agent::settings().load()?` 填充设置页，也可在宿主启动后通过 `agent.settings` 访问同一份配置。用户可以测试草稿，也可以保存后在下一次任务使用。同步 UI 事件可调用 `settings.test_draft(draft, callback)`，返回的句柄支持 `cancel()`。示例包含原生密钥输入框和连接测试。
@@ -88,4 +90,4 @@ let run = assistant.start_in(session.clone(), "查询选中的作品", on_event)
 
 `web_search` 返回标题、摘要和来源链接。维基百科支持按语言免密钥查询。通用网页搜索可使用 `SearchService::searxng(base_url)?` 接入已启用 JSON 输出的实例，应用也可以实现自己的 `SearchProvider`。检索通过各平台 HTTP 接口将查询词发给宿主选定的来源。浏览器要求端点允许应用的来源。默认授权策略会在发出查询前通过 `Action::WebSearch` 请求确认。
 
-开启技能记忆后，顺利完成且调用过检索或应用工具的任务会额外请求模型一次，提炼可复用的操作流程。模型可以返回空候选。新增或更新技能前，宿主通过 `Action::RememberSkill` 看到完整候选内容。保存成功发出 `SkillRemembered` 和技能 ID。用户拒绝或提炼失败时发出 `SkillLearningSkipped`，原任务仍可正常完成。新会话先读取技能 ID 和适用场景，需要时用 `read_skill` 获取完整流程。管理界面可用 `skills.list()?` 列出技能，用 `skills.forget(id).await?` 删除。经验以纯文本存入应用私有存储，无需开启 JavaScript。可执行插件继续沿用原有安装和授权流程。
+开启技能记忆后，顺利完成且成功调用过检索或应用工具的任务会额外请求模型一次，提炼可复用的操作流程。检索工具包括 `web_search`、`search_web` 和 `read_web_page`。提炼请求包含本轮对话，并单独列出主任务中成功的工具调用。子任务通过 `delegate_task` 提供其最终结果。模型可以返回空候选。新增或更新技能前，宿主通过 `Action::RememberSkill` 看到完整候选内容。保存成功发出 `SkillRemembered` 和技能 ID。用户拒绝或提炼失败时发出 `SkillLearningSkipped`，原任务仍可正常完成。新会话先读取技能 ID 和适用场景，需要时用 `read_skill` 获取完整流程。管理界面可用 `skills.list()?` 列出技能，用 `skills.forget(id).await?` 删除。经验以纯文本存入应用私有存储，无需开启 JavaScript。可执行插件继续沿用原有安装和授权流程。

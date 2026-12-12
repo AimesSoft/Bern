@@ -234,6 +234,14 @@ impl Target for SwiftUiIos {
         app: &Application,
         context: &BuildContext,
     ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>> {
+        self.generate_with(app, &context.with_agent(None))
+    }
+
+    fn generate_with(
+        &self,
+        app: &Application,
+        context: &bern_target_api::BuildRequest<'_>,
+    ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>> {
         let app = &bern_target_api::svg::prepare(app, &context.target);
         bern_target_api::svg::validate(app, context)?;
         let product = product_name(app);
@@ -438,6 +446,14 @@ impl Target for SwiftUiIos {
         &self,
         app: &Application,
         context: &BuildContext,
+    ) -> Result<BuildPlan, Vec<Diagnostic>> {
+        self.plan_with(app, &context.with_agent(None))
+    }
+
+    fn plan_with(
+        &self,
+        app: &Application,
+        context: &bern_target_api::BuildRequest<'_>,
     ) -> Result<BuildPlan, Vec<Diagnostic>> {
         let app = &bern_target_api::svg::prepare(app, &context.target);
         let product = product_name(app);
@@ -1023,6 +1039,15 @@ impl Target for SwiftUiIos {
         &self,
         app: &Application,
         context: &BuildContext,
+        options: &bern_target_api::EjectOptions,
+    ) -> Result<bern_target_api::EjectedProject, Vec<Diagnostic>> {
+        self.eject_with(app, &context.with_agent(None), options)
+    }
+
+    fn eject_with(
+        &self,
+        app: &Application,
+        context: &bern_target_api::BuildRequest<'_>,
         options: &bern_target_api::EjectOptions,
     ) -> Result<bern_target_api::EjectedProject, Vec<Diagnostic>> {
         crate::xcode::eject_apple(app, context, options, Platform::Ios)

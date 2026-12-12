@@ -23,7 +23,7 @@ use bern_target_api::eject::{
     readme, sanitized_context,
 };
 use bern_target_api::{
-    BuildContext, BuildStep, Diagnostic, GeneratedFile, brand_assets, icon, skill,
+    BuildRequest, BuildStep, Diagnostic, GeneratedFile, brand_assets, icon, skill,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -873,11 +873,12 @@ const ENGINE_MODULEMAP: &str = r#"module BernEngine {
 /// standalone `.xcodeproj` project.
 pub(crate) fn eject_apple(
     app: &Application,
-    context: &BuildContext,
+    context: &BuildRequest<'_>,
     options: &EjectOptions,
     platform: Platform,
 ) -> Result<EjectedProject, Vec<Diagnostic>> {
-    let context = &sanitized_context(context, options);
+    let sanitized = sanitized_context(context, options);
+    let context = &sanitized.with_agent(context.agent);
     let prepared = bern_target_api::svg::prepare(app, &context.target);
     let app = if platform == Platform::Tvos {
         prepared.on_television()

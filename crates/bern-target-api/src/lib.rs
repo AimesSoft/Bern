@@ -496,7 +496,6 @@ pub struct TargetConfig {
     pub webview: Option<bool>,
     /// Assemble the portable JavaScript host (off unless requested).
     pub javascript: bool,
-    pub agent: Option<bern_protocol::agent::AgentConfig>,
     /// Explicit Android host capabilities; absent on other platforms.
     pub android: Option<AndroidOptions>,
     /// The Android ABIs a release is built for, one APK each; empty for the
@@ -673,6 +672,34 @@ pub struct BuildContext {
     pub release: bool,
 }
 
+/// Optional generation settings are passed alongside the stable, literal-constructible
+/// [`TargetConfig`] and [`BuildContext`]. A request belongs to one target build.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct BuildRequest<'a> {
+    pub context: &'a BuildContext,
+    pub agent: Option<&'a bern_protocol::agent::AgentConfig>,
+}
+
+impl BuildContext {
+    pub fn with_agent<'a>(
+        &'a self,
+        agent: Option<&'a bern_protocol::agent::AgentConfig>,
+    ) -> BuildRequest<'a> {
+        BuildRequest {
+            context: self,
+            agent,
+        }
+    }
+}
+
+impl std::ops::Deref for BuildRequest<'_> {
+    type Target = BuildContext;
+    fn deref(&self) -> &Self::Target {
+        self.context
+    }
+}
+
 /// The crates of one application module, for the generated glue.
 #[derive(Clone, Debug)]
 pub struct ModuleBuild {
@@ -728,6 +755,31 @@ pub trait Target: Send + Sync {
         context: &BuildContext,
     ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>>;
 
+    /// Generate with optional engine integrations. Existing targets can still
+    /// generate plain builds, and report unsupported integrations explicitly.
+    fn generate_with(
+        &self,
+        app: &Application,
+        request: &BuildRequest<'_>,
+    ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>> {
+        if request.agent.is_some() {
+            return Err(vec![Diagnostic::error(format!(
+                "target `{}` does not support agent builds",
+                self.descriptor().id
+            ))]);
+        }
+        self.generate(app, request)
+    }
+
+    /// Plan with the same options used for code generation.
+    fn plan_with(
+        &self,
+        app: &Application,
+        request: &BuildRequest<'_>,
+    ) -> Result<BuildPlan, Vec<Diagnostic>> {
+        self.plan(app, request)
+    }
+
     /// Steps that turn generated files into the final product.
     fn plan(&self, app: &Application, context: &BuildContext)
     -> Result<BuildPlan, Vec<Diagnostic>>;
@@ -750,6 +802,22 @@ pub trait Target: Send + Sync {
     /// front ends do; Rust front ends such as GTK and GPUI are always source).
     fn supports_prebuilt_eject(&self) -> bool {
         true
+    }
+
+    /// Eject with the same engine integrations as a regular build.
+    fn eject_with(
+        &self,
+        app: &Application,
+        request: &BuildRequest<'_>,
+        options: &EjectOptions,
+    ) -> Result<EjectedProject, Vec<Diagnostic>> {
+        if request.agent.is_some() {
+            return Err(vec![Diagnostic::error(format!(
+                "target `{}` does not support agent ejection",
+                self.descriptor().id
+            ))]);
+        }
+        self.eject(app, request, options)
     }
 
     /// Emit a standalone native IDE project into `context.output_dir` that
@@ -931,7 +999,6 @@ mod tests {
             web_extension: None,
             webview: None,
             javascript: false,
-            agent: None,
             android: None,
             abis: Vec::new(),
             channels: vec![],

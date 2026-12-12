@@ -1301,7 +1301,6 @@ fn target_config(name: String, target: RawTarget, errors: &mut Vec<Diagnostic>) 
         separate_packages,
         webview: target.webview,
         javascript: target.javascript,
-        agent: target.agent.then(Default::default),
         android: target.android,
         abis,
     }
@@ -1644,6 +1643,29 @@ pub fn load(path: &Path) -> Result<Config, Vec<Diagnostic>> {
 
 /// Load only the selected modules; excluded source files are never opened.
 pub fn load_excluding(path: &Path, excluded: &[String]) -> Result<Config, Vec<Diagnostic>> {
+    load_build(path, excluded).map(|(config, _)| config)
+}
+
+/// Target-specific engine integrations from the same validated manifest as the UI.
+#[derive(Clone, Debug, Default)]
+pub struct BuildSettings {
+    agents: BTreeMap<String, bern_protocol::agent::AgentConfig>,
+}
+
+impl BuildSettings {
+    pub fn request<'a>(
+        &'a self,
+        context: &'a bern_target_api::BuildContext,
+    ) -> bern_target_api::BuildRequest<'a> {
+        context.with_agent(self.agents.get(&context.target.name))
+    }
+}
+
+/// Load the compiler input and the settings used for generation, planning and ejection.
+pub fn load_build(
+    path: &Path,
+    excluded: &[String],
+) -> Result<(Config, BuildSettings), Vec<Diagnostic>> {
     let text = std::fs::read_to_string(path).map_err(|error| {
         vec![Diagnostic::error(format!(
             "cannot read {}: {error}",
@@ -1665,16 +1687,18 @@ pub fn load_excluding(path: &Path, excluded: &[String]) -> Result<Config, Vec<Di
     let layouts = layout_config(raw.layouts.as_ref(), &mut errors);
     let brand_seed = brand_seed(&raw.theme, &mut errors);
     let sources = app_sources(&dir, &raw.protocol, &raw.ui, &raw.engine, &mut errors);
+    let mut settings = BuildSettings::default();
     let targets: Vec<TargetConfig> = raw
         .targets
         .into_iter()
         .map(|(name, target)| {
+            let agent = target.agent;
             let mut t = target_config(name, target, &mut errors);
-            if t.agent.is_some() {
+            if agent {
                 if let Err(message) = raw.agent.validate() {
                     errors.push(Diagnostic::error(format!("target `{}`: {message}", t.name)))
                 }
-                t.agent = Some(raw.agent.clone());
+                settings.agents.insert(t.name.clone(), raw.agent.clone());
                 if matches!(t.platform.as_str(), "android" | "wearos") {
                     t.android.get_or_insert_with(Default::default).network = true;
                 }
@@ -1779,7 +1803,7 @@ pub fn load_excluding(path: &Path, excluded: &[String]) -> Result<Config, Vec<Di
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok(Config {
+    let config = Config {
         dir,
         app_id: raw.app.id,
         bundle_id: raw.app.bundle_id,
@@ -1821,7 +1845,8 @@ pub fn load_excluding(path: &Path, excluded: &[String]) -> Result<Config, Vec<Di
         contributes: raw.contributes,
         resources,
         layouts,
-    })
+    };
+    Ok((config, settings))
 }
 
 /// Load the module at `written` (relative to the project directory `dir`).

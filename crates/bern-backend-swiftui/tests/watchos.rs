@@ -87,10 +87,11 @@ fn agent_simulators_embed_only_their_own_keychain_identity() {
         let output = root
             .join("target/bern-test/simulator-agent-signing")
             .join(target);
-        let mut context = build_context(&config, &compiled, target, &output);
+        let context = build_context(&config, &compiled, target, &output);
+        let agent = Default::default();
         for enabled in [false, true] {
-            context.target.agent = enabled.then(Default::default);
-            let files = backend.generate(&compiled.app, &context).unwrap();
+            let request = context.with_agent(enabled.then_some(&agent));
+            let files = backend.generate_with(&compiled.app, &request).unwrap();
             let file = files
                 .iter()
                 .find(|f| f.path == Path::new("Simulator.entitlements"));
@@ -104,7 +105,7 @@ fn agent_simulators_embed_only_their_own_keychain_identity() {
                         .contains(&identity)
                 );
             }
-            let plan = backend.plan(&compiled.app, &context).unwrap();
+            let plan = backend.plan_with(&compiled.app, &request).unwrap();
             let link = plan
                 .steps
                 .iter()
