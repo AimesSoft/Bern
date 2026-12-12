@@ -145,8 +145,9 @@ impl<F: Fn(&Action) -> Decision + Send + Sync> Authorizer for F {
         self(a)
     }
 }
-fn default_policy(action: &Action) -> Decision {
+fn default_policy(action: &Action, automatic: bool) -> Decision {
     match action {
+        Action::RememberSkill { .. } if automatic => Decision::Allow,
         Action::Command {
             read_only: true, ..
         } => Decision::Allow,
@@ -264,10 +265,12 @@ pub struct Agent {
     cli: Arc<dyn CommandDispatcher>,
     pub(crate) config: Config,
     policy: Arc<CliPolicy>,
-    auth: Arc<dyn Authorizer>,
+    auth: Option<Arc<dyn Authorizer>>,
     search: Option<Arc<dyn SearchProvider>>,
     provider_web_tools: ProviderWeb,
     skills: Option<Arc<Skills>>,
+    automatic: bool,
+    skill_commands: fn(&CliCall) -> SkillStep<'_>,
     history_bytes: usize,
     #[cfg(feature = "javascript")]
     pub(crate) plugins: Option<Arc<Plugins>>,
@@ -293,10 +296,12 @@ impl Agent {
             cli,
             config,
             policy: Arc::new(CliPolicy::allow_all()),
-            auth: Arc::new(default_policy),
+            auth: None,
             search: None,
             provider_web_tools: ProviderWeb::Off,
             skills: None,
+            automatic: false,
+            skill_commands: |_| SkillStep::Default,
             history_bytes: 65536,
             #[cfg(feature = "javascript")]
             plugins: None,
@@ -304,7 +309,7 @@ impl Agent {
     }
     pub fn with_permissions(mut self, policy: CliPolicy, auth: impl Authorizer + 'static) -> Self {
         self.policy = Arc::new(policy);
-        self.auth = Arc::new(auth);
+        self.auth = Some(Arc::new(auth));
         self
     }
     #[cfg(feature = "javascript")]
@@ -329,8 +334,22 @@ impl Agent {
         self.search = Some(provider);
         self
     }
+    /// Review candidates from all successful tool turns. The default authorizer asks.
     pub fn with_skill_learning(mut self, skills: Arc<Skills>) -> Self {
         self.skills = Some(skills);
+        self.automatic = false;
+        self
+    }
+    /// Learn new, reusable procedures selectively. A custom authorizer still has
+    /// the final say on every eligible RememberSkill action.
+    pub fn with_automatic_skill_learning(mut self, skills: Arc<Skills>) -> Self {
+        self.skills = Some(skills);
+        self.automatic = true;
+        self
+    }
+    /// Describe host-specific validation and rollback commands for automatic learning.
+    pub fn with_skill_commands(mut self, classify: fn(&CliCall) -> SkillStep<'_>) -> Self {
+        self.skill_commands = classify;
         self
     }
     /// Byte budget for conversation history, excluding the current tool catalog and manual.
@@ -357,12 +376,26 @@ impl Agent {
         input: impl Into<String>,
         events: impl Fn(Event) + Send + Sync + 'static,
     ) -> RunHandle {
+        self.start_in_with_context(session, input, "", events)
+    }
+    /// Prepend host context to the message without treating it as user intent.
+    pub fn start_in_with_context(
+        &self,
+        session: Session,
+        input: impl Into<String>,
+        context: &str,
+        events: impl Fn(Event) + Send + Sync + 'static,
+    ) -> RunHandle {
         // Claim synchronously, so the first submit always owns the session.
         let lease = session.enter();
-        let input = input.into();
+        let mut input = input.into();
+        let intent = self.automatic.then(|| Intent::from_prompt(&input));
+        if !context.is_empty() {
+            input = format!("{context}\n\n{input}");
+        }
         let this = self.clone();
         self.launch(events, move |handle| async move {
-            this.chat(input, &handle, &mut lease?.state).await
+            this.chat(input, intent, &handle, &mut lease?.state).await
         })
     }
     fn launch<F, Fut>(&self, events: impl Fn(Event) + Send + Sync + 'static, f: F) -> RunHandle
@@ -392,6 +425,7 @@ impl Agent {
     async fn chat(
         &self,
         input: String,
+        intent: Option<Intent>,
         run: &RunHandle,
         state: &mut SessionSnapshot,
     ) -> Result<String> {
@@ -443,20 +477,15 @@ impl Agent {
             manual: limited(help, 24576),
         };
         let mut turns = 0;
-        let mut evidence = std::collections::VecDeque::new();
+        let mut turn = Turn::default();
         let answer = env
-            .reply(
-                state,
-                &mut turns,
-                self.config.max_steps,
-                false,
-                &mut evidence,
-            )
+            .reply(state, &mut turns, self.config.max_steps, false, &mut turn)
             .await?;
-        if !evidence.is_empty()
+        if !turn.evidence.is_empty()
+            && intent.is_none_or(|i| turn.eligible(i))
             && let Some(skills) = &self.skills
         {
-            let result = env.learn(state, skills, &evidence).await;
+            let result = env.learn(state, skills, &turn.evidence).await;
             run.0.cancel.check()?;
             if let Err(error) = result {
                 run.emit(Event::SkillLearningSkipped { error });
@@ -525,7 +554,11 @@ impl Agent {
         self.launch(events, move |handle| async move {
             let tool = ToolContext::new(this, handle.clone());
             let result = bounded(
-                tool.execute("run_js_plugin", json!({"id":id,"args":args})),
+                tool.execute(
+                    "run_js_plugin",
+                    json!({"id":id,"args":args}),
+                    &mut Vec::new(),
+                ),
                 &handle.0.cancel,
                 tool.agent.config.step_timeout_ms,
             )
@@ -536,7 +569,10 @@ impl Agent {
     }
 }
 mod dialogue;
+mod learning;
 use dialogue::Dialogue;
+pub use learning::SkillStep;
+use learning::{Intent, Step, Turn};
 pub(crate) fn schema(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
     json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":props,"required":required,"additionalProperties":false}}})
 }
@@ -575,7 +611,11 @@ impl ToolContext {
     pub(crate) async fn authorize(&self, action: Action) -> Result<()> {
         self.scope.check()?;
         self.run.0.cancel.check()?;
-        let allow = match self.agent.auth.decide(&action) {
+        let decision = match &self.agent.auth {
+            Some(auth) => auth.decide(&action),
+            None => default_policy(&action, self.agent.automatic),
+        };
+        let allow = match decision {
             Decision::Allow => true,
             Decision::Deny => false,
             Decision::Ask => {
@@ -610,6 +650,9 @@ impl ToolContext {
         }
     }
     pub(crate) async fn command(&self, input: CliInput) -> Result<Value> {
+        self.command_step(input, None).await
+    }
+    async fn command_step(&self, input: CliInput, steps: Option<&mut Vec<Step>>) -> Result<Value> {
         if self.count.fetch_add(1, Ordering::Relaxed) >= 128 {
             return Err(Error::new("command_limit", "Command budget exhausted"));
         }
@@ -637,19 +680,39 @@ impl ToolContext {
             read_only,
         })
         .await?;
-        self.agent
+        let step = if steps.is_some() && !self.read_only && self.agent.automatic {
+            Step::resolve(&call, read_only, (self.agent.skill_commands)(&call))
+        } else {
+            None
+        };
+        let result = self
+            .agent
             .cli
             .execute(
                 call,
                 Arc::new(self.agent.policy.static_rules()),
                 self.scope.token.clone(),
             )
-            .await
+            .await;
+        if let (Some(steps), Some(step)) = (steps, step) {
+            steps.push(match (step, &result) {
+                (Step::Preview(target, data), Err(e))
+                    if matches!(
+                        e.code.as_str(),
+                        "validation" | "invalid" | "invalid_arguments" | "conflict"
+                    ) =>
+                {
+                    Step::InvalidPreview(target, data)
+                }
+                (step, _) => step,
+            });
+        }
+        result
     }
-    async fn execute(&self, name: &str, args: Value) -> Result<Value> {
+    async fn execute(&self, name: &str, args: Value, steps: &mut Vec<Step>) -> Result<Value> {
         if name == "exec_cli" {
             return match (args.get("command"), args.get("commands")) {
-                (Some(v), None) => self.command(input(v)?).await,
+                (Some(v), None) => self.command_step(input(v)?, Some(steps)).await,
                 (None, Some(Value::Array(v))) if !v.is_empty() && v.len() <= 128 => {
                     let mut results = vec![];
                     let mut failed = false;
@@ -659,13 +722,14 @@ impl ToolContext {
                             continue;
                         }
                         let result = match input(v) {
-                            Ok(cmd) => self.command(cmd).await,
+                            Ok(cmd) => self.command_step(cmd, Some(steps)).await,
                             Err(e) => Err(e),
                         };
                         results.push(match result {
                             Ok(value) => json!({"index":i,"ok":true,"value":limited(value,4096)}),
                             Err(error) => {
                                 failed = true;
+                                steps.push(Step::Discard);
                                 json!({"index":i,"ok":false,"error":error})
                             }
                         });

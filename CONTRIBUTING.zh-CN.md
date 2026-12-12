@@ -11,10 +11,12 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p bern-agent --features javascript,bern-script/quickjs
-node --test crates/bern-svg/tests/*.test.mjs crates/bern-backend-web/tests/*.test.mjs
+node --test crates/bern-script/tests/*.test.mjs crates/bern-backend-web/tests/*.test.mjs
 node --test scripts/bern-watchdog.test.mjs
 node scripts/bern-watchdog.mjs audit
 ```
+
+修改助手的学习逻辑时，使用预设回复的模拟模型和内存存储，同时核对模型请求次数、审批事件和保存的流程。
 
 GTK 运行时 `crates/bern-gtk` 不是工作区成员，要单独检查。它需要 GTK 4.14、libadwaita 1.5、libsoup 3 和 WebKitGTK 6 的开发包（Debian 与 Ubuntu 上是 `libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libwebkitgtk-6.0-dev`）：
 
