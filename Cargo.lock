@@ -260,7 +260,9 @@ version = "0.5.2"
 dependencies = [
  "bern-adapter-cli",
  "bern-command",
+ "bern-media",
  "bern-protocol",
+ "bern-runtime",
  "bern-script",
  "block2",
  "curl",

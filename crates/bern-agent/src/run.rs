@@ -1,4 +1,5 @@
 use super::*;
+pub use bern_adapter_cli::in_process::AgentCatalog;
 use bern_adapter_cli::in_process::InProcessCli;
 use bern_protocol::Cancellation;
 use futures_channel::oneshot;
@@ -70,6 +71,10 @@ pub(crate) async fn bounded<T>(
     }
 }
 pub trait CommandDispatcher: Send + Sync {
+    /// Custom dispatchers without a typed catalog keep their authorized help text.
+    fn catalog(&self) -> Result<Option<AgentCatalog>> {
+        Ok(None)
+    }
     fn resolve(&self, input: CliInput) -> Result<CliCall>;
     fn execute(
         &self,
@@ -79,6 +84,9 @@ pub trait CommandDispatcher: Send + Sync {
     ) -> Task<'_, Result<Value>>;
 }
 impl CommandDispatcher for InProcessCli {
+    fn catalog(&self) -> Result<Option<AgentCatalog>> {
+        Ok(Some(self.agent_catalog()))
+    }
     fn resolve(&self, input: CliInput) -> Result<CliCall> {
         Ok(InProcessCli::resolve(self, input)?)
     }
@@ -268,6 +276,7 @@ pub struct Agent {
     auth: Option<Arc<dyn Authorizer>>,
     search: Option<Arc<dyn SearchProvider>>,
     provider_web_tools: ProviderWeb,
+    application: ApplicationSkills,
     skills: Option<Arc<Skills>>,
     automatic: bool,
     skill_commands: fn(&CliCall) -> SkillStep<'_>,
@@ -291,6 +300,7 @@ impl Agent {
     ) -> Self {
         let config = settings.config.clone();
         Self {
+            application: settings.application,
             settings,
             model,
             cli,
@@ -332,6 +342,11 @@ impl Agent {
     }
     pub fn with_web_search(mut self, provider: Arc<dyn SearchProvider>) -> Self {
         self.search = Some(provider);
+        self
+    }
+    /// Supply additional immutable metadata to a manually constructed agent.
+    pub fn with_application_skills(mut self, application: ApplicationSkills) -> Self {
+        self.application = application;
         self
     }
     /// Review candidates from all successful tool turns. The default authorizer asks.
@@ -455,26 +470,20 @@ impl Agent {
             .await?;
         }
         let context = ToolContext::new(self.clone(), run.clone());
-        let manual = bounded(
-            context.command(CliInput::Line {
-                line: "help".into(),
-            }),
+        let discovery = bounded(
+            discovery::Discovery::open(&context),
             &run.0.cancel,
             self.config.step_timeout_ms,
         )
         .await;
         context.scope.cancel();
-        let help = match manual {
-            Ok(v) => v,
-            Err(e) if e.code == "permission_denied" => Value::Null,
-            Err(e) => return Err(e),
-        };
+        let discovery = discovery?;
         state.messages.push(json!({"role":"user","content":input}));
         let env = Dialogue {
             agent: self,
             run,
             account,
-            manual: limited(help, 24576),
+            discovery,
         };
         let mut turns = 0;
         let mut turn = Turn::default();
@@ -502,6 +511,7 @@ impl Agent {
             &[],
         )];
         let string = json!({"type":"string"});
+        tools.extend(discovery::schemas());
         if self.search.is_some() {
             tools.push(schema(
                 "web_search",
@@ -518,14 +528,6 @@ impl Agent {
             schema("set_plan","Create an ordered plan for a multistep request.", json!({"steps":{"type":"array","items":string,"minItems":1,"maxItems":24}}), &["steps"]),
             schema("complete_step","Mark the next 1-based plan step complete after verifying its result.", json!({"step":{"type":"integer","minimum":1}}), &["step"]),
         ]);
-        if self.skills.is_some() {
-            tools.push(schema(
-                "read_skill",
-                "Read a saved procedure by its catalog ID.",
-                json!({"id":string}),
-                &["id"],
-            ));
-        }
         #[cfg(feature = "javascript")]
         if self.plugins.is_some() {
             tools.extend(crate::plugins::schemas());
@@ -569,6 +571,7 @@ impl Agent {
     }
 }
 mod dialogue;
+mod discovery;
 mod learning;
 use dialogue::Dialogue;
 pub use learning::SkillStep;
@@ -671,6 +674,14 @@ impl ToolContext {
             return Err(Error::new(
                 "permission_denied",
                 "Subtasks only have read access",
+            ));
+        }
+        // The legacy help and JSON catalog describe the parent scope.
+        // Children have their own query-only, paginated directory.
+        if self.read_only && matches!(call.kind, CliTargetKind::Help | CliTargetKind::Catalog) {
+            return Err(Error::new(
+                "permission_denied",
+                "Use search_commands and describe_command for the read-only catalog",
             ));
         }
         self.authorize(Action::Command {
@@ -786,6 +797,9 @@ impl HostedCli {
     }
 }
 impl CommandDispatcher for HostedCli {
+    fn catalog(&self) -> Result<Option<AgentCatalog>> {
+        Ok(Some(self.get()?.agent_catalog()))
+    }
     fn resolve(&self, input: CliInput) -> Result<CliCall> {
         Ok(self.get()?.resolve(input)?)
     }

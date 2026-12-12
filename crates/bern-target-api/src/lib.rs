@@ -6,6 +6,7 @@
 //! imports a concrete target, and disabling one target leaves the others
 //! buildable.
 
+mod agent_skills;
 pub mod app_icon;
 pub mod brand_assets;
 pub mod eject;

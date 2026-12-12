@@ -6,7 +6,7 @@ use bern_ir::Application;
 use bern_ir::WindowRole;
 use bern_target_api::BuildRequest;
 use bern_target_api::glue::{
-    WindowPresentation, engine_expr_with, module_dependencies_with, path, players_expr,
+    WindowPresentation, engine_expr_for, module_dependencies_with, path, players_expr,
     resources_expr, session_spec, session_spec_with,
 };
 pub use bern_target_api::glue::{cli_rs, tools_cargo_toml};
@@ -180,7 +180,7 @@ fn spec() -> bern_ffi::AppSpec {{
 }}
 {native_windows}"#,
         namespace = app.protocol.namespace,
-        engine = engine_expr_with(context),
+        engine = engine_expr_for(context, app),
         bundle = app.app.bundle_id,
         players = players_expr(app),
         resources = resources_expr(app),

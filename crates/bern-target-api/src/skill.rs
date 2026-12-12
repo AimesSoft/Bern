@@ -12,7 +12,8 @@ use crate::BuildStep;
 use crate::glue::program;
 use bern_ir::Application;
 use bern_media::media_catalog;
-use bern_protocol::{CommandSpec, Retry, Type, TypeTable, session_catalog};
+use bern_protocol::skill::{Types, codes, command, one_line, state_field, type_section};
+use bern_protocol::{CommandSpec, session_catalog};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -135,37 +136,9 @@ pub fn simulator_connect(app: &Application, system: &str) -> String {
     )
 }
 
-/// One line of text: a doc comment's lines joined with spaces.
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// One line of text inside a Markdown table cell.
-fn cell(text: &str) -> String {
-    one_line(text).replace('|', "\\|")
-}
-
 /// A string in YAML's double-quoted style, which JSON strings are.
 fn yaml_string(text: &str) -> String {
     serde_json::to_string(text).expect("strings serialize")
-}
-
-/// The type of a parameter or field as the command line takes it: the
-/// variants of an enum without data, else the catalog's spelling.
-fn type_text(ty: &Type, types: &TypeTable) -> String {
-    match ty {
-        Type::Enum { name } => match types.enum_def(name) {
-            Some(def) if def.is_unit_only() => def
-                .variants
-                .iter()
-                .map(|variant| variant.name.as_str())
-                .collect::<Vec<_>>()
-                .join("|"),
-            _ => ty.display(),
-        },
-        Type::Optional { inner } => type_text(inner, types),
-        other => other.display(),
-    }
 }
 
 /// The application's name in every language it has, its default first.
@@ -229,46 +202,6 @@ fn description(app: &Application, names: &[String], cli: &str) -> String {
     text
 }
 
-/// Named types the listed entries use, each with the table defining it,
-/// in order of first use.
-struct Types<'a> {
-    seen: Vec<(String, &'a TypeTable)>,
-}
-
-impl<'a> Types<'a> {
-    fn add(&mut self, ty: &Type, types: &'a TypeTable) {
-        match ty {
-            Type::Optional { inner } | Type::List { inner } => self.add(inner, types),
-            Type::Enum { name } | Type::Record { name } => {
-                if self.seen.iter().any(|(seen, _)| seen == name) {
-                    return;
-                }
-                self.seen.push((name.clone(), types));
-                if let Some(def) = types.record_def(name) {
-                    for field in &def.fields {
-                        self.add(&field.ty, types);
-                    }
-                }
-                if let Some(def) = types.enum_def(name) {
-                    for variant in &def.variants {
-                        for field in &variant.fields {
-                            self.add(&field.ty, types);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn add_spec(&mut self, spec: &CommandSpec, types: &'a TypeTable) {
-        for param in &spec.params {
-            self.add(&param.ty, types);
-        }
-        self.add(&spec.result, types);
-    }
-}
-
 /// Error codes every command of a group may return, said once for the
 /// group rather than with each command.
 fn common_errors(specs: &[CommandSpec]) -> Vec<String> {
@@ -284,112 +217,6 @@ fn common_errors(specs: &[CommandSpec]) -> Vec<String> {
         .filter(|code| rest.iter().all(|spec| spec.errors.contains(code)))
         .cloned()
         .collect()
-}
-
-fn codes(errors: &[String]) -> String {
-    errors
-        .iter()
-        .map(|code| format!("`{code}`"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn command(out: &mut String, cli: &str, spec: &CommandSpec, types: &TypeTable, common: &[String]) {
-    let _ = writeln!(out, "### `{cli} {}`\n", spec.external.cli.join(" "));
-    let doc = spec.doc.trim();
-    if !doc.is_empty() {
-        let doc: Vec<&str> = doc.lines().map(str::trim).collect();
-        let _ = writeln!(out, "{}\n", doc.join("\n"));
-    }
-    for param in &spec.params {
-        let optional = matches!(param.ty, Type::Optional { .. });
-        let _ = write!(
-            out,
-            "- `--{} <{}>`",
-            param.name.replace('_', "-"),
-            type_text(&param.ty, types)
-        );
-        if optional {
-            out.push_str(" (optional; `none` for no value)");
-        }
-        let doc = one_line(&param.doc);
-        if !doc.is_empty() {
-            let _ = write!(out, ": {doc}");
-        }
-        out.push('\n');
-    }
-    if !spec.params.is_empty() {
-        out.push('\n');
-    }
-    let mut facts = Vec::new();
-    if spec.result != Type::Unit {
-        facts.push(format!("Result: `{}`.", spec.result.display()));
-    }
-    let errors: Vec<String> = spec
-        .errors
-        .iter()
-        .filter(|code| !common.contains(code))
-        .cloned()
-        .collect();
-    if !errors.is_empty() {
-        let also = if common.is_empty() { "" } else { "also " };
-        facts.push(format!("Errors: {also}{}.", codes(&errors)));
-    }
-    if let Some(event) = &spec.on {
-        facts.push(format!("Also runs by itself after the event `{event}`."));
-    }
-    if spec.policy.retry == Retry::Idempotent && !spec.is_query() {
-        facts.push("Repeating it leaves the same state.".into());
-    }
-    if !facts.is_empty() {
-        let _ = writeln!(out, "{}\n", facts.join(" "));
-    }
-}
-
-fn type_section(out: &mut String, name: &str, types: &TypeTable) {
-    if let Some(def) = types.record_def(name) {
-        let _ = writeln!(
-            out,
-            "### `{name}`\n\nA JSON object with every one of these fields:\n\n| Field | Type | Meaning |\n| --- | --- | --- |"
-        );
-        for field in &def.fields {
-            let _ = writeln!(
-                out,
-                "| `{}` | `{}` | {} |",
-                field.name,
-                field.ty.display(),
-                cell(&field.doc)
-            );
-        }
-        out.push('\n');
-    } else if let Some(def) = types.enum_def(name) {
-        if def.is_unit_only() {
-            let variants: Vec<String> = def
-                .variants
-                .iter()
-                .map(|variant| format!("`\"{}\"`", variant.name))
-                .collect();
-            let _ = writeln!(out, "### `{name}`\n\nOne of {}.\n", variants.join(", "));
-        } else {
-            let _ = writeln!(
-                out,
-                "### `{name}`\n\nA variant name as a JSON string, or for a variant with fields an object `{{\"Variant\": {{fields}}}}`:\n"
-            );
-            for variant in &def.variants {
-                if variant.fields.is_empty() {
-                    let _ = writeln!(out, "- `\"{}\"`", variant.name);
-                } else {
-                    let fields: Vec<String> = variant
-                        .fields
-                        .iter()
-                        .map(|field| format!("`{}`: `{}`", field.name, field.ty.display()))
-                        .collect();
-                    let _ = writeln!(out, "- `{}` with {}", variant.name, fields.join(", "));
-                }
-            }
-            out.push('\n');
-        }
-    }
 }
 
 /// The skill's `SKILL.md`.
@@ -484,13 +311,7 @@ pub fn markdown(app: &Application, place: &Place) -> String {
             "## State\n\n`{cli} state` prints `{{\"revision\": n, \"values\": {{…}}}}` with these fields:\n\n| Field | Type | Meaning |\n| --- | --- | --- |"
         );
         for field in &protocol.state {
-            let _ = writeln!(
-                out,
-                "| `{}` | `{}` | {} |",
-                field.name,
-                field.ty.display(),
-                cell(&field.doc)
-            );
+            state_field(&mut out, field);
         }
         out.push('\n');
     }
@@ -500,13 +321,13 @@ pub fn markdown(app: &Application, place: &Place) -> String {
             "## Commands\n\nThese change the app's state, with or without a window open.\n\n",
         );
         for spec in &commands {
-            command(&mut out, &cli, spec, &protocol.types, &[]);
+            command(&mut out, Some(&cli), spec, &protocol.types, &[]);
         }
     }
     if !queries.is_empty() {
         out.push_str("## Queries\n\nThese only read and change nothing.\n\n");
         for spec in &queries {
-            command(&mut out, &cli, spec, &protocol.types, &[]);
+            command(&mut out, Some(&cli), spec, &protocol.types, &[]);
         }
     }
 
@@ -528,7 +349,7 @@ pub fn markdown(app: &Application, place: &Place) -> String {
             let _ = writeln!(out, "Each of them may fail with {}.\n", codes(&common));
         }
         for spec in &media_specs {
-            command(&mut out, &cli, spec, &media_types, &common);
+            command(&mut out, Some(&cli), spec, &media_types, &common);
         }
     }
 
@@ -572,7 +393,7 @@ pub fn markdown(app: &Application, place: &Place) -> String {
         let _ = writeln!(out, "Each of them may fail with {}.\n", codes(&common));
     }
     for spec in &session_specs {
-        command(&mut out, &cli, spec, &session_types, &common);
+        command(&mut out, Some(&cli), spec, &session_types, &common);
     }
 
     if !types.seen.is_empty() {
@@ -593,7 +414,7 @@ mod tests {
     use bern_ir::{AppInfo, Languages, PlayerDef, Theme, ThemeMode, WindowCatalog};
     use bern_protocol::{
         CommandPolicy, EnumDef, ExternalNames, FieldDef, LocalizedText, OperationKind, ParamSpec,
-        ProtocolDescriptor, RecordDef, Scope, StateField, VariantDef,
+        ProtocolDescriptor, RecordDef, Retry, Scope, StateField, Type, TypeTable, VariantDef,
     };
     use std::collections::BTreeMap;
 

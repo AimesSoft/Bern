@@ -60,3 +60,6 @@ pub mod cli;
 
 #[cfg(feature = "agent-config")]
 pub mod agent;
+
+#[cfg(feature = "agent-config")]
+pub mod skill;

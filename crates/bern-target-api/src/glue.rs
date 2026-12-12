@@ -220,14 +220,30 @@ pub fn engine_expr(context: &crate::BuildContext) -> String {
 
 /// Generate the same glue with the selected target's engine integrations.
 pub fn engine_expr_with(context: &crate::BuildRequest<'_>) -> String {
+    configured_engine(context, None)
+}
+
+/// Register the target-specific application information before constructing the engine.
+pub fn engine_expr_for(context: &crate::BuildRequest<'_>, app: &Application) -> String {
+    configured_engine(context, Some(app))
+}
+
+fn configured_engine(context: &crate::BuildRequest<'_>, app: Option<&Application>) -> String {
     let engine = unconfigured_engine(context);
-    if let Some(a) = context.agent {
-        return format!(
-            "{{ ::bern::agent::configure(::bern::agent::Config {{ base_url: {:?}.into(), model: {:?}.into(), api_key_secret: {:?}.into(), max_steps: {}, step_timeout_ms: {} }}); {engine} }}",
-            a.base_url, a.model, a.api_key_secret, a.max_steps, a.step_timeout_ms
-        );
-    }
-    engine
+    let Some(a) = context.agent else {
+        return engine;
+    };
+    let config = format!(
+        "::bern::agent::Config {{ base_url: {:?}.into(), model: {:?}.into(), api_key_secret: {:?}.into(), max_steps: {}, step_timeout_ms: {} }}",
+        a.base_url, a.model, a.api_key_secret, a.max_steps, a.step_timeout_ms
+    );
+    let install = if let Some(app) = app {
+        let data = crate::agent_skills::expression(app, &context.project_dir);
+        format!("configure_application({config}, {data})")
+    } else {
+        format!("configure({config})")
+    };
+    format!("{{ ::bern::agent::{install}; {engine} }}")
 }
 fn unconfigured_engine(context: &crate::BuildContext) -> String {
     let adapter = |protocol: &str, engine: &str| {

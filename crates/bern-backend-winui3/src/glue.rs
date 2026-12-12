@@ -9,7 +9,7 @@ use bern_ir::Application;
 use bern_target_api::BuildRequest;
 pub use bern_target_api::glue::cli_rs;
 use bern_target_api::glue::{
-    WindowPresentation, engine_expr_with, module_dependencies_with, path, players_expr,
+    WindowPresentation, engine_expr_for, module_dependencies_with, path, players_expr,
     resources_expr, session_spec,
 };
 use std::path::Path;
@@ -151,7 +151,7 @@ fn spec() -> bern_ffi::AppSpec {{
 }}
 "#,
         namespace = app.protocol.namespace,
-        engine = engine_expr_with(context),
+        engine = engine_expr_for(context, app),
         bundle = app.app.bundle_id,
         session = session_spec(app, WindowPresentation::Native),
         players = players_expr(app),

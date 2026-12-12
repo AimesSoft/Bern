@@ -12,7 +12,7 @@
 
 use bern_ir::Application;
 use bern_target_api::glue::{
-    WindowPresentation, descriptor_expr, engine_expr_with, module_dependencies_with, path,
+    WindowPresentation, descriptor_expr, engine_expr_for, module_dependencies_with, path,
     players_expr, resources_expr, session_spec,
 };
 pub use bern_target_api::glue::{cli_rs, program};
@@ -198,7 +198,7 @@ pub unsafe extern "C" fn bern_web_start(
     }}
 }}
 "#,
-            engine = engine_expr_with(context),
+            engine = engine_expr_for(context, app),
         )
     };
     let doc = if remote {
@@ -372,7 +372,7 @@ fn usage() -> ! {{
         namespace = app.protocol.namespace,
         bundle = app.app.bundle_id,
         program = program(app),
-        engine = engine_expr_with(context),
+        engine = engine_expr_for(context, app),
         resources = resources_expr(app),
         players = players_expr(app),
         ipc_doc = if ipc {

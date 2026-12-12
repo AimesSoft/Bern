@@ -1605,6 +1605,13 @@ mod module_option_tests {
         let engine = scratch.join("core\u{3000}e\u{301}");
         std::fs::create_dir_all(&engine).unwrap();
         std::fs::write(engine.join("Cargo.toml"), "[features]\nbern-agent = []\n").unwrap();
+        let guide = scratch.join("skills").join("index");
+        std::fs::create_dir_all(&guide).unwrap();
+        std::fs::write(
+            guide.join("SKILL.md"),
+            "# 分批处理\nRead the next page until done.",
+        )
+        .unwrap();
         for (name, ui) in [
             ("macos", "swiftui"),
             ("macos", "gpui"),
@@ -1632,6 +1639,7 @@ mod module_option_tests {
             let backend = registry.resolve(&target).unwrap();
             let app = compiled.app.on_platform(&target.platform);
             let mut ctx = context(&config, &compiled, &repo, &target, &framework, false);
+            ctx.project_dir = scratch.clone();
             ctx.engine_path = engine.clone();
             for enabled in [true, false] {
                 if !enabled {
@@ -1674,15 +1682,25 @@ mod module_option_tests {
                     }
                 }
                 assert_eq!(engines, 1, "{ui}");
-                assert_eq!(
-                    files
-                        .iter()
-                        .any(|file| file.path.extension().is_some_and(|ext| ext == "rs")
-                            && String::from_utf8_lossy(&file.contents)
-                                .contains("::bern::agent::configure(")),
-                    enabled,
-                    "{ui}"
-                );
+                let sources = files
+                    .iter()
+                    .filter(|file| file.path.extension().is_some_and(|ext| ext == "rs"))
+                    .map(|file| String::from_utf8_lossy(&file.contents))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                for text in [
+                    "::bern::agent::configure_application(",
+                    "::bern::agent::ApplicationSkills {",
+                    "分批处理",
+                ] {
+                    assert_eq!(
+                        sources.matches(text).count(),
+                        usize::from(enabled),
+                        "{ui}: {text}"
+                    );
+                }
+                assert!(!sources.contains("## Calling commands"), "{ui}");
+                assert!(!sources.contains("## Driving the UI"), "{ui}");
             }
         }
         std::fs::remove_dir_all(scratch).unwrap();

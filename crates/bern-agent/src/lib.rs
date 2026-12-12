@@ -8,7 +8,7 @@ mod skills;
 mod web;
 pub use registry::SnapshotStore;
 pub use session::{Plan, Session, SessionSnapshot};
-pub use skills::{Skill, Skills};
+pub use skills::{ApplicationSkills, Skill, Skills};
 pub use web::{SearchHit, SearchProvider, SearchService};
 mod run;
 mod settings;

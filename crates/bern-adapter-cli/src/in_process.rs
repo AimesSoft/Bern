@@ -26,6 +26,16 @@ type Catalog = (TypeTable, Vec<CommandSpec>);
 static SESSION: LazyLock<Catalog> = LazyLock::new(session_catalog);
 static MEDIA: LazyLock<Catalog> = LazyLock::new(media_catalog);
 
+/// Borrow the schema used by the dispatcher without serializing a catalog or
+/// making a command call. The host applies its disclosure policy before use.
+#[cfg(feature = "agent-host")]
+#[derive(Clone, Copy)]
+pub struct AgentCatalog {
+    pub protocol: &'static ProtocolDescriptor,
+    pub media: (&'static TypeTable, &'static [CommandSpec]),
+    pub sessions: (&'static TypeTable, &'static [CommandSpec]),
+}
+
 /// In-process [`CliDispatcher`] backed by a live engine, media hub and UI sessions.
 pub struct InProcessCli {
     host: Host,
@@ -48,6 +58,15 @@ impl InProcessCli {
             sessions,
             program: program.into(),
             next_request: AtomicU64::new(1),
+        }
+    }
+
+    #[cfg(feature = "agent-host")]
+    pub fn agent_catalog(&self) -> AgentCatalog {
+        AgentCatalog {
+            protocol: self.host.descriptor(),
+            media: (&MEDIA.0, &MEDIA.1),
+            sessions: (&SESSION.0, &SESSION.1),
         }
     }
 

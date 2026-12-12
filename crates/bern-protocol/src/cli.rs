@@ -295,16 +295,36 @@ impl CliPolicy {
 
     /// Whether static allow/deny rules permit `target` of `kind`.
     pub fn allows_target(&self, target: &str, kind: CliTargetKind) -> bool {
-        if self
-            .deny
+        !self.denies_target(target, kind)
+            && self
+                .allow
+                .iter()
+                .any(|pattern| matches_target(pattern, target, kind))
+    }
+
+    fn denies_target(&self, target: &str, kind: CliTargetKind) -> bool {
+        self.deny
             .iter()
             .any(|pattern| matches_target(pattern, target, kind))
-        {
-            return false;
-        }
-        self.allow
-            .iter()
-            .any(|pattern| matches_target(pattern, target, kind))
+    }
+
+    /// Metadata disclosure is distinct from permission to execute the help
+    /// command. Respect explicit vetoes and the existing dynamic filter even
+    /// when a narrow allowlist omits metadata verbs.
+    #[cfg(feature = "agent-config")]
+    pub fn allows_agent_manual(&self) -> bool {
+        !self.allow.is_empty()
+            && !self.denies_target("help", CliTargetKind::Help)
+            && self.filter.as_ref().is_none_or(|filter| {
+                filter(&CliCall {
+                    target: "help".into(),
+                    kind: CliTargetKind::Help,
+                    params: Map::new(),
+                    session: None,
+                    label: self.label.clone(),
+                })
+                .is_ok()
+            })
     }
 
     /// Enforce static rules and any dynamic filter for `call`.
