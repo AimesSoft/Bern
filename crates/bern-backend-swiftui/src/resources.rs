@@ -322,6 +322,7 @@ pub fn info_plist(
     executable: &str,
     minimum_system: &str,
     catalog_icon: bool,
+    progressive_tooltips: bool,
 ) -> String {
     let name = translation(
         &app.app.name,
@@ -367,7 +368,7 @@ pub fn info_plist(
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticTermination</key>
-    <false/>{documents}{services}{cleartext}
+    <false/>{documents}{services}{cleartext}{tooltips}
 </dict>
 </plist>
 "#,
@@ -378,6 +379,11 @@ pub fn info_plist(
         version = xml(&app.app.version),
         icon_name = if catalog_icon {
             "\n    <key>CFBundleIconName</key>\n    <string>AppIcon</string>"
+        } else {
+            ""
+        },
+        tooltips = if progressive_tooltips {
+            "\n    <key>BernProgressiveTooltips</key>\n    <true/>"
         } else {
             ""
         },
@@ -1109,7 +1115,7 @@ mod tests {
     #[test]
     fn the_opens_of_the_manifest_become_document_types_and_services() {
         let mut hello = app("hello");
-        let plain = info_plist(&hello, "Hello", "14.0", false);
+        let plain = info_plist(&hello, "Hello", "14.0", false, false);
         assert!(!plain.contains("NSServices"), "{plain}");
         assert!(services_menu_files(&hello).is_empty());
         hello.app.opens = vec![
@@ -1119,7 +1125,7 @@ mod tests {
             ),
             opens(".lrc", &[]),
         ];
-        let mac = info_plist(&hello, "Hello", "14.0", false);
+        let mac = info_plist(&hello, "Hello", "14.0", false, false);
         assert!(mac.contains("<key>CFBundleDocumentTypes</key>"), "{mac}");
         assert!(mac.contains("<string>LRC File</string>"), "{mac}");
         assert!(mac.contains("<key>NSServices</key>"), "{mac}");
@@ -1187,10 +1193,10 @@ mod tests {
             }
         });
         let mut hello = app("hello");
-        let plist = info_plist(&hello, "Hello", "14.0", false);
+        let plist = info_plist(&hello, "Hello", "14.0", false, false);
         assert!(!plist.contains("CFBundleDocumentTypes"), "{plist}");
         hello.windows.windows[0].content = drop.unwrap();
-        let mac = info_plist(&hello, "Hello", "14.0", false);
+        let mac = info_plist(&hello, "Hello", "14.0", false, false);
         assert!(mac.contains("<key>CFBundleDocumentTypes</key>"), "{mac}");
         assert!(mac.contains("<string>public.movie</string>"), "{mac}");
         let ios = info_plist_ios(&hello, "Hello", "17.0");

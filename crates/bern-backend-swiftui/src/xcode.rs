@@ -878,7 +878,9 @@ pub(crate) fn eject_apple(
     platform: Platform,
 ) -> Result<EjectedProject, Vec<Diagnostic>> {
     let sanitized = sanitized_context(context, options);
-    let context = &sanitized.with_agent(context.agent);
+    let mut request = *context;
+    request.context = &sanitized;
+    let context = &request;
     let prepared = bern_target_api::svg::prepare(app, &context.target);
     let app = if platform == Platform::Tvos {
         prepared.on_television()
@@ -980,6 +982,7 @@ pub(crate) fn eject_apple(
             &product,
             &deployment_target,
             icon_document(app, "macos", &context.project_dir).is_some(),
+            context.progressive_tooltips,
         ),
         Platform::Ios => resources::info_plist_ios(app, &product, &deployment_target),
         Platform::Tvos => resources::info_plist_tvos(app, &product, &deployment_target),

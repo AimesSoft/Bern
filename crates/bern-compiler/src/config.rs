@@ -4,7 +4,7 @@
 use bern_ir::{LayoutConfig, ResourceDef, SourceLocation, Srgb, SvgPicture, ThemeMode};
 use bern_target_api::{Diagnostic, IOS_FRONTENDS, TargetConfig, WINDOWS_FRONTENDS};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize)]
@@ -340,6 +340,8 @@ struct RawTarget {
     webview: Option<bool>,
     #[serde(default)]
     javascript: bool,
+    #[serde(default)]
+    progressive_tooltips: bool,
     #[serde(default)]
     agent: bool,
     android: Option<bern_target_api::AndroidOptions>,
@@ -1212,6 +1214,13 @@ fn check_web_ui(targets: &[TargetConfig], errors: &mut Vec<Diagnostic>) {
 /// Check one `[targets.<name>]` table and turn it into its configuration.
 fn target_config(name: String, target: RawTarget, errors: &mut Vec<Diagnostic>) -> TargetConfig {
     check_web_mode(&name, &target, errors);
+    if target.progressive_tooltips
+        && (target.platform != "macos" || target.ui.as_deref().is_some_and(|ui| ui != "swiftui"))
+    {
+        errors.push(Diagnostic::error(format!(
+            "target `{name}`: progressive_tooltips requires a SwiftUI macOS target"
+        )));
+    }
     if target.platform == "browser" && target.webview == Some(false) {
         errors.push(Diagnostic::error(format!(
             "target `{name}`: the browser provides JavaScript; webview cannot be disabled"
@@ -1646,10 +1655,11 @@ pub fn load_excluding(path: &Path, excluded: &[String]) -> Result<Config, Vec<Di
     load_build(path, excluded).map(|(config, _)| config)
 }
 
-/// Target-specific engine integrations from the same validated manifest as the UI.
+/// Target-specific generation settings from the same validated manifest as the UI.
 #[derive(Clone, Debug, Default)]
 pub struct BuildSettings {
     agents: BTreeMap<String, bern_protocol::agent::AgentConfig>,
+    progressive_tooltips: BTreeSet<String>,
 }
 
 impl BuildSettings {
@@ -1657,7 +1667,10 @@ impl BuildSettings {
         &'a self,
         context: &'a bern_target_api::BuildContext,
     ) -> bern_target_api::BuildRequest<'a> {
-        context.with_agent(self.agents.get(&context.target.name))
+        let name = &context.target.name;
+        let mut request = context.with_agent(self.agents.get(name));
+        request.progressive_tooltips = self.progressive_tooltips.contains(name);
+        request
     }
 }
 
@@ -1692,6 +1705,9 @@ pub fn load_build(
         .targets
         .into_iter()
         .map(|(name, target)| {
+            if target.progressive_tooltips {
+                settings.progressive_tooltips.insert(name.clone());
+            }
             let agent = target.agent;
             let mut t = target_config(name, target, &mut errors);
             if agent {
@@ -2197,6 +2213,29 @@ mod tests {
             1
         );
         assert_eq!(target("platform = 'macos'\nabis = ['x86_64']").1, 1);
+    }
+
+    #[test]
+    fn progressive_tooltips_are_opt_in_for_swiftui_macos() {
+        let parse = |text: &str| {
+            let mut errors = Vec::new();
+            let raw = toml::from_str::<RawTarget>(text).unwrap();
+            let enabled = raw.progressive_tooltips;
+            target_config("desktop".into(), raw, &mut errors);
+            (enabled, errors.len())
+        };
+        assert_eq!(parse("platform = 'macos'"), (false, 0));
+        for (platform, errors) in [
+            ("platform = 'macos'", 0),
+            ("platform = 'macos'\nui = 'swiftui'", 0),
+            ("platform = 'macos'\nui = 'gpui'", 1),
+            ("platform = 'ios'", 1),
+        ] {
+            assert_eq!(
+                parse(&format!("{platform}\nprogressive_tooltips = true")),
+                (true, errors)
+            );
+        }
     }
 
     #[test]
