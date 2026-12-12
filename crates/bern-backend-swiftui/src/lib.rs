@@ -482,6 +482,7 @@ impl Target for SwiftUiMacos {
                     &product,
                     MINIMUM_MACOS,
                     icon_document(app, "macos", &context.project_dir).is_some(),
+                    context.progressive_tooltips,
                 ),
             ),
         ];

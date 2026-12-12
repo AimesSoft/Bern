@@ -680,6 +680,8 @@ pub struct BuildContext {
 pub struct BuildRequest<'a> {
     pub context: &'a BuildContext,
     pub agent: Option<&'a bern_protocol::agent::AgentConfig>,
+    /// Use the progressive panel for title-only help on SwiftUI macOS.
+    pub progressive_tooltips: bool,
 }
 
 impl BuildContext {
@@ -690,6 +692,7 @@ impl BuildContext {
         BuildRequest {
             context: self,
             agent,
+            progressive_tooltips: false,
         }
     }
 }

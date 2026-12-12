@@ -4537,6 +4537,175 @@ fn runtime_handles_local_http_platform_requests() {
     }
 }
 
+/// AppKit tracking on an offset child can miss its visually exposed bounds.
+/// Send local moves through SwiftUI and check the actual panel owner.
+#[cfg(target_os = "macos")]
+#[test]
+fn progressive_hover_follows_adjacent_controls_in_an_offset_row() {
+    let style = include_str!("../templates/BernStyle.swift");
+    let start = style
+        .find("private final class BernMacProgressiveTooltipPanel")
+        .unwrap();
+    let end = style
+        .find("private let bernMacProgressiveTooltips =")
+        .unwrap();
+    let source = format!(
+        "import AppKit\nimport SwiftUI\n{}\n{}",
+        &style[start..end],
+        r#"
+private final class TestWindow: NSPanel {
+    var active = true
+    override var isKeyWindow: Bool { active }
+    func simulateActivation() {
+        active = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: self)
+    }
+    var point = NSPoint(x: 5, y: 5)
+    override var mouseLocationOutsideOfEventStream: NSPoint { point }
+}
+private final class TestApp: NSApplication {
+    // Isolate the hosting view from unrelated physical pointer movement.
+    override func sendEvent(_ event: NSEvent) {
+        if [.mouseEntered, .mouseExited, .mouseMoved].contains(event.type) { return }
+        super.sendEvent(event)
+    }
+    override var isActive: Bool { true }
+    override var keyWindow: NSWindow? { windows.first { $0 is TestWindow } }
+}
+private extension BernMacProgressiveTooltipController {
+    func prepare() { panel.alphaValue = 0 }
+    func verify(_ expected: String?, expanded expectedExpansion: Bool? = nil) {
+        if let expectedExpansion { precondition(expanded == expectedExpansion) }
+        precondition(owner?.tooltipTitle == expected, "got \(owner?.tooltipTitle ?? "-") for \(expected ?? "-")")
+        precondition(panel.isVisible == (expected != nil))
+        precondition(!panel.isKeyWindow && panel.ignoresMouseEvents)
+    }
+}
+@MainActor private final class TestLabels: ObservableObject {
+    @Published var first = "A"
+    @Published var secondDetail = ""
+}
+private struct TestRow: View {
+    @ObservedObject var labels: TestLabels
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(["A", "B"], id: \.self) { title in
+                Color.blue.frame(width: 40, height: 32)
+                    .modifier(BernMacProgressiveTooltip(
+                        title: title == "A" ? labels.first : title, keys: "",
+                        detail: title == "A" ? "More" : labels.secondDetail,
+                        placement: nil, detailDelayMs: 200
+                    ))
+            }
+        }
+    }
+}
+@main struct HoverTest {
+    @MainActor static func main() {
+        let app = TestApp.shared as! TestApp
+        app.setActivationPolicy(.prohibited)
+        // Both panels are transparent, nonactivating and ignore physical input.
+        let window = TestWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 100),
+                                styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.acceptsMouseMovedEvents = true
+        window.isFloatingPanel = true
+        let labels = TestLabels()
+        let row = TestRow(labels: labels)
+        let host = NSHostingView(rootView: row.clipped().offset(x: 150).frame(width: 500, height: 100))
+        window.contentView = host
+        window.orderBack(nil)
+        let controller = BernMacProgressiveTooltipController.shared
+        controller.prepare()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(200))
+
+            for (x, title): (CGFloat, String?) in [(5, nil), (378, "A"), (422, "B"), (378, "A"), (5, nil)] {
+                window.point = NSPoint(x: x, y: 50)
+                let event = NSEvent.mouseEvent(with: .mouseMoved, location: window.point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+                // Background windows don't reliably forward moves. Deliver to
+                // the root hosting view and let SwiftUI hit-test its contents.
+                if title == "B" { window.active = false }
+                host.mouseMoved(with: event)
+                try? await Task.sleep(for: .milliseconds(100))
+                if title == "B" {
+                    controller.verify(nil)
+                    window.simulateActivation()
+                }
+                controller.verify(title)
+                if title == "A" {
+                    // The pointer stays put as the label disappears and returns.
+                    labels.first = ""
+                    try? await Task.sleep(for: .milliseconds(100))
+                    controller.verify(nil)
+                    labels.first = "A"
+                    try? await Task.sleep(for: .milliseconds(100))
+                    controller.verify("A")
+                } else if title == "B" {
+                    controller.verify("B", expanded: false)
+                    labels.secondDetail = "More"
+                    try? await Task.sleep(for: .milliseconds(400))
+                    controller.verify("B", expanded: true)
+                    labels.secondDetail = ""
+                    try? await Task.sleep(for: .milliseconds(100))
+                    controller.verify("B", expanded: false)
+                    controller.hide(for: nil)
+                    window.simulateActivation()
+                    controller.verify(nil)
+                }
+            }
+            exit(0)
+        }
+        app.run()
+    }
+}
+"#,
+    );
+    let dir = std::env::temp_dir().join(format!("bern-tooltip-hover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("hover.swift");
+    let binary = dir.join("hover");
+    std::fs::write(&file, source).unwrap();
+    let compiled = Command::new("xcrun")
+        .args([
+            "swiftc",
+            "-swift-version",
+            "6",
+            "-parse-as-library",
+            "-target",
+        ])
+        .arg(format!(
+            "{}-apple-macos{MINIMUM_MACOS}",
+            if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x86_64"
+            }
+        ))
+        .arg("-module-cache-path")
+        .arg(cache::module_cache(&workspace()))
+        .arg(&file)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let run = Command::new(binary).output().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 #[test]
 fn tooltip_progressive_detail_generates_and_compiles() {
     let root = workspace();
@@ -4607,11 +4776,12 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
     }
     std::fs::write(
         dir.join("Bern.toml"),
-        "[app]\nid = \"tooltip_detail\"\nbundle_id = \"dev.bern.tooltipdetail\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Tooltip Detail\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"tooltip-detail-protocol\"\nsource = \"tooltip-detail-protocol/src/lib.rs\"\n[engine]\npackage = \"tooltip-detail-core\"\ntype = \"tooltip_detail_core::Engine\"\n[ui]\npackage = \"tooltip-detail-ui\"\nsources = [\"tooltip-detail-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\n",
+        "[app]\nid = \"tooltip_detail\"\nbundle_id = \"dev.bern.tooltipdetail\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Tooltip Detail\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"tooltip-detail-protocol\"\nsource = \"tooltip-detail-protocol/src/lib.rs\"\n[engine]\npackage = \"tooltip-detail-core\"\ntype = \"tooltip_detail_core::Engine\"\n[ui]\npackage = \"tooltip-detail-ui\"\nsources = [\"tooltip-detail-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\nprogressive_tooltips = true\n[targets.other]\nplatform = \"macos\"\n",
     )
     .unwrap();
 
-    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let (config, settings) =
+        bern_compiler::config::load_build(&dir.join("Bern.toml"), &[]).unwrap();
     let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
         panic!(
             "{}",
@@ -4642,6 +4812,36 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
         release: false,
     };
     let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
+    let uses_progressive_panel = |files: &[bern_target_api::GeneratedFile]| {
+        let plist = files
+            .iter()
+            .find(|f| f.path.ends_with("Info.plist"))
+            .unwrap();
+        std::str::from_utf8(&plist.contents)
+            .unwrap()
+            .contains("<key>BernProgressiveTooltips</key>")
+    };
+    assert!(!uses_progressive_panel(&files));
+    let opted_in = settings.request(&context);
+    assert!(opted_in.progressive_tooltips);
+    let mut other = context.clone();
+    other.target = config.targets[1].clone();
+    assert!(!settings.request(&other).progressive_tooltips);
+    assert!(uses_progressive_panel(
+        &SwiftUiMacos
+            .generate_with(&compiled.app, &opted_in)
+            .unwrap()
+    ));
+    let options = bern_target_api::eject::EjectOptions {
+        engine: bern_target_api::eject::EjectEngine::Source,
+        with_cli: false,
+        release: false,
+        staging_dir: output.join("stage"),
+    };
+    let ejected = SwiftUiMacos
+        .eject_with(&compiled.app, &opted_in, &options)
+        .unwrap();
+    assert!(uses_progressive_panel(&ejected.files));
     for file in &files {
         let path = output.join(&file.path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -4662,6 +4862,10 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
         "progressive tooltip should emit placement, detail, and detailDelay:\n{generated}"
     );
     for expected in [
+        ".onHover { hovered = $0 }",
+        "nsView.setHovered(hovered)",
+        "if active && bernMacProgressiveTooltips",
+        "if !trimmedDetail.isEmpty || bernMacProgressiveTooltips",
         "private final class BernMacProgressiveTooltipPanel: NSPanel",
         "override var canBecomeKey: Bool { false }",
         "panel.ignoresMouseEvents = true",
@@ -4710,9 +4914,9 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
         .and_then(|rest| rest.split("#endif").next())
         .expect("BernMacProgressiveTooltipView section missing");
     for expected in [
-        "guard trackingArea == nil else { return }",
-        "rect: .zero,",
-        "options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],",
+        "guard hovered != value else { return }",
+        "if window.isKeyWindow",
+        "BernMacProgressiveTooltipController.shared.show(for: self)",
         "guard tooltipTitle != title",
         "|| tooltipKeys != keys",
         "|| tooltipDetail != detail",
@@ -4726,8 +4930,8 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
         );
     }
     assert!(
-        !progressive_view_section.contains("removeTrackingArea("),
-        "BernMacProgressiveTooltipView with .inVisibleRect must not tear down and rebuild its tracking area on layout"
+        !progressive_view_section.contains("NSTrackingArea"),
+        "hover must follow the SwiftUI control, including outside offset ancestor bounds"
     );
 
     #[cfg(target_os = "macos")]
