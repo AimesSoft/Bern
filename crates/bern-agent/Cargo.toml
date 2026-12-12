@@ -51,3 +51,5 @@ gloo-timers = { version = "0.3", features = ["futures"] }
 
 [dev-dependencies]
 futures-executor = "0.3"
+bern-media.workspace = true
+bern-runtime.workspace = true

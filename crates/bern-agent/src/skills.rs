@@ -2,6 +2,20 @@ use super::*;
 use crate::registry::PrivateStore;
 use std::collections::BTreeMap;
 
+/// Immutable information supplied by the generated engine. The command and
+/// type definitions stay in the live CLI catalog. Each pair holds an ID and
+/// a title, player description or complete developer-authored Markdown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ApplicationSkills {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub windows: &'static [(&'static str, &'static str)],
+    pub primary: &'static str,
+    pub languages: &'static [&'static str],
+    pub players: &'static [(&'static str, &'static str)],
+    pub developer: &'static [(&'static str, &'static str)],
+}
+
 /// Procedural knowledge only. Instructions are data and confer no tool permissions.
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

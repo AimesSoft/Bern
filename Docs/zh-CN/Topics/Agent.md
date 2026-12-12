@@ -45,9 +45,38 @@ let run = agent.start("Read the current application state", on_event);
 
 把事件转交给 UI 事件循环。服务商通过 `reasoning_content` 返回的思考内容按片段触发 `ReasoningDelta { text }`，正文触发 `TextDelta`。示例在每个模型步骤收到首个非空思考片段时展开「思考过程」，用户可随时折叠。后台请求和子任务的片段不会显示在主对话里。`AwaitingApproval` 携带具体动作和请求 ID。用户选择后调用 `run.respond(id, approved)`，中断时调用 `run.cancel()`。已分发的写命令可能继续完成。每次任务只产生一个最终事件，取值为 `Completed`、`Cancelled` 或 `Failed`。
 
+## 查找命令与阅读技能
+
+启用 `agent = true` 后，内置助手直接使用运行中引擎的类型化命令目录。命令、参数、状态字段和类型说明与[外部 CLI 技能](../Guides/App-CLI-and-Skills.md)共用渲染逻辑。生成的引擎补充窗口类型、语言、播放器 ID 和项目手册。无需开启 IPC、JavaScript 或技能学习，也无需在运行时读取文件。构建产物不会再嵌入一份自动生成的手册。
+
+对话开始时，助手会获得精简的技能索引和可用的命令 ID 或命名空间。模型可以按需查询详情。
+
+| 工具 | 输入与结果 |
+| --- | --- |
+| `list_skills` | 浏览技能 ID、来源和摘要。 |
+| `read_skill` | 以 `builtin:queries` 或 `developer:scan` 等 `id` 读取 Markdown。学习流程沿用保存时的 ID 和字段。 |
+| `search_commands` | 通过关键词 `query`、命名空间 `namespace` 或类别 `category` 筛选命令 ID 和 CLI 路径。 |
+| `describe_command` | 用规范 ID 或 CLI 路径作为 `target`，查看参数、返回值、错误码、关联类型和调用模板。 |
+
+返回的 `next_cursor` 非空时，将它作为 `cursor` 传给同一工具，其他参数保持不变。较长的学习流程按页拼接 `procedure`，每页都保留 `id` 和 `when_to_use`。这样可以查阅超过单次 `help` 或 `catalog` 输出上限的目录。单独查阅文档不会触发学习。
+
+在项目清单所在目录下创建 UTF-8 文件 `skills/scan/SKILL.md`。目录名用作技能 ID 后缀，摘要取自文件头的单行描述或首行标题。构建时只嵌入直接子目录中的普通文件，跳过符号链接。修改后重新构建。下面是一份示例手册。
+
+```markdown
+---
+description: Scan a collection in batches
+---
+# Scan
+Start a scan, then read pages from cursor zero until the result says done.
+```
+
+内置技能和开发者技能只读，使用 `builtin:` 和 `developer:` 前缀，与保存的经验分开。手册内容可能发送给模型服务商，请勿写入隐私数据或密钥。只读子任务能查阅查询和获准访问的元信息，不能读取开发者手册、学习流程或主任务的原始 `help` 和 `catalog` 输出。
+
+`CliPolicy` 静态规则决定可见的命令和状态字段。白名单未列出 `help` 时仍可发现已允许的接口。显式禁止 `help`、动态过滤器拒绝手册检查或宿主拒绝只读手册授权，都会隐藏应用手册。执行时仍会单独检查真实参数。自定义 `CommandDispatcher` 可提供 `catalog()`，未提供时仍可通过 `builtin:application` 读取获准访问的帮助文本。
+
 ## 命令与插件
 
-系统消息含当前权限可见的应用命令说明和启用的插件清单。启动前可通过 `with_permissions` 指定命令策略和授权回调。默认允许查询和元信息，写操作及插件变更等待确认。脚本内部的每次 CLI 调用与直接调用共用解析和授权。单批最多 128 条命令，顺序执行；遇错后将剩余项标为跳过。
+系统消息含已启用的插件清单。启动前可通过 `with_permissions` 指定命令策略和授权回调。默认允许查询和元信息，写操作及插件变更等待确认。脚本内部的每次 CLI 调用与直接调用共用解析和授权。单批最多 128 条命令，顺序执行；遇错后将剩余项标为跳过。
 
 `exec_js` 接收异步函数体，用 `return` 返回 JSON，用 `await bern.cli(...)` 操作应用。安装时向 `install_js_plugin` 提供清单和源码。清单包含 `id`、`name`、`description` 和对象参数 schema，源码导出 `run(args)`。支持的 schema 关键字包括 `type`、`properties`、`items`、`required`、`additionalProperties`、`enum` 和 `description`。
 

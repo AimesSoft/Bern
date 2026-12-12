@@ -452,7 +452,7 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # prebuilt XCFr
 
 Choose `--engine source` (default; works cross-host for every target) to keep editing Rust alongside native UI, or `--engine prebuilt` to embed compiled engine binaries so native developers can open and build with **no Rust or Bern installed**. See [Ejecting to standalone native projects](Docs/Topics/Eject.md).
 
-Enable the [built-in assistant](Docs/Topics/Agent.md) per target to connect a settings UI, run authorized application commands and install reusable script tools. Hosts can opt into selective automatic learning of reusable procedures or review each candidate.
+Enable the [built-in assistant](Docs/Topics/Agent.md) per target to connect a settings UI, run authorized application commands and install reusable script tools. The assistant can search the live CLI catalog and read its documentation by chapter without IPC or a second packaged manual. Put project procedures in `skills/<id>/SKILL.md`. Hosts can opt into selective automatic learning of reusable procedures or review each candidate.
 
 ### Extending with JavaScript: in-process `bern.cli`
 
