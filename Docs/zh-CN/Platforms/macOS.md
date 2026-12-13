@@ -105,3 +105,16 @@ bern package --target macos
 ```
 
 `BERN_MACOS_NOTARY_PROFILE` 依赖 `BERN_MACOS_SIGNING_IDENTITY`。两者同时设置时，Bern 会自动启用 Hardened Runtime 对应用包及 CLI 助手签名、构建并签名 `.dmg`、提交 Apple 公证服务并自动装订公证票据（staple）。
+
+### 本地开发签名与钥匙串密钥聚合
+
+在 macOS 上，`bern::secrets` 会将同一应用的全部密钥聚合写入单条钥匙串记录并配合进程内缓存（旧的逐条密钥会在读取时自动懒迁移并清理），即便本地使用 ad-hoc 签名重编，每次启动也最多询问一次钥匙串密码，而不会按密钥数量连续弹窗。
+
+若希望本地反复执行 `bern build` / `bern run` 时彻底避免钥匙串重复授权，可将 `BERN_MACOS_DEV_SIGNING_IDENTITY` 指向本机钥匙串中固定的代码签名证书（例如已有的 `Apple Development` 证书或本机自签名代码签名证书）：
+
+```bash
+export BERN_MACOS_DEV_SIGNING_IDENTITY="Apple Development: Example (TEAMID)"
+bern run --target macos
+```
+
+`BERN_MACOS_DEV_SIGNING_IDENTITY` 仅作用于本地 `bern build` / `bern run`，不会影响 `bern package` 的分发签名（后者仍只读取 `BERN_MACOS_SIGNING_IDENTITY`）。未设置 `BERN_MACOS_DEV_SIGNING_IDENTITY` 时，本地 macOS 构建会回退读取 `BERN_MACOS_SIGNING_IDENTITY`，均未设置时保持默认 ad-hoc 签名（`-`）。

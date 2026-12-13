@@ -866,13 +866,14 @@ impl Target for SwiftUiMacos {
             from: rust_output.join(&cli),
             to: helpers.join(&cli),
         });
+        let local_identity = bern_target_api::Signing::local_macos_identity();
         steps.push(BuildStep::Run {
             description: "Sign the command line for local use".into(),
             program: "codesign".into(),
             args: vec![
                 "--force".into(),
                 "--sign".into(),
-                "-".into(),
+                local_identity.clone(),
                 helpers.join(&cli).display().to_string(),
             ],
             cwd: output.clone(),
@@ -891,7 +892,7 @@ impl Target for SwiftUiMacos {
                 args: vec![
                     "--force".into(),
                     "--sign".into(),
-                    "-".into(),
+                    local_identity,
                     bundle.display().to_string(),
                 ],
                 cwd: output.clone(),
