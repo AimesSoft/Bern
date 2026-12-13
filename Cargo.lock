@@ -278,6 +278,7 @@ dependencies = [
  "nyquest-interface",
  "objc2",
  "objc2-foundation",
+ "png 0.18.1",
  "serde",
  "serde_json",
  "wasm-bindgen",
