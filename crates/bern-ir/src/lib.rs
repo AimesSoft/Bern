@@ -525,6 +525,17 @@ pub struct AppInfo {
     /// own form, as a `/`-separated path relative to `Bern.toml`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dark_platform_icons: BTreeMap<String, String>,
+    /// Optional window title-bar icon from `[app.icon].titlebar`: a monochrome
+    /// SVG (rendered in black on light title bars and white on dark title bars),
+    /// a square PNG, or an `.ico` file relative to `Bern.toml`. Used by
+    /// platforms that draw an application icon in the window title bar without
+    /// altering the desktop, taskbar, or switcher application icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titlebar_icon: Option<String>,
+    /// Optional dark-mode window title-bar icon from `[app.icon.dark].titlebar`:
+    /// overrides the dark-title-bar rendering of `[app.icon].titlebar`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_titlebar_icon: Option<String>,
     /// Icons the application can switch to at run time, from
     /// `[app.alternate_icons.<name>]`: name to its entries, each as
     /// `[app.icon]` has them (`default` and platform names, `/`-separated

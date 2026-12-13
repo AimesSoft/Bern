@@ -85,6 +85,7 @@ windows = "assets/app.ico"           # PNG 或 .ico
 linux = "assets/hicolor"             # PNG 或 hicolor 图标主题目录
 android = "assets/android-res"       # PNG 或 Android res 目录
 browser = "assets/icon.svg"          # PNG、SVG 或网页图标目录
+titlebar = "assets/brand-mark.svg"   # 可选：窗口标题栏专用图标（单色 SVG、方形 PNG 或 .ico）
 
 # 可选深色模式应用图标：供原生图标格式不内嵌深浅双外观的平台使用
 # （Windows、Linux、GPUI、PNG 版 Web/iOS）。也可直接在 `[app.icon]` 内简写 `dark = "assets/icon-dark.png"`。
@@ -92,9 +93,10 @@ browser = "assets/icon.svg"          # PNG、SVG 或网页图标目录
 default = "assets/icon-dark.png"
 windows = "assets/app-dark.ico"      # 可选：PNG 或 .ico
 linux = "assets/hicolor-dark"        # 可选：PNG 或 hicolor 图标主题目录
+# titlebar = "assets/titlebar-dark.ico"  # 可选：覆盖深色标题栏图标（单色 SVG 会自动反色着色）
 ```
 
-如需运行时动态切换备用图标，可在 `[app.alternate_icons]` 声明并绑定 `WindowSet(icon:)`。声明 `[app.icon.dark]`（或 `[app.icon].dark`）且未启用备用图标时，Windows 标题栏/窗口框/托盘图标、Linux GTK 窗口/托盘图标、GPUI 窗口图标、PNG 网页图标与 PNG iOS 图标集会自动随当前深浅色外观切换。
+如需运行时动态切换备用图标，可在 `[app.alternate_icons]` 声明并绑定 `WindowSet(icon:)`。声明 `[app.icon.dark]`（或 `[app.icon].dark`）且未启用备用图标时，Windows 标题栏/窗口框/托盘图标、Linux GTK 窗口/托盘图标、GPUI 窗口图标、PNG 网页图标与 PNG iOS 图标集会自动随当前深浅色外观切换。声明 `[app.icon].titlebar` 后，在窗口标题栏左上角显示应用标志的平台（Windows）会单独使用该图标，同时保持可执行文件、任务栏与切换器仍显示主应用图标；传入单色 SVG 时，会自动按浅色标题栏渲染黑色、深色标题栏渲染白色并保留原有不透明度层次。
 
 ## 5. 文件选择、保存、拖放与系统打开方式
 

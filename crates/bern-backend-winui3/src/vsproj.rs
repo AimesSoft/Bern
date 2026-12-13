@@ -587,6 +587,22 @@ pub(crate) fn eject_windows(
             contents,
         });
     }
+    if let Some(contents) = icon::titlebar_ico_light(app, &context.project_dir)
+        .map_err(|e| vec![Diagnostic::error(e)])?
+    {
+        files.push(GeneratedFile {
+            path: "resources/titlebar-light.ico".into(),
+            contents,
+        });
+    }
+    if let Some(contents) = icon::titlebar_ico_dark(app, &context.project_dir)
+        .map_err(|e| vec![Diagnostic::error(e)])?
+    {
+        files.push(GeneratedFile {
+            path: "resources/titlebar-dark.ico".into(),
+            contents,
+        });
+    }
     for status in status_icos(app, context)? {
         let name = status
             .path

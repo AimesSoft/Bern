@@ -32,10 +32,12 @@ publisher = "Example Inc"
 [app.icon]
 default = "assets/icon.png"
 windows = "assets/app.ico"   # Optional: PNG or multi-size .ico
+titlebar = "assets/brand-mark.svg"  # Optional: monochrome SVG, square PNG, or .ico for the window title bar
 
 [app.icon.dark]
 default = "assets/icon-dark.png"
 windows = "assets/app-dark.ico"  # Optional: dark-mode title bar and window icon
+# titlebar = "assets/titlebar-dark.ico"  # Optional: dark title-bar override (SVGs auto-tint light/dark)
 
 [targets.windows]
 platform = "windows"

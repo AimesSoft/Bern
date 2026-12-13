@@ -389,6 +389,10 @@ pub struct Config {
     pub dark_icon: Option<String>,
     /// The per-platform entries of `[app.icon.dark]`.
     pub dark_platform_icons: BTreeMap<String, String>,
+    /// Optional `[app.icon].titlebar` icon (`.svg`, square `.png`, or `.ico`).
+    pub titlebar_icon: Option<String>,
+    /// Optional `[app.icon.dark].titlebar` icon (`.svg`, square `.png`, or `.ico`).
+    pub dark_titlebar_icon: Option<String>,
     /// `[app.alternate_icons.<name>]`: name to its checked entries, as
     /// `[app.icon]` has them, with `default` for every platform.
     pub alternate_icons: BTreeMap<String, BTreeMap<String, String>>,
@@ -643,6 +647,8 @@ struct CheckedIcons {
     platforms: BTreeMap<String, String>,
     dark_default: Option<String>,
     dark_platforms: BTreeMap<String, String>,
+    titlebar: Option<String>,
+    dark_titlebar: Option<String>,
 }
 
 /// Check `[app].icon`: one square PNG for every platform, or `[app.icon]`
@@ -685,6 +691,10 @@ fn app_icons(
                                 if dark_key == "default" {
                                     out.dark_default =
                                         app_icon(dir, &dark_name, None, written, &declared, errors);
+                                } else if dark_key == "titlebar" {
+                                    out.dark_titlebar = app_titlebar_icon(
+                                        dir, &dark_name, written, &declared, errors,
+                                    );
                                 } else if bern_target_api::icon::PLATFORMS
                                     .contains(&dark_key.as_str())
                                 {
@@ -701,7 +711,7 @@ fn app_icons(
                                 } else {
                                     errors.push(
                                         Diagnostic::error(format!(
-                                            "{dark_name}: `{dark_key}` is not a platform; use `default` or one of {}",
+                                            "{dark_name}: `{dark_key}` is not a platform; use `default`, `titlebar` or one of {}",
                                             bern_target_api::icon::PLATFORMS.join(", ")
                                         ))
                                         .at(declared.clone()),
@@ -726,6 +736,8 @@ fn app_icons(
                 };
                 if key == "default" {
                     out.default = app_icon(dir, &name, None, written, &declared, errors);
+                } else if key == "titlebar" && allow_dark {
+                    out.titlebar = app_titlebar_icon(dir, &name, written, &declared, errors);
                 } else if bern_target_api::icon::PLATFORMS.contains(&key.as_str()) {
                     if let Some(icon) = app_icon(dir, &name, Some(key), written, &declared, errors)
                     {
@@ -734,7 +746,7 @@ fn app_icons(
                 } else {
                     let allowed = if allow_dark {
                         format!(
-                            "`default`, `dark` or one of {}",
+                            "`default`, `dark`, `titlebar` or one of {}",
                             bern_target_api::icon::PLATFORMS.join(", ")
                         )
                     } else {
@@ -810,6 +822,48 @@ fn app_icon(
             .and_then(|bytes| bern_target_api::icon::check(&bytes).map(drop)),
     };
     if let Err(message) = checked {
+        errors.push(error(format!("{name} `{written}` {message}")));
+        return None;
+    }
+    Some(written.to_string())
+}
+
+/// Check `[app.icon].titlebar` or `[app.icon.dark].titlebar`: an `.svg`, a
+/// square `.png`, or an `.ico` file inside the project without symbolic links.
+fn app_titlebar_icon(
+    dir: &Path,
+    name: &str,
+    written: &str,
+    declared: &SourceLocation,
+    errors: &mut Vec<Diagnostic>,
+) -> Option<String> {
+    let error = |message: String| Diagnostic::error(message).at(declared.clone());
+    if let Err(message) = bern_protocol::check_resource_name(written) {
+        errors.push(error(format!("{name}: {message}")));
+        return None;
+    }
+    let mut path = dir.to_path_buf();
+    for segment in written.split('/') {
+        path.push(segment);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                errors.push(error(format!(
+                    "{name} `{written}`: {} is a symbolic link; name the file it points to",
+                    path.display()
+                )));
+                return None;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                errors.push(error(format!(
+                    "{name} `{written}` does not exist: {}",
+                    dir.join(written).display()
+                )));
+                return None;
+            }
+        }
+    }
+    if let Err(message) = bern_target_api::icon::check_titlebar(&path) {
         errors.push(error(format!("{name} `{written}` {message}")));
         return None;
     }
@@ -1759,6 +1813,8 @@ pub fn load_build(
     let platform_icons = checked_icons.platforms;
     let dark_icon = checked_icons.dark_default;
     let dark_platform_icons = checked_icons.dark_platforms;
+    let titlebar_icon = checked_icons.titlebar;
+    let dark_titlebar_icon = checked_icons.dark_titlebar;
     let mut alternate_icons = BTreeMap::new();
     for (name, entry) in raw.app.alternate_icons.iter().flatten() {
         // `WindowSet(icon:)` names it by an enum variant: `DarkSkin` is
@@ -1829,6 +1885,8 @@ pub fn load_build(
         platform_icons,
         dark_icon,
         dark_platform_icons,
+        titlebar_icon,
+        dark_titlebar_icon,
         alternate_icons,
         publisher: raw
             .app

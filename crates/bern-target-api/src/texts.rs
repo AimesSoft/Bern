@@ -1698,6 +1698,8 @@ pub(crate) mod tests {
                 platform_icons: Default::default(),
                 dark_icon: None,
                 dark_platform_icons: Default::default(),
+                titlebar_icon: None,
+                dark_titlebar_icon: None,
                 alternate_icons: Default::default(),
                 publisher: None,
                 files_folder: false,

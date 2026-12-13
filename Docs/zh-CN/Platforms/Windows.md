@@ -32,10 +32,12 @@ publisher = "Example Inc"
 [app.icon]
 default = "assets/icon.png"
 windows = "assets/app.ico"   # 可选：PNG 或多尺寸 .ico
+titlebar = "assets/brand-mark.svg"  # 可选：窗口标题栏左上角专用图标（单色 SVG、方形 PNG 或 .ico）
 
 [app.icon.dark]
 default = "assets/icon-dark.png"
 windows = "assets/app-dark.ico"  # 可选：深色模式标题栏与窗口图标
+# titlebar = "assets/titlebar-dark.ico"  # 可选：覆盖深色标题栏图标（单色 SVG 自动适配浅深色）
 
 [targets.windows]
 platform = "windows"

@@ -140,3 +140,49 @@ fn dark_app_icon_emits_resource_four() {
     assert!(rc.contains("4 ICON \"app-dark.ico\""), "{rc}");
     let _ = std::fs::remove_dir_all(&art);
 }
+
+/// Optional monochrome SVG `[app.icon].titlebar` emits both light (resource 5)
+/// and dark (resource 6) title-bar `.ico` resources without touching `app.ico`.
+#[test]
+fn titlebar_svg_emits_light_and_dark_resources_five_and_six() {
+    let root = workspace();
+    let art = root.join("target/bern-test/winui3-titlebar-svg");
+    let _ = std::fs::remove_dir_all(&art);
+    std::fs::create_dir_all(&art).unwrap();
+    std::fs::write(
+        art.join("mark.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><rect x=\"2\" y=\"4\" width=\"20\" height=\"4\" fill-opacity=\"0.95\"/><rect x=\"2\" y=\"10\" width=\"20\" height=\"4\" fill-opacity=\"0.72\"/><rect x=\"2\" y=\"16\" width=\"20\" height=\"4\" fill-opacity=\"0.52\"/></svg>",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&root.join("examples/gallery/Bern.toml")).unwrap();
+    let mut compiled =
+        bern_compiler::compile(&config).unwrap_or_else(|errors| panic!("{errors:?}"));
+    compiled.app.app.titlebar_icon = Some(art.join("mark.svg").display().to_string());
+    let output = root.join("target/bern-test/winui3-titlebar-svg-out");
+    let ctx = context(&config, &compiled, "windows", &output);
+    let files = WinUi3Windows.generate(&compiled.app, &ctx).unwrap();
+    assert!(has(&files, "app/titlebar-light.ico"));
+    assert!(has(&files, "app/titlebar-dark.ico"));
+    let rc = files
+        .iter()
+        .find(|file| file.path == Path::new("app/app.rc"))
+        .map(|file| String::from_utf8_lossy(&file.contents).into_owned())
+        .unwrap();
+    assert!(rc.contains("5 ICON \"titlebar-light.ico\""), "{rc}");
+    assert!(rc.contains("6 ICON \"titlebar-dark.ico\""), "{rc}");
+    let ejected = WinUi3Windows
+        .eject(
+            &compiled.app,
+            &ctx,
+            &bern_target_api::EjectOptions {
+                engine: bern_target_api::EjectEngine::Source,
+                with_cli: false,
+                release: false,
+                staging_dir: output.join("staging"),
+            },
+        )
+        .unwrap();
+    assert!(has(&ejected.files, "resources/titlebar-light.ico"));
+    assert!(has(&ejected.files, "resources/titlebar-dark.ico"));
+    let _ = std::fs::remove_dir_all(&art);
+}

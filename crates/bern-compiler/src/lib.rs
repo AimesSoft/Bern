@@ -2429,6 +2429,8 @@ pub fn compile(config: &Config) -> Result<Compiled, Vec<Diagnostic>> {
             platform_icons: config.platform_icons.clone(),
             dark_icon: config.dark_icon.clone(),
             dark_platform_icons: config.dark_platform_icons.clone(),
+            titlebar_icon: config.titlebar_icon.clone(),
+            dark_titlebar_icon: config.dark_titlebar_icon.clone(),
             alternate_icons: config.alternate_icons.clone(),
             publisher: config.publisher.clone(),
             files_folder: config.files_folder,
