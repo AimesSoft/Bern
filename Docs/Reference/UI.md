@@ -475,6 +475,8 @@ NativeView(
 
 See `examples/native-controls/` for a complete six-backend demonstration.
 
+Use `NativeView` only when an app needs direct control over a platform-specific widget, rendering/media surface, or native SDK—not as a shortcut around general UI capabilities that should be added to Bern across all six backends. See [When to use `NativeView`](../Topics/Native-Views.md#when-to-use-nativeview) for the boundary guide.
+
 ## Other interfaces
 
 Animated SVG is a standalone component used on demand; for its interface, resource declarations, platform dependencies and lifecycle see [Animated SVG](../Topics/Animated-SVG.md). For full workflows on the video player, queries, modules, themes and the command protocol, see the [Guides](../README.md#guides) and [Architecture overview](../Architecture.md).

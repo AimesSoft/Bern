@@ -2,7 +2,7 @@
 
 # Co-located native views (`NativeView`)
 
-Updated: 2026-11-20. When an application needs a platform-specific control or surface that Bern's standard component set does not expose (such as AppKit `NSLevelIndicator` / `NSDatePicker`, WinUI 3 `NumberBox` / `CalendarView`, Android `AndroidView(RatingBar / CalendarView)`, GTK 4 `LevelBar` / `Calendar`, or a custom GPUI / Web canvas), `NativeView` embeds co-located native source files right beside the `.rs` UI file that declares it.
+Updated: 2026-12-13. When an application needs a platform-specific control or surface that Bern's standard component set does not expose (such as AppKit `NSLevelIndicator` / `NSDatePicker`, WinUI 3 `NumberBox` / `CalendarView`, Android `AndroidView(RatingBar / CalendarView)`, GTK 4 `LevelBar` / `Calendar`, or a custom GPUI / Web canvas), `NativeView` embeds co-located native source files right beside the `.rs` UI file that declares it.
 
 Unlike runtime bridge escape hatches, `NativeView` keeps all semantics, localized strings, CLI entries and fallback behavior in the Rust declaration:
 
@@ -12,6 +12,17 @@ Unlike runtime bridge escape hatches, `NativeView` keeps all semantics, localize
 - **Default full-width layout**: Without an explicit `width:` prop, `NativeView` fills the container's available width across all six backends so native panels align cleanly inside `Column` layouts. Pass `width:` for a fixed width.
 - **Localization and linting**: Pass user-visible text via `NativeText(name:, content: tr! { ... })` or entry `label:`s. The compiler also runs a lightweight lint over co-located native files and warns on obvious hardcoded display strings (suppress individual lines with `// bern-ignore-l10n`).
 - **Progressive cross-platform coverage**: Provide `Fallback { ... }` for targets without a native file. Targets that have neither a matching backend file nor a `Fallback` fail at `bern check` / `bern build`.
+
+## When to use `NativeView`
+
+`NativeView` is intentionally a **narrow boundary for genuine native surfaces**, not a default shortcut whenever a general UI capability is missing from Bern. Reaching for `NativeView` for reusable UI behavior locks that capability inside a single app, creates per-platform maintenance overhead, and easily leaves other targets behind on `Fallback`.
+
+| Situation | Preferred path | Examples |
+| --- | --- | --- |
+| Direct control over a native surface, rendering pipeline, or platform SDK | `NativeView` | Video playback surface, Metal / WGPU / OpenGL / Vulkan canvas, map or WebView, third-party native SDK widget, platform-unique control with no cross-app abstraction |
+| Reusable UI semantics, typography, motion, chrome, or standard control behavior | Extend Bern across all six backends | Streaming text transitions, translucent or blur chrome, scroll and focus behavior, layout modifiers, standard component options |
+
+Before introducing a `NativeView`, check whether the feature truly needs application-level control over native handles (like a rendering canvas) or whether it is a general primitive that Bern itself should provide. If it belongs in the second group, add it to Bern's IR and implement it natively across all six backends (`swiftui`, `winui3`, `gtk`, `compose`, `gpui`, `web`) instead of working around it per app.
 
 ## Declaration structure
 

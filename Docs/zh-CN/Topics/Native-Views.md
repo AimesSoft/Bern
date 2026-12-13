@@ -2,7 +2,7 @@
 
 # 紧邻原生视图（`NativeView`）
 
-更新：2026-11-20。当应用需要 Bern 标准组件集未直接暴露的平台原生控件或表面（例如 AppKit 的 `NSLevelIndicator` / `NSDatePicker`、WinUI 3 的 `NumberBox` / `CalendarView`、Android 的 `AndroidView(RatingBar / CalendarView)`、GTK 4 的 `LevelBar` / `Calendar`，或自定义 GPUI / Web 画布）时，`NativeView` 可直接嵌入放在声明 `.rs` 文件同目录下的原生源码文件。
+更新：2026-12-13。当应用需要 Bern 标准组件集未直接暴露的平台原生控件或表面（例如 AppKit 的 `NSLevelIndicator` / `NSDatePicker`、WinUI 3 的 `NumberBox` / `CalendarView`、Android 的 `AndroidView(RatingBar / CalendarView)`、GTK 4 的 `LevelBar` / `Calendar`，或自定义 GPUI / Web 画布）时，`NativeView` 可直接嵌入放在声明 `.rs` 文件同目录下的原生源码文件。
 
 与运行时桥接逃生舱不同，`NativeView` 将所有业务语义、多语言文案、CLI 功能入口与回退行为收口在 Rust 声明处：
 
@@ -12,6 +12,17 @@
 - **默认左右铺满**：未显式传入 `width:` 属性时，`NativeView` 在全部六个后端默认占满容器可用宽度，确保原生面板在 `Column` 布局中对齐整齐；需要固定宽度时传入 `width:` 即可。
 - **多语言与静态检查**：所有展示文案经由 `NativeText(name:, content: tr! { ... })` 或入口的 `label:` 传入。编译器还会对紧邻原生文件做轻量静态检查，遇到明显的硬编码展示字面量时发出警告（可用 `// bern-ignore-l10n` 按行豁免）。
 - **跨平台渐进实现**：为尚未提供原生文件的目标平台编写 `Fallback { ... }`；若某目标既没有对应后端文件也没有 `Fallback`，将在 `bern check` / `bern build` 阶段报错。
+
+## 何时使用 `NativeView`
+
+`NativeView` 的定位是**面向真实原生表面的窄边界**，而不是遇到通用 UI 能力缺口时的默认捷径。如果把本可通用的界面行为塞进单个应用的 `NativeView`，不仅会把能力锁死在单一项目里、徒增各端桥接维护成本，还很容易只写一两个平台而把其余平台长期丢在 `Fallback` 上。
+
+| 场景类型 | 推荐路径 | 典型示例 |
+| --- | --- | --- |
+| 需要直接掌控底层原生表面、渲染管线或平台 SDK | 使用 `NativeView` | 视频播放表面、Metal / WGPU / OpenGL / Vulkan 画布、地图或 WebView、第三方原生 SDK 视图、无跨应用抽象价值的平台专属控件 |
+| 可跨应用复用的通用 UI 语义、排版、动效、材质或标准控件行为 | 反哺 Bern 全部六个后端 | 流式文本渐显过渡、半透明或模糊顶栏、滚动与焦点行为、布局修饰能力、标准组件属性选项 |
+
+新增任何 `NativeView` 前，应先判断该功能是否真的像渲染画布一样需要业务层直接操作底层原生句柄，还是属于 Bern 本身就应该提供的通用原语。只要属于后者，优先将其提炼进 Bern IR 并在全部六个后端（`swiftui`、`winui3`、`gtk`、`compose`、`gpui`、`web`）用各自原生机制实现，而不要在业务侧绕开框架。
 
 ## 声明结构
 

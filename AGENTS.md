@@ -9,6 +9,7 @@
 ### 1. Keep Native Controls (`bern-keep-native`)
 - Always use each platform's native containers, window chrome, and system controls (`NavigationSplitView`, `NSToolbar`, `.sidebarToggle`, WinUI 3 controls, GTK 4 / libadwaita, Jetpack Compose, GPUI, and native Web primitives).
 - Never replace system controls, navigation containers, or title bars with custom-drawn views to work around styling differences or platform quirks.
+- **Do not abuse `NativeView` for general UI capabilities**: reserve `NativeView` for low-level rendering/media surfaces, native SDK views, or platform-unique controls that require direct native handle control. Promote reusable UI semantics, motion, chrome, and standard control options into Bern IR and all six backends instead (see [`Docs/Topics/Native-Views.md`](Docs/Topics/Native-Views.md#when-to-use-nativeview)).
 
 ### 2. Never Modify Shared Defaults for a Single Scene
 - Never alter shared multi-control defaults to fit a single control or local visual case, including:
@@ -52,6 +53,7 @@ node scripts/bern-watchdog.mjs audit --range origin/master...HEAD
 
 | Resource | Purpose |
 | --- | --- |
+| [`.agents/skills/bern-keep-native/SKILL.md`](.agents/skills/bern-keep-native/SKILL.md) | Native-control boundaries and `NativeView` vs. Bern promotion rules |
 | [`.agents/skills/bern-regression-guard/SKILL.md`](.agents/skills/bern-regression-guard/SKILL.md) | Full regression guard rules, real post-mortems (`#166`, `#170`/`#171`), desktop checklist, and audit SOP |
 | `scripts/bern-watchdog.mjs` | Zero-dependency static impact & hygiene scanner (`audit`, `--range`) |
 | [`crates/AGENTS.md`](crates/AGENTS.md) | Hierarchical guardrails for edits under `crates/` |
