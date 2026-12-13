@@ -438,6 +438,26 @@ struct MediumRigidPanel: View {
             tallWin.orderOut(nil)
         }
 
+        // Verify popover controlActiveState merging keeps controls active when either
+        // the popover window itself (e.g. focused TextField inside popover) or its
+        // parent window is key, while still degrading to inactive when both are.
+        precondition(
+            BernAppKitPopoverAnchor<EmptyView>.Coordinator.mergedControlActiveState(live: .key, parent: .inactive) == .key,
+            "key popover over inactive parent must remain .key"
+        )
+        precondition(
+            BernAppKitPopoverAnchor<EmptyView>.Coordinator.mergedControlActiveState(live: .inactive, parent: .key) == .key,
+            "popover attached to key parent must remain .key"
+        )
+        precondition(
+            BernAppKitPopoverAnchor<EmptyView>.Coordinator.mergedControlActiveState(live: .active, parent: .inactive) == .active,
+            "active popover over inactive parent must remain .active"
+        )
+        precondition(
+            BernAppKitPopoverAnchor<EmptyView>.Coordinator.mergedControlActiveState(live: .inactive, parent: .inactive) == .inactive,
+            "inactive popover over inactive parent must degrade to .inactive"
+        )
+
         win.orderOut(nil)
     }
 }
@@ -462,6 +482,35 @@ struct MediumRigidPanel: View {
         ran.status.success(),
         "{}",
         String::from_utf8_lossy(&ran.stderr)
+    );
+}
+
+#[test]
+fn prominent_button_foreground_defers_to_system_when_disabled_or_inactive() {
+    let source = include_str!("../templates/BernStyle.swift");
+    let start = source
+        .find("struct BernSystemButtonLook")
+        .expect("BernSystemButtonLook must exist in BernStyle.swift");
+    let end = source[start..]
+        .find("extension View {")
+        .map(|off| start + off)
+        .expect("BernSystemButtonLook section must terminate");
+    let section = &source[start..end];
+    assert!(
+        section.contains("@Environment(\\.isEnabled) private var isEnabled"),
+        "BernSystemButtonLook must read isEnabled before forcing prominent foreground"
+    );
+    assert!(
+        section.contains("@Environment(\\.controlActiveState) private var activeState"),
+        "BernSystemButtonLook must read macOS controlActiveState before forcing prominent foreground"
+    );
+    assert!(
+        section.contains("guard isEnabled else { return nil }"),
+        "prominentForeground must yield to system label color when disabled"
+    );
+    assert!(
+        section.contains("guard activeState != .inactive else { return nil }"),
+        "prominentForeground must yield to system label color when macOS window is inactive"
     );
 }
 

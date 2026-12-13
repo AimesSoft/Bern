@@ -1389,8 +1389,21 @@ private struct BernSystemButtonLook: ViewModifier {
     @Environment(\.bernForeground) private var foreground
     @Environment(\.colorScheme) private var scheme
     @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
+    #if os(macOS)
+    @Environment(\.controlActiveState) private var activeState
+    #endif
 
     private var prominentForeground: Color? {
+        // When a native prominent button is disabled or its macOS window is
+        // inactive, the system strips the accent fill and draws a neutral
+        // grey bezel. Keeping a forced on-accent foreground (such as white
+        // for a dark tint) makes the label vanish on that neutral bezel; let
+        // the system supply the matching disabled/inactive label color.
+        guard isEnabled else { return nil }
+        #if os(macOS)
+        guard activeState != .inactive else { return nil }
+        #endif
         guard accent != nil || onAccent != nil else { return nil }
         return BernColor.onAccent(accent: accent, onAccent: onAccent, scheme: scheme)
     }

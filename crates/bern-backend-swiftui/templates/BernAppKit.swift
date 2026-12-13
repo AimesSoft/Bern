@@ -3915,6 +3915,19 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             return (CGSize(width: screenMaxW, height: preferredH), CGSize(width: screenMaxW, height: screenMaxH))
         }
 
+        static func mergedControlActiveState(
+            live: ControlActiveState,
+            parent: ControlActiveState
+        ) -> ControlActiveState {
+            if live == .key || parent == .key {
+                return .key
+            }
+            if live == .active || parent == .active {
+                return .active
+            }
+            return .inactive
+        }
+
         private func makeRootView(maxSize: CGSize?) -> AnyView {
             let captured = environment
             let resolvedScheme: ColorScheme = dark ? .dark : .light
@@ -3932,7 +3945,14 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                 }
                 .environment(\.bernPopoverAncestors, ancestors.union([ownerId]))
                 .environment(\.colorScheme, resolvedScheme)
-                .transformEnvironment(\.self) { $0 = captured }
+                .transformEnvironment(\.self) { env in
+                    let liveActiveState = env.controlActiveState
+                    env = captured
+                    env.controlActiveState = Self.mergedControlActiveState(
+                        live: liveActiveState,
+                        parent: captured.controlActiveState
+                    )
+                }
             return AnyView(view)
         }
 
