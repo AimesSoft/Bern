@@ -3565,8 +3565,353 @@ async fn load_texture(
     Some(texture)
 }
 
-/// Shows a texture read in the background, or none.
-type ShowTexture = Rc<dyn Fn(Option<&gtk::gdk::Texture>)>;
+const MAX_ANIMATED_FRAMES: usize = 160;
+const MAX_ANIMATED_BYTES: usize = 32 << 20;
+
+/// Counts image descriptor frames in a GIF87a/GIF89a stream (capped at
+/// `MAX_ANIMATED_FRAMES`). Returns 0 for non-GIF or malformed data.
+fn count_gif_frames(bytes: &[u8]) -> usize {
+    if bytes.len() < 14 || (&bytes[..6] != b"GIF87a" && &bytes[..6] != b"GIF89a") {
+        return 0;
+    }
+    let mut pos = 13usize;
+    if bytes[10] & 0x80 != 0 {
+        let gct = 3usize << ((bytes[10] & 0x07) + 1);
+        pos = pos.saturating_add(gct);
+        if pos > bytes.len() {
+            return 0;
+        }
+    }
+    let mut frames = 0usize;
+    while pos < bytes.len() {
+        let intro = bytes[pos];
+        pos += 1;
+        match intro {
+            0x3B => break,
+            0x21 => {
+                if pos >= bytes.len() {
+                    break;
+                }
+                pos += 1;
+                while pos < bytes.len() {
+                    let len = usize::from(bytes[pos]);
+                    pos += 1;
+                    if len == 0 {
+                        break;
+                    }
+                    if pos.saturating_add(len) > bytes.len() {
+                        return frames;
+                    }
+                    pos += len;
+                }
+            }
+            0x2C => {
+                frames += 1;
+                if frames >= MAX_ANIMATED_FRAMES {
+                    return frames;
+                }
+                if pos + 9 > bytes.len() {
+                    break;
+                }
+                let packed = bytes[pos + 8];
+                pos += 9;
+                if packed & 0x80 != 0 {
+                    let lct = 3usize << ((packed & 0x07) + 1);
+                    if pos.saturating_add(lct) > bytes.len() {
+                        break;
+                    }
+                    pos += lct;
+                }
+                if pos >= bytes.len() {
+                    break;
+                }
+                pos += 1;
+                while pos < bytes.len() {
+                    let len = usize::from(bytes[pos]);
+                    pos += 1;
+                    if len == 0 {
+                        break;
+                    }
+                    if pos.saturating_add(len) > bytes.len() {
+                        return frames;
+                    }
+                    pos += len;
+                }
+            }
+            _ => break,
+        }
+    }
+    frames
+}
+
+/// Decodes a multi-frame GIF into premultiplied RGBA textures with per-frame
+/// delays in milliseconds. Returns `None` for single-frame or non-GIF data.
+fn decode_animated_gif_frames(
+    bytes: &glib::Bytes,
+    wanted: DecodeBox,
+) -> Option<Vec<(gtk::gdk::Texture, u32)>> {
+    let frame_count = count_gif_frames(bytes.as_ref());
+    if frame_count <= 1 {
+        return None;
+    }
+    let target_frames = frame_count.min(MAX_ANIMATED_FRAMES);
+    let loader = gtk::gdk_pixbuf::PixbufLoader::new();
+    loader.connect_size_prepared(move |loader, width, height| {
+        let (mut w, mut h) = wanted.size_for(width, height).unwrap_or((width, height));
+        let per_frame = (w.max(1) as usize)
+            .saturating_mul(h.max(1) as usize)
+            .saturating_mul(4);
+        let est_total = per_frame.saturating_mul(target_frames);
+        if est_total > MAX_ANIMATED_BYTES {
+            let scale = (MAX_ANIMATED_BYTES as f64 / est_total as f64).sqrt();
+            w = (f64::from(w) * scale).floor().max(1.0) as i32;
+            h = (f64::from(h) * scale).floor().max(1.0) as i32;
+            loader.set_size(w, h);
+        } else if (w, h) != (width, height) {
+            loader.set_size(w, h);
+        }
+    });
+    let written = loader.write_bytes(bytes);
+    let closed = loader.close();
+    written.and(closed).ok()?;
+    let anim = loader.animation()?;
+    if anim.is_static_image() {
+        return None;
+    }
+    let mut cursor = std::time::SystemTime::UNIX_EPOCH;
+    let iter = anim.iter(Some(cursor));
+    let mut frames = Vec::with_capacity(target_frames);
+    let mut total_bytes = 0usize;
+    for idx in 0..target_frames {
+        let pixbuf = iter.pixbuf();
+        let texture = premultiplied_texture(&pixbuf)?;
+        let raw_delay = iter.delay_time();
+        let delay_ms = match raw_delay {
+            Some(d) => {
+                let ms = d.as_millis().min(u128::from(u32::MAX)) as u32;
+                if ms < 11 { 100 } else { ms }
+            }
+            None => 100,
+        };
+        let frame_bytes = (texture.width().max(1) as usize)
+            .saturating_mul(texture.height().max(1) as usize)
+            .saturating_mul(4);
+        if !frames.is_empty() && total_bytes.saturating_add(frame_bytes) > MAX_ANIMATED_BYTES {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(frame_bytes);
+        frames.push((texture, delay_ms));
+        let Some(step) = raw_delay else {
+            break;
+        };
+        if idx + 1 < target_frames {
+            cursor += step.max(Duration::from_millis(1));
+            iter.advance(cursor);
+        }
+    }
+    (frames.len() > 1).then_some(frames)
+}
+
+mod animated_paintable {
+    use gtk::gdk;
+    use gtk::gdk::subclass::prelude::*;
+    use gtk::glib;
+    use gtk::prelude::*;
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    pub struct AnimatedPaintable {
+        pub frames: RefCell<Vec<(gdk::Texture, u32)>>,
+        pub index: Cell<usize>,
+        pub timer: RefCell<Option<glib::SourceId>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for AnimatedPaintable {
+        const NAME: &'static str = "BernAnimatedPaintable";
+        type Type = super::AnimatedPaintable;
+        type ParentType = glib::Object;
+        type Interfaces = (gdk::Paintable,);
+    }
+
+    impl ObjectImpl for AnimatedPaintable {
+        fn dispose(&self) {
+            if let Some(source) = self.timer.borrow_mut().take() {
+                source.remove();
+            }
+        }
+    }
+
+    impl PaintableImpl for AnimatedPaintable {
+        fn current_image(&self) -> gdk::Paintable {
+            let frames = self.frames.borrow();
+            let idx = self.index.get().min(frames.len().saturating_sub(1));
+            if let Some((tex, _)) = frames.get(idx) {
+                return tex.clone().upcast();
+            }
+            gdk::Paintable::new_empty(0, 0)
+        }
+
+        fn flags(&self) -> gdk::PaintableFlags {
+            gdk::PaintableFlags::STATIC_SIZE
+        }
+
+        fn intrinsic_width(&self) -> i32 {
+            self.frames
+                .borrow()
+                .first()
+                .map(|(tex, _)| tex.width())
+                .unwrap_or(0)
+        }
+
+        fn intrinsic_height(&self) -> i32 {
+            self.frames
+                .borrow()
+                .first()
+                .map(|(tex, _)| tex.height())
+                .unwrap_or(0)
+        }
+
+        fn intrinsic_aspect_ratio(&self) -> f64 {
+            let frames = self.frames.borrow();
+            let Some((tex, _)) = frames.first() else {
+                return 0.0;
+            };
+            let (w, h) = (tex.width(), tex.height());
+            if w > 0 && h > 0 {
+                f64::from(w) / f64::from(h)
+            } else {
+                0.0
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gdk::Snapshot, width: f64, height: f64) {
+            let frames = self.frames.borrow();
+            let idx = self.index.get().min(frames.len().saturating_sub(1));
+            if let Some((tex, _)) = frames.get(idx) {
+                tex.snapshot(snapshot, width, height);
+            }
+        }
+    }
+
+    pub fn schedule_next(paintable: &super::AnimatedPaintable) {
+        if crate::motion::reduced() {
+            return;
+        }
+        let delay_ms = {
+            let imp = paintable.imp();
+            let frames = imp.frames.borrow();
+            if frames.len() <= 1 {
+                return;
+            }
+            let idx = imp.index.get().min(frames.len() - 1);
+            frames[idx].1.max(11)
+        };
+        let weak = paintable.downgrade();
+        let id =
+            glib::timeout_add_local_once(Duration::from_millis(u64::from(delay_ms)), move || {
+                let Some(this) = weak.upgrade() else {
+                    return;
+                };
+                let imp = this.imp();
+                imp.timer.borrow_mut().take();
+                let count = imp.frames.borrow().len();
+                if count <= 1 || crate::motion::reduced() {
+                    return;
+                }
+                imp.index.set((imp.index.get() + 1) % count);
+                this.invalidate_contents();
+                schedule_next(&this);
+            });
+        if let Some(old) = paintable.imp().timer.borrow_mut().replace(id) {
+            old.remove();
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct AnimatedPaintable(ObjectSubclass<animated_paintable::AnimatedPaintable>)
+        @implements gtk::gdk::Paintable;
+}
+
+impl AnimatedPaintable {
+    pub(crate) fn new(frames: Vec<(gtk::gdk::Texture, u32)>) -> Self {
+        use gtk::subclass::prelude::ObjectSubclassIsExt;
+        let obj: Self = glib::Object::new();
+        *obj.imp().frames.borrow_mut() = frames;
+        animated_paintable::schedule_next(&obj);
+        obj
+    }
+}
+
+/// Reads a declared multi-frame GIF file into an `AnimatedPaintable`.
+/// Returns `None` immediately for non-GIF or single-frame files.
+pub(crate) fn read_animated_gif_file(
+    path: &std::path::Path,
+    pixels: Option<i32>,
+) -> Option<gtk::gdk::Paintable> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut magic = [0u8; 6];
+    file.read_exact(&mut magic).ok()?;
+    if &magic != b"GIF87a" && &magic != b"GIF89a" {
+        return None;
+    }
+    let data = std::fs::read(path).ok()?;
+    if count_gif_frames(&data) <= 1 {
+        return None;
+    }
+    let wanted = DecodeBox {
+        width: pixels.map(f64::from),
+        height: pixels.map(f64::from),
+        cover: false,
+    };
+    let frames = decode_animated_gif_frames(&glib::Bytes::from_owned(data), wanted)?;
+    Some(AnimatedPaintable::new(frames).upcast())
+}
+
+enum DecodedPicture {
+    Static(gtk::gdk::Texture),
+    Animated(Vec<(gtk::gdk::Texture, u32)>),
+}
+
+async fn load_paintable(
+    url: &str,
+    wanted: DecodeBox,
+    blur: f64,
+    display: (Option<f64>, Option<f64>),
+    priority: crate::pictures::Priority,
+) -> Option<gtk::gdk::Paintable> {
+    let key = texture_key(url, wanted, blur);
+    if let Some(texture) = cached_texture(&key) {
+        return Some(texture.upcast());
+    }
+    let decoded = crate::pictures::picture_with_priority(url, priority, async |bytes| {
+        gio::spawn_blocking(move || {
+            if blur < 0.2
+                && let Some(frames) = decode_animated_gif_frames(&bytes, wanted)
+            {
+                return Some(DecodedPicture::Animated(frames));
+            }
+            decode_texture(&bytes, wanted, blur, display).map(DecodedPicture::Static)
+        })
+        .await
+        .ok()
+        .flatten()
+    })
+    .await?;
+    match decoded {
+        DecodedPicture::Static(texture) => {
+            cache_texture(key, &texture);
+            Some(texture.upcast())
+        }
+        DecodedPicture::Animated(frames) => Some(AnimatedPaintable::new(frames).upcast()),
+    }
+}
+
+/// Shows a paintable read in the background, or none.
+type ShowPaintable = Rc<dyn Fn(Option<&gtk::gdk::Paintable>)>;
 
 pub struct RuntimeImageProps {
     pub url: Get,
@@ -3598,16 +3943,14 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
         props.decode_max,
         fit,
     );
-    // What shows the texture: a picture, or a template drawn in the
+    // What shows the picture: a picture, or a template drawn in the
     // foreground color.
-    let (picture, show): (gtk::Widget, ShowTexture) = if props.template {
+    let (picture, show): (gtk::Widget, ShowPaintable) = if props.template {
         let template = crate::picture::Template::new(fit);
         let shown = template.clone();
         (
             template.upcast(),
-            Rc::new(move |texture| {
-                shown.set_paintable(texture.map(|texture| texture.upcast_ref()))
-            }),
+            Rc::new(move |paintable| shown.set_paintable(paintable)),
         )
     } else {
         let picture = gtk::Picture::new();
@@ -3616,7 +3959,7 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
         let shown = picture.clone();
         (
             picture.upcast(),
-            Rc::new(move |texture| shown.set_paintable(texture)),
+            Rc::new(move |paintable| shown.set_paintable(paintable)),
         )
     };
     let covers = props.width.is_none() && props.height.is_none() && props.aspect.is_none();
@@ -3706,16 +4049,19 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
     let generation = Rc::new(Cell::new(0u64));
     let present = {
         let shown = Rc::clone(&shown);
-        Rc::new(move |texture: Option<gtk::gdk::Texture>| {
+        Rc::new(move |paintable: Option<gtk::gdk::Paintable>| {
             if !fixed_ratio
-                && let Some(texture) = &texture
-                && texture.width() > 0
-                && texture.height() > 0
+                && let Some(paintable) = &paintable
+                && paintable.intrinsic_width() > 0
+                && paintable.intrinsic_height() > 0
             {
-                ratio.set(f64::from(texture.width()) / f64::from(texture.height()));
+                ratio.set(
+                    f64::from(paintable.intrinsic_width())
+                        / f64::from(paintable.intrinsic_height()),
+                );
             }
-            shown.set(texture.is_some());
-            show(texture.as_ref());
+            shown.set(paintable.is_some());
+            show(paintable.as_ref());
             resize();
         })
     };
@@ -3773,7 +4119,7 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
             let loaded_url = Rc::clone(&loaded_url);
             let generation = Rc::clone(&generation);
             let load = glib::spawn_future_local(async move {
-                let texture = load_texture(&url, decoded_at, blur, display_box, priority).await;
+                let paintable = load_paintable(&url, decoded_at, blur, display_box, priority).await;
                 if generation.get() != expected_gen {
                     return;
                 }
@@ -3784,14 +4130,14 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
                 if let Some(id) = fade_tick.borrow_mut().take() {
                     id.remove();
                 }
-                if let Some(texture) = texture {
+                if let Some(paintable) = paintable {
                     *loaded_url.borrow_mut() = Some(url);
                     if had_picture || crate::motion::reduced() {
                         picture.set_opacity(1.0);
-                        present(Some(texture));
+                        present(Some(paintable));
                     } else {
                         picture.set_opacity(0.0);
-                        present(Some(texture));
+                        present(Some(paintable));
                         let started = Cell::new(None::<i64>);
                         let tick_slot = Rc::clone(&fade_tick);
                         let id = picture.add_tick_callback(move |w, clock| {
@@ -3860,7 +4206,7 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
                 Some(texture) => {
                     cancel_fade();
                     *loaded_on_change.borrow_mut() = Some(url);
-                    present(Some(texture));
+                    present(Some(texture.upcast()));
                 }
                 None => begin(url),
             }

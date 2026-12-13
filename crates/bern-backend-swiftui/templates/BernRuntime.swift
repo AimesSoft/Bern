@@ -3017,6 +3017,20 @@ struct BernImage: View {
         let orientation: SwiftUI.Image.Orientation
         /// Width over height as shown, after the orientation.
         let ratio: CGFloat
+        /// Decoded animation frames and per-frame delays in seconds (`nil` for static images).
+        let frames: [(image: CGImage, delay: Double)]?
+
+        init(
+            image: CGImage,
+            orientation: SwiftUI.Image.Orientation,
+            ratio: CGFloat,
+            frames: [(image: CGImage, delay: Double)]? = nil
+        ) {
+            self.image = image
+            self.orientation = orientation
+            self.ratio = ratio
+            self.frames = frames
+        }
     }
 
     @MainActor private static var loaded: [String: Picture] = [:]
@@ -3079,12 +3093,97 @@ struct BernImage: View {
         return Int((max(w, h) * factor).rounded(.up))
     }
 
+    private nonisolated static let maxAnimatedFrames = 160
+    private nonisolated static let maxAnimatedBytes = 32 * 1024 * 1024
+
+    private nonisolated static func detachFrame(_ image: CGImage) -> CGImage {
+        guard image.bitsPerComponent <= 8 else { return image }
+        let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: image.width,
+            height: image.height,
+            bitsPerComponent: 8,
+            bytesPerRow: image.width * 4,
+            space: space,
+            bitmapInfo: info
+        ) else { return image }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return ctx.makeImage() ?? image
+    }
+
+    private nonisolated static func gifFrameDelay(_ source: CGImageSource, at index: Int) -> Double {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+              let gif = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+        else { return 0.1 }
+        let raw = (gif[kCGImagePropertyGIFUnclampedDelayTime] as? NSNumber)?.doubleValue
+            ?? (gif[kCGImagePropertyGIFDelayTime] as? NSNumber)?.doubleValue
+            ?? 0.1
+        return (!raw.isFinite || raw < 0.011) ? 0.1 : raw
+    }
+
     /// The first picture of `source`, in HDR where the system can show it,
     /// with its EXIF orientation; with `pixels`, its longer side that many
     /// pixels, drawn down by ImageIO. Decoded here, on the caller's thread:
     /// ImageIO would otherwise decode it when it is first drawn, on the
     /// interface thread.
     nonisolated static func decode(_ source: CGImageSource, pixels: Int? = nil) -> Picture? {
+        let count = CGImageSourceGetCount(source)
+        if count > 1, CGImageSourceGetType(source) == ("com.compuserve.gif" as CFString) {
+            let frameCount = min(count, maxAnimatedFrames)
+            let firstProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let rawW = (firstProps?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+            let rawH = (firstProps?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+            var effectivePixels = pixels
+            if rawW > 0, rawH > 0 {
+                let longest = max(rawW, rawH)
+                let baseScale = effectivePixels.map { min(1.0, Double($0) / longest) } ?? 1.0
+                let estW = max(1.0, rawW * baseScale)
+                let estH = max(1.0, rawH * baseScale)
+                let estTotal = estW * estH * 4.0 * Double(frameCount)
+                if estTotal > Double(maxAnimatedBytes) {
+                    let budgetScale = sqrt(Double(maxAnimatedBytes) / estTotal)
+                    let capped = max(64, Int((longest * baseScale * budgetScale).rounded(.down)))
+                    effectivePixels = effectivePixels.map { min($0, capped) } ?? capped
+                }
+            }
+            var decodedFrames: [(image: CGImage, delay: Double)] = []
+            decodedFrames.reserveCapacity(frameCount)
+            var accumulatedBytes = 0
+            for index in 0..<frameCount {
+                var options: [CFString: Any] = [
+                    kCGImageSourceShouldCache: false,
+                    kCGImageSourceShouldCacheImmediately: true,
+                ]
+                let raw: CGImage?
+                if let limit = effectivePixels {
+                    options[kCGImageSourceCreateThumbnailFromImageAlways] = true
+                    options[kCGImageSourceThumbnailMaxPixelSize] = limit
+                    raw = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+                } else {
+                    raw = CGImageSourceCreateImageAtIndex(source, index, options as CFDictionary)
+                }
+                guard let raw else { continue }
+                let detached = detachFrame(raw)
+                let frameBytes = max(1, detached.bytesPerRow * detached.height)
+                if !decodedFrames.isEmpty && accumulatedBytes + frameBytes > maxAnimatedBytes {
+                    break
+                }
+                accumulatedBytes += frameBytes
+                decodedFrames.append((image: detached, delay: gifFrameDelay(source, at: index)))
+            }
+            if let first = decodedFrames.first {
+                let w = CGFloat(first.image.width), h = CGFloat(first.image.height)
+                let ratio: CGFloat = w > 0 && h > 0 ? w / h : 1
+                return Picture(
+                    image: first.image,
+                    orientation: .up,
+                    ratio: ratio,
+                    frames: decodedFrames.count > 1 ? decodedFrames : nil
+                )
+            }
+        }
         let create = { (options: [CFString: Any]) -> CGImage? in
             var options = options
             options[kCGImageSourceShouldCache] = false
@@ -3198,6 +3297,44 @@ struct BernImage: View {
         return nil
     }
 
+    private struct AnimatedView: View {
+        let frames: [(image: CGImage, delay: Double)]
+        let orientation: SwiftUI.Image.Orientation
+        let fit: BernImageFit
+        let rendering: SwiftUI.Image.TemplateRenderingMode
+        @State private var index: Int = 0
+
+        var body: some View {
+            let current = frames[min(index, frames.count - 1)].image
+            let image = SwiftUI.Image(decorative: current, scale: 1, orientation: orientation)
+                .renderingMode(rendering)
+            Group {
+                switch fit {
+                case .contain: image.resizable().aspectRatio(contentMode: .fit)
+                case .cover: image.resizable().aspectRatio(contentMode: .fill)
+                case .fill: image.resizable()
+                }
+            }
+            .task(id: ObjectIdentifier(frames[0].image)) {
+                index = 0
+                guard frames.count > 1 else { return }
+                var i = 0
+                while !Task.isCancelled {
+                    let delay = frames[i].delay
+                    let nanos = UInt64(max(0.011, delay) * 1_000_000_000)
+                    do {
+                        try await Task.sleep(nanoseconds: nanos)
+                    } catch {
+                        break
+                    }
+                    guard !Task.isCancelled else { break }
+                    i = (i + 1) % frames.count
+                    index = i
+                }
+            }
+        }
+    }
+
     @ViewBuilder private func rendered(_ picture: Picture?, in boxSize: CGSize?, loading: Bool, fading: Bool) -> some View {
         let resolved: Picture? = {
             guard let picture else { return nil }
@@ -3211,12 +3348,21 @@ struct BernImage: View {
         Group {
             if let resolved {
                 Group {
-                    let image = SwiftUI.Image(decorative: resolved.image, scale: 1, orientation: resolved.orientation)
-                        .renderingMode(rendering)
-                    switch fit {
-                    case .contain: image.resizable().aspectRatio(contentMode: .fit)
-                    case .cover: image.resizable().aspectRatio(contentMode: .fill)
-                    case .fill: image.resizable()
+                    if let frames = resolved.frames, frames.count > 1, !reduceMotion, blur < 4 {
+                        AnimatedView(
+                            frames: frames,
+                            orientation: resolved.orientation,
+                            fit: fit,
+                            rendering: rendering
+                        )
+                    } else {
+                        let image = SwiftUI.Image(decorative: resolved.image, scale: 1, orientation: resolved.orientation)
+                            .renderingMode(rendering)
+                        switch fit {
+                        case .contain: image.resizable().aspectRatio(contentMode: .fit)
+                        case .cover: image.resizable().aspectRatio(contentMode: .fill)
+                        case .fill: image.resizable()
+                        }
                     }
                 }
                 .opacity(fading && !reduceMotion ? fadeOpacity : 1)
@@ -3724,7 +3870,11 @@ final class BernPictures {
     }
 
     private static func bytesOf(_ picture: BernImage.Picture) -> Int {
-        max(1, picture.image.bytesPerRow * picture.image.height)
+        if let frames = picture.frames, !frames.isEmpty {
+            let total = frames.reduce(0) { $0 + max(1, $1.image.bytesPerRow * $1.image.height) }
+            return max(1, total)
+        }
+        return max(1, picture.image.bytesPerRow * picture.image.height)
     }
 
     private func remember(_ request: Request, _ picture: BernImage.Picture) {

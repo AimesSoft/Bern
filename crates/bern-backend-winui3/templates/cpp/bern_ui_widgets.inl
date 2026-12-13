@@ -6052,12 +6052,66 @@ inline PictureProps DecodePropsFor(PictureProps const& props) {
     return decode;
 }
 
+/// Returns true when `bytes` is a GIF87a/GIF89a stream containing at least two image frames.
+inline bool IsAnimatedGif(std::vector<uint8_t> const& bytes) {
+    size_t const n = bytes.size();
+    if (n < 14) return false;
+    bool const gif87 = bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F'
+        && bytes[3] == '8' && bytes[4] == '7' && bytes[5] == 'a';
+    bool const gif89 = bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F'
+        && bytes[3] == '8' && bytes[4] == '9' && bytes[5] == 'a';
+    if (!gif87 && !gif89) return false;
+    size_t pos = 13;
+    if (bytes[10] & 0x80) {
+        size_t const gct = size_t{3} * (size_t{1} << ((bytes[10] & 0x07) + 1));
+        if (pos + gct > n) return false;
+        pos += gct;
+    }
+    int frames = 0;
+    while (pos < n) {
+        uint8_t const intro = bytes[pos++];
+        if (intro == 0x3B) break;
+        if (intro == 0x21) {
+            if (pos >= n) return false;
+            ++pos;
+            while (pos < n) {
+                uint8_t const len = bytes[pos++];
+                if (len == 0) break;
+                if (pos + len > n) return false;
+                pos += len;
+            }
+        } else if (intro == 0x2C) {
+            if (++frames >= 2) return true;
+            if (pos + 9 > n) return false;
+            uint8_t const packed = bytes[pos + 8];
+            pos += 9;
+            if (packed & 0x80) {
+                size_t const lct = size_t{3} * (size_t{1} << ((packed & 0x07) + 1));
+                if (pos + lct > n) return false;
+                pos += lct;
+            }
+            if (pos >= n) return false;
+            ++pos;
+            while (pos < n) {
+                uint8_t const len = bytes[pos++];
+                if (len == 0) break;
+                if (pos + len > n) return false;
+                pos += len;
+            }
+        } else {
+            break;
+        }
+    }
+    return false;
+}
+
 /// Decode `bytes` into `bitmap` on the UI thread, then replace `frame`'s child
 /// only once the bitmap has loaded and `owner` is still active.
 inline winrt::fire_and_forget LoadPicture(winrt::weak_ref<controls::Grid> weakFrame, std::shared_ptr<std::vector<uint8_t>> bytes, std::string name,
     PictureProps props, TextFn label, std::shared_ptr<Scope> owner) {
     try {
         media::Imaging::BitmapImage bitmap;
+        if (Reduced()) bitmap.AutoPlay(false);
         winrt::Windows::Storage::Streams::InMemoryRandomAccessStream stream;
         winrt::Windows::Storage::Streams::DataWriter writer(stream);
         writer.WriteBytes(*bytes);
@@ -6247,7 +6301,8 @@ inline void ShowSdr(controls::Grid const& frame, PictureProps const& props, std:
         return;
     }
     if (!owner) owner = LaterScope();
-    if (props.fixed || props.decodeMax || props.saturation || props.blur >= 4.0) {
+    bool const animatedGif = !props.saturation && props.blur < 4.0 && IsAnimatedGif(*bytes);
+    if (!animatedGif && (props.fixed || props.decodeMax || props.saturation || props.blur >= 4.0)) {
         DecodePicture(winrt::make_weak(frame), std::move(bytes), props.source, props, DecodePropsFor(props), name, std::move(owner));
     } else {
         LoadPicture(winrt::make_weak(frame), std::move(bytes), props.source, props, name, std::move(owner));
@@ -6956,7 +7011,8 @@ inline winrt::fire_and_forget ShowLater(winrt::weak_ref<controls::Grid> weak, Ct
     co_await winrt::resume_background();
     auto bytes = std::make_shared<std::vector<uint8_t>>(read());
     uint32_t kind = bytes->empty() ? 0 : bern_picture_kind(bytes->data(), bytes->size());
-    bool decodeHere = (kind == 0 || picture.blur >= 4.0) && !bytes->empty() && (picture.fixed || picture.decodeMax || picture.saturation || picture.blur >= 4.0);
+    bool animatedGif = !picture.saturation && picture.blur < 4.0 && !bytes->empty() && IsAnimatedGif(*bytes);
+    bool decodeHere = !animatedGif && (kind == 0 || picture.blur >= 4.0) && !bytes->empty() && (picture.fixed || picture.decodeMax || picture.saturation || picture.blur >= 4.0);
     imaging::SoftwareBitmap pixels{nullptr};
     std::string decodeFailed;
     if (decodeHere) {

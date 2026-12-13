@@ -84,8 +84,11 @@ import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
+import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -1158,7 +1161,13 @@ object BernPictures {
     private const val DECODE_CONCURRENCY_LOW = 1
 
     /// A picture of `width` × `height` pixels, read at 1/`sample` of that.
-    class Picture(val bitmap: ImageBitmap, val width: Int, val height: Int, val sample: Int) {
+    class Picture(
+        val bitmap: ImageBitmap?,
+        val width: Int,
+        val height: Int,
+        val sample: Int,
+        val animated: android.graphics.drawable.Drawable? = null,
+    ) {
         val ratio: Float get() = width.toFloat() / maxOf(1, height)
     }
 
@@ -1171,8 +1180,15 @@ object BernPictures {
     internal fun isConstrained(): Boolean = BernHost.lowRam || constrained
 
     private val kept = object : LruCache<String, Picture>(KEPT_DEFAULT_LIMIT) {
-        override fun sizeOf(key: String, value: Picture) =
-            value.bitmap.asAndroidBitmap().allocationByteCount.coerceAtLeast(1)
+        override fun sizeOf(key: String, value: Picture): Int {
+            val animated = value.animated
+            if (animated != null) {
+                val w = animated.intrinsicWidth.coerceAtLeast(value.width).coerceAtLeast(1)
+                val h = animated.intrinsicHeight.coerceAtLeast(value.height).coerceAtLeast(1)
+                return (w.toLong() * h.toLong() * 8L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+            }
+            return value.bitmap?.asAndroidBitmap()?.allocationByteCount?.coerceAtLeast(1) ?: 1
+        }
     }
     private val rawBytes = object : LruCache<String, ByteArray>(RAW_CACHE_LIMIT) {
         override fun sizeOf(key: String, value: ByteArray) = value.size.coerceAtLeast(1)
@@ -1406,7 +1422,9 @@ object BernPictures {
         listen(context, url)
         val app = context.applicationContext
         val picture = loadPicture(app, url, wide, tall, keep = false, twice = fit, blur = blur, priority = priority) ?: return null
-        kept.put(key, picture)
+        if (picture.animated == null) {
+            kept.put(key, picture)
+        }
         return picture
     }
 
@@ -1440,10 +1458,11 @@ object BernPictures {
             listen(context, url)
             val app = context.applicationContext
             scope.launch {
-                val picture = kept.get(url)
-                    ?: loadPicture(app, url, 32, 32, keep = false, priority = Priority.LOW)
+                val picture = kept.get(url)?.takeIf { it.bitmap != null }
+                    ?: loadPicture(app, url, 32, 32, keep = false, priority = Priority.LOW, allowAnimated = false)
                     ?: return@launch
-                val average = mean(picture.bitmap.asAndroidBitmap())
+                val bmp = picture.bitmap?.asAndroidBitmap() ?: return@launch
+                val average = mean(bmp)
                 withContext(Dispatchers.Main) { averages[url] = average }
             }
         }
@@ -1670,13 +1689,14 @@ object BernPictures {
         twice: ContentScale? = null,
         blur: Float = 0f,
         priority: Priority = Priority.NORMAL,
+        allowAnimated: Boolean = true,
     ): Picture? {
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase()
         if (scheme == "file" || scheme == "content") {
             return decodeGate.withPermit(url, priority) {
                 withContext(Dispatchers.IO) {
-                    runCatching { decodeLocal(app, uri, url, scheme, wide, tall, keep, twice, blur) }.getOrNull()
+                    runCatching { decodeLocal(app, uri, url, scheme, wide, tall, keep, twice, blur, allowAnimated) }.getOrNull()
                 }
             }
         }
@@ -1684,7 +1704,7 @@ object BernPictures {
             val bytes = fetchBytes(app, url, priority) ?: return null
             val picture = decodeGate.withPermit(url, priority) {
                 withContext(Dispatchers.Default) {
-                    runCatching { decodeBytes(url, bytes, wide, tall, keep, twice, blur) }.getOrNull()
+                    runCatching { decodeBytes(url, bytes, wide, tall, keep, twice, blur, allowAnimated) }.getOrNull()
                 }
             }
             if (picture != null) return picture
@@ -1901,6 +1921,89 @@ object BernPictures {
         return picture
     }
 
+    private fun isGifHeader(bytes: ByteArray): Boolean =
+        bytes.size >= 6 &&
+            bytes[0] == 'G'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == '8'.code.toByte() &&
+            (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
+            bytes[5] == 'a'.code.toByte()
+
+    private fun isLocalGif(context: Context, uri: Uri, scheme: String): Boolean {
+        val header = ByteArray(6)
+        val read = runCatching {
+            val stream = if (scheme == "file") {
+                uri.path?.let { java.io.FileInputStream(it) }
+            } else {
+                context.contentResolver.openInputStream(uri)
+            }
+            stream?.use { it.read(header) } ?: 0
+        }.getOrDefault(0)
+        return read == 6 && isGifHeader(header)
+    }
+
+    @androidx.annotation.RequiresApi(28)
+    private fun decodeAnimatedGifApi28(
+        url: String,
+        source: android.graphics.ImageDecoder.Source,
+        wide: Int,
+        tall: Int,
+        twice: ContentScale?,
+    ): Picture? {
+        var width = 0
+        var height = 0
+        val drawable = runCatching {
+            android.graphics.ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+                width = info.size.width
+                height = info.size.height
+                val target = twice?.let {
+                    twiceCovered(width, height, wide, tall, it, if (isConstrained()) 1 else 2)
+                }
+                if (target != null && (width > target.first || height > target.second)) {
+                    decoder.setTargetSize(target.first, target.second)
+                }
+            }
+        }.getOrNull() ?: return null
+        if (drawable !is android.graphics.drawable.AnimatedImageDrawable) return null
+        val w = width.coerceAtLeast(drawable.intrinsicWidth).coerceAtLeast(1)
+        val h = height.coerceAtLeast(drawable.intrinsicHeight).coerceAtLeast(1)
+        ratios.put(url, w.toFloat() / h)
+        // Do not store AnimatedImageDrawable in shared `kept`: each view owns its
+        // own callback and start/stop lifecycle, while encoded bytes stay in `rawBytes`.
+        return Picture(bitmap = null, width = w, height = h, sample = 1, animated = drawable)
+    }
+
+    @androidx.annotation.RequiresApi(28)
+    private fun decodeAnimatedGifBytesApi28(
+        url: String,
+        bytes: ByteArray,
+        wide: Int,
+        tall: Int,
+        twice: ContentScale?,
+    ): Picture? {
+        val source = android.graphics.ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+        return decodeAnimatedGifApi28(url, source, wide, tall, twice)
+    }
+
+    @androidx.annotation.RequiresApi(28)
+    private fun decodeAnimatedGifLocalApi28(
+        context: Context,
+        uri: Uri,
+        url: String,
+        scheme: String,
+        wide: Int,
+        tall: Int,
+        twice: ContentScale?,
+    ): Picture? {
+        val source = if (scheme == "file") {
+            uri.path?.let { android.graphics.ImageDecoder.createSource(File(it)) }
+        } else {
+            android.graphics.ImageDecoder.createSource(context.contentResolver, uri)
+        } ?: return null
+        return decodeAnimatedGifApi28(url, source, wide, tall, twice)
+    }
+
     private fun decodeBytes(
         url: String,
         bytes: ByteArray,
@@ -1909,8 +2012,14 @@ object BernPictures {
         keep: Boolean,
         twice: ContentScale? = null,
         blur: Float = 0f,
-    ): Picture? = decodeWith(url, wide, tall, keep, twice, blur) { options ->
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        allowAnimated: Boolean = true,
+    ): Picture? {
+        if (allowAnimated && blur <= 0f && Build.VERSION.SDK_INT >= 28 && isGifHeader(bytes)) {
+            decodeAnimatedGifBytesApi28(url, bytes, wide, tall, twice)?.let { return it }
+        }
+        return decodeWith(url, wide, tall, keep, twice, blur) { options ->
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        }
     }
 
     private fun decodeLocal(
@@ -1923,11 +2032,17 @@ object BernPictures {
         keep: Boolean,
         twice: ContentScale? = null,
         blur: Float = 0f,
-    ): Picture? = decodeWith(url, wide, tall, keep, twice, blur) { options ->
-        if (scheme == "file") {
-            BitmapFactory.decodeFile(uri.path, options)
-        } else {
-            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        allowAnimated: Boolean = true,
+    ): Picture? {
+        if (allowAnimated && blur <= 0f && Build.VERSION.SDK_INT >= 28 && isLocalGif(context, uri, scheme)) {
+            decodeAnimatedGifLocalApi28(context, uri, url, scheme, wide, tall, twice)?.let { return it }
+        }
+        return decodeWith(url, wide, tall, keep, twice, blur) { options ->
+            if (scheme == "file") {
+                BitmapFactory.decodeFile(uri.path, options)
+            } else {
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            }
         }
     }
 }
@@ -2066,13 +2181,61 @@ fun BernImageURL(
         } else {
             modifier
         }
-        Image(
-            shown.bitmap,
-            contentDescription = label,
-            modifier = imageModifier,
-            contentScale = fit,
-            colorFilter = colorFilter,
-        )
+        val animated = shown.animated
+        val bitmap = shown.bitmap
+        if (animated != null && blur <= 0f) {
+            val tintArgb = LocalContentColor.current.toArgb()
+            val scaleType = when (fit) {
+                ContentScale.Crop -> android.widget.ImageView.ScaleType.CENTER_CROP
+                ContentScale.FillBounds -> android.widget.ImageView.ScaleType.FIT_XY
+                else -> android.widget.ImageView.ScaleType.FIT_CENTER
+            }
+            val viewFilter: android.graphics.ColorFilter? = when {
+                template -> android.graphics.PorterDuffColorFilter(tintArgb, android.graphics.PorterDuff.Mode.SRC_IN)
+                saturation != null && saturation < 0.999f -> android.graphics.ColorMatrixColorFilter(
+                    android.graphics.ColorMatrix().apply { setSaturation(saturation.coerceIn(0f, 1f)) }
+                )
+                else -> null
+            }
+            AndroidView(
+                modifier = imageModifier,
+                factory = { ctx -> android.widget.ImageView(ctx) },
+                update = { view ->
+                    if (view.drawable !== animated) {
+                        (view.drawable as? android.graphics.drawable.Animatable)?.stop()
+                        view.setImageDrawable(animated)
+                    }
+                    view.scaleType = scaleType
+                    view.colorFilter = viewFilter
+                    view.contentDescription = label
+                    view.importantForAccessibility = if (label != null) {
+                        android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    } else {
+                        android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }
+                    val anim = animated as? android.graphics.drawable.Animatable
+                    if (anim != null) {
+                        if (reducedMotion) {
+                            anim.stop()
+                        } else if (!anim.isRunning) {
+                            anim.start()
+                        }
+                    }
+                },
+                onRelease = { view ->
+                    (view.drawable as? android.graphics.drawable.Animatable)?.stop()
+                    view.setImageDrawable(null)
+                },
+            )
+        } else if (bitmap != null) {
+            Image(
+                bitmap,
+                contentDescription = label,
+                modifier = imageModifier,
+                contentScale = fit,
+                colorFilter = colorFilter,
+            )
+        }
     } else if (placeholder != null) {
         Box(
             modifier.semantics { if (label != null) contentDescription = label },

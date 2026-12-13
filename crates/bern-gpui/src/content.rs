@@ -5,7 +5,8 @@ use crate::El;
 use crate::ctx::Ctx;
 use crate::units::px;
 use gpui::{
-    FontWeight, IntoElement, ObjectFit, ParentElement, Styled, StyledImage, div, img, point,
+    FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, Styled, StyledImage,
+    div, img, point,
 };
 
 /// `Text.style`, after the Web specification's type scale.
@@ -1207,6 +1208,7 @@ pub fn image(
     spin: Option<(&str, crate::spin::Spin)>,
     covers: bool,
     placeholder: Option<std::rc::Rc<dyn Fn() -> Vec<El>>>,
+    element_id: &str,
 ) -> El {
     let name = match dark {
         Some(dark) if c.theme().dark => dark,
@@ -1277,6 +1279,8 @@ pub fn image(
         Some(aspect) => element.aspect_ratio(aspect),
         None => element,
     };
+    let img_id = (!crate::motion::reduced(c))
+        .then(|| gpui::ElementId::Name(format!("{}#{name}#img", c.key(element_id)).into()));
     framed(
         c,
         element,
@@ -1289,6 +1293,7 @@ pub fn image(
             saturation: saturation.unwrap_or(1.0).clamp(0.0, 1.0),
         },
         None,
+        img_id,
     )
 }
 
@@ -1310,6 +1315,7 @@ fn framed(
     covers: bool,
     filtered: Filtered<'_>,
     opacity: Option<f32>,
+    img_id: Option<gpui::ElementId>,
 ) -> El {
     let blur = c.blur();
     if blur > 0.05 || filtered.saturation < 0.999 {
@@ -1365,7 +1371,14 @@ fn framed(
         Some(alpha) => element.opacity(alpha),
         None => element,
     };
-    if covers {
+    if let Some(id) = img_id {
+        let element = element.id(id);
+        if covers {
+            element.absolute().inset_0().size_full().into_any_element()
+        } else {
+            c.grow().apply(element.flex_none()).into_any_element()
+        }
+    } else if covers {
         element.absolute().inset_0().size_full().into_any_element()
     } else {
         c.grow().apply(element.flex_none()).into_any_element()
@@ -1684,6 +1697,8 @@ pub fn image_url(
                 Some(aspect) => element.aspect_ratio(aspect),
                 None => element,
             };
+            let img_id = (!reduced)
+                .then(|| gpui::ElementId::Name(format!("{}#img", c_owned.key(&filter_key)).into()));
             framed(
                 &c_owned,
                 element,
@@ -1696,6 +1711,7 @@ pub fn image_url(
                     saturation,
                 },
                 opacity,
+                img_id,
             )
         }),
     }

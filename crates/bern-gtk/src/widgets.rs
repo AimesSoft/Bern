@@ -5537,6 +5537,9 @@ fn read_picture(
         return crate::features::premultiplied_texture_blurred(&upright, sigma)
             .map(|texture| texture.upcast());
     }
+    if let Some(paintable) = crate::features::read_animated_gif_file(path, pixels) {
+        return Some(paintable);
+    }
     if let Some(texture) = crate::hdr::texture(path) {
         return Some(texture.upcast());
     }
