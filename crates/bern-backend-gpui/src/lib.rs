@@ -314,13 +314,14 @@ fn mac_bundle_plan(
     let bundle = output.join(format!("{product}.app"));
     let contents = bundle.join("Contents");
     let helpers = contents.join("Helpers");
+    let local_identity = Signing::local_macos_identity();
     let sign = |path: PathBuf, description: &str| BuildStep::Run {
         description: description.into(),
         program: "codesign".into(),
         args: vec![
             "--force".into(),
             "--sign".into(),
-            "-".into(),
+            local_identity.clone(),
             path.display().to_string(),
         ],
         cwd: output.clone(),

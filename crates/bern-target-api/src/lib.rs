@@ -882,6 +882,32 @@ impl Signing {
             android_key_alias: var("BERN_ANDROID_KEY_ALIAS"),
         }
     }
+
+    /// Signing identity used by local macOS `bern build` / `bern run`.
+    /// Prefers `BERN_MACOS_DEV_SIGNING_IDENTITY` (so a development or local
+    /// self-signed certificate does not affect `bern package`), then falls back
+    /// to `BERN_MACOS_SIGNING_IDENTITY`, and finally ad-hoc `"-"` when neither
+    /// is set.
+    pub fn local_macos_identity() -> String {
+        Self::resolve_local_macos_identity(
+            std::env::var("BERN_MACOS_DEV_SIGNING_IDENTITY").ok(),
+            std::env::var("BERN_MACOS_SIGNING_IDENTITY").ok(),
+        )
+    }
+
+    fn resolve_local_macos_identity(
+        dev_identity: Option<String>,
+        dist_identity: Option<String>,
+    ) -> String {
+        let non_empty = |value: Option<String>| {
+            value
+                .map(|item| item.trim().to_string())
+                .filter(|item| !item.is_empty())
+        };
+        non_empty(dev_identity)
+            .or_else(|| non_empty(dist_identity))
+            .unwrap_or_else(|| "-".into())
+    }
 }
 
 /// Explicit registry of target modules, assembled by the build host.
@@ -1310,6 +1336,29 @@ mod tests {
             .filter(|d| d.severity == Severity::Error)
             .collect();
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    }
+
+    #[test]
+    fn local_macos_identity_prefers_dev_then_dist_then_adhoc() {
+        assert_eq!(
+            Signing::resolve_local_macos_identity(
+                Some("  Apple Development: Local  ".into()),
+                Some("Developer ID Application: Dist".into()),
+            ),
+            "Apple Development: Local"
+        );
+        assert_eq!(
+            Signing::resolve_local_macos_identity(
+                Some("   ".into()),
+                Some("Developer ID Application: Dist".into()),
+            ),
+            "Developer ID Application: Dist"
+        );
+        assert_eq!(
+            Signing::resolve_local_macos_identity(Some("".into()), Some("  ".into())),
+            "-"
+        );
+        assert_eq!(Signing::resolve_local_macos_identity(None, None), "-");
     }
 }
 

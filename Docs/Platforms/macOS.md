@@ -105,3 +105,16 @@ bern package --target macos
 ```
 
 `BERN_MACOS_NOTARY_PROFILE` requires `BERN_MACOS_SIGNING_IDENTITY`. When both are set, Bern signs the bundle and CLI helper with hardened runtime, builds and signs the `.dmg`, submits it to Apple's notarization service, and staples the ticket automatically.
+
+### Local development signing and Keychain secrets
+
+On macOS, `bern::secrets` aggregates all secrets of an application into a single Keychain entry with an in-process cache (lazily migrating any older per-key entries), so even ad-hoc local builds prompt at most once per rebuild instead of once per secret.
+
+To eliminate Keychain prompts across local `bern build` / `bern run` rebuilds altogether, point `BERN_MACOS_DEV_SIGNING_IDENTITY` to a stable certificate in your keychain (such as an `Apple Development` certificate or a local self-signed code signing certificate):
+
+```bash
+export BERN_MACOS_DEV_SIGNING_IDENTITY="Apple Development: Example (TEAMID)"
+bern run --target macos
+```
+
+`BERN_MACOS_DEV_SIGNING_IDENTITY` applies only to local `bern build` / `bern run` and does not affect `bern package` (which continues to use `BERN_MACOS_SIGNING_IDENTITY`). When `BERN_MACOS_DEV_SIGNING_IDENTITY` is unset, local macOS builds fall back to `BERN_MACOS_SIGNING_IDENTITY` if set, and otherwise ad-hoc `-`.

@@ -96,4 +96,4 @@ bern package --target gpui_windows
 bern package --target gpui_linux
 ```
 
-Signing environment variables (`BERN_MACOS_SIGNING_IDENTITY`, `BERN_MACOS_NOTARY_PROFILE`, `BERN_WINDOWS_CERTIFICATE`, `BERN_WINDOWS_PASSWORD`, `BERN_WINDOWS_TIMESTAMP`) match the native desktop targets.
+Signing environment variables (`BERN_MACOS_DEV_SIGNING_IDENTITY`, `BERN_MACOS_SIGNING_IDENTITY`, `BERN_MACOS_NOTARY_PROFILE`, `BERN_WINDOWS_CERTIFICATE`, `BERN_WINDOWS_PASSWORD`, `BERN_WINDOWS_TIMESTAMP`) match the native desktop targets.

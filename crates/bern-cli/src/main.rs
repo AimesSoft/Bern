@@ -71,7 +71,8 @@ Options:
   --bern-path  Bern checkout the project builds with (default: the checkout this
                bern was built from, else the Git repository)
 
-Signing (bern package; without it packages are not signed for distribution):
+Signing (bern package, plus optional local macOS signing for bern build/run):
+  BERN_MACOS_DEV_SIGNING_IDENTITY    Keychain identity for local macOS build/run (avoids repeated Keychain prompts)
   BERN_MACOS_SIGNING_IDENTITY        Developer ID Application identity in the keychain
   BERN_MACOS_NOTARY_PROFILE          notarytool keychain profile, to notarize the .dmg
   BERN_WINDOWS_CERTIFICATE           SHA-1 thumbprint of a certificate in the user's store, or a .pfx
