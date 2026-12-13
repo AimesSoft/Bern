@@ -1762,8 +1762,48 @@ export const STYLE_CLASS = {
 };
 
 /// Native ruby leaves base text in the document, with readings hidden from
+function wrapStreamingRange(node, start, end) {
+  if (end <= start) return;
+  const sliceSize = 3;
+  const totalNew = end - start;
+  const sliceCount = Math.max(1, Math.ceil(totalNew / sliceSize));
+  const step = sliceCount > 1 ? Math.min(16, 120 / (sliceCount - 1)) : 0;
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, {
+    acceptNode: text => text.parentElement?.closest("rt") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  });
+  const nodes = [];
+  let current;
+  while ((current = walker.nextNode())) nodes.push(current);
+  let offset = 0;
+  for (const textNode of nodes) {
+    const chars = Array.from(textNode.data);
+    const nodeStart = offset;
+    const nodeEnd = offset + chars.length;
+    offset = nodeEnd;
+    if (nodeEnd <= start || nodeStart >= end) continue;
+    const localStart = Math.max(0, start - nodeStart);
+    const localEnd = Math.min(chars.length, end - nodeStart);
+    const frag = document.createDocumentFragment();
+    if (localStart > 0) frag.append(document.createTextNode(chars.slice(0, localStart).join("")));
+    for (let i = localStart; i < localEnd; ) {
+      const globalPos = nodeStart + i;
+      const sliceIndex = Math.floor((globalPos - start) / sliceSize);
+      const nextGlobalBoundary = start + (sliceIndex + 1) * sliceSize;
+      const nextLocal = Math.min(localEnd, nextGlobalBoundary - nodeStart);
+      const span = document.createElement("span");
+      span.className = "bern-stream-chunk";
+      span.style.animationDelay = `${Math.round(sliceIndex * step)}ms`;
+      span.textContent = chars.slice(i, nextLocal).join("");
+      frag.append(span);
+      i = nextLocal;
+    }
+    if (localEnd < chars.length) frag.append(document.createTextNode(chars.slice(localEnd).join("")));
+    textNode.replaceWith(frag);
+  }
+}
+
 /// accessibility and fitted inside their base advance rather than widening it.
-export function bindRubyText(node, content, ruby, markdown = false) {
+export function bindRubyText(node, content, ruby, markdown = false, streaming = undefined) {
   const fit = () => {
     for (const annotation of node.querySelectorAll("ruby")) {
       const base = annotation.firstElementChild;
@@ -1777,11 +1817,31 @@ export function bindRubyText(node, content, ruby, markdown = false) {
   };
   const observer = new ResizeObserver(fit);
   observer.observe(node);
-  onCleanup(() => observer.disconnect());
+  let initialized = false;
+  let committedCount = 0;
+  let settleTimer = null;
+  onCleanup(() => {
+    observer.disconnect();
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+  });
   document.fonts?.ready.then(fit);
+  const renderPlain = (value) => {
+    node.replaceChildren(markdown ? inlineMarkdown(value) : document.createTextNode(value));
+  };
+  const countDisplayChars = () => {
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, {
+      acceptNode: text => text.parentElement?.closest("rt") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    });
+    let total = 0, text;
+    while ((text = walker.nextNode())) total += Array.from(text.data).length;
+    return total;
+  };
   effect(() => {
     const value = String(content?.() ?? "");
-    node.replaceChildren(markdown ? inlineMarkdown(value) : document.createTextNode(value));
+    renderPlain(value);
     let ranges;
     try { ranges = JSON.parse(String(readValue(ruby) ?? "[]") || "[]"); } catch { ranges = []; }
     if (!Array.isArray(ranges)) ranges = [];
@@ -1836,17 +1896,55 @@ export function bindRubyText(node, content, ruby, markdown = false) {
       ink.textContent = reading;
       rt.append(ink); annotation.append(base, rt); range.insertNode(annotation);
     }
+    if (streaming !== undefined) {
+      const isStreaming = Boolean(readValue(streaming));
+      const reduced = prefersReducedMotion() || Boolean(hooks.reduced?.());
+      const newCount = countDisplayChars();
+      if (!initialized) {
+        initialized = true;
+        committedCount = newCount;
+        if (isStreaming && !reduced && newCount > 0) {
+          wrapStreamingRange(node, 0, newCount);
+          if (settleTimer !== null) clearTimeout(settleTimer);
+          settleTimer = setTimeout(() => {
+            settleTimer = null;
+            for (const span of Array.from(node.querySelectorAll("span.bern-stream-chunk"))) {
+              span.replaceWith(document.createTextNode(span.textContent ?? ""));
+            }
+          }, 420);
+        }
+      } else if (newCount < committedCount) {
+        committedCount = newCount;
+        if (settleTimer !== null) {
+          clearTimeout(settleTimer);
+          settleTimer = null;
+        }
+      } else if (newCount > committedCount) {
+        const prev = committedCount;
+        committedCount = newCount;
+        if (!reduced && (isStreaming || settleTimer !== null)) {
+          wrapStreamingRange(node, prev, newCount);
+          if (settleTimer !== null) clearTimeout(settleTimer);
+          settleTimer = setTimeout(() => {
+            settleTimer = null;
+            for (const span of Array.from(node.querySelectorAll("span.bern-stream-chunk"))) {
+              span.replaceWith(document.createTextNode(span.textContent ?? ""));
+            }
+          }, 420);
+        }
+      }
+    }
     requestAnimationFrame(fit);
   });
 }
 
-export function Text(p, ctx, { content, ruby, style, emphasis, color, fontSize, lines, lineHeight, markdown, bold, animate, selectable, effect: textEffect, fontFamily, align }) {
+export function Text(p, ctx, { content, ruby, style, emphasis, color, fontSize, lines, lineHeight, markdown, bold, animate, selectable, streaming, effect: textEffect, fontFamily, align }) {
   const alignClass = align === "leading" || align === "center" || align === "trailing"
     ? ` bern-text-align-${align}`
     : "";
   const node = el("p", { class: `bern-text bern-${STYLE_CLASS[style] ?? "body"} bern-emphasis-${emphasis ?? "primary"}${selectable ? " bern-selectable" : ""}${alignClass}` });
   textColor(node, color);
-  bindRubyText(node, content, ruby, markdown);
+  bindRubyText(node, content, ruby, markdown, streaming);
   // With `animate`, a bound size springs and the weight eases to bold.
   if (animate && hooks.length) hooks.length(node, "fontSize", fontSize, animate);
   else length(node, "fontSize", fontSize);

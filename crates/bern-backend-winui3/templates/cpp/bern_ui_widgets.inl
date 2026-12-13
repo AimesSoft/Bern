@@ -335,7 +335,276 @@ struct TextProps {
     Str fontFamily;
     /// `align`: horizontal line alignment (`"leading"`, `"center"`, or `"trailing"`).
     char const* align = nullptr;
+    /// `streaming`: fade newly appended characters in while true.
+    Get streaming;
 };
+
+struct StreamingSlice {
+    size_t start = 0;
+    size_t end = 0;
+    std::chrono::steady_clock::time_point startTime{};
+    media::SolidColorBrush brush{nullptr};
+};
+
+inline size_t SnapUtf16Boundary(std::wstring_view text, size_t at) {
+    if (at >= text.size()) return text.size();
+    if (at > 0 && text[at] >= 0xDC00 && text[at] <= 0xDFFF && text[at - 1] >= 0xD800 && text[at - 1] <= 0xDBFF) {
+        return at - 1;
+    }
+    return at;
+}
+
+inline size_t AdvanceUtf16Scalars(std::wstring_view text, size_t at, size_t scalars) {
+    for (size_t i = 0; i < scalars && at < text.size(); ++i) {
+        size_t step = (text[at] >= 0xD800 && text[at] <= 0xDBFF && at + 1 < text.size()
+            && text[at + 1] >= 0xDC00 && text[at + 1] <= 0xDFFF) ? 2 : 1;
+        at += step;
+    }
+    return at;
+}
+
+inline winrt::Windows::UI::Color StreamingBaseColor(controls::TextBlock const& block) {
+    if (auto brush = block.Foreground().try_as<media::SolidColorBrush>()) return brush.Color();
+    return IsDark(block) ? winrt::Windows::UI::Colors::White() : winrt::Windows::UI::Colors::Black();
+}
+
+inline double StreamingSliceAlpha(
+    std::chrono::steady_clock::time_point now,
+    std::chrono::steady_clock::time_point startTime) {
+    constexpr double kDurationMs = 280.0;
+    double elapsedMs = std::chrono::duration<double, std::milli>(now - startTime).count();
+    if (elapsedMs <= 0.0) return 0.0;
+    if (elapsedMs >= kDurationMs) return 1.0;
+    double p = elapsedMs / kDurationMs;
+    double inv = 1.0 - p;
+    return 1.0 - inv * inv * inv;
+}
+
+/// `Text(streaming:)`: fade newly appended 3-character slices in with a 16 ms
+/// staggered wave (120 ms burst cap) and a 280 ms cubic ease-out, driven by
+/// `CompositionTarget::Rendering` via native `xaml::Documents::Run` brushes.
+/// Stops the frame callback and restores static `block.Text(text)` once done.
+inline void BindStreamingText(
+    controls::TextBlock const& block,
+    TextFn const& text,
+    std::function<bool()> streaming) {
+    if (!text) return;
+    struct State {
+        bool mounted = false;
+        winrt::hstring currentText;
+        size_t committed = 0;
+        std::vector<StreamingSlice> slices;
+        winrt::event_token rendering{};
+        bool running = false;
+        bool usingInlines = false;
+    };
+    auto state = std::make_shared<State>();
+    auto weak = winrt::make_weak(block);
+
+    auto stop = [state] {
+        if (!state->running) return;
+        media::CompositionTarget::Rendering(state->rendering);
+        bern::CompositorClock::Release();
+        state->running = false;
+    };
+
+    auto setStatic = [state](controls::TextBlock const& tb, winrt::hstring const& value, bool langChanged) {
+        if (state->usingInlines) {
+            tb.Inlines().Clear();
+            state->usingInlines = false;
+        }
+        if (langChanged && tb.Text() == value && !value.empty()) tb.Text(L"");
+        tb.Text(value);
+    };
+
+    auto appendBurst = [state](std::wstring_view view, size_t from, std::chrono::steady_clock::time_point now) {
+        constexpr size_t kSliceChars = 3;
+        constexpr auto kStagger = std::chrono::milliseconds(16);
+        constexpr auto kMaxBurst = std::chrono::milliseconds(120);
+        auto maxStart = now + kMaxBurst;
+        size_t pos = from;
+        while (pos < view.size()) {
+            size_t next = AdvanceUtf16Scalars(view, pos, kSliceChars);
+            auto startAt = state->slices.empty()
+                ? now
+                : (std::min)(maxStart, (std::max)(now, state->slices.back().startTime + kStagger));
+            state->slices.push_back(StreamingSlice{pos, next, startAt, nullptr});
+            pos = next;
+        }
+    };
+
+    auto rebuildInlines = [state](controls::TextBlock const& tb, std::chrono::steady_clock::time_point now) {
+        std::wstring_view view(state->currentText);
+        auto base = StreamingBaseColor(tb);
+        auto inlines = tb.Inlines();
+        inlines.Clear();
+        state->usingInlines = true;
+        size_t prefixEnd = SnapUtf16Boundary(view, state->committed);
+        if (prefixEnd > 0) {
+            xaml::Documents::Run run;
+            run.Text(winrt::hstring(view.substr(0, prefixEnd)));
+            inlines.Append(run);
+        }
+        for (auto& slice : state->slices) {
+            size_t s = SnapUtf16Boundary(view, slice.start);
+            size_t e = SnapUtf16Boundary(view, slice.end);
+            if (e <= s) {
+                slice.brush = nullptr;
+                continue;
+            }
+            double alpha = StreamingSliceAlpha(now, slice.startTime);
+            auto color = base;
+            color.A = static_cast<std::uint8_t>(std::round(static_cast<double>(base.A) * alpha));
+            media::SolidColorBrush brush(color);
+            slice.brush = brush;
+            xaml::Documents::Run run;
+            run.Text(winrt::hstring(view.substr(s, e - s)));
+            run.Foreground(brush);
+            inlines.Append(run);
+        }
+    };
+
+    auto ensureRunning = [state, weak, stop, setStatic, rebuildInlines] {
+        if (state->running) return;
+        state->running = true;
+        bern::CompositorClock::Acquire();
+        state->rendering = media::CompositionTarget::Rendering([state, weak, stop, setStatic, rebuildInlines](auto&&, auto&&) {
+            auto tb = weak.get();
+            if (!tb || !state->running) {
+                stop();
+                return;
+            }
+            if (Reduced() || state->slices.empty()) {
+                state->committed = state->currentText.size();
+                state->slices.clear();
+                stop();
+                setStatic(tb, state->currentText, false);
+                return;
+            }
+            auto now = std::chrono::steady_clock::now();
+            size_t doneCount = 0;
+            while (doneCount < state->slices.size()
+                && StreamingSliceAlpha(now, state->slices[doneCount].startTime) >= 1.0) {
+                ++doneCount;
+            }
+            if (doneCount > 0) {
+                state->committed = (std::min)(state->slices[doneCount - 1].end, static_cast<size_t>(state->currentText.size()));
+                state->slices.erase(state->slices.begin(), state->slices.begin() + static_cast<std::ptrdiff_t>(doneCount));
+                if (state->slices.empty()) {
+                    state->committed = state->currentText.size();
+                    stop();
+                    setStatic(tb, state->currentText, false);
+                    return;
+                }
+                rebuildInlines(tb, now);
+                return;
+            }
+            auto base = StreamingBaseColor(tb);
+            for (auto& slice : state->slices) {
+                if (!slice.brush) continue;
+                double alpha = StreamingSliceAlpha(now, slice.startTime);
+                auto color = base;
+                color.A = static_cast<std::uint8_t>(std::round(static_cast<double>(base.A) * alpha));
+                slice.brush.Color(color);
+            }
+        });
+    };
+
+    Reactive::Run([weak, text, streaming, state, stop, setStatic, appendBurst, rebuildInlines, ensureRunning] {
+        auto tb = weak.get();
+        if (!tb) {
+            stop();
+            return;
+        }
+        auto lang = Wide(bern::Text::Language());
+        auto value = text();
+        bool isStreaming = streaming ? streaming() : false;
+        bool reduced = Reduced();
+        bool langChanged = tb.Language() != lang;
+        if (langChanged) tb.Language(lang);
+
+        if (!state->mounted) {
+            state->mounted = true;
+            state->currentText = value;
+            if (!isStreaming || reduced || value.empty()) {
+                state->committed = value.size();
+                state->slices.clear();
+                stop();
+                setStatic(tb, value, langChanged);
+                return;
+            }
+            state->committed = 0;
+            state->slices.clear();
+            auto now = std::chrono::steady_clock::now();
+            appendBurst(std::wstring_view(value), 0, now);
+            rebuildInlines(tb, now);
+            ensureRunning();
+            return;
+        }
+
+        bool textChanged = (value != state->currentText);
+        state->currentText = value;
+
+        if (reduced) {
+            state->committed = value.size();
+            state->slices.clear();
+            stop();
+            setStatic(tb, value, langChanged);
+            return;
+        }
+
+        if (!isStreaming) {
+            if (!textChanged && !state->slices.empty()) {
+                if (langChanged) rebuildInlines(tb, std::chrono::steady_clock::now());
+                return;
+            }
+            state->committed = value.size();
+            state->slices.clear();
+            stop();
+            setStatic(tb, value, langChanged);
+            return;
+        }
+
+        std::wstring_view view(value);
+        size_t newLen = view.size();
+        auto now = std::chrono::steady_clock::now();
+        while (!state->slices.empty()
+            && StreamingSliceAlpha(now, state->slices.front().startTime) >= 1.0) {
+            state->committed = (std::min)(state->slices.front().end, newLen);
+            state->slices.erase(state->slices.begin());
+        }
+        state->committed = SnapUtf16Boundary(view, (std::min)(state->committed, newLen));
+        std::vector<StreamingSlice> kept;
+        kept.reserve(state->slices.size());
+        size_t cursor = state->committed;
+        for (auto& slice : state->slices) {
+            size_t s = SnapUtf16Boundary(view, (std::max)(cursor, (std::min)(slice.start, newLen)));
+            size_t e = SnapUtf16Boundary(view, (std::min)(slice.end, newLen));
+            if (e > s) {
+                slice.start = s;
+                slice.end = e;
+                kept.push_back(std::move(slice));
+                cursor = e;
+            }
+        }
+        state->slices = std::move(kept);
+
+        if (cursor < newLen) {
+            appendBurst(view, cursor, now);
+        }
+
+        if (state->slices.empty()) {
+            state->committed = newLen;
+            stop();
+            setStatic(tb, value, langChanged);
+            return;
+        }
+
+        rebuildInlines(tb, now);
+        ensureRunning();
+    });
+    Reactive::OnCleanup(stop);
+}
 
 /// `lit`: what stands after its whole characters in `text` faded.
 inline void FadeAfter(controls::TextBlock const& block, std::wstring_view text, double lit) {
@@ -1091,8 +1360,16 @@ inline xaml::FrameworkElement WithTextEffect(xaml::FrameworkElement const& shown
 inline void Text(Parent const& p, Ctx const& ctx, TextProps props) {
     auto content = Bound(ctx, props.content);
     if (props.markdown && content) content = [source = content] { return PlainMarkdown(source()); };
-    auto block = TextOf(content);
-    ApplyTextStyle(block, props.style);
+    controls::TextBlock block{nullptr};
+    if (props.streaming && content) {
+        block = controls::TextBlock();
+        block.TextWrapping(xaml::TextWrapping::Wrap);
+        ApplyTextStyle(block, props.style);
+        BindStreamingText(block, content, Enabled(ctx, props.streaming));
+    } else {
+        block = TextOf(content);
+        ApplyTextStyle(block, props.style);
+    }
     if (props.align) {
         std::string_view align = props.align;
         if (align == "center") block.TextAlignment(xaml::TextAlignment::Center);

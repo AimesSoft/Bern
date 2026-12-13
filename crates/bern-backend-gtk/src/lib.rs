@@ -1132,4 +1132,43 @@ mod tests {
             "{warnings:?}"
         );
     }
+
+    #[test]
+    fn text_streaming_codegen_emits_getter_only_when_set() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello/Bern.toml");
+        let config = bern_compiler::config::load(&manifest).unwrap();
+        let plain_app = bern_compiler::compile(&config).unwrap().app;
+
+        let plain_code = Generator::new(&plain_app).generate(0, "descriptor");
+        assert!(
+            plain_code.contains("b::Text(p, c, b::TextProps {"),
+            "{plain_code}"
+        );
+        assert!(
+            !plain_code.contains("streaming:"),
+            "plain Text should not emit `streaming`: {plain_code}"
+        );
+
+        let mut streaming_app = plain_app;
+        let Node::Element(ref mut text) = streaming_app.windows.windows[0].content else {
+            panic!("expected root Text element in hello example");
+        };
+        text.props.insert(
+            "streaming".into(),
+            bern_ir::Prop::Expr {
+                expr: bern_ir::Expr {
+                    ty: bern_protocol::Type::Bool,
+                    kind: bern_ir::ExprKind::Literal {
+                        value: bern_protocol::Value::Bool(true),
+                    },
+                },
+            },
+        );
+
+        let streaming_code = Generator::new(&streaming_app).generate(0, "descriptor");
+        assert!(
+            streaming_code.contains("streaming: Some(b::get(|c| V::Bool(true)))"),
+            "streaming Text should emit getter: {streaming_code}"
+        );
+    }
 }

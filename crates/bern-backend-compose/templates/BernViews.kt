@@ -2870,12 +2870,19 @@ fun <T> BernToolbarPicker(
 /// A `Text` with `markdown`: its inline Markdown styled, links opening in
 /// the browser.
 @Composable
-fun BernMarkdownText(text: String, style: TextStyle, color: Color, lines: Int? = null) {
+fun BernMarkdownText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    lines: Int? = null,
+    streaming: Boolean = false,
+) {
     val link = MaterialTheme.colorScheme.primary
     val code = bernSurfaceVariant()
     val styled = remember(text, link, code) { bernInlineMarkdown(text, link, code) }
+    val shown = rememberBernStreamingText(styled, streaming, bernResolvedTextColor(color, style))
     Text(
-        styled,
+        shown,
         style = style,
         color = color,
         maxLines = lines ?: Int.MAX_VALUE,
@@ -2966,13 +2973,13 @@ fun BernRubyText(
     text: String, style: androidx.compose.ui.text.TextStyle, color: Color, ruby: String,
     lines: Int? = null, lit: (() -> Double)? = null, litPath: (() -> String)? = null,
     litClock: (() -> Double)? = null, litSince: (() -> Double)? = null, mark: BernColor? = null,
-    markdown: Boolean = false,
+    markdown: Boolean = false, streaming: Boolean = false,
 ) {
     val spans = remember(text, ruby) { bernRuby(text, ruby) }
     if (spans.isEmpty()) {
-        if (markdown) BernMarkdownText(text, style, color, lines)
-        else if (mark != null) BernMarkedText(text, style, color, mark, lines)
-        else BernText(text, style, color, lines, lit, litPath, litClock, litSince)
+        if (markdown) BernMarkdownText(text, style, color, lines, streaming)
+        else if (mark != null) BernMarkedText(text, style, color, mark, lines, streaming)
+        else BernText(text, style, color, lines, lit, litPath, litClock, litSince, streaming)
         return
     }
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
@@ -2980,6 +2987,8 @@ fun BernRubyText(
         it.copy(color = if (color != Color.Unspecified) color else
             if (it.color != Color.Unspecified) it.color else LocalContentColor.current)
     }
+    val base = remember(text) { androidx.compose.ui.text.AnnotatedString(text) }
+    val shown = rememberBernStreamingText(base, streaming, resolved.color)
     val small = resolved.copy(fontSize = resolved.fontSize * 0.5f,
         lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified, letterSpacing = 0.sp,
         textAlign = androidx.compose.ui.text.style.TextAlign.Unspecified)
@@ -3093,7 +3102,7 @@ fun BernRubyText(
                 }
             }
         }) { _, constraints ->
-        val body = measurer.measure(androidx.compose.ui.text.AnnotatedString(text), resolved,
+        val body = measurer.measure(shown, resolved,
             maxLines = lines ?: Int.MAX_VALUE,
             overflow = if (lines != null) androidx.compose.ui.text.style.TextOverflow.Ellipsis else androidx.compose.ui.text.style.TextOverflow.Clip,
             constraints = androidx.compose.ui.unit.Constraints(minWidth = constraints.minWidth, maxWidth = constraints.maxWidth))

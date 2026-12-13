@@ -47,6 +47,12 @@ impl Generator<'_> {
                     "selectable",
                     (element.keyword("selectable") == Some("true")).then(|| "true".to_string()),
                 ),
+                (
+                    "streaming",
+                    element
+                        .expr("streaming")
+                        .map(|streaming| format!("() => ({})", self.expr(streaming))),
+                ),
                 ("effect", self.value_prop(element, "effect")),
                 ("fontFamily", self.value_prop(element, "font_family")),
                 ("align", Self::keyword(element, "align")),

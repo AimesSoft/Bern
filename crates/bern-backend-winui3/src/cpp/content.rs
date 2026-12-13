@@ -57,6 +57,12 @@ impl Generator<'_> {
                     ))
                 ),
                 ("align", Self::keyword(element, "align")),
+                (
+                    "streaming",
+                    element
+                        .expr("streaming")
+                        .map(|streaming| self.getter(streaming))
+                ),
             ])
         ));
     }

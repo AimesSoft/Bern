@@ -158,17 +158,224 @@ pub struct TextProps {
     pub font_family: Option<Str>,
     /// Horizontal line alignment (`"leading"`, `"center"`, or `"trailing"`).
     pub align: Option<&'static str>,
+    /// Fade newly appended characters in while this holds.
+    pub streaming: Option<Get>,
 }
 
-/// The size, line height and optional font family of a label's text, as Pango
-/// attributes. Passing all `None` (without ruby) clears custom attributes so
-/// CSS font inheritance applies cleanly.
-fn text_attributes(
+const STREAM_SLICE_CHARS: usize = 3;
+const STREAM_STAGGER_MS: f64 = 16.0;
+const STREAM_MAX_BURST_MS: f64 = 120.0;
+const STREAM_FADE_DURATION_MS: f64 = 280.0;
+const STREAM_FADE_DURATION: std::time::Duration = std::time::Duration::from_millis(280);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StreamFadeSlice {
+    start_char: usize,
+    end_char: usize,
+    start_at: std::time::Instant,
+}
+
+#[derive(Default, Debug)]
+struct StreamFadeTracker {
+    initialized: bool,
+    committed_chars: usize,
+    slices: Vec<StreamFadeSlice>,
+}
+
+impl StreamFadeTracker {
+    fn prune(&mut self, now: std::time::Instant) {
+        self.slices
+            .retain(|slice| now < slice.start_at + STREAM_FADE_DURATION);
+    }
+
+    fn update(
+        &mut self,
+        char_count: usize,
+        streaming: bool,
+        reduced: bool,
+        now: std::time::Instant,
+    ) {
+        if reduced {
+            self.initialized = true;
+            self.committed_chars = char_count;
+            self.slices.clear();
+            return;
+        }
+        self.prune(now);
+        if !self.initialized {
+            self.initialized = true;
+            if !streaming {
+                self.committed_chars = char_count;
+                self.slices.clear();
+                return;
+            }
+            self.committed_chars = 0;
+        }
+        if char_count < self.committed_chars {
+            for slice in &mut self.slices {
+                slice.end_char = slice.end_char.min(char_count);
+            }
+            self.slices.retain(|slice| slice.start_char < slice.end_char);
+            self.committed_chars = char_count;
+        } else if char_count > self.committed_chars {
+            if streaming {
+                self.push_slices(self.committed_chars, char_count, now);
+            }
+            self.committed_chars = char_count;
+        }
+    }
+
+    fn push_slices(&mut self, from_char: usize, to_char: usize, now: std::time::Instant) {
+        let added = to_char.saturating_sub(from_char);
+        if added == 0 {
+            return;
+        }
+        let count = added.div_ceil(STREAM_SLICE_CHARS);
+        let step_ms = if count <= 1 {
+            0.0
+        } else {
+            STREAM_STAGGER_MS.min(STREAM_MAX_BURST_MS / (count - 1) as f64)
+        };
+        for i in 0..count {
+            let start_char = from_char + i * STREAM_SLICE_CHARS;
+            let end_char = (start_char + STREAM_SLICE_CHARS).min(to_char);
+            let delay = std::time::Duration::from_secs_f64((i as f64 * step_ms) / 1000.0);
+            self.slices.push(StreamFadeSlice {
+                start_char,
+                end_char,
+                start_at: now + delay,
+            });
+        }
+    }
+
+    fn active_byte_ranges(
+        &mut self,
+        text: &str,
+        now: std::time::Instant,
+    ) -> Vec<(std::ops::Range<usize>, f32)> {
+        self.prune(now);
+        if self.slices.is_empty() {
+            return Vec::new();
+        }
+        let offsets: Vec<usize> = text
+            .char_indices()
+            .map(|(idx, _)| idx)
+            .chain(std::iter::once(text.len()))
+            .collect();
+        let char_count = offsets.len().saturating_sub(1);
+        let mut ranges = Vec::with_capacity(self.slices.len());
+        for slice in &self.slices {
+            let start = slice.start_char.min(char_count);
+            let end = slice.end_char.min(char_count);
+            if start >= end {
+                continue;
+            }
+            let alpha = if now <= slice.start_at {
+                0.0
+            } else {
+                let elapsed_ms = now.duration_since(slice.start_at).as_secs_f64() * 1000.0;
+                let p = (elapsed_ms / STREAM_FADE_DURATION_MS).clamp(0.0, 1.0);
+                (1.0 - (1.0 - p).powi(3)) as f32
+            };
+            ranges.push((offsets[start]..offsets[end], alpha));
+        }
+        ranges
+    }
+
+    fn is_active(&self) -> bool {
+        !self.slices.is_empty()
+    }
+}
+
+#[derive(Default)]
+struct GtkStreamFade {
+    tracker: StreamFadeTracker,
+    base_attrs: Option<gtk::pango::AttrList>,
+    last_raw: Option<String>,
+    tick: Option<gtk::TickCallbackId>,
+}
+
+fn build_stream_attr_list(
+    base: Option<&gtk::pango::AttrList>,
+    text_len: usize,
+    fade_ranges: &[(std::ops::Range<usize>, f32)],
+) -> Option<gtk::pango::AttrList> {
+    if fade_ranges.is_empty() {
+        return base.cloned();
+    }
+    let list = base.and_then(|attrs| attrs.copy()).unwrap_or_default();
+    for (range, alpha) in fade_ranges {
+        let start = range.start.min(text_len);
+        let end = range.end.min(text_len);
+        if start >= end {
+            continue;
+        }
+        // Pango treats foreground alpha 0 as unset, so clamp to 1..=65535.
+        let alpha_u16 = ((alpha.clamp(0.0, 1.0) * 65535.0).round() as u16).max(1);
+        let mut attr = gtk::pango::AttrInt::new_foreground_alpha(alpha_u16);
+        attr.set_start_index(start as u32);
+        attr.set_end_index(end as u32);
+        list.change(attr);
+    }
+    Some(list)
+}
+
+fn apply_stream_fade(
+    state: &Rc<RefCell<GtkStreamFade>>,
+    label: &gtk::Label,
+    now: std::time::Instant,
+) -> bool {
+    let shown = label.text();
+    let (attrs, active) = {
+        let mut sf = state.borrow_mut();
+        let ranges = sf.tracker.active_byte_ranges(&shown, now);
+        let active = sf.tracker.is_active();
+        let attrs = build_stream_attr_list(sf.base_attrs.as_ref(), shown.len(), &ranges);
+        (attrs, active)
+    };
+    label.set_attributes(attrs.as_ref());
+    active
+}
+
+fn ensure_stream_tick(state: &Rc<RefCell<GtkStreamFade>>, label: &gtk::Label, active: bool) {
+    if active {
+        if state.borrow().tick.is_some() {
+            return;
+        }
+        let state_tick = Rc::clone(state);
+        let id = label.add_tick_callback(move |label, _| {
+            if crate::motion::reduced() {
+                let base = {
+                    let mut sf = state_tick.borrow_mut();
+                    sf.tracker.slices.clear();
+                    sf.tick = None;
+                    sf.base_attrs.clone()
+                };
+                label.set_attributes(base.as_ref());
+                return glib::ControlFlow::Break;
+            }
+            let still_active = apply_stream_fade(&state_tick, label, std::time::Instant::now());
+            if still_active {
+                glib::ControlFlow::Continue
+            } else {
+                state_tick.borrow_mut().tick = None;
+                glib::ControlFlow::Break
+            }
+        });
+        state.borrow_mut().tick = Some(id);
+    } else if let Some(id) = state.borrow_mut().tick.take() {
+        id.remove();
+    }
+}
+
+/// Build the size, line height and optional font family Pango attributes for a
+/// label. Returns `None` when none are set so CSS font inheritance applies.
+fn build_text_attributes(
     label: &gtk::Label,
     size: Option<f64>,
     line_height: Option<f64>,
     font_family: Option<&str>,
-) {
+) -> Option<gtk::pango::AttrList> {
     let attributes = gtk::pango::AttrList::new();
     let scale = f64::from(gtk::pango::SCALE);
     let mut has_any = false;
@@ -195,10 +402,36 @@ fn text_attributes(
         attributes.insert(gtk::pango::AttrString::new_family(family));
         has_any = true;
     }
-    if has_any {
-        label.set_attributes(Some(&attributes));
+    has_any.then_some(attributes)
+}
+
+/// The size, line height and optional font family of a label's text, as Pango
+/// attributes. Passing all `None` (without ruby) clears custom attributes so
+/// CSS font inheritance applies cleanly.
+fn text_attributes(
+    label: &gtk::Label,
+    size: Option<f64>,
+    line_height: Option<f64>,
+    font_family: Option<&str>,
+) {
+    let attrs = build_text_attributes(label, size, line_height, font_family);
+    label.set_attributes(attrs.as_ref());
+}
+
+fn apply_text_attributes(
+    label: &gtk::Label,
+    size: Option<f64>,
+    line_height: Option<f64>,
+    font_family: Option<&str>,
+    stream_fade: Option<&Rc<RefCell<GtkStreamFade>>>,
+) {
+    let attrs = build_text_attributes(label, size, line_height, font_family);
+    if let Some(sf) = stream_fade {
+        sf.borrow_mut().base_attrs = attrs;
+        let active = apply_stream_fade(sf, label, std::time::Instant::now());
+        ensure_stream_tick(sf, label, active);
     } else {
-        label.set_attributes(None);
+        label.set_attributes(attrs.as_ref());
     }
 }
 
@@ -211,36 +444,37 @@ fn bind_text_size(
     line_height: Option<Num>,
     font_family: Option<Str>,
     curve: Option<Curve>,
+    stream_fade: Option<Rc<RefCell<GtkStreamFade>>>,
 ) {
     if size.is_none() && line_height.is_none() && font_family.is_none() {
         return;
     }
     let values = Rc::new(RefCell::new((None::<f64>, None::<f64>, None::<String>)));
     if let Some(size) = &size {
-        let (values, label_) = (Rc::clone(&values), label.clone());
+        let (values, label_, sf) = (Rc::clone(&values), label.clone(), stream_fade.clone());
         bind_number(ctx, size, curve, label, move |value| {
             let mut state = values.borrow_mut();
             state.0 = Some(value);
-            text_attributes(&label_, state.0, state.1, state.2.as_deref());
+            apply_text_attributes(&label_, state.0, state.1, state.2.as_deref(), sf.as_ref());
         });
     }
     if let Some(height) = &line_height {
-        let (values, label_) = (Rc::clone(&values), label.clone());
+        let (values, label_, sf) = (Rc::clone(&values), label.clone(), stream_fade.clone());
         bind_number(ctx, height, None, label, move |value| {
             let mut state = values.borrow_mut();
             state.1 = Some(value);
-            text_attributes(&label_, state.0, state.1, state.2.as_deref());
+            apply_text_attributes(&label_, state.0, state.1, state.2.as_deref(), sf.as_ref());
         });
     }
     if let Some(family) = &font_family {
-        let (values, label_) = (Rc::clone(&values), label.clone());
+        let (values, label_, sf) = (Rc::clone(&values), label.clone(), stream_fade);
         let read = bound_text(ctx, family);
         effect(move || {
             let next = read();
             let trimmed = next.trim();
             let mut state = values.borrow_mut();
             state.2 = (!trimmed.is_empty()).then(|| trimmed.to_string());
-            text_attributes(&label_, state.0, state.1, state.2.as_deref());
+            apply_text_attributes(&label_, state.0, state.1, state.2.as_deref(), sf.as_ref());
         });
     }
 }
@@ -285,6 +519,16 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
         label.set_lines(lines.max(1.0) as i32);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     }
+    let stream_fade = props.streaming.as_ref().map(|_| {
+        let state = Rc::new(RefCell::new(GtkStreamFade::default()));
+        let cleanup = Rc::clone(&state);
+        crate::reactive::on_cleanup(move || {
+            if let Some(id) = cleanup.borrow_mut().tick.take() {
+                id.remove();
+            }
+        });
+        state
+    });
     bind_text_size(
         ctx,
         &label,
@@ -292,6 +536,7 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
         props.line_height.clone(),
         props.font_family.clone(),
         props.animate,
+        stream_fade.clone(),
     );
     if let Some(bold) = props.bold {
         let (at, shown) = (ctx.clone(), label.clone());
@@ -321,7 +566,42 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
         });
     }
     if let Some(content) = &props.content {
-        if props.markdown {
+        if let (Some(streaming), Some(sf)) = (props.streaming.clone(), stream_fade.clone()) {
+            let text = bound_text(ctx, content);
+            let at = ctx.clone();
+            let shown = label.clone();
+            let is_markdown = props.markdown;
+            if is_markdown {
+                shown.set_use_markup(true);
+            }
+            effect(move || {
+                let raw = text();
+                let is_streaming = crate::value::truthy(&streaming(&at));
+                let changed = {
+                    let mut guard = sf.borrow_mut();
+                    let changed = guard.last_raw.as_deref() != Some(raw.as_str());
+                    if changed {
+                        guard.last_raw = Some(raw.clone());
+                    }
+                    changed
+                };
+                if changed {
+                    if is_markdown {
+                        shown.set_markup(&crate::markdown::markup(&raw));
+                    } else {
+                        shown.set_label(&raw);
+                    }
+                }
+                let char_count = shown.text().chars().count();
+                let now = std::time::Instant::now();
+                let reduced = crate::motion::reduced();
+                sf.borrow_mut()
+                    .tracker
+                    .update(char_count, is_streaming, reduced, now);
+                let active = apply_stream_fade(&sf, &shown, now);
+                ensure_stream_tick(&sf, &shown, active);
+            });
+        } else if props.markdown {
             let text = bound_text(ctx, content);
             let shown = label.clone();
             shown.set_use_markup(true);
@@ -375,6 +655,7 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
         let content = props.content.clone();
         let markdown = props.markdown;
         let mapped_label = label.clone();
+        let ruby_stream_fade = stream_fade.clone();
         effect(move || {
             let label = &mapped_label;
             let source = content
@@ -418,11 +699,12 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
                     label.remove_css_class("bern-ruby");
                 }
                 let family = font_family.as_ref().map(|f| f(&at));
-                text_attributes(
+                apply_text_attributes(
                     label,
                     size.as_ref().map(|v| v.now(&at)),
                     height.as_ref().map(|v| v.now(&at)),
                     family.as_deref(),
+                    ruby_stream_fade.as_ref(),
                 );
                 wrapped.queue_resize();
                 wrapped.queue_draw();
@@ -6162,5 +6444,78 @@ mod tests {
         assert!(corner_only.contains(
             "#bern-color-picker-8 button, #bern-color-picker-8 colorswatch, #bern-color-picker-8 colorswatch > overlay { border-radius: 3px; }"
         ));
+    }
+
+    #[test]
+    fn stream_fade_tracker_handles_mount_slices_easing_and_shrink() {
+        let t0 = std::time::Instant::now();
+
+        // Initial mount with streaming = false produces no animation.
+        let mut history = StreamFadeTracker::default();
+        history.update(12, false, false, t0);
+        assert!(!history.is_active());
+        assert!(history.active_byte_ranges("Hello world!", t0).is_empty());
+
+        // Streaming mount creates 3-char slices with 16ms stagger.
+        let mut live = StreamFadeTracker::default();
+        live.update(7, true, false, t0);
+        assert_eq!(live.slices.len(), 3);
+        assert_eq!(
+            (live.slices[0].start_char, live.slices[0].end_char),
+            (0, 3)
+        );
+        assert_eq!(
+            (live.slices[1].start_char, live.slices[1].end_char),
+            (3, 6)
+        );
+        assert_eq!(
+            (live.slices[2].start_char, live.slices[2].end_char),
+            (6, 7)
+        );
+        assert_eq!(live.slices[0].start_at, t0);
+        assert_eq!(
+            live.slices[1].start_at,
+            t0 + std::time::Duration::from_millis(16)
+        );
+        assert_eq!(
+            live.slices[2].start_at,
+            t0 + std::time::Duration::from_millis(32)
+        );
+
+        // Ease-out cubic: at half duration (140ms), 1 - (1 - 0.5)^3 = 0.875.
+        let half = t0 + std::time::Duration::from_millis(140);
+        let ranges = live.active_byte_ranges("你好世界abc", half);
+        assert_eq!(ranges.len(), 3);
+        assert_eq!(ranges[0].0, 0.."你好世".len());
+        assert!((ranges[0].1 - 0.875).abs() < 0.01, "alpha={}", ranges[0].1);
+
+        // Shrinking text (e.g. closing Markdown delimiter) clamps safely.
+        live.update(4, true, false, half);
+        assert_eq!(live.slices.len(), 2);
+        assert_eq!(live.slices[1].end_char, 4);
+        let shrunk = live.active_byte_ranges("你好世界", half);
+        assert_eq!(shrunk[1].0, "你好世".len().."你好世界".len());
+
+        // Burst cap: 30 chars (10 slices) caps total stagger to 120ms.
+        let mut burst = StreamFadeTracker::default();
+        burst.update(30, true, false, t0);
+        assert_eq!(burst.slices.len(), 10);
+        let max_delay = burst
+            .slices
+            .last()
+            .unwrap()
+            .start_at
+            .duration_since(t0)
+            .as_secs_f64()
+            * 1000.0;
+        assert!((max_delay - 120.0).abs() < 0.5, "max_delay={max_delay}");
+
+        // Reduced motion clears active slices immediately.
+        burst.update(30, true, true, t0);
+        assert!(!burst.is_active());
+
+        // Completion clears all slices after 120ms + 280ms.
+        live.prune(t0 + std::time::Duration::from_millis(400));
+        assert!(!live.is_active());
     }
 }

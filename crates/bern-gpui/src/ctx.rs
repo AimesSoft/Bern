@@ -810,7 +810,7 @@ impl Ctx {
     /// The key of what the control `id` keeps while it shows (its element
     /// id, whether it is open, under the pointer, scrolled): its target,
     /// apart for each place its component is called.
-    pub(crate) fn key(&self, id: &str) -> String {
+    pub fn key(&self, id: &str) -> String {
         format!("{}|{}", self.0.instance, self.target(id))
     }
 

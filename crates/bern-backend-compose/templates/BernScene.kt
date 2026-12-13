@@ -58,6 +58,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,6 +74,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -127,7 +129,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -323,6 +328,198 @@ private fun BernRouteText(text: String, style: TextStyle, color: Color, lines: I
     }
 }
 
+private const val BERN_STREAM_SLICE_CHARS = 3
+private const val BERN_STREAM_STAGGER_NS = 16_000_000L
+private const val BERN_STREAM_MAX_BURST_NS = 120_000_000L
+private const val BERN_STREAM_DURATION_NS = 280_000_000L
+
+private class BernStreamingSlice(
+    var start: Int,
+    var end: Int,
+    val startNanos: Long,
+)
+
+private class BernStreamingState {
+    var mounted: Boolean = false
+    var lastText: String = ""
+    var lastStreaming: Boolean = false
+    var committedCount: Int = 0
+    val slices: ArrayList<BernStreamingSlice> = ArrayList()
+    var slicesVersion: Int = 0
+    var loopFinished: Boolean = true
+}
+
+private fun bernSnapUtf16Boundary(text: String, index: Int): Int {
+    val clamped = index.coerceIn(0, text.length)
+    if (clamped > 0 && clamped < text.length &&
+        Character.isLowSurrogate(text[clamped]) &&
+        Character.isHighSurrogate(text[clamped - 1])
+    ) {
+        return clamped - 1
+    }
+    return clamped
+}
+
+private fun bernAdvanceCodePoints(text: String, start: Int, count: Int): Int {
+    var pos = start
+    var left = count
+    while (left > 0 && pos < text.length) {
+        pos += Character.charCount(Character.codePointAt(text, pos))
+        left -= 1
+    }
+    return pos
+}
+
+private fun bernStreamingAlpha(nowNanos: Long, startNanos: Long): Float {
+    val elapsed = nowNanos - startNanos
+    if (elapsed <= 0L) return 0f
+    if (elapsed >= BERN_STREAM_DURATION_NS) return 1f
+    val p = elapsed.toFloat() / BERN_STREAM_DURATION_NS.toFloat()
+    val inv = 1f - p
+    return 1f - inv * inv * inv
+}
+
+@Composable
+fun bernResolvedTextColor(color: Color, style: TextStyle): Color = when {
+    color != Color.Unspecified -> color
+    style.color != Color.Unspecified -> style.color
+    LocalTextStyle.current.color != Color.Unspecified -> LocalTextStyle.current.color
+    else -> LocalContentColor.current
+}
+
+/// `Text(streaming:)`: fades newly appended 3-character slices in with a 16 ms
+/// staggered wave (120 ms burst cap) and a 280 ms cubic ease-out, preserving
+/// existing inline styles on `base`. Returns `base` directly when idle, when
+/// `streaming` is false on initial mount, or under reduced motion.
+@Composable
+fun rememberBernStreamingText(
+    base: AnnotatedString,
+    streaming: Boolean,
+    baseColor: Color,
+): AnnotatedString {
+    val reduced = bernReduceMotion()
+    val state = remember { BernStreamingState() }
+    var frameNanos by remember { mutableLongStateOf(0L) }
+
+    val text = base.text
+    val now = System.nanoTime()
+
+    if (!state.mounted) {
+        state.mounted = true
+        state.lastText = text
+        state.lastStreaming = streaming
+        if (!streaming || reduced || text.isEmpty()) {
+            state.committedCount = text.length
+            state.slices.clear()
+        } else {
+            state.committedCount = 0
+            state.slices.clear()
+            val maxStart = now + BERN_STREAM_MAX_BURST_NS
+            var pos = 0
+            while (pos < text.length) {
+                val next = bernAdvanceCodePoints(text, pos, BERN_STREAM_SLICE_CHARS)
+                val startAt = if (state.slices.isEmpty()) now
+                else minOf(maxStart, maxOf(now, state.slices.last().startNanos + BERN_STREAM_STAGGER_NS))
+                state.slices.add(BernStreamingSlice(pos, next, startAt))
+                pos = next
+            }
+        }
+    } else if (reduced) {
+        if (state.slices.isNotEmpty() || state.committedCount != text.length || state.lastText != text || state.lastStreaming != streaming) {
+            state.lastText = text
+            state.lastStreaming = streaming
+            state.committedCount = text.length
+            state.slices.clear()
+        }
+    } else if (text != state.lastText || streaming != state.lastStreaming) {
+        val textChanged = text != state.lastText
+        state.lastText = text
+        state.lastStreaming = streaming
+        if (!streaming) {
+            if (textChanged) {
+                state.committedCount = text.length
+                state.slices.clear()
+            }
+        } else {
+            val newLen = text.length
+            while (state.slices.isNotEmpty() && bernStreamingAlpha(now, state.slices.first().startNanos) >= 1f) {
+                state.committedCount = minOf(state.slices.first().end, newLen)
+                state.slices.removeAt(0)
+            }
+            state.committedCount = bernSnapUtf16Boundary(text, minOf(state.committedCount, newLen))
+            var cursor = state.committedCount
+            val kept = ArrayList<BernStreamingSlice>(state.slices.size)
+            for (slice in state.slices) {
+                val s = bernSnapUtf16Boundary(text, maxOf(cursor, minOf(slice.start, newLen)))
+                val e = bernSnapUtf16Boundary(text, minOf(slice.end, newLen))
+                if (e > s) {
+                    slice.start = s
+                    slice.end = e
+                    kept.add(slice)
+                    cursor = e
+                }
+            }
+            state.slices.clear()
+            state.slices.addAll(kept)
+            if (cursor < newLen) {
+                val maxStart = now + BERN_STREAM_MAX_BURST_NS
+                var pos = cursor
+                while (pos < newLen) {
+                    val next = bernAdvanceCodePoints(text, pos, BERN_STREAM_SLICE_CHARS)
+                    val startAt = if (state.slices.isEmpty()) now
+                    else minOf(maxStart, maxOf(now, state.slices.last().startNanos + BERN_STREAM_STAGGER_NS))
+                    state.slices.add(BernStreamingSlice(pos, next, startAt))
+                    pos = next
+                }
+            }
+            if (state.slices.isEmpty()) {
+                state.committedCount = newLen
+            }
+        }
+    }
+
+    if (state.slices.isNotEmpty()) {
+        if (state.loopFinished) {
+            state.loopFinished = false
+            state.slicesVersion += 1
+        }
+        LaunchedEffect(state.slicesVersion) {
+            try {
+                while (state.slices.isNotEmpty()) {
+                    val tick = withFrameNanos { System.nanoTime() }
+                    while (state.slices.isNotEmpty() && bernStreamingAlpha(tick, state.slices.first().startNanos) >= 1f) {
+                        state.committedCount = minOf(state.slices.first().end, state.lastText.length)
+                        state.slices.removeAt(0)
+                    }
+                    if (state.slices.isEmpty()) {
+                        state.committedCount = state.lastText.length
+                    }
+                    frameNanos = if (tick == frameNanos) tick + 1L else tick
+                }
+            } finally {
+                state.loopFinished = true
+            }
+        }
+    } else {
+        state.loopFinished = true
+    }
+
+    if (state.slices.isEmpty()) return base
+
+    val currentNow = maxOf(frameNanos, now)
+    return buildAnnotatedString {
+        append(base)
+        for (slice in state.slices) {
+            val s = bernSnapUtf16Boundary(text, slice.start)
+            val e = bernSnapUtf16Boundary(text, slice.end)
+            if (e > s) {
+                val alpha = bernStreamingAlpha(currentNow, slice.startNanos)
+                addStyle(SpanStyle(color = baseColor.copy(alpha = baseColor.alpha * alpha)), s, e)
+            }
+        }
+    }
+}
+
 /// A `Text`: at most `lines` lines, the last ending with an ellipsis. `lit`
 /// is read as it draws: reading it here neither composes nor lays out
 /// anything. With `litPath` at zero or above it moves along that route.
@@ -330,6 +527,7 @@ private fun BernRouteText(text: String, style: TextStyle, color: Color, lines: I
 fun BernText(
     text: String, style: TextStyle, color: Color, lines: Int? = null, lit: (() -> Double)? = null,
     litPath: (() -> String)? = null, litClock: (() -> Double)? = null, litSince: (() -> Double)? = null,
+    streaming: Boolean = false,
 ) {
     if (lit != null && litPath != null && lit() >= 0) {
         val path = litPath()
@@ -339,24 +537,41 @@ fun BernText(
         if (!route.empty) return BernRouteText(text, style, color, lines, route)
     }
     val laid = remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-    Text(
-        text,
-        modifier = if (lit == null) Modifier else Modifier
-            .graphicsLayer {
-                compositingStrategy = if (lit() < 0) androidx.compose.ui.graphics.CompositingStrategy.Auto
-                else androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-            }
-            .drawWithContent {
-                drawContent()
-                val at = lit()
-                if (at >= 0) laid.value?.let { bernFade(it, text, at) }
-            },
-        style = style,
-        color = color,
-        maxLines = lines ?: Int.MAX_VALUE,
-        overflow = if (lines != null) TextOverflow.Ellipsis else TextOverflow.Clip,
-        onTextLayout = { laid.value = it },
-    )
+    val base = remember(text) { AnnotatedString(text) }
+    val shown = rememberBernStreamingText(base, streaming, bernResolvedTextColor(color, style))
+    val modifier = if (lit == null) Modifier else Modifier
+        .graphicsLayer {
+            compositingStrategy = if (lit() < 0) androidx.compose.ui.graphics.CompositingStrategy.Auto
+            else androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+        }
+        .drawWithContent {
+            drawContent()
+            val at = lit()
+            if (at >= 0) laid.value?.let { bernFade(it, text, at) }
+        }
+    val maxLines = lines ?: Int.MAX_VALUE
+    val overflow = if (lines != null) TextOverflow.Ellipsis else TextOverflow.Clip
+    if (shown === base) {
+        Text(
+            text,
+            modifier = modifier,
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = overflow,
+            onTextLayout = { laid.value = it },
+        )
+    } else {
+        Text(
+            shown,
+            modifier = modifier,
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = overflow,
+            onTextLayout = { laid.value = it },
+        )
+    }
 }
 
 /// `lit`: what stands after `lit` characters of `text` faded, the edge inside

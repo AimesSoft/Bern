@@ -343,6 +343,7 @@ fn cleanup_closed(win: &Win) {
     crate::media::end(&win.id, true);
     crate::webpage::end(&win.id, true);
     crate::skeleton::end(&win.id, true);
+    crate::content::end_streaming(&win.id, true);
     crate::motion::forget(&win.id);
     // SAFETY: the handle is live while windows are open.
     unsafe { bern_ffi::bern_window_closed(host().app(), win.kind as u32, win.generation) };
@@ -695,6 +696,7 @@ impl Render for WindowView {
         crate::webpage::begin(&self.win.id);
         crate::motion::begin(&self.win.id);
         crate::skeleton::begin(&self.win.id);
+        crate::content::begin_streaming(&self.win.id);
         crate::host::begin_openers(&self.win.id);
         self.win.bar_toolbar_built.set(false);
         self.win.has_idle_areas.set(false);
@@ -707,7 +709,10 @@ impl Render for WindowView {
             window.request_animation_frame();
         }
         // While something moves, the next frame shows where it is by then.
-        if crate::motion::end(&self.win.id) || crate::skeleton::end(&self.win.id, false) {
+        if crate::motion::end(&self.win.id)
+            || crate::skeleton::end(&self.win.id, false)
+            || crate::content::end_streaming(&self.win.id, false)
+        {
             window.request_animation_frame();
         }
         crate::query::end(&self.win.id, false);

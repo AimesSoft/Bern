@@ -5640,3 +5640,144 @@ pub fn root(app: detail_proto::Client, windows: AppWindows, #[session] draft: Dr
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn text_streaming_emits_bern_stream_text_and_typechecks_swift6() {
+    let dir = std::env::temp_dir().join(format!("bern-text-streaming-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let output = dir.join("out");
+    std::fs::create_dir_all(dir.join("stream-proto/src")).unwrap();
+    std::fs::create_dir_all(dir.join("stream-core/src")).unwrap();
+    std::fs::create_dir_all(dir.join("stream-ui/src")).unwrap();
+    std::fs::write(
+        dir.join("stream-proto/Cargo.toml"),
+        "[package]\nname = \"stream-proto\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("stream-core/Cargo.toml"),
+        "[package]\nname = \"stream-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("stream-ui/Cargo.toml"),
+        "[package]\nname = \"stream-ui\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("stream-proto/src/lib.rs"),
+        r#"use bern::prelude::*;
+#[bern::protocol(namespace = "sample", version = 1)]
+pub mod sample {
+    #[state]
+    pub struct State {
+        pub active: bool,
+        #[content]
+        pub reply: String,
+    }
+    #[commands]
+    pub trait Commands {}
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("stream-ui/src/lib.rs"),
+        r#"use bern::prelude::*;
+use stream_proto::sample;
+#[component]
+pub fn root(app: sample::Client) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Stream" }, initial: open) {
+                Column(gap: 8) {
+                    Text(content: app.reply, markdown: true, streaming: app.active, selectable: true)
+                    Text(content: tr! { "en" => "Plain" })
+                }
+            }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"streamdemo\"\nbundle_id = \"dev.bern.streamdemo\"\nversion = \"0.1.0\"\nname = { \"en\" = \"StreamDemo\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"stream-proto\"\nsource = \"stream-proto/src/lib.rs\"\n[engine]\npackage = \"stream-core\"\ntype = \"stream_core::Engine\"\n[ui]\npackage = \"stream-ui\"\nsources = [\"stream-ui/src/lib.rs\"]\nroot = \"root\"\n[targets.macos]\nplatform = \"macos\"\n",
+    )
+    .unwrap();
+    let root = workspace();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let target = config.targets.first().unwrap().clone();
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
+    let generated = std::str::from_utf8(
+        &files
+            .iter()
+            .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
+            .expect("BernGenerated.swift")
+            .contents,
+    )
+    .unwrap();
+    assert!(
+        generated.contains("BernStreamText(content:"),
+        "Text(streaming:) must emit BernStreamText:\n{generated}"
+    );
+    assert!(
+        generated.contains("SwiftUI.Text(verbatim:"),
+        "plain Text without streaming must keep SwiftUI.Text unchanged:\n{generated}"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        for file in &files {
+            let path = output.join(&file.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &file.contents).unwrap();
+        }
+        let sources = output.join("Sources");
+        let result = Command::new("xcrun")
+            .args([
+                "swiftc",
+                "-typecheck",
+                "-swift-version",
+                "6",
+                "-parse-as-library",
+            ])
+            .arg("-target")
+            .arg(format!("arm64-apple-macos{MINIMUM_MACOS}"))
+            .arg("-module-cache-path")
+            .arg(cache::module_cache(&root))
+            .arg("-import-objc-header")
+            .arg(sources.join("bern.h"))
+            .arg(sources.join("BernRuntime.swift"))
+            .arg(sources.join("BernMedia.swift"))
+            .arg(sources.join("BernStyle.swift"))
+            .arg(sources.join("BernAppKit.swift"))
+            .arg(sources.join("BernGenerated.swift"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "swiftc rejected generated streaming Text Swift:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -75,7 +75,25 @@ impl Generator<'_> {
                 string(style), string(weight)
             ));
         }
-        if element.keyword("markdown") == Some("true") {
+        if let Some(streaming) = element.expr("streaming") {
+            let markdown = if element.keyword("markdown") == Some("true") {
+                "true"
+            } else {
+                "false"
+            };
+            let color = element
+                .keyword("color")
+                .map(|role| format!("BernColor.role({}).color", string(role)))
+                .unwrap_or_else(|| match element.keyword("emphasis") {
+                    Some("secondary") => "Color.secondary".into(),
+                    Some("tertiary") => "Color.secondary.opacity(0.5)".into(),
+                    _ => "Color.primary".into(),
+                });
+            out.line(format!(
+                "BernStreamText(content: {content}, markdown: {markdown}, streaming: {}, baseColor: {color})",
+                self.expr(streaming)
+            ));
+        } else if element.keyword("markdown") == Some("true") {
             out.line(format!("SwiftUI.Text(bernMarkdown({content}))"));
         } else if let Some(lit) = self.length(element, "lit") {
             if let Some(path) = self.text_prop(element, "lit_path") {

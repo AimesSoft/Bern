@@ -1607,7 +1607,7 @@ fn ruby_text_keeps_source_indices_styles_and_timing_in_compose() {
     for expected in [
         "rememberTextMeasurer()",
         "if (spans.isEmpty())",
-        "BernText(text, style, color, lines, lit, litPath, litClock, litSince)",
+        "BernText(text, style, color, lines, lit, litPath, litClock, litSince, streaming)",
         "this.text = androidx.compose.ui.text.AnnotatedString(text)",
         "body.getLineEnd(line, visibleEnd = true)",
         "body.size.height + reserve * body.lineCount",
@@ -3856,5 +3856,90 @@ pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
             "BernScene.kt missing `{expected}`"
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn text_streaming_generates_compose_and_markdown_bindings() {
+    let dir = workspace().join("target/bern-test/compose-text-streaming");
+    let ui = r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct StreamDraft {
+    pub reply: String,
+    pub live: bool,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: StreamDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Stream" }, initial: open) {
+                Column(gap: 6) {
+                    Text(content: draft.reply, streaming: draft.live)
+                    Text(content: draft.reply, markdown: true, streaming: draft.live)
+                    Text(content: draft.reply, mark: accent, streaming: true)
+                    Text(content: draft.reply, ruby: "[]", streaming: draft.live)
+                    Text(content: tr! { "en" => "Static" })
+                }
+            }
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project(&dir, ui);
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["android"]);
+    for watch in [false, true] {
+        let kotlin = bern_backend_compose::Generator::new(&styled)
+            .with_watch(watch)
+            .generate("dev.bern.stage", 0);
+        assert!(
+            kotlin.contains("BernText(BernText.text(session_StreamDraft.reply), bernTextStyle(\"body\"), Color.Unspecified, streaming = session_StreamDraft.live)"),
+            "Compose (watch={watch}) streaming BernText mismatch:\n{kotlin}"
+        );
+        assert!(
+            kotlin.contains("BernMarkdownText(BernText.text(session_StreamDraft.reply), bernTextStyle(\"body\"), Color.Unspecified, streaming = session_StreamDraft.live)"),
+            "Compose (watch={watch}) streaming BernMarkdownText mismatch:\n{kotlin}"
+        );
+        assert!(
+            kotlin.contains("BernMarkedText(BernText.text(session_StreamDraft.reply), bernTextStyle(\"body\"), Color.Unspecified, BernColor.Role(\"accent\"), streaming = true)"),
+            "Compose (watch={watch}) streaming BernMarkedText mismatch:\n{kotlin}"
+        );
+        assert!(
+            kotlin.contains("BernRubyText(BernText.text(session_StreamDraft.reply), bernTextStyle(\"body\"), Color.Unspecified, ruby = \"[]\", streaming = session_StreamDraft.live)"),
+            "Compose (watch={watch}) streaming BernRubyText mismatch:\n{kotlin}"
+        );
+        let static_line = kotlin
+            .lines()
+            .find(|line| line.contains("BernText(BernText.string("))
+            .expect("plain BernText line");
+        assert!(
+            !static_line.contains("streaming ="),
+            "plain BernText must not emit streaming argument:\n{static_line}"
+        );
+    }
+
+    let scene = include_str!("../templates/BernScene.kt");
+    for expected in [
+        "fun rememberBernStreamingText(",
+        "val reduced = bernReduceMotion()",
+        "LaunchedEffect(state.slicesVersion)",
+        "withFrameNanos",
+        "streaming: Boolean = false,",
+    ] {
+        assert!(
+            scene.contains(expected),
+            "BernScene.kt missing `{expected}`"
+        );
+    }
+    let style = include_str!("../templates/BernStyle.kt");
+    assert!(style.contains("streaming: Boolean = false,"));
+    let views = include_str!("../templates/BernViews.kt");
+    assert!(views.contains("streaming: Boolean = false,"));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
