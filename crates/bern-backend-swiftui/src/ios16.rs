@@ -152,9 +152,10 @@ const DROPPED: &[&str] = &[
     ".inspectorColumnWidth(",
 ];
 
-/// The modifier of iOS 17 that opens a scroll view at a point of what it
-/// scrolls, as the generator writes it.
+/// The modifiers that open a scroll view at a point of what it scrolls, as the
+/// generator writes them.
 const SCROLL_ANCHOR: &str = ".defaultScrollAnchor(";
+const BERN_OPEN_AT: &str = ".bernOpenAt(";
 
 /// The scroll view such a modifier applies to, as the generator opens it.
 const SCROLL_VIEW: &str = "SwiftUI.ScrollView(";
@@ -275,9 +276,10 @@ fn named_spaces(text: &str) -> String {
 fn scroll_anchors(mut lines: Vec<String>) -> Vec<String> {
     let mut index = 0;
     while index < lines.len() {
-        let anchor = lines[index]
-            .trim()
+        let trimmed = lines[index].trim();
+        let anchor = trimmed
             .strip_prefix(SCROLL_ANCHOR)
+            .or_else(|| trimmed.strip_prefix(BERN_OPEN_AT))
             .and_then(|rest| rest.strip_suffix(')'))
             .map(str::to_string);
         if let Some(anchor) = anchor
@@ -736,6 +738,16 @@ mod tests {
         let source = "        SwiftUI.ScrollView(.vertical) {\n            SwiftUI.Group {\n                Text(\"a\")\n            }\n            .coordinateSpace(.named(bernScrollContentSpace))\n        }\n        .bernScrollTopRoom()\n        .bernScrollPosition($at, anchor: .top, motion: .init { x })\n        .defaultScrollAnchor(UnitPoint(x: 0, y: 0.3))\n        .toolbar {\n        }\n";
         let out = rewrite(source);
         assert!(!out.contains("defaultScrollAnchor"), "{out}");
+
+        let wrapped = "SwiftUI.ScrollView(.vertical) {\n    Text(\"a\")\n}\n.bernOpenAt(UnitPoint(x: 0, y: 1.0))\n";
+        let out_wrapped = rewrite(wrapped);
+        assert!(
+            out_wrapped.contains(
+                "SwiftUI.ScrollView(.vertical) { BernOpenAt16(anchor: UnitPoint(x: 0, y: 1.0)) {"
+            ),
+            "{out_wrapped}"
+        );
+        assert!(!out_wrapped.contains(".bernOpenAt("), "{out_wrapped}");
         assert!(
             out.contains("        SwiftUI.ScrollView(.vertical) { BernOpenAt16(anchor: UnitPoint(x: 0, y: 0.3)) {\n            SwiftUI.Group {"),
             "{out}"
@@ -760,6 +772,16 @@ mod tests {
         );
         assert!(out.contains("    }\n} }\n.modifier(Wrap {\n"), "{out}");
         assert!(!out.contains("defaultScrollAnchor"), "{out}");
+
+        let wrapped = "SwiftUI.ScrollView(.vertical) {\n    Text(\"a\")\n}\n.bernOpenAt(UnitPoint(x: 0, y: 1.0))\n";
+        let out_wrapped = rewrite(wrapped);
+        assert!(
+            out_wrapped.contains(
+                "SwiftUI.ScrollView(.vertical) { BernOpenAt16(anchor: UnitPoint(x: 0, y: 1.0)) {"
+            ),
+            "{out_wrapped}"
+        );
+        assert!(!out_wrapped.contains(".bernOpenAt("), "{out_wrapped}");
     }
 
     #[test]
@@ -794,7 +816,10 @@ mod tests {
                 "`{call}` is in neither the templates nor the generator"
             );
         }
-        for call in DROPPED.iter().chain([&SCROLL_ANCHOR, &SCROLL_VIEW]) {
+        for call in DROPPED
+            .iter()
+            .chain([&SCROLL_ANCHOR, &BERN_OPEN_AT, &SCROLL_VIEW])
+        {
             assert!(known.contains(call), "`{call}` is gone");
         }
     }

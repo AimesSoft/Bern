@@ -184,8 +184,8 @@ fn ios_16_opens_scroll_views_at_their_anchor_and_has_the_largest_size_it_can() {
     // From iOS 17 the system opens the scroll view where it is anchored.
     let current = read("Sources17/BernGenerated.swift");
     for expected in [
-        ".defaultScrollAnchor(UnitPoint(x: 0.5, y: 0))",
-        ".defaultScrollAnchor(UnitPoint(x: 0, y: 0.3))",
+        ".bernOpenAt(UnitPoint(x: 0.5, y: 0))",
+        ".bernOpenAt(UnitPoint(x: 0, y: 0.3))",
         ".bernControlSize(.extraLarge)",
         "BernStyle(base: BernLook(), size: .extraLarge)",
     ] {
@@ -206,6 +206,7 @@ fn ios_16_opens_scroll_views_at_their_anchor_and_has_the_largest_size_it_can() {
         assert!(older.contains(expected), "lacks `{expected}`:\n{older}");
     }
     assert!(!older.contains("defaultScrollAnchor"), "{older}");
+    assert!(!older.contains(".bernOpenAt("), "{older}");
     let style = read("Sources/BernStyle.swift");
     assert!(
         style.contains("case .extraLarge: return .large\n"),
