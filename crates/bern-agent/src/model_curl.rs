@@ -96,7 +96,7 @@ fn exchange(
         active()?;
         let code = handle.response_code().map_err(network)?;
         if code >= 200 {
-            status(code as u16, request.page_fetch)?;
+            status_for(code as u16, request.kind)?;
         }
         if handle.get_ref().overflow {
             return Err(response_limit());

@@ -131,3 +131,48 @@ let run = assistant.start_in(session.clone(), "查询选中的作品", on_event)
 ## 画面视觉查看（`see_screen`）
 
 当 `CliPolicy` 允许 `window.screenshot`（或宿主通过 `with_screen_capture(Arc<dyn ScreenCapture>)` 注入自定义截屏源）时，助手会自动向模型暴露只读的 `see_screen` 工具（支持可选参数 `window` 与 `detail`：`"auto"` / `"low"` / `"high"`）。与直接把截断后的 Base64 字符串塞进文本工具输出不同，Bern 会将高分辨率 PNG 截图按需缩放（`"auto"` / `"high"` 长边上限 `1568` 像素，`"low"` 上限 `768` 像素），仅在 `tool` 消息中保留精简元信息，并在紧随其后的模型请求里以 OpenAI 兼容的 `image_url` 多模态内容块临时附带画面。原始 Base64 永远不会写入 `SessionSnapshot` 持久化快照或上下文压缩摘要；若所配置的纯文本模型以 HTTP 400/415/422 拒绝 `image_url` 输入，助手会自动附带文本说明重试一次，保证对话不中断。通过 `exec_cli` 调用不带 `output` 参数的 `window.screenshot` 同样会自动提取并附带内联画面。
+
+## 局域网跨设备助手协作
+
+通过 `agent.with_peers(registry)` 挂载 `PeerRegistry`，即可让内置助手发现并协同局域网内其他设备上运行的助手。客户端复用 Bern 跨平台 HTTP 传输层（含 WebAssembly `fetch`），使用共享 Bearer Token 访问 `/bern/agent/v1/...`。密钥在 `Debug` 输出中自动脱敏，且绝不会出现在 `PeerInfo`、模型工具结果或 UDP 发现回包中。
+
+| 工具 | 作用域与行为 |
+| --- | --- |
+| `list_remote_peers` | 只读（子任务亦可用）。列出已配置的远端节点摘要（不含密钥）；传入 `probe: true` 可实时探测在线状态与能力。 |
+| `ask_remote_agent` | 仅主任务可用。将任务或问题委派给远端设备的助手执行，并返回回复内容及用于多轮追问的 `session_id`。 |
+| `exec_remote_cli` | 仅主任务可用。在目标设备上直接执行允许的 CLI 命令。 |
+
+本地发起的远端调用均经过 `Action::RemotePeer { peer, operation, detail, read_only }` 授权检查。默认策略允许只读列表查询，而远端委派与远端 CLI 执行会请求宿主确认。
+
+在原生平台上，可使用基于标准库 `std::net::TcpListener` 的 `PeerServer`（默认端口 `19840`）托管服务端，并可选启用 `PeerBeacon`（默认 UDP 端口 `32129`）与 `discover_lan_peers(timeout_ms)` 进行局域网自动发现。服务端支持 `PeerAuthMode::TokenOnly`、`PeerAuthMode::TokenAndApproval`（接入 `InboundAuthorizer` 人工审批回调）与 `PeerAuthMode::ReadOnly` 三种鉴权模式，内置常量时间 Bearer Token 校验、512 KiB 请求大小上限、`CliPolicy` 策略过滤、LRU 多轮会话缓存（`max_sessions`），以及无需重启的 `server.update_config(...)` 配置热更新。
+
+```rust
+use bern::agent::{
+    AgentPeerTarget, PeerAuthMode, PeerConfig, PeerRegistry, PeerServer, PeerServerConfig,
+    generate_peer_token,
+};
+use std::sync::Arc;
+
+let token = generate_peer_token();
+let server = PeerServer::start(
+    PeerServerConfig {
+        device_name: "Studio Node".into(),
+        auth_token: token.clone(),
+        auth_mode: PeerAuthMode::TokenOnly,
+        ..PeerServerConfig::default()
+    },
+    Arc::new(AgentPeerTarget::new(bern::agent::current)),
+)?;
+
+let peers = Arc::new(PeerRegistry::new());
+peers.upsert(PeerConfig {
+    id: "studio".into(),
+    name: "Studio Node".into(),
+    base_url: format!("http://{}", server.local_addr()),
+    token,
+    enabled: true,
+    allow_delegate: true,
+    allow_cli: true,
+});
+let assistant = bern::agent::current()?.with_peers(peers);
+```

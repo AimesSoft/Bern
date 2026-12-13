@@ -80,8 +80,13 @@ fn exchange(
         env.call_method(conn, name, "(Z)V", &[JValue::Bool(flag.into())])
             .map_err(network)?;
     }
+    let timeout_ms: i32 = if request.kind == HttpKind::PeerRpc {
+        300_000
+    } else {
+        120_000
+    };
     for method in ["setConnectTimeout", "setReadTimeout"] {
-        env.call_method(conn, method, "(I)V", &[120000.into()])
+        env.call_method(conn, method, "(I)V", &[timeout_ms.into()])
             .map_err(network)?;
     }
     let post = env.new_string(request.method()).map_err(network)?;
@@ -122,7 +127,7 @@ fn exchange(
         .call_method(conn, "getResponseCode", "()I", &[])
         .and_then(|v| v.i())
         .map_err(network)?;
-    status(code as u16, request.page_fetch)?;
+    status_for(code as u16, request.kind)?;
     let ct = env
         .call_method(conn, "getContentType", "()Ljava/lang/String;", &[])
         .and_then(|v| v.l())

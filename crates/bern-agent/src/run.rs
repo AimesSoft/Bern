@@ -49,6 +49,14 @@ impl Cancel {
             Ok(())
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn signal(&self) -> Shared<BoxFuture<'static, ()>> {
+        self.signal.clone()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cancellation(&self) -> Cancellation {
+        self.token.clone()
+    }
 }
 pub(crate) async fn bounded<T>(
     work: impl Future<Output = Result<T>>,
@@ -138,6 +146,12 @@ pub enum Action {
         operation: String,
         details: Value,
     },
+    RemotePeer {
+        peer: String,
+        operation: String,
+        detail: String,
+        read_only: bool,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -157,6 +171,9 @@ fn default_policy(action: &Action, automatic: bool) -> Decision {
     match action {
         Action::RememberSkill { .. } if automatic => Decision::Allow,
         Action::Command {
+            read_only: true, ..
+        } => Decision::Allow,
+        Action::RemotePeer {
             read_only: true, ..
         } => Decision::Allow,
         _ => Decision::Ask,
@@ -276,6 +293,7 @@ pub struct Agent {
     auth: Option<Arc<dyn Authorizer>>,
     search: Option<Arc<dyn SearchProvider>>,
     screen_capture: Option<Arc<dyn ScreenCapture>>,
+    peers: Option<Arc<PeerRegistry>>,
     provider_web_tools: ProviderWeb,
     application: ApplicationSkills,
     skills: Option<Arc<Skills>>,
@@ -310,6 +328,7 @@ impl Agent {
             auth: None,
             search: None,
             screen_capture: None,
+            peers: None,
             provider_web_tools: ProviderWeb::Off,
             skills: None,
             automatic: false,
@@ -351,6 +370,36 @@ impl Agent {
     /// `window.screenshot` command when permitted by `CliPolicy`.
     pub fn with_screen_capture(mut self, provider: Arc<dyn ScreenCapture>) -> Self {
         self.screen_capture = Some(provider);
+        self
+    }
+    /// Attach a registry of LAN peer assistants that this agent can inspect and collaborate with.
+    pub fn with_peers(mut self, peers: Arc<PeerRegistry>) -> Self {
+        self.peers = Some(peers);
+        self
+    }
+    pub(crate) fn has_enabled_peers(&self) -> bool {
+        self.peers.as_ref().is_some_and(|peers| peers.has_enabled())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cli_dispatcher(&self) -> &Arc<dyn CommandDispatcher> {
+        &self.cli
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cli_policy(&self) -> &Arc<CliPolicy> {
+        &self.policy
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn authorizer(&self) -> Option<&Arc<dyn Authorizer>> {
+        self.auth.as_ref()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_scoped_cli(mut self, cli: Arc<dyn CommandDispatcher>) -> Self {
+        self.cli = cli;
+        self
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_authorizer(mut self, auth: impl Authorizer + 'static) -> Self {
+        self.auth = Some(Arc::new(auth));
         self
     }
     /// Supply additional immutable metadata to a manually constructed agent.
@@ -568,6 +617,9 @@ impl Agent {
                 &["query"],
             ));
         }
+        if self.has_enabled_peers() {
+            tools.extend(crate::peer::schemas(child));
+        }
         if child {
             return tools;
         }
@@ -626,6 +678,18 @@ use dialogue::Dialogue;
 pub use learning::SkillStep;
 use learning::{Intent, Step, Turn};
 pub use vision::{ScreenCapture, ScreenImage};
+pub(crate) fn is_read_only_call(call: &CliCall) -> bool {
+    matches!(
+        call.kind,
+        CliTargetKind::EngineQuery
+            | CliTargetKind::State
+            | CliTargetKind::Catalog
+            | CliTargetKind::Help
+            | CliTargetKind::Sessions
+    ) || (call.kind == CliTargetKind::SessionCommand
+        && call.target == "window.screenshot"
+        && !call.params.contains_key("output"))
+}
 pub(crate) fn schema(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
     json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":props,"required":required,"additionalProperties":false}}})
 }
@@ -712,16 +776,7 @@ impl ToolContext {
         let mut call = self.agent.cli.resolve(input)?;
         call.label = self.agent.policy.label().map(str::to_owned);
         self.agent.policy.check(&call)?;
-        let read_only = matches!(
-            call.kind,
-            CliTargetKind::EngineQuery
-                | CliTargetKind::State
-                | CliTargetKind::Catalog
-                | CliTargetKind::Help
-                | CliTargetKind::Sessions
-        ) || (call.kind == CliTargetKind::SessionCommand
-            && call.target == "window.screenshot"
-            && !call.params.contains_key("output"));
+        let read_only = is_read_only_call(&call);
         if self.read_only && !read_only {
             return Err(Error::new(
                 "permission_denied",

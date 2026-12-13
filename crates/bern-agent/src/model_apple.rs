@@ -21,7 +21,7 @@ enum Frame {
     End,
 }
 struct Stream {
-    page_fetch: bool,
+    kind: HttpKind,
     events: mpsc::UnboundedSender<Result<Frame>>,
     received: AtomicUsize,
 }
@@ -68,7 +68,7 @@ define_class!(
                 .downcast_ref::<NSHTTPURLResponse>()
                 .ok_or_else(network)
                 .and_then(|response| {
-                    status(response.statusCode() as u16, self.ivars().page_fetch)?;
+                    status_for(response.statusCode() as u16, self.ivars().kind)?;
                     let mime = response
                         .MIMEType()
                         .map(|value| value.to_string())
@@ -133,7 +133,7 @@ pub(super) async fn transport(
     }
     let (events, mut incoming) = mpsc::unbounded();
     let ivars = Stream {
-        page_fetch: request.page_fetch,
+        kind: request.kind,
         events,
         received: AtomicUsize::new(0),
     };
@@ -142,6 +142,9 @@ pub(super) async fn transport(
     let delegate: Retained<Delegate> = unsafe { msg_send![super(object), init] };
     let config = NSURLSessionConfiguration::ephemeralSessionConfiguration();
     config.setHTTPShouldSetCookies(false);
+    if request.kind == HttpKind::PeerRpc {
+        config.setTimeoutIntervalForRequest(300.0);
+    }
     // NSURLSession retains the delegate and provides its own serial callback queue.
     let session = Session(unsafe {
         NSURLSession::sessionWithConfiguration_delegate_delegateQueue(
