@@ -179,6 +179,7 @@ impl Generator<'_> {
             out.line(format!(".id({selection})"));
         }
         out.line(".bernColumnFollowsInert()");
+        out.line(".environment(\\.bernInSplitDetail, true)");
         if let Some(style) = self.style_of(detail) {
             out.line(format!(".bernDetailStyle(BernStyles.{})", style.name));
         }

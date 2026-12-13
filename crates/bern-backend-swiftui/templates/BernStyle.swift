@@ -1581,9 +1581,11 @@ extension View {
     }
 
     /// This view covers the window: while it shows, the split view under it
-    /// has no button to show or hide its sidebar.
+    /// has no button to show or hide its sidebar. A layer inside the split
+    /// view's own detail column does not cover the sidebar and leaves its
+    /// toggle in place.
     func bernSidebarToggleHidden() -> some View {
-        preference(key: BernCoversWindow.self, value: true)
+        modifier(BernSidebarToggleHidden())
     }
 
     /// A sidebar's list, whose split view drops its button to show or hide
@@ -5741,6 +5743,27 @@ private struct BernScrollDrag: ViewModifier {
 struct BernCoversWindow: PreferenceKey {
     static let defaultValue = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+private struct BernInSplitDetailKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Inside a `SplitView` detail column, which sits beside the sidebar
+    /// rather than covering it.
+    var bernInSplitDetail: Bool {
+        get { self[BernInSplitDetailKey.self] }
+        set { self[BernInSplitDetailKey.self] = newValue }
+    }
+}
+
+private struct BernSidebarToggleHidden: ViewModifier {
+    @Environment(\.bernInSplitDetail) private var inSplitDetail
+
+    func body(content: Content) -> some View {
+        content.preference(key: BernCoversWindow.self, value: !inSplitDetail)
+    }
 }
 
 private struct BernWindowCoveredKey: EnvironmentKey {
