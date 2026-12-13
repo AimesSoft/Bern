@@ -277,6 +277,34 @@ fn find_handle(window_id: &str, cx: &mut App) -> Result<AnyWindowHandle, Failure
         .ok_or_else(|| Failure::new("target_not_found", format!("no open window `{window_id}`")))
 }
 
+fn find_handle_by_kind_and_key(
+    kind_id: &str,
+    key: &str,
+    cx: &mut App,
+) -> Result<AnyWindowHandle, Failure> {
+    cx.windows()
+        .into_iter()
+        .find(|handle| {
+            handle
+                .update(cx, |root, _, cx| {
+                    root.downcast::<gpui_base::Root>()
+                        .ok()
+                        .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
+                        .is_some_and(|view| {
+                            let view = view.read(cx);
+                            view.def.id == kind_id && view.win.key.as_ref() == key
+                        })
+                })
+                .unwrap_or(false)
+        })
+        .ok_or_else(|| {
+            Failure::new(
+                "target_not_found",
+                format!("no open window `{kind_id}` for key `{key}`"),
+            )
+        })
+}
+
 /// Find the default window for commands that take an optional window id
 /// (active window, else primary window, else first open window).
 fn default_handle(cx: &mut App) -> Result<AnyWindowHandle, Failure> {
@@ -673,6 +701,20 @@ impl Render for WindowView {
         if let Some(immersive) = self.def.immersive {
             self.win.immersive.set(immersive(&ctx));
         }
+        if let Some(hide_on_deactivate) = self.def.hide_on_deactivate {
+            let on = hide_on_deactivate(&ctx);
+            self.win.hide_on_deactivate.set(on);
+            if self.win.applied_hides_on_deactivate.get() != Some(on) {
+                self.win.applied_hides_on_deactivate.set(Some(on));
+                crate::native::set_hides_on_deactivate(window, on);
+                if !on && self.win.hidden_by_deactivate.replace(false) {
+                    crate::native::set_window_visible_no_activate(window, true);
+                }
+            }
+        } else if self.win.applied_hides_on_deactivate.get() != Some(false) {
+            self.win.applied_hides_on_deactivate.set(Some(false));
+            crate::native::set_hides_on_deactivate(window, false);
+        }
         // The application's icon follows the window set's choice, and the
         // menu bar's items read and write the primary window's state.
         let def = crate::host::host().def;
@@ -826,29 +868,68 @@ fn offscreen() -> bool {
 
 /// Run a window command an action asked for: open (or bring forward) a
 /// window of a kind, close it, or turn full screen on or off.
-pub(crate) fn command(cx: &mut App, op: crate::WindowOp, kind_id: &str) {
+pub(crate) fn command(cx: &mut App, op: crate::WindowOp, kind_id: &str, key: Option<&str>) {
     let host = host();
     let Some(kind) = host.def.windows.iter().position(|def| def.id == kind_id) else {
         return;
     };
-    let handle = cx.windows().into_iter().find(|handle| {
-        handle
-            .update(cx, |root, _, cx| {
-                root.downcast::<gpui_base::Root>()
-                    .ok()
-                    .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
-                    .is_some_and(|view| view.read(cx).win.kind == kind)
-            })
-            .unwrap_or(false)
-    });
+    let def = &host.def.windows[kind];
+    let effective_key = if def.multi { key.unwrap_or("") } else { "" };
+    let handle = cx
+        .windows()
+        .into_iter()
+        .find(|handle| {
+            handle
+                .update(cx, |root, _, cx| {
+                    root.downcast::<gpui_base::Root>()
+                        .ok()
+                        .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
+                        .is_some_and(|view| {
+                            let win = &view.read(cx).win;
+                            win.kind == kind && win.key.as_ref() == effective_key
+                        })
+                })
+                .unwrap_or(false)
+        })
+        .or_else(|| {
+            if key.is_none() && op != crate::WindowOp::Open {
+                cx.windows().into_iter().find(|handle| {
+                    handle
+                        .update(cx, |root, _, cx| {
+                            root.downcast::<gpui_base::Root>()
+                                .ok()
+                                .and_then(|root| {
+                                    root.read(cx).view().clone().downcast::<WindowView>().ok()
+                                })
+                                .is_some_and(|view| view.read(cx).win.kind == kind)
+                        })
+                        .unwrap_or(false)
+                })
+            } else {
+                None
+            }
+        });
     match (op, handle) {
         (crate::WindowOp::Open, None) => {
-            if let Err(failure) = open(kind, &host.def.windows[kind], cx) {
+            if let Err(failure) = open(kind, def, effective_key, cx) {
                 eprintln!("bern: window `{kind_id}` did not open: {}", failure.message);
             }
         }
         (crate::WindowOp::Open, Some(handle)) => {
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
+            let _ = handle.update(cx, |root, window, cx| {
+                if let Some(win) = root
+                    .downcast::<gpui_base::Root>()
+                    .ok()
+                    .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
+                    .map(|view| Rc::clone(&view.read(cx).win))
+                    && win.hidden_by_deactivate.replace(false)
+                {
+                    crate::native::set_window_visible_no_activate(window, true);
+                }
+                if !def.no_activate {
+                    window.activate_window();
+                }
+            });
         }
         (crate::WindowOp::Close, Some(handle)) => {
             if let Some((def, win)) = view_info(handle, cx) {
@@ -886,6 +967,12 @@ pub(crate) fn open_settings(cx: &mut App) {
 /// Open a window kind (or bring its open instance forward), returning its
 /// instance id.
 pub(crate) fn open_kind(kind_id: &str, cx: &mut App) -> Result<String, Failure> {
+    open_kind_keyed(kind_id, "", cx)
+}
+
+/// Open a keyed window instance `(kind_id, key)` (or bring its existing
+/// instance forward), returning its instance id.
+pub(crate) fn open_kind_keyed(kind_id: &str, key: &str, cx: &mut App) -> Result<String, Failure> {
     let host = host();
     let Some(kind) = host.def.windows.iter().position(|def| def.id == kind_id) else {
         return Err(Failure::new(
@@ -893,6 +980,8 @@ pub(crate) fn open_kind(kind_id: &str, cx: &mut App) -> Result<String, Failure> 
             format!("no window kind `{kind_id}`"),
         ));
     };
+    let def = &host.def.windows[kind];
+    let effective_key = if def.multi { key } else { "" };
     for handle in cx.windows() {
         let existing = handle
             .update(cx, |root, window, cx| {
@@ -900,9 +989,15 @@ pub(crate) fn open_kind(kind_id: &str, cx: &mut App) -> Result<String, Failure> 
                     .downcast::<gpui_base::Root>()
                     .ok()
                     .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())?;
-                if view.read(cx).win.kind == kind {
-                    window.activate_window();
-                    Some(view.read(cx).win.id.to_string())
+                let win = &view.read(cx).win;
+                if win.kind == kind && win.key.as_ref() == effective_key {
+                    if win.hidden_by_deactivate.replace(false) {
+                        crate::native::set_window_visible_no_activate(window, true);
+                    }
+                    if !def.no_activate {
+                        window.activate_window();
+                    }
+                    Some(win.id.to_string())
                 } else {
                     None
                 }
@@ -913,7 +1008,7 @@ pub(crate) fn open_kind(kind_id: &str, cx: &mut App) -> Result<String, Failure> 
             return Ok(id);
         }
     }
-    open(kind, &host.def.windows[kind], cx)
+    open(kind, def, effective_key, cx)
 }
 
 /// Request closing an open window instance by id, running the close protocol.
@@ -924,6 +1019,22 @@ pub(crate) fn request_close_instance(
     let handle = find_handle(window_id, cx)?;
     let (def, win) = view_info(handle, cx)
         .ok_or_else(|| Failure::new("target_not_found", format!("no open window `{window_id}`")))?;
+    request_close_inner(def, &win, Some((handle, cx)))
+}
+
+/// Request closing an open keyed window instance `(kind_id, key)`.
+pub(crate) fn request_close_keyed(
+    kind_id: &str,
+    key: &str,
+    cx: &mut App,
+) -> Result<CloseResult, Failure> {
+    let handle = find_handle_by_kind_and_key(kind_id, key, cx)?;
+    let (def, win) = view_info(handle, cx).ok_or_else(|| {
+        Failure::new(
+            "target_not_found",
+            format!("no open window `{kind_id}` for key `{key}`"),
+        )
+    })?;
     request_close_inner(def, &win, Some((handle, cx)))
 }
 
@@ -948,6 +1059,28 @@ pub(crate) fn activate_instance(window_id: &str, cx: &mut App) -> Result<(), Fai
     let (def, win) = view_info(handle, cx)
         .ok_or_else(|| Failure::new("target_not_found", format!("no open window `{window_id}`")))?;
     let _ = handle.update(cx, |_, window, _| {
+        if win.hidden_by_deactivate.replace(false) {
+            crate::native::set_window_visible_no_activate(window, true);
+        }
+        window.activate_window();
+        report_facts(&win, def, window, 0, true);
+    });
+    Ok(())
+}
+
+/// Activate (bring forward and focus) a keyed window instance `(kind_id, key)`.
+pub(crate) fn activate_keyed(kind_id: &str, key: &str, cx: &mut App) -> Result<(), Failure> {
+    let handle = find_handle_by_kind_and_key(kind_id, key, cx)?;
+    let (def, win) = view_info(handle, cx).ok_or_else(|| {
+        Failure::new(
+            "target_not_found",
+            format!("no open window `{kind_id}` for key `{key}`"),
+        )
+    })?;
+    let _ = handle.update(cx, |_, window, _| {
+        if win.hidden_by_deactivate.replace(false) {
+            crate::native::set_window_visible_no_activate(window, true);
+        }
         window.activate_window();
         report_facts(&win, def, window, 0, true);
     });
@@ -1102,6 +1235,62 @@ pub(crate) fn sync_overlay(overlay_id: &str, cx: &mut App) {
     }
 }
 
+/// Restore windows hidden on application deactivation without stealing focus
+/// from the newly activated window (Windows GPUI).
+#[cfg(target_os = "windows")]
+fn restore_hidden_on_deactivate(cx: &mut App) {
+    for handle in cx.windows() {
+        let _ = handle.update(cx, |root, window, cx| {
+            let Some(win) = root
+                .downcast::<gpui_base::Root>()
+                .ok()
+                .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
+                .map(|view| Rc::clone(&view.read(cx).win))
+            else {
+                return;
+            };
+            if win.hidden_by_deactivate.replace(false) {
+                crate::native::set_window_visible_no_activate(window, true);
+            }
+        });
+    }
+}
+
+/// Hide windows with `hide_on_deactivate` enabled only once no GPUI window of
+/// this application remains active (Windows GPUI).
+#[cfg(target_os = "windows")]
+fn hide_if_app_inactive(cx: &mut App) {
+    let windows = cx.windows();
+    let any_active = windows.iter().copied().any(|handle| {
+        handle
+            .update(cx, |_, window, _| window.is_window_active())
+            .unwrap_or(false)
+    });
+    if any_active {
+        return;
+    }
+    for handle in windows {
+        let _ = handle.update(cx, |root, window, cx| {
+            let Some(win) = root
+                .downcast::<gpui_base::Root>()
+                .ok()
+                .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
+                .map(|view| Rc::clone(&view.read(cx).win))
+            else {
+                return;
+            };
+            if win.hide_on_deactivate.get()
+                && !win.hidden_by_deactivate.get()
+                && win.pending_close.borrow().is_none()
+                && !crate::overlay::any_open()
+                && crate::native::set_window_visible_no_activate(window, false)
+            {
+                win.hidden_by_deactivate.set(true);
+            }
+        });
+    }
+}
+
 /// Open the windows the application starts with.
 pub(crate) fn open_initial(cx: &mut App) {
     if offscreen() {
@@ -1110,7 +1299,7 @@ pub(crate) fn open_initial(cx: &mut App) {
     let host = host();
     for (kind, def) in host.def.windows.iter().enumerate() {
         if def.open
-            && let Err(failure) = open(kind, def, cx)
+            && let Err(failure) = open(kind, def, "", cx)
         {
             eprintln!(
                 "bern: window `{}` did not open: {}: {}",
@@ -1147,11 +1336,18 @@ fn instance(bytes: &[u8]) -> Result<Instance, Failure> {
     Ok((generation, id, drafts))
 }
 
-fn open(kind: usize, def: &'static WindowDef, cx: &mut App) -> Result<String, Failure> {
+fn open(kind: usize, def: &'static WindowDef, key: &str, cx: &mut App) -> Result<String, Failure> {
     let _ = crate::login_item::refresh();
     let host = host();
-    // SAFETY: the handle is live while the application runs.
-    let bytes = take(unsafe { bern_ffi::bern_window_opened(host.app(), kind as u32) });
+    let bytes = if key.is_empty() {
+        // SAFETY: the handle is live while the application runs.
+        take(unsafe { bern_ffi::bern_window_opened(host.app(), kind as u32) })
+    } else {
+        // SAFETY: the handle is live while the application runs; key bytes are valid UTF-8.
+        take(unsafe {
+            bern_ffi::bern_window_opened_keyed(host.app(), kind as u32, key.as_ptr(), key.len())
+        })
+    };
     let (generation, id, drafts) = instance(&bytes)?;
     let width = def.width.unwrap_or(if def.utility {
         300.0
@@ -1172,10 +1368,11 @@ fn open(kind: usize, def: &'static WindowDef, cx: &mut App) -> Result<String, Fa
     if offscreen && cfg!(target_os = "macos") {
         bounds.origin = point(px(-10000.0), px(-10000.0));
     }
-    let win = Win::new(
+    let win = Win::new_keyed(
         kind,
         generation,
         id,
+        Rc::from(key),
         drafts,
         (width, height),
         def.idle_after,
@@ -1185,7 +1382,7 @@ fn open(kind: usize, def: &'static WindowDef, cx: &mut App) -> Result<String, Fa
     }
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        focus: !offscreen,
+        focus: !offscreen && !def.no_activate,
         titlebar: if def.borderless {
             None
         } else {
@@ -1270,13 +1467,18 @@ fn open(kind: usize, def: &'static WindowDef, cx: &mut App) -> Result<String, Fa
             // A window coming to the front tries what the network failed,
             // refreshes reported facts, and releases any held shortcut on blur.
             let act_win = Rc::clone(&win);
-            cx.observe_window_activation(window, move |_, window, _| {
+            cx.observe_window_activation(window, move |_, window, cx| {
                 report_facts(&act_win, def, window, 1, false);
                 if window.is_window_active() {
                     crate::pictures::try_again();
+                    #[cfg(target_os = "windows")]
+                    cx.defer(|cx| restore_hidden_on_deactivate(cx));
                 } else {
                     crate::controls::cancel_hold();
+                    #[cfg(target_os = "windows")]
+                    cx.defer(|cx| hide_if_app_inactive(cx));
                 }
+                let _ = cx;
             })
             .detach();
             // Keep reported facts in sync when the user resizes or moves.

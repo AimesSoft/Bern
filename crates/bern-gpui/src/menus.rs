@@ -234,10 +234,12 @@ pub fn menu(
         .child(icons::icon("chevron.down", 12.0, c.color("icon.secondary")))
     };
     let button = if enabled {
-        button.on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            toggle(cx)
-        })
+        button
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                toggle(cx)
+            })
     } else {
         button
     };

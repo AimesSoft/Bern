@@ -42,7 +42,9 @@ impl Generator<'_> {
                     self.path(field.ty.clone(), path)
                 )
             }
-            // `window.idle`, kept by the runtime per window.
+            // `window.key` is immutable per window instance; reactive window
+            // properties like `window.idle` are cells kept per window.
+            Binding::Window { field } if field == "key" => "ctx.win.key".into(),
             Binding::Window { field } => format!("ctx.win.{field}.get()"),
             // `players.preview.position`, read from the runtime's media state.
             Binding::Player { player, field } => {
@@ -306,11 +308,20 @@ impl Generator<'_> {
                     values.join(", ")
                 )
             }
-            Action::Window { op, window } => match op {
-                WindowOp::Open | WindowOp::Activate => format!("B.openWindow({})", string(window)),
-                WindowOp::ToggleFullscreen => format!("B.toggleFullscreen({})", string(window)),
-                WindowOp::Close => format!("B.closeWindow({})", string(window)),
-            },
+            Action::Window { op, window, key } => {
+                let key_arg = key
+                    .as_ref()
+                    .map(|expr| format!(", {}", self.expr(expr)))
+                    .unwrap_or_default();
+                match op {
+                    WindowOp::Open => format!("B.openWindow({}{key_arg})", string(window)),
+                    WindowOp::Activate => format!("B.activateWindow({}{key_arg})", string(window)),
+                    WindowOp::ToggleFullscreen => {
+                        format!("B.toggleFullscreen({}{key_arg})", string(window))
+                    }
+                    WindowOp::Close => format!("B.closeWindow({}{key_arg})", string(window)),
+                }
+            }
             Action::Media { player, op, args } => {
                 let player = string(player);
                 let arg = || args.first().map(|arg| self.expr(arg)).unwrap_or_default();

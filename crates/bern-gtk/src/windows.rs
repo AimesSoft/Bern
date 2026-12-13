@@ -122,6 +122,7 @@ pub(crate) struct Win {
     pub(crate) kind: usize,
     pub(crate) generation: u64,
     pub(crate) id: String,
+    pub(crate) key: String,
     cells: HashMap<usize, Vec<Cell<Value>>>,
     /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`.
     pub(crate) scroll_offsets: RefCell<HashMap<String, f64>>,
@@ -174,6 +175,10 @@ pub(crate) struct Win {
     target_height: StdCell<Option<i32>>,
     /// Latest `always_on_top` value for re-application on map/realize under X11.
     always_on_top: StdCell<Option<bool>>,
+    /// Latest reactive `hide_on_deactivate` value.
+    hide_on_deactivate: StdCell<bool>,
+    /// Whether this window is currently hidden because the application deactivated.
+    pub(crate) hidden_by_deactivate: StdCell<bool>,
     /// Debounced timer for persisting window width (`persist_frame`).
     persist_timer: RefCell<Option<glib::SourceId>>,
     /// Coalesces pending `set_default_size` applications.
@@ -575,6 +580,7 @@ impl Win {
     /// always true: a desktop has one.
     pub(crate) fn state(&self, field: &str) -> Value {
         match field {
+            "key" => Value::Text(self.key.clone()),
             "fullscreen" => Value::Bool(self.fullscreen.get()),
             "touch" => Value::Bool(self.touch.get()),
             "idle" => Value::Bool(self.idle.get()),
@@ -1035,6 +1041,47 @@ struct Manager {
 
 thread_local! {
     static MANAGER: Manager = const { Manager { windows: RefCell::new(Vec::new()) } };
+    static DEACTIVATE_CHECK_QUEUED: StdCell<bool> = const { StdCell::new(false) };
+}
+
+/// Restore any windows hidden when the application deactivated, without
+/// stealing focus from whichever window just became active.
+fn restore_hidden_on_deactivate() {
+    for candidate in all() {
+        if !candidate.closed.get() && candidate.hidden_by_deactivate.replace(false) {
+            candidate.window.set_visible(true);
+        }
+    }
+}
+
+/// Defer an application-wide deactivation check to the next main-loop tick so
+/// switching focus between two windows of this app never hides tool windows.
+fn schedule_deactivate_check() {
+    let already_queued = DEACTIVATE_CHECK_QUEUED.with(|queued| queued.replace(true));
+    if already_queued {
+        return;
+    }
+    glib::idle_add_local_once(|| {
+        DEACTIVATE_CHECK_QUEUED.with(|queued| queued.set(false));
+        let windows = all();
+        let any_active = windows
+            .iter()
+            .any(|candidate| !candidate.closed.get() && candidate.window.is_active());
+        if any_active {
+            return;
+        }
+        for candidate in windows {
+            if !candidate.closed.get()
+                && candidate.hide_on_deactivate.get()
+                && !candidate.hidden_by_deactivate.get()
+                && !candidate.is_blocked()
+                && candidate.window.is_visible()
+            {
+                candidate.hidden_by_deactivate.set(true);
+                candidate.window.set_visible(false);
+            }
+        }
+    });
 }
 
 pub(crate) fn all() -> Vec<Rc<Win>> {
@@ -1046,6 +1093,18 @@ pub(crate) fn named(id: &str) -> Result<Rc<Win>, Failure> {
         .into_iter()
         .find(|win| win.id == id)
         .ok_or_else(|| Failure::new("target_not_found", format!("no open window `{id}`")))
+}
+
+pub(crate) fn named_keyed(kind_id: &str, key: &str) -> Result<Rc<Win>, Failure> {
+    all()
+        .into_iter()
+        .find(|win| win.kind_id() == kind_id && win.key == key)
+        .ok_or_else(|| {
+            Failure::new(
+                "target_not_found",
+                format!("no open window `{kind_id}` for key `{key}`"),
+            )
+        })
 }
 
 pub(crate) fn default_window() -> Result<Rc<Win>, Failure> {
@@ -1127,6 +1186,26 @@ pub(crate) fn screenshot(win: &Rc<Win>) -> Result<crate::protocol::Value, Failur
 
 fn instance_of(kind: usize) -> Option<Rc<Win>> {
     all().into_iter().find(|win| win.kind == kind)
+}
+
+fn instance_of_keyed(kind: usize, key: &str) -> Option<Rc<Win>> {
+    all()
+        .into_iter()
+        .find(|win| win.kind == kind && win.key == key)
+}
+
+fn find_by_kind_and_key(kind_id: &str, key: &str) -> Option<Rc<Win>> {
+    let open = all();
+    open.iter()
+        .find(|win| win.kind_id() == kind_id && win.key == key)
+        .or_else(|| {
+            if key.is_empty() {
+                open.iter().find(|win| win.kind_id() == kind_id)
+            } else {
+                None
+            }
+        })
+        .cloned()
 }
 
 /// A page header: the innermost title or title widget, a back button
@@ -1407,7 +1486,7 @@ fn apply_appearance_class(widget: &impl IsA<gtk::Widget>, value: &str) {
 
 const RESIZE_EDGE_PX: f64 = 6.0;
 
-fn resize_edge(
+pub(crate) fn resize_edge(
     resizable: crate::WindowResizable,
     borderless: bool,
     x: f64,
@@ -1472,7 +1551,7 @@ fn resize_cursor_name(edge: gtk::gdk::SurfaceEdge) -> &'static str {
 
 /// Whether `widget` (or one of its ancestors inside the window) is an
 /// interactive control that must not start a borderless background drag.
-fn is_interactive_widget(widget: &gtk::Widget) -> bool {
+pub(crate) fn is_interactive_widget(widget: &gtk::Widget) -> bool {
     let mut current = Some(widget.clone());
     while let Some(w) = current {
         if w.is::<gtk::Window>() {
@@ -1736,6 +1815,10 @@ fn watch_hover(win: &Rc<Win>, leave_delay: Option<f64>) {
     });
 }
 
+fn should_install_borderless_background_drag(def: &crate::WindowDef) -> bool {
+    def.borderless && !def.has_drag_area
+}
+
 fn install_borderless_interactions(win: &Rc<Win>) {
     let def = win.def();
     let needs_edge_resize = def.borderless && def.resizable != crate::WindowResizable::None
@@ -1819,7 +1902,7 @@ fn install_borderless_interactions(win: &Rc<Win>) {
         win.window.add_controller(resize_click);
     }
 
-    if def.borderless {
+    if should_install_borderless_background_drag(def) {
         let resizable = def.resizable;
         let drag_click = gtk::GestureClick::new();
         drag_click.set_button(gtk::gdk::BUTTON_PRIMARY);
@@ -1968,6 +2051,12 @@ fn mount_attached_windows(win: &Rc<Win>, edge: crate::AttachEdge, container: &gt
 /// Open a window of `kind`, or show the one already open. Returns the
 /// instance id.
 pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
+    open_keyed(kind_id, "")
+}
+
+/// Open a window of `kind` for `key` (or show the matching open instance).
+/// Returns the instance id.
+pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
     let host = host();
     let kind = host
         .def
@@ -1981,13 +2070,30 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
     if def.attach_to.is_some() {
         return Ok(String::new());
     }
-    if let Some(existing) = instance_of(kind) {
-        existing.window.present();
+    let effective_key = if def.multi { key } else { "" };
+    if let Some(existing) = instance_of_keyed(kind, effective_key) {
+        existing.hidden_by_deactivate.set(false);
+        existing.window.set_visible(true);
+        if !def.no_activate {
+            existing.window.present();
+        }
         return Ok(existing.id.clone());
     }
     let application = host.application.get().expect("application").clone();
-    // SAFETY: the handle is live while the application runs.
-    let bytes = take(unsafe { bern_ffi::bern_window_opened(host.app(), kind as u32) });
+    let bytes = if effective_key.is_empty() {
+        // SAFETY: the handle is live while the application runs.
+        take(unsafe { bern_ffi::bern_window_opened(host.app(), kind as u32) })
+    } else {
+        // SAFETY: the handle is live while the application runs; key bytes are valid UTF-8.
+        take(unsafe {
+            bern_ffi::bern_window_opened_keyed(
+                host.app(),
+                kind as u32,
+                effective_key.as_ptr(),
+                effective_key.len(),
+            )
+        })
+    };
     let (generation, id, cells) = decode_instance(&bytes)?;
 
     let window = adw::ApplicationWindow::new(&application);
@@ -2053,6 +2159,9 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         window.set_decorated(false);
         window.add_css_class("bern-borderless");
     }
+    if def.no_activate {
+        window.set_focusable(false);
+    }
     if def.dialog {
         // A dialog shows over the primary window and blocks it.
         if let Some(primary) = instance_of(
@@ -2066,6 +2175,11 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
             window.set_modal(true);
             window.set_destroy_with_parent(true);
         }
+    } else if def.utility
+        && def.always_on_top.is_none()
+        && let Some(primary) = primary_window()
+    {
+        window.set_transient_for(Some(&primary.window));
     }
     let toasts = adw::ToastOverlay::new();
     let overlay = gtk::Overlay::new();
@@ -2092,6 +2206,7 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         kind,
         generation,
         id: id.clone(),
+        key: effective_key.to_string(),
         cells,
         scroll_offsets: RefCell::new(HashMap::new()),
         window: window.clone(),
@@ -2123,6 +2238,8 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         target_width: StdCell::new((width > 0).then_some(width)),
         target_height: StdCell::new((height > 0).then_some(height)),
         always_on_top: StdCell::new(None),
+        hide_on_deactivate: StdCell::new(false),
+        hidden_by_deactivate: StdCell::new(false),
         persist_timer: RefCell::new(None),
         size_apply_queued: StdCell::new(false),
         views: RefCell::new(Vec::new()),
@@ -2357,6 +2474,17 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
                 apply_x11_wm_state(&tracked.window, Some(on), skip);
             });
         }
+        if let Some(hide_on_deactivate) = def.hide_on_deactivate {
+            let at = ctx.clone();
+            let tracked = Rc::clone(&win);
+            effect(move || {
+                let on = hide_on_deactivate(&at);
+                tracked.hide_on_deactivate.set(on);
+                if !on && !tracked.closed.get() && tracked.hidden_by_deactivate.replace(false) {
+                    tracked.window.set_visible(true);
+                }
+            });
+        }
         if let Some(dynamic_height) = def.dynamic_height {
             let at = ctx.clone();
             let sized = Rc::clone(&win);
@@ -2546,6 +2674,13 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
         let watched = Rc::downgrade(&win);
         window.connect_notify_local(Some(property), move |_, _| {
             if let Some(win) = watched.upgrade() {
+                if property == "is-active" {
+                    if win.window.is_active() {
+                        restore_hidden_on_deactivate();
+                    } else {
+                        schedule_deactivate_check();
+                    }
+                }
                 if !win.window.is_active() {
                     win.cancel_hold(None);
                 }
@@ -2612,7 +2747,11 @@ pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
             });
         });
     }
-    window.present();
+    if def.no_activate {
+        window.set_visible(true);
+    } else {
+        window.present();
+    }
     win.schedule_report();
     snapshot::watch(&win);
     Ok(id)
@@ -3205,19 +3344,44 @@ pub(crate) fn reopen_primary() {
     }
 }
 
-/// `windows.<kind>.open()` and `activate()` in declarations.
+/// `windows.<kind>.open()` in declarations.
 pub fn open_window(ctx: &Ctx, kind: &str) {
-    if let Err(failure) = open(kind)
+    open_window_keyed(ctx, kind, "");
+}
+
+/// `windows.<kind>.open(key)` in declarations.
+pub fn open_window_keyed(ctx: &Ctx, kind: &str, key: &str) {
+    if let Err(failure) = open_keyed(kind, key)
         && let Some(win) = ctx.window_of()
     {
         win.fail(&failure);
     }
 }
 
-/// `windows.<kind>.close()` in declarations: the close protocol, as from
-/// the title bar.
-pub fn toggle_fullscreen(_ctx: &Ctx, kind: &str) {
-    if let Some(win) = all().into_iter().find(|win| win.kind_id() == kind) {
+/// `windows.<kind>.activate()` in declarations.
+pub fn activate_window(ctx: &Ctx, kind: &str) {
+    activate_window_keyed(ctx, kind, "");
+}
+
+/// `windows.<kind>.activate(key)` in declarations.
+pub fn activate_window_keyed(ctx: &Ctx, kind: &str, key: &str) {
+    if let Some(win) = find_by_kind_and_key(kind, key) {
+        win.hidden_by_deactivate.set(false);
+        win.window.set_visible(true);
+        win.window.present();
+        return;
+    }
+    open_window_keyed(ctx, kind, key);
+}
+
+/// `windows.<kind>.toggle_fullscreen()` in declarations.
+pub fn toggle_fullscreen(ctx: &Ctx, kind: &str) {
+    toggle_fullscreen_keyed(ctx, kind, "");
+}
+
+/// `windows.<kind>.toggle_fullscreen(key)` in declarations.
+pub fn toggle_fullscreen_keyed(_ctx: &Ctx, kind: &str, key: &str) {
+    if let Some(win) = find_by_kind_and_key(kind, key) {
         if win.window.is_fullscreen() {
             win.window.unfullscreen();
         } else {
@@ -3226,9 +3390,15 @@ pub fn toggle_fullscreen(_ctx: &Ctx, kind: &str) {
     }
 }
 
+/// `windows.<kind>.close()` in declarations: the close protocol, as from
+/// the title bar.
 pub fn close_window(ctx: &Ctx, kind: &str) {
-    let found = all().into_iter().find(|win| win.kind_id() == kind);
-    if let Some(win) = found
+    close_window_keyed(ctx, kind, "");
+}
+
+/// `windows.<kind>.close(key)` in declarations.
+pub fn close_window_keyed(ctx: &Ctx, kind: &str, key: &str) {
+    if let Some(win) = find_by_kind_and_key(kind, key)
         && let Err(failure) = request_close(&win)
         && let Some(shown) = ctx.window_of()
     {
@@ -3645,6 +3815,9 @@ mod tests {
             idle_after: None,
             immersive: None,
             idle_enabled: None,
+            has_drag_area: false,
+            hide_on_deactivate: None,
+            multi: false,
         };
 
         let mut def = app();
@@ -3737,5 +3910,65 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn borderless_background_drag_is_disabled_only_when_window_declares_drag_area() {
+        fn empty_render(_: &Parent, _: &Ctx) {}
+
+        let make = |borderless: bool, has_drag_area: bool| crate::WindowDef {
+            id: "tool",
+            title: "title",
+            settings: false,
+            width: None,
+            height: None,
+            min_width: None,
+            min_height: None,
+            max_width: None,
+            max_height: None,
+            resizable: crate::WindowResizable::Both,
+            initial_open: false,
+            sessions: Vec::new(),
+            render: empty_render,
+            close: None,
+            dialog: false,
+            utility: true,
+            overlay: None,
+            unified: false,
+            borderless,
+            always_on_top: None,
+            skip_taskbar: false,
+            backdrop: None,
+            appearance: None,
+            dynamic_height: None,
+            persist_frame: false,
+            hover_leave_delay: None,
+            attach_to: None,
+            attach_edge: None,
+            attach_gap: 0.0,
+            attach_inset: 0.0,
+            pass_through: false,
+            no_activate: false,
+            shown: None,
+            idle_after: None,
+            immersive: None,
+            idle_enabled: None,
+            has_drag_area,
+            hide_on_deactivate: None,
+            multi: false,
+        };
+
+        assert!(should_install_borderless_background_drag(&make(
+            true, false
+        )));
+        assert!(!should_install_borderless_background_drag(&make(
+            true, true
+        )));
+        assert!(!should_install_borderless_background_drag(&make(
+            false, false
+        )));
+        assert!(!should_install_borderless_background_drag(&make(
+            false, true
+        )));
     }
 }

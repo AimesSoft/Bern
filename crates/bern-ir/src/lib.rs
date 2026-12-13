@@ -186,6 +186,7 @@ impl Application {
             &window.idle_enabled,
             &window.landscape,
             &window.always_on_top,
+            &window.hide_on_deactivate,
             &window.backdrop,
             &window.appearance,
             &window.dynamic_height,
@@ -233,6 +234,45 @@ impl Application {
             }
         }
         fields
+    }
+
+    /// Whether this window's content tree (including reachable components)
+    /// contains a `WindowDragArea`.
+    pub fn window_has_drag_area(&self, window_id: &str) -> bool {
+        let Some(window) = self.window(window_id) else {
+            return false;
+        };
+        if window.has_drag_area() {
+            return true;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending = Vec::new();
+        window.content.walk(&mut |node| {
+            if let Node::Component(call) = node {
+                pending.push(call.component.clone());
+            }
+        });
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            if let Some(component) = self.component(&name) {
+                let mut found = false;
+                component.body.walk(&mut |node| match node {
+                    Node::Element(element) if element.kind == "WindowDragArea" => {
+                        found = true;
+                    }
+                    Node::Component(call) => {
+                        pending.push(call.component.clone());
+                    }
+                    _ => {}
+                });
+                if found {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -755,9 +795,15 @@ pub struct WindowDef {
     /// While true, keeps this window floating above regular windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always_on_top: Option<Expr>,
+    /// While true, hides this window when the application or window loses focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_on_deactivate: Option<Expr>,
     /// Hide this window from the taskbar and window switchers.
     #[serde(default, skip_serializing_if = "is_false")]
     pub skip_taskbar: bool,
+    /// Whether this window supports multiple runtime instances keyed by string.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multi: bool,
     /// Dynamic window backdrop (`"default"`/`""`, `"solid"`, `"acrylic"`,
     /// `"material"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -809,6 +855,22 @@ pub struct WindowDef {
     /// in portrait otherwise; elsewhere it follows the device.
     #[serde(default)]
     pub landscape: Option<Expr>,
+}
+
+impl WindowDef {
+    /// Recursively checks whether `self.content` contains a `WindowDragArea`
+    /// element.
+    pub fn has_drag_area(&self) -> bool {
+        let mut found = false;
+        self.content.walk(&mut |node| {
+            if let Node::Element(element) = node
+                && element.kind == "WindowDragArea"
+            {
+                found = true;
+            }
+        });
+        found
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1227,7 +1289,12 @@ pub enum Action {
     /// Engine command by catalog index with positional arguments.
     Engine { command: usize, args: Vec<Expr> },
     /// Generated window session command.
-    Window { op: WindowOp, window: String },
+    Window {
+        op: WindowOp,
+        window: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Expr>,
+    },
     /// Standard media command on an application player; the player id is
     /// the first parameter, `args` the rest.
     Media {
@@ -1637,6 +1704,7 @@ impl Node {
                                 | SessionOp::Add { delta: value },
                             ..
                         } => record(value),
+                        Action::Window { key: Some(key), .. } => record(key),
                         _ => {}
                     }
                 }
@@ -2839,7 +2907,9 @@ mod tests {
         assert_eq!(legacy.max_width, None);
         assert_eq!(legacy.max_height, None);
         assert_eq!(legacy.always_on_top, None);
+        assert_eq!(legacy.hide_on_deactivate, None);
         assert!(!legacy.skip_taskbar);
+        assert!(!legacy.multi);
         assert_eq!(legacy.backdrop, None);
         assert_eq!(legacy.appearance, None);
         assert_eq!(legacy.dynamic_height, None);
@@ -2864,7 +2934,14 @@ mod tests {
             },
             ty: Type::Bool,
         });
+        modern.hide_on_deactivate = Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Bool(true),
+            },
+            ty: Type::Bool,
+        });
         modern.skip_taskbar = true;
+        modern.multi = true;
         modern.backdrop = Some(Expr {
             kind: ExprKind::Literal {
                 value: Value::Text("acrylic".into()),
@@ -2903,5 +2980,61 @@ mod tests {
         let encoded = serde_json::to_string(&modern).expect("serialize modern WindowDef");
         let decoded: WindowDef = serde_json::from_str(&encoded).expect("deserialize modern");
         assert_eq!(decoded, modern);
+    }
+
+    #[test]
+    fn action_window_serde_compat_and_drag_area_detection() {
+        let legacy_action: Action =
+            serde_json::from_str(r#"{ "kind": "window", "op": "open", "window": "settings" }"#)
+                .expect("legacy Action::Window without key");
+        assert_eq!(
+            legacy_action,
+            Action::Window {
+                op: WindowOp::Open,
+                window: "settings".into(),
+                key: None,
+            }
+        );
+
+        let keyed_action = Action::Window {
+            op: WindowOp::Open,
+            window: "panel".into(),
+            key: Some(Expr {
+                kind: ExprKind::Binding {
+                    binding: Binding::Window {
+                        field: "key".into(),
+                    },
+                },
+                ty: Type::Text,
+            }),
+        };
+        let encoded = serde_json::to_string(&keyed_action).expect("serialize keyed Action::Window");
+        let decoded: Action =
+            serde_json::from_str(&encoded).expect("deserialize keyed Action::Window");
+        assert_eq!(decoded, keyed_action);
+
+        let mut win: WindowDef = serde_json::from_str(
+            r#"{
+                "id": "tool",
+                "title": { "key": "win.tool", "translations": { "en": "Tool" } },
+                "initial": "closed",
+                "presentation": "auto",
+                "role": "utility",
+                "width": 320.0,
+                "height": 200.0,
+                "min_width": null,
+                "min_height": null,
+                "content": { "node": "element", "kind": "Spacer", "path": "0", "props": {}, "children": [], "action": null, "source": { "file": "", "line": 0, "column": 0 } },
+                "sessions": [],
+                "close": null
+            }"#,
+        )
+        .unwrap();
+        assert!(!win.has_drag_area());
+        win.content = element(
+            "Column",
+            vec![element("WindowDragArea", vec![element("Text", vec![])])],
+        );
+        assert!(win.has_drag_area());
     }
 }

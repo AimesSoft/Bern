@@ -56,6 +56,7 @@ BernBuffer bern_app_engine_id(BernApp *app);
 BernBuffer bern_app_channel(BernApp *app);
 void bern_app_dispatch(BernApp *app, uint32_t command, const uint8_t *params, size_t len, uint64_t token);
 BernBuffer bern_window_opened(BernApp *app, uint32_t kind);
+BernBuffer bern_window_opened_keyed(BernApp *app, uint32_t kind, const uint8_t *key_ptr, size_t key_len);
 void bern_window_closed(BernApp *app, uint32_t kind, uint64_t generation);
 // Presentation facts of a window instance; see `bern_window_facts` in bern-ffi.
 uint64_t bern_window_facts(BernApp *app, uint32_t kind, uint64_t generation, uint8_t source, uint8_t visibility, uint8_t size, double x, double y, double width, double height, uint8_t focused, uint32_t actions);

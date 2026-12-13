@@ -261,7 +261,7 @@ impl<'a> Generator<'a> {
             }
             // No foldable runs this target.
             Binding::Window { field } if field == "fold" => literal(&Value::Float(0.0)),
-            // `window.idle` and the window's size, `window.compact` …
+            // `window.idle`, `window.key` and the window's size, `window.compact` …
             Binding::Window { field } => format!("c.WindowFlag({})", string(field)),
             Binding::Player { player, field } => {
                 format!("c.Player({}, {})", string(player), string(field))
@@ -436,15 +436,33 @@ impl<'a> Generator<'a> {
             Action::Engine { command, args } => {
                 format!("Dispatch(c, {command}, {})", self.values(args))
             }
-            Action::Window { op, window } => match op {
-                WindowOp::Open | WindowOp::Activate => {
-                    format!("WindowOps::Open(c, {})", string(window))
+            Action::Window { op, window, key } => {
+                let target = string(window);
+                match key {
+                    None => match op {
+                        WindowOp::Open | WindowOp::Activate => {
+                            format!("WindowOps::Open(c, {target})")
+                        }
+                        WindowOp::ToggleFullscreen => {
+                            format!("WindowOps::ToggleFullscreen(c, {target})")
+                        }
+                        WindowOp::Close => format!("WindowOps::Close(c, {target})"),
+                    },
+                    Some(key_expr) => {
+                        let key_arg = format!("R::AsText({})", self.expr(key_expr));
+                        match op {
+                            WindowOp::Open => format!("WindowOps::Open(c, {target}, {key_arg})"),
+                            WindowOp::Activate => {
+                                format!("WindowOps::Activate(c, {target}, {key_arg})")
+                            }
+                            WindowOp::ToggleFullscreen => {
+                                format!("WindowOps::ToggleFullscreen(c, {target}, {key_arg})")
+                            }
+                            WindowOp::Close => format!("WindowOps::Close(c, {target}, {key_arg})"),
+                        }
+                    }
                 }
-                WindowOp::ToggleFullscreen => {
-                    format!("WindowOps::ToggleFullscreen(c, {})", string(window))
-                }
-                WindowOp::Close => format!("WindowOps::Close(c, {})", string(window)),
-            },
+            }
             Action::Media { player, op, args } => {
                 let values: Vec<_> = args.iter().map(|arg| self.expr(arg)).collect();
                 let player = string(player);

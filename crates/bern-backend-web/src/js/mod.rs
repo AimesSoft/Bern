@@ -470,11 +470,17 @@ impl<'a> Generator<'a> {
                         .as_ref()
                         .map(|e| format!("(ctx) => ({})", self.expr(e)))
                         .unwrap_or_else(|| "null".into());
+                    let hide_on_deactivate = window
+                        .hide_on_deactivate
+                        .as_ref()
+                        .map(|e| format!("(ctx) => ({})", self.expr(e)))
+                        .unwrap_or_else(|| "null".into());
                     format!(
-                        "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, resizable: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape} }}",
+                        "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, resizable: {}, multi: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape}, hideOnDeactivate: {hide_on_deactivate} }}",
                         string(&window.id),
                         string(&window.title.key),
                         !settings && window.resizable != WindowResizable::None,
+                        window.multi,
                         optional(window.width),
                         optional(window.height),
                         optional(window.min_width),
@@ -769,11 +775,17 @@ impl<'a> Generator<'a> {
                     .unwrap_or_else(|| "null".into());
                 let idle_enabled = window.idle_enabled.as_ref().map(|e| format!("(ctx) => ({})", self.expr(e))).unwrap_or_else(|| "null".into());
                 let landscape = window.landscape.as_ref().map(|e| format!("(ctx) => ({})", self.expr(e))).unwrap_or_else(|| "null".into());
+                let hide_on_deactivate = window
+                    .hide_on_deactivate
+                    .as_ref()
+                    .map(|e| format!("(ctx) => ({})", self.expr(e)))
+                    .unwrap_or_else(|| "null".into());
                 format!(
-                    "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, resizable: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape} }}",
+                    "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, resizable: {}, multi: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape}, hideOnDeactivate: {hide_on_deactivate} }}",
                     string(&window.id),
                     string(&window.title.key),
                     !settings && window.resizable != WindowResizable::None,
+                    window.multi,
                     optional(window.width),
                     optional(window.height),
                     optional(window.min_width),

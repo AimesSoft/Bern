@@ -406,6 +406,43 @@ pub(crate) struct Lights {
     pub(crate) width: f32,
 }
 
+/// Start a native window drag for the current primary mouse-down event.
+pub(crate) fn start_window_drag(window: &gpui::Window) {
+    #[cfg(target_os = "macos")]
+    mac::start_window_drag(window);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
+/// Apply platform-native `hidesOnDeactivate` when supported (macOS `NSWindow`).
+/// Returns `true` if the platform manages hiding and restoring on application
+/// deactivation itself.
+#[allow(unused_variables)]
+pub(crate) fn set_hides_on_deactivate(window: &gpui::Window, hide: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::set_hides_on_deactivate(window, hide)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// Hide or show a window without destroying it or stealing keyboard focus
+/// (Windows `ShowWindow` with `SW_HIDE` / `SW_SHOWNOACTIVATE`).
+#[allow(unused_variables)]
+pub(crate) fn set_window_visible_no_activate(window: &gpui::Window, visible: bool) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows_os::set_window_visible_no_activate(window, visible)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 /// The window buttons of `window` where they are now.
 #[cfg(target_os = "macos")]
 pub(crate) fn lights(window: &gpui::Window) -> Option<Lights> {
@@ -833,6 +870,27 @@ mod mac {
         }
     }
 
+    pub(super) fn start_window_drag(window: &gpui::Window) {
+        let Some(ns_window) = ns_window(window) else {
+            return;
+        };
+        let Some(main) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(main);
+        if let Some(event) = app.currentEvent() {
+            ns_window.performWindowDragWithEvent(&event);
+        }
+    }
+
+    pub(super) fn set_hides_on_deactivate(window: &gpui::Window, hide: bool) -> bool {
+        let Some(ns_window) = ns_window(window) else {
+            return false;
+        };
+        ns_window.setHidesOnDeactivate(hide);
+        true
+    }
+
     pub(super) fn lights(window: &gpui::Window) -> Option<super::Lights> {
         let window = ns_window(window)?;
         let close = window.standardWindowButton(NSWindowButton::CloseButton)?;
@@ -869,9 +927,9 @@ mod windows_os {
     use win32::Win32::UI::HiDpi::GetDpiForWindow;
     use win32::Win32::UI::WindowsAndMessaging::{
         CreateIconIndirect, DestroyIcon, GetForegroundWindow, GetWindowRect, HICON, ICON_BIG,
-        ICON_SMALL, ICONINFO, IsIconic, IsWindowVisible, IsZoomed, PW_RENDERFULLCONTENT,
-        SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SendMessageW, SetWindowPos, ShowWindow, WM_SETICON,
+        ICON_SMALL, ICONINFO, IsIconic, IsWindowVisible, IsZoomed, PW_RENDERFULLCONTENT, SW_HIDE,
+        SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SendMessageW, SetWindowPos, ShowWindow, WM_SETICON,
     };
 
     thread_local! {
@@ -1187,6 +1245,17 @@ mod windows_os {
             });
             apply_hwnd_icon(hwnd);
         }
+    }
+
+    pub(super) fn set_window_visible_no_activate(window: &gpui::Window, visible: bool) -> bool {
+        let Some(hwnd) = hwnd(window) else {
+            return false;
+        };
+        // SAFETY: valid live HWND.
+        unsafe {
+            let _ = ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+        true
     }
 }
 

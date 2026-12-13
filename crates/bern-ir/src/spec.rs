@@ -663,7 +663,9 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                     PropKind::Keyword(&["standard", "unified", "borderless"]),
                 ),
                 opt("always_on_top", PropKind::Bool),
+                opt("hide_on_deactivate", PropKind::Bool),
                 opt("skip_taskbar", PropKind::Flag),
+                opt("multi", PropKind::Flag),
                 opt("backdrop", PropKind::TextValue),
                 opt("appearance", PropKind::TextValue),
                 opt("persist_frame", PropKind::Flag),
@@ -689,6 +691,12 @@ pub const COMPONENTS: &[ComponentSpec] = &[
         &[],
         Children::One,
         "An editing region around one content view: while a text field inside is editing, the first pointer press outside ends editing without submitting or clearing and consumes the entire press; controls inside and subsequent outside presses work normally",
+    ),
+    spec(
+        "WindowDragArea",
+        &[],
+        Children::One,
+        "Marks a region within a borderless or custom-titlebar window that drags the window without blocking clicks on interactive controls inside it; when a window tree contains a `WindowDragArea`, desktop backends restrict window dragging to drag areas instead of making the entire window background draggable",
     ),
     spec(
         "Column",

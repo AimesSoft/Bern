@@ -2398,3 +2398,175 @@ ui = "gpui"
     assert!(code.contains("restore_key: Some("), "{code}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn floating_tool_window_drag_area_hide_on_deactivate_and_multi_generate_for_gpui() {
+    let protocol = r#"
+#[bern::protocol(namespace = "tool", version = 1)]
+pub mod tool {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub auto_hide: bool,
+        #[content]
+        pub active_key: String,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn noop(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use tool_protocol::tool;
+
+#[component]
+pub fn app(app: tool::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open) {
+                Column {
+                    Button(id: open_tool, label: tr! { "en" => "Open" }) => windows.tool.open(app.active_key)
+                    Button(id: focus_tool, label: tr! { "en" => "Focus" }) => windows.tool.activate("inspector")
+                    Button(id: fs_tool, label: tr! { "en" => "Full" }) => windows.tool.toggle_fullscreen("inspector")
+                    Button(id: focus_main, label: tr! { "en" => "Main" }) => windows.main.activate()
+                }
+            }
+            Window(
+                id: tool,
+                title: tr! { "en" => "Tool" },
+                initial: closed,
+                chrome: borderless,
+                role: utility,
+                no_activate: true,
+                hide_on_deactivate: app.auto_hide,
+                multi: true
+            ) {
+                tool_view(windows: windows)
+            }
+        }
+    }
+}
+
+#[component]
+pub fn tool_view(windows: AppWindows) -> impl View {
+    ui! {
+        WindowDragArea {
+            Row {
+                Text(content: window.key)
+                Button(id: close_self, label: tr! { "en" => "Close" }) => windows.tool.close(window.key)
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!("bern-gpui-multi-drag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("tool-protocol", protocol),
+        ("tool-ui", ui),
+        ("tool-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "tool"
+bundle_id = "dev.bern.tool"
+version = "0.1.0"
+name = { "en" = "Tool" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "tool-protocol"
+source = "tool-protocol/src/lib.rs"
+
+[engine]
+package = "tool-core"
+type = "tool_core::Engine"
+
+[ui]
+package = "tool-ui"
+sources = ["tool-ui/src/lib.rs"]
+root = "app"
+
+[targets.macos]
+platform = "macos"
+ui = "gpui"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["macos"]);
+    let target = config.targets[0].clone();
+    let problems = Gpui::MACOS.check(&styled, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let files = Gpui::MACOS
+        .generate(
+            &styled,
+            &BuildContext {
+                project_dir: config.dir.clone(),
+                workspace_dir: root.clone(),
+                output_dir: dir.join("out"),
+                target,
+                protocol_package: config.protocol_package.name.clone(),
+                protocol_path: config.protocol_package.dir.clone(),
+                protocol_module: compiled.protocol_module.clone(),
+                engine_package: config.engine_package.name.clone(),
+                engine_path: config.engine_package.dir.clone(),
+                engine_type: config.engine_type.clone(),
+                modules: Vec::new(),
+                framework: Framework::Path(root.join("crates")),
+                release: false,
+            },
+        )
+        .unwrap();
+    let code = files
+        .iter()
+        .find(|f| f.path.ends_with("ui.rs"))
+        .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+        .unwrap();
+    for expected in [
+        "b::window_drag_area(c,",
+        "c.window(\"key\")",
+        "b::window_command_keyed(c, b::WindowOp::Open, \"tool\", rt::plain(&c.engine(1)))",
+        "b::window_command_keyed(c, b::WindowOp::Open, \"tool\", rt::plain(&bern_ffi::protocol::Value::Text(\"inspector\".into())))",
+        "b::window_command_keyed(c, b::WindowOp::ToggleFullscreen, \"tool\", rt::plain(&bern_ffi::protocol::Value::Text(\"inspector\".into())))",
+        "b::window_command(c, b::WindowOp::Open, \"main\")",
+        "b::window_command_keyed(c, b::WindowOp::Close, \"tool\", rt::plain(&c.window(\"key\")))",
+        "pub(crate) fn window_tool_hide_on_deactivate(c: &b::Ctx) -> bool",
+        "has_drag_area: true, hide_on_deactivate: Some(window_tool_hide_on_deactivate), no_activate: true, multi: true",
+        "has_drag_area: false, hide_on_deactivate: None, no_activate: false, multi: false",
+    ] {
+        assert!(
+            code.contains(expected),
+            "GPUI floating tool / multi-window generation lacks `{expected}`:\n{code}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

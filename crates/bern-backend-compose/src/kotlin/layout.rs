@@ -74,7 +74,7 @@ impl Generator<'_> {
             "ScrollView" => element.keyword("axis") != Some("horizontal"),
             "Table" | "SplitPane" | "PreviewList" | "List" => true,
             "Stack" | "Column" | "Row" | "Drop" | "Adaptive" | "Layout" | "Refreshable"
-            | "Query" | "FocusRegion" | "Navigation" | "ForEach" => {
+            | "Query" | "FocusRegion" | "WindowDragArea" | "Navigation" | "ForEach" => {
                 self.fills_height(&element.children, seen)
             }
             _ => false,

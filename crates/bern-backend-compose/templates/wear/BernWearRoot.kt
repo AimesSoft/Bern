@@ -128,9 +128,9 @@ fun BernTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun BernVirtualHost(window: @Composable (String) -> Unit) {
+fun BernVirtualHost(window: @Composable (String, String) -> Unit) {
     AppScaffold(timeText = { TimeText() }, modifier = Modifier.semantics { testTagsAsResourceId = true }) {
-        if (BernHost.primaryOpen) window(BernHost.primary) else {
+        if (BernHost.primaryOpen) window(BernHost.primary, "") else {
             BernLazyList {
                 item {
                     val title = BernHost.kinds.firstOrNull { it.id == BernHost.primary }?.let { BernText.string(it.title) } ?: ""
@@ -140,11 +140,13 @@ fun BernVirtualHost(window: @Composable (String) -> Unit) {
                 }
             }
         }
-        for (kind in BernHost.sheets) {
-            androidx.compose.runtime.key(kind) {
+        for (slot in BernHost.sheets) {
+            val kind = BernHost.slotKind(slot)
+            val instanceKey = BernHost.slotKey(slot)
+            androidx.compose.runtime.key(slot) {
                 // A window may veto closing or pop an inner route. Unlike a
                 // dismissible Dialog, its SwipeToDismissBox can remain mounted.
-                Box(Modifier.fillMaxSize()) { window(kind) }
+                Box(Modifier.fillMaxSize()) { window(kind, instanceKey) }
             }
         }
     }
@@ -162,7 +164,7 @@ fun BernWindowRoot(
 ) {
     // Watches keep the device's orientation; this property is not applicable,
     // as on a TV. Never crash when a shared declaration requests landscape.
-    val onTop = (BernHost.sheets.lastOrNull() ?: BernHost.primary) == context.kindID
+    val onTop = (BernHost.sheets.lastOrNull() ?: BernHost.primary) == context.slot
     var input by remember { mutableLongStateOf(0L) }
     if (idleAfter != null) LaunchedEffect(input, BernShortcuts.keys, idleEnabled) {
         context.idle = false
@@ -211,7 +213,7 @@ fun BernWindowRoot(
             localeList = androidx.compose.ui.text.intl.LocaleList(BernLanguage.current),
         )) {
         val back = context.chrome.lastOrNull { it.back != null }?.back
-        val goBack = { if (back != null) back() else BernHost.close(context.kindID) }
+        val goBack = { if (back != null) back() else BernHost.close(context.kindID, context.key) }
         BackHandler(enabled = onTop && context.pendingClose == null) { goBack() }
         SwipeToDismissBox(onDismissed = goBack,
             userSwipeEnabled = onTop && context.pendingClose == null,

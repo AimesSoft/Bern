@@ -3943,3 +3943,106 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: StreamDraf
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn window_drag_area_multi_instance_and_window_key_generate_for_compose_and_wear() {
+    let dir = std::env::temp_dir().join("bern-compose-multi-window-drag-area");
+    let ui = r#"
+use bern::prelude::*;
+
+#[session]
+pub struct PanelDraft {
+    pub auto_hide: bool,
+    pub active_key: String,
+}
+
+#[component]
+pub fn app(
+    app: stage::Client,
+    windows: AppWindows,
+    #[session] draft: PanelDraft,
+) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open) {
+                Column(gap: 8) {
+                    Button(id: open_keyed, label: tr! { "en" => "Open" }) => windows.tool.open(draft.active_key)
+                    Button(id: activate_keyed, label: tr! { "en" => "Activate" }) => windows.tool.activate("inspector")
+                    Button(id: activate_main, label: tr! { "en" => "Main" }) => windows.main.activate()
+                }
+            }
+            Window(
+                id: tool,
+                title: tr! { "en" => "Tool" },
+                initial: closed,
+                role: utility,
+                chrome: borderless,
+                hide_on_deactivate: draft.auto_hide,
+                multi: true
+            ) {
+                WindowDragArea {
+                    Row(gap: 6) {
+                        Text(content: window.key)
+                        Switch(id: auto_hide, label: tr! { "en" => "Auto hide" }, value: draft.auto_hide)
+                        Button(id: close_self, label: tr! { "en" => "Close" }) => windows.tool.close(window.key)
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project(&dir, ui);
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["android"]);
+    for watch in [false, true] {
+        let kotlin = bern_backend_compose::Generator::new(&styled)
+            .with_watch(watch)
+            .generate("dev.bern.stage", 0);
+        for expected in [
+            "BernWindowDragArea {",
+            "fun BernWindow0() {",
+            "fun BernWindow1(windowKey: String = \"\") {",
+            "BernWindowContext(1, \"tool\", false, listOf(App_PanelDraft()), key = windowKey)",
+            "BernWindowKind(\"tool\", \"app.0.1.title\", false, isUtility = true, overlay = null, multi = true)",
+            "\"main\" -> BernWindow0()",
+            "\"tool\" -> BernWindow1(windowKey)",
+            "BernText.text(bernWindow.key)",
+            "BernHost.open(\"tool\", session_PanelDraft.activeKey)",
+            "BernHost.activate(\"tool\", \"inspector\")",
+            "BernHost.activate(\"main\")",
+            "BernHost.close(\"tool\", bernWindow.key)",
+        ] {
+            assert!(
+                kotlin.contains(expected),
+                "Compose (watch={watch}) missing `{expected}`:\n{kotlin}"
+            );
+        }
+    }
+
+    let runtime = include_str!("../templates/BernRuntime.kt");
+    for expected in [
+        "external fun windowOpenedKeyed(handle: Long, kind: Int, key: ByteArray): ByteArray",
+        "val key: String = \"\",",
+        "BernNative.windowOpenedKeyed(handle, context.kind, context.key.toByteArray(Charsets.UTF_8))",
+        "fun open(kindID: String, key: String = \"\")",
+        "fun activate(kindID: String, key: String = \"\")",
+        "fun close(kindID: String, key: String = \"\")",
+        "optionalTrailingKey(reader)",
+    ] {
+        assert!(
+            runtime.contains(expected),
+            "BernRuntime.kt missing `{expected}`"
+        );
+    }
+    let views = include_str!("../templates/BernViews.kt");
+    assert!(views.contains("fun BernWindowDragArea(content: @Composable () -> Unit)"));
+    let wear_root = include_str!("../templates/wear/BernWearRoot.kt");
+    assert!(
+        wear_root.contains("fun BernVirtualHost(window: @Composable (String, String) -> Unit)")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

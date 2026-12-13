@@ -54,8 +54,8 @@ enum Event {
     Redraw,
     /// The network changed: what it refused may come now.
     PicturesChanged,
-    /// A window command of an action.
-    Window(WindowOp, &'static str),
+    /// A window command of an action, with an optional multi-instance key.
+    Window(WindowOp, &'static str, Option<String>),
     /// Force-close a window instance after an async save completed.
     ForceClose(String),
     /// Files or URLs handed to the application by the system ("Open With").
@@ -79,7 +79,12 @@ pub enum WindowOp {
 
 /// Run a window command once the current event is handled.
 pub fn window_command(_c: &Ctx, op: WindowOp, window: &'static str) {
-    send(Event::Window(op, window));
+    send(Event::Window(op, window, None));
+}
+
+/// Run a keyed window command once the current event is handled.
+pub fn window_command_keyed(_c: &Ctx, op: WindowOp, window: &'static str, key: String) {
+    send(Event::Window(op, window, Some(key)));
 }
 
 pub(crate) fn window_command_close_id(window_id: String) {
@@ -754,7 +759,9 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
                         crate::pictures::forget_refused(cx);
                         windows::changed(cx);
                     }
-                    Event::Window(op, window) => windows::command(cx, op, window),
+                    Event::Window(op, window, key) => {
+                        windows::command(cx, op, window, key.as_deref())
+                    }
                     Event::ForceClose(id) => windows::force_close_id(&id, cx),
                     Event::OpenUrls(urls) => open_urls(urls, cx),
                     Event::StatusAction(id) => crate::status::invoke_action(id, cx),

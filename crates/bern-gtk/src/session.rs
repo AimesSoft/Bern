@@ -99,6 +99,17 @@ fn malformed(error: crate::protocol::CodecError) -> Failure {
     Failure::new("invalid_request", error.0)
 }
 
+fn optional_key(reader: &mut Reader<'_>) -> Result<Option<String>, Failure> {
+    if reader.is_finished() {
+        return Ok(None);
+    }
+    if reader.u8().map_err(malformed)? != 0 {
+        Ok(Some(reader.text().map_err(malformed)?))
+    } else {
+        Ok(None)
+    }
+}
+
 fn inspect() -> Value {
     let rows = controls::entries()
         .into_iter()
@@ -259,16 +270,27 @@ fn run(request: u64, index: u32, reader: &mut Reader<'_>) -> Result<(), Failure>
         }
         8 => {
             let kind = reader.text().map_err(malformed)?;
-            let id = windows::open(&kind)?;
+            let key = optional_key(reader)?;
+            let id = windows::open_keyed(&kind, key.as_deref().unwrap_or(""))?;
             ok(Value::Text(id));
         }
         9 => {
-            let win = windows::named(&reader.text().map_err(malformed)?)?;
+            let target = reader.text().map_err(malformed)?;
+            let win = match optional_key(reader)? {
+                Some(key) if !key.is_empty() => windows::named_keyed(&target, &key)?,
+                _ => windows::named(&target)?,
+            };
             let result = windows::request_close(&win)?;
             ok(result.to_value());
         }
         10 => {
-            let win = windows::named(&reader.text().map_err(malformed)?)?;
+            let target = reader.text().map_err(malformed)?;
+            let win = match optional_key(reader)? {
+                Some(key) if !key.is_empty() => windows::named_keyed(&target, &key)?,
+                _ => windows::named(&target)?,
+            };
+            win.hidden_by_deactivate.set(false);
+            win.window.set_visible(true);
             win.window.present();
             ok(Value::Unit);
         }
@@ -474,6 +496,26 @@ mod tests {
                     Value::some(plain("disabled")),
                 ]),
             ])
+        );
+    }
+
+    #[test]
+    fn optional_key_decodes_absent_none_and_some_payloads() {
+        let mut absent = Reader::new(&[]);
+        assert_eq!(optional_key(&mut absent).unwrap(), None);
+
+        let mut none_writer = Writer::new();
+        none_writer.u8(0);
+        let mut none_reader = Reader::new(&none_writer.bytes);
+        assert_eq!(optional_key(&mut none_reader).unwrap(), None);
+
+        let mut some_writer = Writer::new();
+        some_writer.u8(1);
+        some_writer.text("inspector");
+        let mut some_reader = Reader::new(&some_writer.bytes);
+        assert_eq!(
+            optional_key(&mut some_reader).unwrap(),
+            Some("inspector".to_string())
         );
     }
 }

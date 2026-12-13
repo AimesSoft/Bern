@@ -61,10 +61,16 @@ struct WindowDef {
     /// `chrome: unified`: in WinUI 3 the page header stands in the title bar.
     bool unified = false;
     /// `chrome: borderless`: no system title bar or window buttons, with
-    /// non-interactive background dragging.
+    /// non-interactive background dragging unless `hasDragArea` is set.
     bool borderless = false;
+    /// Explicit `WindowDragArea` declared inside this window.
+    bool hasDragArea = false;
     /// `always_on_top`: keeps the window floating above regular windows.
     Get alwaysOnTop;
+    /// `hide_on_deactivate`: hide this window while the application is inactive.
+    std::function<bool(Ctx const&)> hideOnDeactivate;
+    /// `multi: true`: allow multiple simultaneous instances keyed by `window.key`.
+    bool multi = false;
     /// `skip_taskbar`: hide from taskbar and window switchers.
     bool skipTaskbar = false;
     /// `backdrop`: `"default"`/`""`, `"solid"`, `"acrylic"`, `"material"`.
@@ -1638,6 +1644,7 @@ struct Win {
     int kind = 0;
     uint64_t generation = 0;
     std::string id;
+    std::string key;
     std::unordered_map<int, std::vector<Cell<Value>>> cells;
     /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`.
     std::unordered_map<std::string, double> scrollOffsets;
@@ -1733,9 +1740,12 @@ struct Win {
 #if BERN_WINUI
     media::SystemBackdrop backdropHandle{nullptr};
     std::function<void(bool)> setBackdropDark;
+    bool shownOnce = false;
     bool attachedShownOnce = false;
 #endif
     bool alwaysOnTopActive = false;
+    bool hideOnDeactivateActive = false;
+    bool hiddenByDeactivate = false;
     /// Locked/dynamic height in DIPs (used for horizontal-only resize and `dynamic_height`).
     double targetHeightDip = 0.0;
     /// Attached floating strip relationship (never counted in `WindowManager::all`).
@@ -1884,6 +1894,7 @@ struct Win {
 
 inline Value Ctx::Session(int session, int field) const { return win->CellOf(Field{session, field}).Get(); }
 inline Value Ctx::WindowFlag(std::string_view name) const {
+    if (name == "key") return Value::Text(win ? win->key : std::string());
     if (!win) return Value::Bool(false);
     if (name == "fullscreen") return Value::Bool(win->fullscreen.Get());
     if (name == "touch") return Value::Bool(win->touch.Get());
@@ -1943,9 +1954,10 @@ inline void Dispatch(Ctx const& ctx, int command, Values const& args, Done done 
 }
 
 namespace WindowOps {
-void ToggleFullscreen(Ctx const& ctx, std::string const& kind);
-void Open(Ctx const& ctx, std::string const& kind);
-void Close(Ctx const& ctx, std::string const& kind);
+void ToggleFullscreen(Ctx const& ctx, std::string const& kind, std::string const& key = {});
+void Open(Ctx const& ctx, std::string const& kind, std::string const& key = {});
+void Activate(Ctx const& ctx, std::string const& kind, std::string const& key = {});
+void Close(Ctx const& ctx, std::string const& kind, std::string const& key = {});
 }
 
 namespace MediaOps {
@@ -1972,13 +1984,12 @@ namespace B {
 inline controls::Grid Header(std::shared_ptr<Page> page, TextFn fallback, bool showTitle);
 }
 
+namespace WindowManager {
+inline void WireDragArea(Win* win, xaml::UIElement const& surface);
 #if BERN_WINUI
-namespace WindowManager {
 inline void QueueTitleBarPassthrough(Win* win);
-}
 #else
-namespace WindowManager {
 inline void QueueDragBarSync(Win* win);
 inline void QueueModalPopupBoundsSync(Win* win);
-}
 #endif
+}

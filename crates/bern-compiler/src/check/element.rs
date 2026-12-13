@@ -369,6 +369,7 @@ impl Checker<'_> {
                     | ir::SessionOp::Add { delta: value },
                 ..
             }) => reads_row(value),
+            Some(ir::Action::Window { key: Some(key), .. }) => reads_row(key),
             _ => false,
         };
         let mut misplaced = None;

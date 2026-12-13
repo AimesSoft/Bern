@@ -50,7 +50,9 @@ pub struct SessionSpec {
 pub struct WindowInstance {
     pub kind: usize,
     pub generation: u64,
-    /// External identity, `<kind id>#<generation>`.
+    /// Optional instance key (`""` for single-instance windows).
+    pub key: String,
+    /// External identity: `<kind id>#<generation>`, or `<kind id>@<key>#<generation>` when keyed.
     pub id: String,
     /// Draft values per session of the window, in [`WindowKind::sessions`] order.
     pub drafts: Vec<Vec<Value>>,
@@ -130,8 +132,8 @@ pub enum DecisionStep {
 
 #[derive(Debug)]
 struct WindowState {
+    key: String,
     generation: u64,
-    open: bool,
     drafts: Vec<Vec<Value>>,
     /// Incremented by every accepted draft write of this instance.
     revision: u64,
@@ -142,14 +144,29 @@ struct WindowState {
     fact_source: Option<FactSource>,
 }
 
+#[derive(Debug, Default)]
+struct KindInstances {
+    next_generation: u64,
+    /// Currently open instances of this kind (single-instance uses `key == ""`).
+    open: Vec<WindowState>,
+}
+
 /// Window instances and drafts of one UI session.
 #[derive(Debug)]
 pub struct UiSession {
     session_id: String,
     spec: Arc<SessionSpec>,
-    windows: Vec<WindowState>,
+    windows: Vec<KindInstances>,
     revision: u64,
     confirmations: u64,
+}
+
+fn instance_id(kind_id: &str, key: &str, generation: u64) -> String {
+    if key.is_empty() {
+        format!("{kind_id}#{generation}")
+    } else {
+        format!("{kind_id}@{key}#{generation}")
+    }
 }
 
 fn stale() -> CommandError {
@@ -168,16 +185,7 @@ impl UiSession {
         let windows = spec
             .windows
             .iter()
-            .map(|_| WindowState {
-                generation: 0,
-                open: false,
-                drafts: Vec::new(),
-                revision: 0,
-                pending: None,
-                facts: None,
-                fact_version: 0,
-                fact_source: None,
-            })
+            .map(|_| KindInstances::default())
             .collect();
         Self {
             session_id: session_id.into(),
@@ -215,37 +223,88 @@ impl UiSession {
             .collect()
     }
 
-    fn instance(&self, kind: usize) -> WindowInstance {
-        let state = &self.windows[kind];
+    fn instance_from(&self, kind: usize, state: &WindowState) -> WindowInstance {
         WindowInstance {
             kind,
             generation: state.generation,
-            id: format!("{}#{}", self.spec.windows[kind].id, state.generation),
+            key: state.key.clone(),
+            id: instance_id(&self.spec.windows[kind].id, &state.key, state.generation),
             drafts: state.drafts.clone(),
         }
+    }
+
+    fn info_from(&self, kind: usize, state: &WindowState) -> WindowInfo {
+        let lifecycle = if state.pending.is_some() {
+            Lifecycle::Closing
+        } else if state.facts.is_none() {
+            Lifecycle::Opening
+        } else {
+            Lifecycle::Open
+        };
+        WindowInfo {
+            window: instance_id(&self.spec.windows[kind].id, &state.key, state.generation),
+            kind: self.spec.windows[kind].id.clone(),
+            presentation: self.spec.windows[kind].presentation,
+            lifecycle,
+            facts: state.facts.clone(),
+            version: state.fact_version,
+            changed_by: state.fact_source,
+        }
+    }
+
+    fn primary_open(&self, kind: usize) -> Option<&WindowState> {
+        let bucket = self.windows.get(kind)?;
+        bucket
+            .open
+            .iter()
+            .find(|state| state.key.is_empty())
+            .or_else(|| bucket.open.first())
     }
 
     /// The adapter observed that a window of `kind` is shown. Reporting an
     /// already open window returns the same instance; a reopened window
     /// starts a new generation with fresh drafts.
     pub fn window_opened(&mut self, kind: usize) -> Result<WindowInstance, CommandError> {
+        self.window_opened_keyed(kind, "")
+    }
+
+    /// The adapter observed that a keyed window instance `(kind, key)` is
+    /// shown. An empty `key` represents a single-instance window. Reporting an
+    /// already open `(kind, key)` returns the same instance; reopening after
+    /// closing allocates a new generation with fresh drafts.
+    pub fn window_opened_keyed(
+        &mut self,
+        kind: usize,
+        key: impl Into<String>,
+    ) -> Result<WindowInstance, CommandError> {
         if kind >= self.windows.len() {
             return Err(CommandError::new("target_not_found", "unknown window kind"));
         }
-        if !self.windows[kind].open {
-            let drafts = self.initial_drafts(kind);
-            let state = &mut self.windows[kind];
-            state.generation += 1;
-            state.open = true;
-            state.drafts = drafts;
-            state.revision = 0;
-            state.pending = None;
-            state.facts = None;
-            state.fact_version = 0;
-            state.fact_source = None;
-            self.revision += 1;
+        let key = key.into();
+        if let Some(existing) = self.windows[kind]
+            .open
+            .iter()
+            .find(|state| state.key == key)
+        {
+            return Ok(self.instance_from(kind, existing));
         }
-        Ok(self.instance(kind))
+        let drafts = self.initial_drafts(kind);
+        let bucket = &mut self.windows[kind];
+        bucket.next_generation += 1;
+        let generation = bucket.next_generation;
+        bucket.open.push(WindowState {
+            key,
+            generation,
+            drafts,
+            revision: 0,
+            pending: None,
+            facts: None,
+            fact_version: 0,
+            fact_source: None,
+        });
+        self.revision += 1;
+        let state = self.windows[kind].open.last().expect("pushed window state");
+        Ok(self.instance_from(kind, state))
     }
 
     /// The target reports what the platform shows for a window instance.
@@ -267,31 +326,40 @@ impl UiSession {
         Ok(state.fact_version)
     }
 
-    /// Presentation of an open window instance.
+    /// Presentation of an open window instance (single-instance or first open
+    /// instance of `kind`).
     pub fn window_info(&self, kind: usize) -> Option<WindowInfo> {
-        let state = self.windows.get(kind).filter(|state| state.open)?;
-        let lifecycle = if state.pending.is_some() {
-            Lifecycle::Closing
-        } else if state.facts.is_none() {
-            Lifecycle::Opening
-        } else {
-            Lifecycle::Open
-        };
-        Some(WindowInfo {
-            window: self.instance(kind).id,
-            kind: self.spec.windows[kind].id.clone(),
-            presentation: self.spec.windows[kind].presentation,
-            lifecycle,
-            facts: state.facts.clone(),
-            version: state.fact_version,
-            changed_by: state.fact_source,
-        })
+        let state = self.primary_open(kind)?;
+        Some(self.info_from(kind, state))
+    }
+
+    /// Presentation of a specific open window instance by `(kind, generation)`.
+    pub fn window_info_for(&self, kind: usize, generation: u64) -> Option<WindowInfo> {
+        let state = self.open_state_ref(kind, generation).ok()?;
+        Some(self.info_from(kind, state))
+    }
+
+    /// External id of an open window instance by `(kind, generation)`.
+    pub fn window_id(&self, kind: usize, generation: u64) -> Option<String> {
+        let state = self.open_state_ref(kind, generation).ok()?;
+        Some(instance_id(
+            &self.spec.windows[kind].id,
+            &state.key,
+            state.generation,
+        ))
     }
 
     /// Presentation of every open window instance.
     pub fn window_infos(&self) -> Vec<WindowInfo> {
-        (0..self.windows.len())
-            .filter_map(|kind| self.window_info(kind))
+        self.windows
+            .iter()
+            .enumerate()
+            .flat_map(|(kind, bucket)| {
+                bucket
+                    .open
+                    .iter()
+                    .map(move |state| self.info_from(kind, state))
+            })
             .collect()
     }
 
@@ -305,7 +373,8 @@ impl UiSession {
         let instance = self.find_window(window).ok_or_else(|| {
             CommandError::new("target_not_found", format!("no open window `{window}`"))
         })?;
-        let Some(facts) = &self.windows[instance.kind].facts else {
+        let state = self.open_state_ref(instance.kind, instance.generation)?;
+        let Some(facts) = &state.facts else {
             return Err(CommandError::new(
                 "target_unavailable",
                 format!("`{window}` is still opening"),
@@ -332,30 +401,49 @@ impl UiSession {
     /// The adapter observed that a window instance closed. Window-scoped
     /// drafts are released; a stale generation is ignored.
     pub fn window_closed(&mut self, kind: usize, generation: u64) -> bool {
-        match self.windows.get_mut(kind) {
-            Some(state) if state.open && state.generation == generation => {
-                state.open = false;
-                state.drafts.clear();
-                state.pending = None;
-                self.revision += 1;
-                true
-            }
-            _ => false,
-        }
+        let Some(bucket) = self.windows.get_mut(kind) else {
+            return false;
+        };
+        let Some(pos) = bucket
+            .open
+            .iter()
+            .position(|state| state.generation == generation)
+        else {
+            return false;
+        };
+        bucket.open.remove(pos);
+        self.revision += 1;
+        true
     }
 
     pub fn open_windows(&self) -> Vec<WindowInstance> {
-        (0..self.windows.len())
-            .filter(|kind| self.windows[*kind].open)
-            .map(|kind| self.instance(kind))
+        self.windows
+            .iter()
+            .enumerate()
+            .flat_map(|(kind, bucket)| {
+                bucket
+                    .open
+                    .iter()
+                    .map(move |state| self.instance_from(kind, state))
+            })
             .collect()
     }
 
-    /// Find the open instance with an external id such as `settings#2`.
+    /// Find the open instance with an external id such as `settings#2` or `panel@k#3`.
     pub fn find_window(&self, id: &str) -> Option<WindowInstance> {
         self.open_windows()
             .into_iter()
             .find(|window| window.id == id)
+    }
+
+    /// Find the open instance for declared window kind `kind_id` and instance `key`.
+    pub fn find_window_by_key(&self, kind_id: &str, key: &str) -> Option<WindowInstance> {
+        let kind = self.window_kind(kind_id)?;
+        let state = self.windows[kind]
+            .open
+            .iter()
+            .find(|state| state.key == key)?;
+        Some(self.instance_from(kind, state))
     }
 
     pub fn window_kind(&self, id: &str) -> Option<usize> {
@@ -363,13 +451,7 @@ impl UiSession {
     }
 
     fn slot(&self, kind: usize, generation: u64, session: usize) -> Result<usize, CommandError> {
-        let state = self
-            .windows
-            .get(kind)
-            .ok_or_else(|| CommandError::new("target_not_found", "unknown window kind"))?;
-        if !state.open || state.generation != generation {
-            return Err(stale());
-        }
+        let _ = self.open_state_ref(kind, generation)?;
         self.spec.windows[kind]
             .sessions
             .iter()
@@ -400,9 +482,10 @@ impl UiSession {
         value.check(ty, &self.spec.types).map_err(|error| {
             CommandError::invalid_params(format!("{}.{name}: {error}", session_type.name))
         })?;
-        let state = &mut self.windows[kind];
+        let state = self.open_state(kind, generation)?;
         let current = &mut state.drafts[slot][field];
-        if *current != value {
+        let changed = *current != value;
+        if changed {
             *current = value;
             // A pending confirmation keeps its revision and becomes stale.
             state.revision += 1;
@@ -411,35 +494,43 @@ impl UiSession {
         Ok(self.revision)
     }
 
+    fn open_state_ref(&self, kind: usize, generation: u64) -> Result<&WindowState, CommandError> {
+        let bucket = self
+            .windows
+            .get(kind)
+            .ok_or_else(|| CommandError::new("target_not_found", "unknown window kind"))?;
+        bucket
+            .open
+            .iter()
+            .find(|state| state.generation == generation)
+            .ok_or_else(stale)
+    }
+
     fn open_state(
         &mut self,
         kind: usize,
         generation: u64,
     ) -> Result<&mut WindowState, CommandError> {
-        let state = self
+        let bucket = self
             .windows
             .get_mut(kind)
             .ok_or_else(|| CommandError::new("target_not_found", "unknown window kind"))?;
-        if !state.open || state.generation != generation {
-            return Err(stale());
-        }
-        Ok(state)
+        bucket
+            .open
+            .iter_mut()
+            .find(|state| state.generation == generation)
+            .ok_or_else(stale)
     }
 
-    /// Draft revision of an open window instance.
+    /// Draft revision of an open window instance (single-instance or first open).
     pub fn draft_revision(&self, kind: usize) -> Option<u64> {
-        self.windows
-            .get(kind)
-            .filter(|state| state.open)
-            .map(|state| state.revision)
+        self.primary_open(kind).map(|state| state.revision)
     }
 
     /// The pending close confirmation of a window, which blocks its
     /// controls until it is decided.
     pub fn pending_close(&self, kind: usize) -> Option<&Confirmation> {
-        self.windows
-            .get(kind)
-            .filter(|state| state.open)
+        self.primary_open(kind)
             .and_then(|state| state.pending.as_ref())
     }
 
@@ -453,14 +544,10 @@ impl UiSession {
         needs_confirmation: bool,
         can_save: bool,
     ) -> Result<CloseStep, CommandError> {
-        let window = format!(
-            "{}#{generation}",
-            self.spec
-                .windows
-                .get(kind)
-                .map(|kind| kind.id.as_str())
-                .unwrap_or_default()
-        );
+        let window = {
+            let state = self.open_state_ref(kind, generation)?;
+            instance_id(&self.spec.windows[kind].id, &state.key, state.generation)
+        };
         let state = self.open_state(kind, generation)?;
         if let Some(pending) = &state.pending {
             if pending.draft_revision == state.revision {
@@ -481,7 +568,8 @@ impl UiSession {
             draft_revision: revision,
             can_save,
         };
-        self.windows[kind].pending = Some(confirmation.clone());
+        let state = self.open_state(kind, generation)?;
+        state.pending = Some(confirmation.clone());
         Ok(CloseStep::Confirm(confirmation))
     }
 
@@ -533,7 +621,8 @@ impl UiSession {
         field: usize,
     ) -> Result<Value, CommandError> {
         let slot = self.slot(kind, generation, session)?;
-        self.windows[kind].drafts[slot]
+        let state = self.open_state_ref(kind, generation)?;
+        state.drafts[slot]
             .get(field)
             .cloned()
             .ok_or_else(|| CommandError::new("target_not_found", "unknown session field"))
@@ -1045,6 +1134,100 @@ mod tests {
                 .unwrap_err()
                 .code,
             "session_not_found"
+        );
+    }
+
+    #[test]
+    fn keyed_multi_instance_windows_have_isolated_generations_drafts_facts_and_close() {
+        let mut session = UiSession::new("s", spec());
+        let first = session.window_opened_keyed(0, "card-a").unwrap();
+        let second = session.window_opened_keyed(0, "card-b").unwrap();
+        assert_eq!(first.generation, 1);
+        assert_eq!(first.key, "card-a");
+        assert_eq!(first.id, "main@card-a#1");
+        assert_eq!(second.generation, 2);
+        assert_eq!(second.key, "card-b");
+        assert_eq!(second.id, "main@card-b#2");
+
+        // Opening an already open (kind, key) returns the same instance.
+        session
+            .set(0, first.generation, 0, 0, Value::Text("alpha".into()))
+            .unwrap();
+        session
+            .set(0, second.generation, 0, 0, Value::Text("beta".into()))
+            .unwrap();
+        let same_first = session.window_opened_keyed(0, "card-a").unwrap();
+        assert_eq!(same_first.generation, 1);
+        assert_eq!(same_first.drafts[0][0], Value::Text("alpha".into()));
+        assert_eq!(
+            session.get(0, second.generation, 0, 0).unwrap(),
+            Value::Text("beta".into())
+        );
+
+        // Both instances appear in open_windows, window_infos and find_window_by_key.
+        assert_eq!(session.open_windows().len(), 2);
+        assert_eq!(session.window_infos().len(), 2);
+        assert_eq!(
+            session.find_window_by_key("main", "card-b").unwrap().id,
+            "main@card-b#2"
+        );
+
+        // Facts and actions are tracked independently per generation.
+        session
+            .window_facts(
+                0,
+                first.generation,
+                facts(Visibility::Visible, &[WindowAction::Move]),
+                FactSource::System,
+            )
+            .unwrap();
+        assert!(session.check_action(&first.id, WindowAction::Move).is_ok());
+        assert_eq!(
+            session
+                .check_action(&second.id, WindowAction::Move)
+                .unwrap_err()
+                .code,
+            "target_unavailable"
+        );
+
+        // Close confirmations carry the keyed external id and isolate per instance.
+        let CloseStep::Confirm(conf) = session
+            .request_close(0, first.generation, true, false)
+            .unwrap()
+        else {
+            panic!("expected close confirmation");
+        };
+        assert_eq!(conf.window, "main@card-a#1");
+        assert_eq!(
+            session
+                .window_info_for(0, first.generation)
+                .unwrap()
+                .lifecycle,
+            Lifecycle::Closing
+        );
+        assert_eq!(
+            session
+                .window_info_for(0, second.generation)
+                .unwrap()
+                .lifecycle,
+            Lifecycle::Opening
+        );
+        assert_eq!(
+            session.confirm_close(0, first.generation, &conf.id, CloseDecision::Discard),
+            Ok(DecisionStep::Close)
+        );
+
+        // Closing one keyed instance leaves the other open; reopening gets a new generation and fresh drafts.
+        assert!(session.window_closed(0, first.generation));
+        assert!(session.find_window(&first.id).is_none());
+        assert!(session.find_window(&second.id).is_some());
+        let reopened = session.window_opened_keyed(0, "card-a").unwrap();
+        assert_eq!(reopened.generation, 3);
+        assert_eq!(reopened.id, "main@card-a#3");
+        assert_eq!(reopened.drafts[0][0], Value::Text(String::new()));
+        assert_eq!(
+            session.get(0, second.generation, 0, 0).unwrap(),
+            Value::Text("beta".into())
         );
     }
 }

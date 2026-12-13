@@ -612,6 +612,7 @@ final class BernWeakWindowContext {
 final class BernWindowContext {
     let kind: UInt32
     let kindID: String
+    let key: String
     let isSettings: Bool
     let isAttached: Bool
     @ObservationIgnored let sessions: [any BernSessionState]
@@ -663,6 +664,9 @@ final class BernWindowContext {
     /// reported as caused by a command rather than by the user.
     @ObservationIgnored var commandInFlight = false
     @ObservationIgnored var allowsClose = false
+    /// Set once a one-shot floating panel controller tears down after close so
+    /// deferred SwiftUI callbacks can never re-attach a closed panel.
+    @ObservationIgnored var isReleased = false
     /// Whether the window had no input for its `idle_after` seconds.
     var idle = false
     /// Whether the pointer is currently inside the window (`window.hovered`).
@@ -766,16 +770,26 @@ final class BernWindowContext {
     init(
         kind: UInt32,
         kindID: String,
+        key: String = "",
         isSettings: Bool,
         isAttached: Bool = false,
         sessions: [any BernSessionState]
     ) {
         self.kind = kind
         self.kindID = kindID
+        self.key = key
         self.isSettings = isSettings
         self.isAttached = isAttached
         self.sessions = sessions
         for session in sessions { session.window = self }
+    }
+
+    var instanceSlot: String {
+        BernHost.instanceSlot(kindID, key: key)
+    }
+
+    var persistFrameID: String {
+        key.isEmpty ? kindID : "\(kindID).\(key)"
     }
 
     func registerAttached(_ child: BernWindowContext) {
@@ -1138,6 +1152,8 @@ struct BernWindowKind {
     /// The declared content size, used when a window has no other size to
     /// return to.
     let defaultSize: CGSize?
+    /// Whether this window kind allows multiple keyed instances at once.
+    var isMulti = false
 }
 
 private func bernCopy(_ bytes: UnsafePointer<UInt8>?, _ count: Int) -> [UInt8] {
@@ -1644,9 +1660,38 @@ final class BernHost {
 
     // MARK: Windows
 
+    static func instanceSlot(_ kindID: String, key: String = "") -> String {
+        key.isEmpty ? kindID : "\(kindID)\0\(key)"
+    }
+
+    static func splitInstanceSlot(_ slot: String) -> (kind: String, key: String) {
+        guard let separator = slot.firstIndex(of: "\0") else {
+            return (slot, "")
+        }
+        return (String(slot[..<separator]), String(slot[slot.index(after: separator)...]))
+    }
+
+    func windowContext(_ kindID: String, key: String = "") -> BernWindowContext? {
+        windows[Self.instanceSlot(kindID, key: key)]
+    }
+
+    func windowOpened(_ context: BernWindowContext) {
+        attach(context)
+    }
+
     func attach(_ context: BernWindowContext) {
-        guard let handle, windows[context.kindID] !== context else { return }
-        var reader = BernReader(Self.take(bern_window_opened(handle, context.kind)))
+        let slot = context.instanceSlot
+        guard let handle, !context.isReleased, windows[slot] !== context else { return }
+        let raw: BernBuffer
+        if context.key.isEmpty {
+            raw = bern_window_opened(handle, context.kind)
+        } else {
+            let keyBytes = Array(context.key.utf8)
+            raw = keyBytes.withUnsafeBufferPointer { buffer in
+                bern_window_opened_keyed(handle, context.kind, buffer.baseAddress, buffer.count)
+            }
+        }
+        var reader = BernReader(Self.take(raw))
         do {
             guard try reader.u8() == 0 else { return }
             let generation = try reader.u64()
@@ -1660,14 +1705,14 @@ final class BernHost {
                 try session.load(&reader)
             }
             context.attached(generation: generation, id: id)
-            windows[context.kindID] = context
+            windows[slot] = context
             windowRevision &+= 1
             #if os(macOS)
             BernStatusArea.windowsChanged(anyOpen: true)
             #endif
             context.reportFacts()
             BernSnapshot.schedule()
-            for request in pendingOpens.removeValue(forKey: context.kindID) ?? [] {
+            for request in pendingOpens.removeValue(forKey: slot) ?? [] {
                 complete(request, command: 8) { $0.text(id) }
             }
         } catch {
@@ -1675,9 +1720,17 @@ final class BernHost {
         }
     }
 
+    func windowClosed(_ context: BernWindowContext) {
+        detach(context)
+        #if os(macOS)
+        releaseFloatingPanel(for: context)
+        #endif
+    }
+
     func detach(_ context: BernWindowContext) {
-        guard let handle, windows[context.kindID] === context else { return }
-        windows[context.kindID] = nil
+        let slot = context.instanceSlot
+        guard let handle, windows[slot] === context else { return }
+        windows[slot] = nil
         windowRevision &+= 1
         #if os(macOS)
         BernStatusArea.windowsChanged(anyOpen: !windows.isEmpty)
@@ -1704,22 +1757,40 @@ final class BernHost {
         return result.first == 0
     }
 
-    func toggleFullscreen(_ kindID: String) {
+    func toggleFullscreen(_ kindID: String, key: String = "") {
         #if os(macOS)
-        guard let context = windows[kindID], context.pendingClose == nil,
+        guard let context = windows[Self.instanceSlot(kindID, key: key)], context.pendingClose == nil,
               let window = context.platform.nsWindow, window.attachedSheet == nil else { return }
         window.toggleFullScreen(nil)
         #endif
     }
 
     /// Request closing a window kind's instance through the close protocol.
-    func close(_ kindID: String) {
-        guard let context = windows[kindID] else { return }
+    func close(_ kindID: String, key: String = "") {
+        let slot = Self.instanceSlot(kindID, key: key)
+        guard let context = windows[slot] else {
+            #if os(macOS)
+            if let panel = platform.floatingPanels[slot] {
+                panel.close()
+            }
+            #endif
+            return
+        }
         do {
             _ = try requestClose(context)
         } catch let problem as BernCommandFailure {
             failure = BernFailure(window: context.id, code: problem.code, message: problem.message)
         } catch {}
+    }
+
+    /// Activate an existing window instance or open it when closed.
+    func activate(_ kindID: String, key: String = "") {
+        let slot = Self.instanceSlot(kindID, key: key)
+        if let context = windows[slot] {
+            try? activate(context)
+        } else {
+            open(kindID, key: key)
+        }
     }
 
     // MARK: Close protocol
@@ -1877,7 +1948,19 @@ final class BernHost {
         BernSnapshot.schedule()
     }
 
-    private func window(_ id: String) throws -> BernWindowContext {
+    private func optionalKey(_ reader: inout BernReader) throws -> String {
+        guard !reader.isAtEnd else { return "" }
+        return (try String?(bern: &reader)) ?? ""
+    }
+
+    private func window(_ id: String, key: String = "") throws -> BernWindowContext {
+        if !key.isEmpty {
+            let slot = Self.instanceSlot(id, key: key)
+            if let context = windows[slot] {
+                return context
+            }
+            throw BernCommandFailure(code: "target_not_found", message: "no open window `\(id)` with key `\(key)`")
+        }
         guard let context = windows.values.first(where: { $0.id == id }) else {
             throw BernCommandFailure(code: "target_not_found", message: "no open window `\(id)`")
         }
@@ -1959,22 +2042,29 @@ final class BernHost {
             complete(request, command: command) { _ in }
         case 8:  // window.open
             let kindID = try reader.text()
-            guard kinds.contains(where: { $0.id == kindID }) else {
+            let key = try optionalKey(&reader)
+            guard let kind = kinds.first(where: { $0.id == kindID }) else {
                 throw BernCommandFailure(code: "target_not_found", message: "no window kind `\(kindID)`")
             }
-            if let existing = windows[kindID] {
-                open(kindID)
+            let resolvedKey = kind.isMulti ? key : ""
+            let slot = Self.instanceSlot(kindID, key: resolvedKey)
+            if let existing = windows[slot] {
+                open(kindID, key: resolvedKey)
                 complete(request, command: command) { $0.text(existing.id) }
             } else {
-                pendingOpens[kindID, default: []].append(request)
-                open(kindID)
+                pendingOpens[slot, default: []].append(request)
+                open(kindID, key: resolvedKey)
             }
         case 9:  // window.close
-            let context = try window(try reader.text())
+            let target = try reader.text()
+            let key = try optionalKey(&reader)
+            let context = try window(target, key: key)
             let result = try requestClose(context)
             complete(request, command: command) { result.encode(&$0) }
         case 10:  // window.activate
-            let context = try window(try reader.text())
+            let target = try reader.text()
+            let key = try optionalKey(&reader)
+            let context = try window(target, key: key)
             try activate(context)
             complete(request, command: command) { _ in }
         case 11:  // window.confirm_close

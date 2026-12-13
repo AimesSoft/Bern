@@ -74,6 +74,8 @@ pub(crate) struct Win {
     pub(crate) generation: u64,
     /// `main#1`.
     pub(crate) id: Rc<str>,
+    /// Multi-instance key, or empty for single-instance windows.
+    pub(crate) key: Rc<str>,
     /// Draft values by session index; none for sessions the window does
     /// not host.
     drafts: RefCell<Vec<Option<Vec<Value>>>>,
@@ -110,6 +112,12 @@ pub(crate) struct Win {
     pub(crate) paused: Cell<bool>,
     /// `immersive` holds.
     pub(crate) immersive: Cell<bool>,
+    /// `hide_on_deactivate` holds.
+    pub(crate) hide_on_deactivate: Cell<bool>,
+    /// Last `hide_on_deactivate` value applied to the native window.
+    pub(crate) applied_hides_on_deactivate: Cell<Option<bool>>,
+    /// Whether this window is currently hidden because the application deactivated.
+    pub(crate) hidden_by_deactivate: Cell<bool>,
     /// Pending close confirmation dialog, if the window asked before closing.
     pub(crate) pending_close: RefCell<Option<crate::windows::PendingClose>>,
     /// The close protocol approved closing this window without asking again.
@@ -131,10 +139,23 @@ impl Win {
         size: (f32, f32),
         idle_after: Option<f64>,
     ) -> Rc<Self> {
+        Self::new_keyed(kind, generation, id, Rc::from(""), drafts, size, idle_after)
+    }
+
+    pub(crate) fn new_keyed(
+        kind: usize,
+        generation: u64,
+        id: Rc<str>,
+        key: Rc<str>,
+        drafts: Vec<Option<Vec<Value>>>,
+        size: (f32, f32),
+        idle_after: Option<f64>,
+    ) -> Rc<Self> {
         Rc::new(Win {
             kind,
             generation,
             id,
+            key,
             drafts: RefCell::new(drafts),
             width: Cell::new(size.0),
             height: Cell::new(size.1),
@@ -155,6 +176,9 @@ impl Win {
             fullscreen: Cell::new(false),
             paused: Cell::new(false),
             immersive: Cell::new(false),
+            hide_on_deactivate: Cell::new(false),
+            applied_hides_on_deactivate: Cell::new(None),
+            hidden_by_deactivate: Cell::new(false),
             pending_close: RefCell::new(None),
             allow_close: Cell::new(false),
             last_facts: Cell::new(None),
@@ -473,6 +497,9 @@ impl Ctx {
     /// UI state of the window: its layout size (`compact`, `medium`,
     /// `expanded`, `large`), `short`; `idle` and `tv` never hold here.
     pub fn window(&self, field: &str) -> Value {
+        if field == "key" {
+            return Value::Text(self.0.win.key.to_string());
+        }
         let def = host().def;
         let width = f64::from(self.0.win.width.get());
         let height = f64::from(self.0.win.height.get());
@@ -942,4 +969,43 @@ pub fn session_add(c: &Ctx, field: Field, delta: Value) {
         _ => 0,
     };
     c.write(field, Value::Int(current.wrapping_add(delta)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_key_returns_text_value_for_keyed_and_unkeyed_windows() {
+        let unkeyed = Win::new(0, 1, Rc::from("main#1"), Vec::new(), (800.0, 600.0), None);
+        let ctx_unkeyed = Ctx::root(
+            crate::theme::of(false, None),
+            (None, None),
+            unkeyed,
+            "main",
+            None,
+        );
+        assert_eq!(ctx_unkeyed.window("key"), Value::Text(String::new()));
+
+        let keyed = Win::new_keyed(
+            1,
+            2,
+            Rc::from("tool@inspector#2"),
+            Rc::from("inspector"),
+            Vec::new(),
+            (300.0, 240.0),
+            None,
+        );
+        let ctx_keyed = Ctx::root(
+            crate::theme::of(false, None),
+            (None, None),
+            keyed,
+            "tool",
+            None,
+        );
+        assert_eq!(
+            ctx_keyed.window("key"),
+            Value::Text("inspector".to_string())
+        );
+    }
 }

@@ -490,10 +490,12 @@ pub fn color_picker(
         .id(c.element_id(id));
     let swatch = if enabled {
         let toggle = target.clone();
-        swatch.on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            crate::overlay::set_open(&toggle, !crate::overlay::is_open(&toggle));
-        })
+        swatch
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                crate::overlay::set_open(&toggle, !crate::overlay::is_open(&toggle));
+            })
     } else {
         swatch
     };
@@ -584,6 +586,7 @@ pub fn color_picker(
                             } else {
                                 c.slot("button.standard", "rest", "border")
                             })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 set_rgb(swatch_rgb);
@@ -732,6 +735,7 @@ impl RenderOnce for Recorder {
         }
         let clicked = focus.clone();
         element
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| window.focus(&clicked, cx))
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -1059,6 +1063,21 @@ pub fn focus_region(c: &Ctx, id: &str, content: Vec<El>) -> El {
             content,
         }))
         .into_any_element()
+}
+
+/// `WindowDragArea`: marks a region that drags the window without blocking
+/// clicks on interactive controls inside it.
+pub fn window_drag_area(c: &Ctx, content: Vec<El>) -> El {
+    let area = crate::chrome::drag(div().flex().flex_col());
+    #[cfg(target_os = "macos")]
+    let area = area
+        .window_control_area(gpui::WindowControlArea::Drag)
+        .on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
+            if event.click_count == 1 {
+                crate::native::start_window_drag(window);
+            }
+        });
+    c.grow().apply(area.children(content)).into_any_element()
 }
 
 /// `number` as the kind of number `current` is.

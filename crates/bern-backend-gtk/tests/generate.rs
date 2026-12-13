@@ -2857,3 +2857,90 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: LocateDraf
         );
     }
 }
+
+#[test]
+fn floating_tool_window_drag_area_hide_on_deactivate_and_multi_generate_for_gtk() {
+    let ui = r#"
+use bern::prelude::*;
+use stage_protocol::stage;
+
+#[bern::session]
+pub struct ToolDraft {
+    pub auto_hide: bool,
+    pub key: String,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: ToolDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open) {
+                Column {
+                    Button(id: open_tool, label: tr! { "en" => "Open" }) => windows.tool.open(draft.key)
+                    Button(id: focus_tool, label: tr! { "en" => "Focus" }) => windows.tool.activate("inspector")
+                    Button(id: fs_tool, label: tr! { "en" => "Full" }) => windows.tool.toggle_fullscreen("inspector")
+                    Button(id: focus_main, label: tr! { "en" => "Main" }) => windows.main.activate()
+                }
+            }
+            Window(
+                id: tool,
+                title: tr! { "en" => "Tool" },
+                initial: closed,
+                chrome: borderless,
+                role: utility,
+                no_activate: true,
+                hide_on_deactivate: draft.auto_hide,
+                multi: true
+            ) {
+                tool_view(windows: windows)
+            }
+        }
+    }
+}
+
+#[component]
+pub fn tool_view(windows: AppWindows, #[session] draft: ToolDraft) -> impl View {
+    ui! {
+        Column {
+            WindowDragArea {
+                Row {
+                    Text(content: window.key)
+                    Button(id: close_self, label: tr! { "en" => "Close" }) => windows.tool.close(window.key)
+                }
+            }
+            Switch(id: auto_hide, label: tr! { "en" => "Auto hide" }, value: draft.auto_hide)
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let (config, compiled) = stage_project(&root.join("target/bern-test/gtk-multi-drag-src"), ui);
+    let app = compiled.app.on_platform("linux");
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-multi-drag");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    for file in GtkLinux.generate(&app, &context).unwrap() {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    let generated = std::fs::read_to_string(output.join("app/src/ui.rs")).unwrap();
+    for expected in [
+        "b::WindowDragArea(p, c,",
+        "c.window(\"key\")",
+        "b::open_window_keyed(c, \"tool\", &rt::plain(&c.session(0, 1)))",
+        "b::activate_window_keyed(c, \"tool\", &rt::plain(&V::Text(\"inspector\".into())))",
+        "b::toggle_fullscreen_keyed(c, \"tool\", &rt::plain(&V::Text(\"inspector\".into())))",
+        "b::activate_window(c, \"main\")",
+        "b::close_window_keyed(c, \"tool\", &rt::plain(&c.window(\"key\")))",
+        "has_drag_area: true, hide_on_deactivate: Some(|c: &b::Ctx| rt::truthy(&c.session(0, 0))), multi: true",
+        "has_drag_area: false, hide_on_deactivate: None, multi: false",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GTK floating tool / multi-window generation lacks `{expected}`:\n{generated}"
+        );
+    }
+}

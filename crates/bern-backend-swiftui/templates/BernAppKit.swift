@@ -210,6 +210,8 @@ final class BernWindowPlatform {
     var onWindowFound: (@MainActor (NSWindow) -> Void)? = nil
     /// Attached child strip panels anchored to this host window.
     var attachedPanels: [BernAttachedPanelController] = []
+    /// Non-nil when this window is hosted by a standalone `BernFloatingPanelController`.
+    weak var floatingPanel: BernFloatingPanelController? = nil
 
     func syncAttachedPanels() {
         guard let window = nsWindow else { return }
@@ -428,6 +430,8 @@ final class BernWindowPlatform {
 final class BernHostPlatform {
     @ObservationIgnored var openWindow: OpenWindowAction?
     @ObservationIgnored var openSettings: OpenSettingsAction?
+    @ObservationIgnored var panelFactories: [String: @MainActor (String) -> BernFloatingPanelController] = [:]
+    @ObservationIgnored var floatingPanels: [String: BernFloatingPanelController] = [:]
     var dialogs: [String] = []
 }
 
@@ -443,7 +447,9 @@ extension BernWindowContext {
         guard !isAttached, let window, window !== platform.nsWindow else { return }
         platform.nsWindow = window
         BernStatusArea.appeared(window)
-        if let kind = BernHost.shared.kinds.first(where: { $0.id == kindID }), kind.isUtility {
+        if platform.floatingPanel == nil,
+           let kind = BernHost.shared.kinds.first(where: { $0.id == kindID }), kind.isUtility
+        {
             window.level = .floating
             window.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
             window.hidesOnDeactivate = false
@@ -482,23 +488,23 @@ extension BernWindowContext {
                     switch name {
                     case NSWindow.didMoveNotification:
                         self.platform.syncAttachedPanels()
-                        if let window { self.platform.schedulePersistFrame(window, kindID: self.kindID) }
+                        if let window { self.platform.schedulePersistFrame(window, kindID: self.persistFrameID) }
                         self.reportFacts()
                     case NSWindow.didResizeNotification:
                         self.platform.syncAttachedPanels()
                         self.reportFacts()
                     case NSWindow.didEndLiveResizeNotification:
                         self.platform.syncAttachedPanels()
-                        if let window { self.platform.savePersistedFrameNow(window, kindID: self.kindID) }
+                        if let window { self.platform.savePersistedFrameNow(window, kindID: self.persistFrameID) }
                         self.reportFacts()
                     case NSWindow.willCloseNotification:
-                        if let window { self.platform.savePersistedFrameNow(window, kindID: self.kindID) }
+                        if let window { self.platform.savePersistedFrameNow(window, kindID: self.persistFrameID) }
                         self.platform.hideAttachedPanelsForHostClose()
                         self.setHovered(false)
-                        BernHost.shared.detach(self)
+                        BernHost.shared.windowClosed(self)
                     case NSWindow.didBecomeKeyNotification:
                         if let window, window.isVisible, !self.isAttached,
-                           BernHost.shared.windows[self.kindID] !== self
+                           BernHost.shared.windows[self.instanceSlot] !== self
                         {
                             BernHost.shared.attach(self)
                             self.platform.onWindowFound?(window)
@@ -517,7 +523,7 @@ extension BernWindowContext {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     if let window, window.isVisible, !self.isAttached,
-                       BernHost.shared.windows[self.kindID] !== self
+                       BernHost.shared.windows[self.instanceSlot] !== self
                     {
                         BernHost.shared.attach(self)
                         self.platform.onWindowFound?(window)
@@ -578,7 +584,7 @@ extension BernHost {
 
     /// Bring a window forward; AppKit can always do that.
     func activate(_ context: BernWindowContext) throws {
-        open(context.kindID)
+        open(context.kindID, key: context.key)
     }
 
     /// Every window can be asked to close.
@@ -589,15 +595,45 @@ extension BernHost {
         platform.openSettings = openSettings
     }
 
+    func registerPanel(
+        id kindID: String,
+        factory: @escaping @MainActor (String) -> BernFloatingPanelController
+    ) {
+        platform.panelFactories[kindID] = factory
+    }
+
+    func releaseFloatingPanel(for context: BernWindowContext) {
+        let slot = context.instanceSlot
+        guard let controller = platform.floatingPanels[slot],
+              controller.context === context
+        else { return }
+        platform.floatingPanels.removeValue(forKey: slot)
+        controller.cleanupAfterClose()
+    }
+
     /// Open a window kind, or bring its instance forward.
-    func open(_ kindID: String) {
+    func open(_ kindID: String, key: String = "") {
         guard let kind = kinds.first(where: { $0.id == kindID }), !kind.isAttached else { return }
+        if let factory = platform.panelFactories[kindID] {
+            let resolvedKey = kind.isMulti ? key : ""
+            let slot = Self.instanceSlot(kindID, key: resolvedKey)
+            if let existing = platform.floatingPanels[slot] {
+                existing.bringToFront()
+                return
+            }
+            let cascadeIndex = platform.floatingPanels.values.filter { $0.spec.kindID == kindID }.count
+            let controller = factory(resolvedKey)
+            platform.floatingPanels[slot] = controller
+            controller.show(cascadeIndex: cascadeIndex)
+            return
+        }
         if kind.isDialog {
             if !platform.dialogs.contains(kindID) { platform.dialogs.append(kindID) }
         } else if kind.isSettings {
             platform.openSettings?()
         } else {
-            if kind.isUtility, let existing = windows[kindID]?.nsWindow {
+            let slot = Self.instanceSlot(kindID, key: key)
+            if kind.isUtility, let existing = windows[slot]?.nsWindow {
                 existing.orderFrontRegardless()
                 return
             }
@@ -681,8 +717,9 @@ extension BernHost {
     }
 
     /// The system window showing a window kind, for development aids.
-    func systemWindow(_ kindID: String) -> NSWindow? {
-        windows[kindID]?.nsWindow
+    func systemWindow(_ kindID: String, key: String = "") -> NSWindow? {
+        let slot = Self.instanceSlot(kindID, key: key)
+        return windows[slot]?.nsWindow ?? platform.floatingPanels[slot]?.panel
     }
 
     // MARK: Window presentation
@@ -898,6 +935,8 @@ extension BernHost {
         if let index = platform.dialogs.firstIndex(of: context.kindID) {
             // A dialog leaves with the dialogs it presented.
             platform.dialogs.removeSubrange(index...)
+        } else if let panelController = context.platform.floatingPanel {
+            panelController.close()
         } else if let window = context.nsWindow {
             window.close()
         } else {
@@ -1344,7 +1383,9 @@ struct BernWindowPlatformModifier: ViewModifier {
                     BernSnapshot.applyAppearance()
                     BernSnapshot.installWindowSignals()
                     BernTiming.install()
-                    BernHost.shared.registerActions(openWindow: openWindow, openSettings: openSettings)
+                    if context.platform.floatingPanel == nil {
+                        BernHost.shared.registerActions(openWindow: openWindow, openSettings: openSettings)
+                    }
                 }
         }
     }
@@ -1862,13 +1903,16 @@ private enum BernBorderlessKeySupport {
 /// `.behindWindow`, `.active`) while preserving background window dragging.
 private struct BernBackdropEffectView: NSViewRepresentable {
     var cornerRadius: CGFloat = 0
+    var allowBackgroundMove: Bool = true
 
     final class EffectView: NSVisualEffectView {
-        override var mouseDownCanMoveWindow: Bool { true }
+        var allowBackgroundMove: Bool = true
+        override var mouseDownCanMoveWindow: Bool { allowBackgroundMove }
     }
 
     func makeNSView(context: Context) -> EffectView {
         let view = EffectView()
+        view.allowBackgroundMove = allowBackgroundMove
         view.material = .hudWindow
         view.blendingMode = .behindWindow
         view.state = .active
@@ -1882,6 +1926,7 @@ private struct BernBackdropEffectView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: EffectView, context: Context) {
+        view.allowBackgroundMove = allowBackgroundMove
         view.material = .hudWindow
         view.blendingMode = .behindWindow
         view.state = .active
@@ -1896,6 +1941,7 @@ private struct BernBackdropEffectView: NSViewRepresentable {
 struct BernWindowBackdropView: View {
     let mode: String?
     var cornerRadius: CGFloat = 0
+    var allowBackgroundMove: Bool = true
 
     private var normalized: String {
         (mode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1904,7 +1950,7 @@ struct BernWindowBackdropView: View {
     var body: some View {
         switch normalized {
         case "acrylic", "material":
-            BernBackdropEffectView(cornerRadius: cornerRadius)
+            BernBackdropEffectView(cornerRadius: cornerRadius, allowBackgroundMove: allowBackgroundMove)
         case "solid":
             if cornerRadius > 0 {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -1951,6 +1997,9 @@ struct BernWindowBehavior: ViewModifier {
     var resizable: BernWindowResizable = .both
     var dynamicHeight: Double? = nil
     var alwaysOnTop: Bool? = nil
+    var hideOnDeactivate: Bool? = nil
+    var isUtility: Bool = false
+    var hasDragArea: Bool = false
     var skipTaskbar: Bool = false
     var backdrop: String? = nil
     var appearance: String? = nil
@@ -1985,7 +2034,11 @@ struct BernWindowBehavior: ViewModifier {
         let base = content
             .modifier(BernWindowAppearanceOverride(appearance: appearance))
             .background {
-                BernWindowBackdropView(mode: backdrop, cornerRadius: borderlessRadius)
+                BernWindowBackdropView(
+                    mode: backdrop,
+                    cornerRadius: borderlessRadius,
+                    allowBackgroundMove: !hasDragArea
+                )
                     .ignoresSafeArea(.all)
             }
             .modifier(BernWindowClearContainerModifier(clear: isTranslucentBackdrop || borderless))
@@ -2052,6 +2105,7 @@ struct BernWindowBehavior: ViewModifier {
         content
             .onChange(of: context.fullscreen) { _, _ in apply(attempts: 5, animateHeight: false) }
             .onChange(of: alwaysOnTop) { _, _ in apply(attempts: 5, animateHeight: false) }
+            .onChange(of: hideOnDeactivate) { _, _ in apply(attempts: 5, animateHeight: false) }
             .onChange(of: resizable) { _, _ in apply(attempts: 5, animateHeight: false) }
             .onChange(of: dynamicHeight) { _, _ in apply(attempts: 5, animateHeight: true) }
     }
@@ -2115,7 +2169,7 @@ struct BernWindowBehavior: ViewModifier {
             window.titlebarSeparatorStyle = .none
             window.toolbar?.isVisible = false
             window.toolbar = nil
-            window.isMovableByWindowBackground = true
+            window.isMovableByWindowBackground = !hasDragArea
             window.isOpaque = false
             window.backgroundColor = .clear
             window.hasShadow = true
@@ -2151,17 +2205,26 @@ struct BernWindowBehavior: ViewModifier {
             for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
                 window.standardWindowButton(kind)?.isHidden = immersive && context.idle
             }
+            if hasDragArea {
+                window.isMovableByWindowBackground = false
+            }
         }
 
         if let on = alwaysOnTop {
             if on {
                 window.level = .floating
                 window.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
-                window.hidesOnDeactivate = false
+                if hideOnDeactivate == nil {
+                    window.hidesOnDeactivate = false
+                }
             } else {
-                window.level = .normal
+                window.level = isUtility ? .floating : .normal
                 window.collectionBehavior.remove([.canJoinAllSpaces, .fullScreenAuxiliary])
             }
+        }
+
+        if let hide = hideOnDeactivate {
+            window.hidesOnDeactivate = hide
         }
 
         if skipTaskbar {
@@ -2218,7 +2281,7 @@ struct BernWindowBehavior: ViewModifier {
 
         let restored = context.platform.restorePersistedFrameIfNeeded(
             on: window,
-            kindID: context.kindID,
+            kindID: context.persistFrameID,
             targetFrameHeight: targetFrameHeight
         )
         if restored, let targetContentHeight {
@@ -2763,6 +2826,616 @@ struct BernAttachedPanelBridge<Content: View>: NSViewRepresentable {
     }
 }
 
+// MARK: - Standalone floating & multi-instance panels
+
+/// Native `NSPanel` for non-activating and/or multi-instance tool windows.
+/// `becomesKeyOnlyIfNeeded = true` keeps button/slider/canvas interactions from
+/// stealing main-window focus while letting `NSTextField` elevate to key on demand.
+final class BernFloatingPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Static configuration for a `BernFloatingPanelController`.
+struct BernFloatingPanelSpec {
+    let kind: UInt32
+    let kindID: String
+    let key: String
+    let titleKey: String
+    var isUtility: Bool = false
+    var borderless: Bool = false
+    var noActivate: Bool = false
+    var multi: Bool = false
+    var skipTaskbar: Bool = false
+    var persistFrame: Bool = false
+    var hasDragArea: Bool = false
+    var width: Double? = nil
+    var height: Double? = nil
+    var minWidth: Double? = nil
+    var minHeight: Double? = nil
+    var maxWidth: Double? = nil
+    var maxHeight: Double? = nil
+    var resizable: BernWindowResizable = .both
+    var hoverLeaveDelay: Double? = nil
+    var initialAlwaysOnTop: Bool? = nil
+    var initialHideOnDeactivate: Bool? = nil
+}
+
+/// Reactive runtime configuration forwarded from SwiftUI into a live floating panel.
+struct BernFloatingPanelDynamicConfig: Equatable {
+    var alwaysOnTop: Bool? = nil
+    var hideOnDeactivate: Bool? = nil
+    var backdrop: String? = nil
+    var appearance: String? = nil
+    var dynamicHeight: Double? = nil
+    var hoverLeaveDelay: Double? = nil
+}
+
+/// Transparent 6pt perimeter overlay providing native 4-edge and 4-corner live
+/// resizing for `.borderless` floating panels while letting all interior events
+/// pass through completely untouched.
+@MainActor
+final class BernBorderlessResizeOverlayView: NSView {
+    struct ResizeEdge: OptionSet, Equatable, Sendable {
+        let rawValue: Int
+        static let left = ResizeEdge(rawValue: 1 << 0)
+        static let right = ResizeEdge(rawValue: 1 << 1)
+        static let top = ResizeEdge(rawValue: 1 << 2)
+        static let bottom = ResizeEdge(rawValue: 1 << 3)
+    }
+
+    var resizeLimits = BernWindowPlatform.ResizeLimits()
+    var onResizeEnd: (@MainActor () -> Void)?
+
+    private var tracking: NSTrackingArea?
+    private var activeEdge: ResizeEdge = []
+    private var startMouse: NSPoint = .zero
+    private var startFrame: NSRect = .zero
+    private var showingResizeCursor = false
+
+    static let edgeThickness: CGFloat = 6
+    static let cornerThickness: CGFloat = 10
+
+    static func hitEdge(
+        at point: NSPoint,
+        in bounds: NSRect,
+        resizable: BernWindowResizable,
+        edgeThickness: CGFloat = BernBorderlessResizeOverlayView.edgeThickness,
+        cornerThickness: CGFloat = BernBorderlessResizeOverlayView.cornerThickness
+    ) -> ResizeEdge {
+        guard resizable != .none, bounds.width > 0, bounds.height > 0, bounds.contains(point) else {
+            return []
+        }
+        let allowH = resizable == .both || resizable == .horizontal
+        let allowV = resizable == .both || resizable == .vertical
+        let nearLeft = allowH && point.x <= bounds.minX + edgeThickness
+        let nearRight = allowH && point.x >= bounds.maxX - edgeThickness
+        let nearBottom = allowV && point.y <= bounds.minY + edgeThickness
+        let nearTop = allowV && point.y >= bounds.maxY - edgeThickness
+        guard nearLeft || nearRight || nearBottom || nearTop else {
+            return []
+        }
+        var edge: ResizeEdge = []
+        if nearLeft || (allowH && (nearTop || nearBottom) && point.x <= bounds.minX + cornerThickness) {
+            edge.insert(.left)
+        } else if nearRight || (allowH && (nearTop || nearBottom) && point.x >= bounds.maxX - cornerThickness) {
+            edge.insert(.right)
+        }
+        if nearBottom || (allowV && (nearLeft || nearRight) && point.y <= bounds.minY + cornerThickness) {
+            edge.insert(.bottom)
+        } else if nearTop || (allowV && (nearLeft || nearRight) && point.y >= bounds.maxY - cornerThickness) {
+            edge.insert(.top)
+        }
+        return edge
+    }
+
+    static func resizedFrame(
+        startFrame: NSRect,
+        startMouse: NSPoint,
+        currentMouse: NSPoint,
+        edge: ResizeEdge,
+        limits: BernWindowPlatform.ResizeLimits
+    ) -> NSRect {
+        guard !edge.isEmpty, limits.resizable != .none else { return startFrame }
+        let dx = currentMouse.x - startMouse.x
+        let dy = currentMouse.y - startMouse.y
+        let minW = max(1, limits.minWidth ?? 40)
+        let maxW = max(minW, limits.maxWidth ?? CGFloat.greatestFiniteMagnitude)
+        let minH = max(1, limits.minHeight ?? 40)
+        let maxH = max(minH, limits.maxHeight ?? CGFloat.greatestFiniteMagnitude)
+        let allowH = limits.resizable == .both || limits.resizable == .horizontal
+        let allowV = limits.resizable == .both || limits.resizable == .vertical
+
+        var x = startFrame.origin.x
+        var y = startFrame.origin.y
+        var w = startFrame.width
+        var h = startFrame.height
+
+        if allowH {
+            if edge.contains(.right) {
+                w = min(max(startFrame.width + dx, minW), maxW)
+            } else if edge.contains(.left) {
+                let newW = min(max(startFrame.width - dx, minW), maxW)
+                x = startFrame.maxX - newW
+                w = newW
+            }
+        }
+        if allowV {
+            if edge.contains(.top) {
+                h = min(max(startFrame.height + dy, minH), maxH)
+            } else if edge.contains(.bottom) {
+                let newH = min(max(startFrame.height - dy, minH), maxH)
+                y = startFrame.maxY - newH
+                h = newH
+            }
+        }
+        return NSRect(x: x, y: y, width: w, height: h)
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func accessibilityIsIgnored() -> Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, bounds.width > 0, bounds.height > 0 else { return nil }
+        let local = convert(point, from: superview)
+        let edge = Self.hitEdge(at: local, in: bounds, resizable: resizeLimits.resizable)
+        return edge.isEmpty ? nil : self
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let edge = Self.hitEdge(at: local, in: bounds, resizable: resizeLimits.resizable)
+        applyCursor(for: edge)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        mouseMoved(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if activeEdge.isEmpty {
+            applyCursor(for: [])
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        let edge = Self.hitEdge(at: local, in: bounds, resizable: resizeLimits.resizable)
+        guard !edge.isEmpty else { return }
+        activeEdge = edge
+        startMouse = NSEvent.mouseLocation
+        startFrame = window.frame
+        applyCursor(for: edge)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !activeEdge.isEmpty, let window else { return }
+        let next = Self.resizedFrame(
+            startFrame: startFrame,
+            startMouse: startMouse,
+            currentMouse: NSEvent.mouseLocation,
+            edge: activeEdge,
+            limits: resizeLimits
+        )
+        if window.frame != next {
+            window.setFrame(next, display: true)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard !activeEdge.isEmpty else { return }
+        activeEdge = []
+        onResizeEnd?()
+        let local = convert(event.locationInWindow, from: nil)
+        applyCursor(for: Self.hitEdge(at: local, in: bounds, resizable: resizeLimits.resizable))
+    }
+
+    private func applyCursor(for edge: ResizeEdge) {
+        guard !edge.isEmpty else {
+            if showingResizeCursor {
+                showingResizeCursor = false
+                NSCursor.arrow.set()
+            }
+            return
+        }
+        showingResizeCursor = true
+        if #available(macOS 15.0, *) {
+            let position: NSCursor.FrameResizePosition? = {
+                switch edge {
+                case [.top, .left]: return .topLeft
+                case [.top, .right]: return .topRight
+                case [.bottom, .left]: return .bottomLeft
+                case [.bottom, .right]: return .bottomRight
+                case .left: return .left
+                case .right: return .right
+                case .top: return .top
+                case .bottom: return .bottom
+                default: return nil
+                }
+            }()
+            if let position {
+                NSCursor.frameResize(position: position, directions: .all).set()
+                return
+            }
+        }
+        if edge.contains(.left) || edge.contains(.right) {
+            NSCursor.resizeLeftRight.set()
+        } else {
+            NSCursor.resizeUpDown.set()
+        }
+    }
+}
+
+/// Manages one standalone macOS floating or multi-instance `NSPanel`.
+@MainActor
+final class BernFloatingPanelController {
+    let spec: BernFloatingPanelSpec
+    let context: BernWindowContext
+    private(set) var panel: BernFloatingPanel?
+    private var hostingView: NSHostingView<AnyView>?
+    private var resizeOverlay: BernBorderlessResizeOverlayView?
+    private let contentFactory: @MainActor (BernWindowContext) -> AnyView
+    private var dynamicConfig = BernFloatingPanelDynamicConfig()
+    private var appliedDynamicInitial = false
+
+    init(
+        spec: BernFloatingPanelSpec,
+        sessions: @MainActor () -> [any BernSessionState],
+        content: @escaping @MainActor (BernWindowContext) -> AnyView
+    ) {
+        self.spec = spec
+        self.context = BernWindowContext(
+            kind: spec.kind,
+            kindID: spec.kindID,
+            key: spec.key,
+            isSettings: false,
+            isAttached: false,
+            sessions: sessions()
+        )
+        self.contentFactory = content
+        self.context.platform.floatingPanel = self
+    }
+
+    static func initialFrame(
+        size: NSSize,
+        anchorFrame: NSRect?,
+        visibleFrame: NSRect,
+        cascadeIndex: Int,
+        cascadeStep: CGFloat = 28
+    ) -> NSRect {
+        let w = min(max(1, size.width), max(1, visibleFrame.width))
+        let h = min(max(1, size.height), max(1, visibleFrame.height))
+        let baseX: CGFloat
+        let baseY: CGFloat
+        if let anchor = anchorFrame {
+            baseX = anchor.midX + 40 - w / 2
+            baseY = anchor.midY - h / 2
+        } else {
+            baseX = visibleFrame.midX + 40 - w / 2
+            baseY = visibleFrame.midY - h / 2
+        }
+        let step = CGFloat(max(0, cascadeIndex)) * cascadeStep
+        let x = min(max(baseX + step, visibleFrame.minX), max(visibleFrame.minX, visibleFrame.maxX - w))
+        let y = min(max(baseY - step, visibleFrame.minY), max(visibleFrame.minY, visibleFrame.maxY - h))
+        return NSRect(x: x, y: y, width: w, height: h)
+    }
+
+    static func styleMask(borderless: Bool, noActivate: Bool) -> NSWindow.StyleMask {
+        if borderless {
+            return noActivate ? [.borderless, .resizable, .nonactivatingPanel] : [.borderless, .resizable]
+        }
+        return noActivate
+            ? [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel]
+            : [.titled, .closable, .resizable]
+    }
+
+    func show(cascadeIndex: Int = 0) {
+        let panel = ensurePanel(cascadeIndex: cascadeIndex)
+        applyConfiguration(on: panel, animateHeight: false)
+        BernHost.shared.windowOpened(context)
+        bringToFront()
+    }
+
+    func bringToFront() {
+        guard let panel else { return }
+        if spec.noActivate {
+            panel.orderFront(nil)
+        } else {
+            panel.makeKeyAndOrderFront(nil)
+            if !spec.isUtility {
+                NSApplication.shared.activate()
+            }
+        }
+    }
+
+    func updateDynamic(_ config: BernFloatingPanelDynamicConfig, animateHeight: Bool) {
+        let heightChanged = dynamicConfig.dynamicHeight != config.dynamicHeight
+        dynamicConfig = config
+        guard let panel else { return }
+        applyConfiguration(on: panel, animateHeight: animateHeight && heightChanged)
+    }
+
+    func close() {
+        if let panel {
+            context.platform.savePersistedFrameNow(panel, kindID: context.persistFrameID)
+            context.platform.hideAttachedPanelsForHostClose()
+            context.setHovered(false)
+            panel.orderOut(nil)
+            panel.close()
+        }
+        BernHost.shared.windowClosed(context)
+    }
+
+    func cleanupAfterClose() {
+        context.isReleased = true
+        for observer in context.platform.observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        context.platform.observers.removeAll()
+        context.platform.visibility = nil
+        resizeOverlay?.onResizeEnd = nil
+        resizeOverlay = nil
+        panel?.contentView = nil
+        hostingView = nil
+        panel = nil
+        context.platform.floatingPanel = nil
+    }
+
+    private func defaultSize() -> NSSize {
+        var w = CGFloat(spec.width ?? spec.minWidth ?? 320)
+        var h = CGFloat(spec.height ?? spec.minHeight ?? 240)
+        if let minW = spec.minWidth { w = max(w, CGFloat(minW)) }
+        if let maxW = spec.maxWidth { w = min(w, CGFloat(maxW)) }
+        if let minH = spec.minHeight { h = max(h, CGFloat(minH)) }
+        if let maxH = spec.maxHeight { h = min(h, CGFloat(maxH)) }
+        return NSSize(width: max(1, w), height: max(1, h))
+    }
+
+    private func ensurePanel(cascadeIndex: Int) -> BernFloatingPanel {
+        if let panel { return panel }
+        let initialSize = defaultSize()
+        let anchorWindow = BernHost.shared.windows[BernHost.shared.primary]?.nsWindow
+            ?? NSApplication.shared.mainWindow
+        let screen = anchorWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = Self.initialFrame(
+            size: initialSize,
+            anchorFrame: anchorWindow?.frame,
+            visibleFrame: visible,
+            cascadeIndex: cascadeIndex
+        )
+        let created = BernFloatingPanel(
+            contentRect: frame,
+            styleMask: Self.styleMask(borderless: spec.borderless, noActivate: spec.noActivate),
+            backing: .buffered,
+            defer: false
+        )
+        created.title = BernText.string(spec.titleKey)
+        created.becomesKeyOnlyIfNeeded = spec.noActivate
+        created.isFloatingPanel = spec.isUtility || (spec.initialAlwaysOnTop == true)
+        created.hidesOnDeactivate = false
+        created.worksWhenModal = true
+        created.isReleasedWhenClosed = false
+        created.hasShadow = true
+        created.isMovableByWindowBackground = spec.borderless ? !spec.hasDragArea : (spec.isUtility && !spec.hasDragArea)
+        if spec.borderless {
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.titleVisibility = .hidden
+            created.titlebarAppearsTransparent = true
+        }
+        if spec.skipTaskbar {
+            created.collectionBehavior.insert(.ignoresCycle)
+            created.isExcludedFromWindowsMenu = true
+        }
+
+        let container = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        container.autoresizingMask = [.width, .height]
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.clear.cgColor
+
+        let hosting = NSHostingView(rootView: contentFactory(context))
+        hosting.sizingOptions = []
+        hosting.frame = container.bounds
+        hosting.autoresizingMask = [.width, .height]
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        container.addSubview(hosting)
+
+        let limits = BernWindowPlatform.ResizeLimits(
+            minWidth: spec.minWidth.map { CGFloat($0) },
+            minHeight: spec.minHeight.map { CGFloat($0) },
+            maxWidth: spec.maxWidth.map { CGFloat($0) },
+            maxHeight: spec.maxHeight.map { CGFloat($0) },
+            resizable: spec.resizable
+        )
+        context.platform.resizeLimits = limits
+        context.platform.hoverLeaveDelay = max(0, spec.hoverLeaveDelay ?? 0)
+        context.platform.persistFrameEnabled = spec.persistFrame
+
+        if spec.borderless {
+            let overlay = BernBorderlessResizeOverlayView(frame: container.bounds)
+            overlay.autoresizingMask = [.width, .height]
+            overlay.resizeLimits = limits
+            overlay.onResizeEnd = { [weak self, weak created] in
+                guard let self, let created else { return }
+                self.context.platform.savePersistedFrameNow(created, kindID: self.context.persistFrameID)
+                self.context.platform.syncAttachedPanels()
+                self.context.reportFacts()
+            }
+            container.addSubview(overlay)
+            self.resizeOverlay = overlay
+        }
+
+        created.contentView = container
+        self.hostingView = hosting
+        self.panel = created
+
+        context.found(created)
+
+        let restored = context.platform.restorePersistedFrameIfNeeded(
+            on: created,
+            kindID: context.persistFrameID,
+            targetFrameHeight: frame.height
+        )
+        if !restored {
+            created.setFrame(frame, display: false)
+            if let overlay = BernHost.shared.kinds.first(where: { $0.id == spec.kindID })?.overlay {
+                BernHost.shared.placeBesideOverlay(created, overlay: overlay)
+            }
+        }
+        context.platform.applySizeLimits(to: created)
+        return created
+    }
+
+    private func applyConfiguration(on panel: BernFloatingPanel, animateHeight: Bool) {
+        let effectiveAlwaysOnTop = dynamicConfig.alwaysOnTop ?? spec.initialAlwaysOnTop
+        let effectiveHide = dynamicConfig.hideOnDeactivate ?? spec.initialHideOnDeactivate
+        panel.isFloatingPanel = spec.isUtility || (effectiveAlwaysOnTop == true)
+        panel.becomesKeyOnlyIfNeeded = spec.noActivate
+        panel.worksWhenModal = true
+        panel.isMovableByWindowBackground = spec.borderless ? !spec.hasDragArea : (spec.isUtility && !spec.hasDragArea)
+
+        if let on = effectiveAlwaysOnTop {
+            if on {
+                panel.level = .floating
+                panel.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
+            } else {
+                panel.level = spec.isUtility ? .floating : .normal
+                panel.collectionBehavior.remove([.canJoinAllSpaces, .fullScreenAuxiliary])
+            }
+        } else {
+            panel.level = spec.isUtility ? .floating : .normal
+            if spec.isUtility {
+                panel.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
+            }
+        }
+
+        panel.hidesOnDeactivate = effectiveHide ?? false
+
+        if spec.skipTaskbar {
+            panel.collectionBehavior.insert(.ignoresCycle)
+            panel.isExcludedFromWindowsMenu = true
+        }
+
+        let normalizedBackdrop = (dynamicConfig.backdrop ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let isTranslucent = normalizedBackdrop == "acrylic" || normalizedBackdrop == "material"
+        if isTranslucent || spec.borderless {
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = true
+        } else if normalizedBackdrop == "solid" {
+            panel.isOpaque = true
+            panel.backgroundColor = .windowBackgroundColor
+            panel.hasShadow = true
+        }
+
+        if let appearance = dynamicConfig.appearance {
+            switch appearance.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "dark": panel.appearance = NSAppearance(named: .darkAqua)
+            case "light": panel.appearance = NSAppearance(named: .aqua)
+            default: panel.appearance = nil
+            }
+        }
+
+        if let delay = dynamicConfig.hoverLeaveDelay ?? spec.hoverLeaveDelay {
+            context.platform.hoverLeaveDelay = max(0, delay)
+        }
+
+        resizeOverlay?.resizeLimits = context.platform.resizeLimits
+
+        if let dynamicHeight = dynamicConfig.dynamicHeight {
+            context.platform.applyDynamicHeight(
+                dynamicHeight,
+                to: panel,
+                animate: animateHeight && appliedDynamicInitial
+            )
+        } else {
+            context.platform.applySizeLimits(to: panel)
+        }
+        appliedDynamicInitial = true
+        context.platform.syncAttachedPanels()
+    }
+}
+
+/// Bridges SwiftUI chrome and reactive window properties to a `BernFloatingPanelController`.
+struct BernFloatingPanelBehavior: ViewModifier {
+    let context: BernWindowContext
+    var borderless: Bool = false
+    var alwaysOnTop: Bool? = nil
+    var hideOnDeactivate: Bool? = nil
+    var backdrop: String? = nil
+    var appearance: String? = nil
+    var dynamicHeight: Double? = nil
+    var hoverLeaveDelay: Double? = nil
+    var hasDragArea: Bool = false
+
+    private var borderlessRadius: CGFloat { borderless ? 8 : 0 }
+
+    private var dynamicConfig: BernFloatingPanelDynamicConfig {
+        BernFloatingPanelDynamicConfig(
+            alwaysOnTop: alwaysOnTop,
+            hideOnDeactivate: hideOnDeactivate,
+            backdrop: backdrop,
+            appearance: appearance,
+            dynamicHeight: dynamicHeight,
+            hoverLeaveDelay: hoverLeaveDelay
+        )
+    }
+
+    func body(content: Content) -> some View {
+        let base = content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(BernWindowAppearanceOverride(appearance: appearance))
+            .background {
+                BernWindowBackdropView(
+                    mode: backdrop,
+                    cornerRadius: borderlessRadius,
+                    allowBackgroundMove: !hasDragArea
+                )
+                    .ignoresSafeArea(.all)
+            }
+        let styled = Group {
+            if borderless {
+                base
+                    .clipShape(RoundedRectangle(cornerRadius: borderlessRadius, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: borderlessRadius, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.5)
+                            .allowsHitTesting(false)
+                    }
+            } else {
+                base
+            }
+        }
+        return styled
+            .ignoresSafeArea(.all, edges: borderless ? .top : [])
+            .onAppear {
+                context.platform.floatingPanel?.updateDynamic(dynamicConfig, animateHeight: false)
+            }
+            .onChange(of: dynamicConfig) { _, next in
+                context.platform.floatingPanel?.updateDynamic(next, animateHeight: true)
+            }
+    }
+}
+
 /// Holds the pre-collapse visual pixels of a `NavigationSplitView` while
 /// a covering layer hides its sidebar via `.detailOnly` so the sidebar and
 /// detail column never visibly snap left or right behind a fading overlay.
@@ -3284,6 +3957,35 @@ struct BernFocusRegionPress: NSViewRepresentable {
             monitor = nil
             swallowedRelease = nil
             swallowedDrag = nil
+        }
+    }
+}
+
+/// Marks a region that drags its enclosing window without intercepting clicks
+/// on interactive SwiftUI controls placed above it.
+struct BernWindowDragArea: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .background(BernWindowDragAreaView())
+    }
+}
+
+struct BernWindowDragAreaView: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) {}
+
+    @MainActor
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else {
+                super.mouseDown(with: event)
+                return
+            }
+            window.performDrag(with: event)
         }
     }
 }

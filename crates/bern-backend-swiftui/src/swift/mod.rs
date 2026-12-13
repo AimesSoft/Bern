@@ -560,6 +560,12 @@ impl<'a> Generator<'a> {
                 out.close("}");
                 out.line(".modifier(BernFocusRegion())");
             }
+            "WindowDragArea" => {
+                out.open("SwiftUI.Group {");
+                self.nodes(out, &element.children, ctx);
+                out.close("}");
+                out.line(".modifier(BernWindowDragArea())");
+            }
             "Switch" => self.switch(out, element, ctx),
             "Slider" => self.slider(out, element, ctx),
             "NumberInput" => self.number_input(out, element, ctx),

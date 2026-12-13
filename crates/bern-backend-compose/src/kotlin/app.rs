@@ -106,8 +106,9 @@ impl Generator<'_> {
                     .as_deref()
                     .map(string)
                     .unwrap_or_else(|| "null".into());
+                let multi = if window.multi { ", multi = true" } else { "" };
                 format!(
-                    "BernWindowKind({}, {}, {}, isUtility = {}, overlay = {overlay}{dialog})",
+                    "BernWindowKind({}, {}, {}, isUtility = {}, overlay = {overlay}{dialog}{multi})",
                     string(&window.id),
                     string(&window.title.key),
                     window.role == WindowRole::Settings,
@@ -218,10 +219,17 @@ impl Generator<'_> {
         }
         out.open("setContent {");
         out.open("BernTheme {");
-        out.open("val renderWindow: @Composable (String) -> Unit = { kind ->");
+        out.open("val renderWindow: @Composable (String, String) -> Unit = { kind, windowKey ->");
         out.open("when (kind) {");
         for (index, window) in app.windows.windows.iter().enumerate() {
-            out.line(format!("{} -> BernWindow{index}()", string(&window.id)));
+            if window.multi {
+                out.line(format!(
+                    "{} -> BernWindow{index}(windowKey)",
+                    string(&window.id)
+                ));
+            } else {
+                out.line(format!("{} -> BernWindow{index}()", string(&window.id)));
+            }
         }
         out.close("}");
         out.close("}");

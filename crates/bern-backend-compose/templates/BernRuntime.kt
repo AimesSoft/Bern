@@ -613,16 +613,19 @@ class BernChromeEntry {
     var dark by mutableStateOf<Boolean?>(null)
 }
 
-/// One window instance: its kind, generation and session drafts.
+/// One window instance: its kind, generation, optional instance key and session drafts.
 class BernWindowContext(
     val kind: Int,
     val kindID: String,
     val isSettings: Boolean,
     val sessions: List<BernSessionState>,
+    val key: String = "",
 ) {
     init {
         for (session in sessions) session.window = this
     }
+
+    val slot: String get() = BernHost.slot(kindID, key)
 
     var generation by mutableStateOf(0L)
         private set
@@ -1042,6 +1045,7 @@ class BernWindowKind(
     val overlay: String? = null,
     val width: Double? = null,
     val height: Double? = null,
+    val multi: Boolean = false,
 )
 
 /// The functions of the Rust runtime, in `libbern_app.so`.
@@ -1062,6 +1066,7 @@ object BernNative {
     external fun channel(app: Long): ByteArray
     external fun dispatch(app: Long, command: Int, params: ByteArray, token: Long)
     external fun windowOpened(app: Long, kind: Int): ByteArray
+    external fun windowOpenedKeyed(handle: Long, kind: Int, key: ByteArray): ByteArray
     external fun windowClosed(app: Long, kind: Int, generation: Long)
     external fun windowFacts(
         app: Long, kind: Int, generation: Long, source: Int, visibility: Int, size: Int,
@@ -1647,12 +1652,19 @@ object BernHost {
     /// offers to open it again.
     var primaryOpen by mutableStateOf(true)
         private set
-    /// Window kinds shown over the primary window, bottom first.
+    /// Window slots (`kindID` or `kindID\u0000key`) shown over the primary window, bottom first.
     val sheets = mutableStateListOf<String>()
     var appContext: Context? = null
         private set
     var activeActivity: java.lang.ref.WeakReference<android.app.Activity>? = null
-    var overlayRenderer: (@Composable (String) -> Unit)? = null
+    var overlayRenderer: (@Composable (String, String) -> Unit)? = null
+
+    fun slot(kindID: String, key: String = ""): String =
+        if (key.isEmpty()) kindID else "$kindID\u0000$key"
+
+    fun slotKind(slot: String): String = slot.substringBefore('\u0000')
+
+    fun slotKey(slot: String): String = slot.substringAfter('\u0000', "")
 
     /// Start the engine in this process and load the first state snapshot.
     /// The engine lives as long as the process, across activities.
@@ -1809,7 +1821,12 @@ object BernHost {
 
     fun attach(context: BernWindowContext) {
         if (handle == 0L) return
-        val reader = BernReader(BernNative.windowOpened(handle, context.kind))
+        val raw = if (context.key.isNotEmpty()) {
+            BernNative.windowOpenedKeyed(handle, context.kind, context.key.toByteArray(Charsets.UTF_8))
+        } else {
+            BernNative.windowOpened(handle, context.kind)
+        }
+        val reader = BernReader(raw)
         try {
             if (reader.u8() != 0) return
             val generation = reader.u64()
@@ -1822,9 +1839,9 @@ object BernHost {
                 session.load(reader)
             }
             context.attached(generation, id)
-            windows[context.kindID] = context
+            windows[context.slot] = context
             reportFacts()
-            for (request in pendingOpens.remove(context.kindID) ?: emptyList()) {
+            for (request in pendingOpens.remove(context.slot) ?: emptyList()) {
                 complete(request, 8) { it.text(id) }
             }
         } catch (error: Exception) {
@@ -1833,8 +1850,8 @@ object BernHost {
     }
 
     fun detach(context: BernWindowContext) {
-        if (handle == 0L || windows[context.kindID] !== context) return
-        windows.remove(context.kindID)
+        if (handle == 0L || windows[context.slot] !== context) return
+        windows.remove(context.slot)
         BernMedia.windowClosed(context.id)
         BernNative.windowClosed(handle, context.kind, context.generation)
         reportFacts()
@@ -1848,16 +1865,38 @@ object BernHost {
         return result.isNotEmpty() && result[0].toInt() == 0
     }
 
-    /// Open a window kind: the primary fills the screen again, any other
-    /// becomes the top sheet.
-    fun open(kindID: String) {
+    private fun effectiveKey(kind: BernWindowKind, key: String): String =
+        if (kind.multi) key else ""
+
+    /// Open a window kind (or a keyed instance of a multi-instance window):
+    /// the primary fills the screen again, any other becomes the top sheet.
+    fun open(kindID: String, key: String = "") {
         val kind = kinds.firstOrNull { it.id == kindID } ?: return
-        if (kindID == primary) {
+        val instanceKey = effectiveKey(kind, key)
+        val slot = slot(kindID, instanceKey)
+        if (kindID == primary && instanceKey.isEmpty()) {
             primaryOpen = true
-        } else if (kind.overlay != null && BernOverlay.isActive(kind.overlay) && BernOverlay.openWindow(appContext, kind)) {
+        } else if (kind.overlay != null && BernOverlay.isActive(kind.overlay) && BernOverlay.openWindow(appContext, kind, instanceKey)) {
             return
-        } else if (kindID !in sheets) {
-            sheets.add(kindID)
+        } else if (slot !in sheets) {
+            sheets.add(slot)
+        }
+    }
+
+    /// Bring an open window (or keyed instance) to the top, or open it if closed.
+    fun activate(kindID: String, key: String = "") {
+        val kind = kinds.firstOrNull { it.id == kindID } ?: return
+        val instanceKey = effectiveKey(kind, key)
+        val slot = slot(kindID, instanceKey)
+        if (kindID == primary && instanceKey.isEmpty()) {
+            primaryOpen = true
+        } else if (slot in sheets) {
+            if (sheets.lastOrNull() != slot) {
+                sheets.remove(slot)
+                sheets.add(slot)
+            }
+        } else {
+            open(kindID, instanceKey)
         }
     }
 
@@ -1865,13 +1904,16 @@ object BernHost {
     fun openInitial(kindIDs: List<String>) {
         if (openedInitial) return
         openedInitial = true
-        kindIDs.forEach(::open)
+        kindIDs.forEach { open(it) }
     }
 
-    /// Request closing a window kind's instance through the close protocol.
-    fun close(kindID: String) {
-        val context = windows[kindID] ?: run {
-            BernOverlay.closeWindow(appContext, kindID)
+    /// Request closing a window kind's instance (or keyed instance) through the close protocol.
+    fun close(kindID: String, key: String = "") {
+        val kind = kinds.firstOrNull { it.id == kindID }
+        val instanceKey = if (kind?.multi == true) key else ""
+        val slot = slot(kindID, instanceKey)
+        val context = windows[slot] ?: run {
+            BernOverlay.closeWindow(appContext, slot)
             return
         }
         try {
@@ -1883,36 +1925,39 @@ object BernHost {
 
     fun syncOverlay(overlayID: String) {
         if (BernOverlay.isActive(overlayID)) return
-        for (kind in kinds) {
-            if (kind.overlay != overlayID) continue
-            close(kind.id)
+        val overlayKinds = kinds.filter { it.overlay == overlayID }.map { it.id }.toSet()
+        for (context in windows.values.toList()) {
+            if (context.kindID in overlayKinds) close(context.kindID, context.key)
+        }
+        for (kindID in overlayKinds) {
+            BernOverlay.closeWindow(appContext, kindID)
         }
     }
 
     /// Whether a sheet covers the window.
     private fun isCovered(context: BernWindowContext): Boolean {
-        val index = sheets.indexOf(context.kindID)
+        val index = sheets.indexOf(context.slot)
         if (index >= 0) return index < sheets.size - 1
-        return context.kindID == primary && sheets.isNotEmpty()
+        return context.kindID == primary && context.key.isEmpty() && sheets.isNotEmpty()
     }
 
     private fun covered(context: BernWindowContext) =
         BernCommandFailure("target_unavailable", "`${context.id}` is covered by another window; close the windows over it first")
 
     private fun checkClosable(context: BernWindowContext) {
-        if (context.kindID != primary && isCovered(context)) throw covered(context)
+        if (!(context.kindID == primary && context.key.isEmpty()) && isCovered(context)) throw covered(context)
     }
 
-    private fun activate(context: BernWindowContext) {
+    private fun activateContext(context: BernWindowContext) {
         if (isCovered(context)) throw covered(context)
     }
 
     private fun finishClose(context: BernWindowContext) {
-        if (context.kindID == primary) {
+        if (context.kindID == primary && context.key.isEmpty()) {
             primaryOpen = false
         } else {
-            BernOverlay.closeWindow(appContext, context.kindID)
-            val index = sheets.indexOf(context.kindID)
+            BernOverlay.closeWindow(appContext, context.slot)
+            val index = sheets.indexOf(context.slot)
             if (index >= 0) while (sheets.size > index) sheets.removeAt(sheets.size - 1)
         }
     }
@@ -1923,7 +1968,7 @@ object BernHost {
         for (context in windows.values) {
             if (context.generation == 0L) continue
             val covered = isCovered(context)
-            val closable = context.kindID == primary || !covered
+            val closable = (context.kindID == primary && context.key.isEmpty()) || !covered
             val actions = (if (covered) 0 else 1) or (if (closable) 2 else 0)
             BernNative.windowFacts(
                 handle, context.kind, context.generation, 1, 0, 0,
@@ -2067,6 +2112,16 @@ object BernHost {
     private fun window(id: String): BernWindowContext =
         windows.values.firstOrNull { it.id == id } ?: throw BernCommandFailure("target_not_found", "no open window `$id`")
 
+    private fun windowTarget(target: String, key: String?): BernWindowContext {
+        if (key != null) {
+            windows[slot(target, key)]?.let { return it }
+        }
+        return window(target)
+    }
+
+    private fun optionalTrailingKey(reader: BernReader): String? =
+        if (!reader.isAtEnd && reader.u8() != 0) reader.text() else null
+
     private fun defaultWindow(): BernWindowContext =
         windows[primary] ?: windows.values.firstOrNull() ?: throw BernCommandFailure("target_not_found", "no open window")
 
@@ -2198,22 +2253,30 @@ object BernHost {
             }
             8 -> { // window.open
                 val kindID = reader.text()
-                if (kinds.none { it.id == kindID }) throw BernCommandFailure("target_not_found", "no window kind `$kindID`")
-                val existing = windows[kindID]
+                val key = optionalTrailingKey(reader) ?: ""
+                val kind = kinds.firstOrNull { it.id == kindID }
+                    ?: throw BernCommandFailure("target_not_found", "no window kind `$kindID`")
+                val instanceKey = effectiveKey(kind, key)
+                val slot = slot(kindID, instanceKey)
+                val existing = windows[slot]
                 if (existing != null) {
-                    open(kindID)
+                    open(kindID, instanceKey)
                     complete(request, command) { it.text(existing.id) }
                 } else {
-                    pendingOpens.getOrPut(kindID) { mutableListOf() }.add(request)
-                    open(kindID)
+                    pendingOpens.getOrPut(slot) { mutableListOf() }.add(request)
+                    open(kindID, instanceKey)
                 }
             }
             9 -> { // window.close
-                val result = requestClose(window(reader.text()))
+                val target = reader.text()
+                val key = optionalTrailingKey(reader)
+                val result = requestClose(windowTarget(target, key))
                 complete(request, command) { result.encode(it) }
             }
             10 -> { // window.activate
-                activate(window(reader.text()))
+                val target = reader.text()
+                val key = optionalTrailingKey(reader)
+                activateContext(windowTarget(target, key))
                 complete(request, command) {}
             }
             11 -> { // window.confirm_close
@@ -2406,37 +2469,41 @@ fun BernTheme(content: @Composable () -> Unit) {
 /// fills the screen; the system back closes the top one.
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun BernVirtualHost(window: @Composable (String) -> Unit) {
+fun BernVirtualHost(window: @Composable (String, String) -> Unit) {
     Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
         if (BernHost.primaryOpen) {
-            window(BernHost.primary)
+            window(BernHost.primary, "")
         } else {
             BernClosedPrimary()
         }
-        for (kind in BernHost.sheets) {
-            val dialog = BernHost.kinds.firstOrNull { it.id == kind && (it.isDialog || it.isUtility) }
-            if (dialog != null) {
-                // A dialog window floats over the primary window at its
-                // declared size, with its title bar.
-                androidx.compose.ui.window.Dialog(
-                    onDismissRequest = { BernHost.close(kind) },
-                    properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-                ) {
-                    androidx.compose.material3.Surface(
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
-                        modifier = Modifier
-                            .padding(24.dp)
-                            .width((dialog.width ?: 360.0).dp)
-                            .height(((dialog.height ?: 240.0) + 64.0).dp),
-                    ) { window(kind) }
+        for (slot in BernHost.sheets) {
+            val kind = BernHost.slotKind(slot)
+            val instanceKey = BernHost.slotKey(slot)
+            androidx.compose.runtime.key(slot) {
+                val dialog = BernHost.kinds.firstOrNull { it.id == kind && (it.isDialog || it.isUtility) }
+                if (dialog != null) {
+                    // A dialog window floats over the primary window at its
+                    // declared size, with its title bar.
+                    androidx.compose.ui.window.Dialog(
+                        onDismissRequest = { BernHost.close(kind, instanceKey) },
+                        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                    ) {
+                        androidx.compose.material3.Surface(
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                            modifier = Modifier
+                                .padding(24.dp)
+                                .width((dialog.width ?: 360.0).dp)
+                                .height(((dialog.height ?: 240.0) + 64.0).dp),
+                        ) { window(kind, instanceKey) }
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize()) { window(kind, instanceKey) }
                 }
-            } else {
-                Box(Modifier.fillMaxSize()) { window(kind) }
             }
         }
     }
     val top = BernHost.sheets.lastOrNull()
-    BackHandler(enabled = top != null) { top?.let(BernHost::close) }
+    BackHandler(enabled = top != null) { top?.let { BernHost.close(BernHost.slotKind(it), BernHost.slotKey(it)) } }
 }
 
 @Composable
@@ -2463,7 +2530,7 @@ fun BernWindowRoot(
     content: @Composable () -> Unit,
 ) {
     val top = BernHost.sheets.lastOrNull() ?: BernHost.primary
-    val onTop = top == context.kindID
+    val onTop = top == context.slot
     // `window.idle`: no touch, pointer or key input for `idleAfter` seconds,
     // while `idleEnabled` holds; switched off, the window is not idle. With
     // `idle_area`s on screen a mouse counts only while it rests over one,
@@ -2540,7 +2607,7 @@ fun BernWindowRoot(
         val titled = chrome.lastOrNull { it.title != null }?.title
         val title = titled ?: context.title
         val back = chrome.lastOrNull { it.back != null }?.back
-        val sheet = context.kindID != BernHost.primary
+        val sheet = !(context.kindID == BernHost.primary && context.key.isEmpty())
         Scaffold(
             // The width for `window.compact` and its siblings, and touches
             // for `window.idle`. Keyboard shortcuts and keys come from the
@@ -2596,7 +2663,7 @@ fun BernWindowRoot(
                                 back != null -> IconButton(onClick = back) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                                 }
-                                sheet -> IconButton(onClick = { BernHost.close(context.kindID) }) {
+                                sheet -> IconButton(onClick = { BernHost.close(context.kindID, context.key) }) {
                                     Icon(Icons.Filled.Close, contentDescription = BernText.string("bern.window.done"))
                                 }
                             }
@@ -3084,19 +3151,19 @@ internal object BernOverlay {
         return view.visibility == android.view.View.VISIBLE && !locked
     }
 
-    fun openWindow(context: Context?, kind: BernWindowKind): Boolean {
+    fun openWindow(context: Context?, kind: BernWindowKind, key: String = ""): Boolean {
         // @bern:wear-skip-start
         if (context != null && allowed(context)) {
-            return BernOverlayWindows.open(context, kind)
+            return BernOverlayWindows.open(context, kind, key)
         }
         // @bern:wear-skip-end
         return false
     }
 
-    fun closeWindow(context: Context?, kindID: String) {
+    fun closeWindow(context: Context?, slot: String) {
         // @bern:wear-skip-start
         if (context != null) {
-            BernOverlayWindows.close(context, kindID)
+            BernOverlayWindows.close(context, slot)
         }
         // @bern:wear-skip-end
     }
@@ -3318,9 +3385,10 @@ internal object BernOverlayWindows {
 
     private val open = mutableMapOf<String, Entry>()
 
-    fun open(context: Context, kind: BernWindowKind): Boolean {
+    fun open(context: Context, kind: BernWindowKind, key: String = ""): Boolean {
         val renderer = BernHost.overlayRenderer ?: return false
-        if (open.containsKey(kind.id)) {
+        val slot = BernHost.slot(kind.id, key)
+        if (open.containsKey(slot)) {
             return true
         }
         val metrics = context.resources.displayMetrics
@@ -3351,19 +3419,19 @@ internal object BernOverlayWindows {
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                     tonalElevation = 6.dp,
                 ) {
-                    renderer(kind.id)
+                    renderer(kind.id, key)
                 }
             }
         }
         position(context, kind, lp)
         val manager = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
         manager.addView(view, lp)
-        open[kind.id] = entry
+        open[slot] = entry
         return true
     }
 
-    fun close(context: Context, kindID: String) {
-        val entry = open.remove(kindID) ?: return
+    fun close(context: Context, slot: String) {
+        val entry = open.remove(slot) ?: return
         try {
             (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).removeView(entry.view)
         } catch (_: Exception) {}

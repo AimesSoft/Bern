@@ -841,6 +841,11 @@ impl<'a> Generator<'a> {
                 self.nodes(out, &element.children, &ctx.within(Scope::Other));
                 out.close("}");
             }
+            "WindowDragArea" => {
+                out.open("BernWindowDragArea {");
+                self.nodes(out, &element.children, &ctx.within(Scope::Other));
+                out.close("}");
+            }
             "ScaleBox" => self.scale_box(out, element, ctx),
             "Positioned" => self.positioned(out, element, ctx),
             "Marquee" => self.marquee(out, element, ctx),

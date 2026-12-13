@@ -226,6 +226,53 @@ inline std::shared_ptr<Win> Named(std::string const& id) {
     throw Fault{"target_not_found", "no open window `" + id + "`"};
 }
 
+inline int FindKind(std::string const& kindId) {
+    auto const& windows = app->windows;
+    for (size_t i = 0; i < windows.size(); ++i)
+        if (windows[i].id == kindId) return static_cast<int>(i);
+    return -1;
+}
+
+inline std::shared_ptr<Win> FindKeyed(int kind, std::string const& key) {
+    for (auto const& existing : all)
+        if (existing->kind == kind && existing->key == key) return existing;
+    return nullptr;
+}
+
+inline std::shared_ptr<Win> NamedOrKeyed(std::string const& target, std::string const& key) {
+    if (int kind = FindKind(target); kind >= 0) {
+        auto const& def = app->windows[kind];
+        std::string const effectiveKey = def.multi ? key : std::string();
+        if (auto found = FindKeyed(kind, effectiveKey)) return found;
+    }
+    for (auto const& win : all)
+        if (win->id == target) return win;
+    throw Fault{"target_not_found", "no open window `" + target + "`" + (key.empty() ? std::string() : " (key `" + key + "`)")};
+}
+
+inline HWND PrimaryHwnd(Win const* exclude = nullptr) {
+    for (auto const& candidate : all) {
+        if (candidate && candidate.get() != exclude && !candidate->closed && !candidate->owner
+            && candidate->hwnd && candidate->Def().id == app->catalog.primary) {
+            return candidate->hwnd;
+        }
+    }
+    return nullptr;
+}
+
+inline void SyncUtilityOwner(Win& win) {
+    if (win.closed || win.owner || win.attachedHost || !win.hwnd) return;
+    auto const& def = win.Def();
+    if (!def.utility || !def.overlay.empty()) return;
+    if (win.alwaysOnTopActive) {
+        if (GetWindowLongPtrW(win.hwnd, GWLP_HWNDPARENT) != 0) {
+            SetWindowLongPtrW(win.hwnd, GWLP_HWNDPARENT, 0);
+        }
+    } else if (HWND primaryHwnd = PrimaryHwnd(&win)) {
+        SetWindowLongPtrW(win.hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(primaryHwnd));
+    }
+}
+
 inline std::shared_ptr<Win> Default() {
     HWND fg = GetForegroundWindow();
     for (auto const& win : all)
@@ -620,6 +667,7 @@ inline void ApplyBackdrop(Win& win) {
 inline void ApplyAlwaysOnTop(Win& win, bool on) {
     win.alwaysOnTopActive = on;
     if (!win.hwnd || win.owner) return;
+    SyncUtilityOwner(win);
 #if BERN_WINUI
     if (win.window) {
         try {
@@ -636,8 +684,9 @@ inline void ApplyAlwaysOnTop(Win& win, bool on) {
     RepositionAttached(win);
 }
 
-inline std::wstring FrameRegPath(std::string const& windowId) {
-    return L"Software\\" + std::wstring(Wide(app->catalog.bundleId)) + L"\\WindowFrames\\" + std::wstring(Wide(windowId));
+inline std::wstring FrameRegPath(std::string const& windowId, std::string const& key = {}) {
+    std::string suffix = key.empty() ? windowId : (windowId + "@" + key);
+    return L"Software\\" + std::wstring(Wide(app->catalog.bundleId)) + L"\\WindowFrames\\" + std::wstring(Wide(suffix));
 }
 
 inline void SavePersistedFrame(Win const& win) {
@@ -651,7 +700,7 @@ inline void SavePersistedFrame(Win const& win) {
     int32_t y = static_cast<int32_t>(wr.top);
     int32_t w = static_cast<int32_t>(std::lround((wr.right - wr.left) / scale));
     HKEY key = nullptr;
-    std::wstring subkey = FrameRegPath(win.Def().id);
+    std::wstring subkey = FrameRegPath(win.Def().id, win.key);
     if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
         DWORD dx = static_cast<DWORD>(x), dy = static_cast<DWORD>(y), dw = static_cast<DWORD>(w);
         RegSetValueExW(key, L"X", 0, REG_DWORD, reinterpret_cast<BYTE const*>(&dx), sizeof(dx));
@@ -663,7 +712,7 @@ inline void SavePersistedFrame(Win const& win) {
 
 inline bool RestorePersistedFrame(Win& win, double& widthDip, double heightDip) {
     if (!win.Def().persistFrame || !win.hwnd || win.owner || win.attachedHost) return false;
-    std::wstring subkey = FrameRegPath(win.Def().id);
+    std::wstring subkey = FrameRegPath(win.Def().id, win.key);
     DWORD dx = 0, dy = 0, dw = 0;
     DWORD sz = sizeof(DWORD);
     if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), L"X", RRF_RT_REG_DWORD, nullptr, &dx, &sz) != ERROR_SUCCESS) return false;
@@ -959,6 +1008,29 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
         if (win->focused) {
             Snapshot::Schedule();
             bern::pictures::TryAgain();
+        }
+        return false;
+    }
+    case WM_ACTIVATEAPP: {
+        bool appActive = wparam != FALSE;
+        auto windows = all;
+        if (!appActive) {
+            for (auto const& candidate : windows) {
+                if (!candidate || candidate->closed || candidate->owner || !candidate->hwnd) continue;
+                if (!candidate->hideOnDeactivateActive || candidate->hiddenByDeactivate) continue;
+                if (!IsWindowVisible(candidate->hwnd)) continue;
+                candidate->hiddenByDeactivate = true;
+                ShowWindow(candidate->hwnd, SW_HIDE);
+            }
+        } else {
+            for (auto const& candidate : windows) {
+                if (!candidate || candidate->closed || candidate->owner || !candidate->hwnd) continue;
+                if (!candidate->hiddenByDeactivate) continue;
+                candidate->hiddenByDeactivate = false;
+                ShowWindow(candidate->hwnd, SW_SHOWNOACTIVATE);
+                KeepBelowOverlay(*candidate);
+                RepositionAttached(*candidate);
+            }
         }
         return false;
     }
@@ -3124,6 +3196,25 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
             });
         });
     }
+    if (def.hideOnDeactivate) {
+        auto getHide = def.hideOnDeactivate;
+        std::weak_ptr<Win> weak = win;
+        Reactive::Run([weak, getHide, ctx] {
+            bool on = getHide(ctx);
+            Reactive::Untrack([&] {
+                auto w = weak.lock();
+                if (!w || w->closed) return 0;
+                w->hideOnDeactivateActive = on;
+                if (!on && w->hiddenByDeactivate && w->hwnd && !w->owner) {
+                    w->hiddenByDeactivate = false;
+                    ShowWindow(w->hwnd, SW_SHOWNOACTIVATE);
+                    KeepBelowOverlay(*w);
+                    RepositionAttached(*w);
+                }
+                return 0;
+            });
+        });
+    }
     if (def.dynamicHeight) {
         auto getHeight = def.dynamicHeight;
         std::weak_ptr<Win> weak = win;
@@ -3400,7 +3491,7 @@ inline void RestoreTitleBar(Win& win) {
                 presenter.IsMaximizable(false);
                 presenter.IsMinimizable(false);
                 if (def.utility) {
-                    presenter.IsAlwaysOnTop(true);
+                    presenter.IsAlwaysOnTop(win.alwaysOnTopActive);
                     presenter.IsResizable(def.minWidth.has_value() || def.minHeight.has_value());
                     KeepBelowOverlay(win);
                 }
@@ -3804,37 +3895,39 @@ inline bool IsInteractiveOrigin(IInspectable const& origin, xaml::UIElement cons
     return false;
 }
 
+inline void FinishDragSurface(Win& w, xaml::UIElement const& surface) {
+    bool wasActive = w.bgDragActive || w.bgResizeEdge != 0;
+    w.bgDragArmed = false;
+    w.bgDragActive = false;
+    w.bgResizeEdge = 0;
+    if (surface) {
+        try {
+            surface.ReleasePointerCaptures();
+        } catch (winrt::hresult_error const&) {
+        }
+    }
+    if (wasActive) {
+#if !BERN_WINUI
+        if (w.movingOrSizing) {
+            w.movingOrSizing = false;
+            bern::CompositorClock::Release();
+            if (w.acrylicActive && w.hwnd) {
+                bool dark = IsWindowDark(w);
+                Win10Backdrop::SetAccent(w.hwnd, Win10Backdrop::ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                    dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
+            }
+        }
+#endif
+        SavePersistedFrame(w);
+        if (!w.attachedChildren.empty()) RepositionAttached(w);
+        w.ScheduleReport();
+    }
+}
+
 inline void WireBackgroundDrag(std::shared_ptr<Win> const& win) {
     if (!win || !win->root) return;
     std::weak_ptr<Win> weak = win;
-    auto finishBgDrag = [](Win& w) {
-        bool wasActive = w.bgDragActive || w.bgResizeEdge != 0;
-        w.bgDragArmed = false;
-        w.bgDragActive = false;
-        w.bgResizeEdge = 0;
-        if (w.root) {
-            try {
-                w.root.ReleasePointerCaptures();
-            } catch (winrt::hresult_error const&) {
-            }
-        }
-        if (wasActive) {
-#if !BERN_WINUI
-            if (w.movingOrSizing) {
-                w.movingOrSizing = false;
-                bern::CompositorClock::Release();
-                if (w.acrylicActive && w.hwnd) {
-                    bool dark = IsWindowDark(w);
-                    Win10Backdrop::SetAccent(w.hwnd, Win10Backdrop::ACCENT_ENABLE_ACRYLICBLURBEHIND,
-                        dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
-                }
-            }
-#endif
-            SavePersistedFrame(w);
-            if (!w.attachedChildren.empty()) RepositionAttached(w);
-            w.ScheduleReport();
-        }
-    };
+    auto finishBgDrag = [](Win& w) { FinishDragSurface(w, w.root); };
     using PointerHandler = xaml::Input::PointerEventHandler;
     win->root.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([weak](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
         auto w = weak.lock();
@@ -3936,6 +4029,179 @@ inline void WireBackgroundDrag(std::shared_ptr<Win> const& win) {
     })), true);
 }
 
+/// Edge resize only for borderless windows that declare explicit
+/// `WindowDragArea`s: content-area drags never move the window, while edge
+/// drags still resize it.
+inline void WireBorderlessEdgeResize(std::shared_ptr<Win> const& win) {
+#if BERN_WINUI
+    if (!win || !win->root) return;
+    std::weak_ptr<Win> weak = win;
+    using PointerHandler = xaml::Input::PointerEventHandler;
+    win->root.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([weak](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+        auto w = weak.lock();
+        if (!w || w->closed || !w->hwnd || w->Def().passThrough) return;
+        auto props = args.GetCurrentPoint(nullptr).Properties();
+        if (!props.IsLeftButtonPressed() && !args.Pointer().IsInContact()) return;
+        POINT cursor{};
+        if (!GetCursorPos(&cursor)) return;
+        if (int edge = BorderlessResizeEdgeAt(*w, cursor)) {
+            RECT wr{};
+            if (GetWindowRect(w->hwnd, &wr)) {
+                w->bgResizeEdge = edge;
+                w->bgResizeStartRect = wr;
+                w->bgDragOrigin = cursor;
+                w->bgDragActive = true;
+                w->bgDragArmed = false;
+                try {
+                    w->root.CapturePointer(args.Pointer());
+                } catch (winrt::hresult_error const&) {
+                }
+            }
+        }
+    })), false);
+    win->root.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(PointerHandler([weak](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+        auto w = weak.lock();
+        if (!w || w->closed || !w->hwnd || w->bgResizeEdge == 0) return;
+        bool pressed = args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed()
+            || args.Pointer().IsInContact()
+            || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+        if (!pressed) {
+            FinishDragSurface(*w, w->root);
+            return;
+        }
+        POINT now{};
+        if (GetCursorPos(&now)) ApplyBorderlessResize(*w, now);
+    })), true);
+    win->root.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(PointerHandler([weak](auto&&, auto&&) {
+        if (auto w = weak.lock(); w && w->bgResizeEdge != 0) FinishDragSurface(*w, w->root);
+    })), true);
+    win->root.AddHandler(xaml::UIElement::PointerCaptureLostEvent(), winrt::box_value(PointerHandler([weak](auto&&, auto&&) {
+        if (auto w = weak.lock(); w && w->bgResizeEdge != 0) FinishDragSurface(*w, w->root);
+    })), true);
+#else
+    (void)win;
+#endif
+}
+
+/// Wire a `WindowDragArea` element so primary-button presses outside
+/// interactive controls drag the host window.
+inline void WireDragArea(Win* rawWin, xaml::UIElement const& surface) {
+    if (!rawWin || !surface) return;
+    std::weak_ptr<bool> alive = rawWin->life;
+    auto weakSurface = winrt::make_weak(surface);
+    using PointerHandler = xaml::Input::PointerEventHandler;
+    surface.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([rawWin, alive, weakSurface](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+        if (alive.expired() || rawWin->closed || !rawWin->hwnd || rawWin->owner || rawWin->Def().passThrough) return;
+        auto props = args.GetCurrentPoint(nullptr).Properties();
+        if (!props.IsLeftButtonPressed() && !args.Pointer().IsInContact()) return;
+        auto surf = weakSurface.get();
+        if (!surf) return;
+        POINT cursor{};
+        bool hasCursor = GetCursorPos(&cursor) != 0;
+#if BERN_WINUI
+        if (hasCursor && IsBorderless(*rawWin) && BorderlessResizeEdgeAt(*rawWin, cursor) != 0) return;
+#endif
+        if (IsInteractiveOrigin(args.OriginalSource(), surf)) return;
+#if BERN_WINUI
+        if (args.Pointer().PointerDeviceType() == PointerKind::Mouse) {
+            args.Handled(true);
+            ReleaseCapture();
+            SendMessageW(rawWin->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, hasCursor ? MAKELPARAM(cursor.x, cursor.y) : 0);
+            return;
+        }
+#endif
+        rawWin->bgDragArmed = true;
+        rawWin->bgDragActive = false;
+        rawWin->bgResizeEdge = 0;
+        rawWin->bgDragOrigin = cursor;
+        RECT wr{};
+        if (GetWindowRect(rawWin->hwnd, &wr)) {
+            rawWin->bgDragWinOrigin = {wr.left, wr.top};
+        }
+        try {
+            surf.CapturePointer(args.Pointer());
+        } catch (winrt::hresult_error const&) {
+        }
+    })), false);
+    surface.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(PointerHandler([rawWin, alive, weakSurface](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+        if (alive.expired() || rawWin->closed || !rawWin->hwnd || (!rawWin->bgDragArmed && !rawWin->bgDragActive)) return;
+        auto surf = weakSurface.get();
+        if (!surf) return;
+        bool pressed = args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed()
+            || args.Pointer().IsInContact()
+            || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+        if (!pressed) {
+            FinishDragSurface(*rawWin, surf);
+            return;
+        }
+        POINT now{};
+        if (!GetCursorPos(&now)) return;
+        if (!rawWin->bgDragActive) {
+            if (std::abs(now.x - rawWin->bgDragOrigin.x) < 4 && std::abs(now.y - rawWin->bgDragOrigin.y) < 4) return;
+            rawWin->bgDragArmed = false;
+            rawWin->bgDragActive = true;
+#if !BERN_WINUI
+            if (!rawWin->movingOrSizing) {
+                rawWin->movingOrSizing = true;
+                if (rawWin->acrylicActive && rawWin->hwnd) {
+                    bool dark = IsWindowDark(*rawWin);
+                    Win10Backdrop::SetAccent(rawWin->hwnd, Win10Backdrop::ACCENT_ENABLE_BLURBEHIND,
+                        dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
+                }
+                rawWin->dragMonitor = MonitorFromWindow(rawWin->hwnd, MONITOR_DEFAULTTONEAREST);
+                rawWin->dragDpi = GetDpiForWindow(rawWin->hwnd);
+                bern::CompositorClock::Acquire();
+            }
+#endif
+        }
+        int nx = rawWin->bgDragWinOrigin.x + (now.x - rawWin->bgDragOrigin.x);
+        int ny = rawWin->bgDragWinOrigin.y + (now.y - rawWin->bgDragOrigin.y);
+        SetWindowPos(rawWin->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!rawWin->attachedChildren.empty()) RepositionAttached(*rawWin);
+    })), true);
+    surface.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(PointerHandler([rawWin, alive, weakSurface](auto&&, auto&&) {
+        if (alive.expired() || rawWin->closed) return;
+        if (auto surf = weakSurface.get()) FinishDragSurface(*rawWin, surf);
+    })), true);
+    surface.AddHandler(xaml::UIElement::PointerCaptureLostEvent(), winrt::box_value(PointerHandler([rawWin, alive, weakSurface](auto&&, auto&&) {
+        if (alive.expired() || rawWin->closed) return;
+        if (auto surf = weakSurface.get()) FinishDragSurface(*rawWin, surf);
+    })), true);
+}
+
+inline controls::Control FindTextInputOrigin(IInspectable const& origin, xaml::UIElement const& stopAt) {
+    for (auto node = origin.try_as<xaml::DependencyObject>(); node && node != stopAt; node = media::VisualTreeHelper::GetParent(node)) {
+        if (auto tb = node.try_as<controls::TextBox>()) return tb;
+        if (auto pb = node.try_as<controls::PasswordBox>()) return pb;
+        if (auto asb = node.try_as<controls::AutoSuggestBox>()) return asb;
+#if BERN_WINUI
+        if (auto nb = node.try_as<controls::NumberBox>()) return nb;
+#endif
+    }
+    return nullptr;
+}
+
+/// Allow explicit clicks on text-entry controls inside a `noActivate` window
+/// to acquire keyboard focus while keeping buttons/sliders non-activating.
+inline void WireNoActivateTextFocus(std::shared_ptr<Win> const& win) {
+    if (!win || !win->root) return;
+    std::weak_ptr<Win> weak = win;
+    using PointerHandler = xaml::Input::PointerEventHandler;
+    win->root.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([weak](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+        auto w = weak.lock();
+        if (!w || w->closed || !w->hwnd || w->owner || w->Def().passThrough) return;
+        auto input = FindTextInputOrigin(args.OriginalSource(), w->root);
+        if (!input) return;
+        if (GetForegroundWindow() != w->hwnd) {
+            SetForegroundWindow(w->hwnd);
+#if !BERN_WINUI
+            if (w->island && IsWindow(w->island)) SetFocus(w->island);
+#endif
+            input.Focus(xaml::FocusState::Pointer);
+        }
+    })), true);
+}
+
 /// The window's content, title, failure bar and window-level behavior, in
 /// `root`; for every kind of window.
 inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, std::shared_ptr<Page> const& page) {
@@ -3958,7 +4224,11 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
         win->root.AddHandler(xaml::UIElement::PointerExitedEvent(), winrt::box_value(PointerHandler([weakHover](auto&&, auto&&) {
             if (auto w = weakHover.lock()) ScheduleHoverLeave(*w);
         })), true);
-        if (IsBorderless(*win) && !def.passThrough) WireBackgroundDrag(win);
+        if (IsBorderless(*win) && !def.passThrough) {
+            if (!def.hasDragArea) WireBackgroundDrag(win);
+            else WireBorderlessEdgeResize(win);
+        }
+        if (def.noActivate && !def.passThrough) WireNoActivateTextFocus(win);
     }
     if (win->sheet) win->sheet.Language(initialLang);
     auto content = MakeFlex();
@@ -4540,30 +4810,33 @@ inline void OpenAttachedWindows(std::shared_ptr<Win> const& host) {
     }
 }
 
-inline std::string Open(std::string const& kindId) {
+inline std::string Open(std::string const& kindId, std::string const& key = {}) {
     auto const& windows = app->windows;
-    int kind = -1;
-    for (size_t i = 0; i < windows.size(); ++i)
-        if (windows[i].id == kindId) kind = static_cast<int>(i);
+    int kind = FindKind(kindId);
     if (kind < 0) throw Fault{"target_not_found", "no window kind `" + kindId + "`"};
-    if (!windows[kind].attachTo.empty()) {
+    auto const& def = windows[kind];
+    std::string const effectiveKey = def.multi ? key : std::string();
+    if (!def.attachTo.empty()) {
         for (auto const& existing : all) {
             for (auto const& child : existing->attachedChildren)
                 if (child && child->kind == kind) return child->id;
         }
-        throw Fault{"target_unavailable", "`" + kindId + "` is attached to `" + windows[kind].attachTo + "` and opens with its host"};
+        throw Fault{"target_unavailable", "`" + kindId + "` is attached to `" + def.attachTo + "` and opens with its host"};
     }
-    for (auto const& existing : all)
-        if (existing->kind == kind) {
-            Show(*existing);
-            return existing->id;
-        }
-    auto instance = DecodeInstance(Host::Take(bern_window_opened(Host::handle, static_cast<uint32_t>(kind))));
-    auto const& def = windows[kind];
+    if (auto existing = FindKeyed(kind, effectiveKey)) {
+        Show(*existing);
+        return existing->id;
+    }
+    auto opened = effectiveKey.empty()
+        ? Host::Take(bern_window_opened(Host::handle, static_cast<uint32_t>(kind)))
+        : Host::Take(bern_window_opened_keyed(Host::handle, static_cast<uint32_t>(kind),
+            reinterpret_cast<uint8_t const*>(effectiveKey.data()), effectiveKey.size()));
+    auto instance = DecodeInstance(opened);
     auto win = std::make_shared<Win>();
     win->kind = kind;
     win->generation = instance.generation;
     win->id = instance.id;
+    win->key = effectiveKey;
     win->cells = std::move(instance.cells);
     all.push_back(win);
     if (def.dialog) {
@@ -4611,7 +4884,10 @@ inline std::string Open(std::string const& kindId) {
                 presenter.IsMinimizable(false);
                 presenter.IsResizable(false);
                 presenter.SetBorderAndTitleBar(false, false);
-                if (def.utility) presenter.IsAlwaysOnTop(true);
+                if (def.utility && !def.overlay.empty()) {
+                    win->alwaysOnTopActive = true;
+                    presenter.IsAlwaysOnTop(true);
+                }
             }
         } catch (winrt::hresult_error const&) {
         }
@@ -4704,7 +4980,10 @@ inline std::string Open(std::string const& kindId) {
             }
             if (def.resizable == 3) presenter.IsResizable(false);
             if (def.utility) {
-                presenter.IsAlwaysOnTop(true);
+                if (!def.overlay.empty()) {
+                    win->alwaysOnTopActive = true;
+                    presenter.IsAlwaysOnTop(true);
+                }
                 presenter.IsResizable(def.minWidth.has_value() || def.minHeight.has_value());
             }
         }
@@ -4734,7 +5013,10 @@ inline std::string Open(std::string const& kindId) {
     if (def.resizable == 3 && !def.borderless) style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
     DWORD exStyle = 0;
     if (def.utility || def.skipTaskbar) exStyle |= WS_EX_TOOLWINDOW;
-    if (def.utility) exStyle |= WS_EX_TOPMOST;
+    if (def.utility && !def.overlay.empty()) {
+        win->alwaysOnTopActive = true;
+        exStyle |= WS_EX_TOPMOST;
+    }
     if (def.noActivate) exStyle |= WS_EX_NOACTIVATE;
     if (def.passThrough) exStyle |= WS_EX_TRANSPARENT;
     win->hwnd = CreateWindowExW(exStyle, kWindowClass, L"", style, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr,
@@ -4824,6 +5106,12 @@ inline std::string Open(std::string const& kindId) {
     win->targetHeightDip = height;
     SizeBeforeLayout(*win, width, height);
     Mount(win, host, page);
+    SyncUtilityOwner(*win);
+    if (def.id == app->catalog.primary) {
+        for (auto const& other : all) {
+            if (other && other.get() != win.get()) SyncUtilityOwner(*other);
+        }
+    }
     if (win->targetHeightDip > 0.5) height = win->targetHeightDip;
     if (win->menuBar) {
         Win* raw = win.get();
@@ -4883,8 +5171,19 @@ inline std::string Open(std::string const& kindId) {
 
 #if BERN_WINUI
     if (def.noActivate) {
-        ShowWindow(win->hwnd, SW_SHOWNOACTIVATE);
+        if (!win->shownOnce && win->window) {
+            win->shownOnce = true;
+            try {
+                win->window.AppWindow().Show(false);
+            } catch (...) {
+                ShowWindow(win->hwnd, SW_SHOWNOACTIVATE);
+            }
+            ApplyBackdrop(*win);
+        } else {
+            ShowWindow(win->hwnd, SW_SHOWNOACTIVATE);
+        }
     } else {
+        win->shownOnce = true;
         window.Activate();
     }
     if (def.borderless) SyncBorderlessResizeRegions(*win);
@@ -4934,21 +5233,41 @@ inline void Show(Win& win) {
         Show(*win.owner);
         return;
     }
-    if (IsIconic(win.hwnd)) ShowWindow(win.hwnd, SW_RESTORE);
+    win.hiddenByDeactivate = false;
+    if (win.Def().noActivate) {
 #if BERN_WINUI
-    win.window.Activate();
+        if (!win.shownOnce && win.window) {
+            win.shownOnce = true;
+            try {
+                win.window.AppWindow().Show(false);
+            } catch (...) {
+                ShowWindow(win.hwnd, SW_SHOWNOACTIVATE);
+            }
+            ApplyBackdrop(win);
+        } else {
+            ShowWindow(win.hwnd, SW_SHOWNOACTIVATE);
+        }
 #else
-    ShowWindow(win.hwnd, SW_SHOW);
-    BringWindowToTop(win.hwnd);
+        ShowWindow(win.hwnd, SW_SHOWNOACTIVATE);
 #endif
-    SetForegroundWindow(win.hwnd);
+    } else {
+        if (IsIconic(win.hwnd)) ShowWindow(win.hwnd, SW_RESTORE);
+#if BERN_WINUI
+        win.shownOnce = true;
+        win.window.Activate();
+#else
+        ShowWindow(win.hwnd, SW_SHOW);
+        BringWindowToTop(win.hwnd);
+#endif
+        SetForegroundWindow(win.hwnd);
+    }
 #if !BERN_WINUI
     if (win.island && IsWindow(win.island)) {
         RECT client{};
         if (GetClientRect(win.hwnd, &client)) {
             SetWindowPos(win.island, nullptr, 0, 0, client.right, client.bottom, SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        if (!IsBorderless(win)) SetFocus(win.island);
+        if (!win.Def().noActivate && !IsBorderless(win)) SetFocus(win.island);
     }
     if (IsBorderless(win)) PlaceBorderlessEdgeBars(win);
     else PlaceDragBar(win);
@@ -5155,6 +5474,14 @@ inline void FinishClose(std::shared_ptr<Win> const& win) {
         Ended(win);
         if (sheet) sheet.Hide();
         return;
+    }
+    if (win->hwnd) {
+        for (auto const& other : all) {
+            if (other && other.get() != win.get() && !other->closed && other->hwnd
+                && GetWindowLongPtrW(other->hwnd, GWLP_HWNDPARENT) == reinterpret_cast<LONG_PTR>(win->hwnd)) {
+                SetWindowLongPtrW(other->hwnd, GWLP_HWNDPARENT, 0);
+            }
+        }
     }
     Ended(win);
 #if BERN_WINUI
@@ -5400,141 +5727,176 @@ inline void ReopenPrimary() {
     }
 }
 
+inline void Close(std::string const& kindId, std::string const& key = {}) {
+    int kind = FindKind(kindId);
+    if (kind < 0) return;
+    auto const& def = app->windows[kind];
+    std::string const effectiveKey = def.multi ? key : std::string();
+    if (auto win = FindKeyed(kind, effectiveKey)) RequestClose(win, true);
 }
 
-namespace WindowOps {
-inline void ToggleFullscreen(Ctx const& ctx, std::string const& kind) {
-    for (auto const& win : WindowManager::all) {
-        if (win->Def().id != kind) continue;
+inline void Activate(std::string const& kindId, std::string const& key = {}) {
+    int kind = FindKind(kindId);
+    if (kind < 0) throw Fault{"target_not_found", "no window kind `" + kindId + "`"};
+    auto const& def = app->windows[kind];
+    std::string const effectiveKey = def.multi ? key : std::string();
+    if (auto win = FindKeyed(kind, effectiveKey)) {
+        Show(*win);
+        return;
+    }
+    Open(kindId, effectiveKey);
+}
+
+inline void ToggleFullscreen(std::string const& kindId, std::string const& key = {}) {
+    int kind = FindKind(kindId);
+    if (kind < 0) return;
+    auto const& def = app->windows[kind];
+    std::string const effectiveKey = def.multi ? key : std::string();
+    auto win = FindKeyed(kind, effectiveKey);
+    if (!win) return;
 #if BERN_WINUI
-        if (!win->window || win->owner) continue;
-        auto app = win->window.AppWindow();
-        using winrt::Microsoft::UI::Windowing::AppWindowPresenterKind;
-        HWND hwnd = win->hwnd;
-        // Suppress DWM window transition animations while switching a maximized
-        // window to or from FullScreen so WinAppSDK's internal restore/maximize
-        // steps do not flash a small window or play a shrink-then-expand zoom.
-        struct FullscreenTransitionGuard {
-            Win& win;
-            HWND hwnd;
-            bool disabledTransitions = false;
-            FullscreenTransitionGuard(Win& w, HWND h, Win::FullscreenTransition mode) : win(w), hwnd(h) {
-                if (mode != Win::FullscreenTransition::None && hwnd) {
-                    win.fullscreenTransition = mode;
-                    BOOL disable = TRUE;
-                    if (SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable)))) {
-                        disabledTransitions = true;
-                    }
+    if (!win->window || win->owner) return;
+    auto app = win->window.AppWindow();
+    using winrt::Microsoft::UI::Windowing::AppWindowPresenterKind;
+    HWND hwnd = win->hwnd;
+    // Suppress DWM window transition animations while switching a maximized
+    // window to or from FullScreen so WinAppSDK's internal restore/maximize
+    // steps do not flash a small window or play a shrink-then-expand zoom.
+    struct FullscreenTransitionGuard {
+        Win& win;
+        HWND hwnd;
+        bool disabledTransitions = false;
+        FullscreenTransitionGuard(Win& w, HWND h, Win::FullscreenTransition mode) : win(w), hwnd(h) {
+            if (mode != Win::FullscreenTransition::None && hwnd) {
+                win.fullscreenTransition = mode;
+                BOOL disable = TRUE;
+                if (SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable)))) {
+                    disabledTransitions = true;
                 }
             }
-            ~FullscreenTransitionGuard() {
-                win.fullscreenTransition = Win::FullscreenTransition::None;
-                if (disabledTransitions && hwnd) {
-                    DwmFlush();
-                    BOOL disable = FALSE;
-                    DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable));
-                }
+        }
+        ~FullscreenTransitionGuard() {
+            win.fullscreenTransition = Win::FullscreenTransition::None;
+            if (disabledTransitions && hwnd) {
+                DwmFlush();
+                BOOL disable = FALSE;
+                DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable));
             }
-        };
-        if (app.Presenter().Kind() != AppWindowPresenterKind::FullScreen) {
-            bool wasMaximized = hwnd && IsZoomed(hwnd) != 0;
-            win->fullscreenWasMaximized = wasMaximized;
+        }
+    };
+    if (app.Presenter().Kind() != AppWindowPresenterKind::FullScreen) {
+        bool wasMaximized = hwnd && IsZoomed(hwnd) != 0;
+        win->fullscreenWasMaximized = wasMaximized;
+        win->hasFullscreenNormalRect = false;
+        if (wasMaximized) {
+            WINDOWPLACEMENT wp{sizeof(wp)};
+            if (GetWindowPlacement(hwnd, &wp)) {
+                win->fullscreenNormalRect = wp.rcNormalPosition;
+                win->hasFullscreenNormalRect = true;
+            }
+            MONITORINFO mi{sizeof(mi)};
+            if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                win->fullscreenMonitorRect = mi.rcMonitor;
+                win->fullscreenWorkRect = mi.rcWork;
+            }
+        }
+        FullscreenTransitionGuard guard(*win, hwnd,
+            wasMaximized ? Win::FullscreenTransition::EnteringFromMaximized : Win::FullscreenTransition::None);
+        // Work around WinUI 3 reserving a 1px top border row above the
+        // XAML bridge in FullScreen while ExtendsContentIntoTitleBar is
+        // enabled (`microsoft-ui-xaml#12138`, also `WindowsAppSDK#6981`).
+        if (win->window.ExtendsContentIntoTitleBar()) {
+            win->window.ExtendsContentIntoTitleBar(false);
+        }
+        try {
+            app.SetPresenter(AppWindowPresenterKind::FullScreen);
+        } catch (...) {
+            win->fullscreenWasMaximized = false;
             win->hasFullscreenNormalRect = false;
-            if (wasMaximized) {
-                WINDOWPLACEMENT wp{sizeof(wp)};
-                if (GetWindowPlacement(hwnd, &wp)) {
-                    win->fullscreenNormalRect = wp.rcNormalPosition;
-                    win->hasFullscreenNormalRect = true;
-                }
-                MONITORINFO mi{sizeof(mi)};
-                if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
-                    win->fullscreenMonitorRect = mi.rcMonitor;
-                    win->fullscreenWorkRect = mi.rcWork;
-                }
-            }
-            FullscreenTransitionGuard guard(*win, hwnd,
-                wasMaximized ? Win::FullscreenTransition::EnteringFromMaximized : Win::FullscreenTransition::None);
-            // Work around WinUI 3 reserving a 1px top border row above the
-            // XAML bridge in FullScreen while ExtendsContentIntoTitleBar is
-            // enabled (`microsoft-ui-xaml#12138`, also `WindowsAppSDK#6981`).
-            if (win->window.ExtendsContentIntoTitleBar()) {
-                win->window.ExtendsContentIntoTitleBar(false);
-            }
-            try {
-                app.SetPresenter(AppWindowPresenterKind::FullScreen);
-            } catch (...) {
-                win->fullscreenWasMaximized = false;
-                win->hasFullscreenNormalRect = false;
-                WindowManager::RestoreTitleBar(*win);
-                throw;
-            }
-            if (app.Presenter().Kind() != AppWindowPresenterKind::FullScreen) {
-                win->fullscreenWasMaximized = false;
-                win->hasFullscreenNormalRect = false;
-                WindowManager::RestoreTitleBar(*win);
-            }
-        } else {
-            bool returnMaximized = win->fullscreenWasMaximized && hwnd != nullptr;
-            if (returnMaximized) {
-                MONITORINFO mi{sizeof(mi)};
-                if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
-                    win->fullscreenMonitorRect = mi.rcMonitor;
-                    win->fullscreenWorkRect = mi.rcWork;
-                }
-            }
-            FullscreenTransitionGuard guard(*win, hwnd,
-                returnMaximized ? Win::FullscreenTransition::LeavingToMaximized : Win::FullscreenTransition::None);
-            app.SetPresenter(AppWindowPresenterKind::Overlapped);
-            if (returnMaximized) {
-                if (!IsZoomed(hwnd)) ShowWindow(hwnd, SW_MAXIMIZE);
-                if (IsZoomed(hwnd) && win->hasFullscreenNormalRect) {
-                    WINDOWPLACEMENT wp{sizeof(wp)};
-                    if (GetWindowPlacement(hwnd, &wp)) {
-                        wp.rcNormalPosition = win->fullscreenNormalRect;
-                        wp.showCmd = SW_SHOWMAXIMIZED;
-                        SetWindowPlacement(hwnd, &wp);
-                    }
-                }
-            }
+            WindowManager::RestoreTitleBar(*win);
+            throw;
+        }
+        if (app.Presenter().Kind() != AppWindowPresenterKind::FullScreen) {
             win->fullscreenWasMaximized = false;
             win->hasFullscreenNormalRect = false;
             WindowManager::RestoreTitleBar(*win);
         }
-        win->fullscreen.Set(app.Presenter().Kind() == AppWindowPresenterKind::FullScreen);
-        WindowManager::SyncIdleCursor(*win);
-#else
-        // The system XAML has no presenters: a window without a frame over
-        // its monitor, then back where it was.
-        HWND hwnd = win->hwnd;
-        if (!win->fullscreen.Get()) {
-            win->restoreStyle = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            GetWindowPlacement(hwnd, &win->restorePlacement);
-            MONITORINFO info{sizeof(MONITORINFO)};
-            GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info);
-            win->fullscreen.Set(true);
-            SetWindowLongPtrW(hwnd, GWL_STYLE, win->restoreStyle & ~WS_OVERLAPPEDWINDOW);
-            auto const& r = info.rcMonitor;
-            SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-            WindowManager::SyncUnifiedChrome(*win);
-        } else {
-            win->fullscreen.Set(false);
-            SetWindowLongPtrW(hwnd, GWL_STYLE, win->restoreStyle);
-            SetWindowPlacement(hwnd, &win->restorePlacement);
-            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-            WindowManager::SyncUnifiedChrome(*win);
-            WindowManager::ShowZoom(*win);
+    } else {
+        bool returnMaximized = win->fullscreenWasMaximized && hwnd != nullptr;
+        if (returnMaximized) {
+            MONITORINFO mi{sizeof(mi)};
+            if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                win->fullscreenMonitorRect = mi.rcMonitor;
+                win->fullscreenWorkRect = mi.rcWork;
+            }
         }
+        FullscreenTransitionGuard guard(*win, hwnd,
+            returnMaximized ? Win::FullscreenTransition::LeavingToMaximized : Win::FullscreenTransition::None);
+        app.SetPresenter(AppWindowPresenterKind::Overlapped);
+        if (returnMaximized) {
+            if (!IsZoomed(hwnd)) ShowWindow(hwnd, SW_MAXIMIZE);
+            if (IsZoomed(hwnd) && win->hasFullscreenNormalRect) {
+                WINDOWPLACEMENT wp{sizeof(wp)};
+                if (GetWindowPlacement(hwnd, &wp)) {
+                    wp.rcNormalPosition = win->fullscreenNormalRect;
+                    wp.showCmd = SW_SHOWMAXIMIZED;
+                    SetWindowPlacement(hwnd, &wp);
+                }
+            }
+        }
+        win->fullscreenWasMaximized = false;
+        win->hasFullscreenNormalRect = false;
+        WindowManager::RestoreTitleBar(*win);
+    }
+    win->fullscreen.Set(app.Presenter().Kind() == AppWindowPresenterKind::FullScreen);
+    WindowManager::SyncIdleCursor(*win);
+#else
+    // The system XAML has no presenters: a window without a frame over
+    // its monitor, then back where it was.
+    HWND hwnd = win->hwnd;
+    if (!win->fullscreen.Get()) {
+        win->restoreStyle = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        GetWindowPlacement(hwnd, &win->restorePlacement);
+        MONITORINFO info{sizeof(MONITORINFO)};
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info);
+        win->fullscreen.Set(true);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, win->restoreStyle & ~WS_OVERLAPPEDWINDOW);
+        auto const& r = info.rcMonitor;
+        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+            SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        WindowManager::SyncUnifiedChrome(*win);
+    } else {
+        win->fullscreen.Set(false);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, win->restoreStyle);
+        SetWindowPlacement(hwnd, &win->restorePlacement);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        WindowManager::SyncUnifiedChrome(*win);
+        WindowManager::ShowZoom(*win);
+    }
 #endif
+}
+
+}
+
+namespace WindowOps {
+inline void ToggleFullscreen(Ctx const&, std::string const& kind, std::string const& key) {
+    WindowManager::ToggleFullscreen(kind, key);
+}
+
+/// `windows.<kind>.open()` in declarations.
+inline void Open(Ctx const& ctx, std::string const& kind, std::string const& key) {
+    try {
+        WindowManager::Open(kind, key);
+    } catch (Fault const& fault) {
+        if (ctx.win) ctx.win->Fail(Failure{fault.code, fault.message});
     }
 }
 
-
-/// `windows.<kind>.open()` and `activate()` in declarations.
-inline void Open(Ctx const& ctx, std::string const& kind) {
+/// `windows.<kind>.activate()` in declarations.
+inline void Activate(Ctx const& ctx, std::string const& kind, std::string const& key) {
     try {
-        WindowManager::Open(kind);
+        WindowManager::Activate(kind, key);
     } catch (Fault const& fault) {
         if (ctx.win) ctx.win->Fail(Failure{fault.code, fault.message});
     }
@@ -5542,15 +5904,11 @@ inline void Open(Ctx const& ctx, std::string const& kind) {
 
 /// `windows.<kind>.close()` in declarations: the close protocol, as from the
 /// title bar.
-inline void Close(Ctx const& ctx, std::string const& kind) {
-    for (auto const& win : WindowManager::all) {
-        if (win->Def().id != kind) continue;
-        try {
-            WindowManager::RequestClose(win, true);
-        } catch (Fault const& fault) {
-            if (ctx.win) ctx.win->Fail(Failure{fault.code, fault.message});
-        }
-        return;
+inline void Close(Ctx const& ctx, std::string const& kind, std::string const& key) {
+    try {
+        WindowManager::Close(kind, key);
+    } catch (Fault const& fault) {
+        if (ctx.win) ctx.win->Fail(Failure{fault.code, fault.message});
     }
 }
 
@@ -5680,12 +6038,32 @@ inline void Run(uint64_t request, uint32_t index, Reader& reader) {
         ok(Value::Unit());
         break;
     }
-    case 8: ok(Value::Text(WindowManager::Open(reader.Text()))); break;
-    case 9: ok(WindowManager::RequestClose(WindowManager::Named(reader.Text()), true).ToValue()); break;
-    case 10:
-        WindowManager::Show(*WindowManager::Named(reader.Text()));
+    case 8: {
+        auto kindId = reader.Text();
+        std::string key;
+        if (!reader.AtEnd() && reader.U8() != 0) key = reader.Text();
+        ok(Value::Text(WindowManager::Open(kindId, key)));
+        break;
+    }
+    case 9: {
+        auto target = reader.Text();
+        std::string key;
+        bool hasKey = !reader.AtEnd() && reader.U8() != 0;
+        if (hasKey) key = reader.Text();
+        auto win = hasKey ? WindowManager::NamedOrKeyed(target, key) : WindowManager::Named(target);
+        ok(WindowManager::RequestClose(win, true).ToValue());
+        break;
+    }
+    case 10: {
+        auto target = reader.Text();
+        std::string key;
+        bool hasKey = !reader.AtEnd() && reader.U8() != 0;
+        if (hasKey) key = reader.Text();
+        auto win = hasKey ? WindowManager::NamedOrKeyed(target, key) : WindowManager::Named(target);
+        WindowManager::Show(*win);
         ok(Value::Unit());
         break;
+    }
     case 11: {
         auto win = WindowManager::Named(reader.Text());
         auto confirmation = reader.Text();

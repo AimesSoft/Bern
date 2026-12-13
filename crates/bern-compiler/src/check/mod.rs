@@ -205,6 +205,8 @@ pub struct Checker<'a> {
     pub sessions: &'a [ir::SessionDef],
     pub signatures: &'a BTreeMap<String, Signature>,
     pub window_ids: &'a [String],
+    /// Window ids declared with `multi: true` in the root `WindowSet`.
+    pub multi_windows: BTreeSet<String>,
     pub player_ids: &'a [String],
     pub languages: &'a [String],
     pub default_language: &'a str,
@@ -264,6 +266,7 @@ impl<'a> Checker<'a> {
             sessions,
             signatures,
             window_ids,
+            multi_windows: BTreeSet::new(),
             player_ids,
             languages,
             default_language,

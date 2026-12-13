@@ -232,11 +232,12 @@ impl Checker<'_> {
                 || field.as_deref() == Some("touch")
                 || field.as_deref() == Some("low_ram")
                 || field.as_deref() == Some("app_version")
+                || field.as_deref() == Some("key")
                 || field.as_deref().is_some_and(|name| sizes.contains(&name));
             if !known || path.segments.len() != 2 {
                 self.error(
                     path.span(),
-                    "the hosting window offers `window.fullscreen` (the actual full-screen state), `window.idle` (no input for `idle_after` seconds), `window.hovered` (the pointer is inside the window), its size: `window.compact`, `window.medium`, `window.expanded`, `window.large`, `window.short` (shorter than the compact breakpoint, as a phone on its side), `window.fold` (where a foldable's fold lies), `window.tv` (the window is on a television), `window.watch` (the window is on a watch), `window.webview` (the target supports WebView), `window.menu_bar` (the application's `MenuBar` shows in the system menu bar), `window.keyboard` (a hardware keyboard is attached), `window.touch` (a direct touch screen is available), `window.low_ram` (the host reports a low-RAM device), and `window.app_version` (`version` of `[app]` in Bern.toml)",
+                    "the hosting window offers `window.fullscreen` (the actual full-screen state), `window.idle` (no input for `idle_after` seconds), `window.hovered` (the pointer is inside the window), `window.key` (the instance key of a `multi: true` window, empty for single-instance windows), its size: `window.compact`, `window.medium`, `window.expanded`, `window.large`, `window.short` (shorter than the compact breakpoint, as a phone on its side), `window.fold` (where a foldable's fold lies), `window.tv` (the window is on a television), `window.watch` (the window is on a watch), `window.webview` (the target supports WebView), `window.menu_bar` (the application's `MenuBar` shows in the system menu bar), `window.keyboard` (a hardware keyboard is attached), `window.touch` (a direct touch screen is available), `window.low_ram` (the host reports a low-RAM device), and `window.app_version` (`version` of `[app]` in Bern.toml)",
                 );
                 return None;
             }
@@ -279,6 +280,7 @@ impl Checker<'_> {
                 && field != "keyboard"
                 && field != "touch"
                 && field != "low_ram"
+                && field != "key"
             {
                 match self.layouts {
                     None => {
@@ -305,6 +307,8 @@ impl Checker<'_> {
             }
             let ty = if field == "fold" {
                 Type::Float
+            } else if field == "key" {
+                Type::Text
             } else {
                 Type::Bool
             };

@@ -7336,3 +7336,262 @@ fn borderless_floating_attached_windows_hovered_and_text_effect() {
     );
     assert!(msg.contains("hover_leave_delay"), "{msg}");
 }
+
+#[test]
+fn floating_tool_window_drag_area_hide_on_deactivate_and_multi_instance() {
+    let valid = compile_ui(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+
+        #[bern::session]
+        pub struct ToolDraft {
+            pub auto_hide: bool,
+        }
+
+        #[component]
+        pub fn app(app: demo::Client, windows: AppWindows, #[session] draft: ToolDraft) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open) {
+                        main_view(app: app, windows: windows)
+                    }
+                    Window(
+                        id: tool,
+                        title: tr! { "en" => "Tool", "ja" => "Tool" },
+                        initial: closed,
+                        chrome: borderless,
+                        role: utility,
+                        hide_on_deactivate: draft.auto_hide,
+                        multi: true
+                    ) {
+                        tool_view(app: app, windows: windows)
+                    }
+                }
+            }
+        }
+
+        #[component]
+        pub fn main_view(app: demo::Client, windows: AppWindows) -> impl View {
+            ui! {
+                Column {
+                    Button(id: open_tool, label: tr! { "en" => "Open", "ja" => "Open" }) => windows.tool.open(app.title)
+                    Button(id: focus_tool, label: tr! { "en" => "Focus", "ja" => "Focus" }) => windows.tool.activate("inspector")
+                    Button(id: fs_tool, label: tr! { "en" => "Full", "ja" => "Full" }) => windows.tool.toggle_fullscreen("inspector")
+                }
+            }
+        }
+
+        #[component]
+        pub fn tool_view(app: demo::Client, windows: AppWindows, #[session] draft: ToolDraft) -> impl View {
+            ui! {
+                Column {
+                    WindowDragArea {
+                        Row {
+                            Text(content: window.key)
+                            Button(id: close_self, label: tr! { "en" => "Close", "ja" => "Close" }) => windows.tool.close(window.key)
+                        }
+                    }
+                    Switch(id: auto_hide, label: tr! { "en" => "Auto hide", "ja" => "Auto hide" }, value: draft.auto_hide)
+                }
+            }
+        }"#,
+    )
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+
+    let tool = valid.app.window("tool").expect("tool window");
+    assert!(tool.multi);
+    assert!(tool.hide_on_deactivate.is_some());
+    assert!(!tool.has_drag_area());
+    assert!(valid.app.window_has_drag_area("tool"));
+    assert!(!valid.app.window_has_drag_area("main"));
+
+    // Verify television pruning preserves `window.key` as a runtime binding.
+    let tv_app = valid.app.on_television();
+    let tv_tool_view = tv_app.component("tool_view").expect("tool_view");
+    let mut saw_key_text = false;
+    let mut saw_key_close = false;
+    tv_tool_view.body.walk(&mut |node| {
+        if let ir::Node::Element(el) = node {
+            if el.kind == "Text"
+                && let Some(ir::Text::Dynamic { expr }) = el.text("content")
+                && matches!(
+                    &expr.kind,
+                    ir::ExprKind::Binding {
+                        binding: ir::Binding::Window { field }
+                    } if field == "key"
+                )
+            {
+                saw_key_text = true;
+            }
+            if let Some(ir::Action::Window {
+                op: ir::WindowOp::Close,
+                window,
+                key: Some(key_expr),
+            }) = &el.action
+                && window == "tool"
+                && matches!(
+                    &key_expr.kind,
+                    ir::ExprKind::Binding {
+                        binding: ir::Binding::Window { field }
+                    } if field == "key"
+                )
+            {
+                saw_key_close = true;
+            }
+        }
+    });
+    assert!(
+        saw_key_text,
+        "window.key binding must survive on_television"
+    );
+    assert!(
+        saw_key_close,
+        "Action::Window key must survive on_television"
+    );
+
+    let errors = |source: &str| -> String {
+        compile_ui(source)
+            .err()
+            .expect("expected compilation failure")
+            .into_iter()
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    // multi: true cannot be primary
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: closed, multi: true) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(
+        msg.contains("the primary window cannot have `multi: true`"),
+        "{msg}"
+    );
+
+    // multi: true cannot have role: settings
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open) {
+                        Text(content: app.title)
+                    }
+                    Window(id: prefs, title: tr! { "en" => "Prefs", "ja" => "Prefs" }, role: settings, multi: true) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(
+        msg.contains("cannot be used with `role: settings`"),
+        "{msg}"
+    );
+
+    // multi: true cannot be combined with attach_to
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open) {
+                        Text(content: app.title)
+                    }
+                    Window(id: attached, title: tr! { "en" => "Attached", "ja" => "Attached" }, attach_to: main, attach_edge: top, multi: true) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(
+        msg.contains("cannot be combined with `attach_to:`"),
+        "{msg}"
+    );
+
+    // multi: true cannot be initial: open
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open) {
+                        Text(content: app.title)
+                    }
+                    Window(id: tool, title: tr! { "en" => "Tool", "ja" => "Tool" }, initial: open, multi: true) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(msg.contains("must use `initial: closed`"), "{msg}");
+
+    // multi: true window action without key fails
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client, windows: AppWindows) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open) {
+                        Button(id: open_tool, label: tr! { "en" => "Open", "ja" => "Open" }) => windows.tool.open()
+                    }
+                    Window(id: tool, title: tr! { "en" => "Tool", "ja" => "Tool" }, initial: closed, multi: true) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(msg.contains("require a key argument"), "{msg}");
+
+    // single-instance window action with key fails with original message
+    let msg = errors(
+        r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+        #[component]
+        pub fn app(app: demo::Client, windows: AppWindows) -> impl View {
+            ui! {
+                WindowSet(handle: AppWindows, primary: main) {
+                    Window(id: main, title: tr! { "en" => "Main", "ja" => "Main" }, initial: open) {
+                        Button(id: open_other, label: tr! { "en" => "Open", "ja" => "Open" }) => windows.other.open("k")
+                    }
+                    Window(id: other, title: tr! { "en" => "Other", "ja" => "Other" }, initial: closed) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(
+        msg.contains("window actions look like `windows.settings.open()`"),
+        "{msg}"
+    );
+}

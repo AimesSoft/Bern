@@ -11,7 +11,8 @@ use crate::{
     AppSpec, BernApp, BernBuffer, BernCallbacks, bern_app_channel, bern_app_dispatch,
     bern_app_engine_id, bern_app_snapshot, bern_app_stop, bern_buffer_free, bern_session_complete,
     bern_session_set, bern_window_closed, bern_window_confirm_close, bern_window_facts,
-    bern_window_opened, bern_window_request_close, media, query, start_app,
+    bern_window_opened, bern_window_opened_keyed, bern_window_request_close, media, query,
+    start_app,
 };
 use bern_command::EngineProtocol;
 use bern_command::files::{Entry, Opener, SourceFile};
@@ -593,6 +594,16 @@ native!(Java_dev_bern_runtime_BernNative_dispatch(
 
 native!(Java_dev_bern_runtime_BernNative_windowOpened(env, handle: jlong, kind: jint) -> jbyteArray {
     buffer_out(env, bern_window_opened(app(handle), kind as u32))
+});
+
+native!(Java_dev_bern_runtime_BernNative_windowOpenedKeyed(
+    env, handle: jlong, kind: jint, key: jbyteArray
+) -> jbyteArray {
+    let key = bytes_in(env, key);
+    buffer_out(
+        env,
+        bern_window_opened_keyed(app(handle), kind as u32, key.as_ptr(), key.len()),
+    )
 });
 
 native!(Java_dev_bern_runtime_BernNative_windowClosed(

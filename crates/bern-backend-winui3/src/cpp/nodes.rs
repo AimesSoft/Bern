@@ -391,6 +391,7 @@ impl Generator<'_> {
             "Grid" => self.grid(out, element),
             "Stack" => self.layers(out, element),
             "FocusRegion" => self.call(out, "B::FocusRegion(p, c, ", &element.children),
+            "WindowDragArea" => self.call(out, "B::WindowDragArea(p, c, ", &element.children),
             "ScaleBox" => self.scale_box(out, element),
             "Positioned" => self.positioned(out, element),
             "Marquee" => self.marquee(out, element),

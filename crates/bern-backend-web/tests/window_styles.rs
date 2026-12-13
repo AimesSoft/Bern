@@ -681,3 +681,114 @@ fn split_pane_js_uses_shrinkable_flex_half_handle_offset_and_lostpointercapture(
         "Web SplitPane must not use non-shrinking flex: 0 0 on paneA"
     );
 }
+
+#[test]
+fn window_drag_area_multi_instance_and_window_key_generate_for_web() {
+    let dir = std::env::temp_dir().join("bern-web-multi-window-drag-area");
+    let ui = r#"
+use bern::prelude::*;
+
+#[session]
+pub struct PanelDraft {
+    pub auto_hide: bool,
+    pub active_key: String,
+}
+
+#[component]
+pub fn app(
+    app: stage::Client,
+    windows: AppWindows,
+    #[session] draft: PanelDraft,
+) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open) {
+                Column(gap: 8) {
+                    Button(id: open_keyed, label: tr! { "en" => "Open" }) => windows.tool.open(draft.active_key)
+                    Button(id: activate_keyed, label: tr! { "en" => "Activate" }) => windows.tool.activate("inspector")
+                    Button(id: fs_keyed, label: tr! { "en" => "Fullscreen" }) => windows.tool.toggle_fullscreen("inspector")
+                    Button(id: activate_main, label: tr! { "en" => "Main" }) => windows.main.activate()
+                }
+            }
+            Window(
+                id: tool,
+                title: tr! { "en" => "Tool" },
+                initial: closed,
+                presentation: floating,
+                role: utility,
+                chrome: borderless,
+                hide_on_deactivate: draft.auto_hide,
+                multi: true
+            ) {
+                WindowDragArea {
+                    Row(gap: 6) {
+                        Text(content: window.key)
+                        Switch(id: auto_hide, label: tr! { "en" => "Auto hide" }, value: draft.auto_hide)
+                        Button(id: close_self, label: tr! { "en" => "Close" }) => windows.tool.close(window.key)
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project(&dir, ui);
+    let root = workspace();
+    let target = config.targets[0].clone();
+    let problems = WebBrowser.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: dir.join("out"),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = WebBrowser.generate(&compiled.app, &context).unwrap();
+    let app_js = std::str::from_utf8(
+        &files
+            .iter()
+            .find(|file| file.path.to_string_lossy().ends_with("app.js"))
+            .unwrap()
+            .contents,
+    )
+    .unwrap();
+    for expected in [
+        "B.WindowDragArea(p, ctx, ",
+        "ctx.win.key",
+        "B.openWindow(\"tool\", ctx.s.PanelDraft.active_key.get())",
+        "B.activateWindow(\"tool\", \"inspector\")",
+        "B.toggleFullscreen(\"tool\", \"inspector\")",
+        "B.activateWindow(\"main\")",
+        "B.closeWindow(\"tool\", ctx.win.key)",
+        "multi: true",
+        "hideOnDeactivate: (ctx) => (ctx.s.PanelDraft.auto_hide.get())",
+    ] {
+        assert!(
+            app_js.contains(expected),
+            "Web app.js missing `{expected}`:\n{app_js}"
+        );
+    }
+
+    let bern_js = include_str!("../templates/bern.js");
+    for expected in [
+        "export function WindowDragArea(p, ctx, children)",
+        "\"data-bern-drag-handle\": \"1\"",
+        "windowOpenedKeyed(kind, key)",
+        "\"bern_window_opened_keyed\"",
+        "export function activateWindow(id, key = \"\")",
+        "this.draggableRegion(win, body);",
+    ] {
+        assert!(bern_js.contains(expected), "bern.js missing `{expected}`");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
