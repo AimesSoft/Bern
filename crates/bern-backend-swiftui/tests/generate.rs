@@ -5462,3 +5462,181 @@ platform = "watchos"
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&output);
 }
+
+#[test]
+fn split_detail_under_bars_preserves_sidebar_toggle() {
+    let dir = std::env::temp_dir().join(format!(
+        "bern-swiftui-detail-under-bars-{}",
+        std::process::id()
+    ));
+    let output = dir.join("out");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("proto/src")).unwrap();
+    std::fs::create_dir_all(dir.join("ui/src")).unwrap();
+    std::fs::create_dir_all(dir.join("detail-core/src")).unwrap();
+    std::fs::write(
+        dir.join("proto/Cargo.toml"),
+        "[package]\nname = \"detail-proto\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("ui/Cargo.toml"),
+        "[package]\nname = \"detail-ui\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("detail-core/Cargo.toml"),
+        "[package]\nname = \"detail-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("detail-core/src/lib.rs"), "").unwrap();
+    std::fs::write(
+        dir.join("proto/src/lib.rs"),
+        r#"
+#[bern::protocol(namespace = "detail_proto", version = 1)]
+pub mod detail_proto {
+    #[state]
+    pub struct State {
+        pub count: i64,
+    }
+    #[commands]
+    pub trait Commands {
+        fn bump(&mut self) -> Result<(), bern::CommandError>;
+    }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("ui/src/lib.rs"),
+        r#"
+use bern::prelude::*;
+
+#[bern::value]
+pub enum Page {
+    Home,
+}
+
+#[bern::session]
+pub struct Draft {
+    #[initial(Page::Home)]
+    pub page: Page,
+}
+
+#[component]
+pub fn detail_page(app: detail_proto::Client) -> impl View {
+    ui! {
+        Stack(align: top, under_bars: true) {
+            Button(id: bump, label: tr! { "en" => "Bump" }) => app.bump()
+        }
+    }
+}
+
+#[component]
+pub fn root(app: detail_proto::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Split" }, initial: open) {
+                SplitView {
+                    Sidebar(id: nav, selection: draft.page) {
+                        SidebarItem(value: Page::Home, label: tr! { "en" => "Home" })
+                    }
+                    Detail(titled: false) {
+                        detail_page(app: app)
+                    }
+                }
+            }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"detailunder\"\nbundle_id = \"dev.bern.detailunder\"\nversion = \"0.1.0\"\nname = { \"en\" = \"DetailUnder\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"detail-proto\"\nsource = \"proto/src/lib.rs\"\n[engine]\npackage = \"detail-core\"\ntype = \"detail_core::Engine\"\n[ui]\npackage = \"detail-ui\"\nsources = [\"ui/src/lib.rs\"]\nroot = \"root\"\n[targets.macos]\nplatform = \"macos\"\n",
+    )
+    .unwrap();
+    let root = workspace();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let target = config.targets.first().unwrap().clone();
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
+    let generated = std::str::from_utf8(
+        &files
+            .iter()
+            .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
+            .expect("BernGenerated.swift")
+            .contents,
+    )
+    .unwrap();
+    let style = std::str::from_utf8(
+        &files
+            .iter()
+            .find(|f| f.path == Path::new("Sources/BernStyle.swift"))
+            .expect("BernStyle.swift")
+            .contents,
+    )
+    .unwrap();
+    assert!(
+        generated.contains(".environment(\\.bernInSplitDetail, true)"),
+        "SplitView Detail must mark bernInSplitDetail in environment"
+    );
+    assert!(
+        style.contains("preference(key: BernCoversWindow.self, value: !inSplitDetail)"),
+        "bernSidebarToggleHidden must keep the sidebar toggle when inside SplitView Detail"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        for file in &files {
+            let path = output.join(&file.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &file.contents).unwrap();
+        }
+        let sources = output.join("Sources");
+        let result = Command::new("xcrun")
+            .args([
+                "swiftc",
+                "-typecheck",
+                "-swift-version",
+                "6",
+                "-parse-as-library",
+            ])
+            .arg("-target")
+            .arg(format!("arm64-apple-macos{MINIMUM_MACOS}"))
+            .arg("-module-cache-path")
+            .arg(cache::module_cache(&root))
+            .arg("-import-objc-header")
+            .arg(sources.join("bern.h"))
+            .arg(sources.join("BernRuntime.swift"))
+            .arg(sources.join("BernMedia.swift"))
+            .arg(sources.join("BernStyle.swift"))
+            .arg(sources.join("BernAppKit.swift"))
+            .arg(sources.join("BernGenerated.swift"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "swiftc rejected generated detail under_bars Swift:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
