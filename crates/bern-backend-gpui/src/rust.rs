@@ -3872,7 +3872,7 @@ pub fn app() -> b::AppDef {{
                     None => "None".into(),
                 };
                 format!(
-                    "b::image(c, {}, {}, {}, {}, {}, b::Fit::{fit}, {template}, {aspect}, {}, {spin}, {covers}, {placeholder})",
+                    "b::image(c, {}, {}, {}, {}, {}, b::Fit::{fit}, {template}, {aspect}, {}, {spin}, {covers}, {placeholder}, {})",
                     string(source),
                     match element.resource("dark_source") {
                         Some(dark) => format!("Some({})", string(dark)),
@@ -3882,6 +3882,7 @@ pub fn app() -> b::AppDef {{
                     self.optional_length(element, "height"),
                     self.optional_length(element, "corner"),
                     self.optional_length(element, "saturation"),
+                    string(&element.path),
                 )
             }
             "Skeleton" => {
