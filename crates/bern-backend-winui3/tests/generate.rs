@@ -6734,3 +6734,74 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: JumpD
         assert!(features.contains(part), "WinUI 3 template lacks `{part}`");
     }
 }
+
+#[test]
+fn text_streaming_generates_binding_and_keeps_plain_text_unchanged() {
+    let ui = r#"
+use bern::prelude::*;
+use inline_app_protocol::inline_app;
+
+#[bern::session]
+pub struct StreamDraft {
+    pub reply: String,
+    pub live: bool,
+}
+
+#[component]
+pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: StreamDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Stream" }, initial: open) {
+                Column(gap: 8) {
+                    Text(content: draft.reply, streaming: draft.live)
+                    Text(content: draft.reply, markdown: true, streaming: true)
+                    Text(content: tr! { "en" => "Static" })
+                }
+            }
+        }
+    }
+}
+"#;
+    let (problems, files) = generate_inline("text-streaming", ui, "", &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let generated = generated_text(&files, "app/app_ui.inl");
+    let text_lines: Vec<&str> = generated
+        .lines()
+        .filter(|line| line.contains("B::Text("))
+        .collect();
+    assert_eq!(
+        text_lines.len(),
+        3,
+        "expected 3 B::Text calls:\n{generated}"
+    );
+    assert!(
+        text_lines[0].contains(".streaming = [](Ctx const& c) { return c.Session(0, 1); }"),
+        "dynamic streaming Text missing .streaming getter:\n{}",
+        text_lines[0]
+    );
+    assert!(
+        text_lines[1].contains(".markdown = true")
+            && text_lines[1]
+                .contains(".streaming = [](Ctx const& c) { return Value::Bool(true); }"),
+        "markdown streaming Text missing .markdown/.streaming:\n{}",
+        text_lines[1]
+    );
+    assert!(
+        !text_lines[2].contains(".streaming"),
+        "plain Text must not emit .streaming:\n{}",
+        text_lines[2]
+    );
+
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    for part in [
+        "Get streaming;",
+        "inline void BindStreamingText(",
+        "xaml::Documents::Run run;",
+        "if (Reduced() || state->slices.empty())",
+        "media::CompositionTarget::Rendering(",
+        "tb.Inlines().Clear();",
+        "if (props.streaming && content)",
+    ] {
+        assert!(widgets.contains(part), "WinUI 3 template lacks `{part}`");
+    }
+}

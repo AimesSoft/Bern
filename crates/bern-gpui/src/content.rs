@@ -161,6 +161,10 @@ pub struct TextProps {
     pub font_family: Option<String>,
     /// Horizontal line alignment (`Text(align:)`): `None` keeps GPUI's default.
     pub align: Option<gpui::TextAlign>,
+    /// Whether newly appended characters fade in progressively (`Text(streaming:)`).
+    pub streaming: bool,
+    /// Stable per-element key for streaming fade state (`None` disables tracking).
+    pub stream_key: Option<String>,
 }
 
 /// Horizontal offset GPUI applies to a single shaped line of `line_width`
@@ -301,10 +305,391 @@ pub fn text(c: &Ctx, content: String, props: TextProps) -> El {
             })
             .into_any_element();
     }
+    if let Some(stream_key) = props.stream_key {
+        let now = crate::motion::now();
+        let reduced = crate::motion::reduced(c);
+        let listing = c.listing();
+        if let Some(inline) = inline {
+            let fade_ranges = stream_fade_ranges(
+                &c.win().id,
+                &stream_key,
+                &inline.text,
+                props.streaming,
+                reduced,
+                listing,
+                now,
+            );
+            if !fade_ranges.is_empty() {
+                let base_highlights = markdown_highlights(c, &inline.marks);
+                let highlights =
+                    merge_stream_highlights(inline.text.len(), &base_highlights, &fade_ranges, color);
+                return element
+                    .child(StreamFadeText {
+                        text: inline.text,
+                        highlights,
+                        links: inline.links,
+                        link_id: format!("md-{content:.32}"),
+                    })
+                    .into_any_element();
+            }
+            return element.child(markdown_element(inline, c, &content)).into_any_element();
+        } else {
+            let fade_ranges = stream_fade_ranges(
+                &c.win().id,
+                &stream_key,
+                &content,
+                props.streaming,
+                reduced,
+                listing,
+                now,
+            );
+            if !fade_ranges.is_empty() {
+                let highlights =
+                    merge_stream_highlights(content.len(), &[], &fade_ranges, color);
+                return element
+                    .child(StreamFadeText {
+                        text: content,
+                        highlights,
+                        links: Vec::new(),
+                        link_id: String::new(),
+                    })
+                    .into_any_element();
+            }
+            return element.child(content).into_any_element();
+        }
+    }
     if !props.markdown {
         return element.child(content).into_any_element();
     }
     element.child(markdown(c, &content)).into_any_element()
+}
+
+const STREAM_SLICE_CHARS: usize = 3;
+const STREAM_STAGGER_MS: f64 = 16.0;
+const STREAM_MAX_BURST_MS: f64 = 120.0;
+const STREAM_FADE_DURATION_MS: f64 = 280.0;
+const STREAM_FADE_DURATION: std::time::Duration = std::time::Duration::from_millis(280);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StreamFadeSlice {
+    start_char: usize,
+    end_char: usize,
+    start_at: std::time::Instant,
+}
+
+#[derive(Default, Debug)]
+struct StreamFadeTracker {
+    initialized: bool,
+    committed_chars: usize,
+    slices: Vec<StreamFadeSlice>,
+}
+
+impl StreamFadeTracker {
+    fn prune(&mut self, now: std::time::Instant) {
+        self.slices
+            .retain(|slice| now < slice.start_at + STREAM_FADE_DURATION);
+    }
+
+    fn update(
+        &mut self,
+        char_count: usize,
+        streaming: bool,
+        reduced: bool,
+        now: std::time::Instant,
+    ) {
+        if reduced {
+            self.initialized = true;
+            self.committed_chars = char_count;
+            self.slices.clear();
+            return;
+        }
+        self.prune(now);
+        if !self.initialized {
+            self.initialized = true;
+            if !streaming {
+                self.committed_chars = char_count;
+                self.slices.clear();
+                return;
+            }
+            self.committed_chars = 0;
+        }
+        if char_count < self.committed_chars {
+            for slice in &mut self.slices {
+                slice.end_char = slice.end_char.min(char_count);
+            }
+            self.slices.retain(|slice| slice.start_char < slice.end_char);
+            self.committed_chars = char_count;
+        } else if char_count > self.committed_chars {
+            if streaming {
+                self.push_slices(self.committed_chars, char_count, now);
+            }
+            self.committed_chars = char_count;
+        }
+    }
+
+    fn push_slices(&mut self, from_char: usize, to_char: usize, now: std::time::Instant) {
+        let added = to_char.saturating_sub(from_char);
+        if added == 0 {
+            return;
+        }
+        let count = added.div_ceil(STREAM_SLICE_CHARS);
+        let step_ms = if count <= 1 {
+            0.0
+        } else {
+            STREAM_STAGGER_MS.min(STREAM_MAX_BURST_MS / (count - 1) as f64)
+        };
+        for i in 0..count {
+            let start_char = from_char + i * STREAM_SLICE_CHARS;
+            let end_char = (start_char + STREAM_SLICE_CHARS).min(to_char);
+            let delay = std::time::Duration::from_secs_f64((i as f64 * step_ms) / 1000.0);
+            self.slices.push(StreamFadeSlice {
+                start_char,
+                end_char,
+                start_at: now + delay,
+            });
+        }
+    }
+
+    fn active_byte_ranges(
+        &mut self,
+        text: &str,
+        now: std::time::Instant,
+    ) -> Vec<(std::ops::Range<usize>, f32)> {
+        self.prune(now);
+        if self.slices.is_empty() {
+            return Vec::new();
+        }
+        let offsets: Vec<usize> = text
+            .char_indices()
+            .map(|(idx, _)| idx)
+            .chain(std::iter::once(text.len()))
+            .collect();
+        let char_count = offsets.len().saturating_sub(1);
+        let mut ranges = Vec::with_capacity(self.slices.len());
+        for slice in &self.slices {
+            let start = slice.start_char.min(char_count);
+            let end = slice.end_char.min(char_count);
+            if start >= end {
+                continue;
+            }
+            let alpha = if now <= slice.start_at {
+                0.0
+            } else {
+                let elapsed_ms = now.duration_since(slice.start_at).as_secs_f64() * 1000.0;
+                let p = (elapsed_ms / STREAM_FADE_DURATION_MS).clamp(0.0, 1.0);
+                (1.0 - (1.0 - p).powi(3)) as f32
+            };
+            ranges.push((offsets[start]..offsets[end], alpha));
+        }
+        ranges
+    }
+
+    fn is_active(&self) -> bool {
+        !self.slices.is_empty()
+    }
+}
+
+struct StreamFadeEntry {
+    window: String,
+    seen: bool,
+    tracker: StreamFadeTracker,
+}
+
+thread_local! {
+    static STREAM_STATES: std::cell::RefCell<std::collections::HashMap<String, StreamFadeEntry>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+pub(crate) fn begin_streaming(window: &str) {
+    STREAM_STATES.with(|states| {
+        for entry in states.borrow_mut().values_mut() {
+            if entry.window == window {
+                entry.seen = false;
+            }
+        }
+    });
+}
+
+/// Sweep unseen streaming text entries for `window` and return whether another
+/// animation frame is needed for active fade-in slices.
+pub(crate) fn end_streaming(window: &str, closed: bool) -> bool {
+    let mut animate = false;
+    STREAM_STATES.with(|states| {
+        let mut states = states.borrow_mut();
+        states.retain(|_, entry| entry.window != window || (entry.seen && !closed));
+        if !closed {
+            for entry in states.values() {
+                if entry.window == window && entry.tracker.is_active() {
+                    animate = true;
+                    break;
+                }
+            }
+        }
+    });
+    animate
+}
+
+fn stream_fade_ranges(
+    window: &str,
+    stream_key: &str,
+    display_text: &str,
+    streaming: bool,
+    reduced: bool,
+    listing: bool,
+    now: std::time::Instant,
+) -> Vec<(std::ops::Range<usize>, f32)> {
+    if listing {
+        return Vec::new();
+    }
+    let key = format!("{window}/stream:{stream_key}");
+    let char_count = display_text.chars().count();
+    STREAM_STATES.with(|states| {
+        let mut states = states.borrow_mut();
+        let entry = states.entry(key).or_insert_with(|| StreamFadeEntry {
+            window: window.to_string(),
+            seen: true,
+            tracker: StreamFadeTracker::default(),
+        });
+        entry.seen = true;
+        entry.tracker.update(char_count, streaming, reduced, now);
+        entry.tracker.active_byte_ranges(display_text, now)
+    })
+}
+
+/// Merge base Markdown highlights and streaming fade-in alpha ranges into a
+/// sorted, non-overlapping highlight list suitable for `StyledText::with_highlights`.
+fn merge_stream_highlights(
+    text_len: usize,
+    base: &[(std::ops::Range<usize>, gpui::HighlightStyle)],
+    fades: &[(std::ops::Range<usize>, f32)],
+    base_color: gpui::Rgba,
+) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
+    if fades.is_empty() {
+        return base.to_vec();
+    }
+    let mut boundaries = Vec::with_capacity((base.len() + fades.len()) * 2);
+    for (range, _) in base {
+        let start = range.start.min(text_len);
+        let end = range.end.min(text_len);
+        if start < end {
+            boundaries.push(start);
+            boundaries.push(end);
+        }
+    }
+    for (range, _) in fades {
+        let start = range.start.min(text_len);
+        let end = range.end.min(text_len);
+        if start < end {
+            boundaries.push(start);
+            boundaries.push(end);
+        }
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let mut merged: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = Vec::new();
+    for pair in boundaries.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end {
+            continue;
+        }
+        let mut style = gpui::HighlightStyle::default();
+        let mut has_base = false;
+        for (range, b) in base {
+            if range.start <= start && end <= range.end {
+                has_base = true;
+                if b.color.is_some() {
+                    style.color = b.color;
+                }
+                if b.font_weight.is_some() {
+                    style.font_weight = b.font_weight;
+                }
+                if b.font_style.is_some() {
+                    style.font_style = b.font_style;
+                }
+                if b.background_color.is_some() {
+                    style.background_color = b.background_color;
+                }
+                if b.underline.is_some() {
+                    style.underline = b.underline;
+                }
+                if b.strikethrough.is_some() {
+                    style.strikethrough = b.strikethrough;
+                }
+                if b.fade_out.is_some() {
+                    style.fade_out = b.fade_out;
+                }
+            }
+        }
+        let mut fade_alpha: Option<f32> = None;
+        for (range, alpha) in fades {
+            if range.start <= start && end <= range.end {
+                fade_alpha = Some(match fade_alpha {
+                    Some(prev) => prev.min(*alpha),
+                    None => *alpha,
+                });
+            }
+        }
+        if let Some(alpha) = fade_alpha {
+            let alpha = alpha.clamp(0.0, 1.0);
+            style.color = Some(match style.color {
+                Some(color) => gpui::Hsla {
+                    a: color.a * alpha,
+                    ..color
+                },
+                None => base_color.opacity(alpha).into(),
+            });
+            if let Some(ref mut underline) = style.underline
+                && let Some(ref mut color) = underline.color
+            {
+                color.a *= alpha;
+            }
+            if let Some(ref mut struck) = style.strikethrough
+                && let Some(ref mut color) = struck.color
+            {
+                color.a *= alpha;
+            }
+            if let Some(ref mut bg) = style.background_color {
+                bg.a *= alpha;
+            }
+            merged.push((start..end, style));
+        } else if has_base {
+            merged.push((start..end, style));
+        }
+    }
+    merged
+}
+
+/// Streaming text with active fade-in slices (`Text(streaming:)`).
+#[derive(gpui::IntoElement)]
+struct StreamFadeText {
+    text: String,
+    highlights: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>,
+    links: Vec<(std::ops::Range<usize>, String)>,
+    link_id: String,
+}
+
+impl gpui::RenderOnce for StreamFadeText {
+    fn render(self, window: &mut gpui::Window, _cx: &mut gpui::App) -> impl IntoElement {
+        window.request_animation_frame();
+        let styled = gpui::StyledText::new(self.text).with_highlights(self.highlights);
+        if self.links.is_empty() {
+            return styled.into_any_element();
+        }
+        let ranges: Vec<_> = self.links.iter().map(|(range, _)| range.clone()).collect();
+        let addresses: Vec<String> = self
+            .links
+            .into_iter()
+            .map(|(_, address)| address)
+            .collect();
+        gpui::InteractiveText::new(gpui::ElementId::Name(self.link_id.into()), styled)
+            .on_click(ranges, move |index, _, cx| {
+                if let Some(address) = addresses.get(index) {
+                    cx.open_url(address);
+                }
+            })
+            .into_any_element()
+    }
 }
 
 /// Karaoke-style progressively lit text (`Text(lit:, lit_path:, lit_clock:, lit_since:)`).
@@ -673,16 +1058,15 @@ fn mark(content: String, color: gpui::Rgba, line: gpui::Pixels, lines: Option<us
     .into_any_element()
 }
 
-/// Inline Markdown as styled text; links open in the browser.
-fn markdown(c: &Ctx, source: &str) -> gpui::AnyElement {
-    use crate::markdown::{Mark, parse};
-    use gpui::{
-        FontStyle, HighlightStyle, InteractiveText, StrikethroughStyle, StyledText, UnderlineStyle,
-    };
-    let inline = parse(source);
+/// Inline Markdown highlights for parsed marks.
+fn markdown_highlights(
+    c: &Ctx,
+    marks: &[(std::ops::Range<usize>, crate::markdown::Mark)],
+) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
+    use crate::markdown::Mark;
+    use gpui::{FontStyle, HighlightStyle, StrikethroughStyle, UnderlineStyle};
     let accent: gpui::Hsla = c.color("accent.text").into();
-    let highlights: Vec<_> = inline
-        .marks
+    marks
         .iter()
         .map(|(range, mark)| {
             let style = match mark {
@@ -717,7 +1101,16 @@ fn markdown(c: &Ctx, source: &str) -> gpui::AnyElement {
             };
             (range.clone(), style)
         })
-        .collect();
+        .collect()
+}
+
+fn markdown_element(
+    inline: crate::markdown::Inline,
+    c: &Ctx,
+    source: &str,
+) -> gpui::AnyElement {
+    use gpui::{InteractiveText, StyledText};
+    let highlights = markdown_highlights(c, &inline.marks);
     let text = StyledText::new(inline.text).with_highlights(highlights);
     if inline.links.is_empty() {
         return text.into_any_element();
@@ -742,6 +1135,11 @@ fn markdown(c: &Ctx, source: &str) -> gpui::AnyElement {
         }
     })
     .into_any_element()
+}
+
+/// Inline Markdown as styled text; links open in the browser.
+fn markdown(c: &Ctx, source: &str) -> gpui::AnyElement {
+    markdown_element(crate::markdown::parse(source), c, source)
 }
 
 /// `Label`: an icon before a title, in a style of the type scale; with
@@ -1399,5 +1797,136 @@ mod ruby_tests {
             px(0.0)
         );
         assert_eq!(TextProps::default().align, None);
+        assert!(!TextProps::default().streaming);
+        assert_eq!(TextProps::default().stream_key, None);
+    }
+
+    #[test]
+    fn stream_fade_tracker_handles_mount_slices_easing_burst_and_shrink() {
+        use super::StreamFadeTracker;
+        use std::time::{Duration, Instant};
+
+        let t0 = Instant::now();
+
+        // Initial mount with streaming = false skips animation entirely.
+        let mut history = StreamFadeTracker::default();
+        history.update(10, false, false, t0);
+        assert!(!history.is_active());
+        assert!(history.active_byte_ranges("0123456789", t0).is_empty());
+
+        // Appending while streaming slices every 3 chars with 16ms stagger.
+        let mut live = StreamFadeTracker::default();
+        live.update(0, true, false, t0);
+        assert!(!live.is_active());
+        live.update(7, true, false, t0);
+        assert_eq!(live.slices.len(), 3);
+        assert_eq!(live.slices[0].start_at, t0);
+        assert_eq!(live.slices[1].start_at, t0 + Duration::from_millis(16));
+        assert_eq!(live.slices[2].start_at, t0 + Duration::from_millis(32));
+
+        // Ease-out cubic at 140ms (p = 0.5): 1 - 0.5^3 = 0.875.
+        let half = t0 + Duration::from_millis(140);
+        let ranges = live.active_byte_ranges("你好世界abc", half);
+        assert_eq!(ranges.len(), 3);
+        assert_eq!(ranges[0].0, 0.."你好世".len());
+        assert!((ranges[0].1 - 0.875).abs() < 0.01, "alpha={}", ranges[0].1);
+
+        // Text shrinking safely clamps slices without out-of-bounds panic.
+        live.update(4, true, false, half);
+        assert_eq!(live.slices.len(), 2);
+        let shrunk = live.active_byte_ranges("你好世界", half);
+        assert_eq!(shrunk[1].0, "你好世".len().."你好世界".len());
+
+        // Single burst caps stagger at 120ms.
+        let mut burst = StreamFadeTracker::default();
+        burst.update(30, true, false, t0);
+        assert_eq!(burst.slices.len(), 10);
+        let max_delay_ms = burst
+            .slices
+            .last()
+            .unwrap()
+            .start_at
+            .duration_since(t0)
+            .as_secs_f64()
+            * 1000.0;
+        assert!((max_delay_ms - 120.0).abs() < 0.5, "max_delay={max_delay_ms}");
+
+        // Reduced motion clears active slices immediately.
+        burst.update(30, true, true, t0);
+        assert!(!burst.is_active());
+
+        // Slices expire cleanly once duration elapses.
+        assert!(live.active_byte_ranges("你好世界", t0 + Duration::from_millis(400)).is_empty());
+        assert!(!live.is_active());
+    }
+
+    #[test]
+    fn merge_stream_highlights_produces_sorted_non_overlapping_ranges() {
+        use super::merge_stream_highlights;
+
+        let text = "hello world";
+        let base_color = gpui::rgba(0x112233ff);
+        let link_color: gpui::Hsla = gpui::rgba(0x0066ccff).into();
+        let bg_color: gpui::Hsla = gpui::rgba(0xeeeeeeff).into();
+
+        // Overlapping bold + link + code highlights combined with split fade slices.
+        let base = vec![
+            (
+                0..8,
+                gpui::HighlightStyle {
+                    font_weight: Some(gpui::FontWeight::BOLD),
+                    ..Default::default()
+                },
+            ),
+            (
+                3..8,
+                gpui::HighlightStyle {
+                    color: Some(link_color),
+                    underline: Some(gpui::UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(link_color),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                },
+            ),
+            (
+                8..11,
+                gpui::HighlightStyle {
+                    background_color: Some(bg_color),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let fades = vec![(5..9, 0.5_f32), (9..11, 0.25_f32)];
+
+        let merged = merge_stream_highlights(text.len(), &base, &fades, base_color);
+        assert!(!merged.is_empty());
+
+        // Verify strict ordering, non-overlap, and char boundary validity.
+        let mut prev_end = 0;
+        for (range, _) in &merged {
+            assert!(range.start >= prev_end, "overlap: {merged:?}");
+            assert!(range.start < range.end, "empty range: {merged:?}");
+            assert!(text.is_char_boundary(range.start));
+            assert!(text.is_char_boundary(range.end));
+            prev_end = range.end;
+        }
+
+        // Segment 0..3: bold only, no fade override.
+        let seg0 = merged.iter().find(|(r, _)| *r == (0..3)).unwrap();
+        assert_eq!(seg0.1.font_weight, Some(gpui::FontWeight::BOLD));
+        assert_eq!(seg0.1.color, None);
+
+        // Segment 5..8: bold + link color faded by 0.5 (including underline).
+        let seg_link = merged.iter().find(|(r, _)| *r == (5..8)).unwrap();
+        assert_eq!(seg_link.1.font_weight, Some(gpui::FontWeight::BOLD));
+        assert!((seg_link.1.color.unwrap().a - 0.5).abs() < 0.01);
+        assert!((seg_link.1.underline.unwrap().color.unwrap().a - 0.5).abs() < 0.01);
+
+        // Segment 9..11: code background faded by 0.25 and text color faded by 0.25.
+        let seg_code = merged.iter().find(|(r, _)| *r == (9..11)).unwrap();
+        assert!((seg_code.1.background_color.unwrap().a - 0.25).abs() < 0.01);
+        assert!((seg_code.1.color.unwrap().a - 0.25).abs() < 0.01);
     }
 }

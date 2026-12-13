@@ -3937,6 +3937,173 @@ struct BernLitText: View {
     }
 }
 
+/// A `Text` with `streaming`: newly appended characters fade in left-to-right
+/// with a smooth cubic ease-out opacity transition while `streaming` holds.
+/// Historical/static mounts (`streaming == false` on appear) and reduced-motion
+/// environments render directly with zero animation overhead.
+private struct BernStreamFadeSlice: Equatable {
+    let start: Int
+    let end: Int
+    let bornAt: Double
+}
+
+struct BernStreamText: View {
+    let content: String
+    let markdown: Bool
+    let streaming: Bool
+    let baseColor: Color
+
+    @BernReducedMotion private var reduce
+    @State private var committedCount: Int = 0
+    @State private var slices: [BernStreamFadeSlice] = []
+    @State private var initialized: Bool = false
+    @State private var cleanupToken: Int = 0
+    @State private var animatingUntil: Double = 0
+
+    private static let fadeDuration: Double = 0.28
+    private static let sliceSize: Int = 3
+    private static let staggerStep: Double = 0.016
+    private static let maxBurstStagger: Double = 0.12
+
+    private func parsedAttributed(_ source: String) -> AttributedString {
+        markdown ? bernMarkdown(source) : AttributedString(source)
+    }
+
+    private func enqueueSlices(from start: Int, to end: Int, now: Double) {
+        guard end > start else { return }
+        slices.removeAll { now - $0.bornAt >= Self.fadeDuration }
+
+        let totalNew = end - start
+        let sliceCount = max(1, (totalNew + Self.sliceSize - 1) / Self.sliceSize)
+        let step: Double = sliceCount > 1
+            ? min(Self.staggerStep, Self.maxBurstStagger / Double(sliceCount - 1))
+            : 0
+
+        var cursor = start
+        var idx = 0
+        var latestEnd = animatingUntil
+        while cursor < end {
+            let next = min(end, cursor + Self.sliceSize)
+            let bornAt = now + Double(idx) * step
+            slices.append(BernStreamFadeSlice(start: cursor, end: next, bornAt: bornAt))
+            latestEnd = max(latestEnd, bornAt + Self.fadeDuration)
+            cursor = next
+            idx += 1
+        }
+        animatingUntil = latestEnd
+
+        cleanupToken += 1
+        let token = cleanupToken
+        let delayNs = UInt64(max(0.05, latestEnd - now + 0.05) * 1_000_000_000)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard cleanupToken == token else { return }
+            slices.removeAll()
+            animatingUntil = 0
+        }
+    }
+
+    private func renderedText(base: AttributedString, now: Double) -> AttributedString {
+        if reduce || slices.isEmpty {
+            return base
+        }
+        let total = base.characters.count
+        guard total > 0 else { return base }
+
+        var output = base
+        for slice in slices {
+            let elapsed = now - slice.bornAt
+            if elapsed >= Self.fadeDuration {
+                continue
+            }
+            let s = min(slice.start, total)
+            let e = min(slice.end, total)
+            guard s < e else { continue }
+
+            let alpha: Double
+            if elapsed <= 0 {
+                alpha = 0
+            } else {
+                let p = min(1.0, max(0.0, elapsed / Self.fadeDuration))
+                alpha = 1.0 - pow(1.0 - p, 3.0)
+            }
+
+            let startIdx = output.characters.index(output.startIndex, offsetBy: s)
+            let endIdx = output.characters.index(output.startIndex, offsetBy: e)
+            var cursor = startIdx
+            while cursor < endIdx {
+                let runRange = output[cursor..<endIdx].runs.first?.range ?? (cursor..<endIdx)
+                let clampedEnd = min(runRange.upperBound, endIdx)
+                let seg = cursor..<clampedEnd
+                if output[seg].link != nil {
+                    output[seg].foregroundColor = Color.accentColor.opacity(alpha)
+                } else {
+                    output[seg].foregroundColor = baseColor.opacity(alpha)
+                }
+                if clampedEnd <= cursor { break }
+                cursor = clampedEnd
+            }
+        }
+        return output
+    }
+
+    private func handleAppear() {
+        guard !initialized else { return }
+        initialized = true
+        let count = parsedAttributed(content).characters.count
+        committedCount = count
+        if streaming && !reduce && count > 0 {
+            enqueueSlices(from: 0, to: count, now: Date.timeIntervalSinceReferenceDate)
+        }
+    }
+
+    private func handleContentChange(_ newContent: String) {
+        let count = parsedAttributed(newContent).characters.count
+        if !initialized {
+            initialized = true
+            committedCount = count
+            if streaming && !reduce && count > 0 {
+                enqueueSlices(from: 0, to: count, now: Date.timeIntervalSinceReferenceDate)
+            }
+            return
+        }
+        if count < committedCount {
+            committedCount = count
+            slices = slices.compactMap { slice in
+                guard slice.start < count else { return nil }
+                return BernStreamFadeSlice(
+                    start: slice.start,
+                    end: min(slice.end, count),
+                    bornAt: slice.bornAt
+                )
+            }
+            return
+        }
+        if count > committedCount {
+            if !reduce && (streaming || !slices.isEmpty) {
+                enqueueSlices(
+                    from: committedCount,
+                    to: count,
+                    now: Date.timeIntervalSinceReferenceDate
+                )
+            }
+            committedCount = count
+        }
+    }
+
+    var body: some View {
+        let base = parsedAttributed(content)
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: slices.isEmpty || reduce)) { context in
+            let now = context.date.timeIntervalSinceReferenceDate
+            SwiftUI.Text(renderedText(base: base, now: now))
+        }
+        .onAppear(perform: handleAppear)
+        .onChange(of: content) { _, newValue in
+            handleContentChange(newValue)
+        }
+    }
+}
+
 #if !os(watchOS)
 /// A line of text as `BernLitMeasure` found it: its bounds, and where each
 /// glyph starts, then where the last ends.

@@ -88,6 +88,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
@@ -640,35 +641,59 @@ object BernDraw {
 /// of the line's height and 0.4 of a character past its end, behind the
 /// glyphs and outside the layout.
 @Composable
-fun BernMarkedText(text: String, style: TextStyle, color: Color, mark: BernColor, lines: Int? = null) {
+fun BernMarkedText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    mark: BernColor,
+    lines: Int? = null,
+    streaming: Boolean = false,
+) {
     val palette = bernPalette()
     val band = palette.color(mark)
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    Text(
-        text,
-        style = style,
-        color = color,
-        maxLines = lines ?: Int.MAX_VALUE,
-        overflow = if (lines != null) androidx.compose.ui.text.style.TextOverflow.Ellipsis else androidx.compose.ui.text.style.TextOverflow.Clip,
-        onTextLayout = { layout = it },
-        modifier = Modifier.drawBehind {
-            val result = layout ?: return@drawBehind
-            val em = style.fontSize.toPx()
-            for (line in 0 until result.lineCount) {
-                val top = result.getLineTop(line)
-                val height = result.getLineBottom(line) - top
-                val left = result.getLineLeft(line)
-                val right = result.getLineRight(line)
-                val bandHeight = height * 0.24f
-                drawRoundRect(
-                    band,
-                    Offset(left, top + height * 0.74f),
-                    Size(right - left + em * 0.4f, bandHeight),
-                    CornerRadius(bandHeight / 2, bandHeight / 2),
-                )
-            }
-        },
-    )
+    val base = remember(text) { AnnotatedString(text) }
+    val shown = rememberBernStreamingText(base, streaming, bernResolvedTextColor(color, style))
+    val modifier = Modifier.drawBehind {
+        val result = layout ?: return@drawBehind
+        val em = style.fontSize.toPx()
+        for (line in 0 until result.lineCount) {
+            val top = result.getLineTop(line)
+            val height = result.getLineBottom(line) - top
+            val left = result.getLineLeft(line)
+            val right = result.getLineRight(line)
+            val bandHeight = height * 0.24f
+            drawRoundRect(
+                band,
+                Offset(left, top + height * 0.74f),
+                Size(right - left + em * 0.4f, bandHeight),
+                CornerRadius(bandHeight / 2, bandHeight / 2),
+            )
+        }
+    }
+    val maxLines = lines ?: Int.MAX_VALUE
+    val overflow = if (lines != null) androidx.compose.ui.text.style.TextOverflow.Ellipsis else androidx.compose.ui.text.style.TextOverflow.Clip
+    if (shown === base) {
+        Text(
+            text,
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = overflow,
+            onTextLayout = { layout = it },
+            modifier = modifier,
+        )
+    } else {
+        Text(
+            shown,
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = overflow,
+            onTextLayout = { layout = it },
+            modifier = modifier,
+        )
+    }
 }
 
 /// A canvas's frame: its declared sizes, filling the space otherwise.

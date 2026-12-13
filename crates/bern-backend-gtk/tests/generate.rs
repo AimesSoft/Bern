@@ -2771,10 +2771,10 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> 
     }
     let generated = std::fs::read_to_string(output.join("app/src/ui.rs")).unwrap();
     for expected in [
-        "align: None }",
-        "align: Some(\"leading\") }",
-        "align: Some(\"center\") }",
-        "align: Some(\"trailing\") }",
+        "align: None, ..Default::default() }",
+        "align: Some(\"leading\"), ..Default::default() }",
+        "align: Some(\"center\"), ..Default::default() }",
+        "align: Some(\"trailing\"), ..Default::default() }",
         "max_width: Some(b::Num::Fixed(560.0)) }",
         "max_width: Some(b::Num::Bound(b::get(|c| c.session(0, 0)))) }",
         "b::LazyRowProps { gap: Some(b::Num::Fixed(8.0)), padding: b::Padding { all: None, x: None, y: None }, width: None, height: None, align: None, animate: None, max_width: Some(b::Num::Fixed(480.0)) }",

@@ -7,8 +7,12 @@ use bern_ir::{Element, Node, Prop};
 impl Generator<'_> {
     /// A `Text`, with its `mark` as a role color.
     pub(super) fn text_element(&self, out: &mut Out, element: &Element) {
+        let streaming = match element.expr("streaming") {
+            Some(expr) => format!(", streaming: Some({})", self.getter(expr)),
+            None => ", ..Default::default()".into(),
+        };
         out.line(format!(
-            "b::Text(p, c, b::TextProps {{ content: {}, ruby: {}, style: {}, emphasis: {}, color: {}, mark: {}, lines: {}, font_size: {}, line_height: {}, markdown: {}, bold: {}, lit: {}, lit_path: {}, lit_clock: {}, lit_since: {}, animate: {}, selectable: {}, effect: {}, font_family: {}, align: {} }});",
+            "b::Text(p, c, b::TextProps {{ content: {}, ruby: {}, style: {}, emphasis: {}, color: {}, mark: {}, lines: {}, font_size: {}, line_height: {}, markdown: {}, bold: {}, lit: {}, lit_path: {}, lit_clock: {}, lit_since: {}, animate: {}, selectable: {}, effect: {}, font_family: {}, align: {}{streaming} }});",
             some(self.text_prop(element, "content")),
             some(element.expr("ruby").map(|value| format!("b::str(|c| rt::plain(&{}))", self.expr(value)))),
             Self::keyword(element, "style"),

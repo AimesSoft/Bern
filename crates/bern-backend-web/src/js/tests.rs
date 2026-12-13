@@ -2343,3 +2343,43 @@ fn text_align_and_container_max_width_generate_expected_web_calls() {
     assert!(css.contains(".bern-text-align-center {\n  text-align: center;\n}"));
     assert!(css.contains(".bern-text-align-trailing {\n  text-align: end;\n}"));
 }
+
+#[test]
+fn text_streaming_generates_streaming_prop_without_affecting_plain_text() {
+    let app = app();
+    let text_lit = |value: &str| dynamic_text(literal_expr(Value::Text(value.into()), Type::Text));
+
+    let mut plain = element("Text");
+    plain.props.insert("content".into(), text_lit("Static"));
+
+    let mut streaming = element("Text");
+    streaming
+        .props
+        .insert("content".into(), text_lit("Live **reply**"));
+    streaming.props.insert("markdown".into(), keyword("true"));
+    streaming.props.insert(
+        "streaming".into(),
+        Prop::Expr {
+            expr: literal_expr(Value::Bool(true), Type::Bool),
+        },
+    );
+
+    let mut out = Out::default();
+    Generator::new(&app).nodes(&mut out, &[Node::Element(plain), Node::Element(streaming)]);
+    let code = out.finish();
+
+    assert!(
+        code.contains("B.Text(p, ctx, { content: () => \"Static\" });"),
+        "plain Text must stay unchanged when streaming is omitted:\n{code}"
+    );
+    assert!(
+        code.contains("B.Text(p, ctx, { content: () => \"Live **reply**\", markdown: true, streaming: () => (true) });"),
+        "Text(streaming:) must pass reactive streaming prop:\n{code}"
+    );
+
+    let js = include_str!("../../templates/bern.js");
+    assert!(js.contains("function wrapStreamingRange("));
+    let css = include_str!("../../templates/bern.css");
+    assert!(css.contains("@keyframes bern-stream-fade"));
+    assert!(css.contains(".bern-stream-chunk"));
+}

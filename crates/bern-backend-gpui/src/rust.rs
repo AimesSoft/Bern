@@ -167,6 +167,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "mark",
             "bold",
             "selectable",
+            "streaming",
             "effect",
             "font_family",
             "align",
@@ -3708,70 +3709,80 @@ pub fn app() -> b::AppDef {{
                     .unwrap_or_else(|| "1.0".into()),
                 self.children(&element.children, Axis::Row),
             ),
-            "Text" => format!(
-                "b::text(c, {}, b::TextProps {{ style: b::TextStyle::{}, emphasis: b::Emphasis::{}, lines: {}, size: {}, color: {}, line_height: {}, markdown: {}, mark: {}, bold: {}, ruby: {}, selectable: {}, lit: {}, lit_path: {}, lit_clock: {}, lit_since: {}, effect: {}, font_family: {}, align: {} }})",
-                text("content"),
-                pascal(element.keyword("style").unwrap_or("body")),
-                pascal(element.keyword("emphasis").unwrap_or("primary")),
-                match element.prop("lines") {
-                    Some(Prop::Number { value }) => format!("Some({})", *value as usize),
-                    Some(Prop::Expr { expr }) => {
-                        format!("Some(rt::as_f64(&{}) as usize)", self.expr(expr, at))
-                    }
-                    _ => "None".into(),
-                },
-                self.optional_length(element, "font_size"),
-                self.text_color(element),
-                self.optional_length(element, "line_height"),
-                element.prop("markdown").is_some(),
-                match element.keyword("mark") {
-                    Some(role) => format!("Some({})", string(role)),
-                    None => "None".into(),
-                },
-                match element.expr("bold") {
-                    Some(bold) => self.condition(bold),
-                    None => "false".into(),
-                },
-                element
-                    .expr("ruby")
-                    .map(|expr| format!("Some(rt::plain(&{}))", self.expr(expr, at)))
-                    .unwrap_or_else(|| "None".into()),
-                element.keyword("selectable") == Some("true"),
-                match (element.expr("lit"), element.number("lit")) {
-                    (Some(expr), _) => format!("Some(rt::as_f64(&{}))", self.expr(expr, at)),
-                    (None, Some(n)) => format!("Some({n:?})"),
-                    (None, None) => "None".into(),
-                },
-                optional_text("lit_path"),
-                match (element.expr("lit_clock"), element.number("lit_clock")) {
-                    (Some(expr), _) => format!("Some(rt::as_f64(&{}))", self.expr(expr, at)),
-                    (None, Some(n)) => format!("Some({n:?})"),
-                    (None, None) => "None".into(),
-                },
-                match (element.expr("lit_since"), element.number("lit_since")) {
-                    (Some(expr), _) => format!("Some(rt::as_f64(&{}))", self.expr(expr, at)),
-                    (None, Some(n)) => format!("Some({n:?})"),
-                    (None, None) => "None".into(),
-                },
-                element
-                    .expr("effect")
-                    .map(|expr| format!("Some(rt::plain(&{}))", self.expr(expr, at)))
-                    .unwrap_or_else(|| "None".into()),
-                element
-                    .expr("font_family")
-                    .map(|expr| format!("Some(rt::plain(&{}))", self.expr(expr, at)))
-                    .unwrap_or_else(|| "None".into()),
-                match element.keyword("align") {
-                    Some("leading") => "Some(b::gpui::TextAlign::Left)",
-                    Some("center") => "Some(b::gpui::TextAlign::Center)",
-                    Some("trailing") => "Some(b::gpui::TextAlign::Right)",
-                    Some(other) => {
-                        self.unsupported(format!("`Text(align: {other})`"), at);
-                        "None"
-                    }
-                    None => "None",
-                },
-            ),
+            "Text" => {
+                let streaming = match element.expr("streaming") {
+                    Some(streaming) => format!(
+                        ", streaming: {}, stream_key: Some(c.key({}))",
+                        self.condition(streaming),
+                        string(&element.path)
+                    ),
+                    None => ", ..Default::default()".into(),
+                };
+                format!(
+                    "b::text(c, {}, b::TextProps {{ style: b::TextStyle::{}, emphasis: b::Emphasis::{}, lines: {}, size: {}, color: {}, line_height: {}, markdown: {}, mark: {}, bold: {}, ruby: {}, selectable: {}, lit: {}, lit_path: {}, lit_clock: {}, lit_since: {}, effect: {}, font_family: {}, align: {}{streaming} }})",
+                    text("content"),
+                    pascal(element.keyword("style").unwrap_or("body")),
+                    pascal(element.keyword("emphasis").unwrap_or("primary")),
+                    match element.prop("lines") {
+                        Some(Prop::Number { value }) => format!("Some({})", *value as usize),
+                        Some(Prop::Expr { expr }) => {
+                            format!("Some(rt::as_f64(&{}) as usize)", self.expr(expr, at))
+                        }
+                        _ => "None".into(),
+                    },
+                    self.optional_length(element, "font_size"),
+                    self.text_color(element),
+                    self.optional_length(element, "line_height"),
+                    element.prop("markdown").is_some(),
+                    match element.keyword("mark") {
+                        Some(role) => format!("Some({})", string(role)),
+                        None => "None".into(),
+                    },
+                    match element.expr("bold") {
+                        Some(bold) => self.condition(bold),
+                        None => "false".into(),
+                    },
+                    element
+                        .expr("ruby")
+                        .map(|expr| format!("Some(rt::plain(&{}))", self.expr(expr, at)))
+                        .unwrap_or_else(|| "None".into()),
+                    element.keyword("selectable") == Some("true"),
+                    match (element.expr("lit"), element.number("lit")) {
+                        (Some(expr), _) => format!("Some(rt::as_f64(&{}))", self.expr(expr, at)),
+                        (None, Some(n)) => format!("Some({n:?})"),
+                        (None, None) => "None".into(),
+                    },
+                    optional_text("lit_path"),
+                    match (element.expr("lit_clock"), element.number("lit_clock")) {
+                        (Some(expr), _) => format!("Some(rt::as_f64(&{}))", self.expr(expr, at)),
+                        (None, Some(n)) => format!("Some({n:?})"),
+                        (None, None) => "None".into(),
+                    },
+                    match (element.expr("lit_since"), element.number("lit_since")) {
+                        (Some(expr), _) => format!("Some(rt::as_f64(&{}))", self.expr(expr, at)),
+                        (None, Some(n)) => format!("Some({n:?})"),
+                        (None, None) => "None".into(),
+                    },
+                    element
+                        .expr("effect")
+                        .map(|expr| format!("Some(rt::plain(&{}))", self.expr(expr, at)))
+                        .unwrap_or_else(|| "None".into()),
+                    element
+                        .expr("font_family")
+                        .map(|expr| format!("Some(rt::plain(&{}))", self.expr(expr, at)))
+                        .unwrap_or_else(|| "None".into()),
+                    match element.keyword("align") {
+                        Some("leading") => "Some(b::gpui::TextAlign::Left)",
+                        Some("center") => "Some(b::gpui::TextAlign::Center)",
+                        Some("trailing") => "Some(b::gpui::TextAlign::Right)",
+                        Some(other) => {
+                            self.unsupported(format!("`Text(align: {other})`"), at);
+                            "None"
+                        }
+                        None => "None",
+                    },
+                )
+            }
             "Label" => format!(
                 "b::label(c, {}, {}, b::TextStyle::{}, {}, {}, {})",
                 text("title"),
@@ -6255,6 +6266,44 @@ mod tests {
             .unwrap();
         assert!(props.contains(&"ruby"));
         assert!(props.contains(&"align"));
+        assert!(props.contains(&"streaming"));
+    }
+
+    #[test]
+    fn text_streaming_emits_prop_and_stream_key_only_when_set() {
+        let app = test_app();
+        let generator = Generator::new(&app, "macos");
+
+        let mut plain = test_element("Text");
+        plain.props.insert("content".into(), text_prop("Hello"));
+        let plain_code = generator.element(&plain, "c").unwrap();
+        assert!(!plain_code.contains("streaming:"), "{plain_code}");
+        assert!(!plain_code.contains("stream_key:"), "{plain_code}");
+
+        let mut streaming = test_element("Text");
+        streaming.path = "window/column/text#0".into();
+        streaming.props.insert("content".into(), text_prop("Hello"));
+        streaming.props.insert(
+            "streaming".into(),
+            Prop::Expr {
+                expr: Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Literal {
+                        value: Value::Bool(true),
+                    },
+                },
+            },
+        );
+        let streaming_code = generator.element(&streaming, "c").unwrap();
+        assert!(
+            streaming_code
+                .contains("streaming: rt::truthy(&bern_ffi::protocol::Value::Bool(true))"),
+            "{streaming_code}"
+        );
+        assert!(
+            streaming_code.contains("stream_key: Some(c.key(\"window/column/text#0\"))"),
+            "{streaming_code}"
+        );
     }
 
     #[test]

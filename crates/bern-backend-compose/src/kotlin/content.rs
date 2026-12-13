@@ -74,6 +74,10 @@ impl Generator<'_> {
                 });
             format!(", lit = {{ {lit} }}{route}")
         });
+        let streaming = element
+            .expr("streaming")
+            .map(|streaming| format!(", streaming = {}", self.expr(streaming)))
+            .unwrap_or_default();
         let selectable = element.keyword("selectable") == Some("true");
         if selectable {
             out.open("BernSelectable {");
@@ -88,7 +92,7 @@ impl Generator<'_> {
                 ""
             };
             out.line(format!(
-                "BernRubyText({content}, {style}, {color}, ruby = {ruby}{lines}{lit}{mark}{markdown})"
+                "BernRubyText({content}, {style}, {color}, ruby = {ruby}{lines}{lit}{mark}{markdown}{streaming})"
             ));
             if selectable {
                 out.close("}");
@@ -97,13 +101,15 @@ impl Generator<'_> {
         }
         match element.keyword("mark") {
             _ if element.keyword("markdown") == Some("true") => out.line(format!(
-                "BernMarkdownText({content}, {style}, {color}{lines})"
+                "BernMarkdownText({content}, {style}, {color}{lines}{streaming})"
             )),
             Some(role) => out.line(format!(
-                "BernMarkedText({content}, {style}, {color}, BernColor.Role({}){lines})",
+                "BernMarkedText({content}, {style}, {color}, BernColor.Role({}){lines}{streaming})",
                 string(role)
             )),
-            None => out.line(format!("BernText({content}, {style}, {color}{lines}{lit})")),
+            None => out.line(format!(
+                "BernText({content}, {style}, {color}{lines}{lit}{streaming})"
+            )),
         }
         if selectable {
             out.close("}");
