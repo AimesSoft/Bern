@@ -20,5 +20,6 @@ Retrieved / 获取日期: 2026-11-09
 
 MisaRin2
 https://github.com/AimesSoft/MisaRin2
-https://raw.githubusercontent.com/AimesSoft/MisaRin2/main/assets/app_icon.png
-Retrieved / 获取日期: 2026-12-03
+https://raw.githubusercontent.com/AimesSoft/MisaRin2/main/icons/hicolor/128x128/apps/misarin2.png
+https://raw.githubusercontent.com/AimesSoft/MisaRin2/main/icons/hicolor-dark/128x128/apps/misarin2.png
+Retrieved / 获取日期: 2026-12-13

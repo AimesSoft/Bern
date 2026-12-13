@@ -397,7 +397,7 @@ $ showcase window confirm-close --window settings#1 --confirmation settings#1:c1
 <p>網易雲音樂第三方用戶端，支援線上與本機音樂、同步歌詞及歌單管理。</p>
 </td>
 <td width="50%" valign="top">
-<a href="https://github.com/AimesSoft/MisaRin2"><img src="Docs/Assets/projects/misarin2.png" width="56" height="56" alt="MisaRin2"></a>
+<a href="https://github.com/AimesSoft/MisaRin2"><picture><source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/projects/misarin2-dark.png"><img src="Docs/Assets/projects/misarin2.png" width="56" height="56" alt="MisaRin2"></picture></a>
 <h3><a href="https://github.com/AimesSoft/MisaRin2">MisaRin2</a></h3>
 <p>跨平台 2D 賽璐璐插畫與繪圖工作室，支援原生 GPU 畫布、繪圖板壓感、圖層合成與 PSD/SAI2 格式。</p>
 </td>
