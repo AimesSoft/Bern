@@ -397,7 +397,7 @@ You can run the same commands yourself, including app-specific ones such as `sho
 <p>A third-party NetEase Cloud Music client with online and local playback, synced lyrics and playlist management.</p>
 </td>
 <td width="50%" valign="top">
-<a href="https://github.com/AimesSoft/MisaRin2"><img src="Docs/Assets/projects/misarin2.png" width="56" height="56" alt="MisaRin2"></a>
+<a href="https://github.com/AimesSoft/MisaRin2"><picture><source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/projects/misarin2-dark.png"><img src="Docs/Assets/projects/misarin2.png" width="56" height="56" alt="MisaRin2"></picture></a>
 <h3><a href="https://github.com/AimesSoft/MisaRin2">MisaRin2</a></h3>
 <p>A cross-platform 2D cel-art and illustration studio with native GPU canvases, tablet pressure, layers and PSD/SAI2 support.</p>
 </td>

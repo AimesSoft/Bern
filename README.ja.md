@@ -397,7 +397,7 @@ $ showcase window confirm-close --window settings#1 --confirmation settings#1:c1
 <p>NetEase Cloud Music の非公式クライアント。オンライン・ローカル再生、同期歌詞、プレイリスト管理に対応。</p>
 </td>
 <td width="50%" valign="top">
-<a href="https://github.com/AimesSoft/MisaRin2"><img src="Docs/Assets/projects/misarin2.png" width="56" height="56" alt="MisaRin2"></a>
+<a href="https://github.com/AimesSoft/MisaRin2"><picture><source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/projects/misarin2-dark.png"><img src="Docs/Assets/projects/misarin2.png" width="56" height="56" alt="MisaRin2"></picture></a>
 <h3><a href="https://github.com/AimesSoft/MisaRin2">MisaRin2</a></h3>
 <p>クロスプラットフォーム対応の 2D セル画・イラスト制作スタジオ。ネイティブ GPU キャンバス、ペンタブ筆圧、レイヤー合成、PSD/SAI2 に対応。</p>
 </td>
