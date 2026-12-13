@@ -8334,6 +8334,24 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
     pane1.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     pane2.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     pane2.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    auto attachPaneClip = [](controls::Grid const& pane) {
+        media::RectangleGeometry clip;
+        auto lastW = std::make_shared<float>(-1.0f);
+        auto lastH = std::make_shared<float>(-1.0f);
+        pane.SizeChanged([clip, lastW, lastH](auto const& sender, auto const&) {
+            auto fe = sender.template as<xaml::FrameworkElement>();
+            float w = static_cast<float>(fe.ActualWidth());
+            float h = static_cast<float>(fe.ActualHeight());
+            if (!(w > 0.0f && h > 0.0f)) return;
+            if (std::abs(w - *lastW) <= 0.5f && std::abs(h - *lastH) <= 0.5f && fe.Clip()) return;
+            *lastW = w;
+            *lastH = h;
+            clip.Rect({0.0f, 0.0f, w, h});
+            if (!fe.Clip()) fe.Clip(clip);
+        });
+    };
+    attachPaneClip(pane1);
+    attachPaneClip(pane2);
     first(Parent::Aligned(pane1, xaml::HorizontalAlignment::Stretch, xaml::VerticalAlignment::Stretch), ctx);
     second(Parent::Aligned(pane2, xaml::HorizontalAlignment::Stretch, xaml::VerticalAlignment::Stretch), ctx);
 
@@ -8391,18 +8409,28 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
     grid.Children().Append(splitter);
     grid.Children().Append(pane2);
 
-    auto applySplit = [grid, vertical, minFirstCell, minSecondCell](double r) {
+    auto weakGrid = winrt::make_weak(grid);
+    auto lastAppliedEff = std::make_shared<double>(-1.0);
+    auto applySplit = [weakGrid, vertical, minFirstCell, minSecondCell, lastAppliedEff](double r) {
+        auto g = weakGrid.get();
+        if (!g) return;
         double clamped = (std::clamp)(r, 0.05, 0.95);
+        double total = vertical ? g.ActualHeight() : g.ActualWidth();
+        double eff = clamped;
+        if (std::isfinite(total) && total > 8.0) {
+            double usable = (std::max)(1.0, total - 8.0);
+            double lo = (std::min)(0.9, (std::max)(0.05, *minFirstCell / usable));
+            double hi = (std::max)(lo, (std::min)(0.95, 1.0 - (*minSecondCell / usable)));
+            eff = (std::clamp)(clamped, lo, hi);
+        }
+        if (*lastAppliedEff >= 0.0 && std::abs(eff - *lastAppliedEff) <= 1e-4) return;
+        *lastAppliedEff = eff;
         if (vertical) {
-            grid.RowDefinitions().GetAt(0).MinHeight(*minFirstCell);
-            grid.RowDefinitions().GetAt(2).MinHeight(*minSecondCell);
-            grid.RowDefinitions().GetAt(0).Height(xaml::GridLength{clamped, xaml::GridUnitType::Star});
-            grid.RowDefinitions().GetAt(2).Height(xaml::GridLength{1.0 - clamped, xaml::GridUnitType::Star});
+            g.RowDefinitions().GetAt(0).Height(xaml::GridLength{eff, xaml::GridUnitType::Star});
+            g.RowDefinitions().GetAt(2).Height(xaml::GridLength{1.0 - eff, xaml::GridUnitType::Star});
         } else {
-            grid.ColumnDefinitions().GetAt(0).MinWidth(*minFirstCell);
-            grid.ColumnDefinitions().GetAt(2).MinWidth(*minSecondCell);
-            grid.ColumnDefinitions().GetAt(0).Width(xaml::GridLength{clamped, xaml::GridUnitType::Star});
-            grid.ColumnDefinitions().GetAt(2).Width(xaml::GridLength{1.0 - clamped, xaml::GridUnitType::Star});
+            g.ColumnDefinitions().GetAt(0).Width(xaml::GridLength{eff, xaml::GridUnitType::Star});
+            g.ColumnDefinitions().GetAt(2).Width(xaml::GridLength{1.0 - eff, xaml::GridUnitType::Star});
         }
     };
     if (props.minFirst.Given()) {
@@ -8417,6 +8445,9 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
             applySplit(peekRatio());
         });
     }
+    grid.SizeChanged([applySplit, peekRatio](auto&&, auto&&) {
+        applySplit(peekRatio());
+    });
     Reactive::Run([readRatio, applySplit] { applySplit(readRatio()); });
 
     struct Drag {
@@ -8425,7 +8456,6 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
         std::optional<uint32_t> pointerId;
     };
     auto drag = std::make_shared<Drag>();
-    auto weakGrid = winrt::make_weak(grid);
     auto weakSplitter = winrt::make_weak(splitter);
     auto weakBar = winrt::make_weak(bar);
     auto updateBar = [win = ctx.win, weakGrid, weakBar, drag]() {
