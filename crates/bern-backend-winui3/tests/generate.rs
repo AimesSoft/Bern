@@ -5621,6 +5621,8 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
             platform_icons: BTreeMap::new(),
             dark_icon: None,
             dark_platform_icons: BTreeMap::new(),
+            titlebar_icon: None,
+            dark_titlebar_icon: None,
             alternate_icons: BTreeMap::new(),
             publisher: None,
             files_folder: false,

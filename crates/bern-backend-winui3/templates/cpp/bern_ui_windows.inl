@@ -1644,6 +1644,26 @@ inline int DefaultIconResource(bool dark) {
     return (dark && HasDarkAppIcon()) ? 4 : 1;
 }
 
+inline bool HasLightTitleBarIcon() {
+    static bool const has = FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(5), RT_GROUP_ICON) != nullptr;
+    return has;
+}
+
+inline bool HasDarkTitleBarIcon() {
+    static bool const has = FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(6), RT_GROUP_ICON) != nullptr;
+    return has;
+}
+
+inline int TitleBarIconResource(bool dark) {
+    if (dark) {
+        if (HasDarkTitleBarIcon()) return 6;
+        if (HasLightTitleBarIcon()) return 5;
+        return DefaultIconResource(true);
+    }
+    if (HasLightTitleBarIcon()) return 5;
+    return DefaultIconResource(false);
+}
+
 inline bool TitleBarIsDark(Win const& win) {
     std::string mode = win.appearanceMode;
     if (win.covering.Peek() > 0) {
@@ -1655,8 +1675,9 @@ inline bool TitleBarIsDark(Win const& win) {
 }
 
 /// Extract the closest-size icon entry from an `.ico` file on disk (or
-/// PE resource 1 / 4 when `file` is empty) and apply it to the XAML title bar.
-inline std::vector<uint8_t> ReadIconImageBytes(std::wstring const& file, int side, bool dark = false) {
+/// PE resource 1 / 4, or 5 / 6 for dedicated title-bar icons, when `file` is
+/// empty) and apply it to the XAML title bar.
+inline std::vector<uint8_t> ReadIconImageBytes(std::wstring const& file, int side, bool dark = false, bool titleBar = false) {
     std::vector<uint8_t> bytes;
     if (!file.empty()) {
         std::wstring path = ExeSiblingPath(file);
@@ -1703,7 +1724,8 @@ inline std::vector<uint8_t> ReadIconImageBytes(std::wstring const& file, int sid
         }
     }
     auto instance = GetModuleHandleW(nullptr);
-    HRSRC group = FindResourceW(instance, MAKEINTRESOURCEW(DefaultIconResource(dark)), RT_GROUP_ICON);
+    int resId = titleBar ? TitleBarIconResource(dark) : DefaultIconResource(dark);
+    HRSRC group = FindResourceW(instance, MAKEINTRESOURCEW(resId), RT_GROUP_ICON);
     if (!group) return {};
     auto directory = static_cast<PBYTE>(LockResource(LoadResource(instance, group)));
     int id = directory ? LookupIconIdFromDirectoryEx(directory, TRUE, side, side, LR_DEFAULTCOLOR) : 0;
@@ -1749,7 +1771,7 @@ inline void FitTitleIcon(controls::TitleBar const& titleBar) {
 }
 
 inline winrt::fire_and_forget ShowTitleIcon(controls::TitleBar titleBar, int side, std::wstring file = {}, std::weak_ptr<Win> weakWin = {}, uint64_t generation = 0, bool dark = false) {
-    auto bytes = ReadIconImageBytes(file, side, dark);
+    auto bytes = ReadIconImageBytes(file, side, dark, true);
     if (bytes.empty()) co_return;
     try {
         winrt::Windows::Storage::Streams::InMemoryRandomAccessStream stream;
@@ -1778,7 +1800,7 @@ inline winrt::fire_and_forget ShowTitleIcon(controls::TitleBar titleBar, int sid
 }
 #else
 inline winrt::fire_and_forget ShowUnifiedTitleIcon(controls::Image iconImage, int side, std::wstring file = {}, std::weak_ptr<Win> weakWin = {}, uint64_t generation = 0, bool dark = false) {
-    auto bytes = ReadIconImageBytes(file, side, dark);
+    auto bytes = ReadIconImageBytes(file, side, dark, true);
     if (bytes.empty()) co_return;
     try {
         winrt::Windows::Storage::Streams::InMemoryRandomAccessStream stream;
@@ -1812,12 +1834,18 @@ inline void SetWindowIcons(Win& win, std::wstring const& file = {}) {
     bool winDark = IsWindowDark(win);
     bool barDark = TitleBarIsDark(win);
     int resId = DefaultIconResource(winDark);
+#if BERN_WINUI
+    bool classicTitleBar = !win.titleBar && !IsBorderless(win);
+#else
+    bool classicTitleBar = !win.unifiedTitleIcon && !IsBorderless(win);
+#endif
+    int smallResId = classicTitleBar ? TitleBarIconResource(barDark) : resId;
     win.frameIconDark = file.empty() ? (winDark ? 1 : 0) : -1;
     win.titleIconDark = file.empty() ? (barDark ? 1 : 0) : -1;
     auto instance = GetModuleHandleW(nullptr);
     auto dpi = GetDpiForWindow(win.hwnd);
     std::wstring path = ExeSiblingPath(file);
-    auto load = [&](int metric, bool& owned) {
+    auto load = [&](int metric, int resourceId, bool& owned) {
         int side = GetSystemMetricsForDpi(metric, dpi ? dpi : 96);
         if (!path.empty()) {
             if (auto chosen = static_cast<HICON>(LoadImageW(nullptr, path.c_str(), IMAGE_ICON, side, side, LR_LOADFROMFILE))) {
@@ -1826,11 +1854,11 @@ inline void SetWindowIcons(Win& win, std::wstring const& file = {}) {
             }
         }
         owned = false;
-        return static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(resId), IMAGE_ICON, side, side, LR_SHARED));
+        return static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(resourceId), IMAGE_ICON, side, side, LR_SHARED));
     };
     bool ownedBig = false, ownedSmall = false;
-    HICON large = load(SM_CXICON, ownedBig);
-    HICON compact = load(SM_CXSMICON, ownedSmall);
+    HICON large = load(SM_CXICON, resId, ownedBig);
+    HICON compact = load(SM_CXSMICON, smallResId, ownedSmall);
     HICON oldBig = win.bigIcon, oldSmall = win.smallIcon;
     win.bigIcon = ownedBig ? large : nullptr;
     win.smallIcon = ownedSmall ? compact : nullptr;
@@ -1869,14 +1897,23 @@ inline void SetWindowIcons(Win& win, std::wstring const& file = {}) {
 }
 
 inline void SyncDarkWindowIcons(Win& win) {
-    if (!win.hwnd || win.closed || !win.iconFile.empty() || !HasDarkAppIcon()) return;
+    if (!win.hwnd || win.closed || !win.iconFile.empty()) return;
+    bool hasDarkApp = HasDarkAppIcon();
+    bool hasDarkTitle = HasDarkTitleBarIcon();
+    if (!hasDarkApp && !hasDarkTitle) return;
     bool winDark = IsWindowDark(win);
-    if (win.frameIconDark != (winDark ? 1 : 0)) {
+    bool barDark = TitleBarIsDark(win);
+    int wantWin = winDark ? 1 : 0;
+    int wantBar = barDark ? 1 : 0;
+#if BERN_WINUI
+    bool classicTitleBar = !win.titleBar && !IsBorderless(win);
+#else
+    bool classicTitleBar = !win.unifiedTitleIcon && !IsBorderless(win);
+#endif
+    if ((hasDarkApp && win.frameIconDark != wantWin) || (classicTitleBar && hasDarkTitle && win.titleIconDark != wantBar)) {
         SetWindowIcons(win, win.iconFile);
         return;
     }
-    bool barDark = TitleBarIsDark(win);
-    int wantBar = barDark ? 1 : 0;
     if (win.titleIconDark == wantBar) return;
     win.titleIconDark = wantBar;
 #if BERN_WINUI

@@ -526,6 +526,22 @@ impl Target for WinUi3Windows {
                 contents,
             });
         }
+        if let Some(contents) = icon::titlebar_ico_light(app, &context.project_dir)
+            .map_err(|e| vec![Diagnostic::error(e)])?
+        {
+            files.push(GeneratedFile {
+                path: "app/titlebar-light.ico".into(),
+                contents,
+            });
+        }
+        if let Some(contents) = icon::titlebar_ico_dark(app, &context.project_dir)
+            .map_err(|e| vec![Diagnostic::error(e)])?
+        {
+            files.push(GeneratedFile {
+                path: "app/titlebar-dark.ico".into(),
+                contents,
+            });
+        }
         files.extend(status_icos(app, context)?);
         files.push(GeneratedFile::text(
             "app/runtime/bern_ui_svg.inl",

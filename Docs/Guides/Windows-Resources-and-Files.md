@@ -85,6 +85,7 @@ windows = "assets/app.ico"           # PNG or .ico
 linux = "assets/hicolor"             # PNG or hicolor icon theme dir
 android = "assets/android-res"       # PNG or Android res dir
 browser = "assets/icon.svg"          # PNG, SVG, or favicon folder
+titlebar = "assets/brand-mark.svg"   # Optional: monochrome SVG, square PNG, or .ico for window title bars
 
 # Optional dark-mode icon for platforms whose native icon format does not
 # embed light and dark appearances together (Windows, Linux, GPUI, PNG Web/iOS).
@@ -93,9 +94,10 @@ browser = "assets/icon.svg"          # PNG, SVG, or favicon folder
 default = "assets/icon-dark.png"
 windows = "assets/app-dark.ico"      # Optional: PNG or .ico
 linux = "assets/hicolor-dark"        # Optional: PNG or hicolor icon theme dir
+# titlebar = "assets/titlebar-dark.ico"  # Optional: overrides dark title-bar icon (SVGs auto-tint)
 ```
 
-Runtime alternate icons can be declared under `[app.alternate_icons]` and switched via `WindowSet(icon:)`. When `[app.icon.dark]` (or `[app.icon].dark`) is declared and no alternate icon is active, Windows title bars/frames/status icons, Linux GTK window/status icons, GPUI window icons, PNG Web favicons, and PNG iOS asset catalogs switch automatically between the light and dark icons according to the active appearance.
+Runtime alternate icons can be declared under `[app.alternate_icons]` and switched via `WindowSet(icon:)`. When `[app.icon.dark]` (or `[app.icon].dark`) is declared and no alternate icon is active, Windows title bars/frames/status icons, Linux GTK window/status icons, GPUI window icons, PNG Web favicons, and PNG iOS asset catalogs switch automatically between the light and dark icons according to the active appearance. When `[app.icon].titlebar` is declared, platforms that render a window title-bar logo (Windows) display it in the top-left of the title bar while keeping the main application icon for the executable, taskbar, and switcher; a monochrome SVG is automatically rendered in black on light title bars and white on dark title bars (preserving SVG opacity).
 
 ## 5. Picking, saving, dropping & opening files
 

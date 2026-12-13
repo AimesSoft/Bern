@@ -86,6 +86,155 @@ pub fn alternate_name(variant: &str) -> String {
     name
 }
 
+/// Where a window title-bar icon comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TitleBarSource {
+    /// A monochrome SVG: rendered in [`ON_LIGHT`] for light title bars and
+    /// [`ON_DARK`] for dark title bars while preserving SVG alpha/opacity.
+    Svg(PathBuf),
+    /// A square PNG.
+    Png(PathBuf),
+    /// A Windows `.ico` container.
+    Ico(PathBuf),
+}
+
+fn titlebar_source_from(name: &str, project_dir: &Path) -> TitleBarSource {
+    let path = project_dir.join(name);
+    let ext = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "svg" => TitleBarSource::Svg(path),
+        "ico" => TitleBarSource::Ico(path),
+        _ => TitleBarSource::Png(path),
+    }
+}
+
+/// Where the light-mode window title-bar icon comes from, if declared.
+pub fn titlebar_source(app: &Application, project_dir: &Path) -> Option<TitleBarSource> {
+    app.app
+        .titlebar_icon
+        .as_deref()
+        .map(|name| titlebar_source_from(name, project_dir))
+}
+
+/// Where the dark-mode window title-bar icon comes from, if declared.
+pub fn dark_titlebar_source(app: &Application, project_dir: &Path) -> Option<TitleBarSource> {
+    app.app
+        .dark_titlebar_icon
+        .as_deref()
+        .map(|name| titlebar_source_from(name, project_dir))
+}
+
+/// Whether a dedicated light window title-bar icon is emitted.
+pub fn has_light_titlebar_icon(app: &Application) -> bool {
+    app.app.titlebar_icon.is_some()
+}
+
+/// Whether a dedicated dark window title-bar icon is emitted: either declared
+/// explicitly under `[app.icon.dark].titlebar`, or derived in [`ON_DARK`] from
+/// a monochrome SVG declared under `[app.icon].titlebar`.
+pub fn has_dark_titlebar_icon(app: &Application) -> bool {
+    app.app.dark_titlebar_icon.is_some()
+        || app
+            .app
+            .titlebar_icon
+            .as_deref()
+            .is_some_and(|name| name.to_ascii_lowercase().ends_with(".svg"))
+}
+
+/// Check a `[app.icon].titlebar` or `[app.icon.dark].titlebar` file: an SVG,
+/// a square PNG (at least 16 × 16), or an `.ico` file.
+pub fn check_titlebar(path: &Path) -> Result<(), String> {
+    if path.is_dir() {
+        return Err("is a folder; give an `.svg`, a square `.png`, or an `.ico` file".into());
+    }
+    let ext = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let bytes = std::fs::read(path).map_err(|error| format!("cannot be read: {error}"))?;
+    match ext.as_str() {
+        "svg" => {
+            let options = resvg::usvg::Options {
+                resources_dir: path.parent().map(|parent| parent.to_owned()),
+                ..Default::default()
+            };
+            resvg::usvg::Tree::from_data(&bytes, &options)
+                .map(drop)
+                .map_err(|error| format!("is not a valid SVG image: {error}"))
+        }
+        "ico" => check_ico(&bytes),
+        "png" => {
+            let (width, height) =
+                png_size(&bytes).ok_or_else(|| "is not a PNG image".to_string())?;
+            if width != height {
+                return Err(format!("is {width} × {height} pixels; an icon is square"));
+            }
+            if width < 16 {
+                return Err(format!("is {width} × {width} pixels; use at least 16 × 16"));
+            }
+            Ok(())
+        }
+        _ => Err("must be an `.svg`, a square `.png`, or an `.ico` file".into()),
+    }
+}
+
+/// Render a [`TitleBarSource`] into a Windows `.ico` container. For SVGs,
+/// `color` sets the monochrome tint ([`ON_LIGHT`] or [`ON_DARK`]).
+pub fn titlebar_ico(source: &TitleBarSource, color: [u8; 3]) -> Result<Vec<u8>, String> {
+    match source {
+        TitleBarSource::Svg(path) => {
+            let images = status_pictures(path, &[16, 20, 24, 32, 40, 48, 64], color)?;
+            Ok(ico(&images))
+        }
+        TitleBarSource::Ico(path) => std::fs::read(path)
+            .map_err(|error| format!("cannot read the title bar icon {}: {error}", path.display())),
+        TitleBarSource::Png(path) => {
+            let png = std::fs::read(path).map_err(|error| {
+                format!("cannot read the title bar icon {}: {error}", path.display())
+            })?;
+            let (size, height) = png_size(&png)
+                .ok_or_else(|| format!("title bar icon {} is not a PNG image", path.display()))?;
+            if size != height {
+                return Err(format!(
+                    "title bar icon {} is {size} × {height} pixels; an icon is square",
+                    path.display()
+                ));
+            }
+            Ok(ico(&[Image {
+                size,
+                png: Cow::Owned(png),
+            }]))
+        }
+    }
+}
+
+/// Optional light-mode Windows title-bar `.ico` bytes.
+pub fn titlebar_ico_light(
+    app: &Application,
+    project_dir: &Path,
+) -> Result<Option<Vec<u8>>, String> {
+    let Some(source) = titlebar_source(app, project_dir) else {
+        return Ok(None);
+    };
+    titlebar_ico(&source, ON_LIGHT).map(Some)
+}
+
+/// Optional dark-mode Windows title-bar `.ico` bytes: uses
+/// `[app.icon.dark].titlebar` when declared, else derives a white-tinted `.ico`
+/// from a monochrome SVG declared under `[app.icon].titlebar`.
+pub fn titlebar_ico_dark(app: &Application, project_dir: &Path) -> Result<Option<Vec<u8>>, String> {
+    if let Some(source) = dark_titlebar_source(app, project_dir) {
+        return titlebar_ico(&source, ON_DARK).map(Some);
+    }
+    if let Some(source @ TitleBarSource::Svg(_)) = titlebar_source(app, project_dir) {
+        return titlebar_ico(&source, ON_DARK).map(Some);
+    }
+    Ok(None)
+}
+
 /// The icons `WindowSet(icon:)` chooses among, in its enum's order: each
 /// variant's name, and the alternate icon it shows (`None`: `[app.icon]`,
 /// for `Default`). Empty when the window set does not choose.

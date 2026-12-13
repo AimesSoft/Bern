@@ -3557,6 +3557,48 @@ fn dark_app_icon_accepts_shorthand_and_platform_table() {
 }
 
 #[test]
+fn titlebar_icon_accepts_svg_and_dark_override_and_rejects_bad_format() {
+    let make_png = |side: u32| {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&side.to_be_bytes());
+        png.extend_from_slice(&side.to_be_bytes());
+        png
+    };
+    let compile_with = |manifest: &str| {
+        let ui = wrap("Spacer");
+        let dir = write_project(PROTOCOL, &ui, manifest);
+        std::fs::write(dir.join("light.png"), make_png(1024)).unwrap();
+        std::fs::write(dir.join("tb.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><rect width=\"20\" height=\"20\" x=\"2\" y=\"2\" fill=\"currentColor\"/></svg>").unwrap();
+        std::fs::write(dir.join("tb-dark.png"), make_png(32)).unwrap();
+        std::fs::write(dir.join("bad.txt"), "nope").unwrap();
+        let result = config::load(&dir.join("Bern.toml")).and_then(|c| compile(&c));
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    };
+    let compiled = compile_with(
+        "\n[app.icon]\ndefault = \"light.png\"\ntitlebar = \"tb.svg\"\n[app.icon.dark]\ntitlebar = \"tb-dark.png\"\n",
+    )
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+    assert_eq!(compiled.app.app.titlebar_icon.as_deref(), Some("tb.svg"));
+    assert_eq!(
+        compiled.app.app.dark_titlebar_icon.as_deref(),
+        Some("tb-dark.png")
+    );
+
+    let bad = match compile_with("\n[app.icon]\ndefault = \"light.png\"\ntitlebar = \"bad.txt\"\n")
+    {
+        Ok(_) => panic!("expected an error for unsupported titlebar icon format"),
+        Err(errors) => errors,
+    };
+    let msg = bad
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(msg.contains(".svg"), "{msg}");
+}
+
+#[test]
 fn navigation_items_may_come_and_go() {
     let sidebar = |props: &str, items: &str| {
         wrap(&format!(

@@ -21,6 +21,8 @@ fn app() -> Application {
             platform_icons: BTreeMap::new(),
             dark_icon: None,
             dark_platform_icons: BTreeMap::new(),
+            titlebar_icon: None,
+            dark_titlebar_icon: None,
             alternate_icons: BTreeMap::new(),
             publisher: None,
             files_folder: false,
