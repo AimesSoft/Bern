@@ -883,12 +883,13 @@ impl Generator<'_> {
             _ => {}
         }
         // Where it opens: that fraction of the content at the same
-        // fraction of the view.
+        // fraction of the view, without shifting under-sized content away
+        // from the leading/top edge.
         if let Some(at) = element.number("open_at") {
             out.line(if horizontal {
-                format!(".defaultScrollAnchor(UnitPoint(x: {}, y: 0))", double(at))
+                format!(".bernOpenAt(UnitPoint(x: {}, y: 0))", double(at))
             } else {
-                format!(".defaultScrollAnchor(UnitPoint(x: 0, y: {}))", double(at))
+                format!(".bernOpenAt(UnitPoint(x: 0, y: {}))", double(at))
             });
         }
         self.toolbar(out, &element.children, ctx);

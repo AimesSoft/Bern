@@ -4405,6 +4405,21 @@ extension View {
         modifier(BernScrollPosition(position: position, anchor: anchor, motion: motion, arrival: arrival))
     }
 
+    /// Opens a scroll view at `anchor` of its scrollable range without pushing
+    /// under-sized content away from the leading/top edge (matching every other
+    /// backend). Uses `.initialOffset` where supported so short content stays
+    /// top/leading-aligned while overflowing content starts at `anchor`.
+    @ViewBuilder
+    func bernOpenAt(_ anchor: UnitPoint) -> some View {
+        if #available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *) {
+            defaultScrollAnchor(anchor, for: .initialOffset)
+        } else if #available(macOS 14.0, iOS 17.0, tvOS 17.0, watchOS 10.0, *) {
+            defaultScrollAnchor(anchor)
+        } else {
+            self
+        }
+    }
+
     /// Scrolls on demand to `target` at `anchor` whenever `key` changes after
     /// mount, playing `arrival` when set without interfering with initial mount
     /// or writing back during manual scrolling.
