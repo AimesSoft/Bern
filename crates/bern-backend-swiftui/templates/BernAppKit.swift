@@ -3976,7 +3976,10 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                 } else {
                     hostingController?.rootView = makeRootView(maxSize: activeMaxSize)
                     if appliedDark != dark, let popover {
-                        popover.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                        popover.appearance = appearance
+                        hostingController?.view.appearance = appearance
+                        hostingController?.view.window?.appearance = appearance
                         appliedDark = dark
                     }
                 }
@@ -4005,8 +4008,10 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                 self?.dismiss(animated: false)
             }
 
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let rect = anchor.bounds.isEmpty ? NSRect(x: 0, y: 0, width: 1, height: 1) : anchor.bounds
             let host = NSHostingController(rootView: makeRootView(maxSize: nil))
+            host.view.appearance = appearance
             host.sizingOptions = [.preferredContentSize]
 
             var resolvedMaxSize: CGSize? = nil
@@ -4023,7 +4028,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             next.behavior = .transient
             next.animates = true
             next.delegate = self
-            next.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            next.appearance = appearance
             next.contentViewController = host
 
             self.hostingController = host
@@ -4033,6 +4038,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
 
             next.show(relativeTo: rect, of: anchor, preferredEdge: preferredEdge)
             if let popWindow = host.view.window {
+                popWindow.appearance = appearance
                 BernFocusAppearance.apply(to: popWindow)
             }
         }
