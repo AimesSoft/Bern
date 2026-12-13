@@ -229,6 +229,13 @@ impl Dialogue<'_> {
         if self.agent.can_see_screen() {
             prompt.push_str("\nUse see_screen to capture and visually inspect the running application window as an image when layout, appearance, or on-screen media matters.");
         }
+        if self.agent.has_enabled_peers() {
+            if child {
+                prompt.push_str("\nUse list_remote_peers to inspect configured LAN peer assistants on other devices.");
+            } else {
+                prompt.push_str("\nOther LAN peer assistants are available: use list_remote_peers to inspect devices, ask_remote_agent to delegate a task (and pass session_id for follow-up turns), or exec_remote_cli to run a permitted command on a remote device.");
+            }
+        }
         if self.agent.provider_web_tools == ProviderWeb::Direct && official_deepseek(&self.account)
         {
             prompt.push_str("\nFor requests to search the Internet or check current facts, call search_web. To read a public URL, call read_web_page. Use the returned evidence and link the sources in your answer.");
@@ -383,10 +390,19 @@ impl Dialogue<'_> {
                     Ok(args) => {
                         let mut tool = ToolContext::new(self.agent.clone(), self.run.clone());
                         tool.read_only = child;
+                        let timeout_ms = if name == "ask_remote_agent" && !child {
+                            self.agent
+                                .config
+                                .step_timeout_ms
+                                .saturating_mul(4)
+                                .min(300_000)
+                        } else {
+                            self.agent.config.step_timeout_ms
+                        };
                         let result = bounded(
                             self.tool(&tool, state, name, args, &mut steps),
                             &self.run.0.cancel,
-                            self.agent.config.step_timeout_ms,
+                            timeout_ms,
                         )
                         .await;
                         tool.scope.cancel();
@@ -607,10 +623,15 @@ impl Dialogue<'_> {
         if discovery::TOOLS.contains(&name) {
             return self.discovery.tool(self.agent, tool.read_only, name, &args);
         }
+        if name == "list_remote_peers" {
+            return self.list_remote_peers(tool, &args).await;
+        }
         if tool.read_only && name != "exec_cli" {
             return Err(Error::new("permission_denied", "Unavailable to subtasks"));
         }
         match name {
+            "ask_remote_agent" => return self.ask_remote_agent(tool, &args).await,
+            "exec_remote_cli" => return self.exec_remote_cli(tool, &args).await,
             "set_plan" => {
                 if state.plan.specified
                     || (state.plan.completed > 0 && state.plan.completed < state.plan.steps.len())
@@ -637,6 +658,134 @@ impl Dialogue<'_> {
             plan: state.plan.clone(),
         });
         Ok(json!(state.plan))
+    }
+    async fn list_remote_peers(&self, tool: &ToolContext, args: &Value) -> Result<Value> {
+        let Some(registry) = &self.agent.peers else {
+            return Err(Error::new("unknown_tool", "list_remote_peers"));
+        };
+        let probe = match args.get("probe") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(flag)) => *flag,
+            _ => return Err(invalid("probe")),
+        };
+        tool.authorize(Action::RemotePeer {
+            peer: "*".into(),
+            operation: "list".into(),
+            detail: if probe { "probe" } else { "list" }.into(),
+            read_only: true,
+        })
+        .await?;
+        let configured = registry.list();
+        let mut infos = Vec::with_capacity(configured.len());
+        for peer in configured {
+            let mut info = peer.public_info();
+            if probe && peer.enabled {
+                let probe_cancel = Cancel::new();
+                let probed = bounded(
+                    crate::peer::probe_peer(&peer, probe_cancel.clone()),
+                    &tool.scope,
+                    3000,
+                )
+                .await;
+                probe_cancel.cancel();
+                match probed {
+                    Ok(device) => {
+                        info.online = Some(true);
+                        info.capabilities = device.capabilities;
+                        info.device_name = Some(device.device_name);
+                    }
+                    Err(_) => {
+                        info.online = Some(false);
+                    }
+                }
+            }
+            infos.push(info);
+        }
+        Ok(json!({ "peers": infos }))
+    }
+    async fn ask_remote_agent(&self, tool: &ToolContext, args: &Value) -> Result<Value> {
+        let Some(registry) = &self.agent.peers else {
+            return Err(Error::new("unknown_tool", "ask_remote_agent"));
+        };
+        let peer_ref = field(args, "peer", 256)?;
+        let peer = registry.get(peer_ref).ok_or_else(|| {
+            Error::new(
+                "unknown_peer",
+                format!("Unknown or disabled peer: {peer_ref}"),
+            )
+        })?;
+        if !peer.allow_delegate {
+            return Err(Error::new(
+                "permission_denied",
+                "Delegation is disabled for this peer",
+            ));
+        }
+        let prompt = field(args, "prompt", 8192)?.to_owned();
+        let context = match args.get("context") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.len() <= 16384 => Some(s.clone()),
+            _ => return Err(invalid("context")),
+        };
+        let session_id = match args.get("session_id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.trim().is_empty() && s.len() <= 128 => {
+                Some(s.trim().to_owned())
+            }
+            Some(Value::String(s)) if s.trim().is_empty() => None,
+            _ => return Err(invalid("session_id")),
+        };
+        tool.authorize(Action::RemotePeer {
+            peer: peer.id.clone(),
+            operation: "ask".into(),
+            detail: preview(&prompt, 256).to_owned(),
+            read_only: false,
+        })
+        .await?;
+        let reply =
+            crate::peer::ask_peer(&peer, prompt, context, session_id, tool.scope.clone()).await?;
+        Ok(json!(reply))
+    }
+    async fn exec_remote_cli(&self, tool: &ToolContext, args: &Value) -> Result<Value> {
+        let Some(registry) = &self.agent.peers else {
+            return Err(Error::new("unknown_tool", "exec_remote_cli"));
+        };
+        let peer_ref = field(args, "peer", 256)?;
+        let peer = registry.get(peer_ref).ok_or_else(|| {
+            Error::new(
+                "unknown_peer",
+                format!("Unknown or disabled peer: {peer_ref}"),
+            )
+        })?;
+        if !peer.allow_cli {
+            return Err(Error::new(
+                "permission_denied",
+                "Remote CLI execution is disabled for this peer",
+            ));
+        }
+        let target = field(args, "target", 256)?.to_owned();
+        let params = match args.get("params") {
+            None | Some(Value::Null) => serde_json::Map::new(),
+            Some(Value::Object(map)) => map.clone(),
+            _ => return Err(invalid("params")),
+        };
+        let session = match args.get("session") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.trim().is_empty() && s.len() <= 128 => {
+                Some(s.trim().to_owned())
+            }
+            Some(Value::String(s)) if s.trim().is_empty() => None,
+            _ => return Err(invalid("session")),
+        };
+        tool.authorize(Action::RemotePeer {
+            peer: peer.id.clone(),
+            operation: "cli".into(),
+            detail: target.clone(),
+            read_only: false,
+        })
+        .await?;
+        let reply =
+            crate::peer::exec_peer_cli(&peer, target, params, session, tool.scope.clone()).await?;
+        Ok(json!(reply))
     }
     pub(super) async fn learn(
         &self,

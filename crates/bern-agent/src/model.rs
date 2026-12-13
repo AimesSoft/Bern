@@ -78,9 +78,17 @@ impl ModelClient for OpenAiCompatible {
         ))
     }
 }
+/// Classifies HTTP status mapping and timeout behavior across platform transports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HttpKind {
+    Provider,
+    PageFetch,
+    PeerRpc,
+}
+
 /// Platform transports share the same request and HTTP error classification.
 pub(crate) struct HttpRequest {
-    page_fetch: bool,
+    kind: HttpKind,
     url: String,
     headers: Vec<(&'static str, String)>,
     body: Option<String>,
@@ -95,7 +103,7 @@ impl HttpRequest {
             headers.push(("Authorization", format!("Bearer {key}")));
         }
         Self {
-            page_fetch: false,
+            kind: HttpKind::Provider,
             url: format!("{}/chat/completions", account.base_url),
             headers,
             body: Some(request.to_string()),
@@ -126,7 +134,11 @@ pub(crate) async fn deepseek_lookup(
         ("fetch", json!({"url":input}))
     };
     let request = HttpRequest {
-        page_fetch: !search,
+        kind: if search {
+            HttpKind::Provider
+        } else {
+            HttpKind::PageFetch
+        },
         url: format!("https://api.deepseek.com/v1/tools/{endpoint}"),
         headers: vec![
             ("Accept", "application/json".into()),
@@ -164,10 +176,35 @@ pub(crate) async fn deepseek_lookup(
 pub(crate) async fn web_json(url: String, cancel: Cancel) -> Result<Value> {
     transport(
         HttpRequest {
-            page_fetch: false,
+            kind: HttpKind::Provider,
             url,
             headers: vec![("Accept", "application/json".into())],
             body: None,
+        },
+        cancel,
+        None,
+    )
+    .await
+}
+pub(crate) async fn peer_json(
+    url: String,
+    token: &str,
+    body: Option<String>,
+    cancel: Cancel,
+) -> Result<Value> {
+    let mut headers = vec![("Accept", "application/json".into())];
+    if body.is_some() {
+        headers.push(("Content-Type", "application/json".into()));
+    }
+    if !token.is_empty() {
+        headers.push(("Authorization", format!("Bearer {token}")));
+    }
+    transport(
+        HttpRequest {
+            kind: HttpKind::PeerRpc,
+            url,
+            headers,
+            body,
         },
         cancel,
         None,
@@ -181,10 +218,23 @@ fn response_limit() -> Error {
 fn protocol() -> Error {
     Error::new("invalid_response", "Invalid or incomplete chat completion")
 }
-fn status(n: u16, page_fetch: bool) -> Result<()> {
+fn status_for(n: u16, kind: HttpKind) -> Result<()> {
     if (200..300).contains(&n) {
         return Ok(());
     }
+    if kind == HttpKind::PeerRpc {
+        let code = match n {
+            400 => "invalid_arguments",
+            401 => "unauthorized",
+            403 => "permission_denied",
+            404 => "not_found",
+            408 | 504 => "peer_timeout",
+            413 => "payload_too_large",
+            _ => "peer_error",
+        };
+        return Err(Error::new(code, format!("Peer returned HTTP {n}")));
+    }
+    let page_fetch = kind == HttpKind::PageFetch;
     let code = match n {
         403 if page_fetch => "page_access_denied",
         404 if page_fetch => "page_unavailable",
@@ -195,6 +245,17 @@ fn status(n: u16, page_fetch: bool) -> Result<()> {
         _ => "provider_error",
     };
     Err(Error::new(code, format!("Provider returned HTTP {n}")))
+}
+#[cfg(test)]
+fn status(n: u16, page_fetch: bool) -> Result<()> {
+    status_for(
+        n,
+        if page_fetch {
+            HttpKind::PageFetch
+        } else {
+            HttpKind::Provider
+        },
+    )
 }
 #[derive(Default)]
 struct Call {
@@ -523,7 +584,7 @@ async fn transport(
     };
     cancel.check()?;
     let mut res = Box::pin(AsyncClient::request(&client, req).await.map_err(network)?);
-    status(res.status(), request.page_fetch)?;
+    status_for(res.status(), request.kind)?;
     let mut decoder = Decoder::new(
         res.get_header("content-type")
             .map_err(network)?
@@ -595,7 +656,7 @@ async fn transport(
         .map_err(network)?
         .dyn_into()
         .map_err(network)?;
-    status(resp.status(), request.page_fetch)?;
+    status_for(resp.status(), request.kind)?;
     let mut decoder = Decoder::new(
         &resp
             .headers()

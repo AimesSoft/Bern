@@ -1411,5 +1411,8 @@ fn denied_plugin_changes_and_caught_script_errors_suppress_learning() {
 
 #[path = "agent/discovery.rs"]
 mod discovery;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "agent/peer.rs"]
+mod peer;
 #[path = "agent/vision.rs"]
 mod vision;

@@ -129,3 +129,48 @@ Extraction uses the current turn and up to eight successful top-level tool resul
 ## Visual inspection (`see_screen`)
 
 When `window.screenshot` is permitted by `CliPolicy` (or the host registers a custom capture provider with `with_screen_capture(Arc<dyn ScreenCapture>)`), the assistant exposes a read-only `see_screen` tool (`window` and `detail`: `"auto"` | `"low"` | `"high"`). Instead of passing truncated base64 strings through text tool output, Bern decodes and downscales large PNG captures (up to `1568` px on the long edge for `"auto"` / `"high"`, `768` px for `"low"`), records only compact metadata in the `tool` message, and attaches the image ephemerally as an OpenAI-compatible `image_url` content part in the immediately following model request. Images are never stored as raw base64 in `SessionSnapshot` or sent to compaction summaries, and if a text-only model endpoint rejects `image_url` with HTTP 400/415/422, the assistant automatically retries once with a text notice so the conversation continues. Calling `window.screenshot` via `exec_cli` without `output` also extracts and attaches the inline image automatically.
+
+## LAN peer assistants
+
+Attach a `PeerRegistry` via `agent.with_peers(registry)` to let an assistant discover and collaborate with assistants running on other devices on the local network. Client requests reuse Bern's cross-platform HTTP transport (including WebAssembly `fetch`) against `/bern/agent/v1/...` with a shared Bearer token. Tokens are redacted in `Debug` output and omitted from `PeerInfo`, model tool outputs, and UDP discovery replies.
+
+| Tool | Scope and behavior |
+| --- | --- |
+| `list_remote_peers` | Read-only (also available to subtasks). Lists configured peers without tokens; set `probe: true` to check live online status and capabilities. |
+| `ask_remote_agent` | Parent only. Delegates a prompt to a remote peer assistant and returns its reply and `session_id` for multi-turn follow-ups. |
+| `exec_remote_cli` | Parent only. Runs one permitted CLI command directly on the target peer device. |
+
+Local calls pass through `Action::RemotePeer { peer, operation, detail, read_only }`. Under the default policy, read-only listing is allowed while remote delegation and remote CLI calls ask for host confirmation.
+
+On native targets, host an endpoint with `PeerServer` (pure `std::net::TcpListener`, default port `19840`) and optional UDP discovery via `PeerBeacon` (default port `32129`) and `discover_lan_peers(timeout_ms)`. Choose `PeerAuthMode::TokenOnly`, `PeerAuthMode::TokenAndApproval` (backed by an `InboundAuthorizer` callback), or `PeerAuthMode::ReadOnly`. The server enforces constant-time Bearer token checks, a 512 KiB request cap, target `CliPolicy`, bounded LRU remote sessions (`max_sessions`), and live hot-reloading via `server.update_config(...)`.
+
+```rust
+use bern::agent::{
+    AgentPeerTarget, PeerAuthMode, PeerConfig, PeerRegistry, PeerServer, PeerServerConfig,
+    generate_peer_token,
+};
+use std::sync::Arc;
+
+let token = generate_peer_token();
+let server = PeerServer::start(
+    PeerServerConfig {
+        device_name: "Studio Node".into(),
+        auth_token: token.clone(),
+        auth_mode: PeerAuthMode::TokenOnly,
+        ..PeerServerConfig::default()
+    },
+    Arc::new(AgentPeerTarget::new(bern::agent::current)),
+)?;
+
+let peers = Arc::new(PeerRegistry::new());
+peers.upsert(PeerConfig {
+    id: "studio".into(),
+    name: "Studio Node".into(),
+    base_url: format!("http://{}", server.local_addr()),
+    token,
+    enabled: true,
+    allow_delegate: true,
+    allow_cli: true,
+});
+let assistant = bern::agent::current()?.with_peers(peers);
+```
