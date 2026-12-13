@@ -57,6 +57,9 @@ struct Inner {
     fits: bool,
     /// Whether an enclosing `Tooltip` owns the hover tip for controls here.
     in_tooltip: bool,
+    /// Local appearance (`"dark"` or `"light"`) from an enclosing `appearance:`,
+    /// forwarded to popovers declared inside `Toolbar`s outside the widget tree.
+    appearance: Option<&'static str>,
 }
 
 /// The context generated code evaluates expressions in.
@@ -83,6 +86,7 @@ impl Ctx {
             palette: None,
             fits: false,
             in_tooltip: false,
+            appearance: None,
         }))
     }
 
@@ -106,6 +110,7 @@ impl Ctx {
             palette: None,
             fits: false,
             in_tooltip: false,
+            appearance: None,
         }))
     }
 
@@ -126,6 +131,7 @@ impl Ctx {
             palette: self.0.palette.clone(),
             fits: self.0.fits,
             in_tooltip: self.0.in_tooltip,
+            appearance: self.0.appearance,
         };
         change(&mut inner);
         Self(Rc::new(inner))
@@ -151,6 +157,7 @@ impl Ctx {
             palette: None,
             fits: false,
             in_tooltip: false,
+            appearance: None,
         }))
     }
 
@@ -171,6 +178,14 @@ impl Ctx {
 
     pub(crate) fn in_toolbar(&self) -> bool {
         self.0.toolbar
+    }
+
+    pub(crate) fn appearance(&self) -> Option<&'static str> {
+        self.0.appearance
+    }
+
+    pub(crate) fn with_appearance(&self, appearance: &'static str) -> Self {
+        self.with(|inner| inner.appearance = Some(appearance))
     }
 
     /// Engine state field, recording a dependency.

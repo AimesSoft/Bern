@@ -25,6 +25,46 @@ thread_local! {
     static OPEN: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Where each popover's and menu's button was laid out, in its window.
     static OPENERS: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
+    /// Enclosing popover targets while rendering nested popover content.
+    static POPOVER_STACK: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    /// Open popover targets mapped to their enclosing ancestor popover targets.
+    static OPEN_ANCESTORS: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
+}
+
+struct PopoverScopeGuard;
+
+impl Drop for PopoverScopeGuard {
+    fn drop(&mut self) {
+        POPOVER_STACK.with(|stack| {
+            stack.borrow_mut().pop();
+        });
+    }
+}
+
+fn current_popover_ancestors() -> Vec<String> {
+    POPOVER_STACK.with(|stack| stack.borrow().clone())
+}
+
+fn has_open_descendant(target: &str) -> bool {
+    OPEN_ANCESTORS.with(|map| {
+        map.borrow()
+            .values()
+            .any(|ancestors| ancestors.iter().any(|a| a == target))
+    })
+}
+
+fn record_open_popover(target: &str, ancestors: Vec<String>) {
+    OPEN_ANCESTORS.with(|map| {
+        map.borrow_mut().insert(target.to_string(), ancestors);
+    });
+}
+
+fn clear_open_popover(target: &str) {
+    OPEN_ANCESTORS.with(|map| {
+        let mut map = map.borrow_mut();
+        map.remove(target);
+        map.retain(|_, ancestors| !ancestors.iter().any(|a| a == target));
+    });
 }
 
 /// Notes where the button of the popover or menu `target` is, for its
@@ -68,7 +108,19 @@ pub(crate) fn set_open(target: &str, open: bool) {
         if open {
             set.insert(target.to_string())
         } else {
-            set.remove(target)
+            let mut removed = set.remove(target);
+            let descendants: Vec<String> = OPEN_ANCESTORS.with(|map| {
+                map.borrow()
+                    .iter()
+                    .filter(|(_, ancestors)| ancestors.iter().any(|a| a == target))
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            });
+            for child in descendants {
+                removed |= set.remove(&child);
+            }
+            clear_open_popover(target);
+            removed
         }
     });
     if changed {
@@ -84,6 +136,7 @@ pub(crate) fn close_all() {
         open.clear();
         any
     });
+    OPEN_ANCESTORS.with(|map| map.borrow_mut().clear());
     if any {
         crate::host::redraw();
     }
@@ -235,15 +288,22 @@ fn panel_with(
                 ))
             }),
         });
+    let depth = POPOVER_STACK.with(|stack| stack.borrow().len());
     let panel_box = crate::surface::as_box(&panel_ir)
         .map(|b| crate::surface::apply_box(c, div(), b))
         .unwrap_or_else(div)
         .id(gpui::ElementId::Name(format!("{target}.panel").into()))
         .occlude()
         .max_h(px(max_height))
-        .on_mouse_down_out(move |_, _, cx| match &dismiss {
-            Some(dismiss) => dismiss(cx),
-            None => set_open(&close, false),
+        .on_mouse_down_out(move |_, _, cx| {
+            if has_open_descendant(&close) {
+                return;
+            }
+            clear_open_popover(&close);
+            match &dismiss {
+                Some(dismiss) => dismiss(cx),
+                None => set_open(&close, false),
+            }
         })
         .child(content);
     deferred(
@@ -251,7 +311,7 @@ fn panel_with(
             .snap_to_window_with_margin(px(POPOVER_MARGIN))
             .child(panel_box),
     )
-    .with_priority(1)
+    .with_priority(1 + depth)
 }
 
 /// The button a popover or menu opens from: a label, an icon or both.
@@ -426,18 +486,28 @@ pub fn popover_button(
         None => c.clone(),
     };
     let close: Option<crate::ctx::Press> = props.presented.as_ref().map(|_| Rc::clone(&toggle));
+    if open {
+        record_open_popover(&target, current_popover_ancestors());
+    } else {
+        clear_open_popover(&target);
+    }
     div()
         .relative()
         .flex_none()
         .child(button)
         .child(opener_place(&target))
         .when(open, |element| {
+            let children = {
+                POPOVER_STACK.with(|stack| stack.borrow_mut().push(target.clone()));
+                let _guard = PopoverScopeGuard;
+                content()
+            };
             let body = div()
                 .flex()
                 .flex_col()
                 .min_h(px(0.0))
                 .flex_shrink(1.0)
-                .children(content());
+                .children(children);
             element.child(panel_with(
                 &panel_ctx,
                 &target,

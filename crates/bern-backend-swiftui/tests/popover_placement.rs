@@ -18,7 +18,7 @@ fn ios_popovers_leave_the_arrow_edge_to_the_system() {
     let presentation = &source[start..end];
     assert!(presentation.contains("#if os(tvOS) || os(watchOS)\n        content.sheet("));
     assert!(presentation.contains("BernAppKitPopoverAnchor("));
-    assert!(presentation.contains("BernPopoverOutsidePress(active: requested)"));
+    assert!(presentation.contains("BernPopoverOutsidePress(active: requested, isTop:"));
     let ios = presentation.split("#else").last().unwrap();
     assert!(ios.contains("if #available(iOS 18.0, *)"));
     assert!(ios.contains("default: nil"));
@@ -93,8 +93,41 @@ import SwiftUI
 
 struct BernColor { let color: Color }
 final class BernWindowContext {
-    var popoverOwner: UUID?
-    var dismissPopover: (() -> Void)?
+    var popoverStack: [(id: UUID, ancestors: Set<UUID>, dismiss: () -> Void)] = []
+    var popoverOwner: UUID? { popoverStack.last?.id }
+    var dismissPopover: (() -> Void)? { popoverStack.last?.dismiss }
+
+    func registerPopover(id: UUID, ancestors: Set<UUID>, dismiss: @escaping () -> Void) {
+        let toClose = popoverStack.filter { $0.id != id && !ancestors.contains($0.id) }
+        popoverStack.removeAll { $0.id == id || !ancestors.contains($0.id) }
+        for entry in toClose.reversed() {
+            entry.dismiss()
+        }
+        popoverStack.append((id: id, ancestors: ancestors, dismiss: dismiss))
+    }
+
+    func releasePopover(id: UUID) {
+        let descendants = popoverStack.filter { $0.ancestors.contains(id) }
+        popoverStack.removeAll { $0.id == id || $0.ancestors.contains(id) }
+        for entry in descendants.reversed() {
+            entry.dismiss()
+        }
+    }
+
+    func hasDescendantPopover(of id: UUID) -> Bool {
+        popoverStack.contains { $0.ancestors.contains(id) }
+    }
+
+    func isTopPopover(_ id: UUID) -> Bool {
+        popoverStack.last?.id == id
+    }
+}
+private struct BernPopoverAncestorsKey: EnvironmentKey { static let defaultValue: Set<UUID> = [] }
+extension EnvironmentValues {
+    var bernPopoverAncestors: Set<UUID> {
+        get { self[BernPopoverAncestorsKey.self] }
+        set { self[BernPopoverAncestorsKey.self] = newValue }
+    }
 }
 private struct BernDetailFooterKey: EnvironmentKey { static let defaultValue: Int? = nil }
 extension EnvironmentValues {
@@ -238,6 +271,61 @@ struct MediumRigidPanel: View {
 
         coordinator.teardown()
         precondition(ctx.popoverOwner == nil)
+
+        // Verify nested popovers preserve their ancestor popover, block ancestor
+        // transient dismissal while a descendant is open, and cleanly dismiss
+        // descendants when the ancestor closes.
+        let outerOwner = UUID()
+        var outerOpen = true
+        let outerBinding = Binding(get: { outerOpen }, set: { outerOpen = $0 })
+        let outerCoord = BernAppKitPopoverAnchor<Text>.Coordinator(
+            requested: outerBinding, placement: "below", dark: true, background: nil,
+            windowContext: ctx, ownerId: outerOwner, ancestors: [],
+            environment: EnvironmentValues(), panel: { Text("Outer") }
+        )
+        outerCoord.update(
+            anchor: anchor, requested: outerBinding, placement: "below", dark: true,
+            background: nil, windowContext: ctx, ownerId: outerOwner, ancestors: [],
+            environment: EnvironmentValues(), panel: { Text("Outer") }
+        )
+        precondition(ctx.popoverOwner == outerOwner, "outer popover must register")
+
+        let innerOwner = UUID()
+        var innerOpen = true
+        let innerBinding = Binding(get: { innerOpen }, set: { innerOpen = $0 })
+        let innerCoord = BernAppKitPopoverAnchor<Text>.Coordinator(
+            requested: innerBinding, placement: "below", dark: true, background: nil,
+            windowContext: ctx, ownerId: innerOwner, ancestors: [outerOwner],
+            environment: EnvironmentValues(), panel: { Text("Inner") }
+        )
+        innerCoord.update(
+            anchor: anchor, requested: innerBinding, placement: "below", dark: true,
+            background: nil, windowContext: ctx, ownerId: innerOwner, ancestors: [outerOwner],
+            environment: EnvironmentValues(), panel: { Text("Inner") }
+        )
+        precondition(outerOpen && innerOpen, "opening nested popover must keep outer popover open")
+        precondition(ctx.popoverOwner == innerOwner, "nested popover must be top of stack")
+        precondition(ctx.hasDescendantPopover(of: outerOwner), "outer must track active descendant")
+
+        // Closing the nested popover keeps the outer popover active.
+        innerCoord.dismiss(animated: false)
+        precondition(!innerOpen && outerOpen, "closing nested popover must leave outer open")
+        precondition(ctx.popoverOwner == outerOwner, "outer must return to top of stack")
+        precondition(!ctx.hasDescendantPopover(of: outerOwner))
+
+        // Reopen nested popover, then close outer: descendant must also close.
+        innerOpen = true
+        innerCoord.update(
+            anchor: anchor, requested: innerBinding, placement: "below", dark: true,
+            background: nil, windowContext: ctx, ownerId: innerOwner, ancestors: [outerOwner],
+            environment: EnvironmentValues(), panel: { Text("Inner 2") }
+        )
+        precondition(outerOpen && innerOpen && ctx.popoverOwner == innerOwner)
+        outerCoord.dismiss(animated: false)
+        precondition(!outerOpen && !innerOpen, "closing outer popover must dismiss nested descendant")
+        precondition(ctx.popoverOwner == nil)
+        innerCoord.teardown()
+        outerCoord.teardown()
 
         // Verify tall scrollable popovers clamp to available screen height so the
         // host view never overflows past the top of `_NSPopoverWindow`, leaving the

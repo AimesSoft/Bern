@@ -4176,11 +4176,23 @@ function syncPopoverHost(panel, trigger, { windowTheme = false } = {}) {
   }
 }
 
-/// Mounts a popover panel directly on `document.body` so clipping and
-/// container-query ancestors never disable Safari's `backdrop-filter`.
-function mountPopoverPanel(panel, fallbackParent) {
-  if (document.body?.append) document.body.append(panel);
+/// Mounts a popover panel inside its enclosing `[popover]` ancestor when
+/// nested so the HTML Popover API preserves the parent popover, or directly on
+/// `document.body` at the top level so clipping and container-query ancestors
+/// never disable Safari's `backdrop-filter`.
+function mountPopoverPanel(panel, fallbackParent, trigger) {
+  const ancestor = trigger?.closest?.("[popover]");
+  if (ancestor?.append) ancestor.append(panel);
+  else if (document.body?.append) document.body.append(panel);
   else fallbackParent.append(panel);
+}
+
+function openPopoverPanel(panel, trigger) {
+  try {
+    panel.showPopover({ source: trigger });
+  } catch {
+    panel.showPopover();
+  }
 }
 
 /// A button that shows its children in a popover, such as a volume slider.
@@ -4235,7 +4247,7 @@ export function PopoverButton(p, ctx, { id, label, icon: glyph, prominence, font
     if (changing || disposed || pending || !presented) return;
     const want = presented.peek();
     // beforetoggle runs before the browser updates :popover-open.
-    if (want && !open && panel.isConnected) panel.showPopover();
+    if (want && !open && panel.isConnected) openPopoverPanel(panel, trigger);
     else if (!want && open) panel.hidePopover();
   };
   const clear = () => {
@@ -4299,16 +4311,16 @@ export function PopoverButton(p, ctx, { id, label, icon: glyph, prominence, font
     panel.remove();
   });
   const node = el("div", { class: "bern-popover-wrap" }, trigger);
-  mountPopoverPanel(panel, node);
   B.mark(trigger, ctx, id);
   B.control(ctx, {
     target: () => B.target(ctx, id), role: "popover_button", label,
     actions: {
-      activate: () => panel.showPopover(),
+      activate: () => openPopoverPanel(panel, trigger),
       value: () => (panel.matches(":popover-open") ? "open" : "closed"),
     },
   });
   p.append(node);
+  mountPopoverPanel(panel, node, trigger);
 }
 
 /// Runs the `activate` of the control at `id`, as `ui.activate` does.
