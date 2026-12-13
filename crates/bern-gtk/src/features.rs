@@ -909,8 +909,14 @@ pub struct PopoverButtonProps {
     pub placement: Option<&'static str>,
 }
 
-fn popover_look(popover: &gtk::Popover, window_theme: bool, style: Option<&'static StyleDef>) {
-    if !window_theme && style.is_none() {
+fn popover_look(
+    popover: &gtk::Popover,
+    window_theme: bool,
+    appearance: Option<&'static str>,
+    style: Option<&'static StyleDef>,
+) {
+    let forced_appearance = if window_theme { None } else { appearance };
+    if !window_theme && forced_appearance.is_none() && style.is_none() {
         return;
     }
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -919,6 +925,9 @@ fn popover_look(popover: &gtk::Popover, window_theme: bool, style: Option<&'stat
     popover.set_widget_name(&name);
     if window_theme {
         popover.add_css_class("bern-appearance-window");
+    } else if let Some(part) = forced_appearance {
+        crate::theme::use_part(part == "dark");
+        popover.add_css_class(&format!("bern-appearance-{part}"));
     }
     let provider = gtk::CssProvider::new();
     let Some(display) = gtk::gdk::Display::default() else {
@@ -939,11 +948,13 @@ fn popover_look(popover: &gtk::Popover, window_theme: bool, style: Option<&'stat
         };
         let dark = if window_theme {
             crate::theme::is_dark()
+        } else if let Some(part) = forced_appearance {
+            part == "dark"
         } else {
             crate::theme::part_of(popover.upcast_ref()).unwrap_or_else(crate::theme::is_dark)
         };
         let scope = format!("#{name}");
-        let mut css = if window_theme {
+        let mut css = if window_theme || forced_appearance.is_some() {
             crate::theme::scoped_part_sheet(dark, &scope)
                 + &crate::style::scoped_colors(&scope, dark)
         } else {
@@ -1032,7 +1043,7 @@ pub fn PopoverButton(p: &Parent, ctx: &Ctx, props: PopoverButtonProps, content: 
         _ => {}
     }
     button.set_popover(Some(&popover));
-    popover_look(&popover, props.window_theme, props.style);
+    popover_look(&popover, props.window_theme, ctx.appearance(), props.style);
     let open = crate::reactive::Cell::new(false);
     let owner: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
     {

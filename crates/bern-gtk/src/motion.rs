@@ -1072,7 +1072,11 @@ pub fn Decorate(p: &Parent, ctx: &Ctx, decor: Decor, build: Build) {
     let animated = entering();
     let turns = clock();
     let (capture, made) = Parent::capture(p);
-    with_entering(false, || with_clock(None, || build(&capture, ctx)));
+    let child_ctx = match decor.appearance {
+        Some(appearance) => ctx.with_appearance(appearance),
+        None => ctx.clone(),
+    };
+    with_entering(false, || with_clock(None, || build(&capture, &child_ctx)));
     let made: Vec<gtk::Widget> = made.borrow().clone();
     for widget in made {
         let (outer, motion) = wrap(&widget);

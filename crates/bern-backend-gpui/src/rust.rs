@@ -4542,6 +4542,7 @@ pub fn app() -> b::AppDef {{
                     text("label"),
                     self.icon(element.icon("icon")),
                     match element.keyword("panel_appearance") {
+                        Some("window") => "Some(c.window_dark())",
                         Some("dark") => "Some(true)",
                         Some("light") => "Some(false)",
                         _ => "None",

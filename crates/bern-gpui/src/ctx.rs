@@ -253,6 +253,8 @@ pub(crate) type Seeds = (Option<(u8, u8, u8)>, Option<(u8, u8, u8)>);
 #[derive(Clone)]
 struct Inner {
     theme: Rc<Theme>,
+    /// Whether the root window itself is dark (preserved across `with_appearance`).
+    window_dark: bool,
     seeds: Seeds,
     win: Rc<Win>,
     /// The component the controls are written in, or the window kind.
@@ -374,8 +376,10 @@ impl Ctx {
         scope: &str,
         controls: Option<Rc<RefCell<Vec<Control>>>>,
     ) -> Self {
+        let window_dark = theme.dark;
         Ctx(Rc::new(Inner {
             theme,
+            window_dark,
             seeds,
             win,
             scope: scope.into(),
@@ -577,6 +581,12 @@ impl Ctx {
     /// The scroll view whose items the rows of a list here are.
     pub(crate) fn scroll_of(&self) -> Option<Rc<str>> {
         self.0.scroll.clone()
+    }
+
+    /// Whether the enclosing window itself is in dark appearance, ignoring
+    /// local `appearance: dark` / `light` overrides.
+    pub fn window_dark(&self) -> bool {
+        self.0.window_dark
     }
 
     /// The context of content shown in the light or dark appearance

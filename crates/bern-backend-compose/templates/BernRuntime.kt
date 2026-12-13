@@ -608,6 +608,9 @@ class BernChromeEntry {
     /// Items at the leading end, after the way back.
     var leading by mutableStateOf<(@Composable RowScope.() -> Unit)?>(null)
     var actions by mutableStateOf<(@Composable RowScope.() -> Unit)?>(null)
+    /// Local appearance (`appearance: dark` / `light`) active where this
+    /// toolbar was declared, forwarded to top bar popovers and controls.
+    var dark by mutableStateOf<Boolean?>(null)
 }
 
 /// One window instance: its kind, generation and session drafts.
@@ -990,12 +993,14 @@ fun BernChrome(
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val window = LocalBernWindow.current
+    val dark = LocalBernDark.current
     val entry = remember { BernChromeEntry() }
     SideEffect {
         entry.title = title
         entry.back = back
         entry.leading = leading
         entry.actions = actions
+        entry.dark = dark
     }
     DisposableEffect(entry) {
         window.chrome.add(entry)
@@ -2595,10 +2600,20 @@ fun BernWindowRoot(
                                     Icon(Icons.Filled.Close, contentDescription = BernText.string("bern.window.done"))
                                 }
                             }
-                            chrome.forEach { entry -> entry.leading?.invoke(this) }
+                            chrome.forEach { entry ->
+                                val d = entry.dark
+                                if (d != null) BernAppearance(d) { entry.leading?.invoke(this) }
+                                else entry.leading?.invoke(this)
+                            }
                         }
                     },
-                    actions = { chrome.forEach { entry -> entry.actions?.invoke(this) } },
+                    actions = {
+                        chrome.forEach { entry ->
+                            val d = entry.dark
+                            if (d != null) BernAppearance(d) { entry.actions?.invoke(this) }
+                            else entry.actions?.invoke(this)
+                        }
+                    },
                 )
             },
         ) { padding ->

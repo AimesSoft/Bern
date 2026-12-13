@@ -219,6 +219,22 @@ impl Generator<'_> {
         self.toolbar_groups(out, trailing, placement, ctx);
     }
 
+    /// Whether `root` contains any `Toolbar` element, which needs the
+    /// surrounding `colorScheme` forwarded into its `ToolbarItem` /
+    /// `ToolbarItemGroup` content so toolbar popovers and controls inherit
+    /// local `appearance: dark` / `light` scopes.
+    pub(super) fn uses_toolbar(root: &Node) -> bool {
+        let mut found = false;
+        root.walk(&mut |node| {
+            if let Node::Element(toolbar) = node
+                && toolbar.kind == "Toolbar"
+            {
+                found = true;
+            }
+        });
+        found
+    }
+
     /// Whether `root` contains a `Toolbar` with a `ControlGroup` item (direct
     /// or inside a toolbar conditional), which needs the surrounding
     /// appearance and accent forwarded into its `ToolbarItem`.
@@ -268,6 +284,11 @@ impl Generator<'_> {
                     if element.kind == "Search" && element.keyword("display") != Some("icon")
             )
         });
+        let scheme_expr = match ctx.appearance.as_deref() {
+            Some("dark") => ".dark",
+            Some("light") => ".light",
+            _ => "bernColorScheme",
+        };
         if self.platform == Platform::Ios {
             // iOS draws a bar's buttons in the label color, as its own
             // way back is; the accent the window gives its controls
@@ -276,14 +297,19 @@ impl Generator<'_> {
             self.nodes(out, group, &group_ctx);
             out.close("}");
             out.line(".tint(nil as SwiftUI.Color?)");
+            out.line(format!(".environment(\\.colorScheme, {scheme_expr})"));
         } else if self.platform == Platform::Macos && group.len() > 1 && !wide_palette {
             // Custom wrapper views and conditionals inside a toolbar group
             // split into separate circles unless joined by `ControlGroup`.
             out.open("SwiftUI.ControlGroup {");
             self.nodes(out, group, &group_ctx);
             out.close("}");
+            out.line(format!(".environment(\\.colorScheme, {scheme_expr})"));
         } else {
+            out.open("SwiftUI.Group {");
             self.nodes(out, group, &group_ctx);
+            out.close("}");
+            out.line(format!(".environment(\\.colorScheme, {scheme_expr})"));
         }
         out.close("}");
         group.clear();
@@ -302,11 +328,16 @@ impl Generator<'_> {
             shared: false,
             ..ctx.clone()
         };
+        let scheme_expr = match ctx.appearance.as_deref() {
+            Some("dark") => ".dark",
+            Some("light") => ".light",
+            _ => "bernColorScheme",
+        };
         let emit_item = |out: &mut Out| {
             out.open(format!("SwiftUI.ToolbarItem(placement: {placement}) {{"));
             self.element(out, element, &group_ctx);
             self.motion_modifiers(out, element);
-            out.line(".environment(\\.colorScheme, bernColorScheme)");
+            out.line(format!(".environment(\\.colorScheme, {scheme_expr})"));
             out.line(".environment(\\.bernAccent, bernAccent)");
             out.line(".tint(bernAccent)");
             out.close("}");

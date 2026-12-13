@@ -70,6 +70,9 @@ struct Ctx {
     path: Option<String>,
     /// Generating a toolbar group, whose buttons the toolbar draws.
     toolbar: bool,
+    /// Explicit `appearance:` (`"dark"` or `"light"`) from an enclosing element
+    /// in the same component so inline `Toolbar` items inherit it.
+    appearance: Option<String>,
     /// The toolbar group has other items besides this one: they share one
     /// background, which a menu only joins without its indicator.
     shared: bool,
@@ -371,7 +374,17 @@ impl<'a> Generator<'a> {
                 if let Some(step) = stagger {
                     out.open(format!("BernStaggerScope(step: {}) {{", double(step)));
                 }
-                self.element(out, element, ctx);
+                let appearance_ctx;
+                let element_ctx = if let Some(appearance) = element.keyword("appearance") {
+                    appearance_ctx = Ctx {
+                        appearance: Some(appearance.to_owned()),
+                        ..ctx.clone()
+                    };
+                    &appearance_ctx
+                } else {
+                    ctx
+                };
+                self.element(out, element, element_ctx);
                 if element.kind != "Modal" {
                     self.motion_modifiers(out, element);
                 }

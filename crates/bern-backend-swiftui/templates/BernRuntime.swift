@@ -616,10 +616,37 @@ final class BernWindowContext {
     let isAttached: Bool
     @ObservationIgnored let sessions: [any BernSessionState]
     @ObservationIgnored var dismiss: DismissAction?
-    /// Only one transient popover per window. Opening another releases
-    /// the previous binding so SwiftUI cannot reopen it after dismissal.
-    @ObservationIgnored var popoverOwner: UUID?
-    @ObservationIgnored var dismissPopover: (() -> Void)?
+    /// Stack of open transient popovers in this window. Opening a sibling
+    /// popover dismisses non-ancestor popovers; opening a nested popover inside
+    /// an existing popover preserves its ancestors.
+    @ObservationIgnored var popoverStack: [(id: UUID, ancestors: Set<UUID>, dismiss: () -> Void)] = []
+    var popoverOwner: UUID? { popoverStack.last?.id }
+    var dismissPopover: (() -> Void)? { popoverStack.last?.dismiss }
+
+    func registerPopover(id: UUID, ancestors: Set<UUID>, dismiss: @escaping () -> Void) {
+        let toClose = popoverStack.filter { $0.id != id && !ancestors.contains($0.id) }
+        popoverStack.removeAll { $0.id == id || !ancestors.contains($0.id) }
+        for entry in toClose.reversed() {
+            entry.dismiss()
+        }
+        popoverStack.append((id: id, ancestors: ancestors, dismiss: dismiss))
+    }
+
+    func releasePopover(id: UUID) {
+        let descendants = popoverStack.filter { $0.ancestors.contains(id) }
+        popoverStack.removeAll { $0.id == id || $0.ancestors.contains(id) }
+        for entry in descendants.reversed() {
+            entry.dismiss()
+        }
+    }
+
+    func hasDescendantPopover(of id: UUID) -> Bool {
+        popoverStack.contains { $0.ancestors.contains(id) }
+    }
+
+    func isTopPopover(_ id: UUID) -> Bool {
+        popoverStack.last?.id == id
+    }
     /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`.
     @ObservationIgnored var scrollOffsets: [String: Double] = [:]
     /// The window's declared close check, set by the generated window root.

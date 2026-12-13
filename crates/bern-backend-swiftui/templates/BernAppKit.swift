@@ -3351,12 +3351,14 @@ struct BernComposerOutsidePress: NSViewRepresentable {
 /// inside the separate popover window continue to reach its controls.
 struct BernPopoverOutsidePress: NSViewRepresentable {
     let active: Bool
+    var isTop: (() -> Bool)? = nil
     let dismiss: () -> Void
 
     func makeNSView(context: Context) -> Observer { Observer() }
 
     func updateNSView(_ view: Observer, context: Context) {
         view.active = active
+        view.isTop = isTop
         view.dismiss = dismiss
     }
 
@@ -3364,6 +3366,7 @@ struct BernPopoverOutsidePress: NSViewRepresentable {
 
     @MainActor final class Observer: NSView {
         var active = false
+        var isTop: (() -> Bool)?
         var dismiss: (() -> Void)?
         private var monitor: Any?
         private var swallowedRelease: NSEvent.EventType?
@@ -3391,6 +3394,9 @@ struct BernPopoverOutsidePress: NSViewRepresentable {
             guard active, let window else { return false }
             if event.type == .keyDown {
                 guard event.keyCode == 53 else { return false }
+                // Only the topmost popover's observer consumes Escape so an
+                // ancestor never swallows Escape meant for a nested child popover.
+                if let isTop, !isTop() { return false }
                 // A popover may close before the main window's Escape shortcut
                 // runs. Consume Escape here so it cannot also leave the player.
                 var owner = event.window
@@ -3407,7 +3413,11 @@ struct BernPopoverOutsidePress: NSViewRepresentable {
             case .otherMouseDown: swallowedRelease = .otherMouseUp
             default: return false
             }
-            active = false
+            // Keep this ancestor observer active when a click outside both
+            // popovers only dismisses the nested descendant on top.
+            if isTop?() ?? true {
+                active = false
+            }
             dismiss?()
             return true
         }
@@ -3767,6 +3777,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
     let background: BernColor?
     let windowContext: BernWindowContext
     let ownerId: UUID
+    let ancestors: Set<UUID>
     let environment: EnvironmentValues
     let panel: () -> Panel
 
@@ -3778,6 +3789,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             background: background,
             windowContext: windowContext,
             ownerId: ownerId,
+            ancestors: ancestors,
             environment: environment,
             panel: panel
         )
@@ -3800,6 +3812,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             background: background,
             windowContext: windowContext,
             ownerId: ownerId,
+            ancestors: ancestors,
             environment: environment,
             panel: panel
         )
@@ -3830,6 +3843,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
         private var background: BernColor?
         private var windowContext: BernWindowContext
         private var ownerId: UUID
+        private var ancestors: Set<UUID>
         private var environment: EnvironmentValues
         private var panel: () -> Panel
 
@@ -3849,6 +3863,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             background: BernColor?,
             windowContext: BernWindowContext,
             ownerId: UUID,
+            ancestors: Set<UUID> = [],
             environment: EnvironmentValues,
             panel: @escaping () -> Panel
         ) {
@@ -3858,6 +3873,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             self.background = background
             self.windowContext = windowContext
             self.ownerId = ownerId
+            self.ancestors = ancestors
             self.environment = environment
             self.panel = panel
         }
@@ -3914,6 +3930,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                         fill.color
                     }
                 }
+                .environment(\.bernPopoverAncestors, ancestors.union([ownerId]))
                 .environment(\.colorScheme, resolvedScheme)
                 .transformEnvironment(\.self) { $0 = captured }
             return AnyView(view)
@@ -3934,6 +3951,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             background: BernColor?,
             windowContext: BernWindowContext,
             ownerId: UUID,
+            ancestors: Set<UUID> = [],
             environment: EnvironmentValues,
             panel: @escaping () -> Panel
         ) {
@@ -3946,6 +3964,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             self.background = background
             self.windowContext = windowContext
             self.ownerId = ownerId
+            self.ancestors = ancestors
             self.environment = environment
             self.panel = panel
 
@@ -3968,9 +3987,6 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
 
         private func show(from anchor: AnchorView) {
             guard anchor.window != nil else { return }
-            if windowContext.popoverOwner != ownerId {
-                windowContext.dismissPopover?()
-            }
             if let old = popover {
                 old.delegate = nil
                 old.animates = false
@@ -3985,8 +4001,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             sessionToken &+= 1
             let token = sessionToken
             activeToken = token
-            windowContext.popoverOwner = ownerId
-            windowContext.dismissPopover = { [weak self] in
+            windowContext.registerPopover(id: ownerId, ancestors: ancestors) { [weak self] in
                 self?.dismiss(animated: false)
             }
 
@@ -4056,10 +4071,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
         }
 
         private func releaseOwner() {
-            if windowContext.popoverOwner == ownerId {
-                windowContext.popoverOwner = nil
-                windowContext.dismissPopover = nil
-            }
+            windowContext.releasePopover(id: ownerId)
         }
 
         private func syncRequestedFalse(for token: UInt64) {
@@ -4073,6 +4085,11 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             } else {
                 requested.wrappedValue = false
             }
+        }
+
+        func popoverShouldClose(_ popover: NSPopover) -> Bool {
+            guard popover === self.popover else { return true }
+            return !windowContext.hasDescendantPopover(of: ownerId)
         }
 
         func popoverWillClose(_ notification: Notification) {

@@ -274,8 +274,20 @@ extension View {
     }
 }
 
+private struct BernPopoverAncestorsKey: EnvironmentKey {
+    static let defaultValue: Set<UUID> = []
+}
+
+extension EnvironmentValues {
+    var bernPopoverAncestors: Set<UUID> {
+        get { self[BernPopoverAncestorsKey.self] }
+        set { self[BernPopoverAncestorsKey.self] = newValue }
+    }
+}
+
 /// Keep the old binding and the platform presentation in agreement when
-/// a command in one popover opens another (quick settings → full settings).
+/// a command in one popover opens another (quick settings → full settings),
+/// while allowing nested popovers to keep their ancestor popovers open.
 private struct BernPopoverPresentation<Panel: View>: ViewModifier {
     @Binding var requested: Bool
     var placement: String? = nil
@@ -283,6 +295,7 @@ private struct BernPopoverPresentation<Panel: View>: ViewModifier {
     var background: BernColor? = nil
     @ViewBuilder let panel: () -> Panel
     @Environment(BernWindowContext.self) private var window
+    @Environment(\.bernPopoverAncestors) private var popoverAncestors
     #if os(macOS)
     @Environment(\.self) private var environment
     @Environment(\.colorScheme) private var colorScheme
@@ -303,9 +316,10 @@ private struct BernPopoverPresentation<Panel: View>: ViewModifier {
         presentation(content)
             .onChange(of: requested, initial: true) {
                 if requested {
-                    if window.popoverOwner != id { window.dismissPopover?() }
-                    window.popoverOwner = id
-                    window.dismissPopover = { presented = false; requested = false }
+                    window.registerPopover(id: id, ancestors: popoverAncestors) {
+                        presented = false
+                        requested = false
+                    }
                     presented = true
                 } else {
                     presented = false
@@ -328,7 +342,9 @@ private struct BernPopoverPresentation<Panel: View>: ViewModifier {
 
     @ViewBuilder private func presentation(_ content: Content) -> some View {
         #if os(tvOS) || os(watchOS)
-        content.sheet(isPresented: $presented, content: panel)
+        content.sheet(isPresented: $presented) {
+            panel().environment(\.bernPopoverAncestors, popoverAncestors.union([id]))
+        }
         #elseif os(macOS)
         let effectiveDark = (scheme ?? colorScheme) == .dark
         content
@@ -340,14 +356,15 @@ private struct BernPopoverPresentation<Panel: View>: ViewModifier {
                     background: background,
                     windowContext: window,
                     ownerId: id,
+                    ancestors: popoverAncestors,
                     environment: environment,
                     panel: panel
                 )
                 .allowsHitTesting(false)
             )
             .background(
-                BernPopoverOutsidePress(active: requested) {
-                    if window.popoverOwner == id {
+                BernPopoverOutsidePress(active: requested, isTop: { window.isTopPopover(id) }) {
+                    if window.isTopPopover(id) || window.hasDescendantPopover(of: id) {
                         window.dismissPopover?()
                     } else if requested {
                         requested = false
@@ -366,19 +383,20 @@ private struct BernPopoverPresentation<Panel: View>: ViewModifier {
             case "below": .top
             default: nil
             }
-            content.popover(isPresented: $presented, attachmentAnchor: .rect(.bounds), arrowEdge: edge, content: panel)
+            content.popover(isPresented: $presented, attachmentAnchor: .rect(.bounds), arrowEdge: edge) {
+                panel().environment(\.bernPopoverAncestors, popoverAncestors.union([id]))
+            }
         } else {
             let edge: Edge = placement == "above" ? .bottom : .top
-            content.popover(isPresented: $presented, attachmentAnchor: .rect(.bounds), arrowEdge: edge, content: panel)
+            content.popover(isPresented: $presented, attachmentAnchor: .rect(.bounds), arrowEdge: edge) {
+                panel().environment(\.bernPopoverAncestors, popoverAncestors.union([id]))
+            }
         }
         #endif
     }
 
     private func release() {
-        if window.popoverOwner == id {
-            window.popoverOwner = nil
-            window.dismissPopover = nil
-        }
+        window.releasePopover(id: id)
     }
 }
 
