@@ -1318,3 +1318,84 @@ fn zero_fingerprint_skips_catalog_check_for_ejected_projects() {
     let app = start(&frontend, 0).expect("fingerprint 0 skips strict catalog check");
     unsafe { bern_app_stop(app) };
 }
+
+#[test]
+fn keyed_window_opened_and_session_commands_roundtrip() {
+    use bern_command::window::Host as _;
+
+    let frontend = Frontend::default();
+    let app = start(&frontend, descriptor().fingerprint()).unwrap();
+    let host = EngineWindowHost(Arc::downgrade(&unsafe { &*app }.bridge));
+
+    // Open two keyed instances of the same window kind via C ABI.
+    let key_a = b"panel-a";
+    let key_b = b"panel-b";
+    let opened_a = take(unsafe { bern_window_opened_keyed(app, 0, key_a.as_ptr(), key_a.len()) });
+    let mut reader_a = Reader::new(&opened_a);
+    assert_eq!(reader_a.u8().unwrap(), 0);
+    let gen_a = reader_a.u64().unwrap();
+    let id_a = reader_a.text().unwrap();
+    assert_eq!(gen_a, 1);
+    assert_eq!(id_a, "main@panel-a#1");
+
+    let opened_b = take(unsafe { bern_window_opened_keyed(app, 0, key_b.as_ptr(), key_b.len()) });
+    let mut reader_b = Reader::new(&opened_b);
+    assert_eq!(reader_b.u8().unwrap(), 0);
+    let gen_b = reader_b.u64().unwrap();
+    let id_b = reader_b.text().unwrap();
+    assert_eq!(gen_b, 2);
+    assert_eq!(id_b, "main@panel-b#2");
+
+    assert!(host.is_open_keyed("main", "panel-a"));
+    assert!(host.is_open_keyed("main", "panel-b"));
+    assert!(!host.is_open_keyed("main", "panel-c"));
+
+    // Invalid UTF-8 key returns an error frame instead of panicking.
+    let bad_key = [0xff_u8, 0xfe];
+    let bad = take(unsafe { bern_window_opened_keyed(app, 0, bad_key.as_ptr(), bad_key.len()) });
+    assert_eq!(bad[0], 1);
+
+    // EngineWindowHost::open_keyed forwards optional key to frontend session queue.
+    host.open_keyed("main", "panel-c");
+    let (open_req, open_bytes) = frontend.wait_for("session");
+    let mut open_reader = Reader::new(&open_bytes);
+    let open_idx = open_reader.u32().unwrap();
+    assert_eq!(
+        SessionCommand::ALL[open_idx as usize],
+        SessionCommand::WindowOpen
+    );
+    assert_eq!(open_reader.text().unwrap(), "main");
+    assert_eq!(open_reader.u8().unwrap(), 1);
+    assert_eq!(open_reader.text().unwrap(), "panel-c");
+    let mut open_reply = Writer::new();
+    open_reply.u8(0);
+    open_reply.u32(open_idx);
+    open_reply.text("main@panel-c#3");
+    unsafe {
+        bern_session_complete(
+            app,
+            open_req,
+            open_reply.bytes.as_ptr(),
+            open_reply.bytes.len(),
+        )
+    };
+
+    // EngineWindowHost::close_keyed addresses only the matching keyed instance.
+    host.close_keyed("main", "panel-b");
+    let (close_req, close_bytes) = frontend.wait_for("session");
+    let mut close_reader = Reader::new(&close_bytes);
+    let close_idx = close_reader.u32().unwrap();
+    assert_eq!(
+        SessionCommand::ALL[close_idx as usize],
+        SessionCommand::WindowClose
+    );
+    assert_eq!(close_reader.text().unwrap(), id_b);
+    let _ = close_req;
+
+    // Closing one keyed instance keeps the other alive.
+    unsafe { bern_window_closed(app, 0, gen_b) };
+    assert!(host.is_open_keyed("main", "panel-a"));
+    assert!(!host.is_open_keyed("main", "panel-b"));
+
+    unsafe { bern_app_stop(app) };
+}

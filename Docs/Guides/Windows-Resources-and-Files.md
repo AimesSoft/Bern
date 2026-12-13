@@ -45,6 +45,7 @@ pub fn app(
 ```
 
 - **Native vs. virtual automatically**: desktop targets and iPadOS open native OS windows; iPhone, Android, Web, watchOS, and tvOS automatically present secondary windows as native sheets, full-screen covers, or dialogs while keeping the exact same `windows.<id>.open()` / `close()` / `activate()` commands.
+- **Multi-instance keyed windows & drag handles**: declare `multi: true` on a secondary `Window` to open multiple concurrent instances keyed by a string (`windows.<id>.open(key)`, `close(key)`, `activate(key)`), read the active instance key via `window.key`, and wrap custom header regions of `chrome: borderless` windows in `WindowDragArea` so dragging stays scoped to the handle while interactive controls inside remain clickable.
 - **Close confirmation protocol**: setting `confirm_close:` and binding a save command (`=> app.save_settings(...)`) wires up native Save / Discard / Cancel prompts — and works identically over the app CLI (`window close` → `ConfirmationRequired` → `window confirm-close`).
 
 ## 2. Desktop system integration (`StatusItem` & `MenuBar`)
@@ -53,7 +54,7 @@ Inside `WindowSet`, you can also declare desktop system surfaces:
 
 - **`StatusItem`** — system tray / menu bar status icon (monochrome SVG icon + `CommandItem` menu + optional `Switch(login_item: true)` for launch at login on desktop targets).
 - **`MenuBar`** — macOS top menu bar integration (merging `CommandMenu(role: file | edit | view | window | help | app | about)` into standard system menus alongside custom menus).
-- **Floating utility windows** — anchor overlay windows or hide window chrome (`chrome: unified`, `idle_after:`, `immersive:`).
+- **Floating utility windows** — anchor overlay windows or configure custom tool window behavior (`chrome: unified` / `borderless`, `always_on_top:`, `hide_on_deactivate:`, `no_activate: true`, `WindowDragArea`, `idle_after:`, `immersive:`).
 
 ## 3. Bundled resources (`[resources]`)
 

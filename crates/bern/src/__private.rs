@@ -161,6 +161,8 @@ pub struct WindowState {
     pub low_ram: <bool as BernValue>::Ref,
     /// `version` of `[app]` in `Bern.toml`.
     pub app_version: <String as BernValue>::Ref,
+    /// Instance key of the hosting window (`""` for single-instance windows).
+    pub key: <String as BernValue>::Ref,
 }
 
 pub fn window() -> WindowState {
@@ -185,5 +187,6 @@ pub fn window() -> WindowState {
         touch: bool::reference(),
         low_ram: bool::reference(),
         app_version: String::reference(),
+        key: String::reference(),
     }
 }

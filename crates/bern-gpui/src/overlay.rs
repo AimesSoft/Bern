@@ -473,10 +473,12 @@ pub fn popover_button(
     };
     let pressed = Rc::clone(&toggle);
     let button = if enabled {
-        button.on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            pressed(cx)
-        })
+        button
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                pressed(cx)
+            })
     } else {
         button.opacity(0.5)
     };
@@ -564,10 +566,12 @@ pub(crate) fn menu_button(
     let button = opener(c, id, label, None, true, shape, height, open);
     let button = if enabled {
         let target = target.clone();
-        button.on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            set_open(&target, !is_open(&target))
-        })
+        button
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                set_open(&target, !is_open(&target))
+            })
     } else {
         button.opacity(0.5)
     };

@@ -45,6 +45,7 @@ pub fn app(
 ```
 
 - **原生与虚拟窗口自动适配**：桌面平台与 iPadOS 打开独立原生系统窗口；iPhone、Android、Web、watchOS 与 tvOS 自动将次级窗口呈现为原生 sheet、全屏页或对话框，同时保留完全一致的 `windows.<id>.open()` / `close()` / `activate()` 命令。
+- **多实例带键窗口与自定义拖动区**：在次级 `Window` 上声明 `multi: true` 后，可通过字符串键同时管理多个并发实例（`windows.<id>.open(key)`、`close(key)`、`activate(key)`），在视图中读取 `window.key` 识别当前实例；在 `chrome: borderless` 窗口中用 `WindowDragArea` 包裹标题栏区域，即可仅从句柄拖动窗口而不阻断内部按钮交互。
 - **关闭确认协议**：声明 `confirm_close:` 并绑定保存命令（`=> app.save_settings(...)`）后，自动接通系统的「存储 / 不存储 / 取消」确认流程，且同样可通过应用 CLI 驱动（`window close` → `ConfirmationRequired` → `window confirm-close`）。
 
 ## 2. 桌面系统集成（`StatusItem` 与 `MenuBar`）
@@ -53,7 +54,7 @@ pub fn app(
 
 - **`StatusItem`** — 系统托盘 / 菜单栏图标（单色 SVG 图标 + `CommandItem` 菜单，支持桌面端 `Switch(login_item: true)` 开机自启开关）。
 - **`MenuBar`** — macOS 顶部菜单栏集成（支持 `CommandMenu(role: file | edit | view | window | help | app | about)` 并入系统标准菜单，也可添加自定义菜单）。
-- **统一标题栏与沉浸窗口** — 通过 `chrome: unified`、`idle_after:` 与 `immersive:` 控制窗口顶栏外观与静置隐藏行为。
+- **浮动工具窗口与沉浸窗口** — 挂载浮层停靠窗口或配置工具窗外观与行为（`chrome: unified` / `borderless`、`always_on_top:`、`hide_on_deactivate:`、`no_activate: true`、`WindowDragArea`、`idle_after:` 与 `immersive:`）。
 
 ## 3. 随包资源（`[resources]`）
 

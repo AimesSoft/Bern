@@ -64,17 +64,20 @@ extension BernHost {
 
     func isNative(_ kindID: String) -> Bool { false }
 
-    func open(_ kindID: String) {
+    func open(_ kindID: String, key: String = "") {
         guard let kind = kinds.first(where: { $0.id == kindID }), !kind.isAttached else { return }
         if kindID == primary {
             platform.primaryOpen = true
-        } else if !platform.sheets.contains(kindID) {
-            platform.sheets.append(kindID)
+        } else {
+            let slot = Self.instanceSlot(kindID, key: kind.isMulti ? key : "")
+            if !platform.sheets.contains(slot) {
+                platform.sheets.append(slot)
+            }
         }
     }
 
     func isCovered(_ context: BernWindowContext) -> Bool {
-        if let index = platform.sheets.firstIndex(of: context.kindID) {
+        if let index = platform.sheets.firstIndex(of: context.instanceSlot) {
             return index < platform.sheets.count - 1
         }
         return context.kindID == primary && !platform.sheets.isEmpty
@@ -100,7 +103,7 @@ extension BernHost {
         context.allowsClose = true
         if context.kindID == primary {
             platform.primaryOpen = false
-        } else if let index = platform.sheets.firstIndex(of: context.kindID) {
+        } else if let index = platform.sheets.firstIndex(of: context.instanceSlot) {
             platform.sheets.removeSubrange(index...)
         }
     }
@@ -264,11 +267,13 @@ private struct BernDialogHeight: ViewModifier {
 /// still ask to close through the close protocol.
 struct BernSheetChrome<Content: View>: View {
     let kind: String
+    let key: String
     let title: String
     let content: Content
 
-    init(kind: String, title: String, @ViewBuilder content: () -> Content) {
+    init(kind: String, key: String = "", title: String, @ViewBuilder content: () -> Content) {
         self.kind = kind
+        self.key = key
         self.title = title
         self.content = content()
     }
@@ -281,7 +286,7 @@ struct BernSheetChrome<Content: View>: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button {
-                            BernHost.shared.close(kind)
+                            BernHost.shared.close(kind, key: key)
                         } label: {
                             Label(BernText.string("bern.window.done"), systemImage: "xmark")
                         }
@@ -532,6 +537,10 @@ struct BernFocusRegion: ViewModifier {
     func body(content: Content) -> some View { content }
 }
 
+struct BernWindowDragArea: ViewModifier {
+    func body(content: Content) -> some View { content }
+}
+
 @MainActor
 func bernEndEditing() {}
 
@@ -588,6 +597,9 @@ struct BernWindowBehavior: ViewModifier {
     var resizable: BernWindowResizable = .both
     var dynamicHeight: Double? = nil
     var alwaysOnTop: Bool? = nil
+    var hideOnDeactivate: Bool? = nil
+    var isUtility: Bool = false
+    var hasDragArea: Bool = false
     var skipTaskbar: Bool = false
     var backdrop: String? = nil
     var appearance: String? = nil

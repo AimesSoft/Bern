@@ -329,6 +329,18 @@ impl UiBridge {
             .iter()
             .find(|spec| spec.id == command.id())
             .expect("catalog entry");
+        let mut params = params;
+        if matches!(
+            command,
+            SessionCommand::WindowOpen
+                | SessionCommand::WindowClose
+                | SessionCommand::WindowActivate
+        ) && params.len() == 2
+            && matches!(&params[1], Value::Text(_))
+        {
+            let key = params.pop().expect("second param");
+            params.push(Value::some(key));
+        }
         for (value, param) in params.iter().zip(&spec.params) {
             if let Err(error) = value.check(&param.ty, &types) {
                 reply(Err(error.into()));
@@ -375,7 +387,16 @@ impl UiBridge {
         };
         let mut writer = Writer::new();
         writer.u32(index as u32);
-        for (value, param) in params.iter().zip(&spec.params) {
+        let omit_none_key = matches!(
+            command,
+            SessionCommand::WindowOpen
+                | SessionCommand::WindowClose
+                | SessionCommand::WindowActivate
+        );
+        for (idx, (value, param)) in params.iter().zip(&spec.params).enumerate() {
+            if omit_none_key && idx == 1 && matches!(value, Value::Optional(None)) {
+                continue;
+            }
             encode(value, &param.ty, &types, &mut writer);
         }
         let request = self.next.fetch_add(1, Ordering::Relaxed);
@@ -413,7 +434,7 @@ impl UiBridge {
                     self.session
                         .lock()
                         .expect("session lock")
-                        .window_info(instance.kind)
+                        .window_info_for(instance.kind, instance.generation)
                         .filter(|info| info.window == instance.id)
                         .map(|info| info.to_value())
                         .ok_or_else(|| {
@@ -688,6 +709,20 @@ impl bern_command::window::Host for EngineWindowHost {
         );
     }
 
+    fn open_keyed(&self, id: &str, key: &str) {
+        let Some(bridge) = self.0.upgrade() else {
+            return;
+        };
+        let _ = bridge.run(
+            SessionCommand::WindowOpen,
+            vec![
+                Value::Text(id.to_string()),
+                Value::some(Value::Text(key.to_string())),
+            ],
+            Box::new(|_| {}),
+        );
+    }
+
     fn close(&self, id: &str) {
         let Some(bridge) = self.0.upgrade() else {
             return;
@@ -713,6 +748,25 @@ impl bern_command::window::Host for EngineWindowHost {
         }
     }
 
+    fn close_keyed(&self, id: &str, key: &str) {
+        let Some(bridge) = self.0.upgrade() else {
+            return;
+        };
+        let instance = bridge
+            .session
+            .lock()
+            .ok()
+            .and_then(|session| session.find_window_by_key(id, key))
+            .map(|window| window.id);
+        if let Some(instance) = instance {
+            let _ = bridge.run(
+                SessionCommand::WindowClose,
+                vec![Value::Text(instance)],
+                Box::new(|_| {}),
+            );
+        }
+    }
+
     fn is_open(&self, id: &str) -> bool {
         let Some(bridge) = self.0.upgrade() else {
             return false;
@@ -721,6 +775,16 @@ impl bern_command::window::Host for EngineWindowHost {
             .session
             .lock()
             .is_ok_and(|session| session.window_infos().iter().any(|info| info.kind == id))
+    }
+
+    fn is_open_keyed(&self, id: &str, key: &str) -> bool {
+        let Some(bridge) = self.0.upgrade() else {
+            return false;
+        };
+        bridge
+            .session
+            .lock()
+            .is_ok_and(|session| session.find_window_by_key(id, key).is_some())
     }
 }
 
@@ -1102,6 +1166,42 @@ pub unsafe extern "C" fn bern_window_opened(app: *mut BernApp, kind: u32) -> Ber
     })
 }
 
+/// The frontend observed that a keyed window instance `(kind, key)` is shown.
+/// Passing an empty key behaves identically to [`bern_window_opened`].
+/// Returns the instance generation, id and its session drafts.
+///
+/// # Safety
+/// `app` must be null or a live handle from `bern_app_start`.
+/// `key_ptr` must point to `key_len` readable UTF-8 bytes or be null with
+/// `key_len == 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bern_window_opened_keyed(
+    app: *mut BernApp,
+    kind: u32,
+    key_ptr: *const u8,
+    key_len: usize,
+) -> BernBuffer {
+    // SAFETY: guaranteed by the caller.
+    let key_bytes = unsafe { slice(key_ptr, key_len) };
+    with_app(app, BernBuffer::empty(), |app| {
+        let opened = match std::str::from_utf8(key_bytes) {
+            Ok(key) => app
+                .session
+                .lock()
+                .expect("session lock")
+                .window_opened_keyed(kind as usize, key),
+            Err(_) => Err(CommandError::invalid_params(
+                "window key is not valid UTF-8",
+            )),
+        };
+        app.host.windows_changed(app.bridge.windows());
+        BernBuffer::from_vec(match opened {
+            Ok(instance) => instance_bytes(app, &instance),
+            Err(error) => error_bytes(&error),
+        })
+    })
+}
+
 /// The frontend observed that a window instance closed.
 ///
 /// # Safety
@@ -1111,11 +1211,7 @@ pub unsafe extern "C" fn bern_window_closed(app: *mut BernApp, kind: u32, genera
     with_app(app, (), |app| {
         let closed = {
             let mut session = app.session.lock().expect("session lock");
-            let id = session
-                .spec()
-                .windows
-                .get(kind as usize)
-                .map(|window| format!("{}#{generation}", window.id));
+            let id = session.window_id(kind as usize, generation);
             session
                 .window_closed(kind as usize, generation)
                 .then_some(id)

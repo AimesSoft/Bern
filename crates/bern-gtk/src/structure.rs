@@ -76,6 +76,63 @@ pub fn FocusRegion(p: &Parent, ctx: &Ctx, children: Build) {
     on_cleanup(move || window.remove_controller(&controller));
 }
 
+/// Marks a region within a borderless or custom-titlebar window that drags
+/// the window on primary button press without blocking interactive controls.
+#[allow(non_snake_case)]
+pub fn WindowDragArea(p: &Parent, ctx: &Ctx, children: Build) {
+    let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    children(&Parent::of_box(&area), ctx);
+    p.add(&area);
+    let win = Rc::downgrade(ctx.win());
+    let area_ref = area.downgrade();
+    let drag_click = gtk::GestureClick::new();
+    drag_click.set_button(gtk::gdk::BUTTON_PRIMARY);
+    drag_click.connect_pressed(move |gesture, _, x, y| {
+        let (Some(win), Some(area)) = (win.upgrade(), area_ref.upgrade()) else {
+            return;
+        };
+        if let Some(picked) = area.pick(x, y, gtk::PickFlags::DEFAULT)
+            && windows::is_interactive_widget(&picked)
+        {
+            return;
+        }
+        let (wx, wy) = area
+            .compute_point(&win.window, &gtk::graphene::Point::new(x as f32, y as f32))
+            .map(|point| (f64::from(point.x()), f64::from(point.y())))
+            .unwrap_or((x, y));
+        let def = win.def();
+        if def.borderless
+            && windows::resize_edge(
+                def.resizable,
+                true,
+                wx,
+                wy,
+                f64::from(win.window.width()),
+                f64::from(win.window.height()),
+            )
+            .is_some()
+        {
+            return;
+        }
+        let Some(surface) = win.window.surface() else {
+            return;
+        };
+        let Ok(toplevel) = surface.downcast::<gtk::gdk::Toplevel>() else {
+            return;
+        };
+        if let Some(device) = gesture.device() {
+            toplevel.begin_move(
+                &device,
+                gesture.current_button() as i32,
+                wx,
+                wy,
+                gesture.current_event_time(),
+            );
+        }
+    });
+    area.add_controller(drag_click);
+}
+
 /// Content that a builder replaces: the current scope and region.
 pub(crate) struct Slot {
     region: Parent,

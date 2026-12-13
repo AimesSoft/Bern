@@ -796,7 +796,14 @@ pub fn session_catalog() -> (TypeTable, Vec<CommandSpec>) {
             SessionCommand::WindowOpen,
             OperationKind::Command,
             "Open a window kind or activate its existing instance",
-            vec![param("kind", Type::Text, "Window kind id")],
+            vec![
+                param("kind", Type::Text, "Window kind id"),
+                param(
+                    "key",
+                    Type::optional(Type::Text),
+                    "Optional instance key for multi-instance windows",
+                ),
+            ],
             Type::Text,
             Retry::Idempotent,
         ),
@@ -804,7 +811,14 @@ pub fn session_catalog() -> (TypeTable, Vec<CommandSpec>) {
             SessionCommand::WindowClose,
             OperationKind::Command,
             "Request closing a window instance; its declared close check may ask for a confirmation",
-            vec![window()],
+            vec![
+                window(),
+                param(
+                    "key",
+                    Type::optional(Type::Text),
+                    "Optional instance key when closing a multi-instance window by kind id",
+                ),
+            ],
             close_result.clone(),
             Retry::Idempotent,
         ),
@@ -812,7 +826,14 @@ pub fn session_catalog() -> (TypeTable, Vec<CommandSpec>) {
             SessionCommand::WindowActivate,
             OperationKind::Command,
             "Bring a window instance to the front",
-            vec![window()],
+            vec![
+                window(),
+                param(
+                    "key",
+                    Type::optional(Type::Text),
+                    "Optional instance key when activating a multi-instance window by kind id",
+                ),
+            ],
             Type::Unit,
             Retry::Idempotent,
         ),

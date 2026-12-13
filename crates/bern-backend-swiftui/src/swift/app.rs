@@ -1,7 +1,9 @@
 //! The generated Swift file as a whole, and the scenes of the
 //! application.
 
-use super::values::{generate_engine, generate_enum, generate_record, generate_sessions};
+use super::values::{
+    generate_engine, generate_enum, generate_record, generate_sessions, session_class,
+};
 use super::{Generator, Out, Platform};
 use crate::names::{double, string};
 use bern_ir::{Node, WindowDef, WindowRole};
@@ -193,8 +195,9 @@ impl Generator<'_> {
                     .as_deref()
                     .map(string)
                     .unwrap_or_else(|| "nil".into());
+                let multi_arg = if window.multi { ", isMulti: true" } else { "" };
                 format!(
-                    "BernWindowKind(id: {}, title: {}, isSettings: {}, isDialog: {}, isUtility: {}, isAttached: {}, overlay: {overlay}, defaultSize: {size})",
+                    "BernWindowKind(id: {}, title: {}, isSettings: {}, isDialog: {}, isUtility: {}, isAttached: {}, overlay: {overlay}, defaultSize: {size}{multi_arg})",
                     string(&window.id),
                     string(&window.title.key),
                     window.role == WindowRole::Settings,
@@ -264,6 +267,13 @@ impl Generator<'_> {
         ));
         out.line("try BernEngine.shared.bernApply(field, &reader)");
         out.close("}");
+        if self.platform == Platform::Macos {
+            for (index, window) in app.windows.windows.iter().enumerate() {
+                if self.is_floating_panel(window) {
+                    self.register_floating_panel(out, index, window);
+                }
+            }
+        }
         if status_item {
             out.line("BernStatusArea.shown = true");
         }
@@ -449,6 +459,108 @@ impl Generator<'_> {
         out.finish()
     }
 
+    fn register_floating_panel(&self, out: &mut Out, index: usize, window: &WindowDef) {
+        let sessions: Vec<String> = window
+            .sessions
+            .iter()
+            .map(|session| format!("{}()", session_class(session)))
+            .collect();
+        let mut spec_args = vec![
+            format!("kind: {index}"),
+            format!("kindID: {}", string(&window.id)),
+            "key: key".into(),
+            format!("titleKey: {}", string(&window.title.key)),
+        ];
+        if window.role == WindowRole::Utility {
+            spec_args.push("isUtility: true".into());
+        }
+        if window.chrome == bern_ir::WindowChrome::Borderless {
+            spec_args.push("borderless: true".into());
+        }
+        if window.no_activate {
+            spec_args.push("noActivate: true".into());
+        }
+        if window.multi {
+            spec_args.push("multi: true".into());
+        }
+        if window.skip_taskbar {
+            spec_args.push("skipTaskbar: true".into());
+        }
+        if window.persist_frame {
+            spec_args.push("persistFrame: true".into());
+        }
+        if self.app.window_has_drag_area(&window.id) {
+            spec_args.push("hasDragArea: true".into());
+        }
+        if let Some(v) = window.width {
+            spec_args.push(format!("width: {}", double(v)));
+        }
+        if let Some(v) = window.height {
+            spec_args.push(format!("height: {}", double(v)));
+        }
+        if let Some(v) = window.min_width {
+            spec_args.push(format!("minWidth: {}", double(v)));
+        }
+        if let Some(v) = window.min_height {
+            spec_args.push(format!("minHeight: {}", double(v)));
+        }
+        if let Some(v) = window.max_width {
+            spec_args.push(format!("maxWidth: {}", double(v)));
+        }
+        if let Some(v) = window.max_height {
+            spec_args.push(format!("maxHeight: {}", double(v)));
+        }
+        if window.resizable != bern_ir::WindowResizable::Both {
+            let mode = match window.resizable {
+                bern_ir::WindowResizable::Both => ".both",
+                bern_ir::WindowResizable::Horizontal => ".horizontal",
+                bern_ir::WindowResizable::Vertical => ".vertical",
+                bern_ir::WindowResizable::None => ".none",
+            };
+            spec_args.push(format!("resizable: {mode}"));
+        }
+        if let Some(delay) = window.hover_leave_delay {
+            spec_args.push(format!("hoverLeaveDelay: {}", double(delay)));
+        }
+        if let Some(bern_ir::Expr {
+            kind:
+                bern_ir::ExprKind::Literal {
+                    value: bern_protocol::Value::Bool(v),
+                },
+            ..
+        }) = &window.always_on_top
+        {
+            spec_args.push(format!("initialAlwaysOnTop: {v}"));
+        }
+        if let Some(bern_ir::Expr {
+            kind:
+                bern_ir::ExprKind::Literal {
+                    value: bern_protocol::Value::Bool(v),
+                },
+            ..
+        }) = &window.hide_on_deactivate
+        {
+            spec_args.push(format!("initialHideOnDeactivate: {v}"));
+        }
+        out.open(format!(
+            "BernHost.shared.registerPanel(id: {}) {{ key in",
+            string(&window.id)
+        ));
+        out.open("BernFloatingPanelController(");
+        out.line(format!(
+            "spec: BernFloatingPanelSpec({}),",
+            spec_args.join(", ")
+        ));
+        out.line(format!("sessions: {{ [{}] }},", sessions.join(", ")));
+        out.open("content: { context in");
+        out.line(format!(
+            "AnyView(BernWindow{index}(context: context).environment(BernEngine.shared))"
+        ));
+        out.close("}");
+        out.close(")");
+        out.close("}");
+    }
+
     /// One SwiftUI scene per window kind: `Window`, or `Settings` for the
     /// settings window. The primary window's scene carries the menu bar's
     /// commands, which hold for the whole application.
@@ -457,7 +569,10 @@ impl Generator<'_> {
         for &index in order {
             let window = &app.windows.windows[index];
             let title = format!("BernText.string({})", string(&window.title.key));
-            if window.role == WindowRole::Dialog || window.attach_to.is_some() {
+            if window.role == WindowRole::Dialog
+                || window.attach_to.is_some()
+                || self.is_floating_panel(window)
+            {
                 continue;
             }
             if window.role == WindowRole::Settings {
@@ -559,15 +674,26 @@ impl Generator<'_> {
     /// Command-Comma, as settings do.
     fn ios_scene(&self, out: &mut Out, initial: &[String], menu_bar: bool) {
         let app = self.app;
+        let has_multi = app
+            .windows
+            .windows
+            .iter()
+            .any(|w| w.attach_to.is_none() && w.multi);
         let window_group = |out: &mut Out, window: &WindowDef| {
+            let binding = if window.multi { "$key" } else { "_" };
             out.open(format!(
-                "SwiftUI.WindowGroup(SwiftUI.Text(verbatim: BernText.string({})), id: {}, for: String.self) {{ _ in",
+                "SwiftUI.WindowGroup(SwiftUI.Text(verbatim: BernText.string({})), id: {}, for: String.self) {{ {binding} in",
                 string(&window.title.key),
                 string(&window.id)
             ));
         };
         let scene_modifiers = |out: &mut Out, window: &WindowDef| {
-            out.close(format!("}} defaultValue: {{ {} }}", string(&window.id)));
+            let default_value = if window.multi {
+                "\"\"".to_string()
+            } else {
+                string(&window.id)
+            };
+            out.close(format!("}} defaultValue: {{ {default_value} }}"));
             if let (Some(width), Some(height)) = (window.width, window.height) {
                 out.line(format!(
                     ".defaultSize(width: {}, height: {})",
@@ -588,10 +714,18 @@ impl Generator<'_> {
             return;
         };
         window_group(out, primary);
-        out.open(format!(
-            "BernVirtualHost(initial: [{}]) {{ kind in",
-            initial.join(", ")
-        ));
+        if has_multi {
+            out.open(format!(
+                "BernVirtualHost(initial: [{}]) {{ slot in",
+                initial.join(", ")
+            ));
+            out.line("let (kind, key) = BernHost.splitInstanceSlot(slot)");
+        } else {
+            out.open(format!(
+                "BernVirtualHost(initial: [{}]) {{ kind in",
+                initial.join(", ")
+            ));
+        }
         out.open("switch kind {");
         for (index, window) in app.windows.windows.iter().enumerate() {
             if window.attach_to.is_some() {
@@ -599,11 +733,22 @@ impl Generator<'_> {
             }
             out.line(format!("case {}:", string(&window.id)));
             out.indent += 1;
+            let view_expr = if window.multi {
+                format!("BernWindow{index}(key: key)")
+            } else {
+                format!("BernWindow{index}()")
+            };
             if window.id == app.windows.primary || self.has_navigation(&window.content, 0) {
-                out.line(format!("BernWindow{index}()"));
+                out.line(view_expr);
+            } else if window.multi {
+                out.line(format!(
+                    "BernSheetChrome(kind: {}, key: key, title: {}) {{ {view_expr} }}",
+                    string(&window.id),
+                    string(&window.title.key)
+                ));
             } else {
                 out.line(format!(
-                    "BernSheetChrome(kind: {}, title: {}) {{ BernWindow{index}() }}",
+                    "BernSheetChrome(kind: {}, title: {}) {{ {view_expr} }}",
                     string(&window.id),
                     string(&window.title.key)
                 ));
@@ -644,11 +789,16 @@ impl Generator<'_> {
                 continue;
             }
             window_group(out, window);
+            let view_expr = if window.multi {
+                format!("BernWindow{index}(key: key ?? \"\")")
+            } else {
+                format!("BernWindow{index}()")
+            };
             if self.has_navigation(&window.content, 0) {
-                out.line(format!("BernWindow{index}()"));
+                out.line(view_expr);
             } else {
                 out.line(format!(
-                    "BernWindowChrome(title: {}) {{ BernWindow{index}() }}",
+                    "BernWindowChrome(title: {}) {{ {view_expr} }}",
                     string(&window.title.key)
                 ));
             }
@@ -664,18 +814,35 @@ impl Generator<'_> {
     /// are no window sizes, commands or keyboard shortcuts for it.
     fn tvos_scene(&self, out: &mut Out, initial: &[String]) {
         let app = self.app;
+        let has_multi = app
+            .windows
+            .windows
+            .iter()
+            .any(|w| w.attach_to.is_none() && w.multi);
         out.open("SwiftUI.WindowGroup {");
-        out.open(format!(
-            "BernVirtualHost(initial: [{}]) {{ kind in",
-            initial.join(", ")
-        ));
+        if has_multi {
+            out.open(format!(
+                "BernVirtualHost(initial: [{}]) {{ slot in",
+                initial.join(", ")
+            ));
+            out.line("let (kind, key) = BernHost.splitInstanceSlot(slot)");
+        } else {
+            out.open(format!(
+                "BernVirtualHost(initial: [{}]) {{ kind in",
+                initial.join(", ")
+            ));
+        }
         out.open("switch kind {");
         for (index, window) in app.windows.windows.iter().enumerate() {
             if window.attach_to.is_some() {
                 continue;
             }
             out.line(format!("case {}:", string(&window.id)));
-            out.line(format!("    BernWindow{index}()"));
+            if window.multi {
+                out.line(format!("    BernWindow{index}(key: key)"));
+            } else {
+                out.line(format!("    BernWindow{index}()"));
+            }
         }
         out.line("default:");
         out.line("    SwiftUI.EmptyView()");
@@ -691,11 +858,24 @@ impl Generator<'_> {
     /// so windows with close checks can still ask to close.
     fn watchos_scene(&self, out: &mut Out, initial: &[String]) {
         let app = self.app;
+        let has_multi = app
+            .windows
+            .windows
+            .iter()
+            .any(|w| w.attach_to.is_none() && w.multi);
         out.open("SwiftUI.WindowGroup {");
-        out.open(format!(
-            "BernVirtualHost(initial: [{}]) {{ kind in",
-            initial.join(", ")
-        ));
+        if has_multi {
+            out.open(format!(
+                "BernVirtualHost(initial: [{}]) {{ slot in",
+                initial.join(", ")
+            ));
+            out.line("let (kind, key) = BernHost.splitInstanceSlot(slot)");
+        } else {
+            out.open(format!(
+                "BernVirtualHost(initial: [{}]) {{ kind in",
+                initial.join(", ")
+            ));
+        }
         out.open("switch kind {");
         for (index, window) in app.windows.windows.iter().enumerate() {
             if window.attach_to.is_some() {
@@ -703,11 +883,22 @@ impl Generator<'_> {
             }
             out.line(format!("case {}:", string(&window.id)));
             out.indent += 1;
+            let view_expr = if window.multi {
+                format!("BernWindow{index}(key: key)")
+            } else {
+                format!("BernWindow{index}()")
+            };
             if window.id == app.windows.primary || self.has_navigation(&window.content, 0) {
-                out.line(format!("BernWindow{index}()"));
+                out.line(view_expr);
+            } else if window.multi {
+                out.line(format!(
+                    "BernSheetChrome(kind: {}, key: key, title: {}) {{ {view_expr} }}",
+                    string(&window.id),
+                    string(&window.title.key)
+                ));
             } else {
                 out.line(format!(
-                    "BernSheetChrome(kind: {}, title: {}) {{ BernWindow{index}() }}",
+                    "BernSheetChrome(kind: {}, title: {}) {{ {view_expr} }}",
                     string(&window.id),
                     string(&window.title.key)
                 ));

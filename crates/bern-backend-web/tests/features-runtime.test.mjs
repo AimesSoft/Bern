@@ -5392,3 +5392,277 @@ test("Text(align:) applies optional alignment classes and maxWidth binds cleanly
 
   scope.dispose();
 });
+
+test("WindowDragArea drags floating windows without blocking buttons, and WindowManager supports keyed multi-instance windows, SessionCommand trailing keys, and hideOnDeactivate", () => {
+  const bernSource = readFileSync(new URL("../templates/bern.js", import.meta.url), "utf8");
+  class Element {
+    constructor(tag, nodeType = 1) {
+      this.tagName = tag;
+      this.nodeType = nodeType;
+      this.childNodes = [];
+      this.attributes = {};
+      this.dataset = {};
+      this.events = {};
+      this.style = {
+        setProperty(name, value) { this[name] = value; },
+        getPropertyValue(name) { return this[name] ?? ""; },
+        removeProperty(name) { delete this[name]; },
+      };
+      this.classes = new Set();
+      this.classList = {
+        add: (...names) => names.forEach((name) => this.classes.add(name)),
+        remove: (...names) => names.forEach((name) => this.classes.delete(name)),
+        toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name),
+        contains: (name) => this.classes.has(name),
+      };
+    }
+    set className(value) { this.classes = new Set(value.split(/\s+/).filter(Boolean)); }
+    get className() { return [...this.classes].join(" "); }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    removeAttribute(name) { delete this.attributes[name]; }
+    hasAttribute(name) { return name in this.attributes; }
+    addEventListener(name, callback) { (this.events[name] ??= []).push(callback); }
+    removeEventListener(name, callback) { this.events[name] = (this.events[name] ?? []).filter((one) => one !== callback); }
+    get children() { return this.childNodes.filter((child) => child.nodeType === 1); }
+    get offsetWidth() { return this.rect?.width ?? 320; }
+    get offsetHeight() { return this.rect?.height ?? 200; }
+    get clientWidth() { return this.rect?.width ?? 1200; }
+    get clientHeight() { return this.rect?.height ?? 800; }
+    getBoundingClientRect() {
+      const left = Number.parseFloat(this.style.left) || (this.rect?.left ?? 0);
+      const top = Number.parseFloat(this.style.top) || (this.rect?.top ?? 0);
+      return { left, top, width: this.offsetWidth, height: this.offsetHeight };
+    }
+    closest(selector) {
+      const hit = selector.split(",").some((part) => {
+        const t = part.trim();
+        if (t.startsWith(".")) return this.classes.has(t.slice(1));
+        if (t === '[data-bern-drag-handle="1"]') return this.attributes["data-bern-drag-handle"] === "1";
+        if (t === '[role="button"]') return this.attributes.role === "button";
+        if (t === '[contenteditable="true"]') return this.attributes.contenteditable === "true";
+        return this.tagName.toLowerCase() === t.toLowerCase();
+      });
+      if (hit) return this;
+      return this.parentElement?.closest(selector) ?? null;
+    }
+    querySelector() { return null; }
+    setPointerCapture(id) { this.captured = id; }
+    remove() {
+      if (this.parentNode) this.parentNode.childNodes = this.parentNode.childNodes.filter((c) => c !== this);
+      this.parentNode = this.parentElement = null;
+    }
+    append(...children) {
+      for (const child of children) {
+        if (child.nodeType === 11) this.append(...child.childNodes.splice(0));
+        else { this.childNodes.push(child); child.parentNode = this; child.parentElement = this.nodeType === 1 ? this : null; }
+      }
+    }
+    prepend(...children) {
+      for (const child of children.reverse()) {
+        this.childNodes.unshift(child);
+        child.parentNode = this;
+        child.parentElement = this.nodeType === 1 ? this : null;
+      }
+    }
+    replaceChildren(...children) {
+      for (const child of [...this.childNodes]) child.remove();
+      this.append(...children);
+    }
+    dispatch(name, init = {}) {
+      for (const cb of [...(this.events[name] ?? [])]) {
+        cb({ target: this, preventDefault() {}, stopPropagation() {}, ...init });
+      }
+    }
+  }
+
+  const globalListeners = {};
+  const globals = {
+    console, TextEncoder, TextDecoder, Uint8Array, DataView,
+    addEventListener(name, cb) { (globalListeners[name] ??= []).push(cb); },
+    removeEventListener(name, cb) { globalListeners[name] = (globalListeners[name] ?? []).filter((f) => f !== cb); },
+    requestAnimationFrame() {},
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    navigator: { maxTouchPoints: 0, userAgent: "" },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    document: {
+      fullscreenElement: null,
+      activeElement: null,
+      visibilityState: "visible",
+      hasFocus: () => true,
+      createElement: (tag) => new Element(tag),
+      createElementNS: (_, tag) => new Element(tag),
+      createTextNode: (text) => ({ nodeType: 3, textContent: text, remove() {} }),
+      createDocumentFragment: () => new Element("#fragment", 11),
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  };
+  globals.window = globals;
+  globals.globalThis = globals;
+  const context = vm.createContext(globals);
+  vm.runInContext(
+    bernSource.replace(/^export /gm, "") +
+      "\nglobalThis.__test = { Writer, Reader, cell, WindowManager, WindowDragArea, host, sessionRequest, setManager: (m) => { manager = m; }, openWindow, closeWindow, activateWindow };",
+    context,
+  );
+  const T = context.__test;
+
+  // Stub WASM host calls to verify keyed vs unkeyed window opening and session replies.
+  let nextGen = 1n;
+  const openedCalls = [];
+  const closedCalls = [];
+  const sessionReplies = [];
+  const encodeOpened = (kind, key) => {
+    const w = new T.Writer();
+    const gen = nextGen++;
+    w.u8(0);
+    w.u64(gen);
+    w.text(key ? `tool@${key}#${gen}` : `win${kind}#${gen}`);
+    w.u32(0);
+    return w.finish();
+  };
+  T.host.windowOpened = (kind) => {
+    openedCalls.push({ kind, key: "" });
+    return encodeOpened(kind, "");
+  };
+  T.host.windowOpenedKeyed = (kind, key) => {
+    openedCalls.push({ kind, key });
+    return encodeOpened(kind, key);
+  };
+  T.host.windowClosed = (kind, generation) => closedCalls.push({ kind, generation });
+  T.host.windowFacts = () => {};
+  T.host.requestClose = () => {
+    const w = new T.Writer();
+    w.u8(0);
+    w.u8(0);
+    return new T.Reader(w.finish());
+  };
+  T.host.sessionComplete = (request, bytes) => sessionReplies.push({ request, bytes });
+
+  const autoHide = T.cell(true);
+  const renderedKeys = [];
+  const renderedHandles = new Map();
+  const root = new Element("div");
+  const wm = new T.WindowManager({
+    primary: "main",
+    sessions: [],
+    windows: [
+      { id: "main", title: "app.name", presentation: "page", settings: false, multi: false, render() {} },
+      {
+        id: "tool",
+        title: "win.tool",
+        presentation: "floating",
+        settings: false,
+        resizable: true,
+        multi: true,
+        width: 320,
+        height: 200,
+        hideOnDeactivate: () => autoHide.get(),
+        render(p, ctx) {
+          renderedKeys.push(ctx.win.key);
+          T.WindowDragArea(p, ctx, (handle) => {
+            const title = new Element("span");
+            const btn = new Element("button");
+            handle.append(title, btn);
+            renderedHandles.set(ctx.win.key, { handle, title, btn });
+          });
+        },
+      },
+    ],
+  }, root);
+  wm.desktop.rect = { left: 0, top: 0, width: 1200, height: 800 };
+  T.setManager(wm);
+
+  // 1. Multi-instance keyed open creates distinct slots, invokes windowOpenedKeyed, and populates win.key.
+  const winA = wm.open("tool", "card-a");
+  const winB = wm.open("tool", "card-b");
+  assert.equal(winA.key, "card-a");
+  assert.equal(winB.key, "card-b");
+  assert.equal(winA.slot, "tool\0card-a");
+  assert.equal(winB.slot, "tool\0card-b");
+  assert.equal(wm.windows.get("tool\0card-a"), winA);
+  assert.equal(wm.windows.get("tool\0card-b"), winB);
+  assert.deepEqual(openedCalls, [
+    { kind: 1, key: "card-a" },
+    { kind: 1, key: "card-b" },
+  ]);
+  assert.deepEqual(renderedKeys, ["card-a", "card-b"]);
+
+  // Reopening an existing key activates it without opening a duplicate.
+  const sameA = wm.open("tool", "card-a");
+  assert.equal(sameA, winA);
+  assert.equal(wm.active.peek(), winA);
+  assert.equal(openedCalls.length, 2);
+
+  // 2. WindowDragArea carries data-bern-drag-handle="1" and drags the floating panel, while inner buttons do not drag.
+  const partsA = renderedHandles.get("card-a");
+  assert.equal(partsA.handle.getAttribute("data-bern-drag-handle"), "1");
+  winA.element.style.left = "100px";
+  winA.element.style.top = "100px";
+  winA.element.rect = { left: 100, top: 100, width: 320, height: 200 };
+  const bodyA = winA.element.children.find((c) => c.classList.contains("bern-window-body"));
+  // Clicking the inner button must not start dragging.
+  bodyA.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 110, clientY: 110, target: partsA.btn });
+  bodyA.dispatch("pointermove", { pointerId: 1, clientX: 210, clientY: 160 });
+  bodyA.dispatch("pointerup", { pointerId: 1, clientX: 210, clientY: 160 });
+  assert.equal(winA.element.style.left, "100px");
+  assert.equal(winA.element.style.top, "100px");
+  // Dragging from non-interactive child inside WindowDragArea moves the window.
+  bodyA.dispatch("pointerdown", { button: 0, pointerId: 2, clientX: 110, clientY: 110, target: partsA.title });
+  bodyA.dispatch("pointermove", { pointerId: 2, clientX: 210, clientY: 160 });
+  bodyA.dispatch("pointerup", { pointerId: 2, clientX: 210, clientY: 160 });
+  assert.equal(winA.element.style.left, "200px");
+  assert.equal(winA.element.style.top, "150px");
+  assert.equal(winA.state.peek().frame.x, 200);
+  assert.equal(winA.state.peek().frame.y, 150);
+
+  // 3. hideOnDeactivate toggles .bern-hidden-on-deactivate on window blur/focus and reacts to condition changes.
+  for (const fn of [...(globalListeners.blur ?? [])]) fn({});
+  assert.equal(winA.root.classList.contains("bern-hidden-on-deactivate"), true);
+  assert.equal(winB.root.classList.contains("bern-hidden-on-deactivate"), true);
+  autoHide.set(false);
+  assert.equal(winA.root.classList.contains("bern-hidden-on-deactivate"), false);
+  autoHide.set(true);
+  assert.equal(winA.root.classList.contains("bern-hidden-on-deactivate"), true);
+  for (const fn of [...(globalListeners.focus ?? [])]) fn({});
+  assert.equal(winA.root.classList.contains("bern-hidden-on-deactivate"), false);
+
+  // 4. SessionCommand 8 (WindowOpen), 10 (WindowActivate), 9 (WindowClose) decode optional trailing key.
+  const openCmd = new T.Writer();
+  openCmd.u32(8);
+  openCmd.text("tool");
+  openCmd.u8(1);
+  openCmd.text("card-c");
+  T.sessionRequest(101n, openCmd.finish());
+  assert.ok(wm.windows.has("tool\0card-c"));
+  const openReply = new T.Reader(sessionReplies.at(-1).bytes);
+  assert.equal(openReply.u8(), 0);
+  assert.equal(openReply.u32(), 8);
+  assert.equal(openReply.text(), "tool@card-c#3");
+
+  const actCmd = new T.Writer();
+  actCmd.u32(10);
+  actCmd.text("tool");
+  actCmd.u8(1);
+  actCmd.text("card-b");
+  T.sessionRequest(102n, actCmd.finish());
+  assert.equal(wm.active.peek(), winB);
+
+  const closeCmd = new T.Writer();
+  closeCmd.u32(9);
+  closeCmd.text("tool");
+  closeCmd.u8(1);
+  closeCmd.text("card-a");
+  T.sessionRequest(103n, closeCmd.finish());
+  assert.equal(wm.windows.has("tool\0card-a"), false);
+  assert.equal(wm.windows.has("tool\0card-b"), true);
+  assert.equal(wm.windows.has("tool\0card-c"), true);
+  assert.equal(closedCalls.length, 1);
+
+  // Clean up remaining instances via exported helper.
+  T.closeWindow("tool", "card-b");
+  T.closeWindow("tool", "card-c");
+  assert.equal(wm.windows.size, 0);
+});

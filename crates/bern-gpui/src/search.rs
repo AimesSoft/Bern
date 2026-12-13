@@ -336,10 +336,12 @@ fn palette(
         };
         styled
             .when(enabled, |trigger| {
-                trigger.on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    open(cx)
-                })
+                trigger
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        open(cx)
+                    })
             })
             .relative()
             .child({

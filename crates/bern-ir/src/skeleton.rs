@@ -763,7 +763,7 @@ fn project_element(element: &Element, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
         })],
 
         // Wrapper buttons/links/regions: drop interactivity, project inner content!
-        "Button" | "NavLink" | "FocusRegion" => {
+        "Button" | "NavLink" | "FocusRegion" | "WindowDragArea" => {
             if element.has_content() {
                 let visual_children: Vec<&Node> = element
                     .children

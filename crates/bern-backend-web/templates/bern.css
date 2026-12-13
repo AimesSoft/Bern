@@ -667,6 +667,10 @@ button:disabled {
   box-shadow: none;
 }
 
+.bern-hidden-on-deactivate {
+  display: none !important;
+}
+
 .bern-titlebar {
   flex: none;
   display: flex;

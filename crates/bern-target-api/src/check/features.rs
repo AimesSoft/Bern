@@ -1738,7 +1738,7 @@ fn action_reads_player(action: &bern_ir::Action) -> bool {
             | bern_ir::SessionOp::Add { delta: value } => expr_reads_player(value),
             bern_ir::SessionOp::Toggle | bern_ir::SessionOp::Pop => false,
         },
-        bern_ir::Action::Window { .. } => false,
+        bern_ir::Action::Window { key, .. } => key.as_ref().is_some_and(expr_reads_player),
     }
 }
 

@@ -1163,33 +1163,51 @@ impl<'a> Gen<'a> {
         }) else {
             return;
         };
-        let mut windows: Vec<Ident> = Vec::new();
+        let mut windows: Vec<(Ident, bool)> = Vec::new();
         for child in element.children.iter().flatten() {
             if let Node::Element(window) = child
                 && let Some(Expr::Path(path)) = window.prop("id").map(|prop| &prop.value)
                 && let Some(id) = path.single()
             {
-                if windows.iter().any(|existing| existing == id) {
+                if windows.iter().any(|(existing, _)| existing == id) {
                     self.error(id.span(), format!("window `{id}` is declared twice"));
                 }
-                windows.push(id.clone());
+                let is_multi = matches!(
+                    window.prop("multi").map(|prop| &prop.value),
+                    Some(Expr::Literal {
+                        value: Literal::Bool(true),
+                        ..
+                    })
+                );
+                windows.push((id.clone(), is_multi));
             }
         }
         if let Some(Expr::Path(path)) = element.prop("primary").map(|prop| &prop.value)
             && let Some(primary) = path.single()
-            && !windows.iter().any(|window| window == primary)
+            && !windows.iter().any(|(window, _)| window == primary)
         {
             self.error(
                 primary.span(),
                 format!("primary window `{primary}` is not declared in this WindowSet"),
             );
         }
+        let window_names: Vec<&Ident> = windows.iter().map(|(id, _)| id).collect();
+        let window_types: Vec<TokenStream> = windows
+            .iter()
+            .map(|(_, is_multi)| {
+                if *is_multi {
+                    quote!(::bern::bind::MultiWindowRef)
+                } else {
+                    quote!(::bern::bind::WindowRef)
+                }
+            })
+            .collect();
         let doc = "Typed window catalog generated from the root `WindowSet`.";
         self.items.push(quote! {
             #[doc = #doc]
             #[derive(Clone, Copy)]
             pub struct #handle {
-                #(pub #windows: ::bern::bind::WindowRef,)*
+                #(pub #window_names: #window_types,)*
             }
             impl ::bern::bind::Prop for #handle {
                 type Ref = #handle;

@@ -397,6 +397,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         ],
     ),
     ("FocusRegion", &[]),
+    ("WindowDragArea", &[]),
     ("Pinch", &["id", "label", "value", "min", "max"]),
     (
         "Swipe",
@@ -832,6 +833,7 @@ pub const COMPONENT_NAMES: &[&str] = &[
     "Search",
     "SearchItem",
     "FocusRegion",
+    "WindowDragArea",
     "Pinch",
     "Swipe",
     "ScreenBrightness",
@@ -1263,6 +1265,7 @@ impl<'a> Generator<'a> {
         for (name, expr) in [
             ("immersive", &window.immersive),
             ("idle_enabled", &window.idle_enabled),
+            ("hide_on_deactivate", &window.hide_on_deactivate),
         ] {
             if let Some(expr) = expr {
                 out.push_str(&format!(
@@ -1525,8 +1528,9 @@ impl<'a> Generator<'a> {
                     .as_deref()
                     .map(|id| format!("Some({})", string(id)))
                     .unwrap_or_else(|| "None".into());
+                let has_drag_area = app.window_has_drag_area(&window.id);
                 format!(
-                    "b::WindowDef {{ id: {}, title: {}, open: {}, settings: {}, utility: {}, dialog: {}, overlay: {overlay}, width: {}, height: {}, min_width: {}, min_height: {}, unified: {}, borderless: {}, resizable: {}, idle_after: {}, immersive: {}, idle_enabled: {}, close: {}, engine_fields: &[{}], content: window_{} }},",
+                    "b::WindowDef {{ id: {}, title: {}, open: {}, settings: {}, utility: {}, dialog: {}, overlay: {overlay}, width: {}, height: {}, min_width: {}, min_height: {}, unified: {}, borderless: {}, resizable: {}, idle_after: {}, immersive: {}, idle_enabled: {}, has_drag_area: {has_drag_area}, hide_on_deactivate: {}, no_activate: {}, multi: {}, close: {}, engine_fields: &[{}], content: window_{} }},",
                     string(&window.id),
                     string(&window.title.key),
                     window.initial == WindowInitial::Open && window.attach_to.is_none(),
@@ -1549,6 +1553,12 @@ impl<'a> Generator<'a> {
                         Some(_) => format!("Some(window_{}_idle_enabled)", window.id),
                         None => "None".into(),
                     },
+                    match window.hide_on_deactivate {
+                        Some(_) => format!("Some(window_{}_hide_on_deactivate)", window.id),
+                        None => "None".into(),
+                    },
+                    window.no_activate,
+                    window.multi,
                     match window.close {
                         Some(_) => format!("Some(window_{}_close)", window.id),
                         None => "None".into(),
@@ -2377,7 +2387,9 @@ pub fn app() -> b::AppDef {{
                 height: true,
             },
             "Column" | "Drop" | "Adaptive" | "Layout" | "ForEach" | "Query" | "FocusRegion"
-            | "Pinch" | "Swipe" => self.children_greed(&element.children, Axis::Column),
+            | "WindowDragArea" | "Pinch" | "Swipe" => {
+                self.children_greed(&element.children, Axis::Column)
+            }
             "Row" | "Flow" => self.children_greed(&element.children, Axis::Row),
             // Along its axis it fills; across, as much as what stands on it.
             "Rail" => {
@@ -3368,6 +3380,7 @@ pub fn app() -> b::AppDef {{
                 string(&element.path),
                 column(&element.children)
             ),
+            "WindowDragArea" => format!("b::window_drag_area(c, {})", column(&element.children)),
             "ScreenBrightness" => {
                 let Some(available) = element.field("available") else {
                     self.unsupported(
@@ -5874,6 +5887,7 @@ pub fn app() -> b::AppDef {{
                         | "hovered"
                         | "fullscreen"
                         | "menu_bar"
+                        | "key"
                 ) {
                     self.unsupported(format!("`window.{field}`"), at);
                 }
@@ -6006,15 +6020,24 @@ pub fn app() -> b::AppDef {{
                     }
                 }
             }
-            Action::Window { op, window } => format!(
-                "b::window_command(c, b::WindowOp::{}, {})",
-                match op {
+            Action::Window { op, window, key } => {
+                let op_name = match op {
                     bern_ir::WindowOp::Open | bern_ir::WindowOp::Activate => "Open",
                     bern_ir::WindowOp::Close => "Close",
                     bern_ir::WindowOp::ToggleFullscreen => "ToggleFullscreen",
-                },
-                string(window)
-            ),
+                };
+                match key {
+                    Some(key) => format!(
+                        "b::window_command_keyed(c, b::WindowOp::{op_name}, {}, rt::plain(&{}))",
+                        string(window),
+                        self.expr(key, at)
+                    ),
+                    None => format!(
+                        "b::window_command(c, b::WindowOp::{op_name}, {})",
+                        string(window)
+                    ),
+                }
+            }
             Action::Media { player, op, args } => format!(
                 "b::media(c, b::MediaOp::{}, {}, vec![{}])",
                 match op {

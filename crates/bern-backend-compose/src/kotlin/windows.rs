@@ -64,18 +64,30 @@ impl Generator<'_> {
     pub(super) fn window(&self, out: &mut Out, index: usize, window: &WindowDef) {
         out.line(format!("/// Root of the `{}` window.", window.id));
         out.line("@Composable");
-        out.open(format!("fun BernWindow{index}() {{"));
         let sessions: Vec<String> = window
             .sessions
             .iter()
             .map(|session| format!("{}()", session_class(session)))
             .collect();
-        out.line(format!(
-            "val context = remember {{ BernWindowContext({index}, {}, {}, listOf({})) }}",
-            string(&window.id),
-            window.role == WindowRole::Settings,
-            sessions.join(", ")
-        ));
+        if window.multi {
+            out.open(format!(
+                "fun BernWindow{index}(windowKey: String = \"\") {{"
+            ));
+            out.line(format!(
+                "val context = remember(windowKey) {{ BernWindowContext({index}, {}, {}, listOf({}), key = windowKey) }}",
+                string(&window.id),
+                window.role == WindowRole::Settings,
+                sessions.join(", ")
+            ));
+        } else {
+            out.open(format!("fun BernWindow{index}() {{"));
+            out.line(format!(
+                "val context = remember {{ BernWindowContext({index}, {}, {}, listOf({})) }}",
+                string(&window.id),
+                window.role == WindowRole::Settings,
+                sessions.join(", ")
+            ));
+        }
         out.line("val bernWindow = context");
         self.locals(out, &window.sessions, "context");
         if let Some(close) = &window.close {

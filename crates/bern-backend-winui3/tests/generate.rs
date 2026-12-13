@@ -5553,6 +5553,8 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         attach_inset: 0.0,
         pass_through: false,
         no_activate: false,
+        hide_on_deactivate: None,
+        multi: false,
         shown: None,
         immersive: None,
         idle_after: None,
@@ -5596,6 +5598,8 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         attach_inset: 8.0,
         pass_through: true,
         no_activate: true,
+        hide_on_deactivate: None,
+        multi: false,
         shown: Some(Expr {
             kind: ExprKind::Binding {
                 binding: Binding::Window {
@@ -6804,4 +6808,188 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: Strea
     ] {
         assert!(widgets.contains(part), "WinUI 3 template lacks `{part}`");
     }
+}
+
+#[test]
+fn floating_tool_windows_drag_area_hide_on_deactivate_and_multi_key_generate() {
+    let ui = r#"
+use bern::prelude::*;
+use inline_app_protocol::inline_app;
+
+#[bern::session]
+pub struct PanelDraft {
+    pub target_key: String,
+    pub auto_hide: bool,
+    pub pinned: bool,
+}
+
+#[component]
+pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: PanelDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open) {
+                Column(gap: 8) {
+                    Button(id: open_panel, label: tr! { "en" => "Open Panel" }) => windows.panel.open(draft.target_key)
+                    Button(id: focus_panel, label: tr! { "en" => "Activate Panel" }) => windows.panel.activate(draft.target_key)
+                    Button(id: fs_panel, label: tr! { "en" => "Fullscreen Panel" }) => windows.panel.toggle_fullscreen(draft.target_key)
+                    Button(id: open_plain, label: tr! { "en" => "Open Plain" }) => windows.plain_borderless.open()
+                }
+            }
+            Window(
+                id: panel,
+                title: tr! { "en" => "Tool Panel" },
+                initial: closed,
+                role: utility,
+                chrome: borderless,
+                no_activate: true,
+                hide_on_deactivate: draft.auto_hide,
+                always_on_top: draft.pinned,
+                multi: true,
+                width: 260,
+                height: 320,
+            ) {
+                Column(gap: 6) {
+                    WindowDragArea {
+                        Row(gap: 6) {
+                            Text(content: window.key)
+                            Spacer()
+                            Button(id: close_self, label: tr! { "en" => "Close" }) => windows.panel.close(window.key)
+                        }
+                    }
+                    TextInput(id: filter_input, label: tr! { "en" => "Filter" }, value: draft.target_key)
+                }
+            }
+            Window(
+                id: plain_borderless,
+                title: tr! { "en" => "Plain Borderless" },
+                initial: closed,
+                chrome: borderless,
+                width: 220,
+                height: 120,
+            ) {
+                Column(gap: 4) {
+                    Text(content: tr! { "en" => "No explicit drag area" })
+                    Button(id: close_plain, label: tr! { "en" => "Close" }) => windows.plain_borderless.close()
+                }
+            }
+        }
+    }
+}
+"#;
+    let (problems, files) = generate_inline("floating-tool-windows", ui, "", &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let generated = generated_text(&files, "app/app_ui.inl");
+
+    for expected in [
+        "B::WindowDragArea(p, c, [](Parent const& p, Ctx const& c) {",
+        r#"c.WindowFlag("key")"#,
+        r#"WindowOps::Open(c, "panel", R::AsText(c.Session(0, 0)))"#,
+        r#"WindowOps::Activate(c, "panel", R::AsText(c.Session(0, 0)))"#,
+        r#"WindowOps::ToggleFullscreen(c, "panel", R::AsText(c.Session(0, 0)))"#,
+        r#"WindowOps::Close(c, "panel", R::AsText(c.WindowFlag("key")))"#,
+        r#"WindowOps::Open(c, "plain_borderless")"#,
+        r#"WindowOps::Close(c, "plain_borderless")"#,
+        "w.hasDragArea = true;",
+        "w.hideOnDeactivate = [](Ctx const& c) { return R::Truthy(c.Session(0, 1)); };",
+        "w.multi = true;",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "WinUI 3 generated UI missing `{expected}`:\n{generated}"
+        );
+    }
+
+    // Only the window declaring `WindowDragArea` sets `w.hasDragArea = true;`.
+    assert_eq!(
+        generated.matches("w.hasDragArea = true;").count(),
+        1,
+        "only windows containing WindowDragArea should set hasDragArea:\n{generated}"
+    );
+    let plain_block = &generated[generated
+        .find(r#"w.id = "plain_borderless";"#)
+        .expect("plain_borderless WindowDef")..];
+    assert!(
+        !plain_block.contains("w.hasDragArea"),
+        "plain borderless window must not set hasDragArea:\n{plain_block}"
+    );
+
+    let base_h = include_str!("../templates/cpp/bern_base.h");
+    assert!(
+        base_h.contains("BernBuffer bern_window_opened_keyed(BernApp* app, uint32_t kind, uint8_t const* key_ptr, size_t key_len);"),
+        "bern_base.h missing bern_window_opened_keyed declaration"
+    );
+
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    for part in [
+        "bool hasDragArea = false;",
+        "std::function<bool(Ctx const&)> hideOnDeactivate;",
+        "bool multi = false;",
+        "std::string key;",
+        "bool shownOnce = false;",
+        "bool hideOnDeactivateActive = false;",
+        "bool hiddenByDeactivate = false;",
+        r#"if (name == "key") return Value::Text(win ? win->key : std::string());"#,
+        "void ToggleFullscreen(Ctx const& ctx, std::string const& kind, std::string const& key = {});",
+        "void Open(Ctx const& ctx, std::string const& kind, std::string const& key = {});",
+        "void Activate(Ctx const& ctx, std::string const& kind, std::string const& key = {});",
+        "void Close(Ctx const& ctx, std::string const& kind, std::string const& key = {});",
+        "inline void WireDragArea(Win* win, xaml::UIElement const& surface);",
+    ] {
+        assert!(core.contains(part), "bern_ui_core.inl missing `{part}`");
+    }
+
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    for part in [
+        "inline void WindowDragArea(Parent const& p, Ctx const& ctx, Build const& children)",
+        "WindowManager::WireDragArea(ctx.win, area);",
+    ] {
+        assert!(
+            features.contains(part),
+            "bern_ui_features.inl missing `{part}`"
+        );
+    }
+
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    for part in [
+        "if (!def.hasDragArea) WireBackgroundDrag(win);",
+        "else WireBorderlessEdgeResize(win);",
+        "if (def.noActivate && !def.passThrough) WireNoActivateTextFocus(win);",
+        "inline void WireDragArea(Win* rawWin, xaml::UIElement const& surface)",
+        "SendMessageW(rawWin->hwnd, WM_NCLBUTTONDOWN, HTCAPTION,",
+        "case WM_ACTIVATEAPP:",
+        "candidate->hiddenByDeactivate = true;",
+        "ShowWindow(candidate->hwnd, SW_SHOWNOACTIVATE);",
+        "ShowWindow(w->hwnd, SW_SHOWNOACTIVATE);",
+        "if (!win->shownOnce && win->window) {",
+        "win->window.AppWindow().Show(false);",
+        "std::string const effectiveKey = def.multi ? key : std::string();",
+        "SetWindowLongPtrW(win.hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(primaryHwnd));",
+        "if (win.Def().noActivate) {",
+        "ShowWindow(win.hwnd, SW_SHOWNOACTIVATE);",
+        "bern_window_opened_keyed(Host::handle, static_cast<uint32_t>(kind),",
+        "inline std::shared_ptr<Win> FindKeyed(int kind, std::string const& key)",
+        "inline std::shared_ptr<Win> NamedOrKeyed(std::string const& target, std::string const& key)",
+        "if (!reader.AtEnd() && reader.U8() != 0) key = reader.Text();",
+    ] {
+        assert!(
+            windows.contains(part),
+            "bern_ui_windows.inl missing `{part}`"
+        );
+    }
+    assert!(
+        !windows.contains("ShowWindow(candidate->hwnd, candidate->Def().noActivate ? SW_SHOWNOACTIVATE : SW_SHOW);"),
+        "WM_ACTIVATEAPP reactivation must never steal focus via SW_SHOW"
+    );
+    assert!(
+        !windows
+            .contains("ShowWindow(w->hwnd, w->Def().noActivate ? SW_SHOWNOACTIVATE : SW_SHOW);"),
+        "hideOnDeactivate recovery must never steal focus via SW_SHOW"
+    );
+    assert!(
+        windows
+            .matches("std::string const effectiveKey = def.multi ? key : std::string();")
+            .count()
+            >= 5,
+        "Open, Close, Activate, ToggleFullscreen, and NamedOrKeyed must normalize effectiveKey by def.multi"
+    );
 }

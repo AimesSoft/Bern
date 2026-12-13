@@ -67,7 +67,7 @@ impl Checker<'_> {
                 Some(ir::Action::Engine { command, args })
             }
             Some(Root::Windows) => {
-                if action.receiver.len() != 2 || !action.args.is_empty() {
+                if action.receiver.len() != 2 {
                     self.error(
                         action.span,
                         "window actions look like `windows.settings.open()`",
@@ -82,6 +82,7 @@ impl Checker<'_> {
                     );
                     return None;
                 }
+                let is_multi = self.multi_windows.contains(&window);
                 let op = match action.method.to_string().as_str() {
                     "open" => ir::WindowOp::Open,
                     "close" => ir::WindowOp::Close,
@@ -95,7 +96,29 @@ impl Checker<'_> {
                         return None;
                     }
                 };
-                Some(ir::Action::Window { op, window })
+                let key = if is_multi {
+                    if action.args.len() != 1 {
+                        self.error(
+                            action.span,
+                            format!(
+                                "multi-instance window `{window}` actions require a key argument, e.g. `windows.{window}.{}(key)`",
+                                action.method
+                            ),
+                        );
+                        return None;
+                    }
+                    Some(self.expect(&action.args[0], &Type::Text, scope, "window key")?)
+                } else {
+                    if !action.args.is_empty() {
+                        self.error(
+                            action.span,
+                            "window actions look like `windows.settings.open()`",
+                        );
+                        return None;
+                    }
+                    None
+                };
+                Some(ir::Action::Window { op, window, key })
             }
             Some(Root::Session(session)) => {
                 if action.receiver.len() != 2 {

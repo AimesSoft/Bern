@@ -89,6 +89,7 @@ impl Application {
                 &mut w.idle_enabled,
                 &mut w.landscape,
                 &mut w.always_on_top,
+                &mut w.hide_on_deactivate,
                 &mut w.backdrop,
                 &mut w.appearance,
                 &mut w.dynamic_height,
@@ -166,6 +167,7 @@ impl Known {
                 "tv" => Some(true),
                 "landscape" => Some(true),
                 "idle" => None,
+                "key" => None,
                 // A television takes a keyboard too.
                 "keyboard" => None,
                 "rail" | "unfolded" | "tabletop" | "touch" | "low_ram" | "hovered" => Some(false),
@@ -298,6 +300,7 @@ impl Known {
                                 | crate::SessionOp::Add { delta: value },
                             ..
                         } => self.resolve_expr(value),
+                        crate::Action::Window { key: Some(key), .. } => self.resolve_expr(key),
                         _ => {}
                     }
                 }

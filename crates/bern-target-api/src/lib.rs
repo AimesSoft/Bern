@@ -1219,7 +1219,9 @@ mod tests {
                 },
                 ty: Type::Bool,
             }),
+            hide_on_deactivate: None,
             skip_taskbar: true,
+            multi: false,
             backdrop: Some(Expr {
                 kind: ExprKind::Literal {
                     value: Value::Text("acrylic".into()),

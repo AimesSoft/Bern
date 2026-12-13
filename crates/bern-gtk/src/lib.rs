@@ -97,7 +97,10 @@ pub use style::{Look, StyleDef};
 pub use table::{Table, TableColumn, TableProps};
 pub use theme::Color;
 pub use widgets::*;
-pub use windows::{close_window, open_window, toggle_fullscreen};
+pub use windows::{
+    activate_window, activate_window_keyed, close_window, close_window_keyed, open_window,
+    open_window_keyed, toggle_fullscreen, toggle_fullscreen_keyed,
+};
 
 use protocol::{ProtocolDescriptor, Type, TypeTable, Value};
 use std::rc::Rc;
@@ -251,6 +254,12 @@ pub struct WindowDef {
     pub immersive: Option<fn(&Ctx) -> bool>,
     /// While false, `window.idle` stays false and no rest is counted.
     pub idle_enabled: Option<fn(&Ctx) -> bool>,
+    /// Whether this window's content tree contains a `WindowDragArea`.
+    pub has_drag_area: bool,
+    /// While true, hides this window when it loses focus.
+    pub hide_on_deactivate: Option<fn(&Ctx) -> bool>,
+    /// Whether this window supports multiple runtime instances keyed by string.
+    pub multi: bool,
 }
 
 /// The accent and appearance of `WindowSet`, chosen at run time.

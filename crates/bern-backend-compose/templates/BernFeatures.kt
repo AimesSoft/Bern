@@ -4392,7 +4392,7 @@ fun BernScreenBrightness(value: Double, onValue: (Double) -> Unit, onAvailable: 
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val host = LocalBernWindow.current
-    val onTop = (BernHost.sheets.lastOrNull() ?: BernHost.primary) == host.kindID
+    val onTop = (BernHost.sheets.lastOrNull() ?: BernHost.primary) == host.slot
     val current by rememberUpdatedState(value)
     val publish by rememberUpdatedState(onValue)
     val available by rememberUpdatedState(onAvailable)

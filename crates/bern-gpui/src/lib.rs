@@ -73,7 +73,7 @@ pub use webpage::{WebPageProps, web_page};
 pub use behaviors::{
     ColorPickerProps, ShortcutInputProps, ShortcutProps, SliderProps, color_picker,
     focus_on_appear, focus_region, pinch, screen_brightness, shortcut, shortcut_input, slider,
-    timer, toast, watch,
+    timer, toast, watch, window_drag_area,
 };
 pub use bern_ffi;
 pub use bern_ffi::protocol;
@@ -101,7 +101,7 @@ pub use extra::{
 pub use filters::{blur_scope, glow};
 pub use form::{FormProps, SectionProps, form, section};
 pub use gpui;
-pub use host::{Done, WindowOp, dispatch, dispatch_with, window_command};
+pub use host::{Done, WindowOp, dispatch, dispatch_with, window_command, window_command_keyed};
 pub use layout::{
     AccordionProps, Align, Flex, GridProps, Grow, Layers, Len, Pad, PreviewProps, Size, Style,
     accordion, adaptive, column, cover, divider, flow, grid, idle_area, inspector, lazy_grid,
@@ -280,6 +280,14 @@ pub struct WindowDef {
     pub immersive: Option<fn(&Ctx) -> bool>,
     /// While false, the window is never idle (`idle_enabled`).
     pub idle_enabled: Option<fn(&Ctx) -> bool>,
+    /// Whether this window's content tree contains a `WindowDragArea`.
+    pub has_drag_area: bool,
+    /// While true, hides this window when it loses focus.
+    pub hide_on_deactivate: Option<fn(&Ctx) -> bool>,
+    /// Show this window without stealing foreground focus.
+    pub no_activate: bool,
+    /// Whether this window supports multiple runtime instances keyed by string.
+    pub multi: bool,
     /// Declared close check, run when closing is requested.
     pub close: Option<fn(&Ctx) -> CloseCheck>,
     /// Engine state fields read by this window and its components.

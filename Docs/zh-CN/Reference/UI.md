@@ -499,6 +499,37 @@ FocusRegion {
 }
 ```
 
+### 窗口拖动区域与多实例工具窗口
+
+- **`WindowDragArea`**：包裹 `chrome: borderless` 或自定义标题栏窗口内的单个内容视图，将该区域标记为可拖动窗口的句柄，且不拦截内部按钮等交互控件的点击。当窗口树中存在至少一个 `WindowDragArea` 时，桌面后端只允许从拖动区域拖动窗口，不再让整窗背景触发拖动；在 Web 浮动面板上会作为附加拖拽句柄生效；在移动端为透明直通包装容器。
+- **`Window(hide_on_deactivate: <bool>)`**：绑定响应式布尔表达式，在应用失活（切换到其他应用）时自动隐藏浮动工具窗口，待应用重新激活时恢复显示。可与 `chrome: borderless`、`role: utility`、`always_on_top` 及 `no_activate: true` 组合构建轻量浮动面板。支持 SwiftUI（macOS）、WinUI 3、GTK 4 以及 macOS/Windows 下的 GPUI（Linux GPUI 底层暂无不销毁窗口的隐藏/恢复接口，因此会保持窗口开启而不销毁）。
+- **`Window(multi: true)`、`window.key` 与带键窗口动作**：在非主窗口上声明 `multi: true` 后，可同时打开同一窗口类型的多个并发实例，各实例通过字符串键 `window.key` 区分（单实例窗口中为 `""`），并拥有各自独立的会话草稿与生命周期状态。窗口动作支持传入可选键表达式：`windows.<id>.open(key)`、`windows.<id>.close(key)`、`windows.<id>.activate(key)` 与 `windows.<id>.toggle_fullscreen(key)`（Rust 引擎侧对应 `bern::window::open_keyed`、`close_keyed` 与 `is_open_keyed`）。对已打开的键再次调用 `open(key)` 会激活对应实例，不会重复创建。
+
+```rust
+Window(
+    id: panel,
+    title: tr! { "zh-Hans" => "工具面板", "en" => "Tool Panel" },
+    initial: closed,
+    role: utility,
+    chrome: borderless,
+    always_on_top: true,
+    hide_on_deactivate: app.auto_hide,
+    no_activate: true,
+    multi: true
+) {
+    Column {
+        WindowDragArea {
+            Row {
+                Text(content: window.key)
+                Spacer
+                Button(id: close_panel, label: tr! { "zh-Hans" => "关闭", "en" => "Close" }) => windows.panel.close(window.key)
+            }
+        }
+        panel_body(app: app, key: window.key)
+    }
+}
+```
+
 ### 运行时语义调色板
 
 `WindowSet(palette: app.palette)` 绑定一个文本字段，内容是从语义角色到浅色与深色 `#RRGGBB` 的 JSON 对象，例如 `{"accent":{"light":"#006A60","dark":"#4FDAC8"},"surface.canvas":{"light":"#F4FBF8","dark":"#101815"}}`。调色板可以在运行时更换，没写的角色保持平台默认。两种外观都要给出，前景与背景要成对可读。`accent` 这一对也给原生控件着色。SwiftUI（macOS、iOS、tvOS、watchOS）、Compose（Android、Wear OS）、GTK、WinUI 3 与 GPUI 支持 `runtime_palette`，其他目标用到这个属性时构建报错。不写调色板时，原有的 `accent:` 与 `appearance:` 照常有效。

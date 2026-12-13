@@ -586,8 +586,20 @@ impl Generator<'_> {
             if window.chrome == WindowChrome::Borderless {
                 out.line("w.borderless = true;");
             }
+            if self.app.window_has_drag_area(&window.id) {
+                out.line("w.hasDragArea = true;");
+            }
             if let Some(always_on_top) = &window.always_on_top {
                 out.line(format!("w.alwaysOnTop = {};", self.getter(always_on_top)));
+            }
+            if let Some(hide_on_deactivate) = &window.hide_on_deactivate {
+                out.line(format!(
+                    "w.hideOnDeactivate = [](Ctx const& c) {{ return {}; }};",
+                    self.condition(hide_on_deactivate)
+                ));
+            }
+            if window.multi {
+                out.line("w.multi = true;");
             }
             if window.skip_taskbar {
                 out.line("w.skipTaskbar = true;");

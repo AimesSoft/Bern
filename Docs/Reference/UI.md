@@ -499,6 +499,37 @@ FocusRegion {
 }
 ```
 
+### Window drag areas and multi-instance tool windows
+
+- **`WindowDragArea`**: wraps a single content view inside a `chrome: borderless` or custom-titlebar window to mark the region that drags the window without blocking clicks on buttons or other interactive controls inside it. When a window tree contains at least one `WindowDragArea`, desktop backends restrict window dragging to those drag areas instead of making the entire window background draggable; on Web floating panels it acts as an additional drag handle, and on mobile platforms it is a transparent pass-through wrapper.
+- **`Window(hide_on_deactivate: <bool>)`**: binds a reactive boolean condition that hides a floating tool window when the application deactivates and restores it when the application becomes active again. Pair it with `chrome: borderless`, `role: utility`, `always_on_top`, and `no_activate: true` for non-intrusive floating panels. Supported on SwiftUI (macOS), WinUI 3, GTK 4, and GPUI on macOS and Windows (on Linux GPUI, windows stay open rather than being destroyed because the platform backend has no non-destructive hide/restore API).
+- **`Window(multi: true)`, `window.key`, and keyed window actions**: declaring `multi: true` on a non-primary `Window` lets the app open multiple concurrent instances of the same window kind, each identified by a string key (`window.key`, which is `""` on single-instance windows). Each instance owns isolated session drafts and lifecycle state. Window actions accept an optional key expression: `windows.<id>.open(key)`, `windows.<id>.close(key)`, `windows.<id>.activate(key)`, and `windows.<id>.toggle_fullscreen(key)` (and from the Rust engine, `bern::window::open_keyed`, `close_keyed`, and `is_open_keyed`). Calling `open(key)` for an already open key activates that existing instance instead of creating a duplicate.
+
+```rust
+Window(
+    id: panel,
+    title: tr! { "en" => "Tool Panel" },
+    initial: closed,
+    role: utility,
+    chrome: borderless,
+    always_on_top: true,
+    hide_on_deactivate: app.auto_hide,
+    no_activate: true,
+    multi: true
+) {
+    Column {
+        WindowDragArea {
+            Row {
+                Text(content: window.key)
+                Spacer
+                Button(id: close_panel, label: tr! { "en" => "Close" }) => windows.panel.close(window.key)
+            }
+        }
+        panel_body(app: app, key: window.key)
+    }
+}
+```
+
 ### Runtime semantic palette
 
 `WindowSet(palette: app.palette)` binds a text field whose content is a JSON object mapping semantic roles to light and dark `#RRGGBB` values, for example `{"accent":{"light":"#006A60","dark":"#4FDAC8"},"surface.canvas":{"light":"#F4FBF8","dark":"#101815"}}`. The palette can be replaced at runtime, and roles that are not written keep the platform default. Both appearances must be given, and foreground and background must be readable as pairs. The `accent` pair also tints native controls. SwiftUI (macOS, iOS, tvOS, watchOS), Compose (Android, Wear OS), GTK, WinUI 3 and GPUI support `runtime_palette`; on other targets, using this property fails the build. Without a palette, the existing `accent:` and `appearance:` work as before.

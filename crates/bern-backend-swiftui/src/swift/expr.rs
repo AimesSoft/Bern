@@ -32,6 +32,7 @@ impl Generator<'_> {
 
     fn binding(&self, binding: &Binding) -> String {
         match binding {
+            Binding::Window { field } if field == "key" => "bernWindow.key".into(),
             Binding::Window { field } => format!("bernWindow.{}", member(field)),
             Binding::Player { player, field } => format!(
                 "BernPlayerReading(BernMedia.shared.players[{}]).{}",
@@ -412,15 +413,29 @@ impl Generator<'_> {
                     SessionOp::Add { delta } => format!("{target} += {}", self.expr(delta)),
                 }
             }
-            Action::Window { op, window } => match op {
-                WindowOp::Open | WindowOp::Activate => {
-                    format!("BernHost.shared.open({})", string(window))
+            Action::Window { op, window, key } => {
+                let key_arg = key
+                    .as_ref()
+                    .map(|expr| format!(", key: {}", self.expr(expr)))
+                    .unwrap_or_default();
+                match op {
+                    WindowOp::Open => {
+                        format!("BernHost.shared.open({}{key_arg})", string(window))
+                    }
+                    WindowOp::Activate => {
+                        format!("BernHost.shared.activate({}{key_arg})", string(window))
+                    }
+                    WindowOp::ToggleFullscreen => {
+                        format!(
+                            "BernHost.shared.toggleFullscreen({}{key_arg})",
+                            string(window)
+                        )
+                    }
+                    WindowOp::Close => {
+                        format!("BernHost.shared.close({}{key_arg})", string(window))
+                    }
                 }
-                WindowOp::ToggleFullscreen => {
-                    format!("BernHost.shared.toggleFullscreen({})", string(window))
-                }
-                WindowOp::Close => format!("BernHost.shared.close({})", string(window)),
-            },
+            }
             Action::Media { player, op, args } => {
                 let player = string(player);
                 let arg = || args.first().map(|arg| self.expr(arg)).unwrap_or_default();

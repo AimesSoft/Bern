@@ -231,14 +231,33 @@ impl Generator<'_> {
                     values.join(", ")
                 )
             }
-            Action::Window { op, window } => match op {
-                WindowOp::Open | WindowOp::Activate => {
-                    format!("b::open_window(c, {})", string(window))
-                }
-                WindowOp::ToggleFullscreen => {
+            Action::Window { op, window, key } => match (op, key) {
+                (WindowOp::Open, None) => format!("b::open_window(c, {})", string(window)),
+                (WindowOp::Activate, None) => format!("b::activate_window(c, {})", string(window)),
+                (WindowOp::ToggleFullscreen, None) => {
                     format!("b::toggle_fullscreen(c, {})", string(window))
                 }
-                WindowOp::Close => format!("b::close_window(c, {})", string(window)),
+                (WindowOp::Close, None) => format!("b::close_window(c, {})", string(window)),
+                (WindowOp::Open, Some(key)) => format!(
+                    "b::open_window_keyed(c, {}, &rt::plain(&{}))",
+                    string(window),
+                    self.expr(key)
+                ),
+                (WindowOp::Activate, Some(key)) => format!(
+                    "b::activate_window_keyed(c, {}, &rt::plain(&{}))",
+                    string(window),
+                    self.expr(key)
+                ),
+                (WindowOp::ToggleFullscreen, Some(key)) => format!(
+                    "b::toggle_fullscreen_keyed(c, {}, &rt::plain(&{}))",
+                    string(window),
+                    self.expr(key)
+                ),
+                (WindowOp::Close, Some(key)) => format!(
+                    "b::close_window_keyed(c, {}, &rt::plain(&{}))",
+                    string(window),
+                    self.expr(key)
+                ),
             },
             Action::Media { player, op, args } => {
                 let values: Vec<_> = args.iter().map(|arg| self.expr(arg)).collect();

@@ -370,8 +370,9 @@ fn content_params(component: &ast::ComponentItem) -> BTreeSet<String> {
         .collect()
 }
 
-/// Window handle name and window ids declared by the root component.
-fn root_windows(root: &ast::ComponentItem) -> Option<(String, Vec<String>)> {
+/// Window handle name, window ids, and multi-instance window ids declared by
+/// the root component.
+fn root_windows(root: &ast::ComponentItem) -> Option<(String, Vec<String>, BTreeSet<String>)> {
     let ast::Node::Element(set) = root.body.nodes.first()? else {
         return None;
     };
@@ -382,19 +383,26 @@ fn root_windows(root: &ast::ComponentItem) -> Option<(String, Vec<String>)> {
         ast::Expr::Path(path) => path.single()?.to_string(),
         _ => return None,
     };
-    let ids = set
-        .children
-        .iter()
-        .flatten()
-        .filter_map(|child| match child {
-            ast::Node::Element(window) => match &window.prop("id")?.value {
-                ast::Expr::Path(path) => path.single().map(ToString::to_string),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    Some((handle, ids))
+    let mut ids = Vec::new();
+    let mut multi = BTreeSet::new();
+    for child in set.children.iter().flatten() {
+        if let ast::Node::Element(window) = child
+            && let Some(ast::Expr::Path(path)) = window.prop("id").map(|prop| &prop.value)
+            && let Some(id) = path.single().map(ToString::to_string)
+        {
+            if matches!(
+                window.prop("multi").map(|prop| &prop.value),
+                Some(ast::Expr::Literal {
+                    value: ast::Literal::Bool(true),
+                    ..
+                })
+            ) {
+                multi.insert(id.clone());
+            }
+            ids.push(id);
+        }
+    }
+    Some((handle, ids, multi))
 }
 
 fn component_refs(node: &ir::Node, out: &mut Vec<String>) {
@@ -434,7 +442,10 @@ fn read_sessions(node: &ir::Node) -> Vec<String> {
                         exprs.push(value);
                     }
                 }
-                Some(ir::Action::Window { .. }) | None => {}
+                Some(ir::Action::Window { key: Some(key), .. }) => {
+                    exprs.push(key);
+                }
+                Some(ir::Action::Window { key: None, .. }) | None => {}
             }
         }
         ir::Node::If(node) => exprs.extend(node.branches.iter().map(|(when, _)| when)),
@@ -627,11 +638,37 @@ fn window_catalog(
                 .at(window.source.clone()),
             );
         }
+        let multi = window.keyword("multi") == Some("true");
+        if multi && role == ir::WindowRole::Settings {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "window `{id}`: `multi: true` cannot be used with `role: settings`"
+                ))
+                .at(window.source.clone()),
+            );
+        }
+        if multi && attach_to.is_some() {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "window `{id}`: `multi: true` cannot be combined with `attach_to:`"
+                ))
+                .at(window.source.clone()),
+            );
+        }
+        if multi && initial == ir::WindowInitial::Open {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "window `{id}`: `multi: true` windows must use `initial: closed` and be opened with a key at runtime"
+                ))
+                .at(window.source.clone()),
+            );
+        }
         for name in [
             "immersive",
             "idle_enabled",
             "landscape",
             "always_on_top",
+            "hide_on_deactivate",
             "backdrop",
             "appearance",
             "height",
@@ -703,7 +740,9 @@ fn window_catalog(
                 _ => ir::WindowChrome::Standard,
             },
             always_on_top: window.expr("always_on_top").cloned(),
+            hide_on_deactivate: window.expr("hide_on_deactivate").cloned(),
             skip_taskbar: window.keyword("skip_taskbar") == Some("true"),
+            multi,
             backdrop: window.expr("backdrop").cloned(),
             appearance: window.expr("appearance").cloned(),
             dynamic_height: window.expr("height").cloned(),
@@ -729,6 +768,16 @@ fn window_catalog(
     {
         diagnostics.push(
             Diagnostic::error("the primary window cannot have `attach_to:`")
+                .at(root.source.clone()),
+        );
+    }
+    if windows
+        .iter()
+        .find(|window| window.id == primary)
+        .is_some_and(|window| window.multi)
+    {
+        diagnostics.push(
+            Diagnostic::error("the primary window cannot have `multi: true`")
                 .at(root.source.clone()),
         );
     }
@@ -889,6 +938,7 @@ fn check_status_item(item: &ir::Element, diagnostics: &mut Vec<Diagnostic>) {
                         Some(ir::Action::Engine { args, .. } | ir::Action::Media { args, .. }) => {
                             args.iter().collect()
                         }
+                        Some(ir::Action::Window { key: Some(key), .. }) => vec![key],
                         _ => Vec::new(),
                     })
                     .collect()
@@ -1696,7 +1746,7 @@ fn root_window_set(
     config: &Config,
     components: &[Located<ast::ComponentItem>],
     diagnostics: &mut Vec<Diagnostic>,
-) -> Option<(String, Vec<String>)> {
+) -> Option<(String, Vec<String>, BTreeSet<String>)> {
     let Some(root) = components
         .iter()
         .find(|component| component.item.name == config.root)
@@ -2304,7 +2354,8 @@ pub fn compile(config: &Config) -> Result<Compiled, Vec<Diagnostic>> {
         &mut diagnostics,
     );
     let sessions = lower_sessions(&sources.sessions, &types, &mut diagnostics);
-    let Some((handle, window_ids)) = root_window_set(config, &sources.components, &mut diagnostics)
+    let Some((handle, window_ids, multi_windows)) =
+        root_window_set(config, &sources.components, &mut diagnostics)
     else {
         return Err(diagnostics);
     };
@@ -2348,6 +2399,7 @@ pub fn compile(config: &Config) -> Result<Compiled, Vec<Diagnostic>> {
         config.layouts,
         Some(&config.version),
     );
+    checker.multi_windows = multi_windows;
     checker.contributions = contributions;
     use_style(&mut checker, &style);
     let (mut lowered, mut root_element) =

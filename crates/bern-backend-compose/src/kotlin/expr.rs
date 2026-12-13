@@ -275,11 +275,18 @@ impl Generator<'_> {
                     values.join(", ")
                 )
             }
-            Action::Window { op, window } => match op {
-                WindowOp::Open | WindowOp::Activate => format!("BernHost.open({})", string(window)),
-                WindowOp::ToggleFullscreen => "Unit".into(), // Mobile activities already fill the screen.
-                WindowOp::Close => format!("BernHost.close({})", string(window)),
-            },
+            Action::Window { op, window, key } => {
+                let key_arg = key
+                    .as_ref()
+                    .map(|expr| format!(", {}", self.expr(expr)))
+                    .unwrap_or_default();
+                match op {
+                    WindowOp::Open => format!("BernHost.open({}{key_arg})", string(window)),
+                    WindowOp::Activate => format!("BernHost.activate({}{key_arg})", string(window)),
+                    WindowOp::ToggleFullscreen => "Unit".into(), // Mobile activities already fill the screen.
+                    WindowOp::Close => format!("BernHost.close({}{key_arg})", string(window)),
+                }
+            }
             Action::Media { player, op, args } => {
                 let player = string(player);
                 let arg = || args.first().map(|arg| self.expr(arg)).unwrap_or_default();

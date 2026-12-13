@@ -1032,6 +1032,12 @@ class Host {
     return this.buffer("bern_window_opened", this.app, kind);
   }
 
+  windowOpenedKeyed(kind, key) {
+    if (!key) return this.windowOpened(kind);
+    return this.withBytes(new TextEncoder().encode(key), (ptr, len) =>
+      this.buffer("bern_window_opened_keyed", this.app, kind, ptr, len));
+  }
+
   control(envelope) {
     return new Promise((resolve, reject) => {
       const token = this.nextToken++;
@@ -1174,6 +1180,14 @@ function sessionRequest(request, bytes) {
     if (!win) throw new CommandFailure("target_not_found", `no open window \`${id}\``);
     return win;
   };
+  const optionalTrailingKey = () => (!reader.done && reader.u8() !== 0 ? reader.text() : null);
+  const windowTarget = (target, key) => {
+    if (key !== null) {
+      const keyed = manager.findSlot(target, key);
+      if (keyed) return keyed;
+    }
+    return windowNamed(target);
+  };
   const closeResult = (writer, result) => {
     writer.u32(result.outcome);
     writer.text(result.window);
@@ -1224,18 +1238,28 @@ function sessionRequest(request, bytes) {
       }
       case 8: { // window.open
         const id = reader.text();
+        const key = optionalTrailingKey() ?? "";
         if (!manager.app.windows.some((kind) => kind.id === id)) throw new CommandFailure("target_not_found", `no window kind \`${id}\``);
-        const win = manager.open(id);
+        const win = manager.open(id, key);
         ok((writer) => writer.text(win.id));
         break;
       }
       case 9: { // window.close
-        const win = windowNamed(reader.text());
+        const target = reader.text();
+        const key = optionalTrailingKey();
+        const win = windowTarget(target, key);
         const result = manager.requestClose(win);
         ok((writer) => closeResult(writer, result));
         break;
       }
-      case 10: manager.open(windowNamed(reader.text()).spec.id); ok(); break;
+      case 10: { // window.activate
+        const target = reader.text();
+        const key = optionalTrailingKey();
+        const win = windowTarget(target, key);
+        manager.open(win.spec.id, win.key);
+        ok();
+        break;
+      }
       case 11: { // window.confirm_close
         const win = windowNamed(reader.text());
         const confirmation = reader.text();
@@ -3502,6 +3526,13 @@ export function FocusRegion(p, ctx, children) {
       if (type === "click" || type === "pointercancel") pointer = null;
     }, true);
   }
+}
+
+export function WindowDragArea(p, ctx, children) {
+  const handle = el("div", { class: "bern-window-drag-area", "data-bern-drag-handle": "1" });
+  handle.style.display = "contents";
+  children(handle, ctx);
+  p.append(handle);
 }
 
 export function Stack(p, ctx, { axis, gap, padding, paddingX, paddingY, align, maxWidth }, children) {
@@ -6309,10 +6340,12 @@ const ACTION = { activate: 0, close: 1, minimize: 2, restore: 3, maximize: 4, mo
 /// window is the page, other windows are dialogs, and only a declared
 /// `presentation: floating` gets a movable frame.
 class Win {
-  constructor(manager, index, kind) {
+  constructor(manager, index, kind, key = "") {
     this.manager = manager;
     this.kind = index;
     this.spec = kind;
+    this.key = key || "";
+    this.slot = this.key ? `${kind.id}\0${this.key}` : kind.id;
     this.generation = 0n;
     this.id = "";
     this.sessions = {};
@@ -6327,7 +6360,11 @@ class Win {
     this.hovered = cell(false);
     this.fullscreen = cell(false);
     document.addEventListener("fullscreenchange", () => {
-      this.fullscreen.set(document.fullscreenElement?.dataset.bernWindowKind === this.spec.id);
+      const target = document.fullscreenElement;
+      this.fullscreen.set(
+        target?.dataset.bernWindowSlot === this.slot ||
+        (!this.key && target?.dataset.bernWindowKind === this.spec.id),
+      );
     });
     /// `window.compact` and its siblings: the size of the window's width.
     this.compact = cell(false);
@@ -7053,22 +7090,34 @@ export class WindowManager {
     globalThis.addEventListener?.("blur", refresh);
   }
 
+  windowSlot(id, key = "") {
+    const normalized = key ? String(key) : "";
+    return normalized ? `${id}\0${normalized}` : id;
+  }
+
+  findSlot(id, key = "") {
+    return this.windows.get(this.windowSlot(id, key)) ?? null;
+  }
+
   renderSwitcher() {
     const active = this.active.get();
     this.order.get();
     this.switcher.replaceChildren();
     for (const kind of this.app.windows) {
       if (kind.presentation !== "floating") continue;
-      const win = this.windows.get(kind.id);
-      const state = win?.state.get();
-      const text = el("span");
-      bindText(text, () => tr(kind.title));
-      const button = el("button", { class: "bern-switch-item", type: "button" }, text);
-      button.setAttribute("aria-pressed", win && win === active && state.visibility !== MINIMIZED ? "true" : "false");
-      if (!win) button.classList.add("bern-switch-closed");
-      if (state?.visibility === MINIMIZED) button.classList.add("bern-switch-minimized");
-      button.addEventListener("click", () => this.open(kind.id));
-      this.switcher.append(button);
+      const openInstances = [...this.windows.values()].filter((candidate) => candidate.spec === kind);
+      const entries = openInstances.length ? openInstances : [null];
+      for (const win of entries) {
+        const state = win?.state.get();
+        const text = el("span");
+        bindText(text, () => (win?.key ? `${tr(kind.title)} — ${win.key}` : tr(kind.title)));
+        const button = el("button", { class: "bern-switch-item", type: "button" }, text);
+        button.setAttribute("aria-pressed", win && win === active && state.visibility !== MINIMIZED ? "true" : "false");
+        if (!win) button.classList.add("bern-switch-closed");
+        if (state?.visibility === MINIMIZED) button.classList.add("bern-switch-minimized");
+        button.addEventListener("click", () => this.open(kind.id, win?.key ?? ""));
+        this.switcher.append(button);
+      }
     }
   }
 
@@ -7094,19 +7143,23 @@ export class WindowManager {
     }
   }
 
-  /// Open a window kind, or bring its instance forward.
-  open(id) {
-    const existing = this.windows.get(id);
+  /// Open a window kind (or a keyed instance of a multi-instance window),
+  /// or bring its existing instance forward.
+  open(id, key = "") {
+    const index = this.app.windows.findIndex((kind) => kind.id === id);
+    if (index < 0) return null;
+    const kind = this.app.windows[index];
+    const instanceKey = kind.multi === false ? "" : (key ? String(key) : "");
+    const slot = this.windowSlot(id, instanceKey);
+    const existing = this.windows.get(slot);
     if (existing) {
       if (existing.state.peek().visibility === MINIMIZED) this.setState(existing, { visibility: VISIBLE });
       this.activate(existing);
       return existing;
     }
-    const index = this.app.windows.findIndex((kind) => kind.id === id);
-    if (index < 0) return null;
-    const kind = this.app.windows[index];
-    const win = new Win(this, index, kind);
-    const reader = new Reader(host.windowOpened(index));
+    const win = new Win(this, index, kind, instanceKey);
+    const openedBytes = instanceKey ? host.windowOpenedKeyed(index, instanceKey) : host.windowOpened(index);
+    const reader = new Reader(openedBytes);
     if (reader.u8() !== 0) {
       reportError(`${reader.text()}: ${reader.text()}`);
       return null;
@@ -7120,7 +7173,7 @@ export class WindowManager {
       win.sessions[type.name] = new SessionState(win, sessionIndex, type, reader);
     }
     win.returnFocus = document.activeElement;
-    this.windows.set(id, win);
+    this.windows.set(slot, win);
     this.mount(win);
     this.order.set([...this.order.peek(), win]);
     this.activate(win);
@@ -7134,6 +7187,11 @@ export class WindowManager {
       });
     }
     return win;
+  }
+
+  /// Bring an open window (or keyed instance) forward, opening it if closed.
+  activateSlot(id, key = "") {
+    return this.open(id, key);
   }
 
   mount(win) {
@@ -7196,6 +7254,22 @@ export class WindowManager {
       if (kind.immersive) effect(() => win.element.classList.toggle("bern-immersive", kind.immersive(ctx) === true));
       // Landscape: a phone turns the page while it holds.
       if (kind.landscape) hooks.landscape?.(() => kind.landscape(ctx) === true);
+      // `hide_on_deactivate`: hide the window while the browser tab/window is inactive.
+      if (kind.hideOnDeactivate) {
+        const deactivated = cell(false);
+        const onBlur = () => deactivated.set(true);
+        const onFocus = () => deactivated.set(false);
+        globalThis.addEventListener?.("blur", onBlur);
+        globalThis.addEventListener?.("focus", onFocus);
+        onCleanup(() => {
+          globalThis.removeEventListener?.("blur", onBlur);
+          globalThis.removeEventListener?.("focus", onFocus);
+        });
+        effect(() => {
+          const hidden = deactivated.get() && kind.hideOnDeactivate(ctx) === true;
+          win.root.classList.toggle("bern-hidden-on-deactivate", hidden);
+        });
+      }
       if (kind.closeCheck) win.closeCheck = kind.closeCheck(win);
       if (win.floating) effect(() => this.place(win));
       effect(() => this.dialog(win));
@@ -7304,6 +7378,7 @@ export class WindowManager {
       if (kind.resizable) this.command(win, win.state.peek().maximized ? "restore" : "maximize");
     });
     this.draggable(win, titlebar);
+    this.draggableRegion(win, body);
     if (kind.resizable) this.resizable(win);
   }
 
@@ -7404,34 +7479,54 @@ export class WindowManager {
     }
   }
 
+  /// Start dragging a floating window: the preview moves the element;
+  /// releasing commits one `move`.
+  startDrag(win, captureTarget, event) {
+    const { maximized } = win.state.peek();
+    if (maximized || this.narrow.peek() || !(win.actions() & (1 << ACTION.move))) return;
+    const start = this.frameOf(win);
+    const origin = { x: event.clientX, y: event.clientY };
+    captureTarget.setPointerCapture?.(event.pointerId);
+    const desktop = this.desktop.getBoundingClientRect();
+    const position = (e) => ({
+      x: Math.min(desktop.width - 80, Math.max(80 - start.width, start.x + e.clientX - origin.x)),
+      y: Math.min(desktop.height - 36, Math.max(0, start.y + e.clientY - origin.y)),
+    });
+    const move = (e) => {
+      const next = position(e);
+      win.element.style.left = `${next.x}px`;
+      win.element.style.top = `${next.y}px`;
+    };
+    const up = (e) => {
+      captureTarget.removeEventListener("pointermove", move);
+      captureTarget.removeEventListener("pointerup", up);
+      captureTarget.removeEventListener("pointercancel", up);
+      const next = position(e);
+      if (next.x !== start.x || next.y !== start.y) this.command(win, "move", next);
+    };
+    captureTarget.addEventListener("pointermove", move);
+    captureTarget.addEventListener("pointerup", up);
+    captureTarget.addEventListener("pointercancel", up);
+  }
+
+  /// Drag a floating window from any descendant `WindowDragArea`
+  /// (`[data-bern-drag-handle="1"]`), ignoring interactive controls.
+  draggableRegion(win, container) {
+    container.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      const target = event.target;
+      if (!target?.closest?.('[data-bern-drag-handle="1"], .bern-window-drag-area')) return;
+      if (target.closest?.('button, a, input, textarea, select, [role="button"], [contenteditable="true"]')) return;
+      this.startDrag(win, container, event);
+    });
+  }
+
   /// Drag the title bar: the preview only moves the element; releasing it
   /// commits one `move`.
   draggable(win, handle) {
     handle.addEventListener("pointerdown", (event) => {
       if (event.button !== 0 || event.target.closest("button")) return;
-      const { maximized } = win.state.peek();
-      if (maximized || this.narrow.peek() || !(win.actions() & (1 << ACTION.move))) return;
-      const start = this.frameOf(win);
-      const origin = { x: event.clientX, y: event.clientY };
-      handle.setPointerCapture(event.pointerId);
-      const desktop = this.desktop.getBoundingClientRect();
-      const position = (e) => ({
-        x: Math.min(desktop.width - 80, Math.max(80 - start.width, start.x + e.clientX - origin.x)),
-        y: Math.min(desktop.height - 36, Math.max(0, start.y + e.clientY - origin.y)),
-      });
-      const move = (e) => {
-        const next = position(e);
-        win.element.style.left = `${next.x}px`;
-        win.element.style.top = `${next.y}px`;
-      };
-      const up = (e) => {
-        handle.removeEventListener("pointermove", move);
-        handle.removeEventListener("pointerup", up);
-        const next = position(e);
-        if (next.x !== start.x || next.y !== start.y) this.command(win, "move", next);
-      };
-      handle.addEventListener("pointermove", move);
-      handle.addEventListener("pointerup", up);
+      this.startDrag(win, handle, event);
     });
     handle.addEventListener("keydown", (event) => {
       const step = { ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, -8], ArrowDown: [0, 8] }[event.key];
@@ -7551,7 +7646,7 @@ export class WindowManager {
   finishClose(win) {
     win.scope.dispose();
     win.root.remove();
-    this.windows.delete(win.spec.id);
+    this.windows.delete(win.slot);
     this.order.set(this.order.peek().filter((candidate) => candidate !== win));
     host.windowClosed(win.kind, win.generation);
     if (this.active.peek() === win) this.activateTop(win);
@@ -7636,21 +7731,30 @@ export function windowOf(ctx) {
   return ctx.win;
 }
 
-export function openWindow(id) {
-  manager.open(id);
+export function openWindow(id, key = "") {
+  manager.open(id, key);
 }
 
-export async function toggleFullscreen(id) {
-  const element = manager.windows.get(id)?.element;
+export function activateWindow(id, key = "") {
+  manager.activateSlot(id, key);
+}
+
+export async function toggleFullscreen(id, key = "") {
+  const win = manager.findSlot(id, key);
+  const element = win?.element;
   if (!element) return;
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else { element.dataset.bernWindowKind = id; await element.requestFullscreen(); }
+    else {
+      element.dataset.bernWindowKind = id;
+      element.dataset.bernWindowSlot = win.slot;
+      await element.requestFullscreen();
+    }
   } catch (error) { console.error("Fullscreen failed", error); }
 }
 
-export function closeWindow(id) {
-  const win = manager.windows.get(id);
+export function closeWindow(id, key = "") {
+  const win = manager.findSlot(id, key);
   if (win) manager.close(win);
 }
 

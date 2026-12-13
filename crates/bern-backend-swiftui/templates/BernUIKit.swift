@@ -142,24 +142,29 @@ extension BernHost {
     /// Open a window kind. A window of its own opens, or comes forward when
     /// open; a virtual primary fills the scene again, and any other virtual
     /// window becomes the top sheet.
-    func open(_ kindID: String) {
+    func open(_ kindID: String, key: String = "") {
         guard let kind = kinds.first(where: { $0.id == kindID }), !kind.isAttached else { return }
+        let resolvedKey = kind.isMulti ? key : ""
         if isNative(kindID) {
             // The value identifies the window, so an open one comes forward.
             #if !os(tvOS)
-            platform.openWindow?(id: kindID, value: kindID)
+            let sceneValue = kind.isMulti ? resolvedKey : kindID
+            platform.openWindow?(id: kindID, value: sceneValue)
             #endif
         } else if kindID == primary {
             platform.primaryOpen = true
-        } else if !platform.sheets.contains(kindID) {
-            platform.sheets.append(kindID)
+        } else {
+            let slot = Self.instanceSlot(kindID, key: resolvedKey)
+            if !platform.sheets.contains(slot) {
+                platform.sheets.append(slot)
+            }
         }
     }
 
     /// Whether a sheet covers the window: sheets cover the primary window
     /// and the sheets below them.
     func isCovered(_ context: BernWindowContext) -> Bool {
-        if let index = platform.sheets.firstIndex(of: context.kindID) {
+        if let index = platform.sheets.firstIndex(of: context.instanceSlot) {
             return index < platform.sheets.count - 1
         }
         return context.kindID == primary && !platform.sheets.isEmpty
@@ -177,7 +182,9 @@ extension BernHost {
         guard !isCovered(context) else { throw covered(context) }
         #if !os(tvOS)
         if isNative(context.kindID) {
-            platform.openWindow?(id: context.kindID, value: context.kindID)
+            let isMulti = kinds.first(where: { $0.id == context.kindID })?.isMulti ?? false
+            let sceneValue = isMulti ? context.key : context.kindID
+            platform.openWindow?(id: context.kindID, value: sceneValue)
         }
         #endif
     }
@@ -196,11 +203,13 @@ extension BernHost {
         context.allowsClose = true
         if isNative(context.kindID) {
             #if !os(tvOS)
-            platform.dismissWindow?(id: context.kindID, value: context.kindID)
+            let isMulti = kinds.first(where: { $0.id == context.kindID })?.isMulti ?? false
+            let sceneValue = isMulti ? context.key : context.kindID
+            platform.dismissWindow?(id: context.kindID, value: sceneValue)
             #endif
         } else if context.kindID == primary {
             platform.primaryOpen = false
-        } else if let index = platform.sheets.firstIndex(of: context.kindID) {
+        } else if let index = platform.sheets.firstIndex(of: context.instanceSlot) {
             platform.sheets.removeSubrange(index...)
         }
     }
@@ -507,7 +516,8 @@ private struct BernDialogHeight: ViewModifier {
     let kind: String
 
     func body(content: Content) -> some View {
-        if let kind = BernHost.shared.kinds.first(where: { $0.id == kind }), kind.isDialog,
+        let kindID = BernHost.splitInstanceSlot(kind).kind
+        if let kind = BernHost.shared.kinds.first(where: { $0.id == kindID }), kind.isDialog,
             let size = kind.defaultSize
         {
             content.presentationDetents([.height(size.height + 64)])
@@ -521,11 +531,13 @@ private struct BernDialogHeight: ViewModifier {
 /// through the close protocol.
 struct BernSheetChrome<Content: View>: View {
     let kind: String
+    let key: String
     let title: String
     let content: Content
 
-    init(kind: String, title: String, @ViewBuilder content: () -> Content) {
+    init(kind: String, key: String = "", title: String, @ViewBuilder content: () -> Content) {
         self.kind = kind
+        self.key = key
         self.title = title
         self.content = content()
     }
@@ -539,7 +551,7 @@ struct BernSheetChrome<Content: View>: View {
                 #endif
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(BernText.string("bern.window.done")) { BernHost.shared.close(kind) }
+                        Button(BernText.string("bern.window.done")) { BernHost.shared.close(kind, key: key) }
                     }
                 }
         }
@@ -819,6 +831,11 @@ struct BernFocusRegion: ViewModifier {
     }
 }
 
+/// Window drag areas are a desktop concept; UIKit targets pass through.
+struct BernWindowDragArea: ViewModifier {
+    func body(content: Content) -> some View { content }
+}
+
 struct BernFocusRegionPress: UIViewRepresentable {
     func makeUIView(context: Context) -> Observer { Observer() }
     func updateUIView(_ view: Observer, context: Context) {}
@@ -983,6 +1000,9 @@ struct BernWindowBehavior: ViewModifier {
     var resizable: BernWindowResizable = .both
     var dynamicHeight: Double? = nil
     var alwaysOnTop: Bool? = nil
+    var hideOnDeactivate: Bool? = nil
+    var isUtility: Bool = false
+    var hasDragArea: Bool = false
     var skipTaskbar: Bool = false
     var backdrop: String? = nil
     var appearance: String? = nil

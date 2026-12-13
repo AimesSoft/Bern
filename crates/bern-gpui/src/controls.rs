@@ -705,8 +705,10 @@ fn painted_face(
         let (hover_key, down_key, up_key, out_key) = (key.clone(), key.clone(), key.clone(), key);
         element
             .on_hover(move |hovered, window, _| track(&hover_key, Some(*hovered), None, window))
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
-                track(&down_key, None, Some(true), window)
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                // Keep primary presses from bubbling into an enclosing `WindowDragArea`.
+                cx.stop_propagation();
+                track(&down_key, None, Some(true), window);
             })
             .on_mouse_up(gpui::MouseButton::Left, move |_, window, _| {
                 track(&up_key, None, Some(false), window)
@@ -715,7 +717,9 @@ fn painted_face(
                 track(&out_key, Some(false), Some(false), window)
             })
     } else {
-        element
+        // Keep primary presses from bubbling into an enclosing `WindowDragArea`
+        // (and on Windows, stop `WM_NCLBUTTONDOWN(HTCAPTION)` from starting a drag).
+        element.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 }
 
@@ -1118,6 +1122,7 @@ pub fn switch(c: &Ctx, id: &'static str, label: String, model: Model, props: Swi
             return element.into_any_element();
         }
         return element
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 toggle(!on)
@@ -1183,6 +1188,7 @@ pub fn switch(c: &Ctx, id: &'static str, label: String, model: Model, props: Swi
         return element.into_any_element();
     }
     element
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             toggle(!on)
@@ -1284,7 +1290,12 @@ pub fn picker(
                         .unwrap_or_else(div)
                         .id(c.element_id(&format!("{id}.{index}")))
                         .child(text);
-                    if !enabled || selected {
+                    if !enabled {
+                        return segment;
+                    }
+                    let segment = segment
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                    if selected {
                         return segment;
                     }
                     let choose = Rc::clone(&choose);
@@ -1323,7 +1334,12 @@ pub fn picker(
                         .unwrap_or_else(div)
                         .id(c.element_id(&format!("{id}.chip.{index}")))
                         .child(text);
-                    if !enabled || selected {
+                    if !enabled {
+                        return chip;
+                    }
+                    let chip = chip
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                    if selected {
                         return chip;
                     }
                     let choose = Rc::clone(&choose);
@@ -2624,5 +2640,202 @@ mod gpui_hover_tests {
         cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
             .unwrap();
         assert_eq!(prepaint_color.get(), gpui::blue());
+    }
+
+    #[gpui::test]
+    fn window_drag_area_allows_interactive_controls_and_drags_blank_space(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+
+        static SCALED_STYLE: ControlStyle = ControlStyle {
+            hover: Some(Look {
+                scale: Some((1.04, 1.04)),
+                ..Look::NONE
+            }),
+            pressed: Some(Look {
+                scale: Some((0.96, 0.96)),
+                ..Look::NONE
+            }),
+            ..ControlStyle::NONE
+        };
+
+        struct DragAreaHarness {
+            ctx: Ctx,
+            drag_count: Rc<Cell<usize>>,
+            btn_clicks: Rc<Cell<usize>>,
+            scaled_clicks: Rc<Cell<usize>>,
+            switch_toggles: Rc<Cell<usize>>,
+        }
+
+        impl Render for DragAreaHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let drag_count = Rc::clone(&self.drag_count);
+                let btn_clicks = Rc::clone(&self.btn_clicks);
+                let scaled_clicks = Rc::clone(&self.scaled_clicks);
+                let switch_toggles = Rc::clone(&self.switch_toggles);
+
+                let btn = pressable(
+                    &self.ctx,
+                    "drag-btn",
+                    || div().w(px(80.0)).h(px(32.0)).child("Click"),
+                    "button.standard",
+                    true,
+                    None,
+                    true,
+                    Rc::new(move |_| btn_clicks.set(btn_clicks.get() + 1)),
+                );
+                let scaled_btn = pressable(
+                    &self.ctx,
+                    "drag-scaled-btn",
+                    || div().w(px(80.0)).h(px(32.0)).child("Scaled"),
+                    "button.standard",
+                    true,
+                    Some(&SCALED_STYLE),
+                    true,
+                    Rc::new(move |_| scaled_clicks.set(scaled_clicks.get() + 1)),
+                );
+                let toggle = switch(
+                    &self.ctx,
+                    "drag-switch",
+                    "Pin".into(),
+                    Model::Controlled(
+                        Value::Bool(false),
+                        Rc::new(move |_, _| switch_toggles.set(switch_toggles.get() + 1)),
+                    ),
+                    SwitchProps {
+                        label_hidden: true,
+                        ..SwitchProps::default()
+                    },
+                );
+
+                // Outer drag container simulates `WindowDragArea`'s primary
+                // mouse-down handler (macOS / Linux) while we also inspect
+                // `DispatchEventResult::propagate` (Windows `WM_NCLBUTTONDOWN`).
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        drag_count.set(drag_count.get() + 1);
+                    })
+                    .child(btn)
+                    .child(scaled_btn)
+                    .child(toggle)
+                    .child(div().w(px(80.0)).h(px(32.0)).child("Title"))
+            }
+        }
+
+        let win = crate::ctx::Win::new(
+            0,
+            1,
+            Rc::from("drag-test"),
+            Vec::new(),
+            (480.0, 120.0),
+            None,
+        );
+        let ctx = Ctx::root(
+            crate::theme::of(false, None),
+            (None, None),
+            win,
+            "drag-test",
+            None,
+        );
+        let drag_count = Rc::new(Cell::new(0));
+        let btn_clicks = Rc::new(Cell::new(0));
+        let scaled_clicks = Rc::new(Cell::new(0));
+        let switch_toggles = Rc::new(Cell::new(0));
+
+        let window = cx.add_window({
+            let drag_count = Rc::clone(&drag_count);
+            let btn_clicks = Rc::clone(&btn_clicks);
+            let scaled_clicks = Rc::clone(&scaled_clicks);
+            let switch_toggles = Rc::clone(&switch_toggles);
+            move |_, _| DragAreaHarness {
+                ctx,
+                drag_count,
+                btn_clicks,
+                scaled_clicks,
+                switch_toggles,
+            }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+
+        let click_at = |cx: &mut TestAppContext, x: f32, y: f32| -> bool {
+            let mut down_propagated = true;
+            cx.update_window(handle, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let pos = point(px(x), px(y));
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: pos,
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                let down = window.dispatch_event(
+                    MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: pos,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                down_propagated = down.propagate;
+                window.dispatch_event(
+                    MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: pos,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+            down_propagated
+        };
+
+        // 1. Standard button at x in [16..96], y in [16..48]: click fires, drag does NOT.
+        assert!(
+            !click_at(cx, 48.0, 32.0),
+            "mouse_down on Button must stop propagation so Windows HTCAPTION & macOS/Linux drag do not fire"
+        );
+        assert_eq!(btn_clicks.get(), 1);
+        assert_eq!(drag_count.get(), 0);
+
+        // 2. Scaled button at x in [108..188], y in [16..48]: click fires, drag does NOT.
+        assert!(
+            !click_at(cx, 140.0, 32.0),
+            "mouse_down on scaled Button must stop propagation"
+        );
+        assert_eq!(scaled_clicks.get(), 1);
+        assert_eq!(drag_count.get(), 0);
+
+        // 3. Switch at x ~ 200..244, y in [16..44]: toggle fires, drag does NOT.
+        assert!(
+            !click_at(cx, 216.0, 30.0),
+            "mouse_down on Switch must stop propagation"
+        );
+        assert_eq!(switch_toggles.get(), 1);
+        assert_eq!(drag_count.get(), 0);
+
+        // 4. Non-interactive Title text / blank drag space at x ~ 280, y ~ 32: drag DOES fire.
+        assert!(
+            click_at(cx, 280.0, 32.0),
+            "mouse_down on non-interactive Title/blank space must propagate to trigger window drag"
+        );
+        assert_eq!(drag_count.get(), 1);
     }
 }

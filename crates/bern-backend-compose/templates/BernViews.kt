@@ -890,6 +890,11 @@ fun BernFocusRegion(content: @Composable () -> Unit) {
 }
 
 @Composable
+fun BernWindowDragArea(content: @Composable () -> Unit) {
+    content()
+}
+
+@Composable
 private fun Modifier.bernEditingFocus(): Modifier {
     val regions = LocalBernEditingAncestors.current
     val token = remember { Any() }

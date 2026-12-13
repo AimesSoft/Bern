@@ -98,6 +98,20 @@ inline void FocusRegion(Parent const& p, Ctx const& ctx, Build const& children) 
     });
 }
 
+/// An explicit window drag region: transparent hit-testable `Grid` hosting its
+/// child, starting a window move on primary-button press outside interactive
+/// controls.
+inline void WindowDragArea(Parent const& p, Ctx const& ctx, Build const& children) {
+    controls::Grid area;
+    SetRole(area, L"bern-wrap");
+    area.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+    auto childParent = Parent::Of(area);
+    childParent.window = p.window;
+    children(childParent, ctx);
+    p.Add(area);
+    if (ctx.win) WindowManager::WireDragArea(ctx.win, area);
+}
+
 // ---------------------------------------------------------------------------
 // Scroll views
 

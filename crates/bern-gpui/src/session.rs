@@ -192,6 +192,18 @@ fn unsupported(control: &Control, action: &str) -> Failure {
     )
 }
 
+fn optional_key(reader: &mut Reader<'_>) -> Result<Option<String>, Failure> {
+    let malformed = |error: crate::protocol::CodecError| Failure::new("invalid_request", error.0);
+    if reader.is_finished() {
+        return Ok(None);
+    }
+    if reader.u8().map_err(malformed)? != 0 {
+        Ok(Some(reader.text().map_err(malformed)?))
+    } else {
+        Ok(None)
+    }
+}
+
 fn run(
     request: u64,
     index: u32,
@@ -354,17 +366,24 @@ fn run(
         }
         Some(SessionCommand::WindowOpen) => {
             let kind_id = reader.text().map_err(malformed)?;
-            let id = windows::open_kind(&kind_id, cx)?;
+            let key = optional_key(reader)?;
+            let id = windows::open_kind_keyed(&kind_id, key.as_deref().unwrap_or(""), cx)?;
             Ok(Some(Value::Text(id)))
         }
         Some(SessionCommand::WindowClose) => {
-            let window_id = reader.text().map_err(malformed)?;
-            let result = windows::request_close_instance(&window_id, cx)?;
+            let target = reader.text().map_err(malformed)?;
+            let result = match optional_key(reader)? {
+                Some(key) if !key.is_empty() => windows::request_close_keyed(&target, &key, cx)?,
+                _ => windows::request_close_instance(&target, cx)?,
+            };
             Ok(Some(result.to_value()))
         }
         Some(SessionCommand::WindowActivate) => {
-            let window_id = reader.text().map_err(malformed)?;
-            windows::activate_instance(&window_id, cx)?;
+            let target = reader.text().map_err(malformed)?;
+            match optional_key(reader)? {
+                Some(key) if !key.is_empty() => windows::activate_keyed(&target, &key, cx)?,
+                _ => windows::activate_instance(&target, cx)?,
+            }
             Ok(Some(Value::Unit))
         }
         Some(SessionCommand::WindowConfirmClose) => {
@@ -455,5 +474,30 @@ pub(crate) fn handle(request: u64, bytes: &[u8], cx: &mut App) {
         Ok(Some(value)) => complete(request, index, value),
         Ok(None) => {}
         Err(failure) => fail(request, &failure),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_key_decodes_absent_none_and_some_payloads() {
+        let mut absent = Reader::new(&[]);
+        assert_eq!(optional_key(&mut absent).unwrap(), None);
+
+        let mut none_writer = Writer::new();
+        none_writer.u8(0);
+        let mut none_reader = Reader::new(&none_writer.bytes);
+        assert_eq!(optional_key(&mut none_reader).unwrap(), None);
+
+        let mut some_writer = Writer::new();
+        some_writer.u8(1);
+        some_writer.text("inspector");
+        let mut some_reader = Reader::new(&some_writer.bytes);
+        assert_eq!(
+            optional_key(&mut some_reader).unwrap(),
+            Some("inspector".to_string())
+        );
     }
 }

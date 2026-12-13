@@ -274,6 +274,38 @@ impl WindowRef {
     }
 }
 
+/// A multi-instance (`multi: true`) window kind in the generated window handle.
+#[derive(Clone, Copy)]
+pub struct MultiWindowRef {
+    _private: (),
+}
+
+impl MultiWindowRef {
+    pub const fn declared() -> Self {
+        Self { _private: () }
+    }
+    /// Open the keyed window instance, or activate its existing instance.
+    #[allow(unused_variables)]
+    pub fn open(&self, key: impl SessionValue<String>) -> CommandRef {
+        CommandRef::declared()
+    }
+    /// Toggle the native full-screen presentation of the keyed window instance.
+    #[allow(unused_variables)]
+    pub fn toggle_fullscreen(&self, key: impl SessionValue<String>) -> CommandRef {
+        CommandRef::declared()
+    }
+    /// Request closing the keyed window instance.
+    #[allow(unused_variables)]
+    pub fn close(&self, key: impl SessionValue<String>) -> CommandRef {
+        CommandRef::declared()
+    }
+    /// Bring the keyed window instance to the front.
+    #[allow(unused_variables)]
+    pub fn activate(&self, key: impl SessionValue<String>) -> CommandRef {
+        CommandRef::declared()
+    }
+}
+
 /// A media player declared with `#[bern::players]`. Its methods are the
 /// standard media commands, usable as actions such as
 /// `=> players.preview.open(clip.source)`; its fields are its playback

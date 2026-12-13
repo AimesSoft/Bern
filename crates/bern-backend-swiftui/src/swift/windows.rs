@@ -104,8 +104,21 @@ impl Generator<'_> {
         out.line("");
     }
 
+    /// Whether `window` is hosted on macOS by a standalone `BernFloatingPanelController`
+    /// (`NSPanel` + `NSHostingView`) instead of a single `SwiftUI.Window` scene.
+    pub(super) fn is_floating_panel(&self, window: &WindowDef) -> bool {
+        self.platform == Platform::Macos
+            && window.id != self.app.windows.primary
+            && window.attach_to.is_none()
+            && window.role != WindowRole::Settings
+            && window.role != WindowRole::Dialog
+            && (window.no_activate || window.multi)
+    }
+
     pub(super) fn window(&self, out: &mut Out, index: usize, window: &WindowDef) {
         let is_attached = window.attach_to.is_some();
+        let is_floating_panel = self.is_floating_panel(window);
+        let has_drag_area = self.app.window_has_drag_area(&window.id);
         out.line(format!("/// Root of the `{}` window.", window.id));
         out.open(format!("struct BernWindow{index}: View {{"));
         let sessions: Vec<String> = window
@@ -113,8 +126,24 @@ impl Generator<'_> {
             .iter()
             .map(|session| format!("{}()", session_class(session)))
             .collect();
-        if is_attached && self.platform == Platform::Macos {
+        if (is_attached || is_floating_panel) && self.platform == Platform::Macos {
             out.line("let context: BernWindowContext");
+        } else if window.multi {
+            let attached_arg = if is_attached {
+                ", isAttached: true"
+            } else {
+                ""
+            };
+            out.line("@State private var context: BernWindowContext");
+            out.line("");
+            out.open("init(key: String = \"\") {");
+            out.line(format!(
+                "_context = State(initialValue: BernWindowContext(kind: {index}, kindID: {}, key: key, isSettings: {}{attached_arg}, sessions: [{}]))",
+                string(&window.id),
+                window.role == WindowRole::Settings,
+                sessions.join(", ")
+            ));
+            out.close("}");
         } else {
             let attached_arg = if is_attached {
                 ", isAttached: true"
@@ -165,6 +194,7 @@ impl Generator<'_> {
         out.close("}");
         out.close("}");
         let needs_behavior = !is_attached
+            && !is_floating_panel
             && (window.chrome != bern_ir::WindowChrome::Standard
                 || window.immersive.is_some()
                 || window.idle_after.is_some()
@@ -174,12 +204,44 @@ impl Generator<'_> {
                 || window.resizable != bern_ir::WindowResizable::Both
                 || window.dynamic_height.is_some()
                 || window.always_on_top.is_some()
+                || window.hide_on_deactivate.is_some()
                 || window.skip_taskbar
                 || window.backdrop.is_some()
                 || window.appearance.is_some()
                 || window.persist_frame
-                || window.hover_leave_delay.is_some());
-        if needs_behavior {
+                || window.hover_leave_delay.is_some()
+                || has_drag_area);
+        if is_floating_panel {
+            let mut args = vec!["context: context".to_string()];
+            if window.chrome == bern_ir::WindowChrome::Borderless {
+                args.push("borderless: true".into());
+            }
+            if let Some(expr) = &window.always_on_top {
+                args.push(format!("alwaysOnTop: {}", self.expr(expr)));
+            }
+            if let Some(expr) = &window.hide_on_deactivate {
+                args.push(format!("hideOnDeactivate: {}", self.expr(expr)));
+            }
+            if let Some(expr) = &window.backdrop {
+                args.push(format!("backdrop: {}", self.expr(expr)));
+            }
+            if let Some(expr) = &window.appearance {
+                args.push(format!("appearance: {}", self.expr(expr)));
+            }
+            if let Some(expr) = &window.dynamic_height {
+                args.push(format!("dynamicHeight: Double({})", self.expr(expr)));
+            }
+            if let Some(delay) = window.hover_leave_delay {
+                args.push(format!("hoverLeaveDelay: {}", double(delay)));
+            }
+            if has_drag_area {
+                args.push("hasDragArea: true".into());
+            }
+            out.line(format!(
+                ".modifier(BernFloatingPanelBehavior({}))",
+                args.join(", ")
+            ));
+        } else if needs_behavior {
             let mut args = vec![
                 "context: context".to_string(),
                 format!(
@@ -247,6 +309,15 @@ impl Generator<'_> {
             }
             if let Some(expr) = &window.always_on_top {
                 args.push(format!("alwaysOnTop: {}", self.expr(expr)));
+            }
+            if let Some(expr) = &window.hide_on_deactivate {
+                args.push(format!("hideOnDeactivate: {}", self.expr(expr)));
+            }
+            if window.role == WindowRole::Utility {
+                args.push("isUtility: true".into());
+            }
+            if has_drag_area {
+                args.push("hasDragArea: true".into());
             }
             if window.skip_taskbar {
                 args.push("skipTaskbar: true".into());
@@ -369,7 +440,7 @@ impl Generator<'_> {
         .flatten()
         .collect();
         match self.platform {
-            _ if is_attached => {}
+            _ if is_attached || is_floating_panel => {}
             Platform::Macos if window.role == WindowRole::Settings => {
                 if let Some(width) = window.width {
                     out.line(format!(".frame(width: {})", double(width)));
