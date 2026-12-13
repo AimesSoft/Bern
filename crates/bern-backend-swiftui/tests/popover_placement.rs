@@ -109,7 +109,52 @@ nonisolated(unsafe) var sawDarkPopoverBg = false
 nonisolated(unsafe) var sawLightPopoverBg = false
 @MainActor enum BernFocusAppearance {
     static var appliedWindows = 0
-    static func apply(to window: NSWindow) { appliedWindows += 1 }
+    static var lastWindow: NSWindow?
+    static func apply(to window: NSWindow) {
+        appliedWindows += 1
+        lastWindow = window
+    }
+}
+@MainActor func findScrollViews(_ view: NSView) -> [NSScrollView] {
+    var result: [NSScrollView] = []
+    if let sv = view as? NSScrollView { result.append(sv) }
+    for sub in view.subviews { result.append(contentsOf: findScrollViews(sub)) }
+    return result
+}
+struct TallScrollablePanel: View {
+    let count: Int
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(0..<count, id: \.self) { i in
+                        Text("Item \(i)")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(height: 30)
+                    }
+                }
+            }
+            Divider()
+            Button("Manage") {}
+                .frame(maxWidth: .infinity)
+                .frame(height: 26)
+        }
+        .padding(8)
+        .frame(width: 260)
+    }
+}
+struct MediumRigidPanel: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(0..<15, id: \.self) { i in
+                Text("Row \(i)")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 26)
+            }
+        }
+        .padding(8)
+        .frame(width: 240)
+    }
 }
 "#;
     let tests = r#"
@@ -193,6 +238,118 @@ nonisolated(unsafe) var sawLightPopoverBg = false
 
         coordinator.teardown()
         precondition(ctx.popoverOwner == nil)
+
+        // Verify tall scrollable popovers clamp to available screen height so the
+        // host view never overflows past the top of `_NSPopoverWindow`, leaving the
+        // inner ScrollView scrollable all the way back to the top (y == 0).
+        if let visible = (win.screen ?? NSScreen.main)?.visibleFrame, visible.height >= 400 {
+            let tallWin = NSWindow(
+                contentRect: NSRect(
+                    x: visible.minX + 60,
+                    y: visible.minY + 20,
+                    width: 600,
+                    height: min(740, visible.height - 40)
+                ),
+                styleMask: [.titled], backing: .buffered, defer: false
+            )
+            tallWin.isReleasedWhenClosed = false
+            tallWin.orderBack(nil)
+            let topAnchor = BernAppKitPopoverAnchor<TallScrollablePanel>.AnchorView(
+                frame: NSRect(x: 40, y: tallWin.contentLayoutRect.height - 40, width: 80, height: 24)
+            )
+            tallWin.contentView!.addSubview(topAnchor)
+
+            var tallOpen = false
+            let tallBinding = Binding(get: { tallOpen }, set: { tallOpen = $0 })
+            let tallCoord = BernAppKitPopoverAnchor<TallScrollablePanel>.Coordinator(
+                requested: tallBinding, placement: "below", dark: true, background: nil,
+                windowContext: ctx, ownerId: UUID(), environment: EnvironmentValues(),
+                panel: { TallScrollablePanel(count: 60) }
+            )
+            tallOpen = true
+            tallCoord.update(
+                anchor: topAnchor, requested: tallBinding, placement: "below", dark: true,
+                background: nil, windowContext: ctx, ownerId: UUID(),
+                environment: EnvironmentValues(), panel: { TallScrollablePanel(count: 60) }
+            )
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            let popWindow = BernFocusAppearance.lastWindow!
+            let hostView = popWindow.contentView!
+            precondition(
+                hostView.frame.maxY <= popWindow.frame.height + 0.5,
+                "tall popover host view must not overflow above the popover window"
+            )
+            let scrollViews = findScrollViews(hostView)
+            precondition(!scrollViews.isEmpty, "tall popover must contain an NSScrollView")
+            let sv = scrollViews[0]
+            let docHeight = sv.documentView?.frame.height ?? 0
+            precondition(
+                docHeight > sv.frame.height + 100,
+                "tall scrollable popover must be scrollable (doc=\(docHeight), view=\(sv.frame.height))"
+            )
+            let maxScrollY = max(0, docHeight - sv.contentView.bounds.height)
+            sv.contentView.scroll(to: NSPoint(x: 0, y: maxScrollY))
+            sv.reflectScrolledClipView(sv.contentView)
+            sv.contentView.scroll(to: NSPoint(x: 0, y: 0))
+            sv.reflectScrolledClipView(sv.contentView)
+            precondition(
+                sv.documentVisibleRect.minY <= 0.5,
+                "scroll view must scroll cleanly back to the very top (y=0), got \(sv.documentVisibleRect.minY)"
+            )
+            tallCoord.teardown()
+
+            // Verify small scrollable popovers stay compact instead of stretching to maxHeight.
+            let smallCoord = BernAppKitPopoverAnchor<TallScrollablePanel>.Coordinator(
+                requested: tallBinding, placement: "below", dark: true, background: nil,
+                windowContext: ctx, ownerId: UUID(), environment: EnvironmentValues(),
+                panel: { TallScrollablePanel(count: 5) }
+            )
+            tallOpen = true
+            smallCoord.update(
+                anchor: topAnchor, requested: tallBinding, placement: "below", dark: true,
+                background: nil, windowContext: ctx, ownerId: UUID(),
+                environment: EnvironmentValues(), panel: { TallScrollablePanel(count: 5) }
+            )
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            let smallPopWindow = BernFocusAppearance.lastWindow!
+            precondition(
+                smallPopWindow.frame.height < 320,
+                "small scrollable popover must stay compact, got height=\(smallPopWindow.frame.height)"
+            )
+            smallCoord.teardown()
+
+            // Verify a medium non-scrollable popover anchored near vertical center is not
+            // squished below its rigid height when full screen height can fit it.
+            if visible.height >= 600 {
+                let midAnchor = BernAppKitPopoverAnchor<MediumRigidPanel>.AnchorView(
+                    frame: NSRect(x: 40, y: tallWin.contentLayoutRect.height * 0.5, width: 80, height: 24)
+                )
+                tallWin.contentView!.addSubview(midAnchor)
+                var rigidOpen = false
+                let rigidBinding = Binding(get: { rigidOpen }, set: { rigidOpen = $0 })
+                let rigidCoord = BernAppKitPopoverAnchor<MediumRigidPanel>.Coordinator(
+                    requested: rigidBinding, placement: "below", dark: true, background: nil,
+                    windowContext: ctx, ownerId: UUID(), environment: EnvironmentValues(),
+                    panel: { MediumRigidPanel() }
+                )
+                rigidOpen = true
+                rigidCoord.update(
+                    anchor: midAnchor, requested: rigidBinding, placement: "below", dark: true,
+                    background: nil, windowContext: ctx, ownerId: UUID(),
+                    environment: EnvironmentValues(), panel: { MediumRigidPanel() }
+                )
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                let rigidPopWindow = BernFocusAppearance.lastWindow!
+                precondition(
+                    rigidPopWindow.frame.height >= 450,
+                    "rigid non-scrollable popover must keep its full natural height when screen fits it, got \(rigidPopWindow.frame.height)"
+                )
+                rigidCoord.teardown()
+            }
+
+            tallWin.orderOut(nil)
+        }
+
         win.orderOut(nil)
     }
 }

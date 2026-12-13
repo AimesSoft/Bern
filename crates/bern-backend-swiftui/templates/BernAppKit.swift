@@ -3839,6 +3839,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
         private var sessionToken: UInt64 = 0
         private var activeToken: UInt64?
         private var appliedDark: Bool?
+        private var activeMaxSize: CGSize?
         private var isUpdatingView = false
 
         init(
@@ -3869,11 +3870,41 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             }
         }
 
-        private func makeRootView() -> AnyView {
+        /// Computes maximum content dimensions for `NSPopover` on the anchor's screen.
+        /// Without a finite upper bound, `NSHostingController` with `.preferredContentSize`
+        /// expands scrollable panels to their full unconstrained height; AppKit then clamps
+        /// `_NSPopoverWindow` to `screen.visibleFrame` while leaving the non-flipped host
+        /// view overflowing past the top edge, clipping the top items out of scroll reach.
+        private func popoverSizeBounds(for anchor: AnchorView, rect: NSRect) -> (preferred: CGSize, screenMax: CGSize)? {
+            guard let window = anchor.window,
+                  let visible = (window.screen ?? NSScreen.main)?.visibleFrame,
+                  visible.width > 0, visible.height > 0 else { return nil }
+            // Reserve AppKit's popover frame chrome (~13 pt per edge, plus arrow/margin).
+            let chrome: CGFloat = 44
+            let screenMaxW = max(1, min(visible.width, max(240, visible.width - chrome)))
+            let screenMaxH = max(1, min(visible.height, max(120, visible.height - chrome)))
+
+            let anchorInWindow = anchor.convert(rect, to: nil)
+            let anchorOnScreen = window.convertToScreen(anchorInWindow)
+            let spaceBelow = anchorOnScreen.minY - visible.minY - chrome
+            let spaceAbove = visible.maxY - anchorOnScreen.maxY - chrome
+            let chosenSide: CGFloat
+            switch preferredEdge {
+            case .maxY:
+                chosenSide = (spaceAbove >= 160 || spaceAbove >= spaceBelow) ? spaceAbove : spaceBelow
+            default:
+                chosenSide = (spaceBelow >= 160 || spaceBelow >= spaceAbove) ? spaceBelow : spaceAbove
+            }
+            let preferredH = min(screenMaxH, max(min(120, screenMaxH), chosenSide))
+            return (CGSize(width: screenMaxW, height: preferredH), CGSize(width: screenMaxW, height: screenMaxH))
+        }
+
+        private func makeRootView(maxSize: CGSize?) -> AnyView {
             let captured = environment
             let resolvedScheme: ColorScheme = dark ? .dark : .light
             let fill = background
             let view = panel()
+                .frame(maxWidth: maxSize?.width, maxHeight: maxSize?.height)
                 .environment(\.bernDetailFooter, nil)
                 .onExitCommand { [weak self] in
                     self?.dismiss(animated: true)
@@ -3924,7 +3955,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                         show(from: anchor)
                     }
                 } else {
-                    hostingController?.rootView = makeRootView()
+                    hostingController?.rootView = makeRootView(maxSize: activeMaxSize)
                     if appliedDark != dark, let popover {
                         popover.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                         appliedDark = dark
@@ -3947,6 +3978,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                 popover = nil
                 hostingController = nil
                 appliedDark = nil
+                activeMaxSize = nil
             }
             bernHideActiveMacProgressiveTooltip()
 
@@ -3958,8 +3990,19 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                 self?.dismiss(animated: false)
             }
 
-            let host = NSHostingController(rootView: makeRootView())
+            let rect = anchor.bounds.isEmpty ? NSRect(x: 0, y: 0, width: 1, height: 1) : anchor.bounds
+            let host = NSHostingController(rootView: makeRootView(maxSize: nil))
             host.sizingOptions = [.preferredContentSize]
+
+            var resolvedMaxSize: CGSize? = nil
+            if let bounds = popoverSizeBounds(for: anchor, rect: rect) {
+                let fit = host.sizeThatFits(in: bounds.preferred)
+                let maxH = fit.height <= bounds.preferred.height + 0.5
+                    ? bounds.preferred.height
+                    : bounds.screenMax.height
+                resolvedMaxSize = CGSize(width: bounds.screenMax.width, height: maxH)
+                host.rootView = makeRootView(maxSize: resolvedMaxSize)
+            }
 
             let next = NSPopover()
             next.behavior = .transient
@@ -3971,8 +4014,8 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             self.hostingController = host
             self.popover = next
             self.appliedDark = dark
+            self.activeMaxSize = resolvedMaxSize
 
-            let rect = anchor.bounds.isEmpty ? NSRect(x: 0, y: 0, width: 1, height: 1) : anchor.bounds
             next.show(relativeTo: rect, of: anchor, preferredEdge: preferredEdge)
             if let popWindow = host.view.window {
                 BernFocusAppearance.apply(to: popWindow)
@@ -3992,6 +4035,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                 popover = nil
                 hostingController = nil
                 appliedDark = nil
+                activeMaxSize = nil
             } else {
                 current.close()
             }
@@ -4008,6 +4052,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             popover = nil
             hostingController = nil
             appliedDark = nil
+            activeMaxSize = nil
         }
 
         private func releaseOwner() {
@@ -4046,6 +4091,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             popover = nil
             hostingController = nil
             appliedDark = nil
+            activeMaxSize = nil
             if activeToken == token {
                 activeToken = nil
             }
