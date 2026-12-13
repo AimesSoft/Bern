@@ -475,6 +475,8 @@ NativeView(
 
 完整的六后端示例见 `examples/native-controls/`。
 
+仅在应用需要直接掌控平台专属控件、渲染/媒体表面或原生 SDK 时使用 `NativeView`，不要将其当作绕开通用 UI 能力的捷径——可复用的通用 UI 原语应优先反哺 Bern 全部六个后端。完整边界说明见[何时使用 `NativeView`](../Topics/Native-Views.md#何时使用-nativeview)。
+
 ## 其他接口
 
 动画 SVG 是按需使用的独立组件，接口、资源声明、平台依赖与生命周期见[动画 SVG](../Topics/Animated-SVG.md)。视频播放器、查询、模块、主题及命令协议的完整用法请查阅[开发指南](../README.md#开发指南)与[架构总览](../Architecture.md)。
