@@ -127,3 +127,7 @@ let run = assistant.start_in(session.clone(), "查询选中的作品", on_event)
 自动模式下，可以用 `with_skill_commands` 标注解析后的命令。用 `SkillStep::Preview(payload)` 和 `SkillStep::Commit(payload)` 标注预览与提交，两者的目标、会话和操作数据须一致。单独预览失败后，修正输入并通过验证也可以进入提炼。识别的验证错误码为 `validation`、`invalid`、`invalid_arguments` 和 `conflict`。排队中的工作标为 `Ignore`，撤销操作标为 `Discard`。提交与预览不匹配、批量调用失败或用户拒绝变更时跳过学习。由于脚本可能自行处理命令错误，自动模式也会跳过执行过脚本的轮次。这些标注不改变授权。
 
 提炼只使用本轮对话和最近八次成功的顶层工具调用结果，子任务通过最终结果提供依据。模型可以返回空候选。自动模式跳过已有 ID、重复流程和含明显敏感信息的候选，默认授权器允许保存其余新笔记。自定义授权器仍会收到 `Action::RememberSkill`，可以允许、询问或拒绝。保存后 `SkillRemembered` 报告技能 ID。拒绝保存或提炼失败时发出 `SkillLearningSkipped`，对话仍可正常完成。
+
+## 画面视觉查看（`see_screen`）
+
+当 `CliPolicy` 允许 `window.screenshot`（或宿主通过 `with_screen_capture(Arc<dyn ScreenCapture>)` 注入自定义截屏源）时，助手会自动向模型暴露只读的 `see_screen` 工具（支持可选参数 `window` 与 `detail`：`"auto"` / `"low"` / `"high"`）。与直接把截断后的 Base64 字符串塞进文本工具输出不同，Bern 会将高分辨率 PNG 截图按需缩放（`"auto"` / `"high"` 长边上限 `1568` 像素，`"low"` 上限 `768` 像素），仅在 `tool` 消息中保留精简元信息，并在紧随其后的模型请求里以 OpenAI 兼容的 `image_url` 多模态内容块临时附带画面。原始 Base64 永远不会写入 `SessionSnapshot` 持久化快照或上下文压缩摘要；若所配置的纯文本模型以 HTTP 400/415/422 拒绝 `image_url` 输入，助手会自动附带文本说明重试一次，保证对话不中断。通过 `exec_cli` 调用不带 `output` 参数的 `window.screenshot` 同样会自动提取并附带内联画面。

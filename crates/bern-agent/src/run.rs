@@ -275,6 +275,7 @@ pub struct Agent {
     policy: Arc<CliPolicy>,
     auth: Option<Arc<dyn Authorizer>>,
     search: Option<Arc<dyn SearchProvider>>,
+    screen_capture: Option<Arc<dyn ScreenCapture>>,
     provider_web_tools: ProviderWeb,
     application: ApplicationSkills,
     skills: Option<Arc<Skills>>,
@@ -308,6 +309,7 @@ impl Agent {
             policy: Arc::new(CliPolicy::allow_all()),
             auth: None,
             search: None,
+            screen_capture: None,
             provider_web_tools: ProviderWeb::Off,
             skills: None,
             automatic: false,
@@ -342,6 +344,13 @@ impl Agent {
     }
     pub fn with_web_search(mut self, provider: Arc<dyn SearchProvider>) -> Self {
         self.search = Some(provider);
+        self
+    }
+    /// Supply a custom screen-capture provider for the built-in `see_screen` tool.
+    /// Without one, `see_screen` captures via the running application's built-in
+    /// `window.screenshot` command when permitted by `CliPolicy`.
+    pub fn with_screen_capture(mut self, provider: Arc<dyn ScreenCapture>) -> Self {
+        self.screen_capture = Some(provider);
         self
     }
     /// Supply additional immutable metadata to a manually constructed agent.
@@ -502,6 +511,27 @@ impl Agent {
         }
         Ok(answer)
     }
+    pub(crate) fn can_see_screen(&self) -> bool {
+        if self.screen_capture.is_some() {
+            let call = CliCall {
+                target: "window.screenshot".into(),
+                kind: CliTargetKind::SessionCommand,
+                params: serde_json::Map::new(),
+                session: None,
+                label: self.policy.label().map(str::to_owned),
+            };
+            return self.policy.check(&call).is_ok();
+        }
+        let Ok(mut call) = self.cli.resolve(CliInput::Command {
+            target: "window.screenshot".into(),
+            params: serde_json::Map::new(),
+            session: None,
+        }) else {
+            return false;
+        };
+        call.label = self.policy.label().map(str::to_owned);
+        self.policy.check(&call).is_ok()
+    }
     fn schemas(&self, child: bool) -> Vec<Value> {
         let command = json!({"anyOf":[{"type":"string"},{"type":"object","properties":{"target":{"type":"string"},"params":{"type":"object"},"session":{"type":"string"}},"required":["target"]}]});
         let mut tools = vec![schema(
@@ -512,6 +542,24 @@ impl Agent {
         )];
         let string = json!({"type":"string"});
         tools.extend(discovery::schemas());
+        if self.can_see_screen() {
+            tools.push(schema(
+                "see_screen",
+                "Capture a screenshot of the running application window and attach it as an image so you can visually inspect what is on screen. Prefer this over raw window.screenshot base64 when you need to see the interface or media.",
+                json!({
+                    "window": {
+                        "type": "string",
+                        "description": "Optional window instance ID (from window.list). Omit to capture the active window."
+                    },
+                    "detail": {
+                        "type": "string",
+                        "enum": ["auto", "low", "high"],
+                        "description": "Visual detail level for the model (default: auto)."
+                    }
+                }),
+                &[],
+            ));
+        }
         if self.search.is_some() {
             tools.push(schema(
                 "web_search",
@@ -573,9 +621,11 @@ impl Agent {
 mod dialogue;
 mod discovery;
 mod learning;
+mod vision;
 use dialogue::Dialogue;
 pub use learning::SkillStep;
 use learning::{Intent, Step, Turn};
+pub use vision::{ScreenCapture, ScreenImage};
 pub(crate) fn schema(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
     json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":props,"required":required,"additionalProperties":false}}})
 }
@@ -669,7 +719,9 @@ impl ToolContext {
                 | CliTargetKind::Catalog
                 | CliTargetKind::Help
                 | CliTargetKind::Sessions
-        );
+        ) || (call.kind == CliTargetKind::SessionCommand
+            && call.target == "window.screenshot"
+            && !call.params.contains_key("output"));
         if self.read_only && !read_only {
             return Err(Error::new(
                 "permission_denied",
