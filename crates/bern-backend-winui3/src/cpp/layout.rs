@@ -162,7 +162,11 @@ impl Generator<'_> {
     }
 
     /// Summary of what a `Stack` subtree contains across direct children and
-    /// referenced sub-components (guarded against recursion cycles).
+    /// referenced sub-components (guarded against recursion cycles). Detached
+    /// overlays (`Modal`, `BottomSheet`, `Alert`, `ContextMenu`, `TableMenu`)
+    /// and popup/menu bodies (`PopoverButton`, `SplitButton`, `Menu`) render in
+    /// separate surfaces, so their children are not attributed to the enclosing
+    /// `Stack`.
     fn inspect_subtree(
         &self,
         node: &bern_ir::Node,
@@ -172,40 +176,99 @@ impl Generator<'_> {
         has_under_bars: &mut bool,
         has_shell: &mut bool,
     ) {
-        let mut pending = Vec::new();
-        node.walk(&mut |inner| match inner {
+        match node {
             bern_ir::Node::Element(el) => {
-                if el.kind == "Toolbar" {
-                    *has_toolbar = true;
-                    *has_controls = true;
-                } else if el.kind == "SplitView" || el.kind == "Tabs" {
-                    *has_shell = true;
+                match el.kind.as_str() {
+                    "Modal" | "BottomSheet" | "Alert" | "ContextMenu" | "TableMenu" => return,
+                    "PopoverButton" | "SplitButton" | "Menu" | "Search" => {
+                        *has_controls = true;
+                        return;
+                    }
+                    "Toolbar" => {
+                        *has_toolbar = true;
+                        *has_controls = true;
+                    }
+                    "SplitView" | "Tabs" => {
+                        *has_shell = true;
+                    }
+                    _ => {
+                        if el.kind == "Stack" && el.keyword("under_bars") == Some("true") {
+                            *has_under_bars = true;
+                        }
+                        if bern_ir::spec::component(&el.kind).is_some_and(|spec| spec.interactive) {
+                            *has_controls = true;
+                        }
+                    }
                 }
-                if el.kind == "Stack" && el.keyword("under_bars") == Some("true") {
-                    *has_under_bars = true;
-                }
-                if bern_ir::spec::component(&el.kind).is_some_and(|spec| spec.interactive) {
-                    *has_controls = true;
+                for child in el.children.iter().chain(el.skeleton.iter().flatten()) {
+                    self.inspect_subtree(
+                        child,
+                        visited,
+                        has_controls,
+                        has_toolbar,
+                        has_under_bars,
+                        has_shell,
+                    );
                 }
             }
             bern_ir::Node::Component(call) => {
-                pending.push(call.component.clone());
+                if visited.insert(call.component.clone())
+                    && let Some(component) = self
+                        .app
+                        .components
+                        .iter()
+                        .find(|c| c.name == call.component)
+                {
+                    self.inspect_subtree(
+                        &component.body,
+                        visited,
+                        has_controls,
+                        has_toolbar,
+                        has_under_bars,
+                        has_shell,
+                    );
+                }
             }
-            _ => {}
-        });
-        for name in pending {
-            if !visited.insert(name.clone()) {
-                continue;
+            bern_ir::Node::If(branch) => {
+                for child in branch
+                    .branches
+                    .iter()
+                    .flat_map(|(_, body)| body.iter())
+                    .chain(branch.otherwise.iter())
+                {
+                    self.inspect_subtree(
+                        child,
+                        visited,
+                        has_controls,
+                        has_toolbar,
+                        has_under_bars,
+                        has_shell,
+                    );
+                }
             }
-            if let Some(component) = self.app.components.iter().find(|c| c.name == name) {
-                self.inspect_subtree(
-                    &component.body,
-                    visited,
-                    has_controls,
-                    has_toolbar,
-                    has_under_bars,
-                    has_shell,
-                );
+            bern_ir::Node::IfLet(branch) => {
+                for child in branch.then.iter().chain(branch.otherwise.iter()) {
+                    self.inspect_subtree(
+                        child,
+                        visited,
+                        has_controls,
+                        has_toolbar,
+                        has_under_bars,
+                        has_shell,
+                    );
+                }
+            }
+            bern_ir::Node::Match(branch) => {
+                for child in branch.arms.iter().flat_map(|arm| arm.body.iter()) {
+                    self.inspect_subtree(
+                        child,
+                        visited,
+                        has_controls,
+                        has_toolbar,
+                        has_under_bars,
+                        has_shell,
+                    );
+                }
             }
         }
     }
@@ -216,10 +279,11 @@ impl Generator<'_> {
         let unconstrained = element.prop("width").is_none() && element.prop("height").is_none();
         // A layer under the bars with controls of its own is a page over the
         // window, as on macOS; a backdrop of pictures and fills is not. A
-        // full-window overlay page (outside any SplitView/Tabs) that carries
-        // both a Toolbar and an under-bars backdrop also covers the window.
+        // full-window overlay page (outside any SplitView/Tabs or detached
+        // overlay) that carries both a Toolbar and an under-bars backdrop also
+        // covers the window.
         let mut controls = false;
-        if under_bars || unconstrained {
+        if !self.in_shell.get() && (under_bars || unconstrained) {
             let mut visited = std::collections::HashSet::new();
             let (mut has_controls, mut has_toolbar, mut has_under_bars, mut has_shell) =
                 (false, false, false, false);
@@ -354,25 +418,28 @@ impl Generator<'_> {
                 .keyword(name)
                 .map(|transition| format!("&X_{}", ident(transition)))
         };
-        self.call(
-            out,
-            &format!(
-                "B::Modal(p, c, {}, ",
-                designated(&[
-                    ("width", self.len(element, "width")),
-                    ("height", self.len(element, "height")),
-                    (
-                        "cover",
-                        (element.keyword("cover") == Some("compact")).then(|| "true".to_string())
-                    ),
-                    ("appear", transition("appear")),
-                    ("disappear", transition("disappear")),
-                    ("appearDelay", Self::number(element, "appear_delay")),
-                    ("dismiss", self.action(element)),
-                ])
-            ),
-            &element.children,
-        )
+        self.in_shell(|| {
+            self.call(
+                out,
+                &format!(
+                    "B::Modal(p, c, {}, ",
+                    designated(&[
+                        ("width", self.len(element, "width")),
+                        ("height", self.len(element, "height")),
+                        (
+                            "cover",
+                            (element.keyword("cover") == Some("compact"))
+                                .then(|| "true".to_string())
+                        ),
+                        ("appear", transition("appear")),
+                        ("disappear", transition("disappear")),
+                        ("appearDelay", Self::number(element, "appear_delay")),
+                        ("dismiss", self.action(element)),
+                    ])
+                ),
+                &element.children,
+            )
+        })
     }
 
     /// `Shortcut`: its keys run the action while it is mounted and

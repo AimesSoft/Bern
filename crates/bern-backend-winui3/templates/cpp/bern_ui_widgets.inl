@@ -3131,7 +3131,7 @@ inline void AttachSearchResults(controls::AutoSuggestBox const& box, Ctx const& 
     auto content = MakeFlex(false, 2, xaml::Thickness{4, 4, 4, 4});
     auto rows = Parent::Of(content);
     rows.fillRows = true;
-    results(rows, ctx);
+    results(rows, ctx.WithShell());
     controls::Flyout flyout;
     auto configureListPresenter = [](xaml::Style const& look) {
         // Match AutoSuggestBox's compact dropdown list geometry instead of
@@ -5662,7 +5662,9 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
     BindLen(ctx, props.width, props.animate, [layers](double w) { layers.Width((std::max)(0.0, w)); });
     BindLen(ctx, props.height, props.animate, [layers](double w) { layers.Height((std::max)(0.0, w)); });
     std::shared_ptr<Page> overlayPage;
-    if ((props.underBars || props.covers) && ctx.win) {
+    bool const covers = props.covers && !ctx.inShell;
+    bool const windowUnderBars = props.underBars && !ctx.inShell;
+    if ((windowUnderBars || covers) && ctx.win) {
         // It fills the window both ways, so its containers give it all
         // their room.
         SetRole(layers, L"bern-layers-wh");
@@ -5674,7 +5676,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
         Reactive::OnCleanup([win] { win->underBars.Set(win->underBars.Peek() - 1); });
         static uint64_t serial = 0;
         uint64_t token = ++serial;
-        if (!props.covers && !ctx.appearance.empty()) {
+        if (!covers && !ctx.appearance.empty()) {
             win->barAppearances.emplace_back(token, ctx.appearance);
             win->barLook.Set(win->barLook.Peek() + 1);
             Reactive::OnCleanup([win, token] {
@@ -5682,7 +5684,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
                 win->barLook.Set(win->barLook.Peek() + 1);
             });
         }
-        if (props.covers) {
+        if (covers) {
             win->coverings.push_back(Win::CoveringLayer{token, ctx.appearance, winrt::make_weak(xaml::UIElement(layers))});
             win->covering.Set(win->covering.Peek() + 1);
             overlayPage = std::make_shared<Page>();
@@ -5701,6 +5703,13 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
         SetRole(layers, L"bern-layers-wh");
         layers.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
         layers.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    } else if (props.underBars) {
+        // Inside a navigation shell or detached overlay, an `under_bars`
+        // stack still fills its own container without taking over the window
+        // chrome.
+        SetRole(layers, L"bern-layers-wh");
+        layers.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+        layers.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     }
     auto childCtx = ctx;
     if (overlayPage) childCtx.page = overlayPage;
@@ -5713,7 +5722,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
         }
     }
     children(Parent::Aligned(layers, h, v), childCtx);
-    if (!props.underBars && ctx.win) {
+    if (!windowUnderBars && !ctx.inShell && ctx.win) {
         bool hasUnder = false, hasRegular = false;
         for (auto const& child : layers.Children()) {
             if (UnderBars(child)) hasUnder = true;
@@ -9732,7 +9741,7 @@ inline void BottomSheet(Parent const&, Ctx const& ctx, BottomSheetProps props, B
         pill.Background(media::SolidColorBrush(ColorOf(ctx.win, IsDark(root), Paint("text.primary"), 0.25)));
         body.Children().Append(pill);
     }
-    children(Parent::Of(body), ctx);
+    children(Parent::Of(body), ctx.WithShell());
     controls::ScrollViewer scroller;
     scroller.Content(body);
     sheet.Child(scroller);

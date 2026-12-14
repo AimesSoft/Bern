@@ -2878,6 +2878,7 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
     auto popover = std::make_shared<Popover>();
     auto inner = ctx.WithoutTooltip();
     inner.inTitleBar = false;
+    inner.inShell = true;
     inner.shadows.clear();
     inner.foreground.reset();
     if (windowTheme) inner.appearance.clear();

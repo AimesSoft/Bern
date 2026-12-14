@@ -217,6 +217,10 @@ struct Ctx {
     /// Whether controls built in this context sit in the window's title-bar
     /// strip alongside the native caption buttons.
     bool inTitleBar = false;
+    /// Whether this content sits inside a navigation shell (`SplitView` /
+    /// `Tabs`) or a detached overlay (`Modal` / `BottomSheet` / popover),
+    /// where nested `Stack` layers must not take over the window title bar.
+    bool inShell = false;
     /// Whether an enclosing `Tooltip` owns the hover tip for controls here.
     bool hasTooltip = false;
     std::optional<Field> nav;
@@ -276,6 +280,7 @@ struct Ctx {
     Ctx WithPage(std::shared_ptr<Page> header) const { auto child = *this; child.page = std::move(header); return child; }
     Ctx Toolbar() const { auto child = *this; child.toolbar = true; return child; }
     Ctx TitleBar() const { auto child = *this; child.inTitleBar = true; return child; }
+    Ctx WithShell() const { auto child = *this; child.inShell = true; return child; }
     Ctx WithTooltip() const { auto child = *this; child.hasTooltip = true; return child; }
     Ctx WithoutTooltip() const { auto child = *this; child.hasTooltip = false; return child; }
     Ctx WithNav(Field path) const { auto child = *this; child.nav = path; return child; }

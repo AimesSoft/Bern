@@ -759,6 +759,7 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
     // SwiftUI card, not at its leading edge.
     auto modalCtx = ctx;
     modalCtx.inTitleBar = false;
+    modalCtx.inShell = true;
     modalCtx.shadows.clear();
     modalCtx.foreground.reset();
     children(Parent::Aligned(content, xaml::HorizontalAlignment::Center, std::nullopt), modalCtx);
@@ -1531,7 +1532,7 @@ inline void SearchPalette(Parent const& p, Ctx const& ctx, SearchProps props, Bu
             });
             auto saved = currentPalette;
             currentPalette = state;
-            if (results) results(Parent::Aligned(list, xaml::HorizontalAlignment::Stretch, std::nullopt), ctx);
+            if (results) results(Parent::Aligned(list, xaml::HorizontalAlignment::Stretch, std::nullopt), ctx.WithShell());
             currentPalette = saved;
         });
         // The keys move among the results and choose; Escape closes.

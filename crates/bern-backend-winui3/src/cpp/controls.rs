@@ -170,11 +170,13 @@ impl Generator<'_> {
         if element.children.is_empty() {
             out.line(format!("B::{function}(p, c, {props}, nullptr);"));
         } else {
-            self.call(
-                out,
-                &format!("B::{function}(p, c, {props}, "),
-                &element.children,
-            );
+            self.in_shell(|| {
+                self.call(
+                    out,
+                    &format!("B::{function}(p, c, {props}, "),
+                    &element.children,
+                );
+            });
         }
         self.shortcut(out, element, run);
     }
@@ -761,11 +763,13 @@ impl Generator<'_> {
             ),
             ("dismiss", self.action(element)),
         ]);
-        self.call(
-            out,
-            &format!("B::BottomSheet(p, c, {props}, "),
-            &element.children,
-        );
+        self.in_shell(|| {
+            self.call(
+                out,
+                &format!("B::BottomSheet(p, c, {props}, "),
+                &element.children,
+            );
+        });
     }
 
     pub(super) fn refreshable(&self, out: &mut Out, element: &Element) {
@@ -812,11 +816,13 @@ impl Generator<'_> {
         fields.push(("iconSize", Self::number(element, "font_size")));
         fields.push(("shape", self.shape(element)));
         fields.push(("placement", Self::keyword(element, "placement")));
-        self.call(
-            out,
-            &format!("B::PopoverButton(p, c, {}, ", designated(&fields)),
-            &element.children,
-        );
+        self.in_shell(|| {
+            self.call(
+                out,
+                &format!("B::PopoverButton(p, c, {}, ", designated(&fields)),
+                &element.children,
+            );
+        });
         self.shortcut(out, element, "activate");
     }
 
@@ -831,11 +837,13 @@ impl Generator<'_> {
             ("more", self.text_prop(element, "more_label")),
             ("shape", self.shape(element)),
         ]);
-        self.call(
-            out,
-            &format!("B::SplitButton(p, c, {}, ", designated(&fields)),
-            &element.children,
-        );
+        self.in_shell(|| {
+            self.call(
+                out,
+                &format!("B::SplitButton(p, c, {}, ", designated(&fields)),
+                &element.children,
+            );
+        });
         self.shortcut(out, element, "activate");
     }
 
