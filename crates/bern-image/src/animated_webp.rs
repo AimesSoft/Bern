@@ -231,7 +231,7 @@ fn convert_and_resize_frame(
     if sw == dw && sh == dh {
         let mut out = Vec::with_capacity(dw * dh * 4);
         if has_alpha {
-            for p in raw.chunks_exact(4) {
+            for p in raw.as_chunks::<4>().0 {
                 let a = p[3];
                 let a16 = u16::from(a);
                 let pr = premultiply(p[0], a16);
@@ -240,7 +240,7 @@ fn convert_and_resize_frame(
                 out.extend_from_slice(&pack_pixel(pr, pg, pb, a, format));
             }
         } else {
-            for p in raw.chunks_exact(3) {
+            for p in raw.as_chunks::<3>().0 {
                 out.extend_from_slice(&pack_pixel(p[0], p[1], p[2], 255, format));
             }
         }
@@ -251,7 +251,7 @@ fn convert_and_resize_frame(
     // transparent edges.
     let mut premul = Vec::with_capacity(sw * sh * 4);
     if has_alpha {
-        for p in raw.chunks_exact(4) {
+        for p in raw.as_chunks::<4>().0 {
             let a = p[3];
             let a16 = u16::from(a);
             premul.extend_from_slice(&[
@@ -262,7 +262,7 @@ fn convert_and_resize_frame(
             ]);
         }
     } else {
-        for p in raw.chunks_exact(3) {
+        for p in raw.as_chunks::<3>().0 {
             premul.extend_from_slice(&[p[0], p[1], p[2], 255]);
         }
     }
