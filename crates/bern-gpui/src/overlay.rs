@@ -26,7 +26,7 @@ thread_local! {
     /// Where each popover's and menu's button was laid out, in its window.
     static OPENERS: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
     /// Enclosing popover targets while rendering nested popover content.
-    static POPOVER_STACK: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    static POPOVER_STACK: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Open popover targets mapped to their enclosing ancestor popover targets.
     static OPEN_ANCESTORS: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
 }

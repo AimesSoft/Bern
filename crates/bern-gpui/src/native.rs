@@ -407,6 +407,7 @@ pub(crate) struct Lights {
 }
 
 /// Start a native window drag for the current primary mouse-down event.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn start_window_drag(window: &gpui::Window) {
     #[cfg(target_os = "macos")]
     mac::start_window_drag(window);
