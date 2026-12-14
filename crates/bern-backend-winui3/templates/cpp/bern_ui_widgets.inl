@@ -5985,7 +5985,214 @@ inline void SetPresentedPicture(controls::Grid const& frame, bool presented) {
     else frame.Resources().Remove(key);
 }
 
+struct AnimatedWebpBuffer {
+    BernAnimatedPicture raw{};
+    bool valid = false;
+
+    AnimatedWebpBuffer() = default;
+    AnimatedWebpBuffer(AnimatedWebpBuffer const&) = delete;
+    AnimatedWebpBuffer& operator=(AnimatedWebpBuffer const&) = delete;
+    AnimatedWebpBuffer(AnimatedWebpBuffer&& other) noexcept : raw(other.raw), valid(other.valid) {
+        other.raw = {};
+        other.valid = false;
+    }
+    AnimatedWebpBuffer& operator=(AnimatedWebpBuffer&& other) noexcept {
+        if (this != &other) {
+            Reset();
+            raw = other.raw;
+            valid = other.valid;
+            other.raw = {};
+            other.valid = false;
+        }
+        return *this;
+    }
+    ~AnimatedWebpBuffer() { Reset(); }
+
+    void Reset() {
+        if (valid) {
+            bern_animated_webp_free(raw);
+            raw = {};
+            valid = false;
+        }
+    }
+};
+
+/// Upper bound in physical pixels on the longer side for animated WebP
+/// decoding (0 lets the decoder keep the native size within its memory budget).
+inline uint32_t AnimatedWebpMaxSide(PictureProps const& props) {
+    double side = 0.0;
+    if (props.width && *props.width > 0.0) side = (std::max)(side, *props.width);
+    if (props.height && *props.height > 0.0) side = (std::max)(side, *props.height);
+    if (props.decodeMax && *props.decodeMax > 0.0) {
+        side = side > 0.0 ? (std::min)(side, *props.decodeMax) : *props.decodeMax;
+    }
+    if (side <= 0.0) return 0;
+    double scale = props.scale > 0.0 ? props.scale : 1.0;
+    double pixels = std::ceil(side * scale * 2.0);
+    if (pixels < 1.0) return 0;
+    if (pixels > 16384.0) return 16384;
+    return static_cast<uint32_t>(pixels);
+}
+
+struct AnimatedWebpPlayer : std::enable_shared_from_this<AnimatedWebpPlayer> {
+    std::shared_ptr<AnimatedWebpBuffer> data;
+    media::Imaging::WriteableBitmap bitmap{nullptr};
+    dispatching::DispatcherQueueTimer timer{nullptr};
+    winrt::event_token tickToken{};
+    winrt::event_token unloadedToken{};
+    winrt::event_token loadedToken{};
+    winrt::weak_ref<controls::Grid> weakFrame;
+    std::shared_ptr<Scope> owner;
+    std::shared_ptr<Cell<double>> saturation;
+    uint32_t frameIndex = 0;
+    bool paused = false;
+    bool stopped = false;
+
+    bool WriteFrame(uint32_t index) {
+        if (stopped || !data || !data->valid || !bitmap) return false;
+        auto const& raw = data->raw;
+        if (raw.frame_count == 0 || index >= raw.frame_count || !raw.pixels) return false;
+        size_t const frameBytes = static_cast<size_t>(raw.width) * static_cast<size_t>(raw.height) * 4;
+        size_t const offset = static_cast<size_t>(index) * frameBytes;
+        if (frameBytes == 0 || offset > raw.pixels_len || raw.pixels_len - offset < frameBytes) return false;
+        auto buf = bitmap.PixelBuffer();
+        uint8_t* dst = buf.data();
+        if (!dst || buf.Length() < frameBytes) return false;
+        uint8_t const* src = raw.pixels + offset;
+        if (saturation) {
+            ApplySaturation(src, dst, frameBytes, saturation->Get());
+        } else {
+            std::memcpy(dst, src, frameBytes);
+        }
+        bitmap.Invalidate();
+        return true;
+    }
+
+    void ScheduleNext() {
+        if (stopped || paused || Reduced() || !data || !data->valid || data->raw.frame_count < 2) return;
+        dispatching::DispatcherQueue queue{nullptr};
+#if BERN_WINUI
+        if (auto f = weakFrame.get()) queue = f.DispatcherQueue();
+#endif
+        if (!queue) queue = dispatching::DispatcherQueue::GetForCurrentThread();
+        if (!queue) return;
+        if (!timer) {
+            timer = queue.CreateTimer();
+            timer.IsRepeating(false);
+            std::weak_ptr<AnimatedWebpPlayer> weak = shared_from_this();
+            tickToken = timer.Tick([weak](auto&&, auto&&) {
+                if (auto self = weak.lock()) self->OnTick();
+            });
+        }
+        uint32_t delayMs = 100;
+        if (data->raw.delays_ms && frameIndex < data->raw.delays_len) {
+            uint32_t d = data->raw.delays_ms[frameIndex];
+            delayMs = d < 11 ? 100 : d;
+        }
+        timer.Interval(std::chrono::milliseconds(delayMs));
+        timer.Start();
+    }
+
+    void OnTick() {
+        if (stopped || paused) return;
+        auto frame = weakFrame.get();
+        if (!frame || (owner && owner->disposed)) {
+            Stop(true);
+            return;
+        }
+        if (Reduced() || !data || !data->valid || data->raw.frame_count < 2) {
+            if (timer) timer.Stop();
+            return;
+        }
+        frameIndex = (frameIndex + 1) % data->raw.frame_count;
+        if (!WriteFrame(frameIndex)) {
+            Stop(true);
+            return;
+        }
+        ScheduleNext();
+    }
+
+    void Pause() {
+        paused = true;
+        if (timer) timer.Stop();
+    }
+
+    void Resume() {
+        if (stopped || !paused) return;
+        paused = false;
+        if (owner && owner->disposed) {
+            Stop(true);
+            return;
+        }
+        ScheduleNext();
+    }
+
+    void Stop(bool removeResource = true);
+};
+
+struct AnimatedWebpHolder : winrt::implements<AnimatedWebpHolder, IInspectable> {
+    std::shared_ptr<AnimatedWebpPlayer> player;
+    ~AnimatedWebpHolder() {
+        if (player) player->Stop(false);
+    }
+};
+
+inline void AnimatedWebpPlayer::Stop(bool removeResource) {
+    if (stopped) return;
+    stopped = true;
+    if (timer) {
+        timer.Stop();
+        if (tickToken.value) {
+            timer.Tick(tickToken);
+            tickToken = {};
+        }
+        timer = nullptr;
+    }
+    auto frame = weakFrame.get();
+    if (frame) {
+        if (unloadedToken.value) {
+            frame.Unloaded(unloadedToken);
+            unloadedToken = {};
+        }
+        if (loadedToken.value) {
+            frame.Loaded(loadedToken);
+            loadedToken = {};
+        }
+        if (removeResource) {
+            auto key = winrt::box_value(L"bern.animated_webp");
+            auto resources = frame.Resources();
+            if (resources.HasKey(key)) {
+                if (auto holder = winrt::get_self<AnimatedWebpHolder>(resources.Lookup(key));
+                    holder && holder->player.get() == this) {
+                    holder->player.reset();
+                    resources.Remove(key);
+                }
+            }
+        }
+    } else {
+        unloadedToken = {};
+        loadedToken = {};
+    }
+    data.reset();
+    bitmap = nullptr;
+}
+
+inline void StopAnimatedWebp(controls::Grid const& frame) {
+    if (!frame) return;
+    auto key = winrt::box_value(L"bern.animated_webp");
+    auto resources = frame.Resources();
+    if (resources.HasKey(key)) {
+        std::shared_ptr<AnimatedWebpPlayer> player;
+        if (auto holder = winrt::get_self<AnimatedWebpHolder>(resources.Lookup(key)); holder && holder->player) {
+            player = std::move(holder->player);
+        }
+        resources.Remove(key);
+        if (player) player->Stop(false);
+    }
+}
+
 inline void ClearPictureFrame(controls::Grid const& frame) {
+    StopAnimatedWebp(frame);
     SetPresentedPicture(frame, false);
     DisposePlaceholder(frame);
     frame.Children().Clear();
@@ -5993,7 +6200,8 @@ inline void ClearPictureFrame(controls::Grid const& frame) {
 
 /// Atomically swap `frame`'s content once the replacement element is ready so
 /// switching sources never flashes an empty frame in between.
-inline void ReplaceFrame(controls::Grid const& frame, xaml::UIElement const& next, bool fadeIn = false) {
+inline void ReplaceFrame(controls::Grid const& frame, xaml::UIElement const& next, bool fadeIn = false, bool keepAnimatedWebp = false) {
+    if (!keepAnimatedWebp) StopAnimatedWebp(frame);
     DisposePlaceholder(frame);
     frame.Children().Clear();
     frame.Children().Append(next);
@@ -6028,7 +6236,8 @@ inline controls::Image MakeSdrImage(PictureProps const& props, TextFn const& nam
 
 /// Update an already-presented `controls::Image` source in place when no
 /// fade-in is requested, avoiding tearing down and reattaching the XAML element.
-inline void PresentImageSource(controls::Grid const& frame, media::ImageSource const& source, PictureProps const& props, TextFn const& name) {
+inline void PresentImageSource(controls::Grid const& frame, media::ImageSource const& source, PictureProps const& props, TextFn const& name, bool keepAnimatedWebp = false) {
+    if (!keepAnimatedWebp) StopAnimatedWebp(frame);
     if (!props.fadeIn && HasPresentedPicture(frame) && frame.Children().Size() == 1) {
         if (auto existing = frame.Children().GetAt(0).try_as<controls::Image>()) {
             DisposePlaceholder(frame);
@@ -6040,7 +6249,7 @@ inline void PresentImageSource(controls::Grid const& frame, media::ImageSource c
     }
     auto image = MakeSdrImage(props, name);
     image.Source(source);
-    ReplaceFrame(frame, image, props.fadeIn);
+    ReplaceFrame(frame, image, props.fadeIn, keepAnimatedWebp);
 }
 
 inline PictureProps DecodePropsFor(PictureProps const& props) {
@@ -6291,6 +6500,94 @@ inline winrt::fire_and_forget DecodePicture(winrt::weak_ref<controls::Grid> weak
     PresentSoftwareBitmap(std::move(weakFrame), std::move(pixels), std::move(name), std::move(props), std::move(label), std::move(owner));
 }
 
+/// Present a decoded animated WebP in `frame` using a `WriteableBitmap` driven
+/// by a one-shot `DispatcherQueueTimer`.
+inline bool PresentAnimatedWebp(controls::Grid const& frame, std::shared_ptr<AnimatedWebpBuffer> decoded,
+    PictureProps const& props, TextFn const& label, std::shared_ptr<Scope> owner) {
+    if (!frame || !decoded || !decoded->valid) return false;
+    auto const& raw = decoded->raw;
+    if (raw.width == 0 || raw.height == 0 || raw.width > 16384 || raw.height > 16384 || raw.frame_count < 2) {
+        return false;
+    }
+    StopAnimatedWebp(frame);
+    auto player = std::make_shared<AnimatedWebpPlayer>();
+    player->data = std::move(decoded);
+    player->weakFrame = winrt::make_weak(frame);
+    player->owner = std::move(owner);
+    player->saturation = props.saturation;
+    try {
+        player->bitmap = media::Imaging::WriteableBitmap(
+            static_cast<int32_t>(raw.width),
+            static_cast<int32_t>(raw.height));
+        if (!player->WriteFrame(0)) {
+            player->Stop(false);
+            return false;
+        }
+    } catch (winrt::hresult_error const&) {
+        player->Stop(false);
+        return false;
+    }
+
+    auto holder = winrt::make_self<AnimatedWebpHolder>();
+    holder->player = player;
+    frame.Resources().Insert(winrt::box_value(L"bern.animated_webp"), holder.as<IInspectable>());
+
+    std::weak_ptr<AnimatedWebpPlayer> weak = player;
+    player->unloadedToken = frame.Unloaded([weak](auto&&, auto&&) {
+        if (auto self = weak.lock()) self->Pause();
+    });
+    player->loadedToken = frame.Loaded([weak](auto&&, auto&&) {
+        if (auto self = weak.lock()) self->Resume();
+    });
+    if (player->owner) {
+        player->owner->OnDispose([weak] {
+            if (auto self = weak.lock()) self->Stop(true);
+        });
+    }
+    if (props.saturation) {
+        auto sat = props.saturation;
+        auto bind = [weak, sat] {
+            Reactive::Run([weak, sat] {
+                sat->Get();
+                if (auto self = weak.lock()) self->WriteFrame(self->frameIndex);
+            });
+        };
+        if (player->owner) player->owner->Run(bind);
+        else bind();
+    }
+
+    PresentImageSource(frame, player->bitmap, props, label, true);
+    player->ScheduleNext();
+    return true;
+}
+
+/// Decode an animated WebP away from the UI thread, then present it in `frame`.
+/// Falls back to the standard SDR image path if decoding fails or has < 2 frames.
+inline winrt::fire_and_forget DecodeAnimatedWebp(winrt::weak_ref<controls::Grid> weakFrame, std::shared_ptr<std::vector<uint8_t>> bytes, std::string name,
+    PictureProps props, PictureProps shown, TextFn label, std::shared_ptr<Scope> owner = nullptr) {
+    winrt::apartment_context ui;
+    uint32_t maxSide = AnimatedWebpMaxSide(shown);
+    co_await winrt::resume_background();
+    auto decoded = std::make_shared<AnimatedWebpBuffer>();
+    if (bern_animated_webp_decode(bytes->data(), bytes->size(), maxSide, &decoded->raw)) {
+        decoded->valid = true;
+    }
+    co_await ui;
+    auto frame = weakFrame.get();
+    if (!frame || (owner && owner->disposed)) co_return;
+    if (!decoded->valid) {
+        if (props.fixed || props.decodeMax || props.saturation || props.blur >= 4.0) {
+            DecodePicture(std::move(weakFrame), std::move(bytes), std::move(name), std::move(props), std::move(shown), std::move(label), std::move(owner));
+        } else {
+            LoadPicture(std::move(weakFrame), std::move(bytes), std::move(name), std::move(props), std::move(label), std::move(owner));
+        }
+        co_return;
+    }
+    if (!PresentAnimatedWebp(frame, std::move(decoded), props, label, std::move(owner))) {
+        ClearPictureFrame(frame);
+    }
+}
+
 /// Show an SDR picture in `frame`, keeping any previous picture visible until
 /// the decoded bitmap is ready.
 inline void ShowSdr(controls::Grid const& frame, PictureProps const& props, std::shared_ptr<std::vector<uint8_t>> bytes, TextFn const& name,
@@ -6301,6 +6598,11 @@ inline void ShowSdr(controls::Grid const& frame, PictureProps const& props, std:
         return;
     }
     if (!owner) owner = LaterScope();
+    bool const animatedWebp = props.blur < 4.0 && bern_animated_webp_is(bytes->data(), bytes->size());
+    if (animatedWebp) {
+        DecodeAnimatedWebp(winrt::make_weak(frame), std::move(bytes), props.source, props, DecodePropsFor(props), name, std::move(owner));
+        return;
+    }
     bool const animatedGif = !props.saturation && props.blur < 4.0 && IsAnimatedGif(*bytes);
     if (!animatedGif && (props.fixed || props.decodeMax || props.saturation || props.blur >= 4.0)) {
         DecodePicture(winrt::make_weak(frame), std::move(bytes), props.source, props, DecodePropsFor(props), name, std::move(owner));
@@ -6597,6 +6899,7 @@ struct View : std::enable_shared_from_this<View> {
         HRESULT presented = SUCCEEDED(drawn) ? chain->Present(1, 0) : drawn;
         rendered = SUCCEEDED(presented);
         if (rendered && frame) {
+            StopAnimatedWebp(frame);
             DisposePlaceholder(frame);
             for (uint32_t i = frame.Children().Size(); i-- > 0;) {
                 if (frame.Children().GetAt(i) != panel) frame.Children().RemoveAt(i);
@@ -6966,6 +7269,7 @@ inline std::shared_ptr<Scope> LaterScope() {
 }
 
 inline void MountPlaceholder(controls::Grid const& frame, Ctx const& ctx, Build const& placeholder, bool covers) {
+    StopAnimatedWebp(frame);
     SetPresentedPicture(frame, false);
     DisposePlaceholder(frame);
     frame.Children().Clear();
@@ -7012,7 +7316,17 @@ inline winrt::fire_and_forget ShowLater(winrt::weak_ref<controls::Grid> weak, Ct
     auto bytes = std::make_shared<std::vector<uint8_t>>(read());
     uint32_t kind = bytes->empty() ? 0 : bern_picture_kind(bytes->data(), bytes->size());
     bool animatedGif = !picture.saturation && picture.blur < 4.0 && !bytes->empty() && IsAnimatedGif(*bytes);
-    bool decodeHere = !animatedGif && (kind == 0 || picture.blur >= 4.0) && !bytes->empty() && (picture.fixed || picture.decodeMax || picture.saturation || picture.blur >= 4.0);
+    bool animatedWebp = picture.blur < 4.0 && !bytes->empty() && bern_animated_webp_is(bytes->data(), bytes->size());
+    std::shared_ptr<AnimatedWebpBuffer> webp;
+    if (animatedWebp) {
+        auto decoded = std::make_shared<AnimatedWebpBuffer>();
+        uint32_t maxSide = AnimatedWebpMaxSide(DecodePropsFor(picture));
+        if (bern_animated_webp_decode(bytes->data(), bytes->size(), maxSide, &decoded->raw)) {
+            decoded->valid = true;
+            webp = std::move(decoded);
+        }
+    }
+    bool decodeHere = !animatedGif && !webp && (kind == 0 || picture.blur >= 4.0) && !bytes->empty() && (picture.fixed || picture.decodeMax || picture.saturation || picture.blur >= 4.0);
     imaging::SoftwareBitmap pixels{nullptr};
     std::string decodeFailed;
     if (decodeHere) {
@@ -7030,6 +7344,13 @@ inline winrt::fire_and_forget ShowLater(winrt::weak_ref<controls::Grid> weak, Ct
         Report("image " + label + ": the picture cannot be read");
         if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
         else ClearPictureFrame(frame);
+        co_return;
+    }
+    if (webp) {
+        if (!PresentAnimatedWebp(frame, std::move(webp), picture, name, owner)) {
+            if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
+            else ClearPictureFrame(frame);
+        }
         co_return;
     }
     if (decodeHere) {

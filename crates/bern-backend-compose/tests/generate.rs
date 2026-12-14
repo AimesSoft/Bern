@@ -4046,3 +4046,22 @@ pub fn app(
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn runtime_templates_support_animated_webp() {
+    let features = include_str!("../templates/BernFeatures.kt");
+    for symbol in [
+        "private fun isGifHeader(bytes: ByteArray, length: Int = bytes.size): Boolean",
+        "private fun isAnimatedWebpHeader(bytes: ByteArray, length: Int = bytes.size): Boolean",
+        "private fun isAnimatedHeader(bytes: ByteArray, length: Int = bytes.size): Boolean",
+        "private fun isLocalAnimated(context: Context, uri: Uri, scheme: String): Boolean",
+        "isAnimatedHeader(bytes)",
+        "isLocalAnimated(context, uri, scheme)",
+        "AnimatedImageDrawable",
+    ] {
+        assert!(
+            features.contains(symbol),
+            "BernFeatures.kt missing `{symbol}`"
+        );
+    }
+}

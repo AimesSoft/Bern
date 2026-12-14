@@ -3293,6 +3293,20 @@ impl DecodeBox {
         })
     }
 
+    fn max_side(self) -> Option<i32> {
+        let side = match (self.width, self.height) {
+            (Some(w), Some(h)) => w.max(h),
+            (Some(w), None) => w,
+            (None, Some(h)) => h,
+            (None, None) => return None,
+        };
+        if side.is_finite() && side >= 1.0 {
+            Some(side.ceil().min(f64::from(i32::MAX)) as i32)
+        } else {
+            None
+        }
+    }
+
     fn key(self) -> (u32, u32, bool) {
         let side = |pixels: Option<f64>| pixels.map_or(0, |pixels| pixels as u32);
         (side(self.width), side(self.height), self.cover)
@@ -3712,6 +3726,44 @@ fn decode_animated_gif_frames(
     (frames.len() > 1).then_some(frames)
 }
 
+/// Decodes a multi-frame WebP into premultiplied RGBA textures with per-frame
+/// delays in milliseconds. Returns `None` for single-frame or non-WebP data.
+fn decode_animated_webp_frames(
+    bytes: &[u8],
+    max_pixels: Option<i32>,
+) -> Option<Vec<(gtk::gdk::Texture, u32)>> {
+    let max_side = max_pixels
+        .and_then(|p| u32::try_from(p).ok())
+        .filter(|&p| p > 0);
+    let animated = bern_image::decode_animated_webp(
+        bytes,
+        max_side,
+        MAX_ANIMATED_FRAMES,
+        MAX_ANIMATED_BYTES,
+        bern_image::PixelFormat::RgbaPremul,
+    )?;
+    let width = i32::try_from(animated.width).ok()?;
+    let height = i32::try_from(animated.height).ok()?;
+    let stride = (animated.width as usize).checked_mul(4)?;
+    let expected_len = stride.checked_mul(animated.height as usize)?;
+    let mut frames = Vec::with_capacity(animated.frames.len());
+    for frame in animated.frames {
+        if frame.pixels.len() != expected_len {
+            return None;
+        }
+        let texture: gtk::gdk::Texture = gtk::gdk::MemoryTexture::new(
+            width,
+            height,
+            gtk::gdk::MemoryFormat::R8g8b8a8Premultiplied,
+            &glib::Bytes::from_owned(frame.pixels),
+            stride,
+        )
+        .upcast();
+        frames.push((texture, frame.delay_ms));
+    }
+    (frames.len() > 1).then_some(frames)
+}
+
 mod animated_paintable {
     use gtk::gdk;
     use gtk::gdk::subclass::prelude::*;
@@ -3845,29 +3897,45 @@ impl AnimatedPaintable {
     }
 }
 
-/// Reads a declared multi-frame GIF file into an `AnimatedPaintable`.
-/// Returns `None` immediately for non-GIF or single-frame files.
+/// Reads a declared multi-frame GIF or animated WebP file into an
+/// `AnimatedPaintable`. Returns `None` immediately for static or unsupported
+/// files.
 pub(crate) fn read_animated_gif_file(
     path: &std::path::Path,
     pixels: Option<i32>,
 ) -> Option<gtk::gdk::Paintable> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).ok()?;
-    let mut magic = [0u8; 6];
-    file.read_exact(&mut magic).ok()?;
-    if &magic != b"GIF87a" && &magic != b"GIF89a" {
+    let mut header = [0u8; 32];
+    let mut read = 0usize;
+    while read < header.len() {
+        match file.read(&mut header[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    let prefix = &header[..read];
+    let is_gif = prefix.len() >= 6 && (&prefix[..6] == b"GIF87a" || &prefix[..6] == b"GIF89a");
+    let is_webp = bern_image::is_animated_webp(prefix);
+    if !is_gif && !is_webp {
         return None;
     }
     let data = std::fs::read(path).ok()?;
-    if count_gif_frames(&data) <= 1 {
-        return None;
-    }
-    let wanted = DecodeBox {
-        width: pixels.map(f64::from),
-        height: pixels.map(f64::from),
-        cover: false,
+    let frames = if is_gif {
+        if count_gif_frames(&data) <= 1 {
+            return None;
+        }
+        let wanted = DecodeBox {
+            width: pixels.map(f64::from),
+            height: pixels.map(f64::from),
+            cover: false,
+        };
+        decode_animated_gif_frames(&glib::Bytes::from_owned(data), wanted)?
+    } else {
+        decode_animated_webp_frames(&data, pixels)?
     };
-    let frames = decode_animated_gif_frames(&glib::Bytes::from_owned(data), wanted)?;
     Some(AnimatedPaintable::new(frames).upcast())
 }
 
@@ -3889,10 +3957,15 @@ async fn load_paintable(
     }
     let decoded = crate::pictures::picture_with_priority(url, priority, async |bytes| {
         gio::spawn_blocking(move || {
-            if blur < 0.2
-                && let Some(frames) = decode_animated_gif_frames(&bytes, wanted)
-            {
-                return Some(DecodedPicture::Animated(frames));
+            if blur < 0.2 {
+                if let Some(frames) = decode_animated_gif_frames(&bytes, wanted) {
+                    return Some(DecodedPicture::Animated(frames));
+                }
+                if let Some(frames) =
+                    decode_animated_webp_frames(bytes.as_ref(), wanted.max_side())
+                {
+                    return Some(DecodedPicture::Animated(frames));
+                }
             }
             decode_texture(&bytes, wanted, blur, display).map(DecodedPicture::Static)
         })

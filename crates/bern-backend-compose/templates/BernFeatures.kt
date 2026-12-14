@@ -1921,26 +1921,83 @@ object BernPictures {
         return picture
     }
 
-    private fun isGifHeader(bytes: ByteArray): Boolean =
-        bytes.size >= 6 &&
+    private fun isGifHeader(bytes: ByteArray, length: Int = bytes.size): Boolean {
+        val limit = minOf(length, bytes.size)
+        return limit >= 6 &&
             bytes[0] == 'G'.code.toByte() &&
             bytes[1] == 'I'.code.toByte() &&
             bytes[2] == 'F'.code.toByte() &&
             bytes[3] == '8'.code.toByte() &&
             (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
             bytes[5] == 'a'.code.toByte()
+    }
 
-    private fun isLocalGif(context: Context, uri: Uri, scheme: String): Boolean {
-        val header = ByteArray(6)
+    private fun isAnimatedWebpHeader(bytes: ByteArray, length: Int = bytes.size): Boolean {
+        val limit = minOf(length, bytes.size)
+        if (limit < 12) return false
+        if (bytes[0] != 'R'.code.toByte() ||
+            bytes[1] != 'I'.code.toByte() ||
+            bytes[2] != 'F'.code.toByte() ||
+            bytes[3] != 'F'.code.toByte() ||
+            bytes[8] != 'W'.code.toByte() ||
+            bytes[9] != 'E'.code.toByte() ||
+            bytes[10] != 'B'.code.toByte() ||
+            bytes[11] != 'P'.code.toByte()
+        ) {
+            return false
+        }
+        val scanLimit = minOf(limit, 4096)
+        var offset = 12
+        while (offset + 8 <= scanLimit) {
+            val b0 = bytes[offset]
+            val b1 = bytes[offset + 1]
+            val b2 = bytes[offset + 2]
+            val b3 = bytes[offset + 3]
+            val chunkSize = (bytes[offset + 4].toLong() and 0xFFL) or
+                ((bytes[offset + 5].toLong() and 0xFFL) shl 8) or
+                ((bytes[offset + 6].toLong() and 0xFFL) shl 16) or
+                ((bytes[offset + 7].toLong() and 0xFFL) shl 24)
+            if (b0 == 'V'.code.toByte() && b1 == 'P'.code.toByte() && b2 == '8'.code.toByte() && b3 == 'X'.code.toByte()) {
+                return chunkSize >= 10L && offset + 8 < limit && (bytes[offset + 8].toInt() and 0x02) != 0
+            }
+            if (b0 == 'A'.code.toByte() && b1 == 'N'.code.toByte() && b2 == 'I'.code.toByte() && b3 == 'M'.code.toByte()) {
+                return true
+            }
+            if (b0 == 'V'.code.toByte() && b1 == 'P'.code.toByte() && b2 == '8'.code.toByte() &&
+                (b3 == ' '.code.toByte() || b3 == 'L'.code.toByte())
+            ) {
+                return false
+            }
+            val paddedSize = chunkSize + (chunkSize and 1L)
+            val next = offset.toLong() + 8L + paddedSize
+            if (next <= offset.toLong() || next > scanLimit.toLong()) return false
+            offset = next.toInt()
+        }
+        return false
+    }
+
+    private fun isAnimatedHeader(bytes: ByteArray, length: Int = bytes.size): Boolean =
+        isGifHeader(bytes, length) || isAnimatedWebpHeader(bytes, length)
+
+    private fun isLocalAnimated(context: Context, uri: Uri, scheme: String): Boolean {
+        val header = ByteArray(32)
         val read = runCatching {
             val stream = if (scheme == "file") {
                 uri.path?.let { java.io.FileInputStream(it) }
             } else {
                 context.contentResolver.openInputStream(uri)
             }
-            stream?.use { it.read(header) } ?: 0
+            stream?.use { input ->
+                var total = 0
+                while (total < header.size) {
+                    val n = input.read(header, total, header.size - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                total
+            } ?: 0
         }.getOrDefault(0)
-        return read == 6 && isGifHeader(header)
+        return read >= 6 && isAnimatedHeader(header, read)
     }
 
     @androidx.annotation.RequiresApi(28)
@@ -2014,7 +2071,7 @@ object BernPictures {
         blur: Float = 0f,
         allowAnimated: Boolean = true,
     ): Picture? {
-        if (allowAnimated && blur <= 0f && Build.VERSION.SDK_INT >= 28 && isGifHeader(bytes)) {
+        if (allowAnimated && blur <= 0f && Build.VERSION.SDK_INT >= 28 && isAnimatedHeader(bytes)) {
             decodeAnimatedGifBytesApi28(url, bytes, wide, tall, twice)?.let { return it }
         }
         return decodeWith(url, wide, tall, keep, twice, blur) { options ->
@@ -2034,7 +2091,7 @@ object BernPictures {
         blur: Float = 0f,
         allowAnimated: Boolean = true,
     ): Picture? {
-        if (allowAnimated && blur <= 0f && Build.VERSION.SDK_INT >= 28 && isLocalGif(context, uri, scheme)) {
+        if (allowAnimated && blur <= 0f && Build.VERSION.SDK_INT >= 28 && isLocalAnimated(context, uri, scheme)) {
             decodeAnimatedGifLocalApi28(context, uri, url, scheme, wide, tall, twice)?.let { return it }
         }
         return decodeWith(url, wide, tall, keep, twice, blur) { options ->

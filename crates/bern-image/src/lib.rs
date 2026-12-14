@@ -10,10 +10,15 @@
 //! target gives it to GTK 4.16 or later with a linear BT.2020 color state,
 //! and to older GTK as [`HdrPicture::to_sdr`].
 
+mod animated_webp;
 mod color;
 mod gainmap;
 mod png_hdr;
 
+pub use animated_webp::{
+    AnimatedFrame, AnimatedPicture, DEFAULT_MAX_ANIMATED_BYTES, DEFAULT_MAX_ANIMATED_FRAMES,
+    MAX_DECODE_MEMORY_BYTES, PixelFormat, decode_animated_webp, is_animated_webp,
+};
 pub use color::Primaries;
 
 /// How a picture carries HDR.

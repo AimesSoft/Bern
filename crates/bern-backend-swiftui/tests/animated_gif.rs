@@ -1,9 +1,30 @@
-//! Multi-frame GIF decoding and playback in `BernImage`:
-//! - A 2-frame GIF decodes into `frames?.count == 2` with per-frame delays
+//! Multi-frame GIF and WebP decoding and playback in `BernImage`:
+//! - A 2-frame GIF or WebP decodes into `frames?.count == 2` with per-frame delays
 //!   (and delays `< 0.011s` clamped to `0.1s` per browser convention).
-//! - A 1-frame PNG or 1-frame GIF keeps `frames == nil` on the static path.
-//! - `BernImage` advances through animated GIF frames on screen, while `blur >= 4`
+//! - A 1-frame PNG, 1-frame GIF, or 1-frame WebP keeps `frames == nil` on the static path.
+//! - `BernImage` advances through animated GIF and WebP frames on screen, while `blur >= 4`
 //!   stays on the static blurred first frame.
+
+#[test]
+fn runtime_template_supports_animated_gif_and_webp() {
+    let runtime = include_str!("../templates/BernRuntime.swift");
+    for symbol in [
+        "com.compuserve.gif",
+        "org.webmproject.webp",
+        "kCGImagePropertyGIFDictionary",
+        "kCGImagePropertyGIFUnclampedDelayTime",
+        "kCGImagePropertyGIFDelayTime",
+        "kCGImagePropertyWebPDictionary",
+        "kCGImagePropertyWebPUnclampedDelayTime",
+        "kCGImagePropertyWebPDelayTime",
+    ] {
+        assert!(
+            runtime.contains(symbol),
+            "BernRuntime.swift missing `{symbol}`"
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn animated_gif_decodes_frames_and_advances_in_bern_image() {
@@ -139,6 +160,113 @@ func makeGIF(frames: [(r: UInt8, g: UInt8, b: UInt8, delay: Double)], size: Int 
     return data as Data
 }
 
+struct WebPBitWriter {
+    var bytes: [UInt8] = []
+    var cur: UInt64 = 0
+    var bitCount: Int = 0
+
+    mutating func write(_ value: UInt64, bits: Int) {
+        cur |= (value & ((1 << bits) - 1)) << bitCount
+        bitCount += bits
+        while bitCount >= 8 {
+            bytes.append(UInt8(cur & 0xFF))
+            cur >>= 8
+            bitCount -= 8
+        }
+    }
+
+    mutating func finish() -> [UInt8] {
+        if bitCount > 0 {
+            bytes.append(UInt8(cur & 0xFF))
+            cur = 0
+            bitCount = 0
+        }
+        return bytes
+    }
+}
+
+func makeVP8LPayload(r: UInt8, g: UInt8, b: UInt8, size: Int) -> [UInt8] {
+    var w = WebPBitWriter()
+    w.write(0, bits: 1) // no transforms
+    w.write(0, bits: 1) // no color cache
+    w.write(0, bits: 1) // no meta prefix codes
+    for sym in [g, r, b, 255, 0] {
+        w.write(1, bits: 1) // simple code
+        w.write(0, bits: 1) // 1 symbol
+        w.write(1, bits: 1) // 8-bit symbol
+        w.write(UInt64(sym), bits: 8)
+    }
+    var payload: [UInt8] = [0x2F]
+    let header = UInt32(size - 1) | (UInt32(size - 1) << 14)
+    payload.append(UInt8(header & 0xFF))
+    payload.append(UInt8((header >> 8) & 0xFF))
+    payload.append(UInt8((header >> 16) & 0xFF))
+    payload.append(UInt8((header >> 24) & 0xFF))
+    payload.append(contentsOf: w.finish())
+    if payload.count % 2 != 0 {
+        payload.append(0)
+    }
+    return payload
+}
+
+func appendU24LE(_ out: inout [UInt8], _ value: UInt32) {
+    out.append(UInt8(value & 0xFF))
+    out.append(UInt8((value >> 8) & 0xFF))
+    out.append(UInt8((value >> 16) & 0xFF))
+}
+
+func appendU32LE(_ out: inout [UInt8], _ value: UInt32) {
+    out.append(UInt8(value & 0xFF))
+    out.append(UInt8((value >> 8) & 0xFF))
+    out.append(UInt8((value >> 16) & 0xFF))
+    out.append(UInt8((value >> 24) & 0xFF))
+}
+
+func appendRIFFChunk(_ out: inout [UInt8], fourCC: String, payload: [UInt8]) {
+    precondition(fourCC.utf8.count == 4)
+    out.append(contentsOf: fourCC.utf8)
+    appendU32LE(&out, UInt32(payload.count))
+    out.append(contentsOf: payload)
+    if payload.count % 2 != 0 {
+        out.append(0)
+    }
+}
+
+func wrapWebP(_ body: [UInt8]) -> Data {
+    var out: [UInt8] = Array("RIFF".utf8)
+    appendU32LE(&out, UInt32(4 + body.count))
+    out.append(contentsOf: "WEBP".utf8)
+    out.append(contentsOf: body)
+    return Data(out)
+}
+
+func makeStaticWebP(r: UInt8, g: UInt8, b: UInt8, size: Int = 16) -> Data {
+    var body: [UInt8] = []
+    appendRIFFChunk(&body, fourCC: "VP8L", payload: makeVP8LPayload(r: r, g: g, b: b, size: size))
+    return wrapWebP(body)
+}
+
+func makeAnimatedWebP(frames: [(r: UInt8, g: UInt8, b: UInt8, durationMs: UInt32)], size: Int = 16) -> Data {
+    var body: [UInt8] = []
+    var vp8x: [UInt8] = [0x02, 0x00, 0x00, 0x00]
+    appendU24LE(&vp8x, UInt32(size - 1))
+    appendU24LE(&vp8x, UInt32(size - 1))
+    appendRIFFChunk(&body, fourCC: "VP8X", payload: vp8x)
+    appendRIFFChunk(&body, fourCC: "ANIM", payload: [0, 0, 0, 0, 0, 0])
+    for f in frames {
+        var anmf: [UInt8] = []
+        appendU24LE(&anmf, 0)
+        appendU24LE(&anmf, 0)
+        appendU24LE(&anmf, UInt32(size - 1))
+        appendU24LE(&anmf, UInt32(size - 1))
+        appendU24LE(&anmf, f.durationMs)
+        anmf.append(0x02) // do not blend, do not dispose
+        appendRIFFChunk(&anmf, fourCC: "VP8L", payload: makeVP8LPayload(r: f.r, g: f.g, b: f.b, size: size))
+        appendRIFFChunk(&body, fourCC: "ANMF", payload: anmf)
+    }
+    return wrapWebP(body)
+}
+
 func sampleRGB(_ cg: CGImage) -> (r: UInt8, g: UInt8, b: UInt8) {
     let space = CGColorSpace(name: CGColorSpace.sRGB)!
     let info = CGImageAlphaInfo.premultipliedLast.rawValue
@@ -257,6 +385,67 @@ struct AnimatedHostView: View {
             await pump(0.02)
             let p = captureCenter(blurredHost)
             precondition(p.b < 0.35, "blurred GIF must not advance to blue frame 1, got \(p)")
+        }
+
+        // 6. 2-frame animated WebP: frame 0 red (80ms), frame 1 blue (0ms -> clamped to 0.1s).
+        let webp2 = makeAnimatedWebP(frames: [(255, 0, 0, 80), (0, 0, 255, 0)], size: 16)
+        let webpSource = CGImageSourceCreateWithData(webp2 as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)!
+        guard let decodedWebp = BernImage.decode(webpSource) else {
+            fatalError("2-frame WebP failed to decode")
+        }
+        guard let webpFrames = decodedWebp.frames else {
+            fatalError("2-frame WebP must populate frames")
+        }
+        precondition(webpFrames.count == 2, "expected 2 WebP frames, got \(webpFrames.count)")
+        precondition(abs(webpFrames[0].delay - 0.08) < 0.02, "expected WebP frame 0 delay ~0.08, got \(webpFrames[0].delay)")
+        precondition(abs(webpFrames[1].delay - 0.1) < 0.001, "expected WebP 0.0 delay to clamp to 0.1, got \(webpFrames[1].delay)")
+        let webpRgb0 = sampleRGB(webpFrames[0].image)
+        let webpRgb1 = sampleRGB(webpFrames[1].image)
+        precondition(webpRgb0.r > 200 && webpRgb0.b < 40, "WebP frame 0 should be red, got \(webpRgb0)")
+        precondition(webpRgb1.b > 200 && webpRgb1.r < 40, "WebP frame 1 should be blue, got \(webpRgb1)")
+
+        // Downsampled 2-frame WebP preserves both frames at target size.
+        guard let sampledWebp = BernImage.decode(webpSource, pixels: 8),
+              let sampledWebpFrames = sampledWebp.frames else {
+            fatalError("downsampled 2-frame WebP failed to decode")
+        }
+        precondition(sampledWebpFrames.count == 2, "expected 2 downsampled WebP frames, got \(sampledWebpFrames.count)")
+        precondition(sampledWebpFrames[0].image.width <= 8 && sampledWebpFrames[1].image.width <= 8, "expected downsampled WebP width <= 8")
+
+        // 7. Static 1-frame WebP must have frames == nil.
+        let webp1 = makeStaticWebP(r: 0, g: 255, b: 0, size: 16)
+        let webp1Source = CGImageSourceCreateWithData(webp1 as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)!
+        guard let decodedWebp1 = BernImage.decode(webp1Source) else {
+            fatalError("1-frame WebP failed to decode")
+        }
+        precondition(decodedWebp1.frames == nil, "static WebP must keep frames == nil")
+
+        // 8. Live view playback advances animated WebP from red (frame 0) to blue (frame 1).
+        let playWebp = makeAnimatedWebP(frames: [(255, 0, 0, 80), (0, 0, 255, 250)], size: 16)
+        MockServedStore.shared.set("bern-test://anim.webp", data: playWebp)
+        let webpHost = NSHostingView(rootView: AnimatedHostView(url: "bern-test://anim.webp", blur: 0))
+        webpHost.frame = NSRect(x: 0, y: 0, width: 32, height: 32)
+        window.contentView = webpHost
+
+        var sawWebpRed = false
+        var sawWebpBlue = false
+        for _ in 0..<60 {
+            await pump(0.025)
+            let p = captureCenter(webpHost)
+            if p.r > 0.75 && p.b < 0.25 { sawWebpRed = true }
+            if p.b > 0.75 && p.r < 0.25 { sawWebpBlue = true }
+            if sawWebpRed && sawWebpBlue { break }
+        }
+        precondition(sawWebpRed && sawWebpBlue, "animated WebP should display both red frame 0 and blue frame 1 (sawRed=\(sawWebpRed), sawBlue=\(sawWebpBlue))")
+
+        // 9. Heavy blur (blur >= 4) freezes animated WebP on the blurred static first frame (red).
+        let blurredWebpHost = NSHostingView(rootView: AnimatedHostView(url: "bern-test://anim.webp", blur: 8))
+        blurredWebpHost.frame = NSRect(x: 0, y: 0, width: 32, height: 32)
+        window.contentView = blurredWebpHost
+        for _ in 0..<25 {
+            await pump(0.02)
+            let p = captureCenter(blurredWebpHost)
+            precondition(p.b < 0.35, "blurred WebP must not advance to blue frame 1, got \(p)")
         }
 
         window.orderOut(nil)

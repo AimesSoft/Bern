@@ -454,6 +454,7 @@ dependencies = [
 name = "bern-image"
 version = "0.6.0"
 dependencies = [
+ "image-webp",
  "png 0.18.1",
  "zune-jpeg 0.5.15",
 ]
