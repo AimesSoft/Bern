@@ -706,6 +706,10 @@ cargo test --workspace
 
 文档另有[英文版](Docs/README.md)（[在线版](https://bern.aimes-soft.com/docs)）。
 
+## 交流
+
+欢迎加入 QQ 群 **961207150**（AimesSoft 交流群）讨论。
+
 ## 许可证
 
 [MIT](LICENSE) © 2026 MCDFSteve

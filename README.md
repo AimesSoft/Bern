@@ -706,6 +706,10 @@ Browse the searchable docs online at **[bern.aimes-soft.com/docs](https://bern.a
 
 The documentation is also available in [Simplified Chinese](Docs/zh-CN/README.md) ([online](https://bern.aimes-soft.com/docs/zh-CN)).
 
+## Community
+
+Feel free to join QQ group **961207150** (AimesSoft交流群) for discussion.
+
 ## License
 
 [MIT](LICENSE) © 2026 MCDFSteve
