@@ -474,7 +474,8 @@ impl Target for SwiftUiMacos {
                 "glue/src/lib.rs",
                 glue::lib_rs(context, app, Platform::Macos),
             ),
-            GeneratedFile::text("glue/src/cli.rs", glue::cli_rs(context, app)),
+            GeneratedFile::text("tools/Cargo.toml", glue::tools_cargo_toml(context, app)),
+            GeneratedFile::text("tools/src/cli.rs", glue::cli_rs(context, app)),
             GeneratedFile::text(
                 bundle.join("Contents/Info.plist"),
                 resources::info_plist(
@@ -487,13 +488,15 @@ impl Target for SwiftUiMacos {
             ),
         ];
         let lock = context.workspace_dir.join("Cargo.lock");
-        if let Ok(contents) = std::fs::read(&lock)
-            && !context.output_dir.join("glue/Cargo.lock").exists()
-        {
-            files.push(GeneratedFile {
-                path: "glue/Cargo.lock".into(),
-                contents,
-            });
+        if let Ok(contents) = std::fs::read(&lock) {
+            for lock_path in ["glue/Cargo.lock", "tools/Cargo.lock"] {
+                if !context.output_dir.join(lock_path).exists() {
+                    files.push(GeneratedFile {
+                        path: lock_path.into(),
+                        contents: contents.clone(),
+                    });
+                }
+            }
         }
         for (path, table) in resources::localization_files(app)
             .into_iter()
@@ -627,6 +630,8 @@ impl Target for SwiftUiMacos {
         let profile = if context.release { "release" } else { "debug" };
         let glue_target = context.workspace_dir.join("target/bern-glue");
         let rust_output = glue_target.join(rust_target).join(profile);
+        let tools_target = context.workspace_dir.join("target/bern-tools");
+        let tools_output = tools_target.join(rust_target).join(profile);
         let cli = app.app.id.replace('_', "-");
         let env = vec![(
             "MACOSX_DEPLOYMENT_TARGET".to_string(),
@@ -642,8 +647,18 @@ impl Target for SwiftUiMacos {
             "--target-dir".into(),
             glue_target.display().to_string(),
         ];
+        let mut tools_cargo = vec![
+            "build".to_string(),
+            "--manifest-path".into(),
+            output.join("tools/Cargo.toml").display().to_string(),
+            "--target".into(),
+            rust_target.into(),
+            "--target-dir".into(),
+            tools_target.display().to_string(),
+        ];
         if context.release {
             cargo.push("--release".into());
+            tools_cargo.push("--release".into());
         }
         let sources = output.join("Sources");
         let mut swiftc = vec![
@@ -723,6 +738,13 @@ impl Target for SwiftUiMacos {
                 program: "cargo".into(),
                 args: native_libs,
                 cwd: output.join("glue"),
+                env: env.clone(),
+            },
+            BuildStep::Run {
+                description: "Build the command line".into(),
+                program: "cargo".into(),
+                args: tools_cargo,
+                cwd: output.join("tools"),
                 env: env.clone(),
             },
             BuildStep::CreateDir {
@@ -863,7 +885,7 @@ impl Target for SwiftUiMacos {
         let listens = skill::listens(&context.target.channels);
         steps.push(BuildStep::program_dir(helpers.clone(), [&cli]));
         steps.push(BuildStep::Copy {
-            from: rust_output.join(&cli),
+            from: tools_output.join(&cli),
             to: helpers.join(&cli),
         });
         let local_identity = bern_target_api::Signing::local_macos_identity();

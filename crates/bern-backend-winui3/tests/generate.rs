@@ -123,8 +123,15 @@ fn showcase_generates_a_winui3_application() {
     );
     let cargo = std::fs::read_to_string(output.join("glue/Cargo.toml")).unwrap();
     assert!(cargo.contains(r#"crate-type = ["staticlib"]"#), "{cargo}");
+    assert!(!cargo.contains("bern-adapter-cli"), "{cargo}");
     let cargo_config = std::fs::read_to_string(output.join("glue/.cargo/config.toml")).unwrap();
     assert!(cargo_config.contains("+crt-static"), "{cargo_config}");
+    let tools_cargo = std::fs::read_to_string(output.join("tools/Cargo.toml")).unwrap();
+    assert!(tools_cargo.contains("bern-adapter-cli"), "{tools_cargo}");
+    assert!(tools_cargo.contains("panic = \"abort\""), "{tools_cargo}");
+    assert!(tools_cargo.contains("opt-level = \"z\""), "{tools_cargo}");
+    let tools_config = std::fs::read_to_string(output.join("tools/.cargo/config.toml")).unwrap();
+    assert!(tools_config.contains("+crt-static"), "{tools_config}");
     assert!(
         !cargo.contains(r"\\?\") && !cargo.contains("//?/"),
         "{cargo}"
@@ -237,8 +244,8 @@ fn showcase_generates_a_winui3_application() {
         assert!(catalog.contains(expected), "missing `{expected}`");
     }
 
-    // The plan builds the engine library, then the application, ships the
-    // resources next to the executable and copies the entries.
+    // The plan builds the engine library and standalone CLI, then the application,
+    // ships the resources next to the executable and copies the CLI.
     let plan = WinUi3Windows.plan(&compiled.app, &context).unwrap();
     let programs: Vec<&str> = plan
         .steps
@@ -248,7 +255,7 @@ fn showcase_generates_a_winui3_application() {
             _ => None,
         })
         .collect();
-    assert_eq!(programs, ["cargo", "cmd"]);
+    assert_eq!(programs, ["cargo", "cargo", "cmd"]);
     let mirror = plan
         .steps
         .iter()

@@ -267,7 +267,6 @@ impl Target for SwiftUiWatchos {
             ),
             GeneratedFile::text("tools/Cargo.toml", glue::tools_cargo_toml(context, app)),
             GeneratedFile::text("tools/src/cli.rs", glue::cli_rs(context, app)),
-            GeneratedFile::text("glue/src/cli.rs", glue::cli_rs(context, app)),
             GeneratedFile::text(
                 bundle.join("Info.plist"),
                 resources::info_plist_watchos(app, &product, MINIMUM_WATCHOS),

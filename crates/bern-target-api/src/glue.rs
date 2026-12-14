@@ -381,6 +381,11 @@ pub fn path(path: &Path) -> String {
 /// debug builds keep Cargo's defaults.
 pub const RELEASE_PROFILE: &str = "codegen-units = 1\nlto = true\nstrip = true\n";
 
+/// Additional `[profile.release]` overrides for standalone application CLI
+/// crates (`tools/Cargo.toml`): pure Rust processes that never cross FFI, so
+/// they optimize strictly for size and drop unwind tables.
+pub const CLI_PROFILE: &str = "opt-level = \"z\"\npanic = \"abort\"\n";
+
 /// The `[profile]` tables of a generated crate. A generated crate is a
 /// workspace of its own, so the application's profiles would not reach the
 /// programs a target builds: they are carried over from its workspace
@@ -390,6 +395,22 @@ pub const RELEASE_PROFILE: &str = "codegen-units = 1\nlto = true\nstrip = true\n
 /// profiles, such as optimized libraries in debug builds, are the
 /// application's as they are.
 pub fn profiles(context: &crate::BuildContext, fixed: &str) -> String {
+    profiles_with(context, fixed, true)
+}
+
+/// `[profile]` tables for standalone protocol-only CLI crates (`tools/Cargo.toml`):
+/// carries workspace profile settings, applies [`CLI_PROFILE`], and omits
+/// per-package `[profile.*.package]` overrides belonging to engine/UI dependencies
+/// that the CLI does not link.
+pub fn cli_profiles(context: &crate::BuildContext) -> String {
+    profiles_with(context, CLI_PROFILE, false)
+}
+
+fn profiles_with(
+    context: &crate::BuildContext,
+    fixed: &str,
+    keep_package_overrides: bool,
+) -> String {
     let table = |text: &str| text.parse::<toml::Table>().unwrap_or_default();
     let mut release = table(RELEASE_PROFILE);
     let mut tables = toml::Table::new();
@@ -398,7 +419,13 @@ pub fn profiles(context: &crate::BuildContext, fixed: &str) -> String {
         .and_then(|text| text.parse::<toml::Table>().ok())
         .and_then(|manifest| manifest.get("profile")?.as_table().cloned())
         .unwrap_or_default();
-    for (name, value) in own {
+    for (name, mut value) in own {
+        if !keep_package_overrides && let toml::Value::Table(ref mut settings) = value {
+            settings.remove("package");
+            if name != "release" && settings.is_empty() {
+                continue;
+            }
+        }
         match (name.as_str(), value) {
             ("release", toml::Value::Table(settings)) => release.extend(settings),
             (_, value) => {
@@ -441,7 +468,7 @@ bern-adapter-cli = {{ {cli_adapter} }}
         protocol = context.protocol_package,
         protocol_path = path(&context.protocol_path),
         modules = module_dependencies(context, false),
-        profiles = profiles(context, ""),
+        profiles = cli_profiles(context),
     )
 }
 
@@ -545,6 +572,55 @@ mod tests {
             }
             assert!(!dependencies.contains_key("hello-core"));
             assert!(!dependencies.contains_key("extra-core"));
+            let release = manifest["profile"]["release"].as_table().unwrap();
+            assert_eq!(release["opt-level"].as_str(), Some("z"));
+            assert_eq!(release["panic"].as_str(), Some("abort"));
         }
+    }
+
+    #[test]
+    fn cli_profiles_omit_workspace_package_overrides() {
+        let dir =
+            std::env::temp_dir().join(format!("bern-cli-profiles-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            r#"
+[profile.dev.package.heavy-engine]
+opt-level = 3
+
+[profile.release]
+opt-level = "s"
+
+[profile.release.package.heavy-engine]
+opt-level = 3
+"#,
+        )
+        .unwrap();
+        let context = BuildContext {
+            project_dir: dir.clone(),
+            workspace_dir: dir.clone(),
+            output_dir: dir.join("out"),
+            target: TargetConfig::default(),
+            protocol_package: "hello-protocol".into(),
+            protocol_path: dir.join("hello-protocol"),
+            protocol_module: "hello_protocol::hello".into(),
+            engine_package: "hello-core".into(),
+            engine_path: dir.join("hello-core"),
+            engine_type: "hello_core::Engine".into(),
+            modules: Vec::new(),
+            framework: Framework::Path(dir.join("crates")),
+            release: true,
+        };
+        let rendered = cli_profiles(&context);
+        let parsed = rendered.parse::<toml::Table>().unwrap();
+        let profile = parsed["profile"].as_table().unwrap();
+        assert!(!profile.contains_key("dev"), "{rendered}");
+        let release = profile["release"].as_table().unwrap();
+        assert!(!release.contains_key("package"), "{rendered}");
+        assert_eq!(release["opt-level"].as_str(), Some("z"));
+        assert_eq!(release["panic"].as_str(), Some("abort"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

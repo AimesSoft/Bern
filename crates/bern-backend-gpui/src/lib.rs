@@ -304,9 +304,10 @@ pub fn product_name(app: &Application) -> String {
 fn mac_bundle_plan(
     app: &Application,
     context: &BuildContext,
-    build: BuildStep,
+    builds: [BuildStep; 2],
     shipped: Vec<(PathBuf, PathBuf)>,
     built: &std::path::Path,
+    tools_built: &std::path::Path,
     program: &str,
 ) -> BuildPlan {
     let output = &context.output_dir;
@@ -327,8 +328,10 @@ fn mac_bundle_plan(
         cwd: output.clone(),
         env: vec![],
     };
+    let [build, build_cli] = builds;
     let mut steps = vec![
         build,
+        build_cli,
         BuildStep::CreateDir {
             path: contents.join("MacOS"),
         },
@@ -344,7 +347,7 @@ fn mac_bundle_plan(
         BuildStep::program_dir(helpers.clone(), [program]),
     ];
     steps.push(BuildStep::Copy {
-        from: built.join(program),
+        from: tools_built.join(program),
         to: helpers.join(program),
     });
     steps.push(sign(
@@ -824,19 +827,25 @@ impl Target for Gpui {
             ),
             GeneratedFile::text("app/src/main.rs", glue::main_rs(context, app)),
             GeneratedFile::text("app/src/ui.rs", ui),
-            GeneratedFile::text("app/src/cli.rs", glue::cli_rs(context, app)),
+            GeneratedFile::text(
+                "tools/Cargo.toml",
+                bern_target_api::glue::tools_cargo_toml(context, app),
+            ),
+            GeneratedFile::text("tools/src/cli.rs", glue::cli_rs(context, app)),
         ];
         bern_target_api::script::configure(&mut files, context);
         // The workspace's versions of the shared crates, so the application
         // builds against what Bern was tested with.
         let lock = context.workspace_dir.join("Cargo.lock");
-        if let Ok(contents) = std::fs::read(&lock)
-            && !context.output_dir.join("app/Cargo.lock").exists()
-        {
-            files.push(GeneratedFile {
-                path: "app/Cargo.lock".into(),
-                contents,
-            });
+        if let Ok(contents) = std::fs::read(&lock) {
+            for lock_path in ["app/Cargo.lock", "tools/Cargo.lock"] {
+                if !context.output_dir.join(lock_path).exists() {
+                    files.push(GeneratedFile {
+                        path: lock_path.into(),
+                        contents: contents.clone(),
+                    });
+                }
+            }
         }
         let manifest = serde_json::json!({
             "target": self.descriptor().id,
@@ -903,6 +912,8 @@ impl Target for Gpui {
         let profile = if context.release { "release" } else { "debug" };
         let target_dir = context.workspace_dir.join("target/bern-glue-gpui");
         let built = target_dir.join(profile);
+        let tools_target = context.workspace_dir.join("target/bern-tools");
+        let tools_built = tools_target.join(profile);
         let mut cargo = vec![
             "build".to_string(),
             "--manifest-path".into(),
@@ -910,15 +921,30 @@ impl Target for Gpui {
             "--target-dir".into(),
             target_dir.display().to_string(),
         ];
+        let mut tools_cargo = vec![
+            "build".to_string(),
+            "--manifest-path".into(),
+            output.join("tools/Cargo.toml").display().to_string(),
+            "--target-dir".into(),
+            tools_target.display().to_string(),
+        ];
         if context.release {
             cargo.push("--release".into());
+            tools_cargo.push("--release".into());
         }
         let program = self.program(&executable);
         let build = BuildStep::Run {
-            description: "Build the GPUI application, the engine and the entries".into(),
+            description: "Build the GPUI application and engine".into(),
             program: "cargo".into(),
             args: cargo,
             cwd: output.join("app"),
+            env: vec![],
+        };
+        let build_cli = BuildStep::Run {
+            description: "Build the command line".into(),
+            program: "cargo".into(),
+            args: tools_cargo,
+            cwd: output.join("tools"),
             env: vec![],
         };
         let shipped: Vec<(PathBuf, PathBuf)> = app
@@ -940,11 +966,18 @@ impl Target for Gpui {
             .collect();
         if self.platform == "macos" {
             return Ok(mac_bundle_plan(
-                app, context, build, shipped, &built, &program,
+                app,
+                context,
+                [build, build_cli],
+                shipped,
+                &built,
+                &tools_built,
+                &program,
             ));
         }
         let mut steps = vec![
             build,
+            build_cli,
             BuildStep::CreateDir {
                 path: bundle.clone(),
             },
@@ -961,7 +994,7 @@ impl Target for Gpui {
             },
             BuildStep::program_dir(output.join("bin"), [&program]),
             BuildStep::Copy {
-                from: built.join(&program),
+                from: tools_built.join(&program),
                 to: output.join("bin").join(&program),
             },
         ];

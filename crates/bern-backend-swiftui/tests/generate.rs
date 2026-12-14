@@ -652,11 +652,13 @@ fn showcase_generates_swift_that_type_checks() {
             },
         )
         .unwrap();
-    // The engine, then the list of native libraries it links; the command
-    // line is signed before the app, and `bin/` links to it last.
+    // The engine, the list of native libraries it links, then the standalone
+    // command line; the command line is signed before the app, and `bin/` links
+    // to it last.
     assert_eq!(
         programs(&release),
         [
+            "cargo",
             "cargo",
             "cargo",
             "xcrun swiftc",

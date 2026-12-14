@@ -241,7 +241,7 @@ bern-adapter-cli = {{ {cli} }}
         protocol = context.protocol_package,
         protocol_path = path(&context.protocol_path),
         modules = bern_target_api::glue::module_dependencies(context, false),
-        profiles = bern_target_api::glue::profiles(context, "")
+        profiles = bern_target_api::glue::cli_profiles(context)
     )
 }
 

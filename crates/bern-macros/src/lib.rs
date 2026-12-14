@@ -12,7 +12,6 @@ mod features;
 mod players;
 mod protocol;
 mod session;
-mod types;
 mod values;
 
 use proc_macro::TokenStream;

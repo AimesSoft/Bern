@@ -11,7 +11,7 @@ use bern_target_api::glue::{
 use std::path::{Path, PathBuf};
 
 pub fn cargo_toml(context: &BuildRequest<'_>, app: &Application) -> String {
-    cargo_toml_for(context, app, true, false)
+    cargo_toml_for(context, app, false, false)
 }
 
 pub fn cargo_toml_for(

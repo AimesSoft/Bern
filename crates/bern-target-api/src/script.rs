@@ -36,6 +36,15 @@ pub fn configure(files: &mut [crate::GeneratedFile], context: &BuildContext) {
     for file in files {
         let path = file.path.to_string_lossy();
         if path.ends_with("Cargo.toml") {
+            if file
+                .path
+                .ends_with(std::path::Path::new("tools/Cargo.toml"))
+                || file
+                    .path
+                    .ends_with(std::path::Path::new("control/Cargo.toml"))
+            {
+                continue;
+            }
             if web_ui && !file.path.ends_with(std::path::Path::new("host/Cargo.toml")) {
                 continue;
             }
@@ -60,5 +69,49 @@ pub fn configure(files: &mut [crate::GeneratedFile], context: &BuildContext) {
             source.push_str(include_str!("../templates/script/host.js"));
             file.contents = source.into_bytes();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Framework, GeneratedFile, TargetConfig};
+    use std::path::PathBuf;
+
+    #[test]
+    fn configure_skips_protocol_only_cli_manifests() {
+        let context = BuildContext {
+            project_dir: PathBuf::from("/tmp/app"),
+            workspace_dir: PathBuf::from("/tmp/app"),
+            output_dir: PathBuf::from("/tmp/app/out"),
+            target: TargetConfig {
+                platform: "windows".into(),
+                javascript: true,
+                ..TargetConfig::default()
+            },
+            protocol_package: "app-protocol".into(),
+            protocol_path: PathBuf::from("/tmp/app/protocol"),
+            protocol_module: "app_protocol::app".into(),
+            engine_package: "app-core".into(),
+            engine_path: PathBuf::from("/tmp/app/core"),
+            engine_type: "app_core::Engine".into(),
+            modules: Vec::new(),
+            framework: Framework::Path(PathBuf::from("/tmp/bern/crates")),
+            release: true,
+        };
+        let manifest =
+            "[package]\nname = \"x\"\n\n[dependencies]\napp-protocol = { path = \"p\" }\n";
+        let mut files = vec![
+            GeneratedFile::text("glue/Cargo.toml", manifest),
+            GeneratedFile::text("tools/Cargo.toml", manifest),
+            GeneratedFile::text("glue/control/Cargo.toml", manifest),
+        ];
+        configure(&mut files, &context);
+        let glue = std::str::from_utf8(&files[0].contents).unwrap();
+        let tools = std::str::from_utf8(&files[1].contents).unwrap();
+        let control = std::str::from_utf8(&files[2].contents).unwrap();
+        assert!(glue.contains("bern-script"), "{glue}");
+        assert!(!tools.contains("bern-script"), "{tools}");
+        assert!(!control.contains("bern-script"), "{control}");
     }
 }
