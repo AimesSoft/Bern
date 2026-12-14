@@ -70,40 +70,44 @@ impl Generator<'_> {
                 ("persistKey", persist_key),
             ])
         ));
-        match search_results {
-            Some(children) => self.children(out, "", children, ","),
-            None => out.line("nullptr,"),
-        }
-        // A header that only names the window is left out: the title bar
-        // shows the application's icon and name.
-        match header.filter(|header| header.keyword("role") != Some("title")) {
-            Some(header) => self.children(out, "", &header.children, ","),
-            None => out.line("nullptr,"),
-        }
-        match footer {
-            Some(footer) => self.children(out, "", &footer.children, ","),
-            None => out.line("nullptr,"),
-        }
-        let detail_footer = detail.children.iter().find_map(|node| match node {
-            Node::Element(child) if child.kind == "DetailFooter" => Some(child),
-            _ => None,
-        });
-        let detail_content: Vec<Node> = detail
-            .children
-            .iter()
-            .filter(|node| !matches!(node, Node::Element(child) if child.kind == "DetailFooter"))
-            .cloned()
-            .collect();
-        self.in_sidebar.set(true);
-        self.children(out, "", &content, ",");
-        self.in_sidebar.set(false);
-        match detail_footer {
-            Some(detail_footer) => {
-                self.children(out, "", &detail_content, ",");
-                self.children(out, "", &detail_footer.children, ");");
+        self.in_shell(|| {
+            match search_results {
+                Some(children) => self.children(out, "", children, ","),
+                None => out.line("nullptr,"),
             }
-            None => self.children(out, "", &detail_content, ");"),
-        }
+            // A header that only names the window is left out: the title bar
+            // shows the application's icon and name.
+            match header.filter(|header| header.keyword("role") != Some("title")) {
+                Some(header) => self.children(out, "", &header.children, ","),
+                None => out.line("nullptr,"),
+            }
+            match footer {
+                Some(footer) => self.children(out, "", &footer.children, ","),
+                None => out.line("nullptr,"),
+            }
+            let detail_footer = detail.children.iter().find_map(|node| match node {
+                Node::Element(child) if child.kind == "DetailFooter" => Some(child),
+                _ => None,
+            });
+            let detail_content: Vec<Node> = detail
+                .children
+                .iter()
+                .filter(
+                    |node| !matches!(node, Node::Element(child) if child.kind == "DetailFooter"),
+                )
+                .cloned()
+                .collect();
+            self.in_sidebar.set(true);
+            self.children(out, "", &content, ",");
+            self.in_sidebar.set(false);
+            match detail_footer {
+                Some(detail_footer) => {
+                    self.children(out, "", &detail_content, ",");
+                    self.children(out, "", &detail_footer.children, ");");
+                }
+                None => self.children(out, "", &detail_content, ");"),
+            }
+        });
         out.indent -= 1;
     }
 
@@ -277,31 +281,33 @@ impl Generator<'_> {
                 ),
             ])
         ));
-        self.tab_items(out, &element.children);
-        let accessory = element.children.iter().find_map(|node| match node {
-            Node::Element(child) if child.kind == "TabAccessory" => Some(child),
-            _ => None,
-        });
-        match accessory {
-            Some(accessory) => {
-                out.close("},");
-                out.indent += 1;
-                self.children(
-                    out,
-                    &format!(
-                        "B::TabAccessory{{.shown = {}, .build = ",
-                        accessory
-                            .expr("shown")
-                            .map(|shown| self.getter(shown))
-                            .unwrap_or_else(|| "nullptr".into())
-                    ),
-                    &accessory.children,
-                    "});",
-                );
-                out.indent -= 1;
+        self.in_shell(|| {
+            self.tab_items(out, &element.children);
+            let accessory = element.children.iter().find_map(|node| match node {
+                Node::Element(child) if child.kind == "TabAccessory" => Some(child),
+                _ => None,
+            });
+            match accessory {
+                Some(accessory) => {
+                    out.close("},");
+                    out.indent += 1;
+                    self.children(
+                        out,
+                        &format!(
+                            "B::TabAccessory{{.shown = {}, .build = ",
+                            accessory
+                                .expr("shown")
+                                .map(|shown| self.getter(shown))
+                                .unwrap_or_else(|| "nullptr".into())
+                        ),
+                        &accessory.children,
+                        "});",
+                    );
+                    out.indent -= 1;
+                }
+                None => out.close("});"),
             }
-            None => out.close("});"),
-        }
+        });
     }
 
     fn tab_items(&self, out: &mut Out, nodes: &[Node]) {

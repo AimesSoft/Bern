@@ -916,16 +916,16 @@ inline void SplitView(Parent const& p, Ctx const& ctx, SplitViewProps props, Bui
     // destinations. The title bar above names the window.
     if (header) {
         auto top = MakeFlex(false, 8, xaml::Thickness{0, 8, 12, 8});
-        header(Parent::Aligned(top, xaml::HorizontalAlignment::Stretch, std::nullopt), ctx);
+        header(Parent::Aligned(top, xaml::HorizontalAlignment::Stretch, std::nullopt), ctx.WithShell());
         view.PaneHeader(top);
         AlignWithItems(view, top);
     }
-    auto inner = ctx;
+    auto inner = ctx.WithShell();
     inner.sidebar = registry;
     sidebar(Parent::Into(Children::OfVector<IInspectable>(view.MenuItems())), inner);
     if (footer) {
         auto foot = MakeFlex(false, 8, xaml::Thickness{12, 8, 12, 12});
-        footer(Parent::Aligned(foot, xaml::HorizontalAlignment::Stretch, std::nullopt), ctx);
+        footer(Parent::Aligned(foot, xaml::HorizontalAlignment::Stretch, std::nullopt), ctx.WithShell());
         view.PaneFooter(foot);
     }
     // The header and footer belong to the open pane: folded to its strip of
@@ -1091,9 +1091,9 @@ inline void SplitView(Parent const& p, Ctx const& ctx, SplitViewProps props, Bui
             +[](controls::Grid const& grid, media::Brush const& brush) { grid.Background(brush); });
     }
     view.Content(body);
-    detail(Parent::Of(content), ctx.WithPage(page));
+    detail(Parent::Of(content), ctx.WithPage(page).WithShell());
     if (detailFooter && footerHost) {
-        detailFooter(Parent::Aligned(footerHost, xaml::HorizontalAlignment::Stretch, std::nullopt), ctx);
+        detailFooter(Parent::Aligned(footerHost, xaml::HorizontalAlignment::Stretch, std::nullopt), ctx.WithShell());
     }
 
     if (props.id)
@@ -1372,7 +1372,7 @@ inline void Tabs(Parent const& p, Ctx const& ctx, TabsProps props, Build const& 
             if (*shown == entry->token) return 0;
             *shown = entry->token;
             auto build = entry->build;
-            slot->Fill([&](Parent const& region) { build(region, ctx); });
+            slot->Fill([&](Parent const& region) { build(region, ctx.WithShell()); });
             return 0;
         });
     });
@@ -1404,7 +1404,7 @@ inline void Tabs(Parent const& p, Ctx const& ctx, TabsProps props, Build const& 
         card.Margin(xaml::Thickness{12, 6, 12, 6});
         card.Padding(xaml::Thickness{8, 0, 8, 0});
         card.MinHeight(48);
-        accessory.build(Parent::Of(row), ctx);
+        accessory.build(Parent::Of(row), ctx.WithShell());
         if (auto shown = accessory.shown)
             Reactive::Run([card, shown, ctx] {
                 card.Visibility(R::Truthy(shown(ctx)) ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);

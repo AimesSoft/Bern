@@ -192,6 +192,10 @@ pub struct Generator<'a> {
     current_scope: std::cell::RefCell<String>,
     /// Whether the nodes being written are the items of a sidebar.
     in_sidebar: std::cell::Cell<bool>,
+    /// Whether the nodes being written sit inside a navigation shell
+    /// (`SplitView` / `Tabs`) or a detached overlay (`Modal` / `BottomSheet` /
+    /// popover), where a nested `Stack` must not take over the window title bar.
+    in_shell: std::cell::Cell<bool>,
     /// The application's own `.svg` icons as path data in a 20-unit square,
     /// by name; see [`bern_target_api::app_icon`].
     app_icons: Vec<(String, String)>,
@@ -204,6 +208,7 @@ impl<'a> Generator<'a> {
             project_dir: None,
             current_scope: std::cell::RefCell::new(String::new()),
             in_sidebar: std::cell::Cell::new(false),
+            in_shell: std::cell::Cell::new(false),
             app_icons: Vec::new(),
         }
     }
@@ -220,8 +225,16 @@ impl<'a> Generator<'a> {
             project_dir: Some(project_dir),
             current_scope: std::cell::RefCell::new(String::new()),
             in_sidebar: std::cell::Cell::new(false),
+            in_shell: std::cell::Cell::new(false),
             app_icons: Vec::new(),
         }
+    }
+
+    pub(super) fn in_shell<R>(&self, body: impl FnOnce() -> R) -> R {
+        let previous = self.in_shell.replace(true);
+        let result = body();
+        self.in_shell.set(previous);
+        result
     }
 
     fn types(&self) -> &TypeTable {

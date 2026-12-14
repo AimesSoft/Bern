@@ -607,7 +607,7 @@ fn a_unified_title_bar_follows_what_it_stands_on() {
     ] {
         assert!(windows.contains(part), "{part}");
     }
-    assert!(widgets.contains("if (!props.covers && !ctx.appearance.empty())"));
+    assert!(widgets.contains("if (!covers && !ctx.appearance.empty())"));
     assert!(widgets.contains("win->barAppearances.emplace_back(token, ctx.appearance);"));
     assert!(widgets.contains("inline Parent ToolsParent("));
 }
@@ -7028,6 +7028,192 @@ fn animated_webp_runtime_hooks_are_wired() {
         "inline winrt::fire_and_forget DecodeAnimatedWebp(",
         "bool const animatedWebp = props.blur < 4.0 && bern_animated_webp_is(bytes->data(), bytes->size());",
         "bool animatedWebp = picture.blur < 4.0 && !bytes->empty() && bern_animated_webp_is(bytes->data(), bytes->size());",
+    ] {
+        assert!(
+            widgets.contains(part),
+            "bern_ui_widgets.inl missing `{part}`"
+        );
+    }
+}
+
+/// A `Stack` inside a `SplitView` detail pane (or carrying a `PopoverButton`
+/// whose flyout body references an `under_bars: true` component) must never be
+/// misclassified as a full-window covering overlay (`covers = true`), while a
+/// full-window overlay `Stack` outside `SplitView` with its own `Toolbar` and
+/// `under_bars` backdrop must keep `.covers = true`.
+#[test]
+fn split_detail_stack_and_popover_do_not_trigger_window_covers() {
+    let ui = r#"
+use bern::prelude::*;
+use inline_app_protocol::inline_app;
+
+#[bern::value]
+pub enum Section {
+    #[label(tr! { "en" => "Home" })]
+    Home,
+    #[label(tr! { "en" => "Chat" })]
+    Chat,
+}
+
+#[bern::session]
+pub struct ShellDraft {
+    pub section: Section,
+    pub overlay: bool,
+    pub alt: bool,
+}
+
+#[component]
+pub fn backdrop_page(app: inline_app::Client) -> impl View {
+    ui! {
+        Stack(under_bars: true) {
+            Text(content: tr! { "en" => "Backdrop" })
+        }
+    }
+}
+
+#[component]
+pub fn popover_host_page(app: inline_app::Client) -> impl View {
+    ui! {
+        Stack {
+            Toolbar {
+                Spacer
+                PopoverButton(id: pop, label: tr! { "en" => "Quick" }) {
+                    backdrop_page(app: app)
+                }
+            }
+            Text(content: tr! { "en" => "Host" })
+        }
+    }
+}
+
+#[component]
+pub fn detail_toolbar(app: inline_app::Client) -> impl View {
+    ui! {
+        Toolbar {
+            Spacer
+            PopoverButton(id: quick, label: tr! { "en" => "Quick" }) {
+                backdrop_page(app: app)
+            }
+            Button(id: open, label: tr! { "en" => "Open" }) => app.bump()
+        }
+    }
+}
+
+#[component]
+pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: ShellDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Shell" }, initial: open, chrome: unified) {
+                Stack {
+                    if draft.alt {
+                        popover_host_page(app: app)
+                    } else {
+                        SplitView {
+                            Sidebar(id: nav, selection: draft.section) {
+                                SidebarItem(value: Section::Home, label: tr! { "en" => "Home" }, icon: "house")
+                                SidebarItem(value: Section::Chat, label: tr! { "en" => "Chat" }, icon: "calendar")
+                            }
+                            Detail(titled: false) {
+                                if draft.section == Section::Chat {
+                                    Text(content: tr! { "en" => "Chat" })
+                                } else {
+                                    Stack {
+                                        detail_toolbar(app: app)
+                                        backdrop_page(app: app)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if draft.overlay {
+                        Stack {
+                            Toolbar {
+                                Button(id: close, label: tr! { "en" => "Close" }) => app.bump()
+                            }
+                            backdrop_page(app: app)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let (problems, files) = generate_inline("split-detail-covers", ui, "", &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let generated = generated_text(&files, "app/app_ui.inl");
+
+    // Extract the `popover_host_page` component function body and verify
+    // `PopoverButton` does not leak `backdrop_page`'s `under_bars` into the
+    // enclosing `Stack`.
+    let popover_fn = generated
+        .split("static void c_popover_host_page(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nstatic void ").next())
+        .expect("missing c_popover_host_page");
+    assert!(
+        !popover_fn.contains(".covers = true"),
+        "PopoverButton subtree must not leak under_bars to trigger .covers:\n{popover_fn}"
+    );
+
+    // Exactly one `Stack` in the whole window should be `.covers = true`: the
+    // full-window overlay sibling outside `SplitView`, NOT the `Stack` inside
+    // `SplitView::Detail`.
+    let covers_count = generated.matches(".covers = true").count();
+    assert_eq!(
+        covers_count, 1,
+        "expected only the full-window overlay Stack outside SplitView to emit .covers = true:\n{generated}"
+    );
+}
+
+/// Runtime `Ctx::inShell` guards keep nested `Stack` layers inside `SplitView`,
+/// `Tabs`, `Modal`, `BottomSheet`, and popovers (including across component
+/// boundaries) from hiding the window title bar or moving the host behind it.
+#[test]
+fn winui3_shell_and_overlay_runtime_guards_prevent_nested_covers() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    for part in [
+        "bool inShell = false;",
+        "Ctx WithShell() const { auto child = *this; child.inShell = true; return child; }",
+    ] {
+        assert!(core.contains(part), "bern_ui_core.inl missing `{part}`");
+    }
+
+    let structure = include_str!("../templates/cpp/bern_ui_structure.inl");
+    for part in [
+        "auto inner = ctx.WithShell();",
+        "detail(Parent::Of(content), ctx.WithPage(page).WithShell());",
+        "slot->Fill([&](Parent const& region) { build(region, ctx.WithShell()); });",
+        "accessory.build(Parent::Of(row), ctx.WithShell());",
+    ] {
+        assert!(
+            structure.contains(part),
+            "bern_ui_structure.inl missing `{part}`"
+        );
+    }
+
+    let scene = include_str!("../templates/cpp/bern_ui_scene.inl");
+    for part in [
+        "modalCtx.inShell = true;",
+        "if (results) results(Parent::Aligned(list, xaml::HorizontalAlignment::Stretch, std::nullopt), ctx.WithShell());",
+    ] {
+        assert!(scene.contains(part), "bern_ui_scene.inl missing `{part}`");
+    }
+
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    assert!(
+        features.contains("inner.inShell = true;"),
+        "bern_ui_features.inl MakePopover must set inner.inShell = true"
+    );
+
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    for part in [
+        "results(rows, ctx.WithShell());",
+        "bool const covers = props.covers && !ctx.inShell;",
+        "bool const windowUnderBars = props.underBars && !ctx.inShell;",
+        "if ((windowUnderBars || covers) && ctx.win)",
+        "if (!windowUnderBars && !ctx.inShell && ctx.win)",
+        "children(Parent::Of(body), ctx.WithShell());",
     ] {
         assert!(
             widgets.contains(part),
