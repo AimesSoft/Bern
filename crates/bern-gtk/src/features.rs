@@ -3961,8 +3961,7 @@ async fn load_paintable(
                 if let Some(frames) = decode_animated_gif_frames(&bytes, wanted) {
                     return Some(DecodedPicture::Animated(frames));
                 }
-                if let Some(frames) =
-                    decode_animated_webp_frames(bytes.as_ref(), wanted.max_side())
+                if let Some(frames) = decode_animated_webp_frames(bytes.as_ref(), wanted.max_side())
                 {
                     return Some(DecodedPicture::Animated(frames));
                 }

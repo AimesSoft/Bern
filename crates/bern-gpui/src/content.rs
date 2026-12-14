@@ -322,8 +322,12 @@ pub fn text(c: &Ctx, content: String, props: TextProps) -> El {
             );
             if !fade_ranges.is_empty() {
                 let base_highlights = markdown_highlights(c, &inline.marks);
-                let highlights =
-                    merge_stream_highlights(inline.text.len(), &base_highlights, &fade_ranges, color);
+                let highlights = merge_stream_highlights(
+                    inline.text.len(),
+                    &base_highlights,
+                    &fade_ranges,
+                    color,
+                );
                 return element
                     .child(StreamFadeText {
                         text: inline.text,
@@ -333,7 +337,9 @@ pub fn text(c: &Ctx, content: String, props: TextProps) -> El {
                     })
                     .into_any_element();
             }
-            return element.child(markdown_element(inline, c, &content)).into_any_element();
+            return element
+                .child(markdown_element(inline, c, &content))
+                .into_any_element();
         } else {
             let fade_ranges = stream_fade_ranges(
                 &c.win().id,
@@ -345,8 +351,7 @@ pub fn text(c: &Ctx, content: String, props: TextProps) -> El {
                 now,
             );
             if !fade_ranges.is_empty() {
-                let highlights =
-                    merge_stream_highlights(content.len(), &[], &fade_ranges, color);
+                let highlights = merge_stream_highlights(content.len(), &[], &fade_ranges, color);
                 return element
                     .child(StreamFadeText {
                         text: content,
@@ -418,7 +423,8 @@ impl StreamFadeTracker {
             for slice in &mut self.slices {
                 slice.end_char = slice.end_char.min(char_count);
             }
-            self.slices.retain(|slice| slice.start_char < slice.end_char);
+            self.slices
+                .retain(|slice| slice.start_char < slice.end_char);
             self.committed_chars = char_count;
         } else if char_count > self.committed_chars {
             if streaming {
@@ -678,11 +684,7 @@ impl gpui::RenderOnce for StreamFadeText {
             return styled.into_any_element();
         }
         let ranges: Vec<_> = self.links.iter().map(|(range, _)| range.clone()).collect();
-        let addresses: Vec<String> = self
-            .links
-            .into_iter()
-            .map(|(_, address)| address)
-            .collect();
+        let addresses: Vec<String> = self.links.into_iter().map(|(_, address)| address).collect();
         gpui::InteractiveText::new(gpui::ElementId::Name(self.link_id.into()), styled)
             .on_click(ranges, move |index, _, cx| {
                 if let Some(address) = addresses.get(index) {
@@ -1105,11 +1107,7 @@ fn markdown_highlights(
         .collect()
 }
 
-fn markdown_element(
-    inline: crate::markdown::Inline,
-    c: &Ctx,
-    source: &str,
-) -> gpui::AnyElement {
+fn markdown_element(inline: crate::markdown::Inline, c: &Ctx, source: &str) -> gpui::AnyElement {
     use gpui::{InteractiveText, StyledText};
     let highlights = markdown_highlights(c, &inline.marks);
     let text = StyledText::new(inline.text).with_highlights(highlights);
@@ -1865,14 +1863,20 @@ mod ruby_tests {
             .duration_since(t0)
             .as_secs_f64()
             * 1000.0;
-        assert!((max_delay_ms - 120.0).abs() < 0.5, "max_delay={max_delay_ms}");
+        assert!(
+            (max_delay_ms - 120.0).abs() < 0.5,
+            "max_delay={max_delay_ms}"
+        );
 
         // Reduced motion clears active slices immediately.
         burst.update(30, true, true, t0);
         assert!(!burst.is_active());
 
         // Slices expire cleanly once duration elapses.
-        assert!(live.active_byte_ranges("你好世界", t0 + Duration::from_millis(400)).is_empty());
+        assert!(
+            live.active_byte_ranges("你好世界", t0 + Duration::from_millis(400))
+                .is_empty()
+        );
         assert!(!live.is_active());
     }
 
