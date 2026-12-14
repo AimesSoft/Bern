@@ -215,7 +215,8 @@ impl StreamFadeTracker {
             for slice in &mut self.slices {
                 slice.end_char = slice.end_char.min(char_count);
             }
-            self.slices.retain(|slice| slice.start_char < slice.end_char);
+            self.slices
+                .retain(|slice| slice.start_char < slice.end_char);
             self.committed_chars = char_count;
         } else if char_count > self.committed_chars {
             if streaming {
@@ -6463,18 +6464,9 @@ mod tests {
         let mut live = StreamFadeTracker::default();
         live.update(7, true, false, t0);
         assert_eq!(live.slices.len(), 3);
-        assert_eq!(
-            (live.slices[0].start_char, live.slices[0].end_char),
-            (0, 3)
-        );
-        assert_eq!(
-            (live.slices[1].start_char, live.slices[1].end_char),
-            (3, 6)
-        );
-        assert_eq!(
-            (live.slices[2].start_char, live.slices[2].end_char),
-            (6, 7)
-        );
+        assert_eq!((live.slices[0].start_char, live.slices[0].end_char), (0, 3));
+        assert_eq!((live.slices[1].start_char, live.slices[1].end_char), (3, 6));
+        assert_eq!((live.slices[2].start_char, live.slices[2].end_char), (6, 7));
         assert_eq!(live.slices[0].start_at, t0);
         assert_eq!(
             live.slices[1].start_at,

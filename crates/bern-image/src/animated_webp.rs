@@ -49,12 +49,9 @@ pub fn is_animated_webp(data: &[u8]) -> bool {
             break;
         }
         let fourcc = &data[pos..pos + 4];
-        let chunk_size = u32::from_le_bytes([
-            data[pos + 4],
-            data[pos + 5],
-            data[pos + 6],
-            data[pos + 7],
-        ]) as usize;
+        let chunk_size =
+            u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]])
+                as usize;
         match fourcc {
             b"VP8X" => {
                 if chunk_size >= 10
@@ -125,7 +122,9 @@ pub fn decode_animated_webp(
         return None;
     }
 
-    let dst_frame_bytes = (dst_w as usize).checked_mul(dst_h as usize)?.checked_mul(4)?;
+    let dst_frame_bytes = (dst_w as usize)
+        .checked_mul(dst_h as usize)?
+        .checked_mul(4)?;
     let mut raw = vec![0u8; raw_len];
     let mut frames = Vec::with_capacity(frame_cap);
     let mut accumulated_bytes = 0usize;
@@ -172,14 +171,14 @@ fn target_dimensions(
         let longer = src_w.max(src_h);
         if longer > limit {
             let scale = f64::from(limit) / f64::from(longer);
-            dst_w = ((f64::from(src_w) * scale).round() as u32)
-                .clamp(1, src_w);
-            dst_h = ((f64::from(src_h) * scale).round() as u32)
-                .clamp(1, src_h);
+            dst_w = ((f64::from(src_w) * scale).round() as u32).clamp(1, src_w);
+            dst_h = ((f64::from(src_h) * scale).round() as u32).clamp(1, src_h);
         }
     }
 
-    let est_frame_bytes = (dst_w as usize).checked_mul(dst_h as usize)?.checked_mul(4)?;
+    let est_frame_bytes = (dst_w as usize)
+        .checked_mul(dst_h as usize)?
+        .checked_mul(4)?;
     let est_total = est_frame_bytes.saturating_mul(frame_cap);
     if est_total > max_bytes {
         let mut scale = (max_bytes as f64 / est_total as f64).sqrt();
