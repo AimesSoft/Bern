@@ -42,7 +42,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "assistant-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "assistant-protocol",
  "bern",
@@ -51,14 +51,14 @@ dependencies = [
 
 [[package]]
 name = "assistant-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "assistant-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "assistant-protocol",
  "bern",
@@ -215,7 +215,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "bern"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-agent",
  "bern-command",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "bern-adapter-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-adapter-cli",
  "bern-adapter-json",
@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "bern-adapter-json"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-media",
  "bern-protocol",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "bern-agent"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-adapter-cli",
  "bern-command",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "bern-backend-compose"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-compiler",
  "bern-ir",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "bern-backend-gpui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-backend-web",
  "bern-compiler",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "bern-backend-gtk"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-compiler",
  "bern-ir",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "bern-backend-swiftui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-compiler",
  "bern-ir",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "bern-backend-web"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-compiler",
  "bern-ir",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "bern-backend-winui3"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-compiler",
  "bern-ir",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "bern-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-backend-compose",
  "bern-backend-gpui",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "bern-command"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-protocol",
  "block2",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "bern-compiler"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-ir",
  "bern-media",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "bern-ffi"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-adapter-cli",
  "bern-adapter-json",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "bern-image"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "image-webp",
  "png 0.18.1",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "bern-ir"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-protocol",
  "serde",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "bern-macros"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-ir",
  "bern-protocol",
@@ -484,14 +484,14 @@ dependencies = [
 
 [[package]]
 name = "bern-media"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-protocol",
 ]
 
 [[package]]
 name = "bern-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "http",
  "serde",
@@ -500,14 +500,14 @@ dependencies = [
 
 [[package]]
 name = "bern-runtime"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-protocol",
 ]
 
 [[package]]
 name = "bern-script"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-protocol",
  "cc",
@@ -521,14 +521,14 @@ dependencies = [
 
 [[package]]
 name = "bern-surface"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-theme",
 ]
 
 [[package]]
 name = "bern-svg"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "roxmltree 0.21.1",
  "tiny-skia",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "bern-syntax"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-media",
  "bern-protocol",
@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "bern-target-api"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-ir",
  "bern-media",
@@ -564,11 +564,11 @@ dependencies = [
 
 [[package]]
 name = "bern-theme"
-version = "0.6.0"
+version = "0.6.1"
 
 [[package]]
 name = "bern-transport-ipc"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-adapter-json",
  "bern-command",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "bern-transport-ws"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern-adapter-json",
  "bern-command",
@@ -678,7 +678,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "catalog-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "catalog-protocol",
@@ -686,14 +686,14 @@ dependencies = [
 
 [[package]]
 name = "catalog-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "catalog-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "catalog-protocol",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "gallery-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "gallery-protocol",
@@ -1175,14 +1175,14 @@ dependencies = [
 
 [[package]]
 name = "gallery-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "gallery-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "gallery-protocol",
@@ -1268,7 +1268,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
 name = "hello-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "hello-protocol",
@@ -1276,14 +1276,14 @@ dependencies = [
 
 [[package]]
 name = "hello-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "hello-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "hello-protocol",
@@ -1557,7 +1557,7 @@ dependencies = [
 
 [[package]]
 name = "names-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "names-protocol",
@@ -1565,14 +1565,14 @@ dependencies = [
 
 [[package]]
 name = "names-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "names-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "names-protocol",
@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "native-controls-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "native-controls-protocol",
@@ -1588,14 +1588,14 @@ dependencies = [
 
 [[package]]
 name = "native-controls-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "native-controls-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "native-controls-protocol",
@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "notes-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "notes-protocol",
@@ -1630,14 +1630,14 @@ dependencies = [
 
 [[package]]
 name = "notes-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "notes-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "notes-protocol",
@@ -1888,7 +1888,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "planner-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "planner-protocol",
@@ -1896,14 +1896,14 @@ dependencies = [
 
 [[package]]
 name = "planner-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "planner-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "notes-protocol",
@@ -2299,7 +2299,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "showcase-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "bern-compiler",
@@ -2308,14 +2308,14 @@ dependencies = [
 
 [[package]]
 name = "showcase-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "showcase-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "showcase-protocol",
@@ -2324,7 +2324,7 @@ dependencies = [
 
 [[package]]
 name = "showcase-widgets"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
@@ -2414,7 +2414,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "svg-demo-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "svg-demo-protocol",
@@ -2422,14 +2422,14 @@ dependencies = [
 
 [[package]]
 name = "svg-demo-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "svg-demo-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "svg-demo-protocol",
@@ -2469,7 +2469,7 @@ dependencies = [
 
 [[package]]
 name = "tags-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "notes-protocol",
@@ -2478,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "tags-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
@@ -2957,7 +2957,7 @@ dependencies = [
 
 [[package]]
 name = "wear-demo-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "wear-demo-protocol",
@@ -2965,14 +2965,14 @@ dependencies = [
 
 [[package]]
 name = "wear-demo-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "wear-demo-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bern",
  "wear-demo-protocol",
