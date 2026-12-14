@@ -15,8 +15,11 @@ use crate::text::tr;
 use crate::windows::{Win, primary_window};
 use crate::{Act, Thunk};
 use adw::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Generated function that populates a window's menu bar from current state.
 pub type MenuBarFn = fn(&Ctx, &mut MenuBarBuilder);
@@ -240,6 +243,7 @@ fn populate_menu(
     group: &gio::SimpleActionGroup,
     next_id: &mut usize,
     accels: &mut Vec<(String, String)>,
+    fp: &mut DefaultHasher,
 ) -> gio::Menu {
     let menu = gio::Menu::new();
     let mut section = gio::Menu::new();
@@ -255,7 +259,8 @@ fn populate_menu(
                 }
             }
             MenuEntryKind::Sub { label, entries } => {
-                let sub = populate_menu(entries, group, next_id, accels);
+                label.hash(fp);
+                let sub = populate_menu(entries, group, next_id, accels, fp);
                 section.append_submenu(Some(&label), &sub);
                 has_in_section = true;
             }
@@ -267,6 +272,11 @@ fn populate_menu(
                 checked,
                 run,
             } => {
+                id.hash(fp);
+                label.hash(fp);
+                shortcut.hash(fp);
+                enabled.hash(fp);
+                checked.hash(fp);
                 let idx = *next_id;
                 *next_id += 1;
                 let action_name = format!("i{idx}_{id}");
@@ -298,6 +308,60 @@ fn populate_menu(
     menu
 }
 
+
+/// Whether any top-level menu of `bar` currently has its popover open.
+fn menu_popover_open(bar: &gtk::PopoverMenuBar) -> bool {
+    let mut child = bar.first_child();
+    while let Some(widget) = child {
+        let mut candidate = Some(widget.clone());
+        while let Some(widget) = candidate {
+            if let Some(popover) = widget.downcast_ref::<gtk::Popover>() {
+                if popover.is_visible() {
+                    return true;
+                }
+            }
+            candidate = widget.first_child();
+        }
+        child = widget.next_sibling();
+    }
+    false
+}
+
+/// Applies `model` now, or parks it until the open popover closes so GTK never
+/// has to swap the menubar model underneath an active menu.
+fn apply_menu_model(
+    bar: &gtk::PopoverMenuBar,
+    model: &gio::Menu,
+    pending: &Rc<RefCell<Option<gio::Menu>>>,
+    scheduled: &Rc<Cell<bool>>,
+) {
+    if !menu_popover_open(bar) {
+        bar.set_menu_model(Some(model));
+        return;
+    }
+    *pending.borrow_mut() = Some(model.clone());
+    if scheduled.replace(true) {
+        return;
+    }
+    let bar = bar.clone();
+    let pending = Rc::clone(pending);
+    let scheduled = Rc::clone(scheduled);
+    glib::timeout_add_local(Duration::from_millis(50), move || {
+        if pending.borrow().is_none() {
+            scheduled.set(false);
+            return glib::ControlFlow::Break;
+        }
+        if menu_popover_open(&bar) {
+            return glib::ControlFlow::Continue;
+        }
+        if let Some(model) = pending.borrow_mut().take() {
+            bar.set_menu_model(Some(&model));
+        }
+        scheduled.set(false);
+        glib::ControlFlow::Break
+    });
+}
+
 /// Mount `AppDef::menu_bar` into `bar` for `win`, reactively rebuilding the
 /// native `gio::Menu` and `gio::SimpleActionGroup` when state or language
 /// changes.
@@ -316,6 +380,15 @@ pub(crate) fn mount(win: &Rc<Win>, bar: &gtk::PopoverMenuBar) {
             }
         }
     });
+    // The menu model is rebuilt whenever the effect reruns. GTK's
+    // `gtk_popover_menu_bar_set_menu_model` unparents every menubar item and
+    // builds new ones, but does not clear the popover it considers active, so
+    // replacing the model while a menu is open leaves a dangling pointer that
+    // crashes the next time the bar is touched. Two guards: skip the swap when
+    // the menu content did not change, and defer it until every popover closed.
+    let applied_fp: Rc<RefCell<Option<u64>>> = Rc::new(RefCell::new(None));
+    let pending: Rc<RefCell<Option<gio::Menu>>> = Rc::new(RefCell::new(None));
+    let scheduled = Rc::new(Cell::new(false));
     effect(move || {
         // Track language changes.
         let _ = tr(host().def.name);
@@ -328,12 +401,18 @@ pub(crate) fn mount(win: &Rc<Win>, bar: &gtk::PopoverMenuBar) {
         let root = gio::Menu::new();
         let mut next_id = 0usize;
         let mut accels = Vec::new();
+        let mut fp = DefaultHasher::new();
         for top in builder.menus {
-            let sub = populate_menu(top.entries, &group, &mut next_id, &mut accels);
+            top.title.hash(&mut fp);
+            let sub = populate_menu(top.entries, &group, &mut next_id, &mut accels, &mut fp);
             root.append_submenu(Some(&top.title), &sub);
         }
+        let fp = fp.finish();
         win.window.insert_action_group("menubar", Some(&group));
-        bar.set_menu_model(Some(&root));
+        if *applied_fp.borrow() != Some(fp) {
+            *applied_fp.borrow_mut() = Some(fp);
+            apply_menu_model(&bar, &root, &pending, &scheduled);
+        }
 
         if let Some(app) = host().application.get() {
             let mut prev = prev_accels.borrow_mut();
