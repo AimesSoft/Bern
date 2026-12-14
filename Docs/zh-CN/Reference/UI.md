@@ -68,7 +68,7 @@ Windows 暂时去掉标记只显示文字；其他目标的实现见[属性表](
 
 区域与画布的比例不同时，画布两侧（或上下）会留出空白。`Positioned(bleed: true)` 的图层在它到达的每条画布边上继续延伸，铺满到 `ScaleBox` 的边缘：背景、铺满窗口的画面都写成到达画布边的图层并带 `bleed`，就不会在宽窗口里留出黑边；画布按设计尺寸显示时空白为零，与不写 `bleed` 完全相同。`bleed` 可绑定布尔表达式（例如只在画面铺满时延伸），延伸的边随图层的 `animate` 动效移入移出，窗口尺寸变化时立即跟随。它只对 `ScaleBox` 场景里的图层生效；图层里面的 `Positioned` 用它自己的坐标，不再延伸。实现：Web、SwiftUI（macOS、iOS、tvOS）、Compose、GTK 与 WinUI 3。
 
-`WindowButtons` 占出窗口自带按钮在 `edge`（默认 `leading`）侧所占的位置：内容铺到标题栏下面时，`leading` 在 macOS 上占出红绿灯与其后间距共 84 点；`trailing` 在 Windows 上占出系统三大键宽度（`RightInset`）；在该侧没有窗口按钮的平台不占位置，也不在所在行里产生间距。
+`WindowButtons` 占出窗口自带按钮在 `edge`（默认 `leading`）侧所占的位置：内容铺到标题栏下面时，`leading` 在 macOS 上占出红绿灯与其后间距共 84 点，在 iPadOS 26+ 窗口化/多窗口模式下占出窗口交通灯的起始侧留白；`trailing` 在 Windows 上占出系统三大键宽度（`RightInset`）；在该侧没有窗口按钮的平台或模式下不占位置，也不在所在行里产生间距。
 
 ```rust
 ScaleBox(width: 1280, height: 720) {
@@ -260,7 +260,7 @@ Tabs(id: tv_tabs, selection: draft.page) {
 - `shortcut:` 与 `Shortcut(key:)` 可以绑定文本，快捷键跟随它：`shortcut: app.keys.open`。文本按快捷键的写法读取（`cmd+shift+o`），空文本或读不成快捷键时没有快捷键。引擎用 `bern::shortcut::parse_shortcut` 规范化用户选的键，用 `bern::shortcut::same_keys` 判断两段键是不是同一组按键。
 - `ShortcutInput(id:, label:, current: app.keys.x) => app.set_key(app.keys.x)` 是改键的按钮：显示当前快捷键（没有时显示 `empty`），按下后等待新的组合键（显示 `prompt`），Esc 保持原样，单独按 Delete 清空；等待时按键不触发其他快捷键。冲突、保存与恢复默认由应用的引擎处理。
 - `WindowSet` 里的 `MenuBar` 是应用的菜单：`CommandMenu(label:)` 是自己的菜单，`CommandMenu(role: file)` 等把项加进系统的同名菜单，嵌套的 `CommandMenu` 是子菜单，`Divider` 分组；`CommandItem` 有动作、`shortcut`、`enabled`（变灰）、`checked`（打勾）与 `pick`。菜单项读写的草稿属于主窗口，根组件用 `#[session]` 参数声明。
-- macOS、iPadOS（原生 SwiftUI `.commands` 顶部菜单栏与外接键盘快捷键 HUD）、Windows（WinUI 3 / XAML Islands 原生 `MenuBar`）、Linux（GTK 4 原生 `PopoverMenuBar` 与 `gio::Menu`）和桌面宽屏网页浏览器（顶部 `<nav role="menubar">`，支持多级子菜单与全局快捷键）均显示菜单栏；iPhone、窄屏网页视口、tvOS、watchOS 与 Android 接受声明但不显示（不警告）。`window.menu_bar` 在 macOS、Windows 与 Linux 上于构建期折叠为 `true`，在 tvOS、watchOS 与 Android 上折叠为 `false`，在 iOS（iPad 为 `true`，iPhone 为 `false`）与网页（声明了 `MenuBar` 且处于桌面宽屏视口时为 `true`，窄屏时为 `false`）上保留至运行时求值。
+- macOS、iPadOS（原生 SwiftUI `.commands` 顶部菜单栏与外接键盘快捷键 HUD）、Windows（WinUI 3 / XAML Islands 原生 `MenuBar`）、Linux（GTK 4 原生 `PopoverMenuBar` 与 `gio::Menu`）和桌面宽屏网页浏览器（顶部 `<nav role="menubar">`，支持多级子菜单与全局快捷键）均显示菜单栏；iPhone、窄屏网页视口、tvOS、watchOS 与 Android 接受声明但不显示（不警告）。`window.menu_bar` 在 macOS、Windows 与 Linux 上于构建期折叠为 `true`，在 tvOS、watchOS 与 Android 上折叠为 `false`，在 iOS（iPad 多窗口/窗口化模式下为 `true`，单窗口全屏模式与 iPhone 下为 `false`）与网页（声明了 `MenuBar` 且处于桌面宽屏视口时为 `true`，窄屏时为 `false`）上保留至运行时求值。
 - 在 Windows 与 Linux 上，窗口内嵌的 `MenuBar` 仅挂载到主标准窗口（不会挂载到次级、对话框、工具或设置窗口）。当主 `Window` 同时声明 `chrome: unified` 与 `MenuBar` 时，Windows（WinUI 3）将原生 `MenuBar` 融合进 `TitleBar` 单层显示，与窗口图标、页面工具栏、拖拽区及原生最小化/最大化/关闭按钮并排（省略重复标题文字，同时保留系统窗口标题）；Linux（GTK 4）将原生 `PopoverMenuBar` 放入 `adw::HeaderBar` 起始侧，在页面未声明自身标题时隐藏重复的居中窗口标题（若 `SplitView` 隐藏外层顶栏则回落到内容区顶部）。XAML Islands 仍在系统标题栏下方独立显示原生 `MenuBar`，macOS 保持系统屏幕顶部菜单栏不变。
 
 ```rust

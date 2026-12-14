@@ -617,11 +617,19 @@ impl<'a> Generator<'a> {
                 out.line(".layoutValue(key: BernRowSpacer.self, value: true)");
             }
             "Spacer" => out.line("SwiftUI.Spacer(minLength: 0)"),
-            // The traffic lights and the room after them (leading edge only);
-            // trailing caption buttons belong to Windows, and iOS/tvOS have none.
+            // The traffic lights and the room after them (leading edge only):
+            // macOS reserves 84 pt; iPadOS reserves the window controls'
+            // leading inset while in windowed / multi-window mode. Trailing
+            // caption buttons belong to Windows; iPhone, tvOS, and watchOS have none.
             "WindowButtons" if element.keyword("edge") != Some("trailing") => {
                 out.line("#if os(macOS)");
                 out.line("SwiftUI.Color.clear.frame(width: 84, height: 1)");
+                out.line("#elseif os(iOS)");
+                out.open("if bernWindow.platform.windowControlsLeadingInset > 0 {");
+                out.line(
+                    "SwiftUI.Color.clear.frame(width: bernWindow.platform.windowControlsLeadingInset, height: 1)",
+                );
+                out.close("}");
                 out.line("#endif");
             }
             "WindowButtons" => {}

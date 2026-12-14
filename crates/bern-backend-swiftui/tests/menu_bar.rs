@@ -632,3 +632,302 @@ platform = "macos"
         String::from_utf8_lossy(&result.stderr)
     );
 }
+
+fn build_custom_project(
+    dir: &Path,
+    app_id: &str,
+    ui: &str,
+) -> (bern_compiler::Config, bern_compiler::Compiled) {
+    let _ = std::fs::remove_dir_all(dir);
+    for (package, source) in [
+        ("keys-protocol", PROTOCOL),
+        ("keys-ui", ui),
+        ("keys-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        format!(
+            r#"
+[app]
+id = "{app_id}"
+bundle_id = "dev.bern.{app_id}"
+version = "0.1.0"
+name = {{ "en" = "Keys" }}
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "keys-protocol"
+source = "keys-protocol/src/lib.rs"
+
+[engine]
+package = "keys-core"
+type = "keys_core::Engine"
+
+[ui]
+package = "keys-ui"
+sources = ["keys-ui/src/lib.rs"]
+root = "app"
+
+[targets.macos]
+platform = "macos"
+
+[targets.ios]
+platform = "ios"
+"#
+        ),
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    (config, compiled)
+}
+
+fn emit_target(
+    config: &bern_compiler::Config,
+    compiled: &bern_compiler::Compiled,
+    target_name: &str,
+    target: &dyn Target,
+    output: &Path,
+) -> String {
+    let _ = std::fs::remove_dir_all(output);
+    let platform = &config
+        .targets
+        .iter()
+        .find(|t| t.name == target_name)
+        .unwrap()
+        .platform;
+    let app = compiled.app.on_platform(platform);
+    let ctx = context(config, compiled, target_name, output);
+    let problems = target.check(&app, &ctx.target);
+    assert!(
+        problems.iter().all(|problem| !problem.is_error()),
+        "{target_name}: {problems:?}"
+    );
+    for file in target.generate(&app, &ctx).unwrap() {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap()
+}
+
+#[test]
+fn ios_replaces_system_settings_and_edit_command_groups_and_typechecks() {
+    let root = workspace();
+    let dir = root.join("target/bern-test/menu-bar-ios-replace-project");
+    let ios_output = root.join("target/bern-test/menu-bar-ios-replace-ios");
+    let macos_output = root.join("target/bern-test/menu-bar-ios-replace-macos");
+
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: keys::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Keys" }, initial: open) {
+                Column {
+                    Row {
+                        WindowButtons
+                        if window.menu_bar {
+                            Text(content: tr! { "en" => "Menu Bar Active" })
+                        }
+                    }
+                }
+            }
+            MenuBar {
+                CommandMenu(role: app) {
+                    CommandItem(id: prefs, label: tr! { "en" => "Settings…" }, shortcut: "cmd+,") => app.back()
+                }
+                CommandMenu(role: edit) {
+                    CommandItem(id: undo_item, label: tr! { "en" => "Undo" }, shortcut: "cmd+z") => app.back()
+                    CommandItem(id: copy_item, label: tr! { "en" => "Copy" }, shortcut: "cmd+c") => app.back()
+                    CommandItem(id: paste_item, label: tr! { "en" => "Paste" }, shortcut: "cmd+v") => app.back()
+                }
+                CommandMenu(role: file) {
+                    CommandItem(id: reload, label: tr! { "en" => "Reload" }, shortcut: "cmd+r") => app.toggle()
+                }
+            }
+        }
+    }
+}
+"#;
+
+    let (config, compiled) = build_custom_project(&dir, "iosreplace", ui);
+
+    let ios_swift = emit_target(&config, &compiled, "ios", &SwiftUiIos, &ios_output);
+    for expected in [
+        "SwiftUI.CommandGroup(replacing: .appSettings) { BernMenu0() }",
+        "SwiftUI.CommandGroup(replacing: .undoRedo) {}",
+        "SwiftUI.CommandGroup(replacing: .pasteboard) { BernMenu1() }",
+        "SwiftUI.CommandGroup(replacing: .newItem) { BernMenu2() }",
+        "if bernWindow.platform.windowControlsLeadingInset > 0 {",
+        "SwiftUI.Color.clear.frame(width: bernWindow.platform.windowControlsLeadingInset, height: 1)",
+        "if bernWindow.menuBar {",
+    ] {
+        assert!(
+            ios_swift.contains(expected),
+            "iOS lacks `{expected}`:\n{ios_swift}"
+        );
+    }
+    assert!(
+        !ios_swift.contains("SwiftUI.CommandGroup(after: .appSettings)"),
+        "iOS without Settings window should replace `.appSettings`:\n{ios_swift}"
+    );
+    assert!(
+        !ios_swift.contains("SwiftUI.CommandGroup(after: .pasteboard)"),
+        "iOS edit menu should replace `.pasteboard`:\n{ios_swift}"
+    );
+    support::check_ios(&root, &ios_output);
+
+    let macos_swift = emit_target(&config, &compiled, "macos", &SwiftUiMacos, &macos_output);
+    for expected in [
+        "SwiftUI.CommandGroup(after: .appSettings) { BernMenu0() }",
+        "SwiftUI.CommandGroup(after: .pasteboard) { BernMenu1() }",
+        "SwiftUI.CommandGroup(replacing: .newItem) { BernMenu2() }",
+    ] {
+        assert!(
+            macos_swift.contains(expected),
+            "macOS lacks `{expected}`:\n{macos_swift}"
+        );
+    }
+    assert!(
+        !macos_swift.contains("SwiftUI.CommandGroup(replacing: .appSettings)"),
+        "macOS should keep `after: .appSettings`:\n{macos_swift}"
+    );
+    assert!(
+        !macos_swift.contains("SwiftUI.CommandGroup(replacing: .undoRedo)"),
+        "macOS should not strip `.undoRedo`:\n{macos_swift}"
+    );
+    assert!(
+        !macos_swift.contains("SwiftUI.CommandGroup(replacing: .pasteboard)"),
+        "macOS should keep `after: .pasteboard`:\n{macos_swift}"
+    );
+}
+
+#[test]
+fn ios_keeps_after_app_settings_with_settings_window_and_chunks_edit_expansion() {
+    let root = workspace();
+    let dir = root.join("target/bern-test/menu-bar-ios-settings-project");
+    let ios_output = root.join("target/bern-test/menu-bar-ios-settings-ios");
+
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: keys::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Keys" }, initial: open) {
+                Text(content: tr! { "en" => "Ready" })
+            }
+            Window(id: settings, title: tr! { "en" => "Settings" }, role: settings) {
+                Text(content: tr! { "en" => "Settings" })
+            }
+            MenuBar {
+                CommandMenu(role: app) {
+                    CommandItem(id: m0, label: tr! { "en" => "Extra" }) => app.back()
+                }
+                CommandMenu(role: about) {
+                    CommandItem(id: m1, label: tr! { "en" => "About" }) => app.back()
+                }
+                CommandMenu(role: file) {
+                    CommandItem(id: m2, label: tr! { "en" => "File" }) => app.back()
+                }
+                CommandMenu(role: edit) {
+                    CommandItem(id: m3, label: tr! { "en" => "Edit" }) => app.back()
+                }
+                CommandMenu(role: view) {
+                    CommandItem(id: m4, label: tr! { "en" => "View" }) => app.back()
+                }
+                CommandMenu(label: tr! { "en" => "Custom A" }) {
+                    CommandItem(id: m5, label: tr! { "en" => "A" }) => app.back()
+                }
+                CommandMenu(label: tr! { "en" => "Custom B" }) {
+                    CommandItem(id: m6, label: tr! { "en" => "B" }) => app.back()
+                }
+                CommandMenu(label: tr! { "en" => "Custom C" }) {
+                    CommandItem(id: m7, label: tr! { "en" => "C" }) => app.back()
+                }
+                CommandMenu(role: window) {
+                    CommandItem(id: m8, label: tr! { "en" => "Window" }) => app.back()
+                }
+                CommandMenu(role: help) {
+                    CommandItem(id: m9, label: tr! { "en" => "Help" }) => app.back()
+                }
+            }
+        }
+    }
+}
+"#;
+
+    let (config, compiled) = build_custom_project(&dir, "iossettings", ui);
+    let ios_swift = emit_target(&config, &compiled, "ios", &SwiftUiIos, &ios_output);
+
+    // 10 declared menus become 11 command entries on iOS after `role: edit`
+    // expands to `.undoRedo` + `.pasteboard`, so chunking must kick in.
+    for expected in [
+        "struct BernMenuBar: Commands {",
+        "BernMenuBarChunk0()",
+        "BernMenuBarChunk1()",
+        "struct BernMenuBarChunk0: Commands {",
+        "struct BernMenuBarChunk1: Commands {",
+        "SwiftUI.CommandGroup(after: .appSettings) { BernMenu0() }",
+        "SwiftUI.CommandGroup(replacing: .undoRedo) {}",
+        "SwiftUI.CommandGroup(replacing: .pasteboard) { BernMenu3() }",
+    ] {
+        assert!(
+            ios_swift.contains(expected),
+            "iOS settings+chunking lacks `{expected}`:\n{ios_swift}"
+        );
+    }
+    assert!(
+        !ios_swift.contains("SwiftUI.CommandGroup(replacing: .appSettings) { BernMenu0() }"),
+        "iOS with Settings window should keep `after: .appSettings` in BernMenuBar:\n{ios_swift}"
+    );
+    for header in [
+        "struct BernMenuBar: Commands {",
+        "struct BernMenuBarChunk0: Commands {",
+        "struct BernMenuBarChunk1: Commands {",
+    ] {
+        let section = ios_swift
+            .split(header)
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .unwrap_or_else(|| panic!("missing `{header}` in:\n{ios_swift}"));
+        let child_count = section
+            .lines()
+            .filter(|line| {
+                let trimmed = line.trim();
+                trimmed.starts_with("SwiftUI.CommandGroup(")
+                    || trimmed.starts_with("SwiftUI.CommandMenu(")
+                    || trimmed.starts_with("BernMenuBarChunk")
+            })
+            .count();
+        assert!(
+            (1..=10).contains(&child_count),
+            "`{header}` has {child_count} child commands (expected 1..=10):\n{section}"
+        );
+    }
+    support::check_ios(&root, &ios_output);
+}

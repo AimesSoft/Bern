@@ -28,6 +28,15 @@ import UniformTypeIdentifiers
 @Observable
 final class BernWindowPlatform {
     var hasCloseCheck = false
+    #if os(iOS)
+    /// Whether this iPad window is currently in windowed / multi-window mode
+    /// where the system top menu bar is available; always `false` in
+    /// single-window full-screen mode and on iPhone.
+    var isWindowed = false
+    /// Leading horizontal inset reserved for iPadOS 26+ window traffic-light
+    /// controls in windowed / multi-window mode; `0` otherwise.
+    var windowControlsLeadingInset: CGFloat = 0
+    #endif
     /// The root's frame in its window, in points.
     @ObservationIgnored var frame: CGRect = .zero
     /// The system window the root is in: its own, or the primary's for a
@@ -38,6 +47,59 @@ final class BernWindowPlatform {
     /// several windows active, and only the front one appears active.
     @ObservationIgnored var appearsActive = true
     @ObservationIgnored var observers: [NSObjectProtocol] = []
+
+    #if os(iOS)
+    /// Recomputes `isWindowed` and `windowControlsLeadingInset` from `window`
+    /// and its `windowScene`, writing back only when a value changes past the
+    /// convergence threshold so layout callbacks never form a write-back loop.
+    func updateWindowingState() {
+        guard UIDevice.current.userInterfaceIdiom == .pad, let window else {
+            if isWindowed { isWindowed = false }
+            if windowControlsLeadingInset != 0 { windowControlsLeadingInset = 0 }
+            return
+        }
+        let screenBounds = window.windowScene?.screen.bounds ?? .zero
+        let isSmallerThanScreen: Bool
+        if screenBounds.width > 0, screenBounds.height > 0,
+            window.bounds.width > 0, window.bounds.height > 0
+        {
+            isSmallerThanScreen =
+                window.bounds.width < screenBounds.width - 1.0
+                || window.bounds.height < screenBounds.height - 1.0
+        } else {
+            isSmallerThanScreen = false
+        }
+        let activeSceneCount = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter {
+                $0.session.role == .windowApplication
+                    && ($0.activationState == .foregroundActive
+                        || $0.activationState == .foregroundInactive)
+            }
+            .count
+        let hasMultipleActiveScenes = activeSceneCount > 1
+        var cornerLeading: CGFloat = 0
+        if #available(iOS 26.0, *) {
+            cornerLeading = window.directionalEdgeInsets(
+                for: .safeArea(cornerAdaptation: .horizontal)
+            ).leading
+        }
+        let hasTrafficLightsInset = cornerLeading >= 44.0
+        let windowed = isSmallerThanScreen || hasMultipleActiveScenes || hasTrafficLightsInset
+        let inset: CGFloat
+        if windowed, #available(iOS 26.0, *) {
+            inset = max(76.0, cornerLeading)
+        } else {
+            inset = 0
+        }
+        if isWindowed != windowed {
+            isWindowed = windowed
+        }
+        if abs(inset - windowControlsLeadingInset) > 0.5 {
+            windowControlsLeadingInset = inset
+        }
+    }
+    #endif
 }
 
 /// The windows of the app: whether they can be windows of their own, and
@@ -94,6 +156,9 @@ extension BernWindowContext {
     func found(_ window: UIWindow?) {
         guard let window, window !== platform.window else { return }
         platform.window = window
+        #if os(iOS)
+        platform.updateWindowingState()
+        #endif
         for observer in platform.observers { NotificationCenter.default.removeObserver(observer) }
         platform.observers = [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification].map { name in
             NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
@@ -323,10 +388,16 @@ struct BernWindowPlatformModifier: ViewModifier {
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
                 context.platform.frame = frame
+                #if os(iOS)
+                context.platform.updateWindowingState()
+                #endif
                 context.reportFacts()
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 context.platform.phase = phase
+                #if os(iOS)
+                context.platform.updateWindowingState()
+                #endif
                 context.reportFacts()
             }
             .modifier(BernAppearsActiveReader(context: context))
