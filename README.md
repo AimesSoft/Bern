@@ -710,6 +710,10 @@ The documentation is also available in [Simplified Chinese](Docs/zh-CN/README.md
 
 Feel free to join QQ group **961207150** (AimesSoft交流群) for discussion.
 
+## Code signing
+
+Free code signing for official Windows release binaries is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See the [Code Signing Policy](CODE_SIGNING_POLICY.md) for details.
+
 ## License
 
 [MIT](LICENSE) © 2026 MCDFSteve

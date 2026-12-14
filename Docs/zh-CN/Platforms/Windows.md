@@ -119,3 +119,5 @@ $env:BERN_WINDOWS_CERTIFICATE = "C:\certs\release.pfx"
 $env:BERN_WINDOWS_CERTIFICATE_PASSWORD = "your-password"
 bern package --target windows
 ```
+
+如果你的 Bern 应用是公开开源项目并通过 GitHub Actions 发布，也可以直接向 [SignPath Foundation](https://signpath.org/) 申请免费的 Windows 公共信任 Authenticode 代码签名，无需自行购买商业证书。

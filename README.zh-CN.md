@@ -710,6 +710,10 @@ cargo test --workspace
 
 欢迎加入 QQ 群 **961207150**（AimesSoft 交流群）讨论。
 
+## 代码签名
+
+官方 Windows 发行版的免费代码签名服务由 [SignPath.io](https://signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 签发。详情见[代码签名政策（Code Signing Policy）](CODE_SIGNING_POLICY.md)。
+
 ## 许可证
 
 [MIT](LICENSE) © 2026 MCDFSteve
