@@ -2850,35 +2850,54 @@ fun BernScroll(
     val current by rememberUpdatedState(position)
     val reportPosition by rememberUpdatedState(onPosition)
     var reported by remember { mutableStateOf<Any?>(null) }
+    var placedTarget by remember(state) { mutableStateOf<Any?>(null) }
     var lastPage by remember(state) { mutableStateOf(page) }
     var pendingPageTarget by remember(state) { mutableStateOf<Float?>(null) }
     var lastScrollKey by remember(state) { mutableStateOf(scrollKey) }
     val currentScrollTo by rememberUpdatedState(scrollTo)
-    // Stand at the first position once its item and the view are laid
-    // out.
+    // Stand at the initial position once the view and its items are laid
+    // out, without blocking indefinitely if the key is absent.
     LaunchedEffect(state) {
-        val first = current
-        if (first != null) {
-            snapshotFlow {
-                state.viewport.width > 0f && (state.items[first]?.width ?: 0f) > 0f &&
-                    state.scroll.maxValue != Int.MAX_VALUE
-            }.first { it }
-            // The margins that center the first and last item follow the
-            // measured items; let them apply before standing at the item.
-            repeat(2) { androidx.compose.runtime.withFrameNanos { } }
-            state.offset(first)?.let { state.scroll.scrollTo(it.toInt()) }
+        snapshotFlow {
+            state.viewport.width > 0f && state.scroll.maxValue != Int.MAX_VALUE &&
+                (current == null || state.items.isNotEmpty())
+        }.first { it }
+        // The margins that center the first and last item follow the
+        // measured items; let them apply before standing at the item.
+        repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+        val target = current
+        if (target != null) {
+            state.scrolling = true
+            try {
+                if (!state.known(target)) {
+                    state.offset(target)?.let { near ->
+                        state.scroll.scrollTo(near.toInt())
+                        repeat(3) { androidx.compose.runtime.withFrameNanos { } }
+                    }
+                }
+                state.offset(target)?.let {
+                    state.scroll.scrollTo(it.toInt())
+                    placedTarget = target
+                }
+            } finally {
+                state.scrolling = false
+            }
         }
         state.placed = true
     }
     // Setting the position scrolls to its item.
-    LaunchedEffect(position) {
+    LaunchedEffect(position, state.placed) {
+        if (!state.placed) return@LaunchedEffect
+        val initiallyPlaced = placedTarget
+        placedTarget = null
         val wanted = position ?: return@LaunchedEffect
+        if (wanted == initiallyPlaced) return@LaunchedEffect
         if (wanted == reported) {
             reported = null
             return@LaunchedEffect
         }
         reported = null
-        if (!state.placed || wanted == state.nearest()) return@LaunchedEffect
+        if (wanted == state.nearest()) return@LaunchedEffect
         pendingPageTarget = null
         // An item of a grid not composed yet: near where it would be first,
         // then to where it is once it is composed there.
@@ -2964,11 +2983,15 @@ fun BernScroll(
         val browsing by rememberUpdatedState(onBrowsing)
         LaunchedEffect(state) {
             var byHand = false
-            snapshotFlow { state.scroll.isScrollInProgress && !state.scrolling }.collect { moving ->
-                if (moving != byHand) {
-                    byHand = moving
-                    browsing(moving)
+            try {
+                snapshotFlow { state.scroll.isScrollInProgress && !state.scrolling }.collect { moving ->
+                    if (moving != byHand) {
+                        byHand = moving
+                        browsing(moving)
+                    }
                 }
+            } finally {
+                if (byHand) browsing(false)
             }
         }
     }
