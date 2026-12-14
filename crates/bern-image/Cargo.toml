@@ -8,5 +8,6 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+image-webp = "0.2"
 png = "0.18"
 zune-jpeg = "0.5"

@@ -6993,3 +6993,38 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: Panel
         "Open, Close, Activate, ToggleFullscreen, and NamedOrKeyed must normalize effectiveKey by def.multi"
     );
 }
+
+#[test]
+fn animated_webp_runtime_hooks_are_wired() {
+    let base = include_str!("../templates/cpp/bern_base.h");
+    for part in [
+        "struct BernAnimatedPicture {",
+        "bool bern_animated_webp_is(uint8_t const* data, size_t len);",
+        "bool bern_animated_webp_decode(uint8_t const* data, size_t len, uint32_t max_side, BernAnimatedPicture* out);",
+        "void bern_animated_webp_free(BernAnimatedPicture picture);",
+    ] {
+        assert!(base.contains(part), "bern_base.h missing `{part}`");
+    }
+
+    let drawing = include_str!("../templates/cpp/bern_ui_drawing.inl");
+    assert!(
+        drawing.contains("if (bern_animated_webp_is(bytes, size)) return true;"),
+        "bern_ui_drawing.inl Decodable must accept animated WebP"
+    );
+
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    for part in [
+        "struct AnimatedWebpBuffer {",
+        "struct AnimatedWebpPlayer : std::enable_shared_from_this<AnimatedWebpPlayer> {",
+        "inline void StopAnimatedWebp(controls::Grid const& frame)",
+        "inline bool PresentAnimatedWebp(",
+        "inline winrt::fire_and_forget DecodeAnimatedWebp(",
+        "bool const animatedWebp = props.blur < 4.0 && bern_animated_webp_is(bytes->data(), bytes->size());",
+        "bool animatedWebp = picture.blur < 4.0 && !bytes->empty() && bern_animated_webp_is(bytes->data(), bytes->size());",
+    ] {
+        assert!(
+            widgets.contains(part),
+            "bern_ui_widgets.inl missing `{part}`"
+        );
+    }
+}

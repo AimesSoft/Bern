@@ -131,6 +131,22 @@ uint32_t bern_picture_kind(uint8_t const* data, size_t len);
 bool bern_picture_decode(uint8_t const* data, size_t len, float headroom, BernPicture* out);
 void bern_picture_free(BernPicture picture);
 
+/// An animated WebP picture decoded by Rust: `frame_count` contiguous
+/// premultiplied BGRA8 frames with per-frame display delays in milliseconds.
+struct BernAnimatedPicture {
+    uint32_t width;
+    uint32_t height;
+    uint32_t frame_count;
+    uint8_t* pixels;
+    size_t pixels_len;
+    uint32_t* delays_ms;
+    size_t delays_len;
+};
+
+bool bern_animated_webp_is(uint8_t const* data, size_t len);
+bool bern_animated_webp_decode(uint8_t const* data, size_t len, uint32_t max_side, BernAnimatedPicture* out);
+void bern_animated_webp_free(BernAnimatedPicture picture);
+
 struct BernSvgPlayer;
 uint8_t bern_svg_cached(uint8_t const* key, size_t key_len);
 BernSvgPlayer* bern_svg_open(uint8_t const* key, size_t key_len, uint8_t const* data, size_t data_len);

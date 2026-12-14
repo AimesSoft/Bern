@@ -3203,14 +3203,23 @@ struct BernImage: View {
         return ctx.makeImage() ?? image
     }
 
-    private nonisolated static func gifFrameDelay(_ source: CGImageSource, at index: Int) -> Double {
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
-              let gif = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any]
-        else { return 0.1 }
-        let raw = (gif[kCGImagePropertyGIFUnclampedDelayTime] as? NSNumber)?.doubleValue
-            ?? (gif[kCGImagePropertyGIFDelayTime] as? NSNumber)?.doubleValue
-            ?? 0.1
-        return (!raw.isFinite || raw < 0.011) ? 0.1 : raw
+    private nonisolated static func animatedFrameDelay(_ source: CGImageSource, at index: Int) -> Double {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else {
+            return 0.1
+        }
+        let raw: Double?
+        if let gif = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any] {
+            raw = (gif[kCGImagePropertyGIFUnclampedDelayTime] as? NSNumber)?.doubleValue
+                ?? (gif[kCGImagePropertyGIFDelayTime] as? NSNumber)?.doubleValue
+        } else if #available(macOS 11.0, iOS 14.0, tvOS 14.0, watchOS 7.0, *),
+                  let webp = properties[kCGImagePropertyWebPDictionary] as? [CFString: Any] {
+            raw = (webp[kCGImagePropertyWebPUnclampedDelayTime] as? NSNumber)?.doubleValue
+                ?? (webp[kCGImagePropertyWebPDelayTime] as? NSNumber)?.doubleValue
+        } else {
+            raw = nil
+        }
+        guard let raw, raw.isFinite, raw >= 0.011 else { return 0.1 }
+        return raw
     }
 
     /// The first picture of `source`, in HDR where the system can show it,
@@ -3220,7 +3229,10 @@ struct BernImage: View {
     /// interface thread.
     nonisolated static func decode(_ source: CGImageSource, pixels: Int? = nil) -> Picture? {
         let count = CGImageSourceGetCount(source)
-        if count > 1, CGImageSourceGetType(source) == ("com.compuserve.gif" as CFString) {
+        let sourceType = CGImageSourceGetType(source)
+        let isAnimatedFormat = sourceType == ("com.compuserve.gif" as CFString)
+            || sourceType == ("org.webmproject.webp" as CFString)
+        if count > 1, isAnimatedFormat {
             let frameCount = min(count, maxAnimatedFrames)
             let firstProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
             let rawW = (firstProps?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
@@ -3261,7 +3273,7 @@ struct BernImage: View {
                     break
                 }
                 accumulatedBytes += frameBytes
-                decodedFrames.append((image: detached, delay: gifFrameDelay(source, at: index)))
+                decodedFrames.append((image: detached, delay: animatedFrameDelay(source, at: index)))
             }
             if let first = decodedFrames.first {
                 let w = CGFloat(first.image.width), h = CGFloat(first.image.height)

@@ -317,8 +317,10 @@ inline std::optional<winrt::Windows::UI::Color> Average(uint8_t const* bytes, si
 
 /// Whether encoded bytes are a picture this system can decode.
 inline bool Decodable(uint8_t const* bytes, size_t size) {
+    if (!bytes || !size) return false;
+    if (bern_animated_webp_is(bytes, size)) return true;
     auto wic = Draw::Imaging();
-    if (!wic || !bytes || !size) return false;
+    if (!wic) return false;
     winrt::com_ptr<IStream> stream;
     stream.attach(SHCreateMemStream(bytes, static_cast<UINT>(size)));
     winrt::com_ptr<IWICBitmapDecoder> decoder;
