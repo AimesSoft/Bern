@@ -704,6 +704,10 @@ cargo test --workspace
 
 設計與實作文件以簡體中文撰寫，另有[英文版](Docs/README.md)（[線上版](https://bern.aimes-soft.com/docs)）。
 
+## 交流
+
+歡迎加入 QQ 群 **961207150**（AimesSoft 交流群）討論。
+
 ## 授權
 
 [MIT](LICENSE) © 2026 MCDFSteve

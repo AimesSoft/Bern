@@ -704,6 +704,10 @@ cargo test --workspace
 
 ドキュメントは英語で書かれています。[簡体字中国語版](Docs/zh-CN/README.md)（[オンライン](https://bern.aimes-soft.com/docs/zh-CN)）もあります。
 
+## コミュニティ
+
+QQ グループ **961207150**（AimesSoft交流群）でも議論できます。
+
 ## ライセンス
 
 [MIT](LICENSE) © 2026 MCDFSteve
