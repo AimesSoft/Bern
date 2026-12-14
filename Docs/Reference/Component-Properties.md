@@ -91,7 +91,7 @@ Fixed enums list the allowed keywords directly. The table does not repeat every 
 | `PickerOption` | **`value: KeyValue`**<br>**`label: DisplayText`** | No children; no action; directly inside ["Picker"] |
 | `Rail` | `axis: horizontal / vertical`<br>`anchor: start / center / end`<br>`overhang: Length` | May contain children; no action |
 | `Spacer` | No own properties | No children; no action |
-| `WindowButtons` | `edge: leading / trailing` | No children; no action; reserves the traffic lights at `leading` on macOS and the caption buttons at `trailing` on Windows, and takes no space elsewhere |
+| `WindowButtons` | `edge: leading / trailing` | No children; no action; reserves the traffic lights at `leading` on macOS (and on iPadOS 26+ in windowed / multi-window mode) and the caption buttons at `trailing` on Windows, and takes no space elsewhere |
 | `Divider` | No own properties | No children; no action |
 | `ScrollView` | `axis: vertical / horizontal`<br>`snap: start / center`<br>`position: PositionField`<br>`arrival: nudge`<br>`indicators: automatic / hidden / mouse`<br>`open_at: Number`<br>`open_center: NumberValue`<br>`anchor: Number`<br>`browsing: BoolField`<br>`page: IntField`<br>`wheel: axis / cross`<br>`drag_scroll: Bool`<br>`restore_key: KeyValue`<br>`scroll_to: KeyValue`<br>`scroll_key: KeyValue` | May contain children; no action |
 | `SplitView` | No own properties | Contains only ["Sidebar", "Detail"]; no action |

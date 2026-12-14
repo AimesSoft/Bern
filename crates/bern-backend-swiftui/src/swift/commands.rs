@@ -74,20 +74,39 @@ impl Generator<'_> {
                 _ => None,
             })
             .collect();
-        let entries: Vec<String> = menus
+        let has_settings_window = app
+            .windows
+            .windows
             .iter()
-            .enumerate()
-            .map(|(number, menu)| match menu.keyword("role") {
-                Some(role) => format!(
-                    "SwiftUI.CommandGroup({}) {{ BernMenu{number}() }}",
-                    placement(role)
-                ),
-                None => format!(
-                    "SwiftUI.CommandMenu(SwiftUI.Text(verbatim: {})) {{ BernMenu{number}() }}",
-                    self.text_prop(menu, "label").unwrap_or_default()
-                ),
-            })
-            .collect();
+            .any(|w| w.role == bern_ir::WindowRole::Settings);
+        let mut entries: Vec<String> = Vec::with_capacity(menus.len());
+        for (number, menu) in menus.iter().enumerate() {
+            match menu.keyword("role") {
+                Some("app") if self.platform == Platform::Ios && !has_settings_window => {
+                    entries.push(format!(
+                        "SwiftUI.CommandGroup(replacing: .appSettings) {{ BernMenu{number}() }}"
+                    ));
+                }
+                Some("edit") if self.platform == Platform::Ios => {
+                    entries.push("SwiftUI.CommandGroup(replacing: .undoRedo) {}".into());
+                    entries.push(format!(
+                        "SwiftUI.CommandGroup(replacing: .pasteboard) {{ BernMenu{number}() }}"
+                    ));
+                }
+                Some(role) => {
+                    entries.push(format!(
+                        "SwiftUI.CommandGroup({}) {{ BernMenu{number}() }}",
+                        placement(role)
+                    ));
+                }
+                None => {
+                    entries.push(format!(
+                        "SwiftUI.CommandMenu(SwiftUI.Text(verbatim: {})) {{ BernMenu{number}() }}",
+                        self.text_prop(menu, "label").unwrap_or_default()
+                    ));
+                }
+            }
+        }
         let (root_entries, chunks) = chunk_commands(entries);
         out.line("// MARK: - Menu bar");
         out.line("");

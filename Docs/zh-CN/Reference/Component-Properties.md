@@ -91,7 +91,7 @@
 | `PickerOption` | **`value: KeyValue`**<br>**`label: DisplayText`** | 不含子节点；无动作；直接位于 ["Picker"] |
 | `Rail` | `axis: horizontal / vertical`<br>`anchor: start / center / end`<br>`overhang: Length` | 可含子内容；无动作 |
 | `Spacer` | 无专有属性 | 不含子节点；无动作 |
-| `WindowButtons` | `edge: leading / trailing` | 不含子节点；无动作；`leading` 在 macOS 上占出红绿灯位置，`trailing` 在 Windows 上占出三大键位置，其他情况不占位置 |
+| `WindowButtons` | `edge: leading / trailing` | 不含子节点；无动作；`leading` 在 macOS（以及 iPadOS 26+ 窗口化/多窗口模式）上占出红绿灯位置，`trailing` 在 Windows 上占出三大键位置，其他情况不占位置 |
 | `Divider` | 无专有属性 | 不含子节点；无动作 |
 | `ScrollView` | `axis: vertical / horizontal`<br>`snap: start / center`<br>`position: PositionField`<br>`arrival: nudge`<br>`indicators: automatic / hidden / mouse`<br>`open_at: Number`<br>`open_center: NumberValue`<br>`anchor: Number`<br>`browsing: BoolField`<br>`page: IntField`<br>`wheel: axis / cross`<br>`drag_scroll: Bool`<br>`restore_key: KeyValue`<br>`scroll_to: KeyValue`<br>`scroll_key: KeyValue` | 可含子内容；无动作 |
 | `SplitView` | 无专有属性 | 仅含 ["Sidebar", "Detail"]；无动作 |

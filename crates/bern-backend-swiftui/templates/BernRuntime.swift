@@ -753,13 +753,13 @@ final class BernWindowContext {
     /// Whether the host reports a low-RAM device (`window.low_ram`).
     var lowRam: Bool { false }
     /// Whether the application's `MenuBar` shows natively: always on macOS,
-    /// on iPad on iOS (iPadOS menu bar and hardware keyboard HUD), never on
-    /// iPhone, tvOS, or watchOS.
+    /// on iPad in windowed / multi-window mode on iOS, never in single-window
+    /// full-screen mode or on iPhone, tvOS, or watchOS.
     var menuBar: Bool {
         #if os(macOS)
         true
         #elseif os(iOS)
-        UIDevice.current.userInterfaceIdiom == .pad
+        platform.isWindowed
         #else
         false
         #endif
