@@ -119,3 +119,5 @@ $env:BERN_WINDOWS_CERTIFICATE = "C:\certs\release.pfx"
 $env:BERN_WINDOWS_CERTIFICATE_PASSWORD = "your-password"
 bern package --target windows
 ```
+
+For public open-source applications built with Bern on GitHub Actions, you can also apply for free Windows-trusted Authenticode code signing through the [SignPath Foundation](https://signpath.org/) instead of purchasing a commercial certificate.

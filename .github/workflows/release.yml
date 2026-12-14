@@ -59,13 +59,50 @@ jobs:
       # rustup installs the toolchain rust-toolchain.toml names.
       - run: rustup toolchain install && rustup target add ${{ matrix.target }}
       - run: cargo build --release --locked -p bern-cli --target ${{ matrix.target }}
-      - name: Sign bern.exe (optional)
-        if: runner.os == 'Windows' && env.WINDOWS_CERTIFICATE_BASE64 != ''
+      - name: Upload unsigned bern.exe for SignPath
+        id: upload-unsigned
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/bern.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Sign bern.exe with SignPath Foundation
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'bern' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed
+      - name: Verify and install SignPath-signed bern.exe
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Path "${{ runner.temp }}/signpath-signed" -Filter "bern.exe" -Recurse -File |
+            Select-Object -First 1
+          if (-not $signed) { throw "SignPath output did not contain bern.exe" }
+          $sig = Get-AuthenticodeSignature -FilePath $signed.FullName
+          if ($sig.Status -ne 'Valid') {
+            throw "SignPath signature verification failed: $($sig.Status) ($($sig.StatusMessage))"
+          }
+          Copy-Item -Force $signed.FullName "target/${{ matrix.target }}/release/bern.exe"
+      - name: Sign bern.exe (PFX, optional)
+        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID == ''
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
+          if (-not $env:WINDOWS_CERTIFICATE_BASE64) {
+            Write-Host "Skipping PFX signing (WINDOWS_CERTIFICATE_BASE64 not configured)."
+            exit 0
+          }
           $pfx = Join-Path $env:RUNNER_TEMP "bern-signing.pfx"
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
           try {
@@ -111,6 +148,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
+          pattern: bern-*
           path: dist
           merge-multiple: true
       - name: Create the release
