@@ -15,9 +15,7 @@ use crate::text::tr;
 use crate::windows::{Win, primary_window};
 use crate::{Act, Thunk};
 use adw::prelude::*;
-use std::cell::{Cell, RefCell};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -238,31 +236,108 @@ pub(crate) fn gtk_accel(shortcut: &str) -> Option<String> {
     Some(out)
 }
 
+const PENDING_SWAP_POLL: Duration = Duration::from_millis(50);
+
+/// Exact structural key of the `gio::Menu` built for a menu bar.
+///
+/// Only fields that actually live in `gio::Menu` / `gio::MenuItem` belong here:
+/// top-level menu titles, non-empty sections (divided by effective `Divider`s),
+/// submenu nesting, action names, item labels, and resolved GTK accelerators.
+/// Action-only properties (`enabled`, `checked`, callbacks) live on
+/// `gio::SimpleActionGroup` and do not require swapping the `gio::MenuModel`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TopMenuKey {
+    title: String,
+    sections: Vec<Vec<MenuKeyItem>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MenuKeyItem {
+    Sub {
+        label: String,
+        sections: Vec<Vec<MenuKeyItem>>,
+    },
+    Item {
+        action_name: String,
+        label: String,
+        accel: Option<String>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ApplyAction {
+    /// Menu structure is unchanged; update actions/accels only and keep the
+    /// existing `gio::MenuModel` untouched.
+    ActionsOnly { cancel_pending: bool },
+    /// Menu structure changed and no popover is open; swap model + actions now.
+    ApplyNow { cancel_pending: bool },
+    /// Menu structure changed while a popover is open; defer model + actions
+    /// atomically until all popovers close.
+    Defer,
+}
+
+fn decide_menu_update(
+    applied_key: Option<&[TopMenuKey]>,
+    new_key: &[TopMenuKey],
+    has_pending: bool,
+    popover_open: bool,
+) -> ApplyAction {
+    if applied_key == Some(new_key) {
+        ApplyAction::ActionsOnly {
+            cancel_pending: has_pending,
+        }
+    } else if !popover_open {
+        ApplyAction::ApplyNow {
+            cancel_pending: has_pending,
+        }
+    } else {
+        ApplyAction::Defer
+    }
+}
+
+struct MenuUpdate {
+    key: Vec<TopMenuKey>,
+    model: gio::Menu,
+    group: gio::SimpleActionGroup,
+    accels: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct MenuBarState {
+    applied_key: Option<Vec<TopMenuKey>>,
+    applied_accels: Vec<(String, String)>,
+    pending: Option<MenuUpdate>,
+    timer: Option<glib::SourceId>,
+    disposed: bool,
+}
+
 fn populate_menu(
     entries: Vec<MenuEntry>,
     group: &gio::SimpleActionGroup,
     next_id: &mut usize,
     accels: &mut Vec<(String, String)>,
-    fp: &mut DefaultHasher,
-) -> gio::Menu {
+) -> (gio::Menu, Vec<Vec<MenuKeyItem>>) {
     let menu = gio::Menu::new();
     let mut section = gio::Menu::new();
-    let mut has_in_section = false;
+    let mut section_keys = Vec::new();
+    let mut sections = Vec::new();
 
     for entry in entries {
         match entry.kind {
             MenuEntryKind::Divider => {
-                if has_in_section {
+                if !section_keys.is_empty() {
                     menu.append_section(None, &section);
                     section = gio::Menu::new();
-                    has_in_section = false;
+                    sections.push(std::mem::take(&mut section_keys));
                 }
             }
             MenuEntryKind::Sub { label, entries } => {
-                label.hash(fp);
-                let sub = populate_menu(entries, group, next_id, accels, fp);
+                let (sub, sub_sections) = populate_menu(entries, group, next_id, accels);
                 section.append_submenu(Some(&label), &sub);
-                has_in_section = true;
+                section_keys.push(MenuKeyItem::Sub {
+                    label,
+                    sections: sub_sections,
+                });
             }
             MenuEntryKind::Item {
                 id,
@@ -272,11 +347,6 @@ fn populate_menu(
                 checked,
                 run,
             } => {
-                id.hash(fp);
-                label.hash(fp);
-                shortcut.hash(fp);
-                enabled.hash(fp);
-                checked.hash(fp);
                 let idx = *next_id;
                 *next_id += 1;
                 let action_name = format!("i{idx}_{id}");
@@ -293,73 +363,230 @@ fn populate_menu(
                 group.add_action(&action);
                 let detailed = format!("menubar.{action_name}");
                 let item = gio::MenuItem::new(Some(&label), Some(&detailed));
-                if let Some(accel) = shortcut.as_deref().and_then(gtk_accel) {
+                let accel = shortcut.as_deref().and_then(gtk_accel);
+                if let Some(ref accel) = accel {
                     item.set_attribute_value("accel", Some(&accel.to_variant()));
-                    accels.push((detailed, accel));
+                    accels.push((detailed, accel.clone()));
                 }
                 section.append_item(&item);
-                has_in_section = true;
+                section_keys.push(MenuKeyItem::Item {
+                    action_name,
+                    label,
+                    accel,
+                });
             }
         }
     }
-    if has_in_section {
+    if !section_keys.is_empty() {
         menu.append_section(None, &section);
+        sections.push(section_keys);
     }
-    menu
+    (menu, sections)
 }
 
+fn build_menu_update(menus: Vec<TopMenu>) -> MenuUpdate {
+    let group = gio::SimpleActionGroup::new();
+    let root = gio::Menu::new();
+    let mut next_id = 0usize;
+    let mut accels = Vec::new();
+    let mut key = Vec::with_capacity(menus.len());
+    for top in menus {
+        let (sub, sections) = populate_menu(top.entries, &group, &mut next_id, &mut accels);
+        root.append_submenu(Some(&top.title), &sub);
+        key.push(TopMenuKey {
+            title: top.title,
+            sections,
+        });
+    }
+    MenuUpdate {
+        key,
+        model: root,
+        group,
+        accels,
+    }
+}
 
-/// Whether any top-level menu of `bar` currently has its popover open.
+/// Whether any popover descending from `bar` is currently visible or mapped.
+///
+/// Inside `GtkPopoverMenuBar`, each `GtkPopoverMenuBarItem` parents its
+/// `GtkLabel` first and appends its `GtkPopoverMenu` as a sibling, so a full
+/// descendant walk (both `first_child` and `next_sibling`) is required.
 fn menu_popover_open(bar: &gtk::PopoverMenuBar) -> bool {
+    let mut stack = Vec::new();
     let mut child = bar.first_child();
     while let Some(widget) = child {
-        let mut candidate = Some(widget.clone());
-        while let Some(widget) = candidate {
-            if let Some(popover) = widget.downcast_ref::<gtk::Popover>() {
-                if popover.is_visible() {
-                    return true;
-                }
-            }
-            candidate = widget.first_child();
+        let next = widget.next_sibling();
+        stack.push(widget);
+        child = next;
+    }
+    while let Some(widget) = stack.pop() {
+        if let Some(popover) = widget.downcast_ref::<gtk::Popover>()
+            && (popover.is_visible() || popover.is_mapped())
+        {
+            return true;
         }
-        child = widget.next_sibling();
+        let mut sub = widget.first_child();
+        while let Some(child) = sub {
+            let next = child.next_sibling();
+            stack.push(child);
+            sub = next;
+        }
     }
     false
 }
 
-/// Applies `model` now, or parks it until the open popover closes so GTK never
-/// has to swap the menubar model underneath an active menu.
-fn apply_menu_model(
-    bar: &gtk::PopoverMenuBar,
-    model: &gio::Menu,
-    pending: &Rc<RefCell<Option<gio::Menu>>>,
-    scheduled: &Rc<Cell<bool>>,
+fn commit_accels(
+    state: &RefCell<MenuBarState>,
+    app: Option<&adw::Application>,
+    new_accels: Vec<(String, String)>,
 ) {
-    if !menu_popover_open(bar) {
-        bar.set_menu_model(Some(model));
-        return;
+    let old = {
+        let mut s = state.borrow_mut();
+        if s.applied_accels == new_accels {
+            return;
+        }
+        std::mem::replace(&mut s.applied_accels, new_accels.clone())
+    };
+    if let Some(app) = app {
+        for (detailed, _) in old {
+            app.set_accels_for_action(&detailed, &[]);
+        }
+        for (detailed, accel) in &new_accels {
+            app.set_accels_for_action(detailed, &[accel.as_str()]);
+        }
     }
-    *pending.borrow_mut() = Some(model.clone());
-    if scheduled.replace(true) {
-        return;
+}
+
+fn cleanup_menu_bar_state(state: &RefCell<MenuBarState>, app: Option<&adw::Application>) {
+    let (timer, accels) = {
+        let mut s = state.borrow_mut();
+        s.disposed = true;
+        s.pending = None;
+        (s.timer.take(), std::mem::take(&mut s.applied_accels))
+    };
+    if let Some(source_id) = timer {
+        source_id.remove();
     }
-    let bar = bar.clone();
-    let pending = Rc::clone(pending);
-    let scheduled = Rc::clone(scheduled);
-    glib::timeout_add_local(Duration::from_millis(50), move || {
-        if pending.borrow().is_none() {
-            scheduled.set(false);
-            return glib::ControlFlow::Break;
+    if let Some(app) = app {
+        for (detailed, _) in accels {
+            app.set_accels_for_action(&detailed, &[]);
         }
-        if menu_popover_open(&bar) {
-            return glib::ControlFlow::Continue;
+    }
+}
+
+/// Applies `update` immediately when safe, or parks model, action group, and
+/// accelerators together until every menu popover has closed so GTK never swaps
+/// the menubar model underneath a mapped popover.
+fn apply_menu_update(
+    target: &gtk::Widget,
+    bar: &gtk::PopoverMenuBar,
+    app: Option<&adw::Application>,
+    state: &Rc<RefCell<MenuBarState>>,
+    update: MenuUpdate,
+) {
+    let popover_open = menu_popover_open(bar);
+    let (action, timer_to_cancel) = {
+        let mut s = state.borrow_mut();
+        if s.disposed {
+            return;
         }
-        if let Some(model) = pending.borrow_mut().take() {
-            bar.set_menu_model(Some(&model));
+        let action = decide_menu_update(
+            s.applied_key.as_deref(),
+            &update.key,
+            s.pending.is_some(),
+            popover_open,
+        );
+        match action {
+            ApplyAction::ActionsOnly { cancel_pending } => {
+                let timer = if cancel_pending {
+                    s.pending = None;
+                    s.timer.take()
+                } else {
+                    None
+                };
+                (action, timer)
+            }
+            ApplyAction::ApplyNow { cancel_pending } => {
+                let timer = if cancel_pending {
+                    s.pending = None;
+                    s.timer.take()
+                } else {
+                    None
+                };
+                s.applied_key = Some(update.key.clone());
+                (action, timer)
+            }
+            ApplyAction::Defer => {
+                s.pending = Some(update);
+                if s.timer.is_none() {
+                    let bar_weak = bar.downgrade();
+                    let target_weak = target.downgrade();
+                    let app_weak = app.map(glib::object::ObjectExt::downgrade);
+                    let state_poll = Rc::clone(state);
+                    let source_id = glib::timeout_add_local(PENDING_SWAP_POLL, move || {
+                        let disposed = state_poll.borrow().disposed;
+                        if disposed {
+                            let mut s = state_poll.borrow_mut();
+                            s.pending = None;
+                            s.timer = None;
+                            return glib::ControlFlow::Break;
+                        }
+                        let (Some(bar), Some(target)) = (bar_weak.upgrade(), target_weak.upgrade())
+                        else {
+                            let mut s = state_poll.borrow_mut();
+                            s.pending = None;
+                            s.timer = None;
+                            return glib::ControlFlow::Break;
+                        };
+                        if bar.root().is_none() {
+                            let mut s = state_poll.borrow_mut();
+                            s.pending = None;
+                            s.timer = None;
+                            return glib::ControlFlow::Break;
+                        }
+                        if menu_popover_open(&bar) {
+                            return glib::ControlFlow::Continue;
+                        }
+                        let pending = {
+                            let mut s = state_poll.borrow_mut();
+                            let pending = s.pending.take();
+                            if let Some(ref next) = pending {
+                                s.applied_key = Some(next.key.clone());
+                            }
+                            s.timer = None;
+                            pending
+                        };
+                        if let Some(next) = pending {
+                            target.insert_action_group("menubar", Some(&next.group));
+                            bar.set_menu_model(Some(&next.model));
+                            let app = app_weak.as_ref().and_then(glib::WeakRef::upgrade);
+                            commit_accels(&state_poll, app.as_ref(), next.accels);
+                        }
+                        glib::ControlFlow::Break
+                    });
+                    s.timer = Some(source_id);
+                }
+                return;
+            }
         }
-        scheduled.set(false);
-        glib::ControlFlow::Break
-    });
+    };
+
+    if let Some(source_id) = timer_to_cancel {
+        source_id.remove();
+    }
+
+    match action {
+        ApplyAction::ActionsOnly { .. } => {
+            target.insert_action_group("menubar", Some(&update.group));
+            commit_accels(state, app, update.accels);
+        }
+        ApplyAction::ApplyNow { .. } => {
+            target.insert_action_group("menubar", Some(&update.group));
+            bar.set_menu_model(Some(&update.model));
+            commit_accels(state, app, update.accels);
+        }
+        ApplyAction::Defer => unreachable!(),
+    }
 }
 
 /// Mount `AppDef::menu_bar` into `bar` for `win`, reactively rebuilding the
@@ -371,24 +598,19 @@ pub(crate) fn mount(win: &Rc<Win>, bar: &gtk::PopoverMenuBar) {
     };
     let win = Rc::clone(win);
     let bar = bar.clone();
-    let prev_accels: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
-    let cleanup_accels = Rc::clone(&prev_accels);
-    on_cleanup(move || {
-        if let Some(app) = host().application.get() {
-            for detailed in cleanup_accels.borrow_mut().drain(..) {
-                app.set_accels_for_action(&detailed, &[]);
-            }
-        }
-    });
     // The menu model is rebuilt whenever the effect reruns. GTK's
     // `gtk_popover_menu_bar_set_menu_model` unparents every menubar item and
-    // builds new ones, but does not clear the popover it considers active, so
-    // replacing the model while a menu is open leaves a dangling pointer that
-    // crashes the next time the bar is touched. Two guards: skip the swap when
-    // the menu content did not change, and defer it until every popover closed.
-    let applied_fp: Rc<RefCell<Option<u64>>> = Rc::new(RefCell::new(None));
-    let pending: Rc<RefCell<Option<gio::Menu>>> = Rc::new(RefCell::new(None));
-    let scheduled = Rc::new(Cell::new(false));
+    // builds new ones without clearing `bar->active_item`, so replacing the
+    // model while a menu popover is mapped leaves a dangling pointer that
+    // crashes the next time the bar is touched. Two guards: skip
+    // `set_menu_model` when the menu structure did not change, and defer
+    // structural swaps atomically (model + action group + accelerators) until
+    // every popover has closed.
+    let state = Rc::new(RefCell::new(MenuBarState::default()));
+    let cleanup_state = Rc::clone(&state);
+    on_cleanup(move || {
+        cleanup_menu_bar_state(&cleanup_state, host().application.get());
+    });
     effect(move || {
         // Track language changes.
         let _ = tr(host().def.name);
@@ -397,39 +619,65 @@ pub(crate) fn mount(win: &Rc<Win>, bar: &gtk::PopoverMenuBar) {
         let mut builder = MenuBarBuilder::new();
         build(&ctx, &mut builder);
 
-        let group = gio::SimpleActionGroup::new();
-        let root = gio::Menu::new();
-        let mut next_id = 0usize;
-        let mut accels = Vec::new();
-        let mut fp = DefaultHasher::new();
-        for top in builder.menus {
-            top.title.hash(&mut fp);
-            let sub = populate_menu(top.entries, &group, &mut next_id, &mut accels, &mut fp);
-            root.append_submenu(Some(&top.title), &sub);
-        }
-        let fp = fp.finish();
-        win.window.insert_action_group("menubar", Some(&group));
-        if *applied_fp.borrow() != Some(fp) {
-            *applied_fp.borrow_mut() = Some(fp);
-            apply_menu_model(&bar, &root, &pending, &scheduled);
-        }
-
-        if let Some(app) = host().application.get() {
-            let mut prev = prev_accels.borrow_mut();
-            for old in prev.drain(..) {
-                app.set_accels_for_action(&old, &[]);
-            }
-            for (detailed, accel) in accels {
-                app.set_accels_for_action(&detailed, &[accel.as_str()]);
-                prev.push(detailed);
-            }
-        }
+        let update = build_menu_update(builder.menus);
+        apply_menu_update(
+            win.window.upcast_ref(),
+            &bar,
+            host().application.get(),
+            &state,
+            update,
+        );
     });
 }
 
 #[cfg(test)]
-mod tests {
-    use super::gtk_accel;
+pub(crate) mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    fn item_entry(
+        id: &'static str,
+        label: &str,
+        shortcut: Option<&str>,
+        enabled: bool,
+        checked: Option<bool>,
+        run: Option<Thunk>,
+    ) -> MenuEntry {
+        MenuEntry {
+            kind: MenuEntryKind::Item {
+                id,
+                label: label.to_string(),
+                shortcut: shortcut.map(str::to_string),
+                enabled,
+                checked,
+                run,
+            },
+        }
+    }
+
+    fn sub_entry(label: &str, entries: Vec<MenuEntry>) -> MenuEntry {
+        MenuEntry {
+            kind: MenuEntryKind::Sub {
+                label: label.to_string(),
+                entries,
+            },
+        }
+    }
+
+    fn divider_entry() -> MenuEntry {
+        MenuEntry {
+            kind: MenuEntryKind::Divider,
+        }
+    }
+
+    fn top_menu(title: &str, entries: Vec<MenuEntry>) -> TopMenu {
+        TopMenu {
+            bucket: None,
+            title: title.to_string(),
+            entries,
+        }
+    }
 
     #[test]
     fn converts_bern_shortcuts_to_gtk_accelerators() {
@@ -443,5 +691,364 @@ mod tests {
         assert_eq!(gtk_accel("space").as_deref(), Some("space"));
         assert_eq!(gtk_accel("alt+return").as_deref(), Some("<Alt>Return"));
         assert_eq!(gtk_accel("").as_deref(), None);
+    }
+
+    #[test]
+    fn model_key_tracks_dividers_nesting_and_ignores_action_only_state() {
+        let base = build_menu_update(vec![top_menu(
+            "File",
+            vec![
+                item_entry("open", "Open", Some("cmd+o"), true, None, None),
+                item_entry("check", "Auto", None, true, Some(false), None),
+            ],
+        )]);
+        let action_only = build_menu_update(vec![top_menu(
+            "File",
+            vec![
+                item_entry("open", "Open", Some("ctrl+o"), false, None, None),
+                item_entry("check", "Auto", None, false, Some(true), None),
+            ],
+        )]);
+        assert_eq!(
+            base.key, action_only.key,
+            "enabled/checked and equivalent shortcuts must not force a model swap"
+        );
+
+        let with_divider = build_menu_update(vec![top_menu(
+            "File",
+            vec![
+                item_entry("open", "Open", Some("cmd+o"), true, None, None),
+                divider_entry(),
+                item_entry("check", "Auto", None, true, Some(false), None),
+            ],
+        )]);
+        assert_ne!(
+            base.key, with_divider.key,
+            "inserting a divider must change the model key"
+        );
+
+        let redundant_dividers = build_menu_update(vec![top_menu(
+            "File",
+            vec![
+                divider_entry(),
+                item_entry("open", "Open", Some("cmd+o"), true, None, None),
+                divider_entry(),
+                divider_entry(),
+                item_entry("check", "Auto", None, true, Some(false), None),
+                divider_entry(),
+            ],
+        )]);
+        assert_eq!(
+            with_divider.key, redundant_dividers.key,
+            "leading/trailing/duplicate dividers produce the same gio::Menu sections"
+        );
+
+        let nested = build_menu_update(vec![top_menu(
+            "View",
+            vec![sub_entry(
+                "Zoom",
+                vec![
+                    item_entry("in", "Zoom In", None, true, None, None),
+                    item_entry("out", "Zoom Out", None, true, None, None),
+                ],
+            )],
+        )]);
+        let flattened = build_menu_update(vec![top_menu(
+            "View",
+            vec![
+                sub_entry(
+                    "Zoom",
+                    vec![item_entry("in", "Zoom In", None, true, None, None)],
+                ),
+                item_entry("out", "Zoom Out", None, true, None, None),
+            ],
+        )]);
+        assert_ne!(
+            nested.key, flattened.key,
+            "moving an item out of a submenu must change the model key"
+        );
+    }
+
+    #[test]
+    fn update_decision_prevents_stale_pending_and_skips_unchanged_swaps() {
+        let key_a = build_menu_update(vec![top_menu(
+            "File",
+            vec![item_entry("open", "Open", None, true, None, None)],
+        )])
+        .key;
+        let key_b = build_menu_update(vec![top_menu(
+            "File",
+            vec![item_entry("close", "Close", None, true, None, None)],
+        )])
+        .key;
+        let key_c = build_menu_update(vec![top_menu(
+            "File",
+            vec![item_entry("save", "Save", None, true, None, None)],
+        )])
+        .key;
+
+        assert_eq!(
+            decide_menu_update(None, &key_a, false, false),
+            ApplyAction::ApplyNow {
+                cancel_pending: false
+            }
+        );
+        assert_eq!(
+            decide_menu_update(Some(&key_a), &key_a, false, true),
+            ApplyAction::ActionsOnly {
+                cancel_pending: false
+            }
+        );
+        assert_eq!(
+            decide_menu_update(Some(&key_a), &key_b, false, true),
+            ApplyAction::Defer
+        );
+        assert_eq!(
+            decide_menu_update(Some(&key_a), &key_a, true, true),
+            ApplyAction::ActionsOnly {
+                cancel_pending: true
+            }
+        );
+        assert_eq!(
+            decide_menu_update(Some(&key_a), &key_c, true, false),
+            ApplyAction::ApplyNow {
+                cancel_pending: true
+            }
+        );
+    }
+
+    fn pump_for(duration: Duration) {
+        let context = glib::MainContext::default();
+        let deadline = Instant::now() + duration;
+        while Instant::now() < deadline {
+            while context.iteration(false) {}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while context.iteration(false) {}
+    }
+
+    fn pump_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+        let context = glib::MainContext::default();
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            while context.iteration(false) {}
+            if pred() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while context.iteration(false) {}
+        pred()
+    }
+
+    fn find_first_popover(bar: &gtk::PopoverMenuBar) -> Option<gtk::Popover> {
+        let mut stack = Vec::new();
+        let mut child = bar.first_child();
+        while let Some(widget) = child {
+            let next = widget.next_sibling();
+            stack.push(widget);
+            child = next;
+        }
+        while let Some(widget) = stack.pop() {
+            if let Ok(popover) = widget.clone().downcast::<gtk::Popover>() {
+                return Some(popover);
+            }
+            let mut sub = widget.first_child();
+            while let Some(child) = sub {
+                let next = child.next_sibling();
+                stack.push(child);
+                sub = next;
+            }
+        }
+        None
+    }
+
+    pub(crate) fn popover_open_detection_and_deferred_model_swap() {
+        let window = gtk::Window::builder()
+            .default_width(320)
+            .default_height(200)
+            .build();
+        let bar = gtk::PopoverMenuBar::from_model(None::<&gio::MenuModel>);
+        window.set_child(Some(&bar));
+        window.present();
+        assert!(
+            pump_until(Duration::from_secs(2), || bar.is_mapped()),
+            "PopoverMenuBar failed to map on display"
+        );
+
+        let state = Rc::new(RefCell::new(MenuBarState::default()));
+        let target: gtk::Widget = window.clone().upcast();
+
+        // 1. Initial mount applies model A immediately.
+        let hits_a = Rc::new(Cell::new(0usize));
+        let hits_a_cb = Rc::clone(&hits_a);
+        let update_a = build_menu_update(vec![top_menu(
+            "File",
+            vec![
+                item_entry(
+                    "open",
+                    "Open",
+                    Some("cmd+o"),
+                    true,
+                    None,
+                    Some(Rc::new(move || hits_a_cb.set(hits_a_cb.get() + 1))),
+                ),
+                item_entry("check", "Auto", None, true, Some(false), None),
+            ],
+        )]);
+        let model_a = update_a.model.clone();
+        apply_menu_update(&target, &bar, None, &state, update_a);
+        pump_for(Duration::from_millis(30));
+
+        assert_eq!(
+            bar.menu_model().as_ref(),
+            Some(model_a.upcast_ref::<gio::MenuModel>()),
+            "initial model A should be installed immediately"
+        );
+        assert!(!menu_popover_open(&bar));
+
+        // 2. Open the top-level menu popover and verify `menu_popover_open` detects it.
+        let popover = find_first_popover(&bar).expect("PopoverMenuBar should contain a GtkPopover");
+        popover.popup();
+        assert!(
+            pump_until(Duration::from_secs(2), || popover.is_mapped()),
+            "menu popover failed to map"
+        );
+        assert!(
+            menu_popover_open(&bar),
+            "menu_popover_open must detect an open GtkPopoverMenuBarItem popover"
+        );
+
+        // 3. Action-only change while open refreshes actions without swapping the model.
+        let hits_a2 = Rc::new(Cell::new(0usize));
+        let hits_a2_cb = Rc::clone(&hits_a2);
+        let update_a_actions = build_menu_update(vec![top_menu(
+            "File",
+            vec![
+                item_entry(
+                    "open",
+                    "Open",
+                    Some("cmd+o"),
+                    true,
+                    None,
+                    Some(Rc::new(move || hits_a2_cb.set(hits_a2_cb.get() + 1))),
+                ),
+                item_entry("check", "Auto", None, true, Some(true), None),
+            ],
+        )]);
+        apply_menu_update(&target, &bar, None, &state, update_a_actions);
+        assert_eq!(
+            bar.menu_model().as_ref(),
+            Some(model_a.upcast_ref::<gio::MenuModel>()),
+            "action-only update must not replace the menu model"
+        );
+        assert!(state.borrow().pending.is_none());
+        assert!(target.activate_action("menubar.i0_open", None).is_ok());
+        assert_eq!(hits_a2.get(), 1);
+        assert_eq!(hits_a.get(), 0);
+
+        // 4. Repeated structural changes while open are deferred without crashing or
+        //    breaking the currently open menu's action group.
+        let hits_c = Rc::new(Cell::new(0usize));
+        let mut latest_model = None;
+        for round in 0..20usize {
+            let hits_c_cb = Rc::clone(&hits_c);
+            let label = format!("Save {round}");
+            let update = build_menu_update(vec![top_menu(
+                "File",
+                vec![
+                    item_entry("extra", "Extra", None, true, None, None),
+                    item_entry(
+                        "save",
+                        &label,
+                        None,
+                        true,
+                        None,
+                        Some(Rc::new(move || hits_c_cb.set(hits_c_cb.get() + 1))),
+                    ),
+                ],
+            )]);
+            latest_model = Some(update.model.clone());
+            apply_menu_update(&target, &bar, None, &state, update);
+        }
+        let model_c = latest_model.expect("latest deferred model");
+        assert_eq!(
+            bar.menu_model().as_ref(),
+            Some(model_a.upcast_ref::<gio::MenuModel>()),
+            "structural swap must remain deferred while popover is open"
+        );
+        assert!(state.borrow().pending.is_some());
+        assert!(state.borrow().timer.is_some());
+        // The open menu's action group is still A2, so its items remain active.
+        assert!(target.activate_action("menubar.i0_open", None).is_ok());
+        assert_eq!(hits_a2.get(), 2);
+
+        // 5. Closing the popover applies the latest deferred model + action group atomically.
+        popover.popdown();
+        assert!(
+            pump_until(Duration::from_secs(2), || {
+                !menu_popover_open(&bar)
+                    && bar.menu_model().as_ref() == Some(model_c.upcast_ref::<gio::MenuModel>())
+            }),
+            "closing popover must flush the latest deferred menu model"
+        );
+        assert!(state.borrow().pending.is_none());
+        assert!(state.borrow().timer.is_none());
+        assert!(target.activate_action("menubar.i1_save", None).is_ok());
+        assert_eq!(hits_c.get(), 1);
+
+        // 6. Synchronous swap after close must cancel stale pending rather than letting
+        //    the old timer overwrite the newer model.
+        let popover2 = find_first_popover(&bar).expect("new popover after swap");
+        popover2.popup();
+        assert!(pump_until(Duration::from_secs(2), || popover2.is_mapped()));
+        let update_d = build_menu_update(vec![top_menu(
+            "File",
+            vec![item_entry("stale", "Stale D", None, true, None, None)],
+        )]);
+        apply_menu_update(&target, &bar, None, &state, update_d);
+        assert!(state.borrow().pending.is_some());
+        assert!(state.borrow().timer.is_some());
+
+        popover2.popdown();
+        assert!(pump_until(Duration::from_secs(2), || !menu_popover_open(
+            &bar
+        )));
+        let update_e = build_menu_update(vec![top_menu(
+            "File",
+            vec![item_entry("fresh", "Fresh E", None, true, None, None)],
+        )]);
+        let model_e = update_e.model.clone();
+        apply_menu_update(&target, &bar, None, &state, update_e);
+        pump_for(Duration::from_millis(120));
+        assert_eq!(
+            bar.menu_model().as_ref(),
+            Some(model_e.upcast_ref::<gio::MenuModel>()),
+            "stale pending model D must not overwrite newer synchronous model E"
+        );
+
+        // 7. Cleanup cancels pending model and active timer cleanly.
+        let popover3 = find_first_popover(&bar).expect("popover before cleanup");
+        popover3.popup();
+        assert!(pump_until(Duration::from_secs(2), || popover3.is_mapped()));
+        let update_f = build_menu_update(vec![top_menu(
+            "File",
+            vec![item_entry("after_cleanup", "F", None, true, None, None)],
+        )]);
+        apply_menu_update(&target, &bar, None, &state, update_f);
+        cleanup_menu_bar_state(&state, None);
+        assert!(state.borrow().disposed);
+        assert!(state.borrow().pending.is_none());
+        assert!(state.borrow().timer.is_none());
+        popover3.popdown();
+        pump_for(Duration::from_millis(120));
+        assert_eq!(
+            bar.menu_model().as_ref(),
+            Some(model_e.upcast_ref::<gio::MenuModel>()),
+            "cleaned-up menu bar must not apply deferred updates"
+        );
+
+        window.close();
+        pump_for(Duration::from_millis(30));
     }
 }
