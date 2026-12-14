@@ -492,9 +492,18 @@ impl Target for WinUi3Windows {
             GeneratedFile::text("glue/src/lib.rs", glue::lib_rs(context, app)),
             GeneratedFile::text(
                 "tools/Cargo.toml",
-                bern_target_api::glue::tools_cargo_toml(context, app),
+                bern_target_api::glue::tools_cargo_toml_windows(context, app),
             ),
             GeneratedFile::text("tools/.cargo/config.toml", glue::cargo_config()),
+            GeneratedFile::text(
+                "tools/build.rs",
+                bern_target_api::glue::WINDOWS_CLI_BUILD_RS.to_string(),
+            ),
+            GeneratedFile::text("tools/cli.rc", bern_target_api::glue::windows_cli_rc(app)),
+            GeneratedFile::text(
+                "tools/cli.manifest",
+                bern_target_api::glue::windows_cli_manifest(app),
+            ),
             GeneratedFile::text("tools/src/cli.rs", glue::cli_rs(context, app)),
             GeneratedFile::text(
                 "app/build.bat",
@@ -704,7 +713,14 @@ impl Target for WinUi3Windows {
                     .collect(),
                 keep: vec![],
             },
-            BuildStep::program_dir(output.join("bin"), [exe(&executable)]),
+            BuildStep::program_dir(
+                output.join("bin"),
+                [
+                    exe(&executable),
+                    "vcruntime140.dll".into(),
+                    "vcruntime140_1.dll".into(),
+                ],
+            ),
             BuildStep::Copy {
                 from: tools_built.join(exe(&executable)),
                 to: output.join("bin").join(exe(&executable)),
@@ -735,10 +751,12 @@ impl Target for WinUi3Windows {
         })
     }
 
-    /// An installer (`setup.exe`) that installs for the current user
-    /// without administrator rights, and a `.zip` of the same folder for
-    /// people who do not install. Both carry the CLI in `bin\` and its generated skill
-    /// in `skills\`. Signed with the certificate from [`Signing`].
+    /// A Windows installer (standard per-user `.msi` by default, or single-window
+    /// Direct2D `setup.exe` when `installer = "exe"` is set on the target) that
+    /// installs for the current user without administrator rights, and a `.zip`
+    /// of the same folder for people who do not install. Both carry the CLI in
+    /// `bin\` and its generated skill in `skills\`. Signed with the certificate
+    /// from [`Signing`].
     fn package(
         &self,
         app: &Application,
@@ -753,7 +771,11 @@ impl Target for WinUi3Windows {
         let staged = output.join("package").join(&product);
         let installer_dir = output.join("installer");
         let dist = dist_dir(context);
-        let setup = dist.join(installer::setup_name(app));
+        let kind = installer::InstallerKind::from_config(context.target.installer.as_deref());
+        let artifact = match kind {
+            installer::InstallerKind::Msi => dist.join(installer::msi_name(app)),
+            installer::InstallerKind::Exe => dist.join(installer::setup_name(app)),
+        };
         let mut files = files_below(&bundle).map_err(|error| {
             vec![Diagnostic::error(format!(
                 "cannot read {}: {error}",
@@ -765,6 +787,12 @@ impl Target for WinUi3Windows {
             output.join("bin").join(&name),
             PathBuf::from("bin").join(&name),
         ));
+        for crt_dll in ["vcruntime140.dll", "vcruntime140_1.dll"] {
+            let dll_src = output.join("bin").join(crt_dll);
+            if dll_src.exists() {
+                files.push((dll_src, PathBuf::from("bin").join(crt_dll)));
+            }
+        }
         if skill::listens(&context.target.channels) {
             files.push((output.join(skill::path(app)), skill::path(app)));
         }
@@ -797,7 +825,7 @@ impl Target for WinUi3Windows {
                 glue::architecture()
             )),
         );
-        let steps = vec![
+        let mut steps = vec![
             BuildStep::RemoveIfExists {
                 path: output.join("package"),
             },
@@ -806,24 +834,54 @@ impl Target for WinUi3Windows {
                 files,
                 keep: vec![],
             },
-            text("setup.cpp", installer::SETUP_CPP.to_string()),
-            text("pack.cpp", installer::PACK_CPP.to_string()),
-            text(
-                "setup_info.h",
-                installer::setup_info(app, &executable, &payload),
-            ),
-            text(
-                "setup.rc",
-                installer::setup_rc(app, &output.join("app/app.ico")),
-            ),
-            text("setup.manifest", installer::SETUP_MANIFEST.to_string()),
-            text(
-                "package.bat",
-                installer::package_script(&programs, &staged, &setup),
-            ),
+        ];
+        match kind {
+            installer::InstallerKind::Msi => {
+                steps.extend([
+                    text("msi_pack.cpp", installer::MSI_PACK_CPP.to_string()),
+                    text(
+                        "msi_spec.h",
+                        installer::msi_spec(app, &executable, &payload),
+                    ),
+                    text("payload.ddf", installer::makecab_ddf(&payload)),
+                    text(
+                        "package.bat",
+                        installer::msi_package_script(
+                            &programs,
+                            &artifact,
+                            &output.join("app/app.ico"),
+                        ),
+                    ),
+                ]);
+            }
+            installer::InstallerKind::Exe => {
+                steps.extend([
+                    text("setup.cpp", installer::SETUP_CPP.to_string()),
+                    text("pack.cpp", installer::PACK_CPP.to_string()),
+                    text(
+                        "setup_info.h",
+                        installer::setup_info(app, &executable, &payload),
+                    ),
+                    text(
+                        "setup.rc",
+                        installer::setup_rc(app, &output.join("app/app.ico")),
+                    ),
+                    text(
+                        "uninstall.rc",
+                        installer::uninstall_rc(app, &output.join("app/app.ico")),
+                    ),
+                    text("setup.manifest", installer::SETUP_MANIFEST.to_string()),
+                    text(
+                        "package.bat",
+                        installer::package_script(&programs, &staged, &artifact),
+                    ),
+                ]);
+            }
+        }
+        steps.extend([
             BuildStep::CreateDir { path: dist.clone() },
             BuildStep::RemoveIfExists {
-                path: setup.clone(),
+                path: artifact.clone(),
             },
             BuildStep::RemoveIfExists { path: zip.clone() },
             BuildStep::Run {
@@ -838,7 +896,7 @@ impl Target for WinUi3Windows {
                 env: vec![],
             },
             zip_step,
-        ];
+        ]);
         let mut notes = Vec::new();
         if signing.windows_certificate.is_none() {
             notes.push(
@@ -848,7 +906,7 @@ impl Target for WinUi3Windows {
         }
         Ok(BuildPlan {
             steps,
-            products: vec![setup, zip],
+            products: vec![artifact, zip],
             run: None,
             notes,
         })

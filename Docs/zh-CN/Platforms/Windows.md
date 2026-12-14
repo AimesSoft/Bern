@@ -2,7 +2,7 @@
 
 # Windows
 
-Bern 将 Windows 目标（`platform = "windows"`）编译为原生的 **C++/WinRT** 可执行文件，在进程内链接 Rust 引擎，最低支持 **Windows 10 2004（Build 19041）**，无需捆绑 .NET 或 VC++ 运行库。Windows 目标必须在 Windows 上构建。
+Bern 将 Windows 目标（`platform = "windows"`）编译为原生的 **C++/WinRT** 可执行文件，在进程内链接 Rust 引擎，最低支持 **Windows 10 2004（Build 19041）**，无需 .NET，且自动在程序目录附带微软官方签名的 App-Local VC++ 运行库 DLL 实现开箱即用。Windows 目标必须在 Windows 上构建。
 
 默认情况下，Bern 生成**双前端可执行文件**：当用户机器安装了 **Windows App Runtime 2** 时，使用 **WinUI 3**（Fluent 2 与 Mica 背景材质）绘制；未安装时则在启动瞬间无缝回退到系统内置的 **XAML Islands** 前端。
 
@@ -44,6 +44,8 @@ platform = "windows"
 ui = "winui3"
 # 默认启用双前端；仅在需要单一前端时显式指定：
 # frontends = ["winui3", "xaml-islands"]
+# 默认生成标准用户级 Windows Installer（.msi）；设为 "exe" 可切回单窗口 Direct2D 安装器：
+# installer = "msi"
 ```
 
 ### 前端策略（`frontends`）
@@ -102,8 +104,8 @@ bern package --target windows
 
 `bern package --target windows` 会执行 Release 构建，并在 `target\bern\dist\` 下生成两份分发包：
 
-- `<app>-<version>-<arch>-setup.exe` — 用户级 Direct2D + LZMS 安装包（无需管理员权限或 UAC 弹窗；支持 `/S` 静默安装与静默卸载）。
-- `<app>-<version>-<arch>.zip` — 绿色便携压缩包，内含主程序、配套 CLI 与 Skill。
+- `<app>-<version>-windows-<arch>.msi` *（默认）* — 标准用户级 Windows Installer 安装包（无需管理员权限或 UAC 弹窗；使用 Windows 内置 `makecab.exe` 与 `msi.lib` 构建，无需额外安装 WiX；纯声明式数据表、不含自定义执行体；支持 `msiexec /i <pkg>.msi /qn` 静默安装与系统“设置 > 应用”原生卸载）。在 `[targets.windows]` 设置 `installer = "exe"` 可切换生成单窗口 Direct2D 安装程序 `<app>-<version>-windows-<arch>-setup.exe`。
+- `<app>-<version>-windows-<arch>.zip` — 绿色便携压缩包，内含主程序、App-Local CRT 运行库 DLL、配套 CLI 与 Skill。
 
 未签名时 Windows SmartScreen 会对新程序弹出警告。可通过配置用户证书存储区的 SHA-1 指纹或 `.pfx` 证书路径，让 Bern 自动对主程序与安装包执行带时间戳的 SHA-256 签名：
 

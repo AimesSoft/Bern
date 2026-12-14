@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow};
 use futures::channel::oneshot::Receiver;
-use gpui_util::{ResultExt, get_powershell, new_std_command};
+use gpui_util::{ResultExt, new_std_command};
 use itertools::Itertools;
 use parking_lot::RwLock;
 use smallvec::SmallVec;
@@ -495,6 +495,7 @@ impl WindowsPlatform {
     }
 }
 
+#[cfg(test)]
 fn encode_restart_arguments(arguments: &[OsString]) -> OsString {
     // `Start-Process` accepts a single native command line, so quote each argument according to
     // the Windows argv parsing rules before passing the complete string through the environment.
@@ -640,52 +641,17 @@ impl Platform for WindowsPlatform {
     }
 
     fn restart(&self, binary_path: Option<PathBuf>, arguments: Vec<OsString>) {
-        let pid = std::process::id();
         let Some(app_path) = binary_path.or(self.app_path().log_err()) else {
             return;
         };
-        let script = r#"
-            $pidToWaitFor = $env:ZED_RESTART_PID
-            $exePath = $env:ZED_RESTART_EXECUTABLE
-            $argumentList = $env:ZED_RESTART_ARGUMENTS
-
-            [Environment]::SetEnvironmentVariable("ZED_RESTART_PID", $null)
-            [Environment]::SetEnvironmentVariable("ZED_RESTART_EXECUTABLE", $null)
-            [Environment]::SetEnvironmentVariable("ZED_RESTART_ARGUMENTS", $null)
-
-            while ($true) {
-                $process = Get-Process -Id $pidToWaitFor -ErrorAction SilentlyContinue
-                if (-not $process) {
-                    if ([string]::IsNullOrEmpty($argumentList)) {
-                        Start-Process -FilePath $exePath
-                    } else {
-                        Start-Process -FilePath $exePath -ArgumentList $argumentList
-                    }
-                    break
-                }
-                Start-Sleep -Seconds 0.1
-            }
-            "#;
 
         // Defer spawning to the foreground executor so it runs after the
-        // current `AppCell` borrow is released. On Windows, `Command::spawn()`
-        // can pump the Win32 message loop (via `CreateProcessW`), which
-        // re-enters message handling possibly resulting in another mutable
-        // borrow of the `AppCell` ending up with a double borrow panic
-        let Some(powershell) = get_powershell() else {
-            log::error!("failed to restart: PowerShell is unavailable");
-            return;
-        };
+        // current `AppCell` borrow is released. Launch the target executable
+        // directly via Win32 CreateProcessW without invoking PowerShell.
         self.foreground_executor
             .spawn(async move {
-                let mut command = new_std_command(powershell);
-                let arguments = encode_restart_arguments(&arguments);
-                command
-                    .arg("-command")
-                    .arg(script)
-                    .env("ZED_RESTART_PID", pid.to_string())
-                    .env("ZED_RESTART_EXECUTABLE", app_path)
-                    .env("ZED_RESTART_ARGUMENTS", arguments);
+                let mut command = new_std_command(&app_path);
+                command.args(&arguments);
                 #[allow(
                     clippy::disallowed_methods,
                     reason = "We are restarting ourselves, using std command thus is fine"
@@ -694,7 +660,7 @@ impl Platform for WindowsPlatform {
 
                 match restart_process {
                     Ok(_) => unsafe { PostQuitMessage(0) },
-                    Err(e) => log::error!("failed to spawn restart script: {:?}", e),
+                    Err(e) => log::error!("failed to spawn restart process: {:?}", e),
                 }
             })
             .detach();

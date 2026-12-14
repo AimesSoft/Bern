@@ -44,3 +44,6 @@ toml.workspace = true
 [dev-dependencies]
 bern-svg.workspace = true
 png = "0.18"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

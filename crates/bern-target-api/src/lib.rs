@@ -503,6 +503,10 @@ pub struct TargetConfig {
     /// platform default (`arm64-v8a` on Android; `arm64-v8a` and `armeabi-v7a`
     /// on Wear OS releases), and for other platforms.
     pub abis: Vec<String>,
+    /// Windows installer format: `"msi"` (default, standard per-user Windows
+    /// Installer package) or `"exe"` (single-window Direct2D installer).
+    /// Absent on other platforms.
+    pub installer: Option<String>,
 }
 
 /// The Android ABIs a release can be built for.
@@ -1036,6 +1040,7 @@ mod tests {
             web_ui: None,
             page_only: false,
             separate_packages: false,
+            installer: None,
         }
     }
 

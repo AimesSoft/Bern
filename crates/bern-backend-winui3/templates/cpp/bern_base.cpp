@@ -48,7 +48,7 @@ using BoostFn = HRESULT(WINAPI*)(BOOL);
 using WaitFn = HRESULT(WINAPI*)(UINT, HANDLE const*, DWORD);
 
 struct Api {
-    HMODULE module = LoadLibraryW(L"dcomp.dll");
+    HMODULE module = LoadLibraryExW(L"dcomp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     BoostFn boost = module ? reinterpret_cast<BoostFn>(GetProcAddress(module, "DCompositionBoostCompositorClock")) : nullptr;
     WaitFn wait = module ? reinterpret_cast<WaitFn>(GetProcAddress(module, "DCompositionWaitForCompositorClock")) : nullptr;
 };

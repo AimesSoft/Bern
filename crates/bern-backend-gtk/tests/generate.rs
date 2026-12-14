@@ -255,6 +255,7 @@ fn linux() -> TargetConfig {
         web_ui: None,
         page_only: false,
         separate_packages: false,
+        installer: None,
     }
 }
 

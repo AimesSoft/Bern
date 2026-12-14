@@ -796,6 +796,7 @@ mod independent_target {
                     page_only: false,
                     separate_packages: false,
                     abis: vec![],
+                    installer: None,
                 },
             )
             .iter()
@@ -831,6 +832,7 @@ mod independent_target {
                 page_only: false,
                 separate_packages: false,
                 abis: vec![],
+                installer: None,
             })
             .unwrap();
         // The outline target lacks most components and reports each one

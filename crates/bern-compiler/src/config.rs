@@ -346,6 +346,8 @@ struct RawTarget {
     agent: bool,
     android: Option<bern_target_api::AndroidOptions>,
     abis: Option<Vec<String>>,
+    /// Windows installer format: `msi` (default) or `exe`.
+    installer: Option<String>,
 }
 
 /// A Rust source file listed in the configuration.
@@ -1344,6 +1346,7 @@ fn target_config(name: String, target: RawTarget, errors: &mut Vec<Diagnostic>) 
         )));
     }
     let abis = android_abis(&name, &target.platform, target.abis, errors);
+    let installer = target_installer(&name, &target.platform, target.installer, errors);
     for channel in &target.channels {
         if channel != "ipc" {
             errors.push(Diagnostic::error(format!(
@@ -1366,6 +1369,7 @@ fn target_config(name: String, target: RawTarget, errors: &mut Vec<Diagnostic>) 
         javascript: target.javascript,
         android: target.android,
         abis,
+        installer,
     }
 }
 
@@ -1451,6 +1455,30 @@ fn android_abis(
         }
     }
     abis
+}
+
+fn target_installer(
+    name: &str,
+    platform: &str,
+    installer: Option<String>,
+    errors: &mut Vec<Diagnostic>,
+) -> Option<String> {
+    let installer = installer?;
+    if platform != "windows" {
+        errors.push(Diagnostic::error(format!(
+            "target `{name}`: `installer` applies to Windows targets only"
+        )));
+        return None;
+    }
+    match installer.as_str() {
+        "msi" | "exe" => Some(installer),
+        other => {
+            errors.push(Diagnostic::error(format!(
+                "target `{name}`: unknown `installer` value `{other}`; use \"msi\" or \"exe\""
+            )));
+            None
+        }
+    }
 }
 
 fn target_frontends(
@@ -2719,5 +2747,48 @@ mod tests {
                 errors[0].message
             );
         }
+    }
+
+    #[test]
+    fn target_installer_accepts_msi_and_exe_only_on_windows() {
+        let mut errors = Vec::new();
+        assert_eq!(
+            target_installer("windows", "windows", None, &mut errors),
+            None
+        );
+        assert_eq!(
+            target_installer("windows", "windows", Some("msi".into()), &mut errors).as_deref(),
+            Some("msi")
+        );
+        assert_eq!(
+            target_installer("windows", "windows", Some("exe".into()), &mut errors).as_deref(),
+            Some("exe")
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+
+        assert_eq!(
+            target_installer("windows", "windows", Some("nsis".into()), &mut errors),
+            None
+        );
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].message.contains("\"msi\" or \"exe\""),
+            "{}",
+            errors[0].message
+        );
+
+        errors.clear();
+        assert_eq!(
+            target_installer("macos", "macos", Some("msi".into()), &mut errors),
+            None
+        );
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0]
+                .message
+                .contains("applies to Windows targets only"),
+            "{}",
+            errors[0].message
+        );
     }
 }

@@ -109,7 +109,7 @@ bern package --target macos         # 只打包单个目标
 | --- | --- |
 | macOS | `<App>-<version>-macos-<arch>.dmg` |
 | iOS / watchOS / tvOS | `<App>-<version>-<platform>.ipa` |
-| Windows | `<App>-<version>-windows-<arch>-setup.exe` 与免安装 `.zip` |
+| Windows | `<App>-<version>-windows-<arch>.msi`（设置 `installer = "exe"` 时为 `-setup.exe`）与免安装 `.zip` |
 | Linux | `<app>_<version>_<arch>.deb` 与 `.tar.gz` |
 | Android / Wear OS | `.apk` 与上架用 `.aab` |
 | Web（`app` / `ui`） | 静态站点 `.zip` / `.tar.gz`（`web_ui` 另含引擎宿主与 CLI） |

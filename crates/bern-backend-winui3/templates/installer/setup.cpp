@@ -7,15 +7,17 @@
 //
 //   setup.exe              install, from a small window
 //   setup.exe /S           install silently
-//   uninstall.exe          remove, from the same window (a copy of this
-//                          program in the installed folder)
+//   uninstall.exe          remove, from the same window (lightweight uninstaller
+//                          placed in the installed folder)
 //   uninstall.exe /S       remove silently
 //
 // Generated build input; do not edit.
 
 #include <windows.h>
 #include <commctrl.h>
+#ifndef BERN_UNINSTALLER_ONLY
 #include <compressapi.h>
+#endif
 #include <d2d1.h>
 #include <dwmapi.h>
 #include <dwrite.h>
@@ -24,7 +26,6 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
-#include <tlhelp32.h>
 #include <wincodec.h>
 #include <windowsx.h>
 #include <wrl/client.h>
@@ -138,29 +139,42 @@ bool RemoveTree(std::wstring const& folder, wchar_t const* keep = nullptr) {
     return keep ? removed : RemoveDirectoryW(folder.c_str()) && removed;
 }
 
-/// Whether the installed application or one of its tools runs: a process
-/// whose program is in the folder, other than the uninstaller handing over.
+/// Whether any installed executable in `folder` (other than `uninstall.exe`)
+/// is currently held open by a running process, probed via exclusive file open
+/// without enumerating unrelated system processes.
 bool Running(std::wstring const& folder) {
-    std::wstring const prefix = folder + L"\\";
-    std::wstring const uninstaller = prefix + L"uninstall.exe";
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) return false;
-    PROCESSENTRY32W entry{sizeof entry};
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW((folder + L"\\*").c_str(), &entry);
+    if (find == INVALID_HANDLE_VALUE) return false;
     bool running = false;
-    for (BOOL more = Process32FirstW(snapshot, &entry); more && !running; more = Process32NextW(snapshot, &entry)) {
-        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
-        if (!process) continue;
-        wchar_t path[1024] = {};
-        DWORD size = 1024;
-        if (QueryFullProcessImageNameW(process, 0, path, &size) && _wcsnicmp(path, prefix.c_str(), prefix.size()) == 0 &&
-            _wcsicmp(path, uninstaller.c_str()) != 0)
-            running = true;
-        CloseHandle(process);
-    }
-    CloseHandle(snapshot);
+    do {
+        std::wstring name = entry.cFileName;
+        if (name == L"." || name == L"..") continue;
+        std::wstring path = folder + L"\\" + name;
+        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (Running(path)) {
+                running = true;
+                break;
+            }
+        } else if (name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".exe") == 0 &&
+                   _wcsicmp(name.c_str(), L"uninstall.exe") != 0) {
+            HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE) {
+                DWORD err = GetLastError();
+                if (err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED) {
+                    running = true;
+                    break;
+                }
+            } else {
+                CloseHandle(file);
+            }
+        }
+    } while (FindNextFileW(find, &entry));
+    FindClose(find);
     return running;
 }
 
+#ifndef BERN_UNINSTALLER_ONLY
 /// The files this program carries, one after the other, and their sizes.
 struct Unpacked {
     std::vector<uint64_t> sizes;
@@ -209,6 +223,7 @@ bool MakeShortcut(std::wstring const& target, std::wstring const& folder) {
     link->Release();
     return ok;
 }
+#endif
 
 void SetString(HKEY key, wchar_t const* name, std::wstring const& value) {
     RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<BYTE const*>(value.c_str()), static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
@@ -356,6 +371,9 @@ std::wstring InstalledVersion() {
 }
 
 Outcome Install() {
+#ifdef BERN_UNINSTALLER_ONLY
+    return Outcome::Failed;
+#else
     std::wstring folder = InstallFolder();
     bool present = GetFileAttributesW(folder.c_str()) != INVALID_FILE_ATTRIBUTES;
     if (present && Running(folder)) return Outcome::CloseFirst;
@@ -372,55 +390,39 @@ Outcome Install() {
         next += files.sizes[i];
         reached = 0.6f + 0.35f * static_cast<float>(next - files.bytes.data()) / static_cast<float>(files.bytes.size());
     }
-    if (!CopyFileW(ThisProgram().c_str(), (folder + L"\\uninstall.exe").c_str(), FALSE) || !Register(folder)) return Outcome::Failed;
+    if (!Register(folder)) return Outcome::Failed;
     MakeShortcut(folder + L"\\" + kExecutable, folder);
     RegisterFileTypes(folder);
     reached = 1;
     return Outcome::Finished;
+#endif
 }
 
 Outcome Uninstall() {
     std::wstring folder = InstallFolder();
-    // Nothing is removed while the application runs. The uninstaller goes
-    // last, so a removal that stops halfway can be tried again.
+    // Nothing is removed while the application runs.
     if (Running(folder) || !RemoveTree(folder, L"uninstall.exe")) return Outcome::CloseFirst;
     reached = 0.7f;
-    // The copy in the folder that handed over may still be ending.
-    bool removed = false;
-    for (int attempt = 0; attempt < 20 && !removed; ++attempt) {
-        removed = GetFileAttributesW(folder.c_str()) == INVALID_FILE_ATTRIBUTES || RemoveTree(folder);
-        if (!removed) Sleep(250);
-    }
-    if (!removed) return Outcome::Failed;
     DeleteFileW(Shortcut().c_str());
     ForgetFileTypes();
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
     RegDeleteTreeW(HKEY_CURRENT_USER, UninstallKey().c_str());
-    // “Open at Login” of the application's status item, and Task Manager's
-    // note on it.
+#if BERN_HAS_STATUS_ITEM
+    // Clean up "Open at Login" of the application's status item if enabled.
     RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", kKey);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run", kKey);
+#endif
+    // Schedule removal of the running uninstaller and empty folder on reboot
+    // rather than copying an executable into %TEMP% and relaunching it.
+    std::wstring self = ThisProgram();
+    if (_wcsicmp(FolderOf(self).c_str(), folder.c_str()) == 0) {
+        MoveFileExW(self.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+        MoveFileExW(folder.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+    } else {
+        RemoveTree(folder);
+    }
     reached = 1;
     return Outcome::Finished;
-}
-
-/// A program cannot remove itself: the copy in the installed folder hands
-/// over to a copy in the temporary folder. True when it has.
-bool HandOver(int& code) {
-    std::wstring self = ThisProgram();
-    if (_wcsicmp(FolderOf(self).c_str(), InstallFolder().c_str()) != 0) return false;
-    wchar_t temp[MAX_PATH] = {};
-    GetTempPathW(MAX_PATH, temp);
-    std::wstring copy = std::wstring(temp) + kKey + L"-uninstall.exe";
-    code = 1;
-    if (!CopyFileW(self.c_str(), copy.c_str(), FALSE)) return true;
-    std::wstring arguments = silent ? L"/uninstall /S" : L"/uninstall";
-    SHELLEXECUTEINFOW run{sizeof run};
-    run.lpFile = copy.c_str();
-    run.lpParameters = arguments.c_str();
-    run.nShow = SW_SHOWNORMAL;
-    if (ShellExecuteExW(&run)) code = 0;
-    return true;
 }
 
 // The window: one quiet surface drawn with Direct2D, and one real button,
@@ -923,12 +925,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (_wcsicmp(arguments[i], L"/uninstall") == 0) removing = true;
     }
     LocalFree(arguments);
+#ifdef BERN_UNINSTALLER_ONLY
+    removing = true;
+#else
     // The copy in the installed folder removes, whatever its arguments.
     std::wstring self = ThisProgram();
     std::wstring name = self.substr(self.find_last_of(L'\\') + 1);
     if (_wcsicmp(name.c_str(), L"uninstall.exe") == 0) removing = true;
+#endif
     int result = 0;
-    if (removing && HandOver(result)) return result;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (silent) result = (removing ? Uninstall() : Install()) == Outcome::Finished ? 0 : 1;
     else result = ShowWindowAndWait();

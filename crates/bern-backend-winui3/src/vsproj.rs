@@ -309,21 +309,25 @@ fn generate_vcxproj(spec: &VsProjSpec) -> String {
         ("Debug", "ARM64", false),
         ("Release", "ARM64", true),
     ] {
-        let opt = if release { "MinSpace" } else { "Disabled" };
+        let opt = if release { "MaxSpeed" } else { "Disabled" };
         let rtti = if release { "false" } else { "true" };
         let debug_macro = if release {
             "_HAS_STATIC_RTTI=0;NDEBUG;"
         } else {
             ""
         };
-        let debug_info = if release { "None" } else { "OldStyle" };
-        let link_debug = if release { "false" } else { "true" };
+        let debug_info = if release {
+            "ProgramDatabase"
+        } else {
+            "OldStyle"
+        };
+        let link_debug = "true";
         configs.push_str(&format!(
             r#"  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='{cfg}|{plat}'">
     <ClCompile>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <ExceptionHandling>Sync</ExceptionHandling>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <Optimization>{opt}</Optimization>
       <RuntimeTypeInfo>{rtti}</RuntimeTypeInfo>
       <DebugInformationFormat>{debug_info}</DebugInformationFormat>

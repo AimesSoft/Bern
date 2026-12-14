@@ -2,7 +2,7 @@
 
 # Windows
 
-Bern compiles the Windows target (`platform = "windows"`) to a native **C++/WinRT** executable linking the Rust engine in-process, targeting **Windows 10 version 2004 (build 19041) or newer** with zero .NET or VC++ redistributable runtime dependencies. Windows targets must be built on Windows.
+Bern compiles the Windows target (`platform = "windows"`) to a native **C++/WinRT** executable linking the Rust engine in-process, targeting **Windows 10 version 2004 (build 19041) or newer** with zero .NET dependency and Microsoft's signed App-Local VC++ runtime DLLs bundled beside the executable. Windows targets must be built on Windows.
 
 By default, Bern builds a **dual-frontend executable**: when the system has **Windows App Runtime 2**, it renders with **WinUI 3** (Fluent 2 + Mica backdrop); otherwise, it falls back seamlessly at launch to the inbox **XAML Islands** frontend.
 
@@ -44,6 +44,8 @@ platform = "windows"
 ui = "winui3"
 # Default dual frontends; restrict only if you want a single frontend:
 # frontends = ["winui3", "xaml-islands"]
+# Default standard per-user Windows Installer (.msi); set "exe" for the single-window Direct2D installer:
+# installer = "msi"
 ```
 
 ### Frontend selection (`frontends`)
@@ -102,8 +104,8 @@ bern package --target windows
 
 `bern package --target windows` compiles a release build and writes two artifacts under `target\bern\dist\`:
 
-- `<app>-<version>-<arch>-setup.exe` — per-user Direct2D LZMS installer (no administrator privileges or UAC prompt required; supports `/S` for silent install and silent uninstall).
-- `<app>-<version>-<arch>.zip` — portable archive containing the app, CLI, and Skill.
+- `<app>-<version>-windows-<arch>.msi` *(default)* — standard per-user Windows Installer package (no administrator privileges or UAC prompt required; built with Windows' built-in `makecab.exe` and `msi.lib`, no WiX required; purely declarative tables with no custom action binaries; supports `msiexec /i <pkg>.msi /qn` silent install and native Settings > Apps uninstall). Set `installer = "exe"` under `[targets.windows]` to build the single-window Direct2D `<app>-<version>-windows-<arch>-setup.exe` instead.
+- `<app>-<version>-windows-<arch>.zip` — portable archive containing the app, App-Local CRT DLLs, CLI, and Skill.
 
 Without a code-signing certificate, Windows SmartScreen warns users about an unsigned binary. Set either a certificate thumbprint in your Windows certificate store or a `.pfx` file path to sign both the app binaries and the installer with SHA-256 timestamping:
 

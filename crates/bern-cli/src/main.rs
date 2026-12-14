@@ -1739,6 +1739,7 @@ mod module_option_tests {
             web_ui: None,
             page_only: false,
             separate_packages: false,
+            installer: None,
         });
 
         for target_config in &target_configs {

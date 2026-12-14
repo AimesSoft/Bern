@@ -1201,7 +1201,7 @@ mod clock {
             type WaitFn = unsafe extern "system" fn(u32, *const *mut c_void, u32) -> i32;
             #[link(name = "kernel32")]
             unsafe extern "system" {
-                fn LoadLibraryA(name: *const u8) -> *mut c_void;
+                fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
                 fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
                 fn CreateWaitableTimerExW(
                     attrs: *const c_void,
@@ -1210,9 +1210,26 @@ mod clock {
                     access: u32,
                 ) -> *mut c_void;
             }
-            // SAFETY: null-terminated ASCII module/export names and standard Win32 waitable timer creation.
+            const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+            let dcomp_w: [u16; 10] = [
+                b'd' as u16,
+                b'c' as u16,
+                b'o' as u16,
+                b'm' as u16,
+                b'p' as u16,
+                b'.' as u16,
+                b'd' as u16,
+                b'l' as u16,
+                b'l' as u16,
+                0,
+            ];
+            // SAFETY: null-terminated module/export names and standard Win32 waitable timer creation.
             unsafe {
-                let module = LoadLibraryA(c"dcomp.dll".as_ptr().cast::<u8>());
+                let module = LoadLibraryExW(
+                    dcomp_w.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                );
                 let boost = if module.is_null() {
                     None
                 } else {
