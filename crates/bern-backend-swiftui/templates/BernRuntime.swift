@@ -3250,6 +3250,11 @@ struct BernImage: View {
                     effectivePixels = effectivePixels.map { min($0, capped) } ?? capped
                 }
             }
+            // Read all per-frame delays before decoding pixels: interleaving
+            // `CGImageSourceCopyPropertiesAtIndex` with frame decodes when
+            // `kCGImageSourceShouldCache` is false resets ImageIO's WebP
+            // animation decoder cursor and repeats frame 0.
+            let frameDelays = (0..<frameCount).map { animatedFrameDelay(source, at: $0) }
             var decodedFrames: [(image: CGImage, delay: Double)] = []
             decodedFrames.reserveCapacity(frameCount)
             var accumulatedBytes = 0
@@ -3273,7 +3278,7 @@ struct BernImage: View {
                     break
                 }
                 accumulatedBytes += frameBytes
-                decodedFrames.append((image: detached, delay: animatedFrameDelay(source, at: index)))
+                decodedFrames.append((image: detached, delay: frameDelays[index]))
             }
             if let first = decodedFrames.first {
                 let w = CGFloat(first.image.width), h = CGFloat(first.image.height)
