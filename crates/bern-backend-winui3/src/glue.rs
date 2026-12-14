@@ -39,7 +39,7 @@ fn xml(text: &str) -> String {
 }
 
 pub fn cargo_toml(context: &BuildRequest<'_>, app: &Application) -> String {
-    cargo_toml_for(context, app, true)
+    cargo_toml_for(context, app, false)
 }
 
 pub fn cargo_toml_for(context: &BuildRequest<'_>, app: &Application, with_cli: bool) -> String {
@@ -271,7 +271,7 @@ call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" {arch} >nul || goto failed
 /// The compiler options of every source, the precompiled header's included.
 pub fn compile_options(release: bool, frontends: Frontends) -> String {
     let opt = if release {
-        "/O1 /GR- /DNDEBUG"
+        "/O1 /GR- /D_HAS_STATIC_RTTI=0 /DNDEBUG"
     } else {
         "/Od /Z7"
     };
@@ -615,6 +615,8 @@ mod tests {
             islands: true,
         };
         assert!(compile_options(true, frontends).contains("/GR-"));
+        assert!(compile_options(true, frontends).contains("/D_HAS_STATIC_RTTI=0"));
         assert!(!compile_options(false, frontends).contains("/GR-"));
+        assert!(!compile_options(false, frontends).contains("/D_HAS_STATIC_RTTI=0"));
     }
 }

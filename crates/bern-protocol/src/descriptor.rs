@@ -226,14 +226,20 @@ impl ProtocolDescriptor {
         self.state.iter().position(|field| field.name == name)
     }
 
+    /// Serialize the descriptor as compact JSON for embedding in generated code.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("descriptor serializes")
+    }
+
+    /// Reconstruct a descriptor embedded by `#[bern::protocol]`.
+    pub fn from_json(json: &str) -> Self {
+        serde_json::from_str(json).expect("embedded protocol descriptor is valid JSON")
+    }
+
     /// Stable fingerprint of the full descriptor. Peers compare it during
     /// the handshake so a stale client cannot silently use another catalog.
     pub fn fingerprint(&self) -> u64 {
-        fingerprint_bytes(
-            serde_json::to_string(self)
-                .expect("descriptor serializes")
-                .as_bytes(),
-        )
+        fingerprint_bytes(self.to_json().as_bytes())
     }
 
     pub fn validate(&self) -> Result<(), DescriptorError> {
@@ -498,5 +504,90 @@ mod tests {
         let b = descriptor(vec![command("player", "pause")]);
         assert_ne!(a.fingerprint(), b.fingerprint());
         assert_eq!(a.fingerprint(), a.clone().fingerprint());
+    }
+
+    #[test]
+    fn json_round_trip_preserves_full_descriptor() {
+        use crate::{EnumDef, FieldDef, LocalizedText, RecordDef, VariantDef};
+        let mut query = command("player", "search");
+        query.doc = "Search items".into();
+        query.kind = OperationKind::Query;
+        query.params.push(ParamSpec {
+            name: "limit".into(),
+            ty: Type::optional(Type::Int),
+            doc: "Max results".into(),
+        });
+        query.result = Type::list(Type::Record {
+            name: "Entry".into(),
+        });
+        query.errors = vec!["invalid_query".into()];
+        query.policy = CommandPolicy {
+            concurrency: Concurrency::Overlapping,
+            retry: Retry::Idempotent,
+            cancellable: true,
+        };
+        query.reads = vec!["items".into()];
+        let mut handler = command("player", "refresh");
+        handler.on = Some("sync.done".into());
+
+        let mut label = LocalizedText::new([("en", "Active"), ("zh-Hans", "启用")]);
+        label.key = "Mode.Active".into();
+        label.params = vec!["count".into()];
+
+        let full = ProtocolDescriptor {
+            descriptor_version: DESCRIPTOR_VERSION,
+            namespace: "player".into(),
+            version: 3,
+            types: TypeTable {
+                enums: vec![EnumDef {
+                    name: "Mode".into(),
+                    variants: vec![VariantDef {
+                        name: "Active".into(),
+                        fields: vec![FieldDef {
+                            name: "note".into(),
+                            ty: Type::Text,
+                            doc: "User note".into(),
+                            content: true,
+                        }],
+                        label: Some(label),
+                    }],
+                }],
+                records: vec![RecordDef {
+                    name: "Entry".into(),
+                    fields: vec![FieldDef {
+                        name: "id".into(),
+                        ty: Type::Text,
+                        doc: String::new(),
+                        content: true,
+                    }],
+                }],
+            },
+            state: vec![StateField {
+                name: "items".into(),
+                ty: Type::list(Type::Record {
+                    name: "Entry".into(),
+                }),
+                doc: "Loaded items".into(),
+                content: false,
+                stream: true,
+                keyed: Some("id".into()),
+            }],
+            commands: vec![query, handler],
+            events: vec![EventSpec {
+                name: "updated".into(),
+                doc: "Emitted on update".into(),
+                params: vec![ParamSpec {
+                    name: "revision".into(),
+                    ty: Type::Int,
+                    doc: String::new(),
+                }],
+            }],
+            modules: vec!["sync".into()],
+        };
+
+        let json = full.to_json();
+        let decoded = ProtocolDescriptor::from_json(&json);
+        assert_eq!(decoded, full);
+        assert_eq!(decoded.fingerprint(), full.fingerprint());
     }
 }

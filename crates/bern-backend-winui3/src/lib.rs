@@ -490,7 +490,12 @@ impl Target for WinUi3Windows {
             GeneratedFile::text("glue/Cargo.toml", glue::cargo_toml(context, app)),
             GeneratedFile::text("glue/.cargo/config.toml", glue::cargo_config()),
             GeneratedFile::text("glue/src/lib.rs", glue::lib_rs(context, app)),
-            GeneratedFile::text("glue/src/cli.rs", glue::cli_rs(context, app)),
+            GeneratedFile::text(
+                "tools/Cargo.toml",
+                bern_target_api::glue::tools_cargo_toml(context, app),
+            ),
+            GeneratedFile::text("tools/.cargo/config.toml", glue::cargo_config()),
+            GeneratedFile::text("tools/src/cli.rs", glue::cli_rs(context, app)),
             GeneratedFile::text(
                 "app/build.bat",
                 glue::build_script(&glue::Script {
@@ -564,13 +569,15 @@ impl Target for WinUi3Windows {
             ));
         }
         let lock = context.workspace_dir.join("Cargo.lock");
-        if let Ok(contents) = std::fs::read(&lock)
-            && !context.output_dir.join("glue/Cargo.lock").exists()
-        {
-            files.push(GeneratedFile {
-                path: "glue/Cargo.lock".into(),
-                contents,
-            });
+        if let Ok(contents) = std::fs::read(&lock) {
+            for lock_path in ["glue/Cargo.lock", "tools/Cargo.lock"] {
+                if !context.output_dir.join(lock_path).exists() {
+                    files.push(GeneratedFile {
+                        path: lock_path.into(),
+                        contents: contents.clone(),
+                    });
+                }
+            }
         }
         let media = self
             .descriptor()
@@ -635,7 +642,8 @@ impl Target for WinUi3Windows {
         let bundle = output.join(&product);
         let profile = if context.release { "release" } else { "debug" };
         let target_dir = context.workspace_dir.join("target/bern-glue-windows");
-        let built = target_dir.join(profile);
+        let tools_target = context.workspace_dir.join("target/bern-tools-windows");
+        let tools_built = tools_target.join(profile);
         let mut cargo = vec![
             "build".to_string(),
             "--manifest-path".into(),
@@ -643,15 +651,30 @@ impl Target for WinUi3Windows {
             "--target-dir".into(),
             target_dir.display().to_string(),
         ];
+        let mut tools_cargo = vec![
+            "build".to_string(),
+            "--manifest-path".into(),
+            output.join("tools/Cargo.toml").display().to_string(),
+            "--target-dir".into(),
+            tools_target.display().to_string(),
+        ];
         if context.release {
             cargo.push("--release".into());
+            tools_cargo.push("--release".into());
         }
         let mut steps = vec![
             BuildStep::Run {
-                description: "Build the engine library and the entries".into(),
+                description: "Build the engine library".into(),
                 program: "cargo".into(),
                 args: cargo,
                 cwd: output.join("glue"),
+                env: vec![],
+            },
+            BuildStep::Run {
+                description: "Build the command line".into(),
+                program: "cargo".into(),
+                args: tools_cargo,
+                cwd: output.join("tools"),
                 env: vec![],
             },
             BuildStep::Run {
@@ -683,7 +706,7 @@ impl Target for WinUi3Windows {
             },
             BuildStep::program_dir(output.join("bin"), [exe(&executable)]),
             BuildStep::Copy {
-                from: built.join(exe(&executable)),
+                from: tools_built.join(exe(&executable)),
                 to: output.join("bin").join(exe(&executable)),
             },
         ];

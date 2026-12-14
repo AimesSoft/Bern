@@ -261,20 +261,21 @@ impl Target for SwiftUiTvos {
             ),
             GeneratedFile::text("tools/Cargo.toml", glue::tools_cargo_toml(context, app)),
             GeneratedFile::text("tools/src/cli.rs", glue::cli_rs(context, app)),
-            GeneratedFile::text("glue/src/cli.rs", glue::cli_rs(context, app)),
             GeneratedFile::text(
                 bundle.join("Info.plist"),
                 resources::info_plist_tvos(app, &product, MINIMUM_TVOS),
             ),
         ];
         let lock = context.workspace_dir.join("Cargo.lock");
-        if let Ok(contents) = std::fs::read(&lock)
-            && !context.output_dir.join("glue/Cargo.lock").exists()
-        {
-            files.push(GeneratedFile {
-                path: "glue/Cargo.lock".into(),
-                contents,
-            });
+        if let Ok(contents) = std::fs::read(&lock) {
+            for lock_path in ["glue/Cargo.lock", "tools/Cargo.lock"] {
+                if !context.output_dir.join(lock_path).exists() {
+                    files.push(GeneratedFile {
+                        path: lock_path.into(),
+                        contents: contents.clone(),
+                    });
+                }
+            }
         }
         // A tvOS bundle keeps its localizations at its top, as iOS's does.
         for (path, table) in resources::localization_files(app) {

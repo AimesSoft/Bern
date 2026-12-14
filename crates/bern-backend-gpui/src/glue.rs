@@ -21,7 +21,7 @@ fn listens(context: &BuildContext) -> bool {
 /// The application crate's manifest; `platform` names the system it is
 /// built for, whose GPUI platform crate `bern-gpui` takes.
 pub fn cargo_toml(context: &BuildRequest<'_>, app: &Application, platform: &str) -> String {
-    cargo_toml_for(context, app, platform, true, false)
+    cargo_toml_for(context, app, platform, false, false)
 }
 
 pub fn cargo_toml_for(

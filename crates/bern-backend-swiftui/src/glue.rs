@@ -26,7 +26,7 @@ pub extern "C" fn bern_app_native_windows(native: u8) {
 "#;
 
 pub fn cargo_toml(context: &BuildRequest<'_>, app: &Application) -> String {
-    cargo_toml_for(context, app, true)
+    cargo_toml_for(context, app, false)
 }
 
 pub fn cargo_toml_for(context: &BuildRequest<'_>, app: &Application, with_cli: bool) -> String {

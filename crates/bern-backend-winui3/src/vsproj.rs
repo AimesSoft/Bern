@@ -311,7 +311,11 @@ fn generate_vcxproj(spec: &VsProjSpec) -> String {
     ] {
         let opt = if release { "MinSpace" } else { "Disabled" };
         let rtti = if release { "false" } else { "true" };
-        let debug_macro = if release { "NDEBUG;" } else { "" };
+        let debug_macro = if release {
+            "_HAS_STATIC_RTTI=0;NDEBUG;"
+        } else {
+            ""
+        };
         let debug_info = if release { "None" } else { "OldStyle" };
         let link_debug = if release { "false" } else { "true" };
         configs.push_str(&format!(
