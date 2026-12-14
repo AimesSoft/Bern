@@ -42,7 +42,7 @@ Operational manuals covering prerequisites, `Bern.toml` configuration, building/
 - [iOS & iPadOS](Platforms/iOS.md) — SwiftUI + UIKit, dual frontends (`swiftui` + `swiftui-16`), simulator & `.ipa`
 - [watchOS](Platforms/watchOS.md) — Watch-Only SwiftUI, `Layout(size: watch)` (`B401`), `.ipa`
 - [tvOS](Platforms/tvOS.md) — Apple TV SwiftUI, Siri Remote focus, Top Shelf icons, `.ipa`
-- [Windows](Platforms/Windows.md) — C++/WinRT dual frontends (WinUI 3 + XAML Islands), Direct2D installer & `.zip`
+- [Windows](Platforms/Windows.md) — C++/WinRT dual frontends (WinUI 3 + XAML Islands), `.msi` / Direct2D installer & `.zip`
 - [Linux](Platforms/Linux.md) — GTK 4 + libadwaita, StatusNotifierItem, `.deb` & `.tar.gz`
 - [Android & Wear OS](Platforms/Android.md) — Jetpack Compose Material 3 & Wear Compose, SAF, `.apk` & `.aab`
 - [GPUI](Platforms/GPUI.md) — Optional unified GPU-rendered desktop backend (`ui = "gpui"`)

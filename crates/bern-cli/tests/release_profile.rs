@@ -1,6 +1,9 @@
-//! Every crate a target generates builds its releases the same way: one
-//! code generation unit with link-time optimization, and programs without
-//! a symbol table.
+//! Every crate a target generates builds its releases with one code
+//! generation unit and link-time optimization. Unix and Web targets strip
+//! their symbol table; Windows targets keep a standard PE Debug Directory
+//! pointing at an external `.pdb` (never shipped in the bundle) and avoid
+//! `opt-level = "z"` / `panic = "abort"` on the CLI binary so security
+//! scanners do not mistake small native utilities for packed stubs.
 
 use bern_target_api::{BuildContext, Framework, Target};
 use std::path::Path;
@@ -20,6 +23,7 @@ fn every_generated_crate_optimizes_its_releases_across_crates() {
         ("linux", Box::new(bern_backend_gtk::GtkLinux)),
         ("windows", Box::new(bern_backend_winui3::WinUi3Windows)),
         ("gpui_macos", Box::new(bern_backend_gpui::Gpui::MACOS)),
+        ("gpui_windows", Box::new(bern_backend_gpui::Gpui::WINDOWS)),
         ("web_app", Box::new(bern_backend_web::WebBrowser)),
         ("web_ui", Box::new(bern_backend_web::WebBrowser)),
     ];
@@ -31,15 +35,19 @@ fn every_generated_crate_optimizes_its_releases_across_crates() {
             .find(|target| target.name == name)
             .cloned()
             .unwrap_or_else(|| {
-                assert_eq!(name, "gpui_macos");
+                let (base, ui) = match name {
+                    "gpui_macos" => ("macos", "gpui"),
+                    "gpui_windows" => ("windows", "gpui"),
+                    other => panic!("unexpected synthetic target {other}"),
+                };
                 let mut gpui = config
                     .targets
                     .iter()
-                    .find(|target| target.name == "macos")
+                    .find(|target| target.name == base)
                     .unwrap()
                     .clone();
-                gpui.name = "gpui_macos".into();
-                gpui.ui = Some("gpui".into());
+                gpui.name = name.into();
+                gpui.ui = Some(ui.into());
                 gpui
             });
         if name == "web_app" && !target_config.channels.iter().any(|c| c == "ipc") {
@@ -60,6 +68,7 @@ fn every_generated_crate_optimizes_its_releases_across_crates() {
             framework: Framework::Path(root.join("crates")),
             release: true,
         };
+        let is_windows = matches!(name, "windows" | "gpui_windows");
         for file in target.generate(&compiled.app, &context).unwrap() {
             assert!(
                 !file.path.ends_with("src/mcp.rs"),
@@ -86,18 +95,36 @@ fn every_generated_crate_optimizes_its_releases_across_crates() {
             let release = &manifest["profile"]["release"];
             assert_eq!(release["lto"].as_bool(), Some(true), "{shown}");
             assert_eq!(release["codegen-units"].as_integer(), Some(1), "{shown}");
-            assert_eq!(release["strip"].as_bool(), Some(true), "{shown}");
-            if file.path == Path::new("tools/Cargo.toml")
-                || file.path == Path::new("glue/control/Cargo.toml")
-            {
-                assert_eq!(release["opt-level"].as_str(), Some("z"), "{shown}");
-                assert_eq!(release["panic"].as_str(), Some("abort"), "{shown}");
+            if is_windows {
+                assert_eq!(release["strip"].as_str(), Some("none"), "{shown}");
+                assert_eq!(
+                    release["debug"].as_str(),
+                    Some("line-tables-only"),
+                    "{shown}"
+                );
+                assert_eq!(
+                    release["split-debuginfo"].as_str(),
+                    Some("packed"),
+                    "{shown}"
+                );
+                if file.path == Path::new("tools/Cargo.toml") {
+                    assert_eq!(release["opt-level"].as_integer(), Some(3), "{shown}");
+                    assert_eq!(release["panic"].as_str(), Some("unwind"), "{shown}");
+                }
+            } else {
+                assert_eq!(release["strip"].as_bool(), Some(true), "{shown}");
+                if file.path == Path::new("tools/Cargo.toml")
+                    || file.path == Path::new("glue/control/Cargo.toml")
+                {
+                    assert_eq!(release["opt-level"].as_str(), Some("z"), "{shown}");
+                    assert_eq!(release["panic"].as_str(), Some("abort"), "{shown}");
+                }
             }
             manifests.push(shown);
         }
     }
     // Every platform builds its command line as a protocol-only `tools/` crate
-    // beside the engine crate, so the CLI keeps `panic = "abort"` and `opt-level = "z"`.
+    // beside the engine crate.
     assert_eq!(
         manifests,
         [
@@ -113,6 +140,8 @@ fn every_generated_crate_optimizes_its_releases_across_crates() {
             "windows: tools/Cargo.toml",
             "gpui_macos: app/Cargo.toml",
             "gpui_macos: tools/Cargo.toml",
+            "gpui_windows: app/Cargo.toml",
+            "gpui_windows: tools/Cargo.toml",
             "web_app: glue/page/Cargo.toml",
             "web_app: glue/control/Cargo.toml",
             "web_ui: glue/page/Cargo.toml",

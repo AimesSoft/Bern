@@ -42,7 +42,7 @@
 - [iOS 与 iPadOS](Platforms/iOS.md) — SwiftUI + UIKit、双前端回退（`swiftui` + `swiftui-16`）、模拟器与 `.ipa`
 - [watchOS](Platforms/watchOS.md) — 独立 Watch-Only SwiftUI、`Layout(size: watch)`（`B401`）与 `.ipa`
 - [tvOS](Platforms/tvOS.md) — Apple TV SwiftUI、Siri Remote 焦点控制、Top Shelf 图标与 `.ipa`
-- [Windows](Platforms/Windows.md) — C++/WinRT 双前端（WinUI 3 + XAML Islands）、Direct2D 安装包与 `.zip`
+- [Windows](Platforms/Windows.md) — C++/WinRT 双前端（WinUI 3 + XAML Islands）、`.msi` / Direct2D 安装包与 `.zip`
 - [Linux](Platforms/Linux.md) — GTK 4 + libadwaita、StatusNotifierItem、`.deb` 与 `.tar.gz`
 - [Android 与 Wear OS](Platforms/Android.md) — Jetpack Compose Material 3 与 Wear Compose、SAF、`.apk` 与 `.aab`
 - [GPUI](Platforms/GPUI.md) — 可选的跨桌面统一 GPU 渲染后端（`ui = "gpui"`）

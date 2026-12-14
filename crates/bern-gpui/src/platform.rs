@@ -422,8 +422,21 @@ mod imp {
         fn GlobalSize(mem: *mut c_void) -> usize;
     }
 
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+
     const CF_UNICODETEXT: u32 = 13;
     const GMEM_MOVEABLE: u32 = 0x0002;
+    const SW_SHOWNORMAL: i32 = 1;
 
     fn wide(s: &str) -> Vec<u16> {
         std::ffi::OsStr::new(s)
@@ -432,16 +445,36 @@ mod imp {
             .collect()
     }
 
+    fn shell_open(target: &str) -> Result<(), CommandError> {
+        let op = wide("open");
+        let file = wide(target);
+        // SAFETY: null-terminated UTF-16 strings passed to standard ShellExecuteW.
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if rc > 32 {
+            Ok(())
+        } else {
+            Err(CommandError::new(
+                "platform_failed",
+                format!("ShellExecuteW failed with code {rc}"),
+            ))
+        }
+    }
+
     pub(super) fn can_open_url(_url: &str) -> bool {
         true
     }
 
     pub(super) fn open_url(url: &str) -> Result<(), CommandError> {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| CommandError::new("platform_failed", error.to_string()))
+        shell_open(url)
     }
 
     fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), CommandError> {
@@ -564,11 +597,7 @@ mod imp {
                 format!("path does not exist: {path}"),
             ));
         }
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", path])
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| CommandError::new("platform_failed", error.to_string()))
+        shell_open(path)
     }
 
     pub(super) fn reveal_path(path: &str) -> Result<(), CommandError> {

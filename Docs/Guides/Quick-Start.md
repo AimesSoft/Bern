@@ -109,7 +109,7 @@ Release artifacts are written to `target/bern/dist/`:
 | --- | --- |
 | macOS | `<App>-<version>-macos-<arch>.dmg` |
 | iOS / watchOS / tvOS | `<App>-<version>-<platform>.ipa` |
-| Windows | `<App>-<version>-windows-<arch>-setup.exe` and portable `.zip` |
+| Windows | `<App>-<version>-windows-<arch>.msi` (or `-setup.exe` with `installer = "exe"`) and portable `.zip` |
 | Linux | `<app>_<version>_<arch>.deb` and `.tar.gz` |
 | Android / Wear OS | `.apk` and Play Store `.aab` |
 | Web (`app` / `ui`) | Static site `.zip` / `.tar.gz` (plus host & CLI for `web_ui`) |

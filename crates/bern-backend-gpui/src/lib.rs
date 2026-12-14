@@ -829,10 +829,27 @@ impl Target for Gpui {
             GeneratedFile::text("app/src/ui.rs", ui),
             GeneratedFile::text(
                 "tools/Cargo.toml",
-                bern_target_api::glue::tools_cargo_toml(context, app),
+                if self.platform == "windows" {
+                    bern_target_api::glue::tools_cargo_toml_windows(context, app)
+                } else {
+                    bern_target_api::glue::tools_cargo_toml(context, app)
+                },
             ),
             GeneratedFile::text("tools/src/cli.rs", glue::cli_rs(context, app)),
         ];
+        if self.platform == "windows" {
+            files.extend([
+                GeneratedFile::text(
+                    "tools/build.rs",
+                    bern_target_api::glue::WINDOWS_CLI_BUILD_RS.to_string(),
+                ),
+                GeneratedFile::text("tools/cli.rc", bern_target_api::glue::windows_cli_rc(app)),
+                GeneratedFile::text(
+                    "tools/cli.manifest",
+                    bern_target_api::glue::windows_cli_manifest(app),
+                ),
+            ]);
+        }
         bern_target_api::script::configure(&mut files, context);
         // The workspace's versions of the shared crates, so the application
         // builds against what Bern was tested with.
@@ -992,12 +1009,59 @@ impl Target for Gpui {
                 from: built.join(self.program(&format!("{executable}-ui"))),
                 to: bundle.join(&program),
             },
-            BuildStep::program_dir(output.join("bin"), [&program]),
+            BuildStep::program_dir(
+                output.join("bin"),
+                if self.platform == "windows" {
+                    vec![
+                        program.clone(),
+                        "vcruntime140.dll".into(),
+                        "vcruntime140_1.dll".into(),
+                    ]
+                } else {
+                    vec![program.clone()]
+                },
+            ),
             BuildStep::Copy {
                 from: tools_built.join(&program),
                 to: output.join("bin").join(&program),
             },
         ];
+        if self.platform == "windows" && cfg!(windows) {
+            let Some(crt_dir) = find_windows_crt_redist_dir() else {
+                return Err(vec![Diagnostic::error(
+                    "could not locate Visual C++ CRT redistributable DLLs (install the Visual Studio C++ redistributable build tools or set VCToolsRedistDir)",
+                )]);
+            };
+            let required_app: &[&str] = if cfg!(target_pointer_width = "64") {
+                &["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"]
+            } else {
+                &["vcruntime140.dll", "msvcp140.dll"]
+            };
+            for dll in required_app {
+                let src = crt_dir.join(dll);
+                if !src.exists() {
+                    return Err(vec![Diagnostic::error(format!(
+                        "missing required Visual C++ runtime DLL `{}`",
+                        src.display()
+                    ))]);
+                }
+                steps.push(BuildStep::Copy {
+                    from: src,
+                    to: bundle.join(dll),
+                });
+            }
+            let required_bin: &[&str] = if cfg!(target_pointer_width = "64") {
+                &["vcruntime140.dll", "vcruntime140_1.dll"]
+            } else {
+                &["vcruntime140.dll"]
+            };
+            for dll in required_bin {
+                steps.push(BuildStep::Copy {
+                    from: crt_dir.join(dll),
+                    to: output.join("bin").join(dll),
+                });
+            }
+        }
         // The agent skill beside `bin/`, where the app listens.
         let listens = skill::listens(&context.target.channels);
         let place = listens.then(|| skill::Place::beside_bin(app, self.platform == "windows"));
@@ -1401,6 +1465,12 @@ fn package_windows(
         output.join("bin").join(&executable),
         PathBuf::from("bin").join(&executable),
     ));
+    for crt_dll in ["vcruntime140.dll", "vcruntime140_1.dll"] {
+        let dll_src = output.join("bin").join(crt_dll);
+        if dll_src.exists() {
+            files.push((dll_src, PathBuf::from("bin").join(crt_dll)));
+        }
+    }
     if skill::listens(&context.target.channels) {
         files.push((output.join(skill::path(app)), skill::path(app)));
     }
@@ -1614,4 +1684,86 @@ fn package_linux(app: &Application, context: &BuildContext) -> Result<BuildPlan,
         run: None,
         notes,
     })
+}
+
+/// Locate the Microsoft Visual C++ App-Local CRT redistributable directory on
+/// Windows hosts (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`).
+fn find_windows_crt_redist_dir() -> Option<PathBuf> {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86" => "x86",
+        _ => "x64",
+    };
+    let find_crt_in = |redist_root: &std::path::Path| -> Option<PathBuf> {
+        for base in [
+            redist_root.join(arch),
+            redist_root.join("onecore").join(arch),
+        ] {
+            let Ok(entries) = std::fs::read_dir(&base) else {
+                continue;
+            };
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("Microsoft.VC") && n.ends_with(".CRT"))
+                })
+                .collect();
+            dirs.sort();
+            if let Some(dir) = dirs.pop()
+                && dir.join("vcruntime140.dll").exists()
+            {
+                return Some(dir);
+            }
+        }
+        None
+    };
+    if let Ok(dir) = std::env::var("VCToolsRedistDir")
+        && let Some(found) = find_crt_in(std::path::Path::new(&dir))
+    {
+        return Some(found);
+    }
+    let vswhere = std::path::Path::new(
+        r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe",
+    );
+    if vswhere.exists()
+        && let Ok(out) = std::process::Command::new(vswhere)
+            .args([
+                "-latest",
+                "-products",
+                "*",
+                "-requires",
+                if arch == "arm64" {
+                    "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+                } else {
+                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+                },
+                "-property",
+                "installationPath",
+            ])
+            .output()
+        && out.status.success()
+    {
+        let root = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
+            .join("VC")
+            .join("Redist")
+            .join("MSVC");
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            let mut versions: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            versions.sort();
+            while let Some(ver) = versions.pop() {
+                if let Some(found) = find_crt_in(&ver) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
 }

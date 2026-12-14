@@ -125,13 +125,25 @@ fn showcase_generates_a_winui3_application() {
     assert!(cargo.contains(r#"crate-type = ["staticlib"]"#), "{cargo}");
     assert!(!cargo.contains("bern-adapter-cli"), "{cargo}");
     let cargo_config = std::fs::read_to_string(output.join("glue/.cargo/config.toml")).unwrap();
-    assert!(cargo_config.contains("+crt-static"), "{cargo_config}");
+    assert!(!cargo_config.contains("+crt-static"), "{cargo_config}");
     let tools_cargo = std::fs::read_to_string(output.join("tools/Cargo.toml")).unwrap();
     assert!(tools_cargo.contains("bern-adapter-cli"), "{tools_cargo}");
-    assert!(tools_cargo.contains("panic = \"abort\""), "{tools_cargo}");
-    assert!(tools_cargo.contains("opt-level = \"z\""), "{tools_cargo}");
+    assert!(tools_cargo.contains("embed-resource"), "{tools_cargo}");
+    assert!(tools_cargo.contains("strip = \"none\""), "{tools_cargo}");
+    assert!(tools_cargo.contains("opt-level = 3"), "{tools_cargo}");
     let tools_config = std::fs::read_to_string(output.join("tools/.cargo/config.toml")).unwrap();
-    assert!(tools_config.contains("+crt-static"), "{tools_config}");
+    assert!(!tools_config.contains("+crt-static"), "{tools_config}");
+    let tools_rc = std::fs::read_to_string(output.join("tools/cli.rc")).unwrap();
+    assert!(tools_rc.contains(r#"VALUE "CompanyName""#), "{tools_rc}");
+    assert!(
+        tools_rc.contains(r#"VALUE "OriginalFilename""#),
+        "{tools_rc}"
+    );
+    let tools_manifest = std::fs::read_to_string(output.join("tools/cli.manifest")).unwrap();
+    assert!(
+        tools_manifest.contains(r#"level="asInvoker""#),
+        "{tools_manifest}"
+    );
     assert!(
         !cargo.contains(r"\\?\") && !cargo.contains("//?/"),
         "{cargo}"
