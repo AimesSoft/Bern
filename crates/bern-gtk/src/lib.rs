@@ -354,4 +354,5 @@ fn on_a_display() {
     motion::tests::a_glowing_box_lights_under_the_pointer_and_fades();
     lazy::tests::a_long_grid_builds_only_the_rows_near_the_view();
     lazy::tests::a_long_row_builds_only_the_items_near_the_view();
+    menu_bar::tests::popover_open_detection_and_deferred_model_swap();
 }
