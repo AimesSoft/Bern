@@ -28,7 +28,9 @@ impl Generator<'_> {
                 ])
             ));
             self.children(out, "", &others, ",");
-            self.children(out, "", &inspector.children, ");");
+            self.with_cleared_split_detail(|| {
+                self.children(out, "", &inspector.children, ");");
+            });
             out.indent -= 1;
             return;
         }
@@ -178,12 +180,19 @@ impl Generator<'_> {
             .then(|| designated(&fields))
     }
 
+    fn with_cleared_split_detail<R>(&self, body: impl FnOnce() -> R) -> R {
+        let prev = self.split_detail_selection.replace(None);
+        let result = body();
+        self.split_detail_selection.replace(prev);
+        result
+    }
+
     pub(super) fn node(&self, out: &mut Out, node: &Node) {
         match node {
             // The query owns its subscription outside both the condition and
             // any layout/appearance wrappers of the presentation.
             Node::Element(element) if element.query_presentation().is_some() => {
-                self.query(out, element);
+                self.with_cleared_split_detail(|| self.query(out, element));
             }
             Node::Element(element) => {
                 if element.kind != "Query"
@@ -194,17 +203,19 @@ impl Generator<'_> {
                     real.props.remove("skeleton");
                     real.props.remove("skeleton_count");
                     real.skeleton = None;
-                    let placement = self.placement(element);
-                    if let Some(spec) = &placement {
-                        out.open(format!("B::Place(p, c, {spec}, {BUILDER}"));
-                    }
-                    out.open(format!("B::SkeletonHost(p, c, {},", self.getter(active)));
-                    self.children(out, "", skeleton_nodes, ",");
-                    self.children(out, "", &[Node::Element(real)], ");");
-                    out.indent -= 1;
-                    if placement.is_some() {
-                        out.close("});");
-                    }
+                    self.with_cleared_split_detail(|| {
+                        let placement = self.placement(element);
+                        if let Some(spec) = &placement {
+                            out.open(format!("B::Place(p, c, {spec}, {BUILDER}"));
+                        }
+                        out.open(format!("B::SkeletonHost(p, c, {},", self.getter(active)));
+                        self.children(out, "", skeleton_nodes, ",");
+                        self.children(out, "", &[Node::Element(real)], ");");
+                        out.indent -= 1;
+                        if placement.is_some() {
+                            out.close("});");
+                        }
+                    });
                     return;
                 }
                 let placement = self.placement(element);
@@ -217,19 +228,36 @@ impl Generator<'_> {
                 } else {
                     self.decoration(element)
                 };
-                match decoration {
+                // Only pure, unconstrained page-layer `Stack` wrappers keep the
+                // enclosing `SplitView` detail routing scope. Entering any other
+                // element (`Toolbar`, `Row`, `Column`, `Grid`, `Flow`, `Modal`,
+                // `BottomSheet`, `PopoverButton`, `Button`, `List`, `Table`,
+                // `ScrollView`, etc.) clears it so nested matches never turn on
+                // page keep-alive or inject `MarkFill`.
+                let is_page_shell_layer = element.kind == "Stack"
+                    && element.prop("width").is_none()
+                    && element.prop("height").is_none()
+                    && placement.is_none();
+                let emit_body = || match decoration {
                     Some(spec) => {
                         out.open(format!("B::Decorate(p, c, {spec}, {BUILDER}"));
                         self.with_events(out, element);
                         out.close("});");
                     }
                     None => self.with_events(out, element),
+                };
+                if is_page_shell_layer {
+                    emit_body();
+                } else {
+                    self.with_cleared_split_detail(emit_body);
                 }
                 if placement.is_some() {
                     out.close("});");
                 }
             }
-            Node::Component(reference) => self.component_call(out, reference),
+            Node::Component(reference) => {
+                self.with_cleared_split_detail(|| self.component_call(out, reference));
+            }
             Node::If(node) => self.if_node(out, node),
             Node::IfLet(node) => self.if_let(out, node),
             Node::Match(node) => self.match_node(out, node),
@@ -272,44 +300,81 @@ impl Generator<'_> {
     }
 
     fn if_node(&self, out: &mut Out, node: &IfNode) {
-        let mut branch = String::from("[](Ctx const& c) -> std::optional<int> { ");
-        for (index, (condition, _)) in node.branches.iter().enumerate() {
-            branch.push_str(&format!(
-                "if ({}) return {index}; ",
-                self.condition(condition)
-            ));
-        }
-        if node.otherwise.is_empty() {
-            branch.push_str("return std::nullopt; }");
-        } else {
-            branch.push_str(&format!("return {}; }}", node.branches.len()));
-        }
-        out.open(format!("B::When(p, c, {branch}, std::vector<Build>{{"));
-        for (_, body) in &node.branches {
-            self.children(out, "", body, ",");
-        }
-        if !node.otherwise.is_empty() {
-            self.children(out, "", &node.otherwise, ",");
-        }
-        out.close("});");
+        self.with_cleared_split_detail(|| {
+            let mut branch = String::from("[](Ctx const& c) -> std::optional<int> { ");
+            for (index, (condition, _)) in node.branches.iter().enumerate() {
+                branch.push_str(&format!(
+                    "if ({}) return {index}; ",
+                    self.condition(condition)
+                ));
+            }
+            if node.otherwise.is_empty() {
+                branch.push_str("return std::nullopt; }");
+            } else {
+                branch.push_str(&format!("return {}; }}", node.branches.len()));
+            }
+            out.open(format!("B::When(p, c, {branch}, std::vector<Build>{{"));
+            for (_, body) in &node.branches {
+                self.children(out, "", body, ",");
+            }
+            if !node.otherwise.is_empty() {
+                self.children(out, "", &node.otherwise, ",");
+            }
+            out.close("});");
+        });
     }
 
     fn if_let(&self, out: &mut Out, node: &IfLetNode) {
-        out.open(format!(
-            "B::IfLet(p, c, {}, {},",
-            string(&node.var),
-            self.getter(&node.value)
-        ));
-        if node.otherwise.is_empty() {
-            self.children(out, "", &node.then, ");");
-        } else {
-            self.children(out, "", &node.then, ",");
-            self.children(out, "", &node.otherwise, ");");
+        self.with_cleared_split_detail(|| {
+            out.open(format!(
+                "B::IfLet(p, c, {}, {},",
+                string(&node.var),
+                self.getter(&node.value)
+            ));
+            if node.otherwise.is_empty() {
+                self.children(out, "", &node.then, ");");
+            } else {
+                self.children(out, "", &node.then, ",");
+                self.children(out, "", &node.otherwise, ");");
+            }
+            out.indent -= 1;
+        });
+    }
+
+    fn should_keep_match_alive(&self, node: &MatchNode) -> bool {
+        let matches_sidebar = self
+            .split_detail_selection
+            .borrow()
+            .as_ref()
+            .is_some_and(|sel| match &node.value.kind {
+                bern_ir::ExprKind::Binding {
+                    binding:
+                        bern_ir::Binding::Session {
+                            session,
+                            field,
+                            path,
+                        },
+                } => path.is_empty() && session == &sel.session && *field == sel.field,
+                _ => false,
+            });
+        if !matches_sidebar {
+            return false;
         }
-        out.indent -= 1;
+        // Keep destructive mount/unmount semantics when any arm declares
+        // explicit appear/disappear transitions.
+        !node.arms.iter().any(|arm| {
+            arm.body.iter().any(|child| {
+                matches!(
+                    child,
+                    Node::Element(el)
+                        if el.prop("appear").is_some() || el.prop("disappear").is_some()
+                )
+            })
+        })
     }
 
     fn match_node(&self, out: &mut Out, node: &MatchNode) {
+        let keep_alive = self.should_keep_match_alive(node);
         out.open(format!(
             "B::Match(p, c, {}, std::vector<B::MatchArm>{{",
             self.getter(&node.value)
@@ -325,19 +390,37 @@ impl Generator<'_> {
             } else {
                 format!(", {{{}}}),", bindings.join(", "))
             };
-            self.children(
-                out,
-                &format!(
-                    "B::Arm({}, ",
-                    arm.variant
-                        .map(|variant| format!("{variant}u"))
-                        .unwrap_or_else(|| "std::nullopt".into())
-                ),
-                &arm.body,
-                &suffix,
-            );
+            // Allow a wildcard arm that directly delegates to a nested `Match`
+            // over the same sidebar selection (e.g. expanded module pages) to
+            // preserve keep-alive scoping; clear it for all other arms.
+            let delegate_keep_alive = keep_alive
+                && arm.variant.is_none()
+                && arm.body.len() == 1
+                && matches!(&arm.body[0], Node::Match(inner) if self.should_keep_match_alive(inner));
+            let mut emit_arm = || {
+                self.children(
+                    out,
+                    &format!(
+                        "B::Arm({}, ",
+                        arm.variant
+                            .map(|variant| format!("{variant}u"))
+                            .unwrap_or_else(|| "std::nullopt".into())
+                    ),
+                    &arm.body,
+                    &suffix,
+                );
+            };
+            if delegate_keep_alive {
+                emit_arm();
+            } else {
+                self.with_cleared_split_detail(emit_arm);
+            }
         }
-        out.close("});");
+        if keep_alive {
+            out.close("}, true);");
+        } else {
+            out.close("});");
+        }
     }
 
     /// An element, with the pointer events it declares on what it makes.

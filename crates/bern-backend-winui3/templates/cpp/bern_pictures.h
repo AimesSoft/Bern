@@ -70,7 +70,8 @@ inline constexpr double kWaits[] = {BERN_PICTURE_WAITS};
 inline constexpr std::chrono::seconds kSilence{BERN_PICTURE_SILENCE};
 inline constexpr size_t kMaxConcurrentRequests = 8;
 inline constexpr size_t kSilentRotateThreshold = 3;
-inline constexpr size_t kMaxMemoryCacheBytes = 64u << 20;
+inline constexpr size_t kMaxMemoryCacheBytes = 16u << 20;
+inline constexpr size_t kMaxRefusedUrls = 512;
 inline constexpr size_t kMaxCacheFileBytes = 16u << 20;
 inline constexpr uint64_t kMaxDiskCacheBytes = 256ull << 20;
 inline constexpr uint64_t kDiskEvictTargetBytes = 192ull << 20;
@@ -395,8 +396,9 @@ struct Shared {
     std::mutex lock;
     http::HttpClient client{nullptr};
     size_t silent_streak = 0;
-    /// Addresses the server refused on this network.
-    std::set<std::string> refused;
+    /// Addresses the server refused on this network (bounded LRU).
+    std::list<std::string> refused_lru;
+    std::unordered_map<std::string, std::list<std::string>::iterator> refused;
     /// Who waits, for a change for the better.
     std::vector<std::weak_ptr<Waiter>> waiters;
     bool listening = false;
@@ -852,6 +854,7 @@ inline void NetworkChanged(bool online) {
         auto& shared = detail::Pictures();
         std::lock_guard held(shared.lock);
         shared.refused.clear();
+        shared.refused_lru.clear();
     }
     TryAgain();
 }
@@ -875,13 +878,27 @@ inline void Enlist(std::shared_ptr<Waiter> const& waiter) {
 inline bool Refused(std::string const& url) {
     auto& shared = Pictures();
     std::lock_guard held(shared.lock);
-    return shared.refused.contains(url);
+    auto found = shared.refused.find(url);
+    if (found == shared.refused.end()) return false;
+    shared.refused_lru.splice(shared.refused_lru.end(), shared.refused_lru, found->second);
+    return true;
 }
 
 inline void Refuse(std::string const& url) {
     auto& shared = Pictures();
     std::lock_guard held(shared.lock);
-    shared.refused.insert(url);
+    if (auto found = shared.refused.find(url); found != shared.refused.end()) {
+        shared.refused_lru.splice(shared.refused_lru.end(), shared.refused_lru, found->second);
+        return;
+    }
+    shared.refused_lru.push_back(url);
+    auto inserted = std::prev(shared.refused_lru.end());
+    shared.refused.emplace(*inserted, inserted);
+    while (shared.refused_lru.size() > kMaxRefusedUrls) {
+        auto oldest = shared.refused_lru.begin();
+        shared.refused.erase(*oldest);
+        shared.refused_lru.pop_front();
+    }
 }
 
 inline http::HttpClient Client() {

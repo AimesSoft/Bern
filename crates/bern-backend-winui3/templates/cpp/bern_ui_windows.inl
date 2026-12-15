@@ -892,6 +892,7 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
     switch (message) {
     case WM_DEVICECHANGE:
     case WM_SETTINGCHANGE: {
+        B::InvalidateReducedMotion();
         // Refresh all hosts, including dialogs which share their parent's HWND.
         bool touch = winrt::Windows::Devices::Input::TouchCapabilities().TouchPresent() != 0;
         auto windows = all;
@@ -1097,8 +1098,12 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
         return false;
     case WM_STYLECHANGED:
     case WM_DISPLAYCHANGE:
+        bern::CompositorClock::InvalidateRefreshPeriod();
         win->presenterDirty = true;
         if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
+        return false;
+    case WM_DPICHANGED:
+        bern::CompositorClock::InvalidateRefreshPeriod();
         return false;
     case WM_MOVE:
     case WM_WINDOWPOSCHANGED:
@@ -1567,6 +1572,7 @@ inline LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             ShowZoom(*win);
             break;
         case WM_DPICHANGED:
+            bern::CompositorClock::InvalidateRefreshPeriod();
             if (lparam) {
                 auto const* suggested = reinterpret_cast<RECT const*>(lparam);
                 SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
@@ -4348,8 +4354,11 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
                 return 0;
             });
         });
-        host.LayoutUpdated([raw](auto&&, auto&&) {
-            if (!raw->closed && raw->covering.Peek() > 0) QueueTitleBarPassthrough(raw);
+        auto hostLayoutToken = host.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
+            if (auto current = weakWin.lock(); current && !current->closed && current->covering.Peek() > 0) QueueTitleBarPassthrough(current.get());
+        });
+        Reactive::OnCleanup([weakHost = winrt::make_weak(host), hostLayoutToken] {
+            if (auto h = weakHost.get()) h.LayoutUpdated(hostLayoutToken);
         });
 #else
         Reactive::Run([raw] {
@@ -4363,8 +4372,11 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
                 return 0;
             });
         });
-        host.LayoutUpdated([raw](auto&&, auto&&) {
-            if (!raw->closed && raw->covering.Peek() > 0) QueueDragBarSync(raw);
+        auto hostLayoutToken = host.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
+            if (auto current = weakWin.lock(); current && !current->closed && current->covering.Peek() > 0) QueueDragBarSync(current.get());
+        });
+        Reactive::OnCleanup([weakHost = winrt::make_weak(host), hostLayoutToken] {
+            if (auto h = weakHost.get()) h.LayoutUpdated(hostLayoutToken);
         });
 #endif
         Ctx ctx;
@@ -4973,8 +4985,8 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         window.SetTitleBar(titleBar);
         // A window without its bar keeps the drag strip fitted to the controls
         // standing in it, coalesced per layout pass.
-        root.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
-            if (auto current = weakWin.lock(); current && current->chromeHidden) QueueImmersiveDrag(current.get());
+        auto rootLayoutToken = root.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
+            if (auto current = weakWin.lock(); current && !current->closed && current->chromeHidden) QueueImmersiveDrag(current.get());
         });
         titleBar.Loaded([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
             if (auto current = weakWin.lock(); current && !current->closed && current->titleBar) {
@@ -4982,12 +4994,17 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
                 SyncTitleBarActive(*current, active);
             }
         });
-        titleBar.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
-            if (auto current = weakWin.lock(); current && current->titleBar && current->window) {
+        auto titleBarLayoutToken = titleBar.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
+            if (auto current = weakWin.lock(); current && !current->closed && current->titleBar && current->window
+                && current->titleBar.Visibility() == xaml::Visibility::Visible) {
                 auto before = current->titleBarInsets;
                 FitTitleBarInsets(*current);
                 if (current->titleBarInsets != before) PlaceHeader(*current);
             }
+        });
+        win->scope->OnDispose([weakRoot = winrt::make_weak(root), weakTitleBar = winrt::make_weak(titleBar), rootLayoutToken, titleBarLayoutToken] {
+            if (auto r = weakRoot.get()) r.LayoutUpdated(rootLayoutToken);
+            if (auto tb = weakTitleBar.get()) tb.LayoutUpdated(titleBarLayoutToken);
         });
         titleBar.SizeChanged([raw = win.get()](auto&&, auto&&) {
             if (!raw->closed && raw->titleBar && !raw->fullscreen.Peek() && !raw->owner) {
@@ -5990,7 +6007,7 @@ inline ControlEntry Find(std::string const& target) {
     ControlEntry const* found = nullptr;
     int matches = 0;
     for (auto const& [token, entry] : Controls::entries)
-        if (entry.target == target) {
+        if (entry.IsShown() && entry.target == target) {
             found = &entry;
             ++matches;
         }
@@ -6011,6 +6028,7 @@ inline Value Inspect() {
     auto optional = [](std::optional<std::string> const& text) { return text ? Value::Some(Value::Text(*text)) : Value::None(); };
     Values rows;
     for (auto const& [token, entry] : Controls::entries) {
+        if (!entry.IsShown()) continue;
         bool enabled = !entry.enabled || Reactive::Untrack([&] { return entry.enabled(); });
         auto label = entry.label ? Utf8(Reactive::Untrack([&] { return entry.label(); })) : std::string();
         auto value = entry.actions.value ? Reactive::Untrack([&] { return entry.actions.value(); }) : std::nullopt;

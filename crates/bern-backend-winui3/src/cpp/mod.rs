@@ -196,6 +196,11 @@ pub struct Generator<'a> {
     /// (`SplitView` / `Tabs`) or a detached overlay (`Modal` / `BottomSheet` /
     /// popover), where a nested `Stack` must not take over the window title bar.
     in_shell: std::cell::Cell<bool>,
+    /// Selection field of the enclosing `SplitView`'s `Sidebar` while emitting
+    /// its top-level `Detail` routing shell (direct `Detail` children and pure
+    /// unconstrained `Stack` wrappers), enabling LRU keep-alive only on a
+    /// `match` that switches on that sidebar selection.
+    split_detail_selection: std::cell::RefCell<Option<FieldRef>>,
     /// The application's own `.svg` icons as path data in a 20-unit square,
     /// by name; see [`bern_target_api::app_icon`].
     app_icons: Vec<(String, String)>,
@@ -209,6 +214,7 @@ impl<'a> Generator<'a> {
             current_scope: std::cell::RefCell::new(String::new()),
             in_sidebar: std::cell::Cell::new(false),
             in_shell: std::cell::Cell::new(false),
+            split_detail_selection: std::cell::RefCell::new(None),
             app_icons: Vec::new(),
         }
     }
@@ -226,6 +232,7 @@ impl<'a> Generator<'a> {
             current_scope: std::cell::RefCell::new(String::new()),
             in_sidebar: std::cell::Cell::new(false),
             in_shell: std::cell::Cell::new(false),
+            split_detail_selection: std::cell::RefCell::new(None),
             app_icons: Vec::new(),
         }
     }

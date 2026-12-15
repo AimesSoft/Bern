@@ -3583,7 +3583,7 @@ fn shadowed_icons_composite_atomically_and_button_shadows_start_settled() {
         (widgets, "childCtx.shadows.push_back(*style->base.shadow);"),
         (
             widgets,
-            "auto wrapper = (ownSelfShadow && selfShadowedIcon) ? Wrap(button) : Shadowed(",
+            "xaml::UIElement wrapper = (ownSelfShadow && selfShadowedIcon)",
         ),
         (
             features,
@@ -6388,9 +6388,9 @@ fn winui3_badge_subtle_theme_isolation_and_reorderable_grip_regressions() {
         "ApplyIsolatedThemeBrushes/MakeSubtle/MakeCritical must never emit <StaticResource>:\n{isolated_block}"
     );
     for expected in [
-        "if (B::hasRuntimePalette && spec.role) return B::RoleBrush(spec.role, dark);",
-        "B::LookupSystemBrushColor(spec.systemKey, dark)",
-        r#"for (auto [themeName, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}})"#,
+        "else if (B::hasRuntimePalette && spec.role)",
+        "B::CachedSystemBrushColor(spec.systemKey, true, spec.darkFallback)",
+        "B::ApplyThemeBrushMap(element, pairs);",
         "inline void MakeSubtle(xaml::FrameworkElement const& element)",
         "inline void MakeCritical(controls::Button const& button)",
     ] {
@@ -6399,6 +6399,14 @@ fn winui3_badge_subtle_theme_isolation_and_reorderable_grip_regressions() {
             "isolated theme brush helpers missing `{expected}`:\n{isolated_block}"
         );
     }
+    assert!(
+        motion.contains("if (auto hit = LookupSystemBrushColor(systemKey, dark)) color = *hit;"),
+        "CachedSystemBrushColor must resolve system brushes via LookupSystemBrushColor"
+    );
+    assert!(
+        motion.contains(r#"for (auto [themeName, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}})"#),
+        "ApplyThemeBrushMap must populate explicit Default, Dark, and Light theme dictionaries"
+    );
 
     // 3. Reorderable grip uses a focusable ContentControl (not Button), sets
     // ManipulationModes::None, tracks pointerId, and settles/commits before
@@ -7203,7 +7211,7 @@ fn winui3_shell_and_overlay_runtime_guards_prevent_nested_covers() {
     for part in [
         "auto inner = ctx.WithShell();",
         "detail(Parent::Of(content), ctx.WithPage(page).WithShell());",
-        "slot->Fill([&](Parent const& region) { build(region, ctx.WithShell()); });",
+        "build(region, ctx.WithShell().WithShown(pageShown));",
         "accessory.build(Parent::Of(row), ctx.WithShell());",
     ] {
         assert!(
@@ -7306,4 +7314,231 @@ fn yields_traverses_styled_stack_content_control_holders_without_shrinking_butto
     ] {
         assert!(core.contains(part), "bern_ui_core.inl missing `{part}`");
     }
+}
+
+/// Only a `match` on the enclosing `SplitView` sidebar `selection` placed at
+/// the top level of `Detail` (or inside an unconstrained page-layer `Stack`)
+/// enables `B::Match(..., true)` keep-alive. Matches inside non-page-shell
+/// containers (`Toolbar`, `Row`, `Column`, `Modal`, etc.) or matching any
+/// unrelated business state must keep standard destructive `B::Match(...)`.
+#[test]
+fn split_detail_keep_alive_match_scoping() {
+    let ui = r#"
+use bern::prelude::*;
+use inline_app_protocol::inline_app;
+
+#[bern::value]
+pub enum Section {
+    #[label(tr! { "en" => "Home" })]
+    Home,
+    #[label(tr! { "en" => "Settings" })]
+    Settings,
+}
+
+#[bern::value]
+pub enum LoadState {
+    #[label(tr! { "en" => "Loading" })]
+    Loading,
+    #[label(tr! { "en" => "Ready" })]
+    Ready,
+}
+
+#[bern::session]
+pub struct NavDraft {
+    pub section: Section,
+    pub load_state: LoadState,
+}
+
+#[component]
+pub fn app(_app: inline_app::Client, windows: AppWindows, #[session] draft: NavDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: stacked) {
+            Window(id: stacked, title: tr! { "en" => "Stacked" }, initial: open) {
+                SplitView {
+                    Sidebar(id: nav_a, selection: draft.section) {
+                        SidebarItem(value: Section::Home, label: tr! { "en" => "Home" }, icon: "house")
+                        SidebarItem(value: Section::Settings, label: tr! { "en" => "Settings" }, icon: "calendar")
+                    }
+                    Detail {
+                        Stack {
+                            Toolbar {
+                                match draft.section {
+                                    Section::Home => {
+                                        Text(content: tr! { "en" => "ToolbarHome" })
+                                    }
+                                    Section::Settings => {
+                                        Text(content: tr! { "en" => "ToolbarSettings" })
+                                    }
+                                }
+                            }
+                            match draft.section {
+                                Section::Home => {
+                                    Text(content: tr! { "en" => "PageHome" })
+                                }
+                                Section::Settings => {
+                                    Text(content: tr! { "en" => "PageSettings" })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Window(id: business_match, title: tr! { "en" => "Business" }) {
+                SplitView {
+                    Sidebar(id: nav_b, selection: draft.section) {
+                        SidebarItem(value: Section::Home, label: tr! { "en" => "Home" }, icon: "house")
+                        SidebarItem(value: Section::Settings, label: tr! { "en" => "Settings" }, icon: "calendar")
+                    }
+                    Detail {
+                        match draft.load_state {
+                            LoadState::Loading => {
+                                Text(content: tr! { "en" => "Loading" })
+                            }
+                            LoadState::Ready => {
+                                Text(content: tr! { "en" => "Ready" })
+                            }
+                        }
+                    }
+                }
+            }
+            Window(id: row_wrapped, title: tr! { "en" => "RowWrapped" }) {
+                SplitView {
+                    Sidebar(id: nav_c, selection: draft.section) {
+                        SidebarItem(value: Section::Home, label: tr! { "en" => "Home" }, icon: "house")
+                        SidebarItem(value: Section::Settings, label: tr! { "en" => "Settings" }, icon: "calendar")
+                    }
+                    Detail {
+                        Row {
+                            match draft.section {
+                                Section::Home => {
+                                    Text(content: tr! { "en" => "RowHome" })
+                                }
+                                Section::Settings => {
+                                    Text(content: tr! { "en" => "RowSettings" })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let (problems, files) = generate_inline("split-detail-keep-alive-scoping", ui, "", &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let generated = generated_text(&files, "app/app_ui.inl");
+
+    // Extract each window function so assertions are isolated per scenario.
+    let window_fn = |id: &str| {
+        let marker = format!("static void w_{id}(");
+        generated
+            .split(&marker)
+            .nth(1)
+            .and_then(|rest| rest.split("\nstatic void ").next())
+            .unwrap_or_else(|| panic!("missing `{marker}` in:\n{generated}"))
+    };
+
+    // 1) Detail { Stack { Toolbar { match selection } match selection } }:
+    //    only the page-level match inside `Stack` gets `keepAlive = true`;
+    //    the match inside `Toolbar` stays non-keep-alive.
+    let stacked = window_fn("stacked");
+    assert_eq!(
+        stacked.matches("B::Match(").count(),
+        2,
+        "expected 2 B::Match calls in stacked window:\n{stacked}"
+    );
+    assert_eq!(
+        stacked.matches("}, true);").count(),
+        1,
+        "only the page-level selection match inside Detail->Stack must enable keepAlive:\n{stacked}"
+    );
+    let toolbar_section = stacked
+        .split("B::Toolbar(p, c, ")
+        .nth(1)
+        .and_then(|rest| rest.split("B::Match(p, c, ").nth(1))
+        .and_then(|rest| rest.split("PageHome").next())
+        .expect("missing toolbar match");
+    assert!(
+        !toolbar_section.contains("}, true);"),
+        "match inside Toolbar must not enable keepAlive:\n{toolbar_section}"
+    );
+
+    // 2) Detail { match draft.load_state { ... } }: unrelated business state
+    //    must never enable keep-alive even directly under Detail.
+    let business = window_fn("business_match");
+    assert_eq!(business.matches("B::Match(").count(), 1);
+    assert!(
+        !business.contains("}, true);"),
+        "Detail match on non-sidebar state must not enable keepAlive:\n{business}"
+    );
+
+    // 3) Detail { Row { match draft.section { ... } } }: non-page-shell layout
+    //    container clears split_detail_selection so match stays non-keep-alive.
+    let row_wrapped = window_fn("row_wrapped");
+    assert_eq!(row_wrapped.matches("B::Match(").count(), 1);
+    assert!(
+        !row_wrapped.contains("}, true);"),
+        "Detail match inside Row must not enable keepAlive:\n{row_wrapped}"
+    );
+}
+
+#[test]
+fn kept_alive_pages_isolate_hidden_media_native_views_and_focus() {
+    let svg = include_str!("../templates/cpp/bern_ui_svg.inl");
+    for part in [
+        "bool playing = true, interactive = true, loaded = false, pageShown = true, disposed = false, active = true;",
+        "if (disposed || !player || !loaded || !pageShown) return;",
+        "bool want = !disposed && loaded && pageShown && playing && active;",
+        "state->pageShown = ctx.PeekShown();",
+        "bool started = false, disposed = false, visible = false, pageShown = true;",
+        "bool shown = pageShown && frame.IsLoaded() && frame.Visibility() == xaml::Visibility::Visible;",
+        "if (view->pageShown) view->Follow();",
+        "if (!shown) v->Unfollow();",
+    ] {
+        assert!(svg.contains(part), "bern_ui_svg.inl missing `{part}`");
+    }
+
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    for part in [
+        "bool unloaded = false;",
+        "bool pageShown = true;",
+        "if (stopped || unloaded || !pageShown || Reduced() || !data || !data->valid || data->raw.frame_count < 2) return;",
+        "void SetUnloaded(bool next)",
+        "void SetPageShown(bool next)",
+        "player->pageShown = ctx.PeekShown();",
+        "if (auto self = weak.lock()) self->SetPageShown(shown);",
+    ] {
+        assert!(
+            widgets.contains(part),
+            "bern_ui_widgets.inl missing `{part}`"
+        );
+    }
+
+    let structure = include_str!("../templates/cpp/bern_ui_structure.inl");
+    for part in [
+        "void ReleaseFocusFrom(controls::Panel const& host)",
+        "ReleaseFocusFrom(entry->host);",
+        "void Suspend()",
+        "void AttachMediaEngine()",
+        "void DetachMediaEngine()",
+        "void SetPageShown(bool nextShown)",
+        "if (disposed || !pageShown || !frame || !sprite) return;",
+        "Media::Send(MediaOp::Pause, playerId, {}, nullptr);",
+    ] {
+        assert!(
+            structure.contains(part),
+            "bern_ui_structure.inl missing `{part}`"
+        );
+    }
+
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    assert!(
+        !motion.contains("new media::SolidColorBrush"),
+        "bern_ui_motion.inl must not allocate WinRT SolidColorBrush via deleted operator new"
+    );
+    assert!(
+        motion.contains("reusing `Default`/`Dark`/`Light`"),
+        "bern_ui_motion.inl ApplyThemeBrushMap comment should match Default/Dark/Light behavior"
+    );
 }

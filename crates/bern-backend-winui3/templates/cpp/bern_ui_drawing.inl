@@ -354,8 +354,33 @@ struct Entry {
     bool started = false;
 };
 
-inline std::map<std::string, std::shared_ptr<Entry>>& Entries() {
-    static std::map<std::string, std::shared_ptr<Entry>> entries;
+inline constexpr size_t kMaxAverageColorEntries = 512;
+
+struct EntryCache {
+    using Item = std::pair<std::string, std::shared_ptr<Entry>>;
+    std::list<Item> lru;
+    std::unordered_map<std::string, std::list<Item>::iterator> index;
+
+    std::shared_ptr<Entry> GetOrCreate(std::string const& url) {
+        if (auto found = index.find(url); found != index.end()) {
+            lru.splice(lru.end(), lru, found->second);
+            return found->second->second;
+        }
+        auto entry = std::make_shared<Entry>();
+        lru.emplace_back(url, entry);
+        auto inserted = std::prev(lru.end());
+        index.emplace(inserted->first, inserted);
+        while (lru.size() > kMaxAverageColorEntries) {
+            auto oldest = lru.begin();
+            index.erase(oldest->first);
+            lru.pop_front();
+        }
+        return entry;
+    }
+};
+
+inline EntryCache& Entries() {
+    static EntryCache entries;
     return entries;
 }
 
@@ -382,13 +407,10 @@ inline winrt::fire_and_forget Load(std::string url, std::shared_ptr<Entry> entry
 }
 
 /// The average color of the picture at `url`, once read; nothing before.
-/// Each URL is read once.
+/// Each URL is read once while resident in the bounded LRU cache.
 inline std::optional<winrt::Windows::UI::Color> AverageColor(std::optional<std::string> const& url) {
     if (!url) return std::nullopt;
-    auto& entries = Entries();
-    auto found = entries.find(*url);
-    if (found == entries.end()) found = entries.emplace(*url, std::make_shared<Entry>()).first;
-    auto entry = found->second;
+    auto entry = Entries().GetOrCreate(*url);
     if (!entry->started) {
         entry->started = true;
         Load(*url, entry);
@@ -613,6 +635,56 @@ inline void DrawPattern(ID2D1RenderTarget* target, PatternOp const& op, Colors c
     }
 }
 
+/// Whether `list` consists solely of full-canvas unrounded, unstroked,
+/// non-gradient solid rectangles that can be rendered with a native brush
+/// without allocating a WIC/WriteableBitmap surface.
+inline bool IsSolidRectFastPath(std::vector<DrawOp> const& list) {
+    if (list.empty()) return false;
+    for (auto const& op : list) {
+        auto shape = std::get_if<ShapeOp>(&op);
+        if (!shape) return false;
+        std::string_view kind = shape->kind ? shape->kind : "rect";
+        if (kind != "rect") return false;
+        if (shape->x && *shape->x != 0.0) return false;
+        if (shape->y && *shape->y != 0.0) return false;
+        if (shape->width.has_value() || shape->height.has_value()) return false;
+        if (shape->corner && *shape->corner > 0.0) return false;
+        if (shape->fade && shape->fade[0] != '\0') return false;
+        if (shape->stroke.has_value()) return false;
+    }
+    return true;
+}
+
+/// Premultiplied Porter-Duff source-over composition of stacked full-canvas
+/// solid rectangles, matching Direct2D's `32bppPBGRA` fill semantics.
+inline winrt::Windows::UI::Color ComposeSolidRects(std::vector<DrawOp> const& list, Win* win, bool dark) {
+    double dstA = 0.0, dstR = 0.0, dstG = 0.0, dstB = 0.0;
+    for (auto const& op : list) {
+        auto const& shape = std::get<ShapeOp>(op);
+        double opacity = (std::clamp)(shape.opacity.value_or(1.0), 0.0, 1.0);
+        std::optional<winrt::Windows::UI::Color> filled;
+        if (shape.fillFrom) {
+            if (auto average = Pictures::AverageColor(shape.fillFrom)) filled = *average;
+        }
+        if (!filled && (shape.fill || !shape.stroke)) {
+            filled = ColorOf(win, dark, shape.fill.value_or(Paint{"fill.strong"}));
+        }
+        if (!filled) continue;
+        double srcA = (filled->A / 255.0) * opacity;
+        if (srcA <= 0.0) continue;
+        double inv = 1.0 - srcA;
+        dstR = (filled->R / 255.0) * srcA + dstR * inv;
+        dstG = (filled->G / 255.0) * srcA + dstG * inv;
+        dstB = (filled->B / 255.0) * srcA + dstB * inv;
+        dstA = srcA + dstA * inv;
+    }
+    if (dstA <= 0.0) return winrt::Windows::UI::Color{0, 0, 0, 0};
+    auto toByte = [](double v) -> uint8_t {
+        return static_cast<uint8_t>((std::clamp)(std::lround(v * 255.0), 0L, 255L));
+    };
+    return winrt::Windows::UI::Color{toByte(dstA), toByte(dstR / dstA), toByte(dstG / dstA), toByte(dstB / dstA)};
+}
+
 }
 
 struct CanvasProps {
@@ -632,8 +704,18 @@ inline double ScaleOf(xaml::UIElement const& element) {
 /// it does when the canvas resizes or its colors change.
 inline void Canvas(Parent const& p, Ctx const& ctx, CanvasProps props, std::function<std::vector<DrawOp>(Ctx const&)> ops) {
     // The drawing has no size of its own: the image sits in a XAML canvas,
-    // which asks for none, and takes the frame's size.
+    // which asks for none, and takes the frame's size. Pure solid full-canvas
+    // rectangles bypass the CPU/GPU bitmap pipeline entirely via a native
+    // stretched `Rectangle` with a single composited `SolidColorBrush`.
     controls::Grid frame;
+    xaml::Shapes::Rectangle solidRect;
+    media::SolidColorBrush solidBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
+    solidRect.Fill(solidBrush);
+    solidRect.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    solidRect.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    solidRect.IsHitTestVisible(false);
+    solidRect.Visibility(xaml::Visibility::Collapsed);
+    frame.Children().Append(solidRect);
     controls::Canvas surface;
     controls::Image image;
     image.Stretch(media::Stretch::Fill);
@@ -675,21 +757,40 @@ inline void Canvas(Parent const& p, Ctx const& ctx, CanvasProps props, std::func
         size.Set(current);
     });
     auto bitmap = std::make_shared<media::Imaging::WriteableBitmap>(nullptr);
-    Reactive::Run([ctx, ops, size, dark, image, bitmap] {
+    Reactive::Run([ctx, ops, size, dark, image, solidRect, solidBrush, bitmap] {
         auto list = ops(ctx);
         // Nothing to draw, nothing drawn: a canvas that only holds a place
         // (a spacer, a button's backdrop) makes no bitmap when it appears
         // or resizes, which a resizing column does every frame.
         if (list.empty()) {
+            if (solidRect.Visibility() != xaml::Visibility::Collapsed)
+                solidRect.Visibility(xaml::Visibility::Collapsed);
             if (*bitmap) {
                 *bitmap = nullptr;
                 image.Source(nullptr);
             }
             return;
         }
-        auto [w, h, scale] = size.Get();
         bool night = dark.Get();
         themeTick.Get();
+        if (Draw::IsSolidRectFastPath(list)) {
+            auto color = Draw::ComposeSolidRects(list, ctx.win, night);
+            if (solidBrush.Color() != color) solidBrush.Color(color);
+            if (solidRect.Visibility() != xaml::Visibility::Visible)
+                solidRect.Visibility(xaml::Visibility::Visible);
+            if (image.Visibility() != xaml::Visibility::Collapsed)
+                image.Visibility(xaml::Visibility::Collapsed);
+            if (*bitmap) {
+                *bitmap = nullptr;
+                image.Source(nullptr);
+            }
+            return;
+        }
+        if (solidRect.Visibility() != xaml::Visibility::Collapsed)
+            solidRect.Visibility(xaml::Visibility::Collapsed);
+        if (image.Visibility() != xaml::Visibility::Visible)
+            image.Visibility(xaml::Visibility::Visible);
+        auto [w, h, scale] = size.Get();
         if (w <= 0 || h <= 0) return;
         Draw::Surface surface;
         if (!surface.Begin(w, h, scale)) return;
@@ -1093,6 +1194,7 @@ private:
         /// What the mask was taken of: a text's characters, or a size.
         winrt::hstring text;
         float2 size{};
+        float2 offset{std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN()};
     };
     winrt::weak_ref<xaml::FrameworkElement> shown;
     composition::ContainerVisual layer{nullptr};
@@ -1150,7 +1252,7 @@ private:
     void Refresh() {
         if (!Active()) return;
         auto content = shown.get();
-        if (!content || !layer) return;
+        if (!content || !layer || !content.IsLoaded() || content.Visibility() != xaml::Visibility::Visible || host.Visibility() != xaml::Visibility::Visible) return;
         auto compositor = layer.Compositor();
         size_t used = 0;
         std::function<void(xaml::DependencyObject const&)> visit = [&](xaml::DependencyObject const& node) {
@@ -1199,7 +1301,10 @@ private:
                 }
                 cast.sprite.Size(size);
             }
-            cast.sprite.Offset(float3{at.X, at.Y, 0});
+            if (cast.offset.x != at.X || cast.offset.y != at.Y) {
+                cast.offset = float2{at.X, at.Y};
+                cast.sprite.Offset(float3{at.X, at.Y, 0});
+            }
         };
         visit(content);
         while (casts.size() > used) {

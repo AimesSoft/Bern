@@ -698,6 +698,7 @@ void Acquire();
 void Release();
 bool Wait(DWORD timeoutMs = 80);
 double RefreshPeriod(HWND hwnd = nullptr);
+void InvalidateRefreshPeriod();
 }
 
 // ---------------------------------------------------------------------------

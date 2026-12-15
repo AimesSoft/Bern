@@ -80,28 +80,60 @@ bool Wait(DWORD timeoutMs) {
     return api.wait && SUCCEEDED(api.wait(0, nullptr, timeoutMs));
 }
 
+static std::atomic<uint64_t> refreshGeneration{1};
+static std::mutex refreshCacheLock;
+static uint64_t cachedRefreshGen = 0;
+static HMONITOR cachedRefreshMonitor = nullptr;
+static std::chrono::steady_clock::time_point cachedRefreshAt{};
+static double cachedRefreshPeriod = 1.0 / 60.0;
+
+void InvalidateRefreshPeriod() {
+    refreshGeneration.fetch_add(1, std::memory_order_release);
+}
+
 double RefreshPeriod(HWND hwnd) {
-    HMONITOR monitor = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
-                            : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    HMONITOR queryMonitor = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
+    auto now = std::chrono::steady_clock::now();
+    uint64_t gen = refreshGeneration.load(std::memory_order_acquire);
+    {
+        std::lock_guard guard(refreshCacheLock);
+        if (cachedRefreshGen == gen && cachedRefreshMonitor == queryMonitor && (now - cachedRefreshAt) < std::chrono::seconds(5))
+            return cachedRefreshPeriod;
+    }
+
+    double period = 1.0 / 60.0;
+    HMONITOR monitor = queryMonitor ? queryMonitor : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFOEXW info{};
     info.cbSize = sizeof(info);
+    bool resolved = false;
     if (monitor && GetMonitorInfoW(monitor, &info)) {
         DEVMODEW mode{};
         mode.dmSize = sizeof(mode);
-        if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
-            return 1.0 / static_cast<double>(mode.dmDisplayFrequency);
-    }
-    DWM_TIMING_INFO timing{};
-    timing.cbSize = sizeof(timing);
-    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) && timing.qpcRefreshPeriod > 0) {
-        LARGE_INTEGER frequency{};
-        QueryPerformanceFrequency(&frequency);
-        if (frequency.QuadPart > 0) {
-            double seconds = static_cast<double>(timing.qpcRefreshPeriod) / static_cast<double>(frequency.QuadPart);
-            if (seconds >= 0.0005 && seconds <= 0.1) return seconds;
+        if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1) {
+            period = 1.0 / static_cast<double>(mode.dmDisplayFrequency);
+            resolved = true;
         }
     }
-    return 1.0 / 60.0;
+    if (!resolved) {
+        DWM_TIMING_INFO timing{};
+        timing.cbSize = sizeof(timing);
+        if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) && timing.qpcRefreshPeriod > 0) {
+            LARGE_INTEGER frequency{};
+            QueryPerformanceFrequency(&frequency);
+            if (frequency.QuadPart > 0) {
+                double seconds = static_cast<double>(timing.qpcRefreshPeriod) / static_cast<double>(frequency.QuadPart);
+                if (seconds >= 0.0005 && seconds <= 0.1) period = seconds;
+            }
+        }
+    }
+    {
+        std::lock_guard guard(refreshCacheLock);
+        cachedRefreshGen = gen;
+        cachedRefreshMonitor = queryMonitor;
+        cachedRefreshAt = now;
+        cachedRefreshPeriod = period;
+    }
+    return period;
 }
 
 }

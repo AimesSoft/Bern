@@ -15,16 +15,65 @@ pub struct BernSvgPlayer {
     last_len: usize,
 }
 
-static SCENES: LazyLock<Mutex<HashMap<String, Arc<Scene>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+const MAX_CACHED_SCENES: usize = 256;
+
+struct SceneCache<V = Arc<Scene>> {
+    entries: HashMap<String, (V, u64)>,
+    clock: u64,
+}
+
+impl<V> Default for SceneCache<V> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            clock: 0,
+        }
+    }
+}
+
+impl<V: Clone> SceneCache<V> {
+    fn get(&mut self, key: &str) -> Option<V> {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+        let entry = self.entries.get_mut(key)?;
+        entry.1 = stamp;
+        Some(entry.0.clone())
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn insert(&mut self, key: String, value: V) {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+        if let Some(existing) = self.entries.get_mut(&key) {
+            existing.0 = value;
+            existing.1 = stamp;
+            return;
+        }
+        if self.entries.len() >= MAX_CACHED_SCENES
+            && let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest_key);
+        }
+        self.entries.insert(key, (value, stamp));
+    }
+}
+
+static SCENES: LazyLock<Mutex<SceneCache>> = LazyLock::new(|| Mutex::new(SceneCache::default()));
 
 /// Load or reuse a cached [`Scene`] for `key` from precompiled `BSVG` bytes.
 pub fn open_scene(key: &str, bytes: &[u8]) -> Result<Arc<Scene>, String> {
     if !key.is_empty()
-        && let Ok(guard) = SCENES.lock()
+        && let Ok(mut guard) = SCENES.lock()
         && let Some(cached) = guard.get(key)
     {
-        return Ok(Arc::clone(cached));
+        return Ok(cached);
     }
     let scene = Arc::new(Scene::from_bytes(bytes)?);
     if !key.is_empty()
@@ -45,7 +94,7 @@ pub unsafe extern "C" fn bern_svg_cached(key: *const u8, key_len: usize) -> u8 {
     if key.is_empty() {
         return 0;
     }
-    u8::from(SCENES.lock().is_ok_and(|g| g.contains_key(key)))
+    u8::from(SCENES.lock().is_ok_and(|g| g.contains(key)))
 }
 
 /// Open a new [`BernSvgPlayer`] for resource `key`. If `key` was already cached
@@ -225,4 +274,25 @@ unsafe fn byte_slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
 
 unsafe fn str_slice<'a>(ptr: *const u8, len: usize) -> &'a str {
     std::str::from_utf8(unsafe { byte_slice(ptr, len) }).unwrap_or("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_cache_evicts_least_recently_used_past_cap() {
+        let mut cache = SceneCache::<usize>::default();
+        for i in 0..MAX_CACHED_SCENES {
+            cache.insert(format!("k{i}"), i);
+        }
+        assert_eq!(cache.entries.len(), MAX_CACHED_SCENES);
+        // Touch k0 so k1 becomes the oldest entry.
+        assert_eq!(cache.get("k0"), Some(0));
+        cache.insert("k_extra".to_owned(), 999);
+        assert_eq!(cache.entries.len(), MAX_CACHED_SCENES);
+        assert!(cache.contains("k0"));
+        assert!(!cache.contains("k1"));
+        assert!(cache.contains("k_extra"));
+    }
 }
