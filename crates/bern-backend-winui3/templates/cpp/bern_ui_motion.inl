@@ -30,18 +30,36 @@ namespace B {
 inline std::map<int64_t, bool> reduceHolders;
 inline int64_t nextReduceHolder = 1;
 
+inline std::atomic<uint64_t> reducedMotionGen{1};
+
+inline void InvalidateReducedMotion() {
+    reducedMotionGen.fetch_add(1, std::memory_order_release);
+}
+
 /// Whether motion is reduced: the system asks for less motion, or the
 /// application does (`reduce_motion`). Springs then settle at once and
-/// transitions become a short fade.
+/// transitions become a short fade. System animations state is cached and
+/// invalidated on `WM_SETTINGCHANGE` (with a 5-second fallback refresh).
 inline bool Reduced() {
-    for (auto const& [token, on] : reduceHolders)
-        if (on) return true;
+    if (!reduceHolders.empty()) {
+        for (auto const& [token, on] : reduceHolders)
+            if (on) return true;
+    }
+    static uint64_t cachedGen = 0;
+    static std::chrono::steady_clock::time_point lastChecked{};
+    static bool cachedReduced = false;
+    uint64_t gen = reducedMotionGen.load(std::memory_order_acquire);
+    auto now = std::chrono::steady_clock::now();
+    if (cachedGen == gen && (now - lastChecked) < std::chrono::seconds(5)) return cachedReduced;
     static winrt::Windows::UI::ViewManagement::UISettings settings;
     try {
-        return !settings.AnimationsEnabled();
+        cachedReduced = !settings.AnimationsEnabled();
     } catch (...) {
-        return false;
+        cachedReduced = false;
     }
+    cachedGen = gen;
+    lastChecked = now;
+    return cachedReduced;
 }
 
 struct Spring;
@@ -1738,6 +1756,109 @@ inline std::wstring ThemedXaml(std::vector<std::pair<std::wstring, Paint>> const
         themes + L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary>";
 }
 
+/// Cached color lookup for system theme brush keys so per-button lightweight
+/// styling never repeats WinRT `Application::Current().Resources()` dictionary
+/// lookups while still creating a fresh `SolidColorBrush` per dictionary slot
+/// (WinUI 3 rejects sharing the same `SolidColorBrush` instance across multiple
+/// `ResourceDictionary` owners).
+inline winrt::Windows::UI::Color CachedSystemBrushColor(wchar_t const* systemKey, bool dark, winrt::Windows::UI::Color fallback) {
+    if (!systemKey) return fallback;
+    static auto* cache = new std::unordered_map<std::wstring, winrt::Windows::UI::Color>();
+    static uint64_t cachedTick = UINT64_MAX;
+    uint64_t tick = themeTick.Peek();
+    if (cachedTick != tick) {
+        cache->clear();
+        cachedTick = tick;
+    }
+    std::wstring cacheKey(dark ? L"D:" : L"L:");
+    cacheKey.append(systemKey);
+    if (auto it = cache->find(cacheKey); it != cache->end()) return it->second;
+    auto color = fallback;
+    if (auto hit = LookupSystemBrushColor(systemKey, dark)) color = *hit;
+    if (cache->size() < 256) cache->emplace(std::move(cacheKey), color);
+    return color;
+}
+
+struct ThemeBrushPair {
+    std::wstring key;
+    winrt::Windows::UI::Color darkColor{0, 0, 0, 0};
+    winrt::Windows::UI::Color lightColor{0, 0, 0, 0};
+    media::SolidColorBrush darkLive{nullptr};
+    media::SolidColorBrush lightLive{nullptr};
+
+    static ThemeBrushPair Fixed(std::wstring k, winrt::Windows::UI::Color dark, winrt::Windows::UI::Color light) {
+        return {std::move(k), dark, light, nullptr, nullptr};
+    }
+
+    static ThemeBrushPair Live(std::wstring k, media::SolidColorBrush dark, media::SolidColorBrush light) {
+        return {std::move(k), {}, {}, std::move(dark), std::move(light)};
+    }
+
+    bool Invariant() const {
+        if (darkLive || lightLive) return darkLive == lightLive;
+        return darkColor.A == lightColor.A && darkColor.R == lightColor.R
+            && darkColor.G == lightColor.G && darkColor.B == lightColor.B;
+    }
+
+    media::SolidColorBrush Brush(bool dark) const {
+        if (darkLive || lightLive) return dark ? darkLive : lightLive;
+        return media::SolidColorBrush(dark ? darkColor : lightColor);
+    }
+};
+
+/// Apply lightweight brush overrides directly onto `element.Resources()`,
+/// putting theme-invariant brushes (such as transparent fills/borders) directly
+/// on `element.Resources()` and reusing `Default`/`Dark`/`Light`
+/// `ThemeDictionaries` in place. Avoids creating wrapper `MergedDictionaries`
+/// per button while allocating distinct `SolidColorBrush` instances per slot.
+inline void ApplyThemeBrushMap(xaml::FrameworkElement const& element, std::vector<ThemeBrushPair> const& pairs) {
+    if (!element || pairs.empty()) return;
+    try {
+        auto resources = element.Resources();
+        auto themes = resources.ThemeDictionaries();
+        bool hasThemed = false;
+        for (auto const& pair : pairs) {
+            if (!pair.Invariant()) {
+                hasThemed = true;
+                break;
+            }
+        }
+        std::array<xaml::ResourceDictionary, 3> themeDicts{nullptr, nullptr, nullptr};
+        std::array<std::pair<wchar_t const*, bool>, 3> const themeSpecs{
+            std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}};
+        size_t idx = 0;
+        for (auto [themeName, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}}) {
+            (void)dark;
+            auto themeKey = winrt::box_value(themeName);
+            if (themes.HasKey(themeKey)) {
+                themeDicts[idx] = themes.Lookup(themeKey).try_as<xaml::ResourceDictionary>();
+            }
+            if (hasThemed && !themeDicts[idx]) {
+                themeDicts[idx] = xaml::ResourceDictionary();
+                themes.Insert(themeKey, themeDicts[idx]);
+            }
+            ++idx;
+        }
+        for (auto const& pair : pairs) {
+            auto boxedKey = winrt::box_value(pair.key);
+            if (pair.Invariant()) {
+                for (auto& dict : themeDicts)
+                    if (dict && dict.HasKey(boxedKey)) dict.Remove(boxedKey);
+                resources.Insert(boxedKey, pair.Brush(true));
+            } else {
+                if (resources.HasKey(boxedKey)) resources.Remove(boxedKey);
+                for (size_t i = 0; i < themeSpecs.size(); ++i) {
+                    themeDicts[i].Insert(boxedKey, pair.Brush(themeSpecs[i].second));
+                }
+            }
+        }
+    } catch (winrt::hresult_error const& error) {
+        char codeBuf[24];
+        std::snprintf(codeBuf, sizeof(codeBuf), "0x%08X ", static_cast<unsigned int>(error.code().value));
+        Report(std::string("styles: ") + codeBuf + Utf8(error.message()));
+    }
+}
+
 /// Apply lightweight styling paints to `element`. When a runtime palette is
 /// bound, each semantic role binds directly to its shared live `RoleBrush` so
 /// mounted `Button`, `SidebarItem`, and `NavigationView` controls repaint
@@ -1745,32 +1866,69 @@ inline std::wstring ThemedXaml(std::vector<std::pair<std::wstring, Paint>> const
 /// clobbering shared system brushes.
 inline void ApplyThemedPaints(xaml::FrameworkElement const& element, std::vector<std::pair<std::wstring, Paint>> const& entries) {
     if (entries.empty()) return;
-    if (!hasRuntimePalette) {
-        Styles::Restyle(element, ThemedXaml(entries));
-        return;
-    }
-    try {
-        xaml::ResourceDictionary dict;
-        for (auto [themeName, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}}) {
-            xaml::ResourceDictionary inner;
-            for (auto const& [key, paint] : entries) {
-                media::SolidColorBrush brush{nullptr};
-                if (paint.role && std::string_view(paint.role) == "transparent") {
-                    brush = media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
-                } else if (paint.role) {
-                    brush = RoleBrush(paint.role, dark);
-                } else if (paint.fixed) {
-                    brush = media::SolidColorBrush(Rgb(dark ? paint.dark : paint.light));
-                } else {
-                    brush = media::SolidColorBrush(Rgb(0));
-                }
-                inner.Insert(winrt::box_value(key), brush);
-            }
-            dict.ThemeDictionaries().Insert(winrt::box_value(themeName), inner);
+    std::vector<ThemeBrushPair> direct;
+    direct.reserve(entries.size());
+    std::vector<std::pair<std::wstring, Paint>> dynamicSystem;
+    winrt::Windows::UI::Color const clear{0, 0, 0, 0};
+    for (auto const& [key, paint] : entries) {
+        if (paint.role && std::string_view(paint.role) == "transparent") {
+            direct.push_back(ThemeBrushPair::Fixed(key, clear, clear));
+            continue;
         }
-        element.Resources().MergedDictionaries().Append(dict);
-    } catch (winrt::hresult_error const& error) {
-        Report("styles: " + Utf8(error.message()));
+        if (hasRuntimePalette && paint.role) {
+            direct.push_back(ThemeBrushPair::Live(key, RoleBrush(paint.role, true), RoleBrush(paint.role, false)));
+            continue;
+        }
+        if (paint.fixed) {
+            direct.push_back(ThemeBrushPair::Fixed(key, Rgb(paint.dark), Rgb(paint.light)));
+            continue;
+        }
+        if (paint.role) {
+            auto darkColor = SystemRoleColor(paint.role, true);
+            auto lightColor = SystemRoleColor(paint.role, false);
+            if (darkColor && lightColor) {
+                direct.push_back(ThemeBrushPair::Fixed(key, *darkColor, *lightColor));
+                continue;
+            }
+            if (RoleKey(paint.role)) {
+                dynamicSystem.emplace_back(key, paint);
+                continue;
+            }
+            if (auto fallback = RoleFallback(paint.role)) {
+                direct.push_back(ThemeBrushPair::Fixed(key, Rgb(fallback->second), Rgb(fallback->first)));
+                continue;
+            }
+        }
+        auto zero = Rgb(0);
+        direct.push_back(ThemeBrushPair::Fixed(key, zero, zero));
+    }
+    if (!direct.empty()) ApplyThemeBrushMap(element, direct);
+    if (!dynamicSystem.empty()) {
+        // Clear any earlier direct/ThemeDictionaries entries (such as from
+        // `MakeSubtle`) for these keys so they cannot shadow the merged
+        // `{ThemeResource}` dictionary appended by `Styles::Restyle`.
+        try {
+            auto resources = element.Resources();
+            auto themes = resources.ThemeDictionaries();
+            std::array<xaml::ResourceDictionary, 3> themeDicts{nullptr, nullptr, nullptr};
+            size_t idx = 0;
+            for (wchar_t const* themeName : {L"Default", L"Dark", L"Light"}) {
+                auto themeKey = winrt::box_value(themeName);
+                if (themes.HasKey(themeKey)) {
+                    themeDicts[idx] = themes.Lookup(themeKey).try_as<xaml::ResourceDictionary>();
+                }
+                ++idx;
+            }
+            for (auto const& [key, paint] : dynamicSystem) {
+                (void)paint;
+                auto boxedKey = winrt::box_value(key);
+                if (resources.HasKey(boxedKey)) resources.Remove(boxedKey);
+                for (auto& dict : themeDicts)
+                    if (dict && dict.HasKey(boxedKey)) dict.Remove(boxedKey);
+            }
+        } catch (winrt::hresult_error const&) {
+        }
+        Styles::Restyle(element, ThemedXaml(dynamicSystem));
     }
 }
 
@@ -1781,11 +1939,21 @@ struct StyleState {
     Motion const* lastMotion = nullptr;
 };
 
+inline constexpr uint8_t kTrackHover = 1u << 0;
+inline constexpr uint8_t kTrackPressed = 1u << 1;
+inline constexpr uint8_t kTrackFocus = 1u << 2;
+inline constexpr uint8_t kTrackDisabled = 1u << 3;
+inline constexpr uint8_t kTrackAll = kTrackHover | kTrackPressed | kTrackFocus | kTrackDisabled;
+
 /// Scale, offset and opacity of the merged look, on the `state` layer of
 /// `moving`, with the motion of the topmost state that moves, or `settle`.
 inline void MoveTo(xaml::UIElement const& moving, StyleDef const& style, StyleState& state) {
     bool quiet = false, system = false;
     auto look = Merged(style, state.selected, state.hover, state.pressed, state.focus, state.disabled, quiet, system);
+    double ox = look.offsetX.value_or(0), oy = look.offsetY.value_or(0);
+    double sx = look.scaleX.value_or(1), sy = look.scaleY.value_or(1);
+    double op = look.opacity.value_or(1);
+    if (!ExistingLayers(moving) && ox == 0 && oy == 0 && sx == 1 && sy == 1 && op == 1) return;
     Motion const* motion = nullptr;
     std::vector<std::optional<Look> const*> order{&style.disabled, &style.focus, &style.pressed, &style.hover, &style.selected};
     std::vector<bool> active{state.disabled, state.focus, state.pressed, state.hover, state.selected};
@@ -1796,45 +1964,56 @@ inline void MoveTo(xaml::UIElement const& moving, StyleDef const& style, StyleSt
         }
     if (motion) state.lastMotion = motion;
     else motion = style.settle ? style.settle : state.lastMotion;
-    LayerTo(moving, "state", look.offsetX.value_or(0), look.offsetY.value_or(0), look.scaleX.value_or(1), look.scaleY.value_or(1),
-        look.opacity.value_or(1), motion);
+    LayerTo(moving, "state", ox, oy, sx, sy, op, motion);
 }
 
-/// Follow the pointer, keys and focus of `control`, calling `changed`.
-inline void TrackState(xaml::UIElement const& control, std::shared_ptr<StyleState> state, std::function<void()> changed) {
+/// Follow only the pointer, key, focus, and enabled events indicated by `mask`
+/// on `control`, calling `changed`.
+inline void TrackState(xaml::UIElement const& control, std::shared_ptr<StyleState> state, std::function<void()> changed, uint8_t mask = kTrackAll) {
+    if (mask == 0) return;
     auto set = [state, changed](bool StyleState::* member, bool value) {
         if (state.get()->*member == value) return;
         state.get()->*member = value;
         changed();
     };
     using PointerHandler = xaml::Input::PointerEventHandler;
-    control.AddHandler(xaml::UIElement::PointerEnteredEvent(), winrt::box_value(PointerHandler([set](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
-        if (args.Pointer().PointerDeviceType() == PointerKind::Mouse) set(&StyleState::hover, true);
-    })), true);
-    control.AddHandler(xaml::UIElement::PointerExitedEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) {
-        set(&StyleState::hover, false);
-        set(&StyleState::pressed, false);
-    })), true);
-    control.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, true); })), true);
-    control.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, false); })), true);
-    control.AddHandler(xaml::UIElement::PointerCaptureLostEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, false); })), true);
-    control.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, false); })), true);
-    using KeyHandler = xaml::Input::KeyEventHandler;
-    control.AddHandler(xaml::UIElement::KeyDownEvent(), winrt::box_value(KeyHandler([set](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
-        auto key = args.Key();
-        if (key == winrt::Windows::System::VirtualKey::Space || key == winrt::Windows::System::VirtualKey::Enter) set(&StyleState::pressed, true);
-    })), true);
-    control.AddHandler(xaml::UIElement::KeyUpEvent(), winrt::box_value(KeyHandler([set](auto&&, auto&&) { set(&StyleState::pressed, false); })), true);
-    control.GotFocus([set, weak = winrt::make_weak(control)](auto&&, auto&&) {
-        auto element = weak.get();
-        auto focusable = element ? element.try_as<controls::Control>() : nullptr;
-        set(&StyleState::focus, focusable && focusable.FocusState() == xaml::FocusState::Keyboard);
-    });
-    control.LostFocus([set](auto&&, auto&&) { set(&StyleState::focus, false); });
-    if (auto control2 = control.try_as<controls::Control>())
-        control2.IsEnabledChanged([set, weak = winrt::make_weak(control2)](auto&&, auto&&) {
-            if (auto element = weak.get()) set(&StyleState::disabled, !element.IsEnabled());
+    if (mask & (kTrackHover | kTrackPressed)) {
+        if (mask & kTrackHover) {
+            control.AddHandler(xaml::UIElement::PointerEnteredEvent(), winrt::box_value(PointerHandler([set](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+                if (args.Pointer().PointerDeviceType() == PointerKind::Mouse) set(&StyleState::hover, true);
+            })), true);
+        }
+        control.AddHandler(xaml::UIElement::PointerExitedEvent(), winrt::box_value(PointerHandler([set, mask](auto&&, auto&&) {
+            if (mask & kTrackHover) set(&StyleState::hover, false);
+            if (mask & kTrackPressed) set(&StyleState::pressed, false);
+        })), true);
+    }
+    if (mask & kTrackPressed) {
+        control.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, true); })), true);
+        control.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, false); })), true);
+        control.AddHandler(xaml::UIElement::PointerCaptureLostEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, false); })), true);
+        control.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, false); })), true);
+        using KeyHandler = xaml::Input::KeyEventHandler;
+        control.AddHandler(xaml::UIElement::KeyDownEvent(), winrt::box_value(KeyHandler([set](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
+            auto key = args.Key();
+            if (key == winrt::Windows::System::VirtualKey::Space || key == winrt::Windows::System::VirtualKey::Enter) set(&StyleState::pressed, true);
+        })), true);
+        control.AddHandler(xaml::UIElement::KeyUpEvent(), winrt::box_value(KeyHandler([set](auto&&, auto&&) { set(&StyleState::pressed, false); })), true);
+    }
+    if (mask & kTrackFocus) {
+        control.GotFocus([set, weak = winrt::make_weak(control)](auto&&, auto&&) {
+            auto element = weak.get();
+            auto focusable = element ? element.try_as<controls::Control>() : nullptr;
+            set(&StyleState::focus, focusable && focusable.FocusState() == xaml::FocusState::Keyboard);
         });
+        control.LostFocus([set](auto&&, auto&&) { set(&StyleState::focus, false); });
+    }
+    if (mask & kTrackDisabled) {
+        if (auto control2 = control.try_as<controls::Control>())
+            control2.IsEnabledChanged([set, weak = winrt::make_weak(control2)](auto&&, auto&&) {
+                if (auto element = weak.get()) set(&StyleState::disabled, !element.IsEnabled());
+            });
+    }
 }
 
 /// The lightweight resources of a styled button for `prefix` (`Button`):
@@ -1876,47 +2055,22 @@ namespace Styles {
 /// via `B::LookupSystemBrushColor` with exact per-platform fallbacks.
 inline void ApplyIsolatedThemeBrushes(xaml::FrameworkElement const& element, std::initializer_list<ThemedBrushSpec> specs) {
     if (!element || specs.size() == 0) return;
-    try {
-        media::SolidColorBrush transparent{nullptr};
-        auto getTransparent = [&]() -> media::SolidColorBrush const& {
-            if (!transparent) transparent = media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
-            return transparent;
-        };
-        std::vector<std::pair<wchar_t const*, media::SolidColorBrush>> darkEntries;
-        std::vector<std::pair<wchar_t const*, media::SolidColorBrush>> lightEntries;
-        darkEntries.reserve(specs.size());
-        lightEntries.reserve(specs.size());
-        std::map<std::pair<std::wstring, int>, media::SolidColorBrush> resolvedCache;
-        auto resolve = [&](ThemedBrushSpec const& spec, bool dark) -> media::SolidColorBrush {
-            if (spec.role && std::string_view(spec.role) == "transparent") return getTransparent();
-            if (B::hasRuntimePalette && spec.role) return B::RoleBrush(spec.role, dark);
-            if (spec.systemKey) {
-                auto cacheKey = std::pair<std::wstring, int>{spec.systemKey, dark ? 1 : 0};
-                if (auto it = resolvedCache.find(cacheKey); it != resolvedCache.end()) return it->second;
-                auto color = dark ? spec.darkFallback : spec.lightFallback;
-                if (auto hit = B::LookupSystemBrushColor(spec.systemKey, dark)) color = *hit;
-                media::SolidColorBrush brush(color);
-                resolvedCache.emplace(std::move(cacheKey), brush);
-                return brush;
-            }
-            return media::SolidColorBrush(dark ? spec.darkFallback : spec.lightFallback);
-        };
-        for (auto const& spec : specs) {
-            darkEntries.emplace_back(spec.key, resolve(spec, true));
-            lightEntries.emplace_back(spec.key, resolve(spec, false));
+    std::vector<B::ThemeBrushPair> pairs;
+    pairs.reserve(specs.size());
+    winrt::Windows::UI::Color const clear{0, 0, 0, 0};
+    for (auto const& spec : specs) {
+        if (spec.role && std::string_view(spec.role) == "transparent") {
+            pairs.push_back(B::ThemeBrushPair::Fixed(spec.key, clear, clear));
+        } else if (B::hasRuntimePalette && spec.role) {
+            pairs.push_back(B::ThemeBrushPair::Live(spec.key, B::RoleBrush(spec.role, true), B::RoleBrush(spec.role, false)));
+        } else {
+            pairs.push_back(B::ThemeBrushPair::Fixed(
+                spec.key,
+                B::CachedSystemBrushColor(spec.systemKey, true, spec.darkFallback),
+                B::CachedSystemBrushColor(spec.systemKey, false, spec.lightFallback)));
         }
-        xaml::ResourceDictionary dict;
-        for (auto [themeName, dark] : {std::pair{L"Default", true}, std::pair{L"Dark", true}, std::pair{L"Light", false}}) {
-            xaml::ResourceDictionary inner;
-            for (auto const& [key, brush] : (dark ? darkEntries : lightEntries)) {
-                inner.Insert(winrt::box_value(key), brush);
-            }
-            dict.ThemeDictionaries().Insert(winrt::box_value(themeName), inner);
-        }
-        element.Resources().MergedDictionaries().Append(dict);
-    } catch (winrt::hresult_error const& error) {
-        Report("styles: " + Utf8(error.message()));
     }
+    B::ApplyThemeBrushMap(element, pairs);
 }
 
 /// A borderless button (or container supplying subtle button resources):
@@ -2147,23 +2301,36 @@ inline void ScrollEffect(controls::Grid const& wrapper, std::shared_ptr<ScrollIn
     visual.StartAnimation(L"Scale", scaling);
     visual.StartAnimation(L"Opacity", fading);
     bool horizontal = scroll->horizontal;
-    auto update = [weak = winrt::make_weak(wrapper), viewer = winrt::make_weak(viewer), props, visual, horizontal, originX, originY] {
+    auto weakWrapper = winrt::make_weak(wrapper);
+    auto lastMetrics = std::make_shared<std::array<float, 5>>(std::array<float, 5>{-1.0f, -1.0f, -1.0f, -1.0f, -1.0f});
+    auto update = [weak = weakWrapper, viewer = winrt::make_weak(viewer), props, visual, horizontal, originX, originY, lastMetrics] {
         auto element = weak.get();
         auto scroller = viewer.get();
-        if (!element || !scroller || !scroller.Content()) return;
+        if (!element || !scroller || !element.IsLoaded() || element.Visibility() != xaml::Visibility::Visible || !scroller.Content()) return;
         try {
             auto content = scroller.Content().as<xaml::UIElement>();
             float w = static_cast<float>(element.ActualWidth()), h = static_cast<float>(element.ActualHeight());
+            if (w <= 0 || h <= 0) return;
             auto at = element.TransformToVisual(content).TransformPoint({w / 2, h / 2});
             float port = static_cast<float>(horizontal ? scroller.ViewportWidth() : scroller.ViewportHeight());
-            props.InsertScalar(L"center", horizontal ? at.X : at.Y);
+            float center = horizontal ? at.X : at.Y;
+            float reach = (port + (horizontal ? w : h)) / 2;
+            if (std::abs((*lastMetrics)[0] - center) < 0.5f && std::abs((*lastMetrics)[1] - port) < 0.5f
+                && std::abs((*lastMetrics)[2] - reach) < 0.5f && std::abs((*lastMetrics)[3] - w) < 0.5f
+                && std::abs((*lastMetrics)[4] - h) < 0.5f)
+                return;
+            *lastMetrics = {center, port, reach, w, h};
+            props.InsertScalar(L"center", center);
             props.InsertScalar(L"port", port);
-            props.InsertScalar(L"reach", (port + (horizontal ? w : h)) / 2);
+            props.InsertScalar(L"reach", reach);
             visual.CenterPoint(float3{w * static_cast<float>(originX), h * static_cast<float>(originY), 0});
         } catch (winrt::hresult_error const&) {
         }
     };
-    wrapper.LayoutUpdated([update](auto&&, auto&&) { update(); });
+    auto layoutToken = wrapper.LayoutUpdated([update](auto&&, auto&&) { update(); });
+    Reactive::OnCleanup([weakWrapper, layoutToken] {
+        if (auto element = weakWrapper.get()) element.LayoutUpdated(layoutToken);
+    });
 }
 
 /// Direct2D's Gaussian blur as a Composition effect, without Win2D:

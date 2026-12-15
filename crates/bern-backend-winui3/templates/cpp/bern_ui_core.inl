@@ -207,6 +207,28 @@ inline constexpr double kTitleBarButtonWidth = 46.0;
 inline constexpr double kTitleBarButtonHeight = 32.0;
 inline constexpr double kTitleBarIconSize = 12.0;
 
+/// Linked chain of active visibility cells for nested navigation / kept-alive
+/// pages (`Navigation`, `Tabs`, `SplitView` detail match).
+struct ShownLink {
+    Cell<bool> cell;
+    std::shared_ptr<ShownLink const> outer;
+};
+
+inline bool IsShownTracked(std::shared_ptr<ShownLink const> const& link) {
+    bool visible = true;
+    for (auto cur = link.get(); cur; cur = cur->outer.get()) {
+        if (!cur->cell.Get()) visible = false;
+    }
+    return visible;
+}
+
+inline bool IsShownPeeked(std::shared_ptr<ShownLink const> const& link) {
+    for (auto cur = link.get(); cur; cur = cur->outer.get()) {
+        if (!cur->cell.Peek()) return false;
+    }
+    return true;
+}
+
 struct Ctx {
     Win* win = nullptr;
     std::string comp;
@@ -228,7 +250,7 @@ struct Ctx {
     /// Whether an enclosing `Tooltip` owns the hover tip for controls here.
     bool hasTooltip = false;
     std::optional<Field> nav;
-    std::optional<Cell<bool>> shown;
+    std::shared_ptr<ShownLink const> shown;
     /// `appearance:` of the part this content is in, for its popups.
     std::string appearance;
     /// Base shadows inherited from enclosing surfaceless `Stack` containers.
@@ -288,11 +310,16 @@ struct Ctx {
     Ctx WithTooltip() const { auto child = *this; child.hasTooltip = true; return child; }
     Ctx WithoutTooltip() const { auto child = *this; child.hasTooltip = false; return child; }
     Ctx WithNav(Field path) const { auto child = *this; child.nav = path; return child; }
-    Ctx WithShown(Cell<bool> cell) const { auto child = *this; child.shown = cell; return child; }
+    Ctx WithShown(Cell<bool> cell) const {
+        auto child = *this;
+        child.shown = std::make_shared<ShownLink const>(ShownLink{std::move(cell), shown});
+        return child;
+    }
 
-    /// Whether this content is showing; content under a pushed destination
-    /// is not.
-    bool Shown() const { return shown ? shown->Get() : true; }
+    /// Whether this content is showing; content under a pushed destination or
+    /// collapsed kept-alive page is not.
+    bool Shown() const { return IsShownTracked(shown); }
+    bool PeekShown() const { return IsShownPeeked(shown); }
 
     /// The control target of `id`: `component.id`, with the key of every
     /// repeated row it is in, outermost first, through components too.
@@ -409,10 +436,15 @@ inline void Reflow(xaml::UIElement const& child, float dx, float dy, Motion cons
 /// A page with a header: titles, back actions, title widgets and tools
 /// registered by what it shows. The innermost registration wins.
 struct Page : std::enable_shared_from_this<Page> {
-    std::vector<std::pair<int64_t, TextFn>> titles;
-    std::vector<std::pair<int64_t, std::function<void()>>> backs;
-    std::vector<std::pair<int64_t, xaml::UIElement>> titleWidgets;
-    std::vector<int64_t> hidden;
+    template <class T> struct Entry {
+        int64_t id = 0;
+        T value;
+        std::shared_ptr<ShownLink const> shown;
+    };
+    std::vector<Entry<TextFn>> titles;
+    std::vector<Entry<std::function<void()>>> backs;
+    std::vector<Entry<xaml::UIElement>> titleWidgets;
+    std::vector<std::pair<int64_t, std::shared_ptr<ShownLink const>>> hidden;
     int64_t next = 1;
     controls::StackPanel tools;
     /// Toolbar items at the leading end, after the way back.
@@ -431,28 +463,44 @@ struct Page : std::enable_shared_from_this<Page> {
         leadingTools.Spacing(4);
     }
 
-    template <class T> void Register(std::vector<std::pair<int64_t, T>> Page::*member, T item) {
+    void WatchShown(std::shared_ptr<ShownLink const> const& shown) {
+        if (!shown) return;
+        std::weak_ptr<Page> weak = shared_from_this();
+        auto last = std::make_shared<bool>(IsShownPeeked(shown));
+        Reactive::Run([weak, shown, last] {
+            bool now = IsShownTracked(shown);
+            if (*last == now) return;
+            *last = now;
+            if (auto self = weak.lock()) self->version.Bump();
+        });
+    }
+
+    template <class T> void Register(std::vector<Entry<T>> Page::*member, T item, std::shared_ptr<ShownLink const> shown = nullptr) {
         auto id = next++;
-        (this->*member).emplace_back(id, std::move(item));
+        (this->*member).push_back(Entry<T>{id, std::move(item), shown});
         version.Bump();
+        WatchShown(shown);
         Reactive::OnCleanup([self = shared_from_this(), member, id] {
-            std::erase_if(self.get()->*member, [id](auto const& entry) { return entry.first == id; });
+            std::erase_if(self.get()->*member, [id](auto const& entry) { return entry.id == id; });
             self->version.Bump();
         });
     }
 
-    void PushTitle(TextFn title) { Register(&Page::titles, std::move(title)); }
-    void PushBack(std::function<void()> back) { Register(&Page::backs, std::move(back)); }
-    void PushTitleWidget(xaml::UIElement widget) { Register(&Page::titleWidgets, std::move(widget)); }
+    void PushTitle(TextFn title, std::shared_ptr<ShownLink const> shown = nullptr) { Register(&Page::titles, std::move(title), std::move(shown)); }
+    void PushBack(std::function<void()> back, std::shared_ptr<ShownLink const> shown = nullptr) { Register(&Page::backs, std::move(back), std::move(shown)); }
+    void PushTitleWidget(xaml::UIElement widget, std::shared_ptr<ShownLink const> shown = nullptr) {
+        Register(&Page::titleWidgets, std::move(widget), std::move(shown));
+    }
 
     /// Hide this page's header while the current scope lasts, for content
     /// that brings headers of its own.
-    void HideHeader() {
+    void HideHeader(std::shared_ptr<ShownLink const> shown = nullptr) {
         auto id = next++;
-        hidden.push_back(id);
+        hidden.emplace_back(id, shown);
         version.Bump();
+        WatchShown(shown);
         Reactive::OnCleanup([self = shared_from_this(), id] {
-            std::erase(self->hidden, id);
+            std::erase_if(self->hidden, [id](auto const& entry) { return entry.first == id; });
             self->version.Bump();
         });
     }
@@ -475,12 +523,25 @@ struct Page : std::enable_shared_from_this<Page> {
     }
 
     std::optional<winrt::hstring> Title() const {
-        if (titles.empty()) return std::nullopt;
-        return titles.back().second();
+        for (auto it = titles.rbegin(); it != titles.rend(); ++it)
+            if (IsShownPeeked(it->shown)) return it->value();
+        return std::nullopt;
     }
-    std::function<void()> Back() const { return backs.empty() ? nullptr : backs.back().second; }
-    xaml::UIElement TitleWidget() const { return titleWidgets.empty() ? nullptr : titleWidgets.back().second; }
-    bool HeaderHidden() const { return !hidden.empty(); }
+    std::function<void()> Back() const {
+        for (auto it = backs.rbegin(); it != backs.rend(); ++it)
+            if (IsShownPeeked(it->shown)) return it->value;
+        return nullptr;
+    }
+    xaml::UIElement TitleWidget() const {
+        for (auto it = titleWidgets.rbegin(); it != titleWidgets.rend(); ++it)
+            if (IsShownPeeked(it->shown)) return it->value;
+        return nullptr;
+    }
+    bool HeaderHidden() const {
+        for (auto const& entry : hidden)
+            if (IsShownPeeked(entry.second)) return true;
+        return false;
+    }
     static bool HasVisibleTools(controls::Panel const& panel) {
         for (auto const& child : panel.Children()) {
             if (child.Visibility() != xaml::Visibility::Visible) continue;
@@ -1416,6 +1477,9 @@ struct ControlEntry {
     TextFn label;
     std::function<bool()> enabled;
     Actions actions;
+    std::shared_ptr<ShownLink const> shown;
+
+    bool IsShown() const { return IsShownPeeked(shown); }
 };
 
 /// Mounted controls by target. External entries operate them through the
@@ -1426,7 +1490,7 @@ inline int64_t next = 1;
 
 inline void Register(Ctx const& ctx, std::string_view id, std::string role, TextFn label, std::function<bool()> enabled, Actions actions) {
     auto token = next++;
-    entries[token] = ControlEntry{ctx.Target(id), ctx.win, std::move(role), std::move(label), std::move(enabled), std::move(actions)};
+    entries[token] = ControlEntry{ctx.Target(id), ctx.win, std::move(role), std::move(label), std::move(enabled), std::move(actions), ctx.shown};
     Reactive::OnCleanup([token] { entries.erase(token); });
 }
 }
@@ -1660,6 +1724,37 @@ inline Cell<winrt::hstring> globalFontFamily{};
 inline bool hasGlobalFontFamily = false;
 }
 
+struct BoundedScrollOffsets {
+    static constexpr size_t kMaxEntries = 256;
+    std::list<std::pair<std::string, double>> lru;
+    std::unordered_map<std::string, std::list<std::pair<std::string, double>>::iterator> index;
+
+    std::optional<double> Find(std::string const& key) {
+        auto found = index.find(key);
+        if (found == index.end()) return std::nullopt;
+        lru.splice(lru.end(), lru, found->second);
+        return found->second->second;
+    }
+
+    void Save(std::string const& key, double offset) {
+        if (key.empty() || !std::isfinite(offset)) return;
+        double clamped = (std::max)(0.0, offset);
+        if (auto found = index.find(key); found != index.end()) {
+            found->second->second = clamped;
+            lru.splice(lru.end(), lru, found->second);
+            return;
+        }
+        lru.emplace_back(key, clamped);
+        auto inserted = std::prev(lru.end());
+        index.emplace(inserted->first, inserted);
+        while (lru.size() > kMaxEntries) {
+            auto oldest = lru.begin();
+            index.erase(oldest->first);
+            lru.pop_front();
+        }
+    }
+};
+
 struct Win {
     int kind = 0;
     uint64_t generation = 0;
@@ -1667,7 +1762,7 @@ struct Win {
     std::string key;
     std::unordered_map<int, std::vector<Cell<Value>>> cells;
     /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`.
-    std::unordered_map<std::string, double> scrollOffsets;
+    BoundedScrollOffsets scrollOffsets;
     HWND hwnd = nullptr;
     controls::Grid root{nullptr};
     /// The failure bar: an InfoBar in WinUI 3, a plain bar in the system XAML.

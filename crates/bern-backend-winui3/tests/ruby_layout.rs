@@ -58,6 +58,7 @@ fn ruby_layout_reaches_a_fixed_point() {
 namespace winrt { using hstring = std::string; }
 namespace xaml {
     enum class LineStackingStrategy { MaxHeight, BlockLineHeight };
+    enum class Visibility { Visible, Collapsed };
     struct Thickness { double Left = 0, Top = 0, Right = 0, Bottom = 0; };
 }
 struct FontWeight { uint16_t Weight = 400; };
@@ -73,12 +74,16 @@ struct State {
     xaml::Thickness margin{1, 2, 3, 4};
     xaml::LineStackingStrategy strategy = xaml::LineStackingStrategy::MaxHeight;
     int writes = 0, draws = 0, unready = 0;
-    bool mounted = true, nativeFloats = false;
+    bool mounted = true, visible = true, nativeFloats = false;
     double stored(double value) const { return nativeFloats ? static_cast<float>(value) : value; }
 };
 struct Block {
     State* state;
     explicit operator bool() const { return state->mounted; }
+    bool IsLoaded() const { return state->mounted; }
+    xaml::Visibility Visibility() const {
+        return state->visible ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
+    }
     auto Text() const { return state->text; }
     double FontSize() const { return state->size; }
     auto FontWeight() const -> ::FontWeight { return {state->weight}; }
@@ -198,6 +203,15 @@ void check(bool nativeFloats) {
     ++*revision;
     settle();
     assert(state.height == 80);
+    state.visible = false;
+    state.text = "collapsed";
+    {
+        int writes = state.writes, draws = state.draws;
+        update();
+        assert(state.writes == writes && state.draws == draws);
+    }
+    state.visible = true;
+    settle();
     state.mounted = false;
     state.text = "unmounted";
     settle();

@@ -388,11 +388,11 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
     std::pair<size_t, size_t> Wanted() const {
         size_t rows = Rows();
         if (!scrolls) return {0, rows};
-        size_t first = (std::min)(rows, (24 + columns - 1) / columns);
+        size_t first = (std::min)(rows, (16 + columns - 1) / columns);
         if (!sight || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};
         float top = sight->Y - static_cast<float>(padding.Top);
-        size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top - sight->Height)));
-        size_t to = (std::min)(rows, RowAt((std::max)(0.0f, top + sight->Height * 2)) + 1);
+        size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top - sight->Height * 0.5f)));
+        size_t to = (std::min)(rows, RowAt((std::max)(0.0f, top + sight->Height * 1.5f)) + 1);
         return {from, (std::max)(from, to)};
     }
 
@@ -1216,31 +1216,29 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
     bool hasInitialSavedRestore = false;
     std::function<void()> cancelRestorePending;
     if (props.restoreKey) {
-        static std::unordered_map<std::string, double> fallbackScrollOffsets;
+        static BoundedScrollOffsets fallbackScrollOffsets;
         auto win = ctx.win;
         std::weak_ptr<bool> winAlive = win ? std::weak_ptr<bool>(win->life) : std::weak_ptr<bool>();
         auto loadSaved = [win, winAlive](std::string const& key) -> std::optional<double> {
-            std::unordered_map<std::string, double> const* store = nullptr;
+            BoundedScrollOffsets* store = nullptr;
             if (win) {
                 if (winAlive.expired()) return std::nullopt;
                 store = &win->scrollOffsets;
             } else {
                 store = &fallbackScrollOffsets;
             }
-            auto it = store->find(key);
-            if (it == store->end()) return std::nullopt;
-            return it->second;
+            return store->Find(key);
         };
         auto saveOffset = [win, winAlive](std::string const& key, double offset) {
             if (key.empty() || !std::isfinite(offset)) return;
-            std::unordered_map<std::string, double>* store = nullptr;
+            BoundedScrollOffsets* store = nullptr;
             if (win) {
                 if (winAlive.expired()) return;
                 store = &win->scrollOffsets;
             } else {
                 store = &fallbackScrollOffsets;
             }
-            (*store)[key] = (std::max)(0.0, offset);
+            store->Save(key, offset);
         };
         std::string initialKey = R::KeyText(Reactive::Untrack([&] { return props.restoreKey(ctx); }));
         if (!initialKey.empty() && loadSaved(initialKey).has_value()) {
@@ -2472,8 +2470,9 @@ inline void Accelerator(Ctx const& ctx, char const* keys, std::function<bool()> 
     bool typed = (modifiers & (VirtualKeyModifiers::Control | VirtualKeyModifiers::Menu)) == VirtualKeyModifiers::None;
     bool isQuiet = static_cast<bool>(quiet);
     std::weak_ptr<bool> alive(ctx.win->life);
-    accelerator.Invoked([invoked, typed, isQuiet, win = ctx.win, alive, targetKey = *key, root = winrt::make_weak(ctx.win->root)](auto&&, xaml::Input::KeyboardAcceleratorInvokedEventArgs const& args) {
-        if (shortcutRecording) return;
+    auto shown = ctx.shown;
+    accelerator.Invoked([invoked, typed, isQuiet, win = ctx.win, alive, shown, targetKey = *key, root = winrt::make_weak(ctx.win->root)](auto&&, xaml::Input::KeyboardAcceleratorInvokedEventArgs const& args) {
+        if (shortcutRecording || !IsShownPeeked(shown)) return;
         if (typed)
             if (auto element = root.get(); element && element.XamlRoot()) {
                 auto focused = xaml::Input::FocusManager::GetFocusedElement(element.XamlRoot());
@@ -2491,7 +2490,8 @@ inline void Accelerator(Ctx const& ctx, char const* keys, std::function<bool()> 
         }
     });
     if (quiet) {
-        auto entry = std::make_shared<Win::QuietKey>(Win::QuietKey{*key, modifiers, std::move(quiet)});
+        auto quietShown = [quiet = std::move(quiet), shown] { return IsShownPeeked(shown) && quiet(); };
+        auto entry = std::make_shared<Win::QuietKey>(Win::QuietKey{*key, modifiers, std::move(quietShown)});
         ctx.win->quietKeys.push_back(entry);
         Reactive::OnCleanup([win = ctx.win, alive, entry] {
             if (!alive.expired()) std::erase(win->quietKeys, entry);
@@ -2525,7 +2525,7 @@ inline std::function<bool()> ControlShortcut(Ctx const& ctx, char const* id, cha
     std::string kind = action ? action : "activate";
     return [target, kind] {
         for (auto const& [token, entry] : Controls::entries) {
-            if (entry.target != target) continue;
+            if (!entry.IsShown() || entry.target != target) continue;
             if (entry.enabled && !Reactive::Untrack([&] { return entry.enabled(); })) return false;
             auto const& actions = entry.actions;
             if (kind == "focus" && actions.focus) actions.focus();
@@ -2642,8 +2642,9 @@ inline void HoldKeys(Ctx const& ctx, char const* keys, std::function<bool()> isE
         auto element = weakRoot.get();
         return element && TextControlFocused(element);
     };
-    auto down = xaml::Input::KeyEventHandler([key, modifiers, state, isEnabled, delay, setHold, inText](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
-        if (args.Handled() || shortcutRecording || args.Key() != key) return;
+    auto shown = ctx.shown;
+    auto down = xaml::Input::KeyEventHandler([key, modifiers, state, isEnabled, delay, setHold, inText, shown](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
+        if (args.Handled() || shortcutRecording || !IsShownPeeked(shown) || args.Key() != key) return;
         if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) return;
         if (HeldModifiers() != modifiers || inText()) return;
         if (state->down) {
@@ -2684,11 +2685,16 @@ inline void HoldKeys(Ctx const& ctx, char const* keys, std::function<bool()> isE
     std::weak_ptr<bool> alive(ctx.win->life);
     Win* win = ctx.win;
     if (quiet) {
-        auto quietEnabled = [state, isEnabled, inText] { return !inText() && (state->down || isEnabled()); };
+        auto quietEnabled = [state, isEnabled, inText, shown] { return IsShownPeeked(shown) && !inText() && (state->down || isEnabled()); };
         auto entry = std::make_shared<Win::QuietKey>(Win::QuietKey{key, modifiers, std::move(quietEnabled), true});
         win->quietKeys.push_back(entry);
         Reactive::OnCleanup([win, alive, entry] {
             if (!alive.expired()) std::erase(win->quietKeys, entry);
+        });
+    }
+    if (shown) {
+        Reactive::Run([shown, release] {
+            if (!IsShownTracked(shown)) Reactive::Untrack([&] { release(); return 0; });
         });
     }
     Reactive::OnCleanup([weakRoot, downBox, upBox, lost, win, alive, deactivateCb, release] {

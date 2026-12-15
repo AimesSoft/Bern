@@ -24,7 +24,7 @@ struct NativeSvgState : std::enable_shared_from_this<NativeSvgState> {
     controls::Image image;
     media::Imaging::WriteableBitmap bitmap{nullptr};
     double widthPt = 0, heightPt = 0;
-    bool playing = true, interactive = true, loaded = false, disposed = false, active = true;
+    bool playing = true, interactive = true, loaded = false, pageShown = true, disposed = false, active = true;
     double speed = 1.0, restart = 0.0;
     uint8_t fitCode = 0;
     winrt::event_token renderToken{};
@@ -59,7 +59,7 @@ struct NativeSvgState : std::enable_shared_from_this<NativeSvgState> {
     }
 
     void RenderNow() {
-        if (disposed || !player || !loaded) return;
+        if (disposed || !player || !loaded || !pageShown) return;
         double scale = frame.XamlRoot() ? frame.XamlRoot().RasterizationScale() : 1.0;
         if (scale <= 0.0) scale = 1.0;
         uint32_t wPx = static_cast<uint32_t>((std::max)(1.0, std::round((std::max)(1.0, widthPt) * scale)));
@@ -84,7 +84,7 @@ struct NativeSvgState : std::enable_shared_from_this<NativeSvgState> {
     }
 
     void SyncLoop() {
-        bool want = !disposed && loaded && playing && active;
+        bool want = !disposed && loaded && pageShown && playing && active;
         if (want && !renderToken.value) {
             bern::CompositorClock::Acquire();
             std::weak_ptr<NativeSvgState> weak = shared_from_this();
@@ -170,7 +170,25 @@ inline void Svg(Parent const& p, Ctx const& ctx, SvgProps props) {
         state->RenderNow();
     });
 
+    state->pageShown = ctx.PeekShown();
     std::weak_ptr<NativeSvgState> weak = state;
+    if (ctx.shown) {
+        Reactive::Run([weak, ctx] {
+            bool shown = ctx.Shown();
+            Reactive::Untrack([&] {
+                auto s = weak.lock();
+                if (!s || s->disposed || s->pageShown == shown) return 0;
+                s->pageShown = shown;
+                if (!shown) {
+                    s->Configure(false);
+                    s->SyncLoop();
+                } else {
+                    s->RenderNow();
+                }
+                return 0;
+            });
+        });
+    }
     if (props.interactive) {
         state->frame.IsDoubleTapEnabled(true);
         state->frame.IsTapEnabled(true);
@@ -236,13 +254,13 @@ struct WebPageView : std::enable_shared_from_this<WebPageView> {
     std::string closeOn;
     std::function<void()> close;
     controls::Grid frame;
-    bool started = false, disposed = false, visible = false;
+    bool started = false, disposed = false, visible = false, pageShown = true;
     HWND window = nullptr;
     Win* owner = nullptr;
     winrt::com_ptr<ICoreWebView2Controller> controller;
     winrt::com_ptr<ICoreWebView2> web;
     winrt::event_token layoutToken{};
-    std::array<int, 9> placed{};
+    std::array<int, 9> placed{0, 0, 0, 0, 0, 0, 0, 0, -1};
     HWND cut = nullptr;
     winrt::event_token renderToken{};
     int still = 0;
@@ -255,7 +273,7 @@ struct WebPageView : std::enable_shared_from_this<WebPageView> {
             return element.TransformToVisual(root).TransformBounds(
                 {0, 0, static_cast<float>(element.ActualWidth()), static_cast<float>(element.ActualHeight())});
         };
-        bool shown = frame.IsLoaded() && frame.Visibility() == xaml::Visibility::Visible;
+        bool shown = pageShown && frame.IsLoaded() && frame.Visibility() == xaml::Visibility::Visible;
         winrt::Windows::Foundation::Rect box{};
         double cl = 0, ct = 0, cr = 0, cb = 0;
         try {
@@ -351,7 +369,10 @@ struct WebPageView : std::enable_shared_from_this<WebPageView> {
             0, 0, 1, 1, owner->hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
         std::weak_ptr<WebPageView> weak = shared_from_this();
         layoutToken = frame.LayoutUpdated([weak](auto&&, auto&&) {
-            if (auto view = weak.lock(); view && !view->disposed) { view->Layout(); view->Follow(); }
+            if (auto view = weak.lock(); view && !view->disposed) {
+                view->Layout();
+                if (view->pageShown) view->Follow();
+            }
         });
         auto result = CreateCoreWebView2EnvironmentWithOptions(nullptr, WebPageRuntime::Cache().c_str(), nullptr,
             Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
@@ -373,7 +394,7 @@ struct WebPageView : std::enable_shared_from_this<WebPageView> {
                                 settings->put_IsWebMessageEnabled(FALSE);
                                 settings->put_AreDevToolsEnabled(FALSE);
                                 view->OpenPage();
-                                view->placed = {};
+                                view->placed = {0, 0, 0, 0, 0, 0, 0, 0, -1};
                                 view->Layout();
                                 return S_OK;
                             }).Get());
@@ -499,7 +520,22 @@ inline void WebPage(Parent const& p, Ctx const& ctx, WebPageProps props) {
     MarkFill(view->frame);
     if (props.label) BindName(view->frame, Bound(ctx, props.label));
     Place(p, view->frame);
+    view->pageShown = ctx.PeekShown();
     std::weak_ptr<WebPageView> weak = view;
+    if (ctx.shown) {
+        Reactive::Run([weak, ctx] {
+            bool shown = ctx.Shown();
+            Reactive::Untrack([&] {
+                auto v = weak.lock();
+                if (!v || v->disposed) return 0;
+                v->pageShown = shown;
+                if (!shown) v->Unfollow();
+                v->Layout();
+                if (shown && v->started) v->Follow();
+                return 0;
+            });
+        });
+    }
     view->frame.Loaded([weak, ctx](auto&&, auto&&) {
         if (auto v = weak.lock(); v && !v->disposed && !v->started) { v->started = true; v->Start(ctx); }
     });

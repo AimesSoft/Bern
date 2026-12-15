@@ -18,6 +18,9 @@ impl Generator<'_> {
         let (Some(sidebar), Some(detail)) = (child("Sidebar"), child("Detail")) else {
             return;
         };
+        let Some(selection_ref) = sidebar.field("selection").cloned() else {
+            return;
+        };
         let Some(selection) = self.field(sidebar, "selection") else {
             return;
         };
@@ -100,12 +103,19 @@ impl Generator<'_> {
             self.in_sidebar.set(true);
             self.children(out, "", &content, ",");
             self.in_sidebar.set(false);
+            let prev_sel = self
+                .split_detail_selection
+                .replace(Some(selection_ref.clone()));
             match detail_footer {
                 Some(detail_footer) => {
                     self.children(out, "", &detail_content, ",");
+                    self.split_detail_selection.replace(prev_sel);
                     self.children(out, "", &detail_footer.children, ");");
                 }
-                None => self.children(out, "", &detail_content, ");"),
+                None => {
+                    self.children(out, "", &detail_content, ");");
+                    self.split_detail_selection.replace(prev_sel);
+                }
             }
         });
         out.indent -= 1;

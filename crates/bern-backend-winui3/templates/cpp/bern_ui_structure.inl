@@ -184,24 +184,232 @@ inline MatchArm Arm(std::optional<uint32_t> variant, Build build, std::initializ
     return MatchArm{variant, std::move(build), bindings};
 }
 
-inline void Match(Parent const& p, Ctx const& ctx, Get value, std::vector<MatchArm> arms) {
-    std::vector<std::optional<uint32_t>> variants;
-    std::vector<Build> builders;
-    for (auto& arm : arms) {
-        variants.push_back(arm.variant);
-        auto inner = ctx;
-        for (auto const& [name, field] : arm.bindings)
-            inner = inner.WithLocal(name, [value, ctx, field] { return R::Payload(value(ctx), field); });
-        builders.push_back(In(arm.build, inner));
+/// Bounded LRU keep-alive host for top-level page switches (`Tabs`,
+/// `SplitView` detail `Match`). Each visited page builds lazily into its own
+/// `FlexPanel` container and `Scope`, stays mounted while collapsed on switch
+/// away, and is evicted (LRU) when the cache exceeds `limit`.
+struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
+    struct Entry {
+        int64_t key = 0;
+        controls::Panel host{nullptr};
+        std::unique_ptr<Scope> owner;
+        Cell<bool> shown{false};
+        Cell<Value> payload{Value::Unit()};
+        uint64_t lastUsed = 0;
+    };
+
+    controls::Grid container;
+    controls::ContentControl focusSink{nullptr};
+    size_t limit = 5;
+    uint64_t useSeq = 0;
+    std::optional<int64_t> activeKey;
+    std::vector<std::shared_ptr<Entry>> entries;
+
+    explicit KeepAlivePages(size_t maxPages = 5) : limit(maxPages) {
+        MarkFill(container);
+        focusSink = controls::ContentControl();
+        focusSink.IsTabStop(false);
+        focusSink.UseSystemFocusVisuals(false);
+        focusSink.IsHitTestVisible(false);
+        focusSink.HorizontalAlignment(xaml::HorizontalAlignment::Left);
+        focusSink.VerticalAlignment(xaml::VerticalAlignment::Top);
+        focusSink.Width(0);
+        focusSink.Height(0);
+        focusSink.LostFocus([weakSink = winrt::make_weak(focusSink)](auto&&, auto&&) {
+            if (auto sink = weakSink.get()) sink.IsTabStop(false);
+        });
+        xaml::Automation::AutomationProperties::SetAccessibilityView(focusSink, xaml::Automation::Peers::AccessibilityView::Raw);
+        container.Children().Append(focusSink);
     }
-    When(p, ctx, [value, variants](Ctx const& c) -> std::optional<int> {
-        auto tag = R::Tag(value(c));
-        for (size_t i = 0; i < variants.size(); ++i)
-            if (variants[i] && variants[i] == tag) return static_cast<int>(i);
-        for (size_t i = 0; i < variants.size(); ++i)
-            if (!variants[i]) return static_cast<int>(i);
-        return std::nullopt;
-    }, std::move(builders));
+
+    static std::shared_ptr<KeepAlivePages> Create(size_t maxPages = 5) {
+        auto pages = std::make_shared<KeepAlivePages>(maxPages);
+        Reactive::OnCleanup([pages] { pages->DisposeAll(); });
+        return pages;
+    }
+
+    /// Move focus out of `host` before collapsing or evicting it so keyboard
+    /// focus is never left stranded inside a `Visibility::Collapsed` subtree.
+    void ReleaseFocusFrom(controls::Panel const& host) {
+        if (!host) return;
+        try {
+            auto xamlRoot = host.XamlRoot();
+            if (!xamlRoot) return;
+            auto focused = xaml::Input::FocusManager::GetFocusedElement(xamlRoot);
+            if (!focused) return;
+            bool inHost = false;
+            for (auto node = focused.try_as<xaml::DependencyObject>(); node; node = media::VisualTreeHelper::GetParent(node)) {
+                if (node == host) {
+                    inHost = true;
+                    break;
+                }
+            }
+            if (!inHost) return;
+            if (focusSink) {
+                focusSink.IsTabStop(true);
+                if (focusSink.Focus(xaml::FocusState::Programmatic)) return;
+                focusSink.IsTabStop(false);
+            }
+            for (auto node = media::VisualTreeHelper::GetParent(container); node; node = media::VisualTreeHelper::GetParent(node)) {
+                if (auto ctrl = node.try_as<controls::Control>()) {
+                    if (ctrl.IsEnabled() && ctrl.Visibility() == xaml::Visibility::Visible
+                        && ctrl.Focus(xaml::FocusState::Programmatic)) {
+                        return;
+                    }
+                }
+            }
+        } catch (...) {
+        }
+    }
+
+    void HideAll() {
+        activeKey.reset();
+        auto snapshot = entries;
+        for (auto& entry : snapshot) {
+            if (entry->shown.Peek()) entry->shown.Set(false);
+            if (entry->host.Visibility() != xaml::Visibility::Collapsed) {
+                ReleaseFocusFrom(entry->host);
+                entry->host.Visibility(xaml::Visibility::Collapsed);
+            }
+        }
+    }
+
+    void EvictKey(int64_t key) {
+        for (auto it = entries.begin(); it != entries.end(); ++it) {
+            if ((*it)->key != key) continue;
+            auto entry = std::move(*it);
+            entries.erase(it);
+            if (activeKey && *activeKey == key) activeKey.reset();
+            if (entry->shown.Peek()) entry->shown.Set(false);
+            ReleaseFocusFrom(entry->host);
+            if (entry->owner) entry->owner->Dispose();
+            uint32_t idx = 0;
+            if (container.Children().IndexOf(entry->host, idx)) container.Children().RemoveAt(idx);
+            return;
+        }
+    }
+
+    void DisposeAll() {
+        activeKey.reset();
+        auto dying = std::move(entries);
+        entries.clear();
+        for (auto& entry : dying) {
+            if (entry->shown.Peek()) entry->shown.Set(false);
+            if (entry->owner) entry->owner->Dispose();
+        }
+        container.Children().Clear();
+    }
+
+    void Activate(int64_t key, Value const& payloadValue, std::function<void(Parent const&, Cell<bool>, Cell<Value>)> const& build) {
+        uint64_t seq = ++useSeq;
+        std::shared_ptr<Entry> target;
+        auto snapshot = entries;
+        for (auto& entry : snapshot) {
+            if (entry->key == key) {
+                target = entry;
+            } else {
+                if (entry->shown.Peek()) entry->shown.Set(false);
+                if (entry->host.Visibility() != xaml::Visibility::Collapsed) {
+                    ReleaseFocusFrom(entry->host);
+                    entry->host.Visibility(xaml::Visibility::Collapsed);
+                }
+            }
+        }
+        activeKey = key;
+        if (target) {
+            target->lastUsed = seq;
+            if (target->payload.Peek() != payloadValue) target->payload.Set(payloadValue);
+            if (target->host.Visibility() != xaml::Visibility::Visible)
+                target->host.Visibility(xaml::Visibility::Visible);
+            if (!target->shown.Peek()) target->shown.Set(true);
+        } else {
+            auto host = MakeFlex();
+            MarkFill(host);
+            container.Children().Append(host);
+            auto entry = std::make_shared<Entry>();
+            entry->key = key;
+            entry->host = host;
+            entry->owner = std::make_unique<Scope>();
+            entry->shown = Cell<bool>(true);
+            entry->payload = Cell<Value>(payloadValue);
+            entry->lastUsed = seq;
+            entries.push_back(entry);
+            auto shownCell = entry->shown;
+            auto payloadCell = entry->payload;
+            entry->owner->Run([&] { build(Parent::Of(host), shownCell, payloadCell); });
+        }
+        while (entries.size() > limit) {
+            auto victim = entries.end();
+            for (auto it = entries.begin(); it != entries.end(); ++it) {
+                if ((*it)->key == key) continue;
+                if (victim == entries.end() || (*it)->lastUsed < (*victim)->lastUsed) victim = it;
+            }
+            if (victim == entries.end()) break;
+            auto dropped = std::move(*victim);
+            entries.erase(victim);
+            if (dropped->shown.Peek()) dropped->shown.Set(false);
+            if (dropped->owner) dropped->owner->Dispose();
+            uint32_t idx = 0;
+            if (container.Children().IndexOf(dropped->host, idx)) container.Children().RemoveAt(idx);
+        }
+    }
+};
+
+inline void Match(Parent const& p, Ctx const& ctx, Get value, std::vector<MatchArm> arms, bool keepAlive = false) {
+    if (!keepAlive) {
+        std::vector<std::optional<uint32_t>> variants;
+        std::vector<Build> builders;
+        for (auto& arm : arms) {
+            variants.push_back(arm.variant);
+            auto inner = ctx;
+            for (auto const& [name, field] : arm.bindings)
+                inner = inner.WithLocal(name, [value, ctx, field] { return R::Payload(value(ctx), field); });
+            builders.push_back(In(arm.build, inner));
+        }
+        When(p, ctx, [value, variants](Ctx const& c) -> std::optional<int> {
+            auto tag = R::Tag(value(c));
+            for (size_t i = 0; i < variants.size(); ++i)
+                if (variants[i] && variants[i] == tag) return static_cast<int>(i);
+            for (size_t i = 0; i < variants.size(); ++i)
+                if (!variants[i]) return static_cast<int>(i);
+            return std::nullopt;
+        }, std::move(builders));
+        return;
+    }
+    auto pages = KeepAlivePages::Create(5);
+    auto sharedArms = std::make_shared<std::vector<MatchArm>>(std::move(arms));
+    p.Add(pages->container);
+    Reactive::Run([pages, sharedArms, value, ctx] {
+        auto current = value(ctx);
+        auto tag = R::Tag(current);
+        std::optional<int> matched;
+        for (size_t i = 0; i < sharedArms->size(); ++i)
+            if ((*sharedArms)[i].variant && *(*sharedArms)[i].variant == tag) {
+                matched = static_cast<int>(i);
+                break;
+            }
+        if (!matched) {
+            for (size_t i = 0; i < sharedArms->size(); ++i)
+                if (!(*sharedArms)[i].variant) {
+                    matched = static_cast<int>(i);
+                    break;
+                }
+        }
+        Reactive::Untrack([&] {
+            if (!matched) {
+                pages->HideAll();
+                return 0;
+            }
+            auto const& arm = (*sharedArms)[*matched];
+            pages->Activate(*matched, current, [&](Parent const& region, Cell<bool> shown, Cell<Value> armPayload) {
+                auto inner = ctx.WithShown(shown);
+                for (auto const& [name, field] : arm.bindings)
+                    inner = inner.WithLocal(name, [armPayload, field] { return R::Payload(armPayload.Get(), field); });
+                arm.build(region, inner);
+            });
+            return 0;
+        });
+    });
 }
 
 struct PreviewPanel : controls::PanelT<PreviewPanel> {
@@ -662,10 +870,24 @@ inline xaml::FrameworkElement FirstUnder(xaml::DependencyObject const& node, std
 inline void AlignWithItems(controls::NavigationView const& view, xaml::FrameworkElement const& header) {
     auto icon = [](xaml::DependencyObject const& node) { return node.try_as<controls::IconElement>() || node.try_as<controls::Image>(); };
     auto text = [](xaml::DependencyObject const& node) { return static_cast<bool>(node.try_as<controls::TextBlock>()); };
-    auto align = [weakView = winrt::make_weak(view), weakHeader = winrt::make_weak(header), icon, text](auto&&, auto&&) {
+    struct AlignState {
+        bool aligned = false;
+        double paneWidth = -1.0;
+        double headerWidth = -1.0;
+        uint32_t itemCount = 0;
+    };
+    auto state = std::make_shared<AlignState>();
+    auto weakHeader = winrt::make_weak(header);
+    auto align = [weakView = winrt::make_weak(view), weakHeader, icon, text, state](auto&&, auto&&) {
         auto view = weakView.get();
         auto header = weakHeader.get();
-        if (!view || !header || !view.XamlRoot() || !view.XamlRoot().Content()) return;
+        if (!view || !header || !header.IsLoaded() || header.Visibility() != xaml::Visibility::Visible || !view.IsPaneOpen()
+            || !view.XamlRoot() || !view.XamlRoot().Content())
+            return;
+        double paneW = view.OpenPaneLength();
+        double headW = header.ActualWidth();
+        uint32_t itemCount = view.MenuItems().Size();
+        if (state->aligned && state->paneWidth == paneW && state->headerWidth == headW && state->itemCount == itemCount) return;
         controls::NavigationViewItem item{nullptr};
         for (auto entry : view.MenuItems())
             if ((item = entry.try_as<controls::NavigationViewItem>())) break;
@@ -682,6 +904,7 @@ inline void AlignWithItems(controls::NavigationView const& view, xaml::Framework
             };
             double move = x(itemIcon, itemIcon.ActualWidth() / 2) - x(headerIcon, headerIcon.ActualWidth() / 2);
             if (std::abs(move) > 0.5) {
+                state->aligned = false;
                 auto margin = header.Margin();
                 margin.Left += move;
                 header.Margin(margin);
@@ -689,14 +912,23 @@ inline void AlignWithItems(controls::NavigationView const& view, xaml::Framework
             }
             double shift = x(itemText, 0) - x(headerText, 0);
             if (std::abs(shift) > 0.5) {
+                state->aligned = false;
                 auto margin = headerText.Margin();
                 margin.Left = (std::max)(0.0, margin.Left + shift);
                 headerText.Margin(margin);
+                return;
             }
+            state->aligned = true;
+            state->paneWidth = paneW;
+            state->headerWidth = headW;
+            state->itemCount = itemCount;
         } catch (winrt::hresult_error const&) {
         }
     };
-    header.LayoutUpdated(align);
+    auto layoutToken = header.LayoutUpdated(align);
+    Reactive::OnCleanup([weakHeader, layoutToken] {
+        if (auto header = weakHeader.get()) header.LayoutUpdated(layoutToken);
+    });
 }
 
 #if BERN_WINUI
@@ -866,7 +1098,7 @@ inline xaml::FrameworkElement PaneSizer(controls::NavigationView const& view, st
 /// edge is dragged to.
 inline void SplitView(Parent const& p, Ctx const& ctx, SplitViewProps props, Build const& searchResults, Build const& header, Build const& footer, Build const& sidebar,
     Build const& detail, Build const& detailFooter = nullptr) {
-    if (ctx.page) ctx.page->HideHeader();
+    if (ctx.page) ctx.page->HideHeader(ctx.shown);
     controls::NavigationView view;
     view.IsBackButtonVisible(controls::NavigationViewBackButtonVisible::Collapsed);
     view.IsSettingsVisible(false);
@@ -1156,7 +1388,10 @@ inline void Navigation(Parent const& p, Ctx const& ctx, char const* id, Field pa
         xaml::Input::KeyboardAccelerator accelerator;
         accelerator.Key(key);
         accelerator.Modifiers(modifiers);
-        accelerator.Invoked([back](auto&&, xaml::Input::KeyboardAcceleratorInvokedEventArgs const& args) { args.Handled(back()); });
+        accelerator.Invoked([back, shown = ctx.shown](auto&&, xaml::Input::KeyboardAcceleratorInvokedEventArgs const& args) {
+            if (!IsShownPeeked(shown)) return;
+            args.Handled(back());
+        });
         top.KeyboardAccelerators().Append(accelerator);
     }
     top.KeyboardAcceleratorPlacementMode(xaml::Input::KeyboardAcceleratorPlacementMode::Hidden);
@@ -1176,7 +1411,7 @@ inline void Navigation(Parent const& p, Ctx const& ctx, char const* id, Field pa
         auto route = routes.back();
         auto routeCtx = inner.WithLocal(name, [route] { return route; });
         slot->Fill([&](Parent const& region) {
-            if (page) page->PushBack([back] { back(); });
+            if (page) page->PushBack([back] { back(); }, routeCtx.shown);
             destination(region, routeCtx);
         });
         root.Visibility(xaml::Visibility::Collapsed);
@@ -1240,7 +1475,7 @@ struct TabSpec {
 };
 
 /// The tabs of a `Tabs`, which may come and go: each registers while it is
-/// mounted. Only the selected tab is built.
+/// mounted. Visited tabs build lazily and stay alive in a bounded LRU cache.
 struct TabsRegistry {
     struct Entry {
         int64_t token = 0;
@@ -1260,6 +1495,7 @@ struct TabsRegistry {
     bool settling = false;
     std::function<std::optional<uint32_t>(xaml::UIElement const&)> position;
     std::function<void(TabsRegistry&, xaml::UIElement const&)> show;
+    std::function<void(int64_t)> evict;
 
     Entry const* Selected(Value const& value) const {
         for (auto const& entry : entries)
@@ -1344,22 +1580,23 @@ inline void Tabs(Parent const& p, Ctx const& ctx, TabsProps props, Build const& 
             entry.item.as<controls::Primitives::ToggleButton>().IsChecked(entry.item == item);
     };
 #endif
-    auto holder = MakeFlex();
-    MarkFill(holder);
-    auto slot = Slot::In(Parent::Of(holder));
-    if (ctx.page) ctx.page->PushTitleWidget(selector);
+    auto pages = KeepAlivePages::Create(5);
+    registry->evict = [pages](int64_t token) { pages->EvictKey(token); };
+    if (ctx.page) ctx.page->PushTitleWidget(selector, ctx.shown);
     else p.Add(selector);
     auto inner = ctx;
     inner.tabs = registry;
     tabs(items, inner);
     auto shown = std::make_shared<int64_t>(0);
-    Reactive::Run([registry, ctx, selection, slot, shown] {
+    Reactive::Run([registry, ctx, selection, pages, shown] {
         registry->version.Track();
         auto value = ctx.Read(selection);
         Reactive::Untrack([&] {
             auto entry = registry->Selected(value);
             registry->show(*registry, entry ? entry->item : nullptr);
             if (!entry) {
+                *shown = 0;
+                pages->HideAll();
                 if (!registry->settling) {
                     registry->settling = true;
                     std::weak_ptr<TabsRegistry> weak = registry;
@@ -1372,7 +1609,9 @@ inline void Tabs(Parent const& p, Ctx const& ctx, TabsProps props, Build const& 
             if (*shown == entry->token) return 0;
             *shown = entry->token;
             auto build = entry->build;
-            slot->Fill([&](Parent const& region) { build(region, ctx.WithShell()); });
+            pages->Activate(entry->token, Value::Unit(), [&](Parent const& region, Cell<bool> pageShown, Cell<Value>) {
+                build(region, ctx.WithShell().WithShown(pageShown));
+            });
             return 0;
         });
     });
@@ -1396,7 +1635,7 @@ inline void Tabs(Parent const& p, Ctx const& ctx, TabsProps props, Build const& 
                     if (auto entry = registry->Selected(ctx.Peek(selection))) return entry->name;
                     return std::nullopt;
                 }});
-    p.Add(holder);
+    p.Add(pages->container);
     // The accessory below the pages, on a card as a raised bar.
     if (accessory.build) {
         controls::Grid row;
@@ -1461,6 +1700,7 @@ inline void Tab(Parent const& p, Ctx const& ctx, TabSpec spec) {
     registry->version.Bump();
     Reactive::OnCleanup([registry, token] {
         std::erase_if(registry->entries, [token](auto const& one) { return one.token == token; });
+        if (registry->evict) registry->evict(token);
         registry->version.Bump();
     });
 }
@@ -2351,6 +2591,28 @@ struct KernelPanel : winrt::implements<KernelPanel, SwapChainPanelNative, IBernC
         }
     }
 
+    /// Temporarily release attached surfaces while the host page is hidden;
+    /// unlike `Detach()`, keeps `sprite` and `brush` ready for re-attachment.
+    void Suspend() {
+        {
+            std::lock_guard guard(lock);
+            chain = nullptr;
+            applied = nullptr;
+            blendedTex = nullptr;
+        }
+        try {
+            if (sprite) sprite.Brush(nullptr);
+            if (brush) brush.Surface(nullptr);
+        } catch (...) {
+        }
+        swapChainSurface = nullptr;
+        drawingSurface = nullptr;
+        drawingW = drawingH = 0;
+        drawingFmt = DXGI_FORMAT_UNKNOWN;
+        drawingHasFrame = false;
+        showingDrawingSurface = false;
+    }
+
     /// The kernel no longer draws into the visual: release all surfaces.
     void Detach() {
         {
@@ -2397,9 +2659,11 @@ struct VideoScreen : std::enable_shared_from_this<VideoScreen> {
     /// The kernel's view of the surface, its attachment and the size it has.
     winrt::com_ptr<KernelPanel> kernel;
     std::string view;
+    std::string viewToken;
     std::string playerId;
     std::string windowId;
     Media::SurfaceSize reported;
+    bool pageShown = true;
     bool disposed = false;
     winrt::weak_ref<xaml::XamlRoot> watchedRoot;
     winrt::event_token rootChanged{};
@@ -2481,7 +2745,7 @@ struct VideoScreen : std::enable_shared_from_this<VideoScreen> {
     }
 
     void Show(Media::Frames const& next) {
-        if (disposed) return;
+        if (disposed || !pageShown) return;
         frames = next;
         if (next.chain != shown) {
             shown = next.chain;
@@ -2491,8 +2755,66 @@ struct VideoScreen : std::enable_shared_from_this<VideoScreen> {
         Layout();
     }
 
+    void AttachMediaEngine() {
+        if (disposed || kernel || !pageShown) return;
+        std::weak_ptr<VideoScreen> weak = shared_from_this();
+        if (!token) {
+            token = Media::Show(playerId, [weak](Media::Frames const& next) {
+                if (auto screen = weak.lock()) screen->Show(next);
+            });
+        }
+        if (viewToken.empty()) {
+            viewToken = Media::AttachView(playerId, windowId);
+        }
+    }
+
+    void DetachMediaEngine() {
+        if (kernel) return;
+        if (!viewToken.empty()) {
+            Media::DetachView(viewToken);
+            viewToken.clear();
+        }
+        if (token) {
+            Media::Hide(token);
+            token = 0;
+        }
+        shown = nullptr;
+        frames = {};
+        try {
+            if (sprite) sprite.Brush(nullptr);
+            if (brush) brush.Surface(nullptr);
+        } catch (...) {
+        }
+    }
+
+    void SetPageShown(bool nextShown) {
+        if (disposed || pageShown == nextShown) return;
+        pageShown = nextShown;
+        if (!pageShown) {
+            UnwatchOpacityAncestors();
+            UnwatchRoot();
+            if (kernel) {
+                if (!view.empty()) {
+                    Media::Detach(view);
+                    view.clear();
+                }
+                kernel->Suspend();
+            } else {
+                DetachMediaEngine();
+            }
+            return;
+        }
+        if (kernel) {
+            if (frame && frame.IsLoaded()) WatchOpacityAncestors();
+            Layout();
+        } else {
+            AttachMediaEngine();
+            Layout();
+        }
+    }
+
     void Layout() {
-        if (disposed || !frame || !sprite) return;
+        if (disposed || !pageShown || !frame || !sprite) return;
         WatchRoot();
         if (kernel && opacityWatchers.empty()) WatchOpacityAncestors();
         double w = frame.ActualWidth(), h = frame.ActualHeight();
@@ -2634,6 +2956,7 @@ inline void Video(Parent const& p, Ctx const& ctx, VideoProps props) {
     screen->fit = props.fit ? props.fit : "contain";
     screen->playerId = playerId;
     screen->windowId = win->id;
+    screen->pageShown = ctx.PeekShown();
     auto element = screen->surface;
     element.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     element.VerticalAlignment(xaml::VerticalAlignment::Stretch);
@@ -2651,7 +2974,7 @@ inline void Video(Parent const& p, Ctx const& ctx, VideoProps props) {
         if (auto screen = weak.lock()) screen->Layout();
     });
     frame.Loaded([weak](auto&&, auto&&) {
-        if (auto screen = weak.lock()) {
+        if (auto screen = weak.lock(); screen && screen->pageShown) {
             screen->WatchOpacityAncestors();
             screen->Layout();
         }
@@ -2668,30 +2991,41 @@ inline void Video(Parent const& p, Ctx const& ctx, VideoProps props) {
             screen->disposed = true;
             screen->UnwatchOpacityAncestors();
             screen->UnwatchRoot();
-            if (!screen->view.empty()) Media::Detach(screen->view);
+            if (!screen->view.empty()) {
+                Media::Detach(screen->view);
+                screen->view.clear();
+            }
             screen->kernel->Detach();
             try { xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(screen->surface, nullptr); } catch (...) {}
             screen->sprite = nullptr;
             screen->brush = nullptr;
         });
     } else {
-        screen->token = Media::Show(playerId, [weak](Media::Frames const& frames) {
-            if (auto screen = weak.lock()) screen->Show(frames);
-        });
-        auto token = Media::AttachView(playerId, win->id);
-        Reactive::OnCleanup([token, screen] {
+        if (screen->pageShown) screen->AttachMediaEngine();
+        Reactive::OnCleanup([screen] {
             screen->disposed = true;
             screen->UnwatchRoot();
-            Media::DetachView(token);
-            Media::Hide(screen->token);
-            screen->shown = nullptr;
+            screen->DetachMediaEngine();
             try {
-                if (screen->sprite) screen->sprite.Brush(nullptr);
-                if (screen->brush) screen->brush.Surface(nullptr);
                 xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(screen->surface, nullptr);
             } catch (...) {}
             screen->sprite = nullptr;
             screen->brush = nullptr;
+        });
+    }
+    bool const ownsPlayer = static_cast<bool>(props.source);
+    if (ctx.shown) {
+        Reactive::Run([weak, ctx, ownsPlayer, playerId] {
+            bool shown = ctx.Shown();
+            Reactive::Untrack([&] {
+                if (!shown && ownsPlayer) {
+                    if (auto st = Media::Peek(playerId); st && st->Playing()) {
+                        Media::Send(MediaOp::Pause, playerId, {}, nullptr);
+                    }
+                }
+                if (auto screen = weak.lock()) screen->SetPageShown(shown);
+                return 0;
+            });
         });
     }
     Reactive::Run([element, status, playerId, labelText] {
@@ -2882,21 +3216,30 @@ inline void Table(Parent const& p, Ctx const& ctx, TableProps props, std::vector
     });
     auto selection = props.selection;
     auto show = [rows, syncing](Value const& chosen) {
-        std::set<std::string> keys;
+        std::unordered_set<std::string> keys;
         for (auto const& key : R::AsList(chosen)) keys.insert(R::KeyText(key));
         *syncing = true;
         for (auto& row : *rows)
             if (bool on = keys.contains(row->key); row->item.IsSelected() != on) row->item.IsSelected(on);
         *syncing = false;
     };
-    // The heading starts where the rows' cells do.
-    auto align = [weak = winrt::make_weak(heading), table = winrt::make_weak(table)](controls::Grid const& cells) {
+    // The heading starts where the rows' cells do (deduplicated per layout width
+    // so resizing a multi-hundred-row table runs `TransformToVisual` once).
+    auto alignedDims = std::make_shared<std::pair<double, double>>(-1.0, -1.0);
+    auto align = [weak = winrt::make_weak(heading), table = winrt::make_weak(table), alignedDims](controls::Grid const& cells) {
         auto head = weak.get();
         auto whole = table.get();
         if (!head || !whole || cells.ActualWidth() <= 0) return;
-        auto at = cells.TransformToVisual(whole).TransformPoint({0, 0});
-        double right = whole.ActualWidth() - at.X - cells.ActualWidth();
-        head.Margin(xaml::Thickness{at.X, 0, (std::max)(0.0, right), 0});
+        double tw = whole.ActualWidth(), cw = cells.ActualWidth();
+        if (alignedDims->first == tw && alignedDims->second == cw) return;
+        try {
+            auto at = cells.TransformToVisual(whole).TransformPoint({0, 0});
+            double right = tw - at.X - cw;
+            xaml::Thickness next{at.X, 0, (std::max)(0.0, right), 0};
+            if (head.Margin() != next) head.Margin(next);
+            *alignedDims = {tw, cw};
+        } catch (winrt::hresult_error const&) {
+        }
     };
     std::string name = props.variable;
     Reactive::Run([list, rows, syncing, show, align, selection, define, columns, items = props.items, key = props.key, name, ctx] {
