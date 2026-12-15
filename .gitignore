@@ -8,3 +8,4 @@
 /crates/bern-gpui/Cargo.lock
 __pycache__/
 *.py[cod]
+/target-erika
