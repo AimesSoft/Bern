@@ -599,11 +599,16 @@ pub fn msi_spec(app: &Application, executable: &str, files: &[Payload]) -> Strin
          wchar_t const* key_reg;\n    wchar_t const* reg_key;\n    wchar_t const* reg_name;\n    \
          wchar_t const* reg_value;\n    wchar_t const* remove_dir_key;\n};\n\n\
          struct MsiFile {\n    wchar_t const* id;\n    wchar_t const* component;\n    \
-         wchar_t const* msi_name;\n    uint64_t size;\n};\n\n\
+         wchar_t const* dir;\n    wchar_t const* msi_name;\n    wchar_t const* rel_path;\n    \
+         uint64_t size;\n};\n\n\
          struct MsiReg {\n    wchar_t const* id;\n    wchar_t const* key;\n    \
          wchar_t const* name;\n    wchar_t const* value;\n    wchar_t const* component;\n};\n\n",
     );
 
+    let legacy_uninstall_key = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
+        app.app.bundle_id
+    );
     for (name, val) in [
         ("kDisplayName", default_name.as_str()),
         ("kPublisher", pub_name.as_str()),
@@ -615,6 +620,7 @@ pub fn msi_spec(app: &Application, executable: &str, files: &[Payload]) -> Strin
         ("kPackageCode", package_code.as_str()),
         ("kInstallDirDefault", &msi_short_long_dir(0, &folder)),
         ("kShortcutMsiName", &format!("APP|{shortcut}")),
+        ("kLegacyUninstallKey", legacy_uninstall_key.as_str()),
     ] {
         out.push_str(&format!(
             "inline constexpr wchar_t {name}[] = {};\n",
@@ -672,13 +678,16 @@ pub fn msi_spec(app: &Application, executable: &str, files: &[Payload]) -> Strin
         files.len()
     ));
     if files.is_empty() {
-        out.push_str("    {nullptr, nullptr, nullptr, 0},\n");
+        out.push_str("    {nullptr, nullptr, nullptr, nullptr, nullptr, 0},\n");
     } else {
         for (idx, file) in files.iter().enumerate() {
             let file_id = format!("F{}", idx + 1);
-            let comp_id = match file.path.parent() {
-                Some(p) if !p.as_os_str().is_empty() => format!("Comp_{}", dir_ids[p]),
-                _ => "Comp_Root".to_string(),
+            let (comp_id, dir_id) = match file.path.parent() {
+                Some(p) if !p.as_os_str().is_empty() => {
+                    let dir = dir_ids[p].clone();
+                    (format!("Comp_{dir}"), dir)
+                }
+                _ => ("Comp_Root".to_string(), "INSTALLDIR".to_string()),
             };
             let fname = file
                 .path
@@ -686,10 +695,12 @@ pub fn msi_spec(app: &Application, executable: &str, files: &[Payload]) -> Strin
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| file_id.clone());
             out.push_str(&format!(
-                "    {{{}, {}, {}, {}}},\n",
+                "    {{{}, {}, {}, {}, {}, {}}},\n",
                 wide(&file_id),
                 wide(&comp_id),
+                wide(&dir_id),
                 wide(&msi_short_long_file(idx + 1, &fname)),
+                wide(&windows(&file.path)),
                 file.size,
             ));
         }
@@ -726,7 +737,7 @@ pub fn msi_spec(app: &Application, executable: &str, files: &[Payload]) -> Strin
 /// `BERN_WINDOWS_CERTIFICATE` is set, packs them into `app.cab` with Windows'
 /// built-in `makecab.exe`, builds the `.msi` with `msi_pack.cpp` (`msi.lib`),
 /// and signs the `.msi`.
-pub fn msi_package_script(programs: &[PathBuf], msi: &Path, icon: &Path) -> String {
+pub fn msi_package_script(programs: &[PathBuf], staged: &Path, msi: &Path, icon: &Path) -> String {
     let programs = programs
         .iter()
         .map(|program| format!("\"{}\"", windows(program)))
@@ -741,6 +752,7 @@ rem per-user .msi database via msi.lib, and signs it.
 setlocal EnableExtensions
 set "HERE=%~dp0"
 set "HERE=%HERE:~0,-1%"
+set "STAGED={staged}"
 set "MSI={msi}"
 
 {visual_studio}
@@ -750,8 +762,8 @@ if defined BERN_WINDOWS_CERTIFICATE (
 pushd "%HERE%"
 "%SystemRoot%\System32\makecab.exe" /V1 /F "%HERE%\payload.ddf" >nul || (popd & goto failed)
 popd
-cl /nologo /O2 /MD /EHsc /std:c++20 /utf-8 /W3 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I"%HERE%" /Fo"%HERE%\msi_pack.obj" /Fe"%HERE%\msi_pack.exe" "%HERE%\msi_pack.cpp" msi.lib || goto failed
-"%HERE%\msi_pack.exe" "%MSI%" "%HERE%\app.cab" "{icon}" || goto failed
+cl /nologo /O2 /MD /EHsc /std:c++20 /utf-8 /W3 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I"%HERE%" /Fo"%HERE%\msi_pack.obj" /Fe"%HERE%\msi_pack.exe" "%HERE%\msi_pack.cpp" msi.lib version.lib || goto failed
+"%HERE%\msi_pack.exe" "%MSI%" "%HERE%\app.cab" "{icon}" "%STAGED%" || goto failed
 if defined BERN_WINDOWS_CERTIFICATE (
     call :sign "%MSI%" || goto failed
 )
@@ -774,6 +786,7 @@ exit /b 1
 :failed
 exit /b 1
 "#,
+        staged = windows(staged),
         msi = windows(msi),
         icon = windows(icon),
         visual_studio = visual_studio_setup(),
@@ -1076,9 +1089,10 @@ mod tests {
         for expected in [
             r#"kExecutable[] = L"hello.exe";"#,
             r#"kInstallDirDefault[] = L"D0|Hello";"#,
+            r#"kLegacyUninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\dev.bern.hello";"#,
             r#"L"Dir_1", L"INSTALLDIR", L"D1|bin""#,
-            r#"L"F1", L"Comp_Root", L"F1.EXE|hello.exe", 3000"#,
-            r#"L"F2", L"Comp_Dir_1", L"F2.EXE|hello.exe", 2000"#,
+            r#"L"F1", L"Comp_Root", L"INSTALLDIR", L"F1.EXE|hello.exe", L"hello.exe", 3000"#,
+            r#"L"F2", L"Comp_Dir_1", L"Dir_1", L"F2.EXE|hello.exe", L"bin\\hello.exe", 2000"#,
             "kUpgradeCode",
             "kProductCode",
             "kPackageCode",
@@ -1109,6 +1123,7 @@ mod tests {
 
         let script = msi_package_script(
             &[PathBuf::from(r"C:\stage\Hello\hello.exe")],
+            Path::new(r"C:\stage\Hello"),
             Path::new(r"C:\dist\Hello.msi"),
             Path::new(r"C:\out\app\app.ico"),
         );
@@ -1117,6 +1132,8 @@ mod tests {
         let msi = script.find(r#"msi_pack.exe" "%MSI%""#).unwrap();
         let msi_signed = script.find("call :sign \"%MSI%\"").unwrap();
         assert!(signed < cab && cab < msi && msi < msi_signed, "{script}");
+        assert!(script.contains("msi.lib version.lib"), "{script}");
+        assert!(script.contains(r#""%STAGED%""#), "{script}");
         assert!(msi_name(&app).ends_with(".msi"));
     }
 
@@ -1262,7 +1279,19 @@ mod tests {
             "{script}"
         );
         assert!(MSI_PACK_CPP.contains("UnpublishProduct"));
-        assert!(!MSI_PACK_CPP.contains("CREATE TABLE `RemoveRegistry`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `Error`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `MsiFileHash`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `RemoveRegistry`"));
+        assert!(MSI_PACK_CPP.contains("kLegacyUninstallKey"));
+        assert!(MSI_PACK_CPP.contains("RmLegacyUninstaller"));
+        assert!(MSI_PACK_CPP.contains("LIMITUI"));
+        assert!(MSI_PACK_CPP.contains("MSIFASTINSTALL"));
+        assert!(MSI_PACK_CPP.contains("GetFileVersionInfoW"));
+        assert!(MSI_PACK_CPP.contains("MsiGetFileHashW"));
+        // RemoveRegistry must only remove the legacy exe-installer Uninstall
+        // key, never user-enabled login/autostart keys.
+        assert!(!MSI_PACK_CPP.contains("StartupApproved"));
+        assert!(!MSI_PACK_CPP.contains(r"CurrentVersion\\Run"));
         assert!(MSI_PACK_CPP.contains("kIs64Bit ? 256 : 0"));
     }
 }
