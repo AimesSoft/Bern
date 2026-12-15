@@ -715,11 +715,22 @@ inline std::optional<float> BaselineOf(xaml::UIElement const& element) {
 }
 
 /// Whether `element` gives up width when its row is too narrow: text and
-/// stacks holding it, but not controls or what was given its width.
+/// stacks holding it (including styled `Stack` layers wrapped in a
+/// `ContentControl` holder), but not controls or what was given its width.
 inline bool Yields(xaml::UIElement const& element) {
     if (Sized(element, false)) return false;
     auto inner = Unwrapped(element);
     if (inner.try_as<controls::TextBlock>() || RoleOf(inner) == L"bern-skeleton-bar") return true;
+    if (auto holder = inner.try_as<controls::ContentControl>()) {
+        if (inner.try_as<controls::Primitives::ButtonBase>() || inner.try_as<controls::ScrollViewer>()) return false;
+        if (auto content = holder.Content().try_as<xaml::UIElement>()) {
+            auto innerRole = std::wstring(RoleOf(Unwrapped(content)));
+            if (content.Visibility() == xaml::Visibility::Visible && innerRole.starts_with(L"bern-layers")) {
+                return Yields(content);
+            }
+        }
+        return false;
+    }
     auto role = std::wstring(RoleOf(inner));
     if (role != L"bern-column" && role != L"bern-row" && !role.starts_with(L"bern-layers")) return false;
     for (auto child : inner.as<controls::Panel>().Children())
