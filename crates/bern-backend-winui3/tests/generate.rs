@@ -7283,3 +7283,19 @@ fn winui_title_bar_syncs_active_visual_states_on_icon_load_and_activation() {
         );
     }
 }
+
+#[test]
+fn yields_traverses_styled_stack_content_control_holders_without_shrinking_buttons() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+
+    for part in [
+        "if (auto holder = inner.try_as<controls::ContentControl>()) {",
+        "if (inner.try_as<controls::Primitives::ButtonBase>() || inner.try_as<controls::ScrollViewer>()) return false;",
+        "if (auto content = holder.Content().try_as<xaml::UIElement>()) {",
+        "auto innerRole = std::wstring(RoleOf(Unwrapped(content)));",
+        "if (content.Visibility() == xaml::Visibility::Visible && innerRole.starts_with(L\"bern-layers\")) {",
+        "return Yields(content);",
+    ] {
+        assert!(core.contains(part), "bern_ui_core.inl missing `{part}`");
+    }
+}
