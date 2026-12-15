@@ -7233,3 +7233,53 @@ fn winui3_shell_and_overlay_runtime_guards_prevent_nested_covers() {
         );
     }
 }
+
+#[test]
+fn keep_below_bars_preserves_nested_under_bars_layers() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+
+    assert!(
+        core.contains("bool inUnderBars = false;"),
+        "bern_ui_core.inl Ctx should track inUnderBars"
+    );
+
+    for part in [
+        "inline bool UnderBars(xaml::UIElement element, int depth = 0)",
+        "if (!framework || framework.Visibility() == xaml::Visibility::Collapsed) return false;",
+        "if (element.try_as<controls::NavigationView>() || element.try_as<controls::ScrollViewer>()) return false;",
+        "if (auto panel = element.try_as<controls::Panel>()) {",
+        "if (UnderBars(child, depth + 1)) return true;",
+        "inline void KeepBelowBars(controls::Grid const& layers, Win& win, bool isWindowRoot = true)",
+        "bool splitHere = isWindowRoot;",
+        "double wanted = (top > 0.0 && splitHere && !under) ? top : 0.0;",
+        "if ((windowUnderBars || covers) && ctx.win) childCtx.inUnderBars = true;",
+        "if (!ctx.inUnderBars) KeepBelowBars(layers, *ctx.win, p.window);",
+    ] {
+        assert!(
+            widgets.contains(part),
+            "bern_ui_widgets.inl missing `{part}`"
+        );
+    }
+}
+
+#[test]
+fn winui_title_bar_syncs_active_visual_states_on_icon_load_and_activation() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+
+    for part in [
+        "inline void SyncTitleBarActive(Win& win, bool active)",
+        "xaml::VisualStateManager::GoToState(bar, active ? L\"IconVisible\" : L\"IconDeactivated\", false);",
+        "xaml::VisualStateManager::GoToState(bar, active ? L\"ContentVisible\" : L\"ContentDeactivated\", false);",
+        "SyncTitleBarActive(*win, active);",
+        "titleBar.Loaded([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {",
+        "SyncTitleBarActive(*current, active);",
+        "SyncTitleBarActive(*win, win->focused);",
+        "UpdateUnifiedActive(*win, win->focused);",
+    ] {
+        assert!(
+            windows.contains(part),
+            "bern_ui_windows.inl missing `{part}`"
+        );
+    }
+}

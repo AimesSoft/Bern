@@ -561,6 +561,7 @@ inline void OpenAttachedWindows(std::shared_ptr<Win> const& host);
 inline void CloseAttachedWindows(Win& host);
 #if BERN_WINUI
 inline void SyncIdleCursor(Win& win);
+inline void SyncTitleBarActive(Win& win, bool active);
 inline void SyncBorderlessResizeRegions(Win& win);
 #else
 inline void UpdateUnifiedActive(Win& win, bool active);
@@ -1001,6 +1002,7 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
         }
 #if BERN_WINUI
         SyncIdleCursor(*win);
+        SyncTitleBarActive(*win, active);
 #else
         UpdateUnifiedActive(*win, active);
 #endif
@@ -1832,6 +1834,32 @@ inline std::vector<uint8_t> ReadIconImageBytes(std::wstring const& file, int sid
 }
 
 #if BERN_WINUI
+inline void SyncTitleBarActive(Win& win, bool active) {
+    if (win.closed || !win.titleBar) return;
+    auto bar = win.titleBar;
+    if (bar.IconSource()) {
+        xaml::VisualStateManager::GoToState(bar, active ? L"IconVisible" : L"IconDeactivated", false);
+    }
+    if (bar.LeftHeader()) {
+        xaml::VisualStateManager::GoToState(bar, active ? L"LeftHeaderVisible" : L"LeftHeaderDeactivated", false);
+    }
+    if (bar.Content()) {
+        xaml::VisualStateManager::GoToState(bar, active ? L"ContentVisible" : L"ContentDeactivated", false);
+    }
+    if (bar.RightHeader()) {
+        xaml::VisualStateManager::GoToState(bar, active ? L"RightHeaderVisible" : L"RightHeaderDeactivated", false);
+    }
+    if (bar.IsPaneToggleButtonVisible()) {
+        xaml::VisualStateManager::GoToState(bar, active ? L"PaneToggleButtonVisible" : L"PaneToggleButtonDeactivated", false);
+    }
+    if (bar.IsBackButtonVisible()) {
+        xaml::VisualStateManager::GoToState(bar, active ? L"BackButtonVisible" : L"BackButtonDeactivated", false);
+    }
+    if (!bar.Title().empty()) {
+        xaml::VisualStateManager::GoToState(bar, active ? L"TitleTextVisible" : L"TitleTextDeactivated", false);
+    }
+}
+
 inline void FitTitleIcon(controls::TitleBar const& titleBar) {
     if (!titleBar) return;
     if (auto ts = titleBar.TemplateSettings()) {
@@ -1864,6 +1892,8 @@ inline winrt::fire_and_forget ShowTitleIcon(controls::TitleBar titleBar, int sid
         if (!win->headerNames.Peek()) {
             titleBar.IconSource(icon);
             FitTitleIcon(titleBar);
+            bool active = win->focused || (win->hwnd && GetForegroundWindow() == win->hwnd);
+            SyncTitleBarActive(*win, active);
         }
         Snapshot::Schedule();
     } catch (winrt::hresult_error const& error) {
@@ -3434,7 +3464,11 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
             if (names != raw->headerNames.Peek()) {
                 raw->headerNames.Set(names);
                 bar.IconSource(names ? nullptr : raw->titleIcon);
-                if (!names) FitTitleIcon(bar);
+                if (!names) {
+                    FitTitleIcon(bar);
+                    bool active = raw->focused || (raw->hwnd && GetForegroundWindow() == raw->hwnd);
+                    SyncTitleBarActive(*raw, active);
+                }
             }
             return 0;
         });
@@ -4949,6 +4983,12 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         root.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
             if (auto current = weakWin.lock(); current && current->chromeHidden) QueueImmersiveDrag(current.get());
         });
+        titleBar.Loaded([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
+            if (auto current = weakWin.lock(); current && !current->closed && current->titleBar) {
+                bool active = current->focused || (current->hwnd && GetForegroundWindow() == current->hwnd);
+                SyncTitleBarActive(*current, active);
+            }
+        });
         titleBar.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
             if (auto current = weakWin.lock(); current && current->titleBar && current->window) {
                 auto before = current->titleBarInsets;
@@ -5185,6 +5225,8 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
     } else {
         win->shownOnce = true;
         window.Activate();
+        win->focused = win->hwnd && GetForegroundWindow() == win->hwnd;
+        SyncTitleBarActive(*win, win->focused);
     }
     if (def.borderless) SyncBorderlessResizeRegions(*win);
 #else
@@ -5204,6 +5246,8 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         BringWindowToTop(win->hwnd);
         SetForegroundWindow(win->hwnd);
         if (!def.borderless && win->island && IsWindow(win->island)) SetFocus(win->island);
+        win->focused = win->hwnd && GetForegroundWindow() == win->hwnd;
+        UpdateUnifiedActive(*win, win->focused);
     }
     if (def.borderless) PlaceBorderlessEdgeBars(*win);
     else PlaceDragBar(*win);
@@ -5260,6 +5304,12 @@ inline void Show(Win& win) {
         BringWindowToTop(win.hwnd);
 #endif
         SetForegroundWindow(win.hwnd);
+        win.focused = win.hwnd && GetForegroundWindow() == win.hwnd;
+#if BERN_WINUI
+        SyncTitleBarActive(win, win.focused);
+#else
+        UpdateUnifiedActive(win, win.focused);
+#endif
     }
 #if !BERN_WINUI
     if (win.island && IsWindow(win.island)) {
