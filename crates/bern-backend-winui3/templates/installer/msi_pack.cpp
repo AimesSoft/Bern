@@ -1,8 +1,10 @@
 // Bern Windows Installer builder: creates a standard per-user `.msi` database
-// from `msi_spec.h`, an already-built MakeCAB archive (`app.cab`), and the
-// application icon (`app.ico`), using only the Windows Installer API (`msi.lib`).
+// from `msi_spec.h`, an already-built MakeCAB archive (`app.cab`), the
+// application icon (`app.ico`), and the staged payload directory (used after
+// signing to record exact PE file versions, file hashes, and file sizes),
+// using only the Windows Installer API (`msi.lib`) and `version.lib`.
 //
-//   msi_pack.exe <output.msi> <app.cab> <app.ico>
+//   msi_pack.exe <output.msi> <app.cab> <app.ico> <staged_dir>
 //
 // Runs on the build machine only; never shipped to end users.
 // Generated build input; do not edit.
@@ -14,7 +16,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include "msi_spec.h"
 
@@ -100,15 +104,187 @@ bool AddRegistry(MSIHANDLE db, wchar_t const* id, int root, wchar_t const* key, 
     return ok;
 }
 
-bool AddRemoveFolder(MSIHANDLE db, wchar_t const* key, wchar_t const* component, wchar_t const* dir_prop) {
+bool AddRemoveRegistry(MSIHANDLE db, wchar_t const* id, int root, wchar_t const* key, wchar_t const* name,
+                       wchar_t const* component) {
+    MSIHANDLE rec = MsiCreateRecord(5);
+    MsiRecordSetStringW(rec, 1, id);
+    MsiRecordSetInteger(rec, 2, root);
+    MsiRecordSetStringW(rec, 3, key);
+    if (name) MsiRecordSetStringW(rec, 4, name);
+    MsiRecordSetStringW(rec, 5, component);
+    bool ok = InsertRow(
+        db,
+        L"INSERT INTO `RemoveRegistry` (`RemoveRegistry`, `Root`, `Key`, `Name`, `Component_`) VALUES (?, ?, ?, ?, ?)",
+        rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddRemoveFile(MSIHANDLE db, wchar_t const* key, wchar_t const* component, wchar_t const* file_name,
+                   wchar_t const* dir_prop, int install_mode) {
     MSIHANDLE rec = MsiCreateRecord(5);
     MsiRecordSetStringW(rec, 1, key);
     MsiRecordSetStringW(rec, 2, component);
+    if (file_name) MsiRecordSetStringW(rec, 3, file_name);
     MsiRecordSetStringW(rec, 4, dir_prop);
-    MsiRecordSetInteger(rec, 5, 2);  // msidbRemoveFileInstallModeOnRemove
+    MsiRecordSetInteger(rec, 5, install_mode);
     bool ok = InsertRow(
         db,
         L"INSERT INTO `RemoveFile` (`FileKey`, `Component_`, `FileName`, `DirProperty`, `InstallMode`) VALUES (?, ?, ?, ?, ?)",
+        rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddRemoveFolder(MSIHANDLE db, wchar_t const* key, wchar_t const* component, wchar_t const* dir_prop) {
+    return AddRemoveFile(db, key, component, nullptr, dir_prop, 2);  // msidbRemoveFileInstallModeOnRemove
+}
+
+bool AddError(MSIHANDLE db, int code, wchar_t const* message) {
+    MSIHANDLE rec = MsiCreateRecord(2);
+    MsiRecordSetInteger(rec, 1, code);
+    MsiRecordSetStringW(rec, 2, message);
+    bool ok = InsertRow(db, L"INSERT INTO `Error` (`Error`, `Message`) VALUES (?, ?)", rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool PopulateErrorTable(MSIHANDLE db) {
+    struct ErrRow {
+        int code;
+        wchar_t const* message;
+    };
+    constexpr ErrRow kErrors[] = {
+        {0, L"{{Fatal error: }}"},
+        {1, L"{{Error [1]. }}"},
+        {2, L"Warning [1]. "},
+        {4, L"Info [1]. "},
+        {5, L"The installer has encountered an unexpected error installing this package. This may indicate a problem with this package. The error code is [1]. {{The arguments are: [2], [3], [4]}}"},
+        {7, L"{{Disk full: }}"},
+        {8, L"Action [Time]: [1]. [2]"},
+        {9, L"[ProductName]"},
+        {10, L"{[2]}{, [3]}{, [4]}"},
+        {11, L"Message type: [1], Argument: [2]"},
+        {12, L"=== Logging started: [Date]  [Time] ==="},
+        {13, L"=== Logging stopped: [Date]  [Time] ==="},
+        {14, L"Action start [Time]: [1]."},
+        {15, L"Action ended [Time]: [1]. Return value [2]."},
+        {16, L"Time remaining: {[1] minutes }{[2] seconds}"},
+        {17, L"Out of memory. Shut down other applications before retrying."},
+        {18, L"Installer is no longer responding."},
+        {19, L"Installer stopped prematurely."},
+        {20, L"Please wait while Windows configures [ProductName]"},
+        {21, L"Gathering required information..."},
+        {22, L"Removing older versions of this application..."},
+        {23, L"Preparing to remove older versions of this application..."},
+        {32, L"{[ProductName] }Setup completed successfully."},
+        {33, L"{[ProductName] }Setup failed."},
+        {1101, L"Error reading from file: [2]. {{ System error [3].}} Verify that the file exists and that you can access it."},
+        {1259, L"This error code only occurs when using Windows Installer version 2.0 and Windows XP or later."},
+        {1301, L"Cannot create the file '[2]'. A directory with this name already exists. Cancel the install and try installing to a different location."},
+        {1302, L"Please insert the disk: [2]"},
+        {1303, L"The installer has insufficient privileges to access this directory: [2]. The installation cannot continue."},
+        {1304, L"Error writing to file: [2]. Verify that you have access to that directory."},
+        {1305, L"Error reading from file [2]. {{ System error [3].}} Verify that the file exists and that you can access it."},
+        {1306, L"Another application has exclusive access to the file '[2]'. Please shut down all other applications, then click Retry."},
+        {1307, L"There is not enough disk space to install this file: [2]. Free some disk space and click Retry, or click Cancel to exit."},
+        {1308, L"Source file not found: [2]. Verify that the file exists and that you can access it."},
+        {1309, L"Error reading from file: [3]. {{ System error [2].}} Verify that the file exists and that you can access it."},
+        {1310, L"Error writing to file: [3]. {{ System error [2].}} Verify that you have access to that directory."},
+        {1311, L"Source file not found{{(cabinet)}}: [2]. Verify that the file exists and that you can access it."},
+        {1312, L"Cannot create the directory '[2]'. A file with this name already exists. Please rename or remove the file and click Retry, or click Cancel to exit."},
+        {1316, L"A network error occurred while attempting to read from the file: [2]"},
+        {1317, L"An error occurred while attempting to create the directory: [2]"},
+        {1321, L"The installer has insufficient privileges to modify this file: [2]."},
+        {1324, L"The folder path '[2]' contains an invalid character."},
+        {1325, L"'[2]' is not a valid short file name."},
+        {1328, L"Error applying patch to file [2]."},
+        {1334, L"The file '[2]' cannot be installed because the file cannot be found in cabinet file '[3]'."},
+        {1335, L"The cabinet file '[2]' required for this installation is corrupt and cannot be used."},
+        {1336, L"There was an error creating a temporary file that is needed to complete this installation.{{ Folder: [3]. System error code: [2]}}"},
+        {1401, L"Could not create key: [2]. {{ System error [3].}} Verify that you have sufficient access to that key."},
+        {1402, L"Could not open key: [2]. {{ System error [3].}} Verify that you have sufficient access to that key."},
+        {1403, L"Could not delete value [2] from key [3]. {{ System error [4].}}"},
+        {1404, L"Could not delete key [2]. {{ System error [3].}}"},
+        {1405, L"Could not read value [2] from key [3]. {{ System error [4].}}"},
+        {1406, L"Could not write value [2] to key [3]. {{ System error [4].}}"},
+        {1407, L"Could not get value names for key [2]. {{ System error [3].}}"},
+        {1408, L"Could not get sub key names for key [2]. {{ System error [3].}}"},
+        {1409, L"Could not read security information for key [2]. {{ System error [3].}}"},
+        {1601, L"Out of disk space -- Volume: '[2]'; required space: [3] KB; available space: [4] KB. Free some disk space and retry."},
+        {1602, L"Are you sure you want to cancel?"},
+        {1603, L"The file [2][3] is being held in use{ by the following process: Name: [4], Id: [5], Window Title: '[6]'}. Close that application and retry."},
+        {1604, L"The product '[2]' is already installed, preventing the installation of this product."},
+        {1605, L"There is not enough disk space on the volume '[2]' to continue the install with recovery enabled."},
+        {1606, L"Could not access network location [2]."},
+        {1607, L"The following applications should be closed before continuing the install:"},
+        {1608, L"Could not find any previously installed compliant products on the machine for installing this product."},
+        {1609, L"An error occurred while applying security settings. [2] is not a valid user or group."},
+        {1702, L"Configuring [ProductName] cannot continue until you restart your system."},
+        {1703, L"You must restart your system for the configuration changes made to [ProductName] to take effect."},
+        {1706, L"An installation package for the product [ProductName] cannot be found."},
+        {1707, L"Installation completed successfully."},
+        {1708, L"Installation failed."},
+        {1709, L"Product: [ProductName] -- [2]"},
+        {1714, L"The older version of [ProductName] cannot be removed."},
+        {1715, L"Installed [ProductName]"},
+        {1716, L"Configured [ProductName]"},
+        {1717, L"Removed [ProductName]"},
+        {1724, L"Removal completed successfully."},
+        {1725, L"Removal failed."},
+        {1902, L"Scheduling reboot operation: Renaming file [2] to [3]. Must reboot to complete operation."},
+        {1903, L"Scheduling reboot operation: Deleting file [2]. Must reboot to complete operation."},
+        {1909, L"Could not create Shortcut [2]. Verify that the destination folder exists and that you can access it."},
+        {1910, L"Could not remove Shortcut [2]. Verify that the shortcut file exists and that you can access it."},
+        {1925, L"You do not have sufficient privileges to complete this installation for all users of the machine."},
+    };
+    for (auto const& e : kErrors) {
+        if (!AddError(db, e.code, e.message)) return false;
+    }
+    return true;
+}
+
+uint64_t ReadFileSizeOnDisk(std::wstring const& path, uint64_t fallback) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return fallback;
+    return (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | static_cast<uint64_t>(data.nFileSizeLow);
+}
+
+std::wstring ReadPeFileVersion(std::wstring const& path) {
+    DWORD handle = 0;
+    DWORD size = GetFileVersionInfoSizeW(path.c_str(), &handle);
+    if (size == 0) return {};
+    std::vector<BYTE> buf(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, buf.data())) return {};
+    VS_FIXEDFILEINFO* info = nullptr;
+    UINT len = 0;
+    if (!VerQueryValueW(buf.data(), L"\\", reinterpret_cast<LPVOID*>(&info), &len) || !info ||
+        len < sizeof(VS_FIXEDFILEINFO))
+        return {};
+    wchar_t ver[64];
+    std::swprintf(
+        ver, std::size(ver), L"%u.%u.%u.%u",
+        static_cast<unsigned>(HIWORD(info->dwFileVersionMS)),
+        static_cast<unsigned>(LOWORD(info->dwFileVersionMS)),
+        static_cast<unsigned>(HIWORD(info->dwFileVersionLS)),
+        static_cast<unsigned>(LOWORD(info->dwFileVersionLS)));
+    return ver;
+}
+
+bool AddFileHash(MSIHANDLE db, wchar_t const* file_id, std::wstring const& path) {
+    MSIFILEHASHINFO hash{};
+    hash.dwFileHashInfoSize = sizeof(hash);
+    if (MsiGetFileHashW(path.c_str(), 0, &hash) != ERROR_SUCCESS) return true;
+    MSIHANDLE rec = MsiCreateRecord(6);
+    MsiRecordSetStringW(rec, 1, file_id);
+    MsiRecordSetInteger(rec, 2, 0);
+    MsiRecordSetInteger(rec, 3, static_cast<int>(hash.dwData[0]));
+    MsiRecordSetInteger(rec, 4, static_cast<int>(hash.dwData[1]));
+    MsiRecordSetInteger(rec, 5, static_cast<int>(hash.dwData[2]));
+    MsiRecordSetInteger(rec, 6, static_cast<int>(hash.dwData[3]));
+    bool ok = InsertRow(
+        db,
+        L"INSERT INTO `MsiFileHash` (`File_`, `Options`, `HashPart1`, `HashPart2`, `HashPart3`, `HashPart4`) VALUES (?, ?, ?, ?, ?, ?)",
         rec);
     MsiCloseHandle(rec);
     return ok;
@@ -172,13 +348,17 @@ bool WriteSummaryInfo(MSIHANDLE db) {
 }  // namespace
 
 int wmain(int count, wchar_t** arguments) {
-    if (count != 4) {
-        std::fwprintf(stderr, L"usage: msi_pack <output.msi> <app.cab> <app.ico>\n");
+    if (count != 5) {
+        std::fwprintf(stderr, L"usage: msi_pack <output.msi> <app.cab> <app.ico> <staged_dir>\n");
         return 2;
     }
     wchar_t const* msi_path = arguments[1];
     wchar_t const* cab_path = arguments[2];
     wchar_t const* icon_path = arguments[3];
+    std::wstring staged_dir(arguments[4]);
+    while (!staged_dir.empty() && (staged_dir.back() == L'\\' || staged_dir.back() == L'/')) {
+        staged_dir.pop_back();
+    }
 
     DeleteFileW(msi_path);
     MSIHANDLE db = 0;
@@ -196,11 +376,14 @@ int wmain(int count, wchar_t** arguments) {
         L"CREATE TABLE `Component` (`Component` CHAR(72) NOT NULL, `ComponentId` CHAR(38), `Directory_` CHAR(72) NOT NULL, `Attributes` SHORT NOT NULL, `Condition` CHAR(255), `KeyPath` CHAR(72) PRIMARY KEY `Component`)",
         L"CREATE TABLE `FeatureComponents` (`Feature_` CHAR(38) NOT NULL, `Component_` CHAR(72) NOT NULL PRIMARY KEY `Feature_`, `Component_`)",
         L"CREATE TABLE `File` (`File` CHAR(72) NOT NULL, `Component_` CHAR(72) NOT NULL, `FileName` CHAR(255) NOT NULL LOCALIZABLE, `FileSize` LONG NOT NULL, `Version` CHAR(72), `Language` CHAR(20), `Attributes` SHORT, `Sequence` LONG NOT NULL PRIMARY KEY `File`)",
+        L"CREATE TABLE `MsiFileHash` (`File_` CHAR(72) NOT NULL, `Options` SHORT NOT NULL, `HashPart1` LONG NOT NULL, `HashPart2` LONG NOT NULL, `HashPart3` LONG NOT NULL, `HashPart4` LONG NOT NULL PRIMARY KEY `File_`)",
         L"CREATE TABLE `Media` (`DiskId` SHORT NOT NULL, `LastSequence` LONG NOT NULL, `DiskPrompt` CHAR(64) LOCALIZABLE, `Cabinet` CHAR(255), `VolumeLabel` CHAR(32), `Source` CHAR(72) PRIMARY KEY `DiskId`)",
         L"CREATE TABLE `RemoveFile` (`FileKey` CHAR(72) NOT NULL, `Component_` CHAR(72) NOT NULL, `FileName` CHAR(255) LOCALIZABLE, `DirProperty` CHAR(72) NOT NULL, `InstallMode` SHORT NOT NULL PRIMARY KEY `FileKey`)",
         L"CREATE TABLE `Shortcut` (`Shortcut` CHAR(72) NOT NULL, `Directory_` CHAR(72) NOT NULL, `Name` CHAR(128) NOT NULL LOCALIZABLE, `Component_` CHAR(72) NOT NULL, `Target` CHAR(255) NOT NULL, `Arguments` CHAR(255), `Description` CHAR(255) LOCALIZABLE, `Hotkey` SHORT, `Icon_` CHAR(72), `IconIndex` SHORT, `ShowCmd` SHORT, `WkDir` CHAR(72) PRIMARY KEY `Shortcut`)",
         L"CREATE TABLE `Icon` (`Name` CHAR(72) NOT NULL, `Data` OBJECT NOT NULL PRIMARY KEY `Name`)",
         L"CREATE TABLE `Registry` (`Registry` CHAR(72) NOT NULL, `Root` SHORT NOT NULL, `Key` CHAR(255) NOT NULL LOCALIZABLE, `Name` CHAR(255) LOCALIZABLE, `Value` LONGCHAR LOCALIZABLE, `Component_` CHAR(72) NOT NULL PRIMARY KEY `Registry`)",
+        L"CREATE TABLE `RemoveRegistry` (`RemoveRegistry` CHAR(72) NOT NULL, `Root` SHORT NOT NULL, `Key` CHAR(255) NOT NULL LOCALIZABLE, `Name` CHAR(255) LOCALIZABLE, `Component_` CHAR(72) NOT NULL PRIMARY KEY `RemoveRegistry`)",
+        L"CREATE TABLE `Error` (`Error` SHORT NOT NULL, `Message` LONGCHAR LOCALIZABLE PRIMARY KEY `Error`)",
         L"CREATE TABLE `CustomAction` (`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255) PRIMARY KEY `Action`)",
         L"CREATE TABLE `Upgrade` (`UpgradeCode` CHAR(38) NOT NULL, `VersionMin` CHAR(20), `VersionMax` CHAR(20), `Language` CHAR(255), `Attributes` LONG NOT NULL, `Remove` CHAR(255), `ActionProperty` CHAR(72) NOT NULL PRIMARY KEY `UpgradeCode`, `VersionMin`, `VersionMax`, `Language`, `Attributes`)",
         L"CREATE TABLE `InstallExecuteSequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)",
@@ -213,15 +396,18 @@ int wmain(int count, wchar_t** arguments) {
         }
     }
 
-    // 2. Properties (per-user without elevation; native Restart Manager enabled).
+    // 2. Properties (pure per-user without elevation; native Basic UI via LIMITUI;
+    // fast install skips the ~40s System Restore point while keeping rollback).
     bool ok = true;
+    ok = ok && PopulateErrorTable(db);
     ok = ok && AddProperty(db, L"ProductCode", kProductCode);
     ok = ok && AddProperty(db, L"ProductLanguage", L"1033");
     ok = ok && AddProperty(db, L"ProductName", kDisplayName);
     ok = ok && AddProperty(db, L"ProductVersion", kMsiVersion);
     ok = ok && AddProperty(db, L"Manufacturer", kPublisher);
     ok = ok && AddProperty(db, L"UpgradeCode", kUpgradeCode);
-    ok = ok && AddProperty(db, L"MSIINSTALLPERUSER", L"1");
+    ok = ok && AddProperty(db, L"LIMITUI", L"1");
+    ok = ok && AddProperty(db, L"MSIFASTINSTALL", L"1");
     ok = ok && AddProperty(db, L"ARPPRODUCTICON", L"AppIcon.ico");
     ok = ok && AddProperty(db, L"ARPNOMODIFY", L"1");
     ok = ok && AddProperty(db, L"ARPNOREPAIR", L"1");
@@ -267,14 +453,26 @@ int wmain(int count, wchar_t** arguments) {
         }
     }
 
-    // 6. Files and Media.
+    // 6. Files, PE versions / file hashes, legacy single-exe cleanup, and Media.
+    // Remove legacy single-exe uninstaller and its Settings > Apps entry on
+    // install so upgrading from an older setup.exe leaves one clean MSI entry.
+    ok = ok && AddRemoveFile(db, L"RmLegacyUninstaller", L"Comp_Root", L"UNINST~1.EXE|uninstall.exe", L"INSTALLDIR", 3);
+    ok = ok && AddRemoveRegistry(db, L"RmLegacyUninstall", 1, kLegacyUninstallKey, L"-", L"Comp_Root");
+
     for (size_t i = 0; i < kMsiFileCount; ++i) {
         auto const& f = kMsiFiles[i];
+        std::wstring full_path = staged_dir + L"\\" + f.rel_path;
+        uint64_t disk_size = ReadFileSizeOnDisk(full_path, f.size);
+        std::wstring version = ReadPeFileVersion(full_path);
+
         MSIHANDLE rec = MsiCreateRecord(8);
         MsiRecordSetStringW(rec, 1, f.id);
         MsiRecordSetStringW(rec, 2, f.component);
         MsiRecordSetStringW(rec, 3, f.msi_name);
-        MsiRecordSetInteger(rec, 4, static_cast<int>(f.size));
+        MsiRecordSetInteger(rec, 4, static_cast<int>(disk_size));
+        if (!version.empty()) {
+            MsiRecordSetStringW(rec, 5, version.c_str());
+        }
         // 512 (Vital) | 16384 (Compressed inside CAB)
         MsiRecordSetInteger(rec, 7, 16896);
         MsiRecordSetInteger(rec, 8, static_cast<int>(i + 1));
@@ -283,6 +481,9 @@ int wmain(int count, wchar_t** arguments) {
             L"INSERT INTO `File` (`File`, `Component_`, `FileName`, `FileSize`, `Version`, `Language`, `Attributes`, `Sequence`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             rec);
         MsiCloseHandle(rec);
+        if (version.empty()) {
+            ok = ok && AddFileHash(db, f.id, full_path);
+        }
     }
     {
         MSIHANDLE rec = MsiCreateRecord(6);
@@ -325,8 +526,9 @@ int wmain(int count, wchar_t** arguments) {
     }
 
     // 8. Additional registry values (InstallLocation, file associations, context menus).
-    // Keep the MSI strictly declarative (no native CustomAction DLLs or RemoveRegistry
-    // rows that would wipe user-enabled Run keys on upgrade).
+    // Keep the MSI strictly declarative (no native CustomAction DLLs; RemoveRegistry
+    // above only clears the legacy single-exe Uninstall key and never touches
+    // user-enabled login/autostart Run keys).
     for (size_t i = 0; i < kMsiRegCount; ++i) {
         auto const& r = kMsiRegs[i];
         ok = ok && AddRegistry(db, r.id, 1, r.key, r.name, r.value, r.component);

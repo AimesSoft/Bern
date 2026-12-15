@@ -848,6 +848,7 @@ impl Target for WinUi3Windows {
                         "package.bat",
                         installer::msi_package_script(
                             &programs,
+                            &staged,
                             &artifact,
                             &output.join("app/app.ico"),
                         ),
