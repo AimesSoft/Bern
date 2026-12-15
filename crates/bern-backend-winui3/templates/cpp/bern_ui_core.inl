@@ -221,6 +221,10 @@ struct Ctx {
     /// `Tabs`) or a detached overlay (`Modal` / `BottomSheet` / popover),
     /// where nested `Stack` layers must not take over the window title bar.
     bool inShell = false;
+    /// Whether this content sits inside an active window-level `under_bars`
+    /// or covering layer, where nested `Stack` containers must not push
+    /// children back down below the title bar.
+    bool inUnderBars = false;
     /// Whether an enclosing `Tooltip` owns the hover tip for controls here.
     bool hasTooltip = false;
     std::optional<Field> nav;

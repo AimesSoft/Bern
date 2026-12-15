@@ -5534,23 +5534,25 @@ struct LayersProps {
     bool covers = false;
 };
 
-/// Whether `element`, through the wrappers, holders and one-child
-/// containers around it (an `Adaptive`'s layout holds its content so), is
-/// a stack under the bars.
-inline bool UnderBars(xaml::UIElement element) {
-    for (int depth = 0; element && depth < 8; ++depth) {
-        element = Unwrapped(element);
-        auto framework = element.try_as<xaml::FrameworkElement>();
-        if (!framework) return false;
-        if (framework.Resources().HasKey(winrt::box_value(L"bern.underBars"))) return true;
-        if (auto holder = element.try_as<controls::ContentControl>()) {
-            element = holder.Content().try_as<xaml::UIElement>();
-        } else if (auto border = element.try_as<controls::Border>()) {
-            element = border.Child();
-        } else if (auto panel = element.try_as<controls::Panel>(); panel && panel.Children().Size() == 1) {
-            element = panel.Children().GetAt(0);
-        } else {
-            return false;
+/// Whether `element`, through enclosing wrappers and containers (such as
+/// `Hero`, `Decorate`, `Adaptive`, `Conditional`, or nested `Layers`), is
+/// itself or currently hosts an active window-level `under_bars` layer.
+inline bool UnderBars(xaml::UIElement element, int depth = 0) {
+    if (!element || depth >= 16) return false;
+    element = Unwrapped(element);
+    auto framework = element.try_as<xaml::FrameworkElement>();
+    if (!framework || framework.Visibility() == xaml::Visibility::Collapsed) return false;
+    if (framework.Resources().HasKey(winrt::box_value(L"bern.underBars"))) return true;
+    if (element.try_as<controls::NavigationView>() || element.try_as<controls::ScrollViewer>()) return false;
+    if (auto holder = element.try_as<controls::ContentControl>()) {
+        return UnderBars(holder.Content().try_as<xaml::UIElement>(), depth + 1);
+    }
+    if (auto border = element.try_as<controls::Border>()) {
+        return UnderBars(border.Child(), depth + 1);
+    }
+    if (auto panel = element.try_as<controls::Panel>()) {
+        for (auto const& child : panel.Children()) {
+            if (UnderBars(child, depth + 1)) return true;
         }
     }
     return false;
@@ -5605,20 +5607,29 @@ inline bool HasAncestorBarOffset(xaml::DependencyObject element, IInspectable co
 /// the title bar, the other layers of a stack written in the window stay
 /// below it, as they do on the other targets: each is moved down by the
 /// title bar's height, and back when no such layer is shown.
-inline void KeepBelowBars(controls::Grid const& layers, Win& win) {
+inline void KeepBelowBars(controls::Grid const& layers, Win& win, bool isWindowRoot = true) {
     Win* raw = &win;
     auto added = winrt::box_value(L"bern.barTop");
-    auto apply = [weak = winrt::make_weak(layers), raw, added] {
+    auto apply = [weak = winrt::make_weak(layers), raw, added, isWindowRoot] {
         auto grid = weak.get();
         if (!grid) return;
         double top = HasAncestorBarOffset(grid, added) ? 0.0 : TitleBarHeight(*raw);
+        bool splitHere = isWindowRoot;
+        if (!splitHere && top > 0.0) {
+            for (auto const& child : grid.Children()) {
+                if (UnderBars(child)) {
+                    splitHere = true;
+                    break;
+                }
+            }
+        }
         for (auto const& child : grid.Children()) {
             auto framework = child.try_as<xaml::FrameworkElement>();
             if (!framework) continue;
-            bool under = UnderBars(child);
+            bool under = (top > 0.0 && splitHere) && UnderBars(child);
             // A layer found to be under the bars only once its content was
             // built gives back what it was moved down.
-            double wanted = under ? 0.0 : top;
+            double wanted = (top > 0.0 && splitHere && !under) ? top : 0.0;
             auto resources = framework.Resources();
             double before = resources.HasKey(added) ? winrt::unbox_value<double>(resources.Lookup(added)) : 0.0;
             if (before == wanted) continue;
@@ -5712,6 +5723,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
         layers.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     }
     auto childCtx = ctx;
+    if ((windowUnderBars || covers) && ctx.win) childCtx.inUnderBars = true;
     if (overlayPage) childCtx.page = overlayPage;
     if (auto style = props.style) {
         if (style->base.foreground) childCtx.foreground = std::make_shared<Paint>(*style->base.foreground);
@@ -5723,12 +5735,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
     }
     children(Parent::Aligned(layers, h, v), childCtx);
     if (!windowUnderBars && !ctx.inShell && ctx.win) {
-        bool hasUnder = false, hasRegular = false;
-        for (auto const& child : layers.Children()) {
-            if (UnderBars(child)) hasUnder = true;
-            else hasRegular = true;
-        }
-        if (p.window || (hasUnder && hasRegular)) KeepBelowBars(layers, *ctx.win);
+        if (!ctx.inUnderBars) KeepBelowBars(layers, *ctx.win, p.window);
     }
     if (overlayPage && ctx.win) {
         auto bar = Header(overlayPage, nullptr, false);
