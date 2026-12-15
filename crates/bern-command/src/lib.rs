@@ -789,8 +789,15 @@ impl<E: EngineProtocol> Worker<E> {
         let revision = if *poisoned {
             shared.state.lock().expect("state lock").0
         } else if job_trace.is_some() {
-            let _ = engine.invoked_fields();
-            publish_traced(shared, &*engine)
+            if published {
+                let started = trace::now_ns();
+                match engine.invoked_fields() {
+                    Some(fields) => publish_fields_traced(shared, started, fields),
+                    None => publish_traced(shared, &*engine),
+                }
+            } else {
+                publish_traced(shared, &*engine)
+            }
         } else if published && let Some(fields) = engine.invoked_fields() {
             publish_fields(shared, fields)
         } else {
@@ -812,21 +819,59 @@ fn publish(shared: &Shared, next: Vec<Value>) -> u64 {
 
 /// Publish these fields, the others staying as they are.
 fn publish_fields(shared: &Shared, fields: Vec<(usize, Value)>) -> u64 {
+    if fields.is_empty() {
+        return shared.state.lock().expect("state lock").0;
+    }
+    publish_fields_with(shared, fields, |_, previous, value| previous != Some(value)).0
+}
+
+/// `publish_fields` for a traced job: only compares and publishes the fields
+/// returned by `invoked_fields()`. An empty slice returns early with zero
+/// allocations and zero field comparisons.
+fn publish_fields_traced(shared: &Shared, started: u64, fields: Vec<(usize, Value)>) -> u64 {
+    if fields.is_empty() {
+        let revision = shared.state.lock().expect("state lock").0;
+        trace::job_record(trace::kind::PUBLISH, started, 0, 0, 0, 0);
+        return revision;
+    }
+    trace::job_record(trace::kind::SNAPSHOT, started, 0, 0, 0, 0);
+    let (revision, changed) = publish_fields_with(shared, fields, |index, previous, value| {
+        let compared = trace::now_ns();
+        let differs = previous != Some(value);
+        trace::job_record(
+            trace::kind::COMPARE_FIELD,
+            compared,
+            index as u32,
+            differs as u64,
+            0,
+            0,
+        );
+        differs
+    });
+    let created = if changed { revision } else { 0 };
+    trace::job_record(trace::kind::PUBLISH, started, 0, created, 0, 0);
+    revision
+}
+
+/// Publish a subset of fields: the revision afterwards, and whether it is new.
+fn publish_fields_with(
+    shared: &Shared,
+    fields: Vec<(usize, Value)>,
+    mut differs: impl FnMut(usize, Option<&Value>, &Value) -> bool,
+) -> (u64, bool) {
     let update = {
         let mut state = shared.state.lock().expect("state lock");
         let mut changes = Vec::new();
         for (index, value) in fields {
-            if state
-                .1
-                .get(index)
-                .is_some_and(|previous| *previous != value)
+            if let Some(previous) = state.1.get(index)
+                && differs(index, Some(previous), &value)
             {
                 state.1[index] = value.clone();
                 changes.push((index, value));
             }
         }
         if changes.is_empty() {
-            return state.0;
+            return (state.0, false);
         }
         state.0 += 1;
         StateUpdate {
@@ -835,7 +880,7 @@ fn publish_fields(shared: &Shared, fields: Vec<(usize, Value)>) -> u64 {
         }
     };
     tell(shared, &update);
-    update.revision
+    (update.revision, true)
 }
 
 /// `publish` for a traced job: the snapshot, each field's comparison and

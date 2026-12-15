@@ -3316,11 +3316,14 @@ inline void ApplyMenuItemsLanguage(winrt::Windows::Foundation::Collections::IVec
 /// bar), as a context menu there is: that appearance's text and, where the
 /// system has it, its frosted glass. Without an appearance of its own the
 /// menu keeps the window's.
-inline void ThemeMenu(controls::MenuFlyout const& flyout, std::string const& appearance) {
-    ApplyMenuItemsLanguage(flyout.Items(), Wide(bern::Text::PeekLanguage()));
-    flyout.Opening([weak = winrt::make_weak(flyout)](auto&&, auto&&) {
-        if (auto menu = weak.get()) ApplyMenuItemsLanguage(menu.Items(), Wide(bern::Text::PeekLanguage()));
-    });
+inline void ThemeMenu(controls::MenuFlyout const& flyout, std::string const& appearance, bool registerLanguageOpening = true) {
+    if (!flyout) return;
+    if (registerLanguageOpening) {
+        ApplyMenuItemsLanguage(flyout.Items(), Wide(bern::Text::PeekLanguage()));
+        flyout.Opening([weak = winrt::make_weak(flyout)](auto&&, auto&&) {
+            if (auto menu = weak.get()) ApplyMenuItemsLanguage(menu.Items(), Wide(bern::Text::PeekLanguage()));
+        });
+    }
     if (appearance.empty()) return;
 #if BERN_WINUI
     bool dark = appearance == "dark";
@@ -5755,31 +5758,53 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
         layers.VerticalAlignment(xaml::VerticalAlignment::Stretch);
         Win* win = ctx.win;
         layers.Resources().Insert(winrt::box_value(L"bern.underBars"), winrt::box_value(true));
-        win->underBars.Set(win->underBars.Peek() + 1);
-        Reactive::OnCleanup([win] { win->underBars.Set(win->underBars.Peek() - 1); });
         static uint64_t serial = 0;
         uint64_t token = ++serial;
-        if (!covers && !ctx.appearance.empty()) {
-            win->barAppearances.emplace_back(token, ctx.appearance);
-            win->barLook.Set(win->barLook.Peek() + 1);
-            Reactive::OnCleanup([win, token] {
-                std::erase_if(win->barAppearances, [token](auto const& layer) { return layer.first == token; });
+        bool pushedBarAppearance = false;
+        uint64_t chromeStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
+        Reactive::Batch([&] {
+            win->underBars.Set(win->underBars.Peek() + 1);
+            if (!covers && !ctx.appearance.empty()) {
+                pushedBarAppearance = true;
+                win->barAppearances.emplace_back(token, ctx.appearance);
                 win->barLook.Set(win->barLook.Peek() + 1);
-            });
+            }
+            if (covers) {
+                win->coverings.push_back(Win::CoveringLayer{token, ctx.appearance, winrt::make_weak(xaml::UIElement(layers))});
+                win->covering.Set(win->covering.Peek() + 1);
+            }
+        });
+        if (chromeStart != 0) {
+            uint64_t chromeEnd = bern::Trace::Now();
+            if (chromeEnd > chromeStart + 200) bern::Trace::UiSpan("ui.layers.chrome.mount", chromeStart, chromeEnd, covers ? 1 : 0);
         }
         if (covers) {
-            win->coverings.push_back(Win::CoveringLayer{token, ctx.appearance, winrt::make_weak(xaml::UIElement(layers))});
-            win->covering.Set(win->covering.Peek() + 1);
             overlayPage = std::make_shared<Page>();
             overlayPage->win = win;
             overlayPage->inTitleBar = true;
             overlayPage->tools.Spacing(0);
             overlayPage->leadingTools.Spacing(0);
-            Reactive::OnCleanup([win, token] {
-                std::erase_if(win->coverings, [token](auto const& page) { return page.token == token; });
-                win->covering.Set(win->covering.Peek() - 1);
-            });
         }
+        std::weak_ptr<bool> alive = win->life;
+        Reactive::OnCleanup([win, alive, token, pushedBarAppearance, covers] {
+            if (alive.expired() || win->closed) return;
+            uint64_t unmountStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
+            Reactive::Batch([&] {
+                if (covers) {
+                    std::erase_if(win->coverings, [token](auto const& page) { return page.token == token; });
+                    win->covering.Set(win->covering.Peek() - 1);
+                }
+                if (pushedBarAppearance) {
+                    std::erase_if(win->barAppearances, [token](auto const& layer) { return layer.first == token; });
+                    win->barLook.Set(win->barLook.Peek() + 1);
+                }
+                win->underBars.Set(win->underBars.Peek() - 1);
+            });
+            if (unmountStart != 0) {
+                uint64_t unmountEnd = bern::Trace::Now();
+                if (unmountEnd > unmountStart + 200) bern::Trace::UiSpan("ui.layers.chrome.unmount", unmountStart, unmountEnd, covers ? 1 : 0);
+            }
+        });
     } else if (p.window && !props.width.Given() && !props.height.Given()) {
         // Written directly in a window, a stack without a size fills it and
         // places its smaller layers there by its alignment.
@@ -5990,9 +6015,19 @@ struct PictureProps {
     std::wstring cacheKey;
     /// Static blur radius (>= 4) baked into the decoded bitmap.
     double blur = 0.0;
+    /// Static high blur radius (>= 16) rendered on GPU: triggers Nyquist downsampling at decode time.
+    double blurDownsample = 0.0;
     /// Fade from 0 to 1 over 250ms when presented asynchronously.
     bool fadeIn = false;
 };
+
+inline bool HighBlurDownsample(PictureProps const& props) {
+    return props.blur >= 16.0 || props.blurDownsample >= 16.0;
+}
+
+inline double HighBlurTargetSide(double displaySide) {
+    return (std::clamp)(std::ceil(displaySide / 4.0), 96.0, 320.0);
+}
 
 inline std::shared_ptr<Scope> LaterScope();
 
@@ -6428,8 +6463,8 @@ inline bool IsAnimatedGif(std::vector<uint8_t> const& bytes) {
 /// Sharing a `SoftwareBitmapSource` across `controls::Image` instances on the
 /// UI thread avoids both CPU re-decoding and duplicate GPU texture uploads.
 namespace DecodedCache {
-inline constexpr size_t kMaxBytes = 24u << 20;
-inline constexpr size_t kMaxSingleEntryBytes = kMaxBytes / 2;
+inline constexpr size_t kMaxBytes = 4u << 20;
+inline constexpr size_t kMaxSingleEntryBytes = 3u << 20;
 
 struct Key {
     std::wstring source;
@@ -6488,7 +6523,9 @@ inline std::optional<Key> KeyFor(PictureProps const& props) {
     };
     std::string_view fit = shown.fit ? shown.fit : "contain";
     uint8_t fitCode = fit == "cover" ? 1 : fit == "fill" ? 2 : 0;
-    int32_t blurBucket = shown.blur >= 4.0 ? static_cast<int32_t>(std::lround(shown.blur * 2.0)) : 0;
+    int32_t blurBucket = shown.blur >= 4.0
+        ? static_cast<int32_t>(std::lround(shown.blur * 2.0))
+        : (shown.blurDownsample >= 16.0 ? -static_cast<int32_t>(std::lround(shown.blurDownsample * 2.0)) : 0);
     int32_t satBucket = shown.staticSaturation
         ? static_cast<int32_t>(std::lround((std::clamp)(*shown.staticSaturation, 0.0, 1.0) * 100.0))
         : 100;
@@ -6779,6 +6816,17 @@ inline winrt::Windows::Foundation::IAsyncOperation<winrt::Windows::Graphics::Ima
         auto size = ShownSize(shown, width, height);
         double scale = (std::max)(shown.scale, 1.0);
         double targetWidth = std::ceil(size.first * scale), targetHeight = std::ceil(size.second * scale);
+        if (HighBlurDownsample(shown)) {
+            double displayW = targetWidth >= 1.0 ? targetWidth : width;
+            double displayH = targetHeight >= 1.0 ? targetHeight : height;
+            double maxSide = (std::max)(displayW, displayH);
+            double nyquistSide = HighBlurTargetSide(maxSide);
+            if (maxSide > nyquistSide) {
+                double factor = nyquistSide / maxSide;
+                targetWidth = (std::max)(1.0, std::ceil(displayW * factor));
+                targetHeight = (std::max)(1.0, std::ceil(displayH * factor));
+            }
+        }
         if (targetWidth >= 1.0 && targetHeight >= 1.0 && (targetWidth < width || targetHeight < height)) {
             // The decoder scales before it turns the picture upright.
             double across = (std::min)(1.0, targetWidth / width);
@@ -6978,7 +7026,7 @@ inline winrt::fire_and_forget DecodeAnimatedWebp(winrt::weak_ref<controls::Grid>
     auto frame = weakFrame.get();
     if (!frame || (owner && owner->disposed)) co_return;
     if (!decoded->valid) {
-        if (props.fixed || props.decodeMax || props.saturation || props.staticSaturation || props.blur >= 4.0) {
+        if (props.fixed || props.decodeMax || props.saturation || props.staticSaturation || props.blur >= 4.0 || HighBlurDownsample(props)) {
             DecodePicture(std::move(weakFrame), std::move(bytes), std::move(name), std::move(props), std::move(shown), std::move(label), std::move(owner));
         } else {
             LoadPicture(std::move(weakFrame), std::move(bytes), std::move(name), std::move(props), std::move(label), std::move(owner));
@@ -7006,7 +7054,7 @@ inline void ShowSdr(controls::Grid const& frame, Ctx const& ctx, PictureProps co
         return;
     }
     bool const animatedGif = !props.saturation && !props.staticSaturation && props.blur < 4.0 && IsAnimatedGif(*bytes);
-    if (!animatedGif && (props.fixed || props.decodeMax || props.saturation || props.staticSaturation || props.blur >= 4.0)) {
+    if (!animatedGif && (props.fixed || props.decodeMax || props.saturation || props.staticSaturation || props.blur >= 4.0 || HighBlurDownsample(props))) {
         DecodePicture(winrt::make_weak(frame), std::move(bytes), props.source, props, DecodePropsFor(props), name, std::move(owner));
     } else {
         LoadPicture(winrt::make_weak(frame), std::move(bytes), props.source, props, name, std::move(owner));
@@ -7466,6 +7514,8 @@ struct ImageProps {
     Build placeholder = nullptr;
     /// Static blur radius (>= 4) baked into the decoded bitmap.
     double blur = 0.0;
+    /// Static high blur radius (>= 16) rendered on GPU: triggers Nyquist downsampling at decode time.
+    double blurDownsample = 0.0;
 };
 
 /// A frame as wide as its container and `aspect` as tall.
@@ -7731,7 +7781,7 @@ inline winrt::fire_and_forget ShowLater(winrt::weak_ref<controls::Grid> weak, Ct
         }
     }
     bool decodeHere = !animatedGif && !webp && (kind == 0 || picture.blur >= 4.0) && !bytes->empty()
-        && (picture.fixed || picture.decodeMax || picture.saturation || picture.staticSaturation || picture.blur >= 4.0);
+        && (picture.fixed || picture.decodeMax || picture.saturation || picture.staticSaturation || picture.blur >= 4.0 || HighBlurDownsample(picture));
     imaging::SoftwareBitmap pixels{nullptr};
     std::string decodeFailed;
     if (decodeHere) {
@@ -7842,6 +7892,7 @@ inline void Image(Parent const& p, Ctx const& ctx, ImageProps props, Build place
     picture.label = props.label;
     picture.fit = props.fit;
     picture.blur = props.blur;
+    picture.blurDownsample = props.blurDownsample;
     if (props.width.Given()) picture.width = Reactive::Untrack([&] { return props.width.Now(ctx); });
     if (props.height.Given()) picture.height = Reactive::Untrack([&] { return props.height.Now(ctx); });
     // A proportion of its own sets the side not given.
@@ -8528,23 +8579,86 @@ inline void MenuEntries(Ctx const& ctx, controls::MenuFlyout const& flyout, std:
     MenuItems(flyout, MenuPlan(ctx, items), hideDisabled);
 }
 
+/// Deferred materialization state for a `MenuFlyout`: items and their
+/// reactive bindings are built only in `Opening` and released after `Closed`,
+/// so rows and buttons with menus allocate zero XAML flyout items while idle.
+struct LazyMenuState {
+    std::vector<std::optional<MenuEntry>> plan;
+    bool hideDisabled = false;
+    std::string appearance;
+    std::unique_ptr<Scope> menuScope;
+    uint64_t generation = 0;
+    bool open = false;
+    bool themed = false;
+    bool disposed = false;
+
+    void Populate(controls::MenuFlyout const& flyout) {
+        if (disposed || !flyout) return;
+        ++generation;
+        open = true;
+        if (!themed) {
+            ThemeMenu(flyout, appearance, false);
+            themed = true;
+        }
+        Clear(flyout);
+        menuScope = std::make_unique<Scope>();
+        menuScope->Run([&] { MenuItems(flyout, plan, hideDisabled); });
+        ApplyMenuItemsLanguage(flyout.Items(), Wide(bern::Text::PeekLanguage()));
+    }
+
+    void Clear(controls::MenuFlyout const& flyout) {
+        if (menuScope) {
+            menuScope->Dispose();
+            menuScope.reset();
+        }
+        if (flyout) flyout.Items().Clear();
+    }
+};
+
+inline void AttachLazyMenu(controls::MenuFlyout const& flyout, std::shared_ptr<LazyMenuState> const& state,
+    std::shared_ptr<bool> const& openOut = nullptr) {
+    auto weakFlyout = winrt::make_weak(flyout);
+    flyout.Opening([state, weakFlyout](auto&&, auto&&) {
+        if (auto menu = weakFlyout.get()) state->Populate(menu);
+    });
+    if (openOut) {
+        flyout.Opened([openOut](auto&&, auto&&) { *openOut = true; });
+    }
+    flyout.Closed([state, weakFlyout, openOut](auto&&, auto&&) {
+        state->open = false;
+        if (openOut) *openOut = false;
+        uint64_t gen = state->generation;
+        // Release items after the closing animation and any item Click handler run.
+        Host::Post([state, weakFlyout, gen] {
+            if (!state->open && state->generation == gen) state->Clear(weakFlyout.get());
+        });
+    });
+}
+
 /// A context menu: Windows asks for it on a secondary click, on the menu
-/// key and on pressing and holding with touch or a pen. Its items are made
-/// the first time it is asked for, so a page of rows that each have a menu
-/// makes none until one opens; they are registered at once all the same.
+/// key (Shift+F10) and on pressing and holding with touch or a pen. Neither
+/// the `MenuFlyout` nor its items exist until asked for, and its items and
+/// reactive scopes are released once the menu closes.
 inline void ContextMenuOn(Ctx const& ctx, xaml::UIElement const& element, std::vector<std::optional<MenuItemDef>> const& items) {
-    auto plan = std::make_shared<std::vector<std::optional<MenuEntry>>>(MenuPlan(ctx, items));
-    // What the items follow ends with the element's scope, though they are
-    // made later.
-    auto scope = std::make_shared<Scope>();
-    Reactive::OnCleanup([scope] { scope->Dispose(); });
+    auto state = std::make_shared<LazyMenuState>();
+    state->plan = MenuPlan(ctx, items);
+    state->appearance = ctx.appearance;
     auto flyout = std::make_shared<controls::MenuFlyout>(nullptr);
-    element.ContextRequested([plan, scope, flyout, appearance = ctx.appearance](xaml::UIElement const& sender, xaml::Input::ContextRequestedEventArgs const& args) {
-        if (scope->disposed) return;
+    Reactive::OnCleanup([state, flyout] {
+        state->disposed = true;
+        if (*flyout) {
+            flyout->Hide();
+            state->Clear(*flyout);
+            *flyout = nullptr;
+        }
+    });
+    element.ContextRequested([state, flyout](xaml::UIElement const& sender, xaml::Input::ContextRequestedEventArgs const& args) {
+        if (state->disposed) return;
         if (!*flyout) {
             *flyout = controls::MenuFlyout();
-            ThemeMenu(*flyout, appearance);
-            scope->Run([&] { MenuItems(*flyout, *plan); });
+            ThemeMenu(*flyout, state->appearance, false);
+            state->themed = true;
+            AttachLazyMenu(*flyout, state);
         }
         controls::Primitives::FlyoutShowOptions options;
         winrt::Windows::Foundation::Point point{};
@@ -8673,14 +8787,22 @@ inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& lab
         button = drop;
     }
     BindName(button, text);
+    auto state = std::make_shared<LazyMenuState>();
+    state->plan = MenuPlan(ctx, items);
+    state->hideDisabled = look.hideDisabled;
+    state->appearance = ctx.appearance;
     controls::MenuFlyout flyout;
-    MenuEntries(ctx, flyout, items, look.hideDisabled);
-    ThemeMenu(flyout, ctx.appearance);
     PlaceFlyout(flyout, look.placement);
+    ThemeMenu(flyout, ctx.appearance, false);
+    state->themed = true;
     button.Flyout(flyout);
     auto open = std::make_shared<bool>(false);
-    flyout.Opened([open](auto&&, auto&&) { *open = true; });
-    flyout.Closed([open](auto&&, auto&&) { *open = false; });
+    AttachLazyMenu(flyout, state, open);
+    Reactive::OnCleanup([state, flyout] {
+        state->disposed = true;
+        flyout.Hide();
+        state->Clear(flyout);
+    });
     Controls::Register(ctx, id, "menu", text, nullptr,
         Actions{.activate = [weak = winrt::make_weak(button)] {
                     if (auto button = weak.get()) button.Flyout().ShowAt(button);
@@ -8717,8 +8839,8 @@ inline BernYMD NormalizeYMD(BernYMD v) {
 }
 
 inline BernYMD YMDFromValue(Value const& v) {
-    if (v.kind == Value::Kind::Record && v.items && v.items->size() >= 3) {
-        return NormalizeYMD(BernYMD{(*v.items)[0].i, (*v.items)[1].i, (*v.items)[2].i});
+    if (v.kind == Value::Kind::Record && v.Items().size() >= 3) {
+        return NormalizeYMD(BernYMD{v.Items()[0].i, v.Items()[1].i, v.Items()[2].i});
     }
     return BernYMD{2026, 1, 1};
 }

@@ -186,7 +186,9 @@ impl Composite {
             .filter(|module| allowed(module))
             .filter_map(|module| {
                 let engine = Arc::clone(module.engine.as_ref()?);
-                let read: outbox::Reader = Rc::new(move || lock(&engine).snapshot());
+                let read: outbox::Reader = Rc::new(move || {
+                    crate::trace::suppress_snapshot_fields(|| lock(&engine).snapshot())
+                });
                 Some((module.id.clone(), read))
             })
             .collect()
@@ -444,18 +446,32 @@ impl EngineProtocol for Composite {
         let mut fields = Vec::new();
         for part in touched {
             if part == 0 {
-                fields.extend(self.shell.snapshot().into_iter().enumerate());
+                match self.shell.invoked_fields() {
+                    Some(invoked) => fields.extend(invoked),
+                    None => fields.extend(self.shell.snapshot().into_iter().enumerate()),
+                }
             } else if let Some(module) = self.modules.get(part - 1) {
                 let offset = self.state_offsets[part];
                 match &module.engine {
                     Some(engine) => {
-                        fields.extend(
-                            lock(engine)
-                                .snapshot()
-                                .into_iter()
-                                .enumerate()
-                                .map(|(f, v)| (offset + f, v)),
-                        );
+                        let mut engine = lock(engine);
+                        crate::trace::with_snapshot_offset(offset, || {
+                            match engine.invoked_fields() {
+                                Some(invoked) => {
+                                    fields
+                                        .extend(invoked.into_iter().map(|(f, v)| (offset + f, v)));
+                                }
+                                None => {
+                                    fields.extend(
+                                        engine
+                                            .snapshot()
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(|(f, v)| (offset + f, v)),
+                                    );
+                                }
+                            }
+                        });
                     }
                     None => {
                         fields.extend(
@@ -511,7 +527,7 @@ impl EngineProtocol for Composite {
             };
             let offset = self.state_offsets[index + 1];
             let mut engine = lock(engine);
-            match engine.woken_fields() {
+            crate::trace::with_snapshot_offset(offset, || match engine.woken_fields() {
                 Some(woken) => {
                     fields.extend(woken.into_iter().map(|(f, v)| (offset + f, v)));
                 }
@@ -525,7 +541,7 @@ impl EngineProtocol for Composite {
                             .map(|(f, v)| (offset + f, v)),
                     );
                 }
-            }
+            });
         }
         Some(fields)
     }
@@ -550,15 +566,15 @@ impl EngineProtocol for Composite {
 
     fn snapshot(&self) -> Vec<Value> {
         let mut state = self.shell.snapshot();
-        for module in &self.modules {
+        for (index, module) in self.modules.iter().enumerate() {
+            let offset = self.state_offsets[index + 1];
             let values = match &module.engine {
-                Some(engine) => lock(engine).snapshot(),
+                Some(engine) => {
+                    crate::trace::with_snapshot_offset(offset, || lock(engine).snapshot())
+                }
                 None => module.idle.clone(),
             };
-            for value in values {
-                let field = state.len();
-                state.push(crate::trace::snapshot_field(field, || value));
-            }
+            state.extend(values);
         }
         if self.switch.is_some() {
             for module in &self.modules {

@@ -68,9 +68,9 @@ using Bytes = winrt::Windows::Storage::Streams::IBuffer;
 
 inline constexpr double kWaits[] = {BERN_PICTURE_WAITS};
 inline constexpr std::chrono::seconds kSilence{BERN_PICTURE_SILENCE};
-inline constexpr size_t kMaxConcurrentRequests = 8;
+inline constexpr size_t kMaxConcurrentRequests = 4;
 inline constexpr size_t kSilentRotateThreshold = 3;
-inline constexpr size_t kMaxMemoryCacheBytes = 16u << 20;
+inline constexpr size_t kMaxMemoryCacheBytes = 2u << 20;
 inline constexpr size_t kMaxRefusedUrls = 512;
 inline constexpr size_t kMaxCacheFileBytes = 16u << 20;
 inline constexpr uint64_t kMaxDiskCacheBytes = 256ull << 20;
@@ -402,7 +402,7 @@ struct Shared {
     /// Who waits, for a change for the better.
     std::vector<std::weak_ptr<Waiter>> waiters;
     bool listening = false;
-    /// Concurrent HTTP request limit (max 8).
+    /// Concurrent HTTP request limit (max 4).
     size_t active_requests = 0;
     std::deque<std::shared_ptr<GateSignal>> gate_waiters;
     /// In-flight downloads shared by URL.
@@ -449,7 +449,7 @@ inline std::shared_ptr<std::vector<uint8_t>> MemoryFind(std::wstring const& key)
 }
 
 inline void MemoryKeep(std::wstring const& key, std::shared_ptr<std::vector<uint8_t>> const& bytes) {
-    if (key.empty() || !bytes || bytes->empty() || bytes->size() > kMaxCacheFileBytes) return;
+    if (key.empty() || !bytes || bytes->empty() || bytes->size() > kMaxMemoryCacheBytes) return;
     auto& cache = RecentBytes();
     std::lock_guard held(cache.lock);
     if (auto found = cache.index.find(key); found != cache.index.end()) {

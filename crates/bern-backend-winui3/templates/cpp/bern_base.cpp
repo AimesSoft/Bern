@@ -161,8 +161,8 @@ static void ReportCurrent(char const* where) {
 static Values const kNoValues;
 static std::string const kNoText;
 
-Values const& Value::Items() const { return items ? *items : kNoValues; }
-std::string const& Value::Str() const { return text ? *text : kNoText; }
+Values const& Value::Items() const { return (box && kind != Kind::Text) ? *static_cast<Values const*>(box.get()) : kNoValues; }
+std::string const& Value::Str() const { return (box && kind == Kind::Text) ? *static_cast<std::string const*>(box.get()) : kNoText; }
 
 bool Value::operator==(Value const& other) const {
     if (kind != other.kind) return false;
@@ -171,12 +171,12 @@ bool Value::operator==(Value const& other) const {
     case Kind::Bool: return b == other.b;
     case Kind::Int: return i == other.i;
     case Kind::Float: return f == other.f;
-    case Kind::Text: return text == other.text || Str() == other.Str();
+    case Kind::Text: return box == other.box || Str() == other.Str();
     case Kind::Enum:
         if (variant != other.variant) return false;
         [[fallthrough]];
     default:
-        return items == other.items || Items() == other.Items();
+        return box == other.box || Items() == other.Items();
     }
 }
 
@@ -1227,12 +1227,15 @@ static Bytes Copy(uint8_t const* bytes, size_t len) {
 }
 
 static void ReceiveState(Bytes const& bytes) {
+    uint64_t traceStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
+    uint32_t fieldCount = 0;
     try {
         Reader reader(bytes);
         auto next = reader.U64();
         if (next < revision) return;
         revision = next;
         auto count = reader.U32();
+        fieldCount = count;
         std::vector<std::pair<uint32_t, Value>> changes;
         for (uint32_t i = 0; i < count; ++i) {
             auto field = reader.U32();
@@ -1250,6 +1253,10 @@ static void ReceiveState(Bytes const& bytes) {
         ReportCurrent("engine state");
     }
     if (onChange) onChange();
+    if (traceStart != 0) {
+        uint64_t traceEnd = bern::Trace::Now();
+        if (traceEnd > traceStart + 500) bern::Trace::UiSpan("ui.receive_state", traceStart, traceEnd, fieldCount);
+    }
 }
 
 static void ReceiveReply(uint64_t token, Bytes const& bytes) {

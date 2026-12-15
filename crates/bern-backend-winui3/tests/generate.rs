@@ -7542,3 +7542,193 @@ fn kept_alive_pages_isolate_hidden_media_native_views_and_focus() {
         "bern_ui_motion.inl ApplyThemeBrushMap comment should match Default/Dark/Light behavior"
     );
 }
+
+#[test]
+fn winui3_240fps_lazy_menus_blur_slicing_hot_tab_and_memory_budgets() {
+    let base_h = include_str!("../templates/cpp/bern_base.h");
+    let pictures = include_str!("../templates/cpp/bern_pictures.h");
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    let structure = include_str!("../templates/cpp/bern_ui_structure.inl");
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+
+    // 1. Deferred MenuFlyout materialization (ContextMenuOn, Menu, Table) & lazy Popover styling.
+    for part in [
+        "struct LazyMenuState {",
+        "inline void AttachLazyMenu(",
+        "flyout.Opening([state, weakFlyout]",
+        "flyout.Closed([state, weakFlyout, openOut]",
+        "if (!state->open && state->generation == gen) state->Clear(weakFlyout.get());",
+        "AttachLazyMenu(*flyout, state);",
+        "AttachLazyMenu(flyout, state, open);",
+    ] {
+        assert!(
+            widgets.contains(part),
+            "bern_ui_widgets.inl missing `{part}`"
+        );
+    }
+    assert!(
+        structure.contains("AttachLazyMenu(flyout, state);"),
+        "bern_ui_structure.inl Table context menu must use AttachLazyMenu"
+    );
+    let popover_start = features
+        .find("inline std::shared_ptr<Popover> MakePopover(")
+        .expect("MakePopover");
+    let popover_end = features[popover_start..]
+        .find("struct PopoverButtonProps")
+        .map(|o| popover_start + o)
+        .expect("end of MakePopover");
+    let make_popover = &features[popover_start..popover_end];
+    assert!(
+        !make_popover.contains("\n    apply(true);\n"),
+        "MakePopover must not eagerly run apply(true) / XamlReader::Load on construction"
+    );
+    assert!(
+        make_popover.contains("if (popover->open) apply(true);"),
+        "MakePopover theme change should only rebuild style while open"
+    );
+
+    // 2. Shared CompositionEffectFactory + lazy/auto-detaching BlurLayer + Nyquist high-blur decode.
+    for part in [
+        "inline composition::CompositionEffectFactory SharedBlurEffectFactory(",
+        "void EnsureAttached()",
+        "void Detach()",
+        "void SetRadius(double radius)",
+        "if (radius > 0.01) {",
+        "SetElementChildVisual(target, nullptr);",
+        "if (radius > 0.01) layer->SetRadius(radius);",
+        "layer->SetRadius(now);",
+    ] {
+        assert!(motion.contains(part), "bern_ui_motion.inl missing `{part}`");
+    }
+    for part in [
+        "double blurDownsample = 0.0;",
+        "inline bool HighBlurDownsample(PictureProps const& props)",
+        "inline double HighBlurTargetSide(double displaySide)",
+        "(std::clamp)(std::ceil(displaySide / 4.0), 96.0, 320.0)",
+        "if (HighBlurDownsample(shown)) {",
+    ] {
+        assert!(
+            widgets.contains(part),
+            "bern_ui_widgets.inl missing `{part}`"
+        );
+    }
+
+    // Verify codegen emits `.blurDownsample` only for static high-blur Images not on static_preblur,
+    // never for dynamic blur expressions that could drop below 16.
+    let ui = r#"
+use bern::prelude::*;
+use inline_app_protocol::inline_app;
+
+#[session(id = "main")]
+pub struct Draft {
+    pub dynamic_blur: f64,
+}
+
+#[component]
+pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Blur" }, initial: open) {
+                Stack {
+                    Image(source: "images/poster.png", fit: cover, blur: 90, animate: smooth)
+                    Image(source: "images/poster.png", fit: cover, blur: draft.dynamic_blur, animate: smooth)
+                }
+            }
+        }
+    }
+}
+"#;
+    let (problems, files) = generate_inline(
+        "blur-downsample-codegen",
+        ui,
+        "[resources]\npaths = [\"images/poster.png\"]\n",
+        &[("images/poster.png", "")],
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    let generated = generated_text(&files, "app/app_ui.inl");
+    assert_eq!(
+        generated.matches(".blurDownsample = 90.0").count(),
+        1,
+        "only static animated high-blur Image should emit .blurDownsample:\n{generated}"
+    );
+
+    // 3. Frame-budgeted LazyGridPanel build/teardown slicing, tighter buffer, hidden-page trim.
+    let core_inl = include_str!("../templates/cpp/bern_ui_core.inl");
+    for part in [
+        "namespace FrameQueue {",
+        "namespace DeferredDispose {",
+        "inline constexpr double kBudgetMs = 1.2;",
+        "inline void FlushAll()",
+    ] {
+        assert!(core_inl.contains(part), "bern_ui_core.inl missing `{part}`");
+    }
+    for part in [
+        "static constexpr double kBuildBudgetMs = 1.5;",
+        "size_t first = (std::min)(rows, (10 + columns - 1) / columns);",
+        "top - sight->Height * 0.25f",
+        "top + sight->Height * 1.25f",
+        "std::pair<size_t, size_t> VisibleRange() const",
+        "void TrimOffscreen()",
+        "(bern::QpcMillis() - startMs) >= kBuildBudgetMs",
+        "if (sliced) Later();",
+        "DeferredDispose::Enqueue(std::move(item->owner), std::move(item->host));",
+        "grid->Update(false, &key);",
+    ] {
+        assert!(
+            features.contains(part),
+            "bern_ui_features.inl missing `{part}`"
+        );
+    }
+
+    // 4. Hot tab switch < 1 ms: Reactive::Batch in KeepAlivePages & Win::Write,
+    // incremental SidebarRegistry selection updates, coalesced TitleBar IPCs,
+    // compact 32-byte bern::Value, Glow cleanup, and bern-trace instrumentation.
+    for part in [
+        "uint64_t bern_trace_now();",
+        "uint32_t bern_trace_mask();",
+        "void bern_trace_ui(",
+        "inline double QpcMillis()",
+        "namespace Trace {",
+        "std::shared_ptr<void const> box;",
+    ] {
+        assert!(base_h.contains(part), "bern_base.h missing `{part}`");
+    }
+    for part in [
+        "bool const traced = bern::Trace::Enabled();",
+        "Reactive::Batch([&] {",
+        "bern::Trace::UiSpan(hot ? \"ui.keep_alive.activate.hot\" : \"ui.keep_alive.activate.cold\"",
+        "std::optional<bool> lastSelected;",
+        "if (!one.lastSelected || *one.lastSelected != selected)",
+        "DeferredDispose::Enqueue(std::move(dropped->owner), std::move(dropped->host));",
+    ] {
+        assert!(
+            structure.contains(part),
+            "bern_ui_structure.inl missing `{part}`"
+        );
+    }
+    for part in [
+        "Reactive::Batch([&] { CellOf(field).Set(value); });",
+        "inline void ApplyCaptionBarTheme(Win& win, bool dark)",
+        "raw->captionSyncQueued = false;",
+        "raw->dragRefreshQueued = false;",
+        "if (entry.target == target && entry.IsShown())",
+    ] {
+        assert!(
+            windows.contains(part),
+            "bern_ui_windows.inl missing `{part}`"
+        );
+    }
+    assert!(
+        motion.contains("std::erase_if(owner->glows,"),
+        "bern_ui_motion.inl Glow must detach and erase from win.glows on cleanup"
+    );
+
+    // 5. Tightened picture memory cache & HTTP concurrency budgets.
+    assert!(pictures.contains("inline constexpr size_t kMaxConcurrentRequests = 4;"));
+    assert!(pictures.contains("inline constexpr size_t kMaxMemoryCacheBytes = 2u << 20;"));
+    assert!(pictures.contains("bytes->size() > kMaxMemoryCacheBytes"));
+    assert!(widgets.contains("inline constexpr size_t kMaxBytes = 4u << 20;"));
+    assert!(widgets.contains("inline constexpr size_t kMaxSingleEntryBytes = 3u << 20;"));
+}

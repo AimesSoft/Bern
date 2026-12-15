@@ -710,3 +710,288 @@ fn filtered_commands_are_not_traced() {
     assert_eq!(ids, ["tracetest.noop"]);
     assert_eq!(report.commands[0].exec_us.count, 2);
 }
+
+#[test]
+fn traced_publish_uses_invoked_fields_without_full_snapshot() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct PartialItems {
+        items: Vec<Value>,
+        count: i64,
+        dirty: Option<Vec<usize>>,
+        full_snapshots: Arc<AtomicUsize>,
+        invoked_calls: Arc<AtomicUsize>,
+    }
+
+    impl EngineProtocol for PartialItems {
+        fn descriptor(&self) -> &'static ProtocolDescriptor {
+            descriptor()
+        }
+        fn invoke(&mut self, invocation: &Invocation) -> Result<Value, CommandError> {
+            match invocation.command {
+                0 => {
+                    self.count += 1;
+                    self.dirty = Some(vec![1]);
+                }
+                _ => {
+                    // No-op: explicitly report zero dirty fields.
+                    self.dirty = Some(Vec::new());
+                }
+            }
+            Ok(Value::Unit)
+        }
+        fn snapshot(&self) -> Vec<Value> {
+            self.full_snapshots.fetch_add(1, Ordering::SeqCst);
+            vec![
+                snapshot_field(0, || Value::List(self.items.clone())),
+                snapshot_field(1, || Value::Int(self.count)),
+            ]
+        }
+        fn invoked_fields(&mut self) -> Option<Vec<(usize, Value)>> {
+            self.invoked_calls.fetch_add(1, Ordering::SeqCst);
+            let indices = self.dirty.take()?;
+            let mut out = Vec::new();
+            for idx in indices {
+                match idx {
+                    0 => out.push((0, snapshot_field(0, || Value::List(self.items.clone())))),
+                    1 => out.push((1, snapshot_field(1, || Value::Int(self.count)))),
+                    _ => {}
+                }
+            }
+            Some(out)
+        }
+        fn woken_fields(&mut self) -> Option<Vec<(usize, Value)>> {
+            Some(Vec::new())
+        }
+    }
+
+    let _global = global();
+    let dir = std::env::temp_dir().join(format!("bern-trace-invoked-test-{}", std::process::id()));
+    let file = dir.join("timeline.json");
+    start(&format!(
+        "engine,command:tracetest.*,quiet,file:{}",
+        file.display()
+    ))
+    .unwrap();
+    let full_snapshots = Arc::new(AtomicUsize::new(0));
+    let invoked_calls = Arc::new(AtomicUsize::new(0));
+    let host = Host::start_local(PartialItems {
+        items: vec![Value::Int(10), Value::Int(20)],
+        count: 0,
+        dirty: None,
+        full_snapshots: Arc::clone(&full_snapshots),
+        invoked_calls: Arc::clone(&invoked_calls),
+    });
+    assert_eq!(full_snapshots.load(Ordering::SeqCst), 1);
+
+    // Command 1 reports empty dirty fields: must early-return without snapshot or revision bump.
+    let noop = host.dispatch_blocking(
+        Invocation {
+            command: 1,
+            params: vec![],
+        },
+        context(),
+    );
+    assert_eq!(noop.revision, 0);
+    assert_eq!(full_snapshots.load(Ordering::SeqCst), 1);
+    assert_eq!(invoked_calls.load(Ordering::SeqCst), 1);
+
+    // Command 0 reports only field 1 dirty: must snapshot/compare only field 1.
+    let add = host.dispatch_blocking(
+        Invocation {
+            command: 0,
+            params: vec![],
+        },
+        context(),
+    );
+    assert_eq!(add.revision, 1);
+    assert_eq!(full_snapshots.load(Ordering::SeqCst), 1);
+    assert_eq!(invoked_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(host.snapshot().1[1], Value::Int(1));
+
+    let stopped = stop(true);
+    host.stop();
+    let timeline: serde_json::Value =
+        serde_json::from_str(stopped.timeline.as_deref().unwrap()).expect("valid JSON");
+    let events = timeline.as_array().unwrap();
+    let count_named = |name: &str| {
+        events
+            .iter()
+            .filter(|event| event["name"].as_str() == Some(name))
+            .count()
+    };
+    assert_eq!(count_named("snapshot items"), 0);
+    assert_eq!(count_named("compare items"), 0);
+    assert_eq!(count_named("snapshot count"), 1);
+    assert_eq!(count_named("compare count"), 1);
+    // Only the non-empty dirty update records a `snapshot` span.
+    assert_eq!(count_named("snapshot"), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn composite_snapshot_records_module_fields_once_at_composed_index() {
+    use crate::{Composite, ModuleEngine};
+
+    fn shell_desc() -> &'static ProtocolDescriptor {
+        static DESC: OnceLock<ProtocolDescriptor> = OnceLock::new();
+        DESC.get_or_init(|| {
+            let descriptor = ProtocolDescriptor {
+                modules: Vec::new(),
+                events: Vec::new(),
+                descriptor_version: DESCRIPTOR_VERSION,
+                namespace: "shell_trace".into(),
+                version: 1,
+                types: TypeTable::default(),
+                state: vec![StateField {
+                    name: "root".into(),
+                    ty: Type::Int,
+                    doc: String::new(),
+                    content: false,
+                    stream: false,
+                    keyed: None,
+                }],
+                commands: vec![CommandSpec {
+                    id: "shell_trace.ping".into(),
+                    name: "ping".into(),
+                    doc: String::new(),
+                    kind: OperationKind::Command,
+                    scope: Scope::Engine,
+                    params: vec![],
+                    result: Type::Unit,
+                    errors: vec![],
+                    policy: CommandPolicy::default(),
+                    external: ExternalNames::derive("shell_trace", "ping"),
+                    reads: vec![],
+                    on: None,
+                }],
+            };
+            descriptor.validate().unwrap();
+            descriptor
+        })
+    }
+
+    fn mod_desc() -> &'static ProtocolDescriptor {
+        static DESC: OnceLock<ProtocolDescriptor> = OnceLock::new();
+        DESC.get_or_init(|| {
+            let descriptor = ProtocolDescriptor {
+                modules: Vec::new(),
+                events: Vec::new(),
+                descriptor_version: DESCRIPTOR_VERSION,
+                namespace: "sub_trace".into(),
+                version: 1,
+                types: TypeTable::default(),
+                state: vec![
+                    StateField {
+                        name: "alpha".into(),
+                        ty: Type::Int,
+                        doc: String::new(),
+                        content: false,
+                        stream: false,
+                        keyed: None,
+                    },
+                    StateField {
+                        name: "beta".into(),
+                        ty: Type::Int,
+                        doc: String::new(),
+                        content: false,
+                        stream: false,
+                        keyed: None,
+                    },
+                ],
+                commands: vec![CommandSpec {
+                    id: "sub_trace.bump".into(),
+                    name: "bump".into(),
+                    doc: String::new(),
+                    kind: OperationKind::Command,
+                    scope: Scope::Engine,
+                    params: vec![],
+                    result: Type::Unit,
+                    errors: vec![],
+                    policy: CommandPolicy::default(),
+                    external: ExternalNames::derive("sub_trace", "bump"),
+                    reads: vec![],
+                    on: None,
+                }],
+            };
+            descriptor.validate().unwrap();
+            descriptor
+        })
+    }
+
+    struct ShellEngine(i64);
+    impl EngineProtocol for ShellEngine {
+        fn descriptor(&self) -> &'static ProtocolDescriptor {
+            shell_desc()
+        }
+        fn invoke(&mut self, _: &Invocation) -> Result<Value, CommandError> {
+            self.0 += 1;
+            Ok(Value::Unit)
+        }
+        fn snapshot(&self) -> Vec<Value> {
+            vec![snapshot_field(0, || Value::Int(self.0))]
+        }
+    }
+
+    struct SubEngine(i64, i64);
+    impl EngineProtocol for SubEngine {
+        fn descriptor(&self) -> &'static ProtocolDescriptor {
+            mod_desc()
+        }
+        fn invoke(&mut self, _: &Invocation) -> Result<Value, CommandError> {
+            self.0 += 1;
+            Ok(Value::Unit)
+        }
+        fn snapshot(&self) -> Vec<Value> {
+            vec![
+                snapshot_field(0, || Value::Int(self.0)),
+                snapshot_field(1, || Value::Int(self.1)),
+            ]
+        }
+    }
+
+    let _global = global();
+    let dir =
+        std::env::temp_dir().join(format!("bern-trace-composite-test-{}", std::process::id()));
+    let file = dir.join("timeline.json");
+    start(&format!(
+        "engine,command:sub_trace.*,quiet,file:{}",
+        file.display()
+    ))
+    .unwrap();
+    let module = ModuleEngine {
+        descriptor: mod_desc(),
+        start: Box::new(|| Box::new(SubEngine(0, 10))),
+        optional: false,
+        enabled: true,
+        depends: Vec::new(),
+    };
+    let composite = Composite::new(Box::new(ShellEngine(0)), vec![module]).unwrap();
+    let host = Host::start_local(composite);
+    let bump = host.resolve("sub_trace.bump").unwrap();
+    host.dispatch_blocking(
+        Invocation {
+            command: bump,
+            params: vec![],
+        },
+        context(),
+    );
+    let stopped = stop(true);
+    host.stop();
+
+    let timeline: serde_json::Value =
+        serde_json::from_str(stopped.timeline.as_deref().unwrap()).expect("valid JSON");
+    let events = timeline.as_array().unwrap();
+    let count_named = |name: &str| {
+        events
+            .iter()
+            .filter(|event| event["name"].as_str() == Some(name))
+            .count()
+    };
+    // Module fields must record once each under their composed names, never
+    // colliding with the shell's field 0 (`root`) and never double-recorded.
+    assert_eq!(count_named("snapshot root"), 0);
+    assert_eq!(count_named("snapshot sub_trace.alpha"), 1);
+    assert_eq!(count_named("snapshot sub_trace.beta"), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}

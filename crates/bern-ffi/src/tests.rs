@@ -1399,3 +1399,239 @@ fn keyed_window_opened_and_session_commands_roundtrip() {
 
     unsafe { bern_app_stop(app) };
 }
+
+#[test]
+fn bern_app_keyed_list_incremental_patch_and_zero_non_keyed_mirror() {
+    use bern_protocol::{FieldDef, RecordDef, decode_state_field};
+
+    fn catalog_descriptor() -> &'static ProtocolDescriptor {
+        static DESCRIPTOR: OnceLock<ProtocolDescriptor> = OnceLock::new();
+        DESCRIPTOR.get_or_init(|| {
+            let types = TypeTable {
+                enums: vec![],
+                records: vec![RecordDef {
+                    name: "Item".into(),
+                    fields: vec![
+                        FieldDef {
+                            name: "id".into(),
+                            ty: Type::Int,
+                            doc: String::new(),
+                            content: false,
+                        },
+                        FieldDef {
+                            name: "title".into(),
+                            ty: Type::Text,
+                            doc: String::new(),
+                            content: true,
+                        },
+                        FieldDef {
+                            name: "pinned".into(),
+                            ty: Type::Bool,
+                            doc: String::new(),
+                            content: false,
+                        },
+                    ],
+                }],
+            };
+            ProtocolDescriptor {
+                modules: Vec::new(),
+                events: Vec::new(),
+                descriptor_version: DESCRIPTOR_VERSION,
+                namespace: "catalog".into(),
+                version: 1,
+                types,
+                state: vec![
+                    StateField {
+                        name: "banner".into(),
+                        ty: Type::Text,
+                        doc: String::new(),
+                        content: false,
+                        stream: false,
+                        keyed: None,
+                    },
+                    StateField {
+                        name: "items".into(),
+                        ty: Type::list(Type::Record {
+                            name: "Item".into(),
+                        }),
+                        doc: String::new(),
+                        content: false,
+                        stream: false,
+                        keyed: Some("id".into()),
+                    },
+                ],
+                commands: vec![CommandSpec {
+                    id: "catalog.mutate".into(),
+                    name: "mutate".into(),
+                    doc: String::new(),
+                    kind: OperationKind::Command,
+                    scope: Scope::Engine,
+                    params: vec![ParamSpec {
+                        name: "step".into(),
+                        ty: Type::Int,
+                        doc: String::new(),
+                    }],
+                    result: Type::Unit,
+                    errors: vec![],
+                    policy: CommandPolicy::default(),
+                    external: ExternalNames::derive("catalog", "mutate"),
+                    reads: vec![],
+                    on: None,
+                }],
+            }
+        })
+    }
+
+    fn make_item(id: i64, pinned: bool) -> Value {
+        Value::Record(vec![
+            Value::Int(id),
+            Value::Text(format!("Record #{id} with descriptive text")),
+            Value::Bool(pinned),
+        ])
+    }
+
+    struct CatalogEngine {
+        banner: String,
+        items: Vec<Value>,
+    }
+
+    impl EngineProtocol for CatalogEngine {
+        fn descriptor(&self) -> &'static ProtocolDescriptor {
+            catalog_descriptor()
+        }
+        fn invoke(&mut self, invocation: &Invocation) -> Result<Value, CommandError> {
+            let Value::Int(step) = invocation.params[0] else {
+                unreachable!()
+            };
+            match step {
+                1 => {
+                    // Edit one item + append one + change non-keyed banner.
+                    self.banner = "updated".into();
+                    self.items[12] = make_item(12, true);
+                    self.items.push(make_item(50, true));
+                }
+                2 => {
+                    // Delete one item and move tail slice to front.
+                    self.items.remove(5);
+                    let tail = self.items.split_off(30);
+                    let mut next = tail;
+                    next.append(&mut self.items);
+                    self.items = next;
+                }
+                _ => {}
+            }
+            Ok(Value::Unit)
+        }
+        fn snapshot(&self) -> Vec<Value> {
+            vec![
+                Value::Text(self.banner.clone()),
+                Value::List(self.items.clone()),
+            ]
+        }
+    }
+
+    let frontend = Box::new(Frontend::default());
+    let desc = catalog_descriptor();
+    let app = launch(&frontend, desc.fingerprint(), None, || CatalogEngine {
+        banner: "initial".into(),
+        items: (0..50).map(|i| make_item(i, false)).collect(),
+    })
+    .unwrap();
+
+    // Initial full snapshot populates compact mirror with ONLY the keyed field (index 1).
+    let snap_bytes = take(unsafe { bern_app_snapshot(app) });
+    let mut reader = Reader::new(&snap_bytes);
+    assert_eq!(reader.u64().unwrap(), 0);
+    assert_eq!(reader.u32().unwrap(), 2);
+    assert_eq!(reader.u32().unwrap(), 0);
+    let mut client_banner =
+        decode_state_field(None, &desc.state[0], &desc.types, &mut reader).unwrap();
+    assert_eq!(reader.u32().unwrap(), 1);
+    let mut client_items =
+        decode_state_field(None, &desc.state[1], &desc.types, &mut reader).unwrap();
+    assert!(reader.is_finished());
+
+    {
+        // SAFETY: `app` is live until `bern_app_stop` below.
+        let mirrored = unsafe { &*app }.mirrored.lock().unwrap();
+        let snap = mirrored.as_ref().expect("mirror initialized");
+        assert_eq!(
+            snap.keyed_fields.keys().copied().collect::<Vec<_>>(),
+            vec![1]
+        );
+    }
+
+    // Dispatch step 1 (edit + append + banner update) and verify incremental patch mode.
+    for step in [1i64, 2i64] {
+        let mut params = Writer::new();
+        params.i64(step);
+        unsafe {
+            bern_app_dispatch(
+                app,
+                0,
+                params.bytes.as_ptr(),
+                params.bytes.len(),
+                step as u64,
+            )
+        };
+        let _ = frontend.wait_for("reply");
+        let (_, update_bytes) = frontend.wait_for("state");
+        assert!(
+            update_bytes.len() < snap_bytes.len() / 3,
+            "step {step} patch ({} B) should be much smaller than full snapshot ({} B)",
+            update_bytes.len(),
+            snap_bytes.len()
+        );
+        let mut reader = Reader::new(&update_bytes);
+        let _rev = reader.u64().unwrap();
+        let count = reader.u32().unwrap();
+        for _ in 0..count {
+            let field = reader.u32().unwrap() as usize;
+            match field {
+                0 => {
+                    client_banner = decode_state_field(
+                        Some(&client_banner),
+                        &desc.state[0],
+                        &desc.types,
+                        &mut reader,
+                    )
+                    .unwrap();
+                }
+                1 => {
+                    client_items = decode_state_field(
+                        Some(&client_items),
+                        &desc.state[1],
+                        &desc.types,
+                        &mut reader,
+                    )
+                    .unwrap();
+                }
+                other => panic!("unexpected field {other}"),
+            }
+        }
+        assert!(reader.is_finished());
+    }
+
+    assert_eq!(client_banner, Value::Text("updated".into()));
+    let Value::List(items) = &client_items else {
+        panic!("expected list");
+    };
+    assert_eq!(items.len(), 50);
+    // Item 5 was removed and items after index 30 (originally 31..=50) moved to the front.
+    assert_eq!(items[0], make_item(31, false));
+    assert_eq!(items[19], make_item(50, true));
+    assert!(items.contains(&make_item(12, true)));
+    assert!(!items.contains(&make_item(5, false)));
+
+    {
+        // SAFETY: `app` is live until `bern_app_stop` below.
+        let mirrored = unsafe { &*app }.mirrored.lock().unwrap();
+        let snap = mirrored.as_ref().expect("mirror initialized");
+        assert_eq!(
+            snap.keyed_fields.keys().copied().collect::<Vec<_>>(),
+            vec![1]
+        );
+    }
+
+    unsafe { bern_app_stop(app) };
+}

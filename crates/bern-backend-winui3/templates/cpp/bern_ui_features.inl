@@ -296,6 +296,8 @@ using RowParent = Parent;
 /// every row is built. Rows are built and dropped outside layout, after the
 /// sight or the items change. Laid out as `GridPanel`.
 struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
+    static constexpr double kBuildBudgetMs = 1.5;
+
     double minWidth = 120;
     double spacing = 8;
     std::optional<double> rowSpacing;
@@ -306,10 +308,13 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
     Places places;
     /// A list from a column (`EachProps::align`).
     bool list = false;
+    /// Whether the enclosing kept-alive page is currently visible.
+    bool pageShown = true;
 
     struct Item {
         std::string key;
         Cell<Value> value;
+        Cell<bool> alive{true};
         std::unique_ptr<Scope> owner;
         controls::Grid host;
         /// The row's region in its host: removing it plays the
@@ -384,15 +389,27 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
         return low;
     }
 
+    /// The rows currently inside the visible viewport (without preload margin).
+    std::pair<size_t, size_t> VisibleRange() const {
+        size_t rows = Rows();
+        if (!scrolls) return {0, rows};
+        size_t first = (std::min)(rows, (10 + columns - 1) / columns);
+        if (!sight || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};
+        float top = sight->Y - static_cast<float>(padding.Top);
+        size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top)));
+        size_t to = (std::min)(rows, RowAt((std::max)(0.0f, top + sight->Height)) + 1);
+        return {from, (std::max)(from, to)};
+    }
+
     /// The rows to build, from the first to before the last.
     std::pair<size_t, size_t> Wanted() const {
         size_t rows = Rows();
         if (!scrolls) return {0, rows};
-        size_t first = (std::min)(rows, (16 + columns - 1) / columns);
+        size_t first = (std::min)(rows, (10 + columns - 1) / columns);
         if (!sight || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};
         float top = sight->Y - static_cast<float>(padding.Top);
-        size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top - sight->Height * 0.5f)));
-        size_t to = (std::min)(rows, RowAt((std::max)(0.0f, top + sight->Height * 1.5f)) + 1);
+        size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top - sight->Height * 0.25f)));
+        size_t to = (std::min)(rows, RowAt((std::max)(0.0f, top + sight->Height * 1.25f)) + 1);
         return {from, (std::max)(from, to)};
     }
 
@@ -407,26 +424,93 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
         return true;
     }
 
-    /// Build the rows wanted and drop the rest.
-    void Update() {
+    /// Reclaim bloated offscreen rows when a page is hidden while keeping the
+    /// current preload band intact so hot tab returns never thrash row creation.
+    void TrimOffscreen() {
+        if (!scrolls || built.empty()) return;
+        auto [from, to] = Wanted();
+        size_t end = (std::min)(keys.size(), to * columns);
+        size_t start = (std::min)(end, from * columns);
+        size_t wantedCount = end - start;
+        if (built.size() <= wantedCount) return;
+        std::unordered_set<std::string> keepKeys;
+        keepKeys.reserve(wantedCount);
+        for (size_t i = start; i < end; ++i) keepKeys.insert(keys[i]);
+        bool trimmed = false;
+        for (auto it = built.begin(); it != built.end();) {
+            if (keepKeys.contains(it->first)) {
+                ++it;
+                continue;
+            }
+            auto item = std::move(it->second);
+            arranged.erase(it->first);
+            it = built.erase(it);
+            if (drop) drop(item);
+            trimmed = true;
+        }
+        if (trimmed) InvalidateMeasure();
+    }
+
+    /// Build the rows wanted within the per-frame time budget and drop the rest.
+    void Update(bool synchronous = false, std::string const* priorityKey = nullptr) {
+        uint64_t traceStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
         posted = false;
         if (!make) return;
         auto [from, to] = Wanted();
+        size_t end = (std::min)(keys.size(), to * columns);
+        size_t start = (std::min)(end, from * columns);
+        auto [visFrom, visTo] = VisibleRange();
+        size_t visEnd = (std::min)(end, (std::max)(start, visTo * columns));
+        size_t visStart = (std::min)(visEnd, (std::max)(start, visFrom * columns));
+
         std::unordered_map<std::string, std::shared_ptr<Item>> next;
-        for (size_t i = from * columns; i < (std::min)(keys.size(), to * columns); ++i) {
+        std::vector<size_t> missingVisible;
+        std::vector<size_t> missingBuffer;
+        std::optional<size_t> priorityIndex;
+        for (size_t i = start; i < end; ++i) {
             if (auto found = built.find(keys[i]); found != built.end()) {
-                next.emplace(keys[i], found->second);
+                next.emplace(keys[i], std::move(found->second));
                 built.erase(found);
-            } else if (auto item = make(i)) {
-                next.emplace(keys[i], item);
+            } else if (priorityKey && keys[i] == *priorityKey) {
+                priorityIndex = i;
+            } else if (i >= visStart && i < visEnd) {
+                missingVisible.push_back(i);
+            } else {
+                missingBuffer.push_back(i);
             }
         }
+
+        double startMs = bern::QpcMillis();
+        size_t builtNow = 0;
+        bool sliced = false;
+        auto tryBuild = [&](size_t idx, bool force) -> bool {
+            if (!force && !synchronous && builtNow > 0 && (bern::QpcMillis() - startMs) >= kBuildBudgetMs) {
+                sliced = true;
+                return false;
+            }
+            if (auto item = make(idx)) {
+                next.emplace(keys[idx], std::move(item));
+                ++builtNow;
+            }
+            return true;
+        };
+        if (priorityIndex) tryBuild(*priorityIndex, true);
+        for (size_t idx : missingVisible) {
+            if (!tryBuild(idx, false)) break;
+        }
+        if (!sliced) {
+            for (size_t idx : missingBuffer) {
+                if (!tryBuild(idx, false)) break;
+            }
+        }
+
         // A row whose item is gone plays its `disappear` where it was; a row
-        // only scrolled out of range goes at once.
+        // only scrolled out of range is detached immediately and disposed across frames.
         std::unordered_set<std::string> present(keys.begin(), keys.end());
         for (auto& [key, item] : built) {
             auto place = arranged.find(key);
-            if (!present.contains(key) && place != arranged.end()) {
+            if (!present.contains(key) && place != arranged.end() && item->region.HasLeave()) {
+                item->alive.Mutate() = false;
                 item->owner->Dispose();
                 item->outer.Remove(item->region);
                 leaving.emplace_back(item->host, place->second);
@@ -444,13 +528,18 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
             return true;
         });
         InvalidateMeasure();
+        if (sliced) Later();
+        if (traceStart != 0) {
+            uint64_t traceEnd = bern::Trace::Now();
+            if (traceEnd > traceStart + 500) bern::Trace::UiSpan("ui.lazy_grid.update", traceStart, traceEnd, static_cast<uint64_t>(builtNow));
+        }
     }
 
-    /// `Update` once layout is done: rows are not added while it runs.
+    /// `Update` on the next compositor frame so incremental slices never starve rendering.
     void Later() {
         if (posted) return;
         posted = true;
-        Host::Post([weak = get_weak()] {
+        FrameQueue::Schedule([weak = get_weak()] {
             if (auto self = weak.get()) self->Update();
         });
     }
@@ -569,9 +658,9 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
         controls::Grid host;
         auto outer = across ? Parent::Aligned(host, across, std::nullopt) : Parent::Of(host);
         auto region = outer.Sub();
-        auto item = std::make_shared<LazyGridPanel::Item>(LazyGridPanel::Item{id, Cell<Value>(grid->values[i]), std::make_unique<Scope>(), host, outer, region});
+        auto item = std::make_shared<LazyGridPanel::Item>(LazyGridPanel::Item{id, Cell<Value>(grid->values[i]), Cell<bool>(true), std::make_unique<Scope>(), host, outer, region});
         auto cell = item->value;
-        auto rowCtx = rowsCtx.WithKey([id] { return id; }).WithLocal(name, [cell] { return cell.Get(); });
+        auto rowCtx = rowsCtx.WithShown(item->alive).WithKey([id] { return id; }).WithLocal(name, [cell] { return cell.Get(); });
         Structure::Scope structural(*animated);
         Reactive::Untrack([&] {
             item->owner->Run([&] { row(item->region, rowCtx); });
@@ -585,9 +674,10 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
         return item;
     };
     grid->drop = [grid](std::shared_ptr<LazyGridPanel::Item> const& item) {
-        item->owner->Dispose();
+        item->alive.Mutate() = false;
         uint32_t at = 0;
         if (grid->Children().IndexOf(item->host, at)) grid->Children().RemoveAt(at);
+        DeferredDispose::Enqueue(std::move(item->owner), std::move(item->host));
     };
     // What the scroll view shows, in the grid's coordinates, for when the
     // effective viewport says nothing.
@@ -642,7 +732,7 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
             } catch (winrt::hresult_error const&) {
             }
             grid->sight = Rect{0, y, static_cast<float>(panel.ActualWidth()), port};
-            grid->Update();
+            grid->Update(false, &key);
             auto found = grid->built.find(key);
             if (found == grid->built.end() || found->second->host.Children().Size() == 0) return nullptr;
             return found->second->host.Children().GetAt(0);
@@ -650,6 +740,25 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
     }
     bool fromColumn = each.align != nullptr;
     grid->list = fromColumn;
+    if (ctx.shown) {
+        grid->pageShown = ctx.PeekShown();
+        Reactive::Run([keep, grid, shown = ctx.shown] {
+            bool visible = IsShownTracked(shown);
+            auto panel = keep.get();
+            if (!panel || grid->pageShown == visible) return;
+            grid->pageShown = visible;
+            Reactive::Untrack([&] {
+                if (!visible) {
+                    Host::Post([keep, grid] {
+                        if (auto p = keep.get(); p && !grid->pageShown) grid->TrimOffscreen();
+                    });
+                } else if (!grid->Current()) {
+                    grid->Later();
+                }
+                return 0;
+            });
+        });
+    }
     Reactive::Run([grid, fromColumn, items = each.items, key = each.key, ctx = rowsCtx, animated, first = std::make_shared<bool>(true)] {
         auto list = R::AsList(items(ctx));
         // A list without rows takes no place, nor a gap, in its column.
@@ -694,7 +803,19 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
                 viewer.SizeChanged(sized);
             }
         }
-        for (auto& [key, item] : impl->built) item->owner->Dispose();
+        // Detach the panel visually at once, then drain row scopes and detached
+        // hosts across subsequent UI frames to avoid synchronous teardown stalls.
+        if (auto rawParent = media::VisualTreeHelper::GetParent(*impl)) {
+            if (auto parent = rawParent.try_as<controls::Panel>()) {
+                uint32_t at = 0;
+                if (parent.Children().IndexOf(*impl, at)) parent.Children().RemoveAt(at);
+            }
+        }
+        impl->Children().Clear();
+        for (auto& [key, item] : impl->built) {
+            item->alive.Mutate() = false;
+            DeferredDispose::Enqueue(std::move(item->owner), std::move(item->host));
+        }
         impl->built.clear();
         impl->make = nullptr;
         impl->drop = nullptr;
@@ -2888,21 +3009,18 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
     inner.shadows.clear();
     inner.foreground.reset();
     if (windowTheme) inner.appearance.clear();
-    if (auto inherited = PresenterTheme(L"FlyoutPresenter", inner.appearance)) popover->flyout.FlyoutPresenterStyle(inherited);
     // Without a color of its own the bubble uses a theme-pinned WinUI 3
     // `DesktopAcrylicController` backdrop (matching native Windows 11 flyouts
     // while keeping dark popovers dark even inside a light window, and
     // blurring hardware-composited video underneath) and in-app acrylic on the
-    // system XAML.
+    // system XAML. Backdrop and presenter style are created lazily on first open
+    // so closed popovers incur zero `XamlReader::Load` or acrylic allocation.
     bool material = !(style && style->base.background);
 #if BERN_WINUI
     bool useAcrylic = material && DesktopAcrylicAvailable();
-    winrt::com_ptr<ThemedAcrylicBackdrop> backdrop;
-    bool initialDark = inner.appearance.empty() ? (ctx.win && ctx.win->root && IsDark(ctx.win->root)) : inner.appearance == "dark";
+    auto backdrop = std::make_shared<winrt::com_ptr<ThemedAcrylicBackdrop>>();
     if (useAcrylic) {
         popover->flyout.ShouldConstrainToRootBounds(false);
-        backdrop = winrt::make_self<ThemedAcrylicBackdrop>(initialDark);
-        popover->flyout.SystemBackdrop(backdrop.as<media::SystemBackdrop>());
     } else if (material) {
         popover->flyout.ShouldConstrainToRootBounds(true);
     }
@@ -2916,10 +3034,26 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
 #endif
     ](bool force = false) {
         auto popover = weak.lock();
-        if (!popover || (!windowTheme && !style && !material)) return;
-        bool dark = inner.appearance.empty() ? IsDark(ctx.win->root) : inner.appearance == "dark";
+        if (!popover) return;
+        if (!windowTheme && !style && !material) {
+            if (!popover->cachedStyle) {
+                if (auto inherited = PresenterTheme(L"FlyoutPresenter", inner.appearance)) {
+                    popover->cachedStyle = inherited;
+                    popover->flyout.FlyoutPresenterStyle(inherited);
+                }
+            }
+            return;
+        }
+        bool dark = inner.appearance.empty() ? (ctx.win && ctx.win->root && IsDark(ctx.win->root)) : inner.appearance == "dark";
 #if BERN_WINUI
-        if (backdrop) backdrop->SetDark(dark);
+        if (useAcrylic) {
+            if (!*backdrop) {
+                *backdrop = winrt::make_self<ThemedAcrylicBackdrop>(dark);
+                popover->flyout.SystemBackdrop((*backdrop).as<media::SystemBackdrop>());
+            } else {
+                (*backdrop)->SetDark(dark);
+            }
+        }
 #endif
         auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
         int64_t tick = themeTick.Peek();
@@ -2969,10 +3103,14 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
             }
         }
     };
-    apply(true);
     if (ctx.win && ctx.win->root) {
         auto root = ctx.win->root;
-        auto token = root.ActualThemeChanged([apply](auto&&, auto&&) { apply(true); });
+        auto token = root.ActualThemeChanged([weak, apply](auto&&, auto&&) {
+            if (auto popover = weak.lock()) {
+                if (popover->open) apply(true);
+                else popover->cachedStyle = nullptr;
+            }
+        });
         Reactive::OnCleanup([root, token] { root.ActualThemeChanged(token); });
     }
     popover->flyout.Opening([weak, content, inner, apply](auto&&, auto&&) {
