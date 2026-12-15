@@ -5772,7 +5772,8 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         "presenter.SetBorderAndTitleBar(false, false);",
         "WS_POPUP | WS_CLIPCHILDREN",
         "DwmSetWindowAttribute(hwnd, 33, &pref, sizeof(pref));",
-        "SendMessageW(w->hwnd, WM_NCLBUTTONDOWN, HTCAPTION",
+        "BeginPointerWindowDrag(*w);",
+        "FlushWindowPosToWinUI(w.hwnd);",
         "BorderlessHitTest(",
         "SyncBorderlessResizeRegions(",
         "PlaceBorderlessEdgeBars(",
@@ -6974,7 +6975,9 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: Panel
         "else WireBorderlessEdgeResize(win);",
         "if (def.noActivate && !def.passThrough) WireNoActivateTextFocus(win);",
         "inline void WireDragArea(Win* rawWin, xaml::UIElement const& surface)",
-        "SendMessageW(rawWin->hwnd, WM_NCLBUTTONDOWN, HTCAPTION,",
+        "BeginPointerWindowDrag(*rawWin);",
+        "surf.CapturePointer(args.Pointer());",
+        "PointerCanceledEvent()",
         "case WM_ACTIVATEAPP:",
         "candidate->hiddenByDeactivate = true;",
         "ShowWindow(candidate->hwnd, SW_SHOWNOACTIVATE);",
@@ -6995,6 +6998,11 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: Panel
             "bern_ui_windows.inl missing `{part}`"
         );
     }
+    assert!(
+        !windows.contains("SendMessageW(w->hwnd, WM_NCLBUTTONDOWN, HTCAPTION")
+            && !windows.contains("SendMessageW(rawWin->hwnd, WM_NCLBUTTONDOWN, HTCAPTION"),
+        "WinUI 3 XAML pointer handlers must not synchronously send WM_NCLBUTTONDOWN(HTCAPTION)"
+    );
     assert!(
         !windows.contains("ShowWindow(candidate->hwnd, candidate->Def().noActivate ? SW_SHOWNOACTIVATE : SW_SHOW);"),
         "WM_ACTIVATEAPP reactivation must never steal focus via SW_SHOW"

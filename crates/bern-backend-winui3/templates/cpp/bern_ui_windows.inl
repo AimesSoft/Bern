@@ -1220,6 +1220,18 @@ inline void SyncBorderlessResizeRegions(Win& win) {
     }
 }
 
+inline void FlushWindowPosToWinUI(HWND hwnd) {
+    if (!hwnd) return;
+    auto found = originals.find(hwnd);
+    WNDPROC original = found != originals.end() ? found->second : reinterpret_cast<WNDPROC>(GetClassLongPtrW(hwnd, GCLP_WNDPROC));
+    RECT rect{};
+    if (GetWindowRect(hwnd, &rect)) {
+        WINDOWPOS pos{hwnd, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER};
+        CallWindowProcW(original, hwnd, WM_WINDOWPOSCHANGED, 0, reinterpret_cast<LPARAM>(&pos));
+    }
+}
+
 inline LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     auto found = originals.find(hwnd);
     WNDPROC original = found != originals.end() ? found->second : reinterpret_cast<WNDPROC>(GetClassLongPtrW(hwnd, GCLP_WNDPROC));
@@ -1345,12 +1357,7 @@ inline LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
     if (message == WM_EXITSIZEMOVE) {
         // Flush the final screen position to WinUI's coordinate converter
         // before finishing the modal move/size loop.
-        RECT rect{};
-        if (GetWindowRect(hwnd, &rect)) {
-            WINDOWPOS pos{hwnd, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER};
-            CallWindowProcW(original, hwnd, WM_WINDOWPOSCHANGED, 0, reinterpret_cast<LPARAM>(&pos));
-        }
+        FlushWindowPosToWinUI(hwnd);
     }
     if (Handle(hwnd, message, wparam, lparam, result)) return result;
     return CallWindowProcW(original, hwnd, message, wparam, lparam);
@@ -3929,6 +3936,24 @@ inline bool IsInteractiveOrigin(IInspectable const& origin, xaml::UIElement cons
     return false;
 }
 
+inline void BeginPointerWindowDrag(Win& w) {
+    if (!w.movingOrSizing) {
+        w.movingOrSizing = true;
+#if BERN_WINUI
+        SyncIdleCursor(w);
+#else
+        if (w.acrylicActive && w.hwnd) {
+            bool dark = IsWindowDark(w);
+            Win10Backdrop::SetAccent(w.hwnd, Win10Backdrop::ACCENT_ENABLE_BLURBEHIND,
+                dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
+        }
+#endif
+        w.dragMonitor = MonitorFromWindow(w.hwnd, MONITOR_DEFAULTTONEAREST);
+        w.dragDpi = GetDpiForWindow(w.hwnd);
+        bern::CompositorClock::Acquire();
+    }
+}
+
 inline void FinishDragSurface(Win& w, xaml::UIElement const& surface) {
     bool wasActive = w.bgDragActive || w.bgResizeEdge != 0;
     w.bgDragArmed = false;
@@ -3941,17 +3966,20 @@ inline void FinishDragSurface(Win& w, xaml::UIElement const& surface) {
         }
     }
     if (wasActive) {
-#if !BERN_WINUI
         if (w.movingOrSizing) {
             w.movingOrSizing = false;
             bern::CompositorClock::Release();
+#if BERN_WINUI
+            SyncIdleCursor(w);
+            FlushWindowPosToWinUI(w.hwnd);
+#else
             if (w.acrylicActive && w.hwnd) {
                 bool dark = IsWindowDark(w);
                 Win10Backdrop::SetAccent(w.hwnd, Win10Backdrop::ACCENT_ENABLE_ACRYLICBLURBEHIND,
                     dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
             }
-        }
 #endif
+        }
         SavePersistedFrame(w);
         if (!w.attachedChildren.empty()) RepositionAttached(w);
         w.ScheduleReport();
@@ -4021,35 +4049,11 @@ inline void WireBackgroundDrag(std::shared_ptr<Win> const& win) {
 #endif
         if (!w->bgDragActive) {
             if (std::abs(now.x - w->bgDragOrigin.x) < 4 && std::abs(now.y - w->bgDragOrigin.y) < 4) return;
-#if BERN_WINUI
-            if (args.Pointer().PointerDeviceType() == PointerKind::Mouse) {
-                w->bgDragArmed = false;
-                try {
-                    w->root.ReleasePointerCaptures();
-                } catch (winrt::hresult_error const&) {
-                }
-                ReleaseCapture();
-                SendMessageW(w->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(now.x, now.y));
-                return;
-            }
             w->bgDragArmed = false;
             w->bgDragActive = true;
-#else
-            w->bgDragArmed = false;
-            w->bgDragActive = true;
-            if (!w->movingOrSizing) {
-                w->movingOrSizing = true;
-                if (w->acrylicActive && w->hwnd) {
-                    bool dark = IsWindowDark(*w);
-                    Win10Backdrop::SetAccent(w->hwnd, Win10Backdrop::ACCENT_ENABLE_BLURBEHIND,
-                        dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
-                }
-                w->dragMonitor = MonitorFromWindow(w->hwnd, MONITOR_DEFAULTTONEAREST);
-                w->dragDpi = GetDpiForWindow(w->hwnd);
-                bern::CompositorClock::Acquire();
-            }
-#endif
+            BeginPointerWindowDrag(*w);
         }
+        args.Handled(true);
         int nx = w->bgDragWinOrigin.x + (now.x - w->bgDragOrigin.x);
         int ny = w->bgDragWinOrigin.y + (now.y - w->bgDragOrigin.y);
         SetWindowPos(w->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -4059,6 +4063,9 @@ inline void WireBackgroundDrag(std::shared_ptr<Win> const& win) {
         if (auto w = weak.lock()) finishBgDrag(*w);
     })), true);
     win->root.AddHandler(xaml::UIElement::PointerCaptureLostEvent(), winrt::box_value(PointerHandler([weak, finishBgDrag](auto&&, auto&&) {
+        if (auto w = weak.lock()) finishBgDrag(*w);
+    })), true);
+    win->root.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler([weak, finishBgDrag](auto&&, auto&&) {
         if (auto w = weak.lock()) finishBgDrag(*w);
     })), true);
 }
@@ -4131,19 +4138,11 @@ inline void WireDragArea(Win* rawWin, xaml::UIElement const& surface) {
         auto surf = weakSurface.get();
         if (!surf) return;
         POINT cursor{};
-        bool hasCursor = GetCursorPos(&cursor) != 0;
+        if (!GetCursorPos(&cursor)) return;
 #if BERN_WINUI
-        if (hasCursor && IsBorderless(*rawWin) && BorderlessResizeEdgeAt(*rawWin, cursor) != 0) return;
+        if (IsBorderless(*rawWin) && BorderlessResizeEdgeAt(*rawWin, cursor) != 0) return;
 #endif
         if (IsInteractiveOrigin(args.OriginalSource(), surf)) return;
-#if BERN_WINUI
-        if (args.Pointer().PointerDeviceType() == PointerKind::Mouse) {
-            args.Handled(true);
-            ReleaseCapture();
-            SendMessageW(rawWin->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, hasCursor ? MAKELPARAM(cursor.x, cursor.y) : 0);
-            return;
-        }
-#endif
         rawWin->bgDragArmed = true;
         rawWin->bgDragActive = false;
         rawWin->bgResizeEdge = 0;
@@ -4152,6 +4151,7 @@ inline void WireDragArea(Win* rawWin, xaml::UIElement const& surface) {
         if (GetWindowRect(rawWin->hwnd, &wr)) {
             rawWin->bgDragWinOrigin = {wr.left, wr.top};
         }
+        args.Handled(true);
         try {
             surf.CapturePointer(args.Pointer());
         } catch (winrt::hresult_error const&) {
@@ -4174,20 +4174,9 @@ inline void WireDragArea(Win* rawWin, xaml::UIElement const& surface) {
             if (std::abs(now.x - rawWin->bgDragOrigin.x) < 4 && std::abs(now.y - rawWin->bgDragOrigin.y) < 4) return;
             rawWin->bgDragArmed = false;
             rawWin->bgDragActive = true;
-#if !BERN_WINUI
-            if (!rawWin->movingOrSizing) {
-                rawWin->movingOrSizing = true;
-                if (rawWin->acrylicActive && rawWin->hwnd) {
-                    bool dark = IsWindowDark(*rawWin);
-                    Win10Backdrop::SetAccent(rawWin->hwnd, Win10Backdrop::ACCENT_ENABLE_BLURBEHIND,
-                        dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
-                }
-                rawWin->dragMonitor = MonitorFromWindow(rawWin->hwnd, MONITOR_DEFAULTTONEAREST);
-                rawWin->dragDpi = GetDpiForWindow(rawWin->hwnd);
-                bern::CompositorClock::Acquire();
-            }
-#endif
+            BeginPointerWindowDrag(*rawWin);
         }
+        args.Handled(true);
         int nx = rawWin->bgDragWinOrigin.x + (now.x - rawWin->bgDragOrigin.x);
         int ny = rawWin->bgDragWinOrigin.y + (now.y - rawWin->bgDragOrigin.y);
         SetWindowPos(rawWin->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -4198,6 +4187,10 @@ inline void WireDragArea(Win* rawWin, xaml::UIElement const& surface) {
         if (auto surf = weakSurface.get()) FinishDragSurface(*rawWin, surf);
     })), true);
     surface.AddHandler(xaml::UIElement::PointerCaptureLostEvent(), winrt::box_value(PointerHandler([rawWin, alive, weakSurface](auto&&, auto&&) {
+        if (alive.expired() || rawWin->closed) return;
+        if (auto surf = weakSurface.get()) FinishDragSurface(*rawWin, surf);
+    })), true);
+    surface.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler([rawWin, alive, weakSurface](auto&&, auto&&) {
         if (alive.expired() || rawWin->closed) return;
         if (auto surf = weakSurface.get()) FinishDragSurface(*rawWin, surf);
     })), true);
