@@ -382,9 +382,28 @@ thread_local! {
     static ORIGIN: Cell<Option<Origin>> = const { Cell::new(None) };
     /// The job running on this thread: sequence number and catalog.
     static JOB: Cell<(u64, u16)> = const { Cell::new((0, 0)) };
-    /// Nesting of snapshots: a module's state inside a composite is timed
-    /// as the one field it forms.
+    /// Nesting of snapshots: suppresses inner `snapshot_field` records when
+    /// already inside a snapshot field or an outbox state read.
     static SNAPSHOT_DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Field index offset added to `snapshot_field` records when snapshotting
+    /// a module inside a [`crate::Composite`] engine.
+    static SNAPSHOT_OFFSET: Cell<usize> = const { Cell::new(0) };
+}
+
+struct SnapshotDepthGuard(u32);
+
+impl Drop for SnapshotDepthGuard {
+    fn drop(&mut self) {
+        SNAPSHOT_DEPTH.set(self.0);
+    }
+}
+
+struct SnapshotOffsetGuard(usize);
+
+impl Drop for SnapshotOffsetGuard {
+    fn drop(&mut self) {
+        SNAPSHOT_OFFSET.set(self.0);
+    }
 }
 
 /// Dispatch inside `body` as coming from `origin`.
@@ -504,6 +523,25 @@ pub fn job_record(kind: u16, t0: u64, name: u32, a: u64, b: u64, extra: u32) {
     });
 }
 
+/// Shift field indices recorded by [`snapshot_field`] inside `body` by
+/// `offset` (used by [`crate::Composite`] so module fields record under
+/// their composed descriptor index without double-recording).
+pub fn with_snapshot_offset<T>(offset: usize, body: impl FnOnce() -> T) -> T {
+    let previous = SNAPSHOT_OFFSET.get();
+    SNAPSHOT_OFFSET.set(previous + offset);
+    let _guard = SnapshotOffsetGuard(previous);
+    body()
+}
+
+/// Suppress [`snapshot_field`] recording inside `body` (e.g. when one module
+/// reads another module's state through the outbox during command execution).
+pub fn suppress_snapshot_fields<T>(body: impl FnOnce() -> T) -> T {
+    let depth = SNAPSHOT_DEPTH.get();
+    SNAPSHOT_DEPTH.set(depth + 1);
+    let _guard = SnapshotDepthGuard(depth);
+    body()
+}
+
 /// The engine's snapshot of field `index`, timed when the engine is
 /// traced. Generated snapshots call it for each field.
 pub fn snapshot_field(index: usize, value: impl FnOnce() -> Value) -> Value {
@@ -512,10 +550,13 @@ pub fn snapshot_field(index: usize, value: impl FnOnce() -> Value) -> Value {
         return value();
     }
     let started = now();
+    let global_index = SNAPSHOT_OFFSET.get() + index;
     SNAPSHOT_DEPTH.set(depth + 1);
-    let value = value();
-    SNAPSHOT_DEPTH.set(depth);
-    job_record(kind::SNAPSHOT_FIELD, started, index as u32, 0, 0, 0);
+    let value = {
+        let _guard = SnapshotDepthGuard(depth);
+        value()
+    };
+    job_record(kind::SNAPSHOT_FIELD, started, global_index as u32, 0, 0, 0);
     value
 }
 

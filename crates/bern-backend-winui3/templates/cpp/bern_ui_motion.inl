@@ -2386,44 +2386,117 @@ private:
     composition::CompositionEffectSourceParameter backdrop{L"backdrop"};
 };
 
+/// Shared `CompositionEffectFactory` per `Compositor`, so blur elements reuse
+/// one compiled D2D Gaussian blur graph instead of compiling one per control.
+inline composition::CompositionEffectFactory SharedBlurEffectFactory(composition::Compositor const& compositor) {
+    struct Entry {
+        composition::Compositor compositor{nullptr};
+        composition::CompositionEffectFactory factory{nullptr};
+    };
+    static auto* cache = new std::vector<Entry>();
+    for (auto const& entry : *cache) {
+        if (entry.compositor == compositor) return entry.factory;
+    }
+    auto factory = compositor.CreateEffectFactory(winrt::make<GaussianBlurEffect>(0.0f), {L"Blur.Deviation"});
+    if (cache->size() >= 4) cache->erase(cache->begin());
+    cache->push_back(Entry{compositor, factory});
+    return factory;
+}
+
 /// `blur`: what `element` draws, blurred with `radius` points and kept
-/// inside its bounds and `corner`. A sprite over the element blurs what
-/// lies beneath it, the element and whatever shows through it, so near its
-/// edges the blur takes in a little of what lies around it.
-struct BlurLayer {
+/// inside its bounds and `corner`. Lazily creates its Composition backdrop
+/// pipeline only when `radius > 0.01`, and detaches it once `radius` returns
+/// to `<= 0.01` so unblurred elements hold zero backdrop surfaces.
+struct BlurLayer : std::enable_shared_from_this<BlurLayer> {
+    winrt::weak_ref<xaml::UIElement> element;
+    double corner = 0.0;
     composition::CompositionEffectBrush brush{nullptr};
     composition::SpriteVisual sprite{nullptr};
+    composition::CompositionRoundedRectangleGeometry shape{nullptr};
+    winrt::event_token sizeToken{};
+    bool attached = false;
+
+    void EnsureAttached() {
+        if (attached) return;
+        auto target = element.get();
+        if (!target) return;
+        auto compositor = xaml::Hosting::ElementCompositionPreview::GetElementVisual(target).Compositor();
+        brush = SharedBlurEffectFactory(compositor).CreateBrush();
+        brush.SetSourceParameter(L"backdrop", compositor.CreateBackdropBrush());
+        sprite = compositor.CreateSpriteVisual();
+#if BERN_WINUI
+        sprite.IsHitTestVisible(false);
+#endif
+        sprite.Brush(brush);
+        sprite.IsVisible(true);
+        shape = compositor.CreateRoundedRectangleGeometry();
+        shape.CornerRadius(float2{float(corner), float(corner)});
+        sprite.Clip(compositor.CreateGeometricClip(shape));
+        if (auto fe = target.try_as<xaml::FrameworkElement>()) {
+            float w = static_cast<float>(fe.ActualWidth());
+            float h = static_cast<float>(fe.ActualHeight());
+            if (w > 0.0f || h > 0.0f) {
+                float2 size{w, h};
+                sprite.Size(size);
+                shape.Size(size);
+            }
+            sizeToken = fe.SizeChanged([weak = weak_from_this()](auto&&, xaml::SizeChangedEventArgs const& args) {
+                auto self = weak.lock();
+                if (!self || !self->sprite || !self->shape) return;
+                float2 size{args.NewSize().Width, args.NewSize().Height};
+                self->sprite.Size(size);
+                self->shape.Size(size);
+            });
+        }
+        xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(target, sprite);
+        attached = true;
+    }
+
+    void Detach() {
+        if (!attached) return;
+        attached = false;
+        if (auto target = element.get()) {
+            if (auto fe = target.try_as<xaml::FrameworkElement>(); fe && sizeToken.value != 0) {
+                fe.SizeChanged(sizeToken);
+                sizeToken = {};
+            }
+            xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(target, nullptr);
+        }
+        if (sprite) {
+            sprite.Brush(nullptr);
+            sprite.Clip(nullptr);
+            sprite = nullptr;
+        }
+        brush = nullptr;
+        shape = nullptr;
+    }
+
+    void SetRadius(double radius) {
+        if (radius > 0.01) {
+            EnsureAttached();
+            if (brush) brush.Properties().InsertScalar(L"Blur.Deviation", float(radius));
+            if (sprite) sprite.IsVisible(true);
+        } else {
+            Detach();
+        }
+    }
 };
 
-inline BlurLayer Blur(xaml::UIElement const& element, double radius, double corner) {
-    auto compositor = xaml::Hosting::ElementCompositionPreview::GetElementVisual(element).Compositor();
-    auto brush = compositor.CreateEffectFactory(winrt::make<GaussianBlurEffect>(float((std::max)(0.0, radius))), {L"Blur.Deviation"}).CreateBrush();
-    brush.SetSourceParameter(L"backdrop", compositor.CreateBackdropBrush());
-    auto sprite = compositor.CreateSpriteVisual();
-#if BERN_WINUI
-    sprite.IsHitTestVisible(false);
-#endif
-    sprite.Brush(brush);
-    sprite.IsVisible(radius > 0.01);
-    auto shape = compositor.CreateRoundedRectangleGeometry();
-    shape.CornerRadius(float2{float(corner), float(corner)});
-    sprite.Clip(compositor.CreateGeometricClip(shape));
-    xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(element, sprite);
-    element.as<xaml::FrameworkElement>().SizeChanged([sprite, shape](auto&&, xaml::SizeChangedEventArgs const& args) {
-        float2 size{args.NewSize().Width, args.NewSize().Height};
-        sprite.Size(size);
-        shape.Size(size);
-    });
-    return {brush, sprite};
+inline std::shared_ptr<BlurLayer> Blur(xaml::UIElement const& element, double radius, double corner) {
+    auto layer = std::make_shared<BlurLayer>();
+    layer->element = winrt::make_weak(element);
+    layer->corner = corner;
+    if (radius > 0.01) layer->SetRadius(radius);
+    Reactive::OnCleanup([layer] { layer->Detach(); });
+    return layer;
 }
 
 /// A blur's radius that follows state, springing to each new value with
-/// the element's motion; hidden at zero so unblurred rows capture no backdrop.
-inline void FollowBlur(BlurLayer const& layer, Ctx const& ctx, Len const& radius, Motion const* motion) {
+/// the element's motion; lazily attaches above `0.01` and detaches at zero so
+/// unblurred rows hold no backdrop pipeline.
+inline void FollowBlur(std::shared_ptr<BlurLayer> const& layer, Ctx const& ctx, Len const& radius, Motion const* motion) {
     BindLen(ctx, radius, motion, [layer](double now) {
-        bool active = now > 0.01;
-        layer.sprite.IsVisible(active);
-        if (active) layer.brush.Properties().InsertScalar(L"Blur.Deviation", float(now));
+        layer->SetRadius(now);
     });
 }
 
@@ -2525,13 +2598,31 @@ inline void Glow(Win& win, xaml::UIElement const& element, double radius, double
     shape.CornerRadius(float2{float(corner), float(corner)});
     glow->sprite.Clip(compositor.CreateGeometricClip(shape));
     xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(element, glow->sprite);
-    element.as<xaml::FrameworkElement>().SizeChanged([sprite = glow->sprite, shape](auto&&, xaml::SizeChangedEventArgs const& args) {
+    auto fe = element.as<xaml::FrameworkElement>();
+    auto sizeToken = fe.SizeChanged([sprite = glow->sprite, shape](auto&&, xaml::SizeChangedEventArgs const& args) {
         float2 size{args.NewSize().Width, args.NewSize().Height};
         sprite.Size(size);
         shape.Size(size);
     });
     win.glows.push_back(glow);
     WatchGlows(win);
+    Win* owner = &win;
+    std::weak_ptr<bool> alive = win.life;
+    Reactive::OnCleanup([owner, alive, glow, weakEl = winrt::make_weak(element), sizeToken] {
+        if (auto target = weakEl.get()) {
+            if (auto f = target.try_as<xaml::FrameworkElement>()) f.SizeChanged(sizeToken);
+            xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(target, nullptr);
+        }
+        if (glow->sprite) {
+            glow->sprite.Brush(nullptr);
+            glow->sprite.Clip(nullptr);
+            glow->sprite = nullptr;
+        }
+        glow->brush = nullptr;
+        if (!alive.expired()) {
+            std::erase_if(owner->glows, [&](auto const& item) { return item == glow; });
+        }
+    });
 }
 
 /// `spin`: while `when` holds the element turns about its center, one
@@ -2754,8 +2845,8 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
         // sharp and under the pointer.
         if (props.blur.Given()) {
             shown = Wrap(shown);
-            auto brush = Blur(shown, props.blur.fixed.value_or(0), props.blurCorner.value_or(0));
-            if (props.blur.bound) FollowBlur(brush, ctx, props.blur, props.blurMotion);
+            auto layer = Blur(shown, props.blur.fixed.value_or(0), props.blurCorner.value_or(0));
+            if (props.blur.bound) FollowBlur(layer, ctx, props.blur, props.blurMotion);
         }
         if (props.glow && ctx.win) {
             shown = Wrap(shown);
@@ -2786,7 +2877,9 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
             std::string key = props.hero;
             if (props.heroKey) key += "-" + R::KeyText(Reactive::Untrack([&] { return props.heroKey(ctx); }));
             Hero::Enter(key, shown, ctx.win, props.heroMotion);
-            Reactive::OnCleanup([key, weak = winrt::make_weak(shown), win = ctx.win] {
+            std::weak_ptr<bool> alive = ctx.win->life;
+            Reactive::OnCleanup([key, weak = winrt::make_weak(shown), win = ctx.win, alive] {
+                if (alive.expired() || win->closed) return;
                 if (auto element = weak.get()) Hero::Leave(key, element, win);
             });
         }

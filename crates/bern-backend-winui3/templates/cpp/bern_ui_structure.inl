@@ -57,11 +57,16 @@ inline void When(Parent const& p, Ctx const& ctx, Branch branch, std::vector<Bui
         state->first = true;
         state->second = next;
         Structure::Scope structural(animated);
+        uint64_t traceStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
         if (next && *next >= 0 && *next < static_cast<int>(shared->size())) {
             auto arm = (*shared)[*next];
             slot->Fill([&](Parent const& region) { arm(region, ctx); }, immediate);
         } else {
             slot->Clear(immediate);
+        }
+        if (traceStart != 0) {
+            uint64_t traceEnd = bern::Trace::Now();
+            if (traceEnd > traceStart + 500) bern::Trace::UiSpan("ui.when.fill", traceStart, traceEnd, next ? static_cast<uint64_t>(*next) : 999);
         }
     });
 }
@@ -142,6 +147,7 @@ inline void SkeletonHost(Parent const& p, Ctx const& ctx, Get active, Build skel
                 }, true);
             });
         } else {
+            uint64_t traceStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
             bool fromSkeleton = state->showingSkeleton;
             state->showingSkeleton = false;
             state->hadContent = true;
@@ -150,6 +156,10 @@ inline void SkeletonHost(Parent const& p, Ctx const& ctx, Get active, Build skel
                 content(region, ctx);
                 if (fromSkeleton) FadeInRegion(region);
             }, true);
+            if (traceStart != 0) {
+                uint64_t traceEnd = bern::Trace::Now();
+                if (traceEnd > traceStart + 500) bern::Trace::UiSpan("ui.skeleton.fill", traceStart, traceEnd, fromSkeleton ? 1 : 0);
+            }
         }
     });
 }
@@ -265,13 +275,15 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
     void HideAll() {
         activeKey.reset();
         auto snapshot = entries;
-        for (auto& entry : snapshot) {
-            if (entry->shown.Peek()) entry->shown.Set(false);
-            if (entry->host.Visibility() != xaml::Visibility::Collapsed) {
-                ReleaseFocusFrom(entry->host);
-                entry->host.Visibility(xaml::Visibility::Collapsed);
+        Reactive::Batch([&] {
+            for (auto& entry : snapshot) {
+                if (entry->shown.Peek()) entry->shown.Set(false);
+                if (entry->host.Visibility() != xaml::Visibility::Collapsed) {
+                    ReleaseFocusFrom(entry->host);
+                    entry->host.Visibility(xaml::Visibility::Collapsed);
+                }
             }
-        }
+        });
     }
 
     void EvictKey(int64_t key) {
@@ -301,56 +313,66 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
     }
 
     void Activate(int64_t key, Value const& payloadValue, std::function<void(Parent const&, Cell<bool>, Cell<Value>)> const& build) {
+        bool const traced = bern::Trace::Enabled();
+        uint64_t const traceStart = traced ? bern::Trace::Now() : 0;
+        bool hot = false;
         uint64_t seq = ++useSeq;
         std::shared_ptr<Entry> target;
         auto snapshot = entries;
-        for (auto& entry : snapshot) {
-            if (entry->key == key) {
-                target = entry;
-            } else {
-                if (entry->shown.Peek()) entry->shown.Set(false);
-                if (entry->host.Visibility() != xaml::Visibility::Collapsed) {
-                    ReleaseFocusFrom(entry->host);
-                    entry->host.Visibility(xaml::Visibility::Collapsed);
+        Reactive::Batch([&] {
+            for (auto& entry : snapshot) {
+                if (entry->key == key) {
+                    target = entry;
+                } else {
+                    if (entry->shown.Peek()) entry->shown.Set(false);
+                    if (entry->host.Visibility() != xaml::Visibility::Collapsed) {
+                        ReleaseFocusFrom(entry->host);
+                        entry->host.Visibility(xaml::Visibility::Collapsed);
+                    }
                 }
             }
-        }
-        activeKey = key;
-        if (target) {
-            target->lastUsed = seq;
-            if (target->payload.Peek() != payloadValue) target->payload.Set(payloadValue);
-            if (target->host.Visibility() != xaml::Visibility::Visible)
-                target->host.Visibility(xaml::Visibility::Visible);
-            if (!target->shown.Peek()) target->shown.Set(true);
-        } else {
-            auto host = MakeFlex();
-            MarkFill(host);
-            container.Children().Append(host);
-            auto entry = std::make_shared<Entry>();
-            entry->key = key;
-            entry->host = host;
-            entry->owner = std::make_unique<Scope>();
-            entry->shown = Cell<bool>(true);
-            entry->payload = Cell<Value>(payloadValue);
-            entry->lastUsed = seq;
-            entries.push_back(entry);
-            auto shownCell = entry->shown;
-            auto payloadCell = entry->payload;
-            entry->owner->Run([&] { build(Parent::Of(host), shownCell, payloadCell); });
-        }
-        while (entries.size() > limit) {
-            auto victim = entries.end();
-            for (auto it = entries.begin(); it != entries.end(); ++it) {
-                if ((*it)->key == key) continue;
-                if (victim == entries.end() || (*it)->lastUsed < (*victim)->lastUsed) victim = it;
+            activeKey = key;
+            if (target) {
+                hot = true;
+                target->lastUsed = seq;
+                if (target->payload.Peek() != payloadValue) target->payload.Set(payloadValue);
+                if (target->host.Visibility() != xaml::Visibility::Visible)
+                    target->host.Visibility(xaml::Visibility::Visible);
+                if (!target->shown.Peek()) target->shown.Set(true);
+            } else {
+                auto host = MakeFlex();
+                MarkFill(host);
+                container.Children().Append(host);
+                auto entry = std::make_shared<Entry>();
+                entry->key = key;
+                entry->host = host;
+                entry->owner = std::make_unique<Scope>();
+                entry->shown = Cell<bool>(true);
+                entry->payload = Cell<Value>(payloadValue);
+                entry->lastUsed = seq;
+                entries.push_back(entry);
+                auto shownCell = entry->shown;
+                auto payloadCell = entry->payload;
+                entry->owner->Run([&] { build(Parent::Of(host), shownCell, payloadCell); });
             }
-            if (victim == entries.end()) break;
-            auto dropped = std::move(*victim);
-            entries.erase(victim);
-            if (dropped->shown.Peek()) dropped->shown.Set(false);
-            if (dropped->owner) dropped->owner->Dispose();
-            uint32_t idx = 0;
-            if (container.Children().IndexOf(dropped->host, idx)) container.Children().RemoveAt(idx);
+            while (entries.size() > limit) {
+                auto victim = entries.end();
+                for (auto it = entries.begin(); it != entries.end(); ++it) {
+                    if ((*it)->key == key) continue;
+                    if (victim == entries.end() || (*it)->lastUsed < (*victim)->lastUsed) victim = it;
+                }
+                if (victim == entries.end()) break;
+                auto dropped = std::move(*victim);
+                entries.erase(victim);
+                if (dropped->shown.Peek()) dropped->shown.Set(false);
+                uint32_t idx = 0;
+                if (container.Children().IndexOf(dropped->host, idx)) container.Children().RemoveAt(idx);
+                DeferredDispose::Enqueue(std::move(dropped->owner), std::move(dropped->host));
+            }
+        });
+        if (traced) {
+            bern::Trace::UiSpan(hot ? "ui.keep_alive.activate.hot" : "ui.keep_alive.activate.cold",
+                traceStart, bern::Trace::Now(), static_cast<uint64_t>(key));
         }
     }
 };
@@ -666,6 +688,7 @@ struct SidebarRegistry {
         controls::NavigationViewItem item{nullptr};
         std::shared_ptr<StyleState> state;
         std::function<void()> restyle;
+        std::optional<bool> lastSelected;
     };
     std::vector<Entry> entries;
     controls::NavigationView view{nullptr};
@@ -1244,14 +1267,18 @@ inline void SplitView(Parent const& p, Ctx const& ctx, SplitViewProps props, Bui
                 registry->Rest(false);
                 registry->updating = false;
             }
-            for (auto const& one : registry->entries) {
+            for (auto& one : registry->entries) {
                 bool selected = entry && one.token == entry->token;
-                one.item.FontWeight(WeightNamed(selected ? "bold" : "regular"));
-                if (one.state) {
-                    if (one.state->selected != selected) {
+                if (!one.lastSelected || *one.lastSelected != selected) {
+                    one.lastSelected = selected;
+                    one.item.FontWeight(WeightNamed(selected ? "bold" : "regular"));
+                    if (one.state && one.state->selected != selected) {
                         one.state->selected = selected;
                         one.restyle();
                     }
+                } else if (one.state && one.state->selected != selected) {
+                    one.state->selected = selected;
+                    one.restyle();
                 }
             }
             if (!entry && !registry->settling) {
@@ -3334,9 +3361,18 @@ inline void Table(Parent const& p, Ctx const& ctx, TableProps props, std::vector
         });
     }
     if (!menu.empty()) {
+        auto state = std::make_shared<LazyMenuState>();
+        state->plan = MenuPlan(ctx, menu);
+        state->appearance = ctx.appearance;
+        state->themed = true;
         controls::MenuFlyout flyout;
-        MenuEntries(ctx, flyout, menu);
         ThemeMenu(flyout, ctx.appearance);
+        AttachLazyMenu(flyout, state);
+        Reactive::OnCleanup([state, flyout] {
+            state->disposed = true;
+            flyout.Hide();
+            state->Clear(flyout);
+        });
         // A right click, the menu key or Shift+F10.
         list.ContextRequested([flyout, rowAt, ctx, selection](auto&&, xaml::Input::ContextRequestedEventArgs const& args) {
             auto row = rowAt(args.OriginalSource());

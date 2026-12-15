@@ -128,6 +128,13 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let commands_name = &protocol.commands.name;
     let state_fields: Vec<_> = protocol.state.fields.iter().map(|f| &f.name).collect();
     let state_types: Vec<_> = protocol.state.fields.iter().map(|f| &f.syn_ty).collect();
+    let state_const_idents: Vec<_> = protocol
+        .state
+        .fields
+        .iter()
+        .map(|f| field_index_const_ident(&f.name))
+        .collect();
+    let state_count = state_fields.len();
     let stream_pairs: Vec<(usize, &syn::Ident)> = protocol
         .state
         .fields
@@ -369,11 +376,29 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         #vis mod #ident {
             #(#kept)*
 
+            /// Position of each state field in the protocol descriptor, for
+            /// [`Engine::take_dirty_fields`].
+            pub mod field_index {
+                #(pub const #state_const_idents: usize = #state_positions;)*
+            }
+
             /// Implemented by the application engine next to the command
             /// and query traits.
             pub trait Engine: #engine_bound + ::std::marker::Send + 'static {
                 /// The current read-only state snapshot.
                 fn state(&self) -> &#state_name;
+
+                /// The local state field indices that may have changed since the
+                /// last snapshot, consuming any dirty tracking maintained by the
+                /// engine.
+                ///
+                /// Returning `None` snapshots every field (the default).
+                /// Returning `Some(indices)` snapshots only those fields
+                /// (deduplicated and in bounds); an empty vector skips
+                /// snapshotting and comparison entirely.
+                fn take_dirty_fields(&mut self) -> ::std::option::Option<::std::vec::Vec<usize>> {
+                    ::std::option::Option::None
+                }
 
                 /// For an application with optional modules: the modules it
                 /// starts with, as saved from `modules_changed`. `None`
@@ -410,6 +435,53 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
             /// Connects an engine to the generic command host.
             pub struct Adapter<E>(pub E);
+
+            impl<E: Engine> Adapter<E> {
+                #[allow(unused_variables)]
+                fn snapshot_one(state: &#state_name, index: usize) -> ::std::option::Option<#p::Value> {
+                    let traced = ::bern::__private::command::trace::on(
+                        ::bern::__private::command::trace::ENGINE,
+                    );
+                    match index {
+                        #(
+                            #state_positions => ::std::option::Option::Some(if traced {
+                                ::bern::__private::command::trace::snapshot_field(
+                                    #state_positions,
+                                    || #b::BernValue::to_value(&state.#state_fields),
+                                )
+                            } else {
+                                #b::BernValue::to_value(&state.#state_fields)
+                            }),
+                        )*
+                        _ => ::std::option::Option::None,
+                    }
+                }
+
+                fn snapshot_dirty(
+                    &self,
+                    indices: ::std::vec::Vec<usize>,
+                ) -> ::std::vec::Vec<(usize, #p::Value)> {
+                    if indices.is_empty() {
+                        return ::std::vec::Vec::new();
+                    }
+                    let state = Engine::state(&self.0);
+                    let mut seen = [false; #state_count];
+                    let mut out = ::std::vec::Vec::with_capacity(indices.len().min(#state_count));
+                    for index in indices {
+                        if let ::std::option::Option::Some(slot) = seen.get_mut(index)
+                            && !*slot
+                        {
+                            *slot = true;
+                            if let ::std::option::Option::Some(value) =
+                                Self::snapshot_one(state, index)
+                            {
+                                out.push((index, value));
+                            }
+                        }
+                    }
+                    out
+                }
+            }
 
             impl<E: Engine> ::bern::__private::command::EngineProtocol for Adapter<E> {
                 fn descriptor(&self) -> &'static #p::ProtocolDescriptor {
@@ -457,7 +529,17 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     Engine::wake(&mut self.0)
                 }
 
+                fn invoked_fields(&mut self) -> ::std::option::Option<::std::vec::Vec<(usize, #p::Value)>> {
+                    Engine::take_dirty_fields(&mut self.0)
+                        .map(|indices| self.snapshot_dirty(indices))
+                }
+
                 fn woken_fields(&mut self) -> ::std::option::Option<::std::vec::Vec<(usize, #p::Value)>> {
+                    if let ::std::option::Option::Some(indices) =
+                        Engine::take_dirty_fields(&mut self.0)
+                    {
+                        return ::std::option::Option::Some(self.snapshot_dirty(indices));
+                    }
                     if !Engine::quiet(&self.0) {
                         return ::std::option::Option::None;
                     }
@@ -506,6 +588,13 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     })
 }
 
+/// Upper-case constant name for a state field identifier (`r#type` -> `TYPE`).
+fn field_index_const_ident(ident: &syn::Ident) -> syn::Ident {
+    let raw = ident.to_string();
+    let stripped = raw.strip_prefix("r#").unwrap_or(&raw);
+    syn::Ident::new(&stripped.to_ascii_uppercase(), ident.span())
+}
+
 /// `T` when `ty` is written `Option<T>`.
 fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
     let syn::Type::Path(path) = ty else {
@@ -521,5 +610,113 @@ fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
     match args.args.first() {
         Some(syn::GenericArgument::Type(inner)) => Some(inner),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expand_sample(body: TokenStream) -> syn::ItemMod {
+        let tokens = expand(quote!(namespace = "demo", version = 1), body).expect("expand");
+        let file: syn::File = syn::parse2(tokens).expect("expanded output must be valid Rust");
+        file.items
+            .into_iter()
+            .find_map(|item| match item {
+                Item::Mod(m) => Some(m),
+                _ => None,
+            })
+            .expect("expanded protocol module")
+    }
+
+    #[test]
+    fn generates_field_index_constants_and_dirty_field_hooks() {
+        let module = expand_sample(quote! {
+            pub mod demo {
+                #[state]
+                pub struct State {
+                    pub counter: i64,
+                    pub big_list: Vec<String>,
+                    #[stream]
+                    pub stream_pos: i64,
+                    pub r#type: String,
+                }
+
+                #[commands]
+                pub trait Commands {
+                    fn bump(&mut self, delta: i64) -> Result<(), CommandError>;
+                }
+            }
+        });
+        let (_, items) = module.content.as_ref().expect("inline mod");
+
+        // 1. `pub mod field_index` exports upper-case constants in descriptor order.
+        let field_index_mod = items
+            .iter()
+            .find_map(|item| match item {
+                Item::Mod(m) if m.ident == "field_index" => Some(m),
+                _ => None,
+            })
+            .expect("field_index module");
+        let consts: Vec<(String, String)> = field_index_mod
+            .content
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .filter_map(|item| match item {
+                Item::Const(c) => Some((c.ident.to_string(), quote!(#c).to_string())),
+                _ => None,
+            })
+            .collect();
+        let names: Vec<&str> = consts.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["COUNTER", "BIG_LIST", "STREAM_POS", "TYPE"]);
+        assert!(consts[0].1.contains("= 0usize") || consts[0].1.contains("= 0"));
+        assert!(consts[3].1.contains("= 3usize") || consts[3].1.contains("= 3"));
+
+        // 2. `Engine` trait declares defaulted `take_dirty_fields`.
+        let engine_trait = items
+            .iter()
+            .find_map(|item| match item {
+                Item::Trait(t) if t.ident == "Engine" => Some(t),
+                _ => None,
+            })
+            .expect("Engine trait");
+        let take_dirty = engine_trait.items.iter().find_map(|item| match item {
+            syn::TraitItem::Fn(f) if f.sig.ident == "take_dirty_fields" => Some(f),
+            _ => None,
+        });
+        let take_dirty = take_dirty.expect("take_dirty_fields method on Engine");
+        assert!(
+            take_dirty.default.is_some(),
+            "take_dirty_fields must have a default None implementation for backward compatibility"
+        );
+
+        // 3. `Adapter` implements both `invoked_fields` and `woken_fields` via `take_dirty_fields`.
+        let rendered = quote!(#module).to_string();
+        assert!(rendered.contains("fn invoked_fields"));
+        assert!(rendered.contains("fn woken_fields"));
+        assert!(rendered.contains("fn snapshot_one"));
+        assert!(rendered.contains("fn snapshot_dirty"));
+        assert!(rendered.contains("Engine :: take_dirty_fields"));
+        assert!(rendered.contains("let mut seen = [false ; 4usize]"));
+    }
+
+    #[test]
+    fn empty_state_expands_cleanly_with_zero_length_seen_array() {
+        let module = expand_sample(quote! {
+            pub mod empty_demo {
+                #[state]
+                pub struct State {}
+
+                #[commands]
+                pub trait Commands {
+                    fn ping(&mut self) -> Result<(), CommandError>;
+                }
+            }
+        });
+        let rendered = quote!(#module).to_string();
+        assert!(rendered.contains("pub mod field_index { }"));
+        assert!(rendered.contains("let mut seen = [false ; 0usize]"));
     }
 }

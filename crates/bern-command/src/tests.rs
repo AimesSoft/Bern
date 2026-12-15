@@ -969,6 +969,125 @@ mod composite {
         let engine = Composite::new(Box::new(shell), vec![tally(true, true)]).unwrap();
         assert_eq!(engine.snapshot()[2], Value::Bool(false));
     }
+
+    #[test]
+    fn composite_invoked_fields_and_woken_fields_short_circuit_when_empty() {
+        struct DirtyPart {
+            desc: &'static ProtocolDescriptor,
+            value: i64,
+            dirty: Option<Vec<(usize, Value)>>,
+            snapshots: Arc<AtomicUsize>,
+        }
+
+        impl EngineProtocol for DirtyPart {
+            fn descriptor(&self) -> &'static ProtocolDescriptor {
+                self.desc
+            }
+            fn invoke(&mut self, invocation: &Invocation) -> Result<Value, CommandError> {
+                if invocation.command == 0
+                    && let Some(Value::Int(amount)) = invocation.params.first()
+                {
+                    if *amount != 0 {
+                        self.value += *amount;
+                        self.dirty = Some(vec![(0, Value::Int(self.value))]);
+                    } else {
+                        self.dirty = Some(Vec::new());
+                    }
+                } else {
+                    self.dirty = Some(Vec::new());
+                }
+                Ok(Value::Unit)
+            }
+            fn snapshot(&self) -> Vec<Value> {
+                self.snapshots.fetch_add(1, Ordering::SeqCst);
+                vec![Value::Int(self.value)]
+            }
+            fn invoked_fields(&mut self) -> Option<Vec<(usize, Value)>> {
+                self.dirty.take()
+            }
+            fn woken_fields(&mut self) -> Option<Vec<(usize, Value)>> {
+                Some(Vec::new())
+            }
+        }
+
+        let shell_snaps = Arc::new(AtomicUsize::new(0));
+        let mod_snaps = Arc::new(AtomicUsize::new(0));
+        let shell = DirtyPart {
+            desc: descriptor(),
+            value: 0,
+            dirty: None,
+            snapshots: Arc::clone(&shell_snaps),
+        };
+        let mod_snaps_clone = Arc::clone(&mod_snaps);
+        let module = ModuleEngine {
+            descriptor: tally_descriptor(),
+            start: Box::new(move || {
+                Box::new(DirtyPart {
+                    desc: tally_descriptor(),
+                    value: 0,
+                    dirty: None,
+                    snapshots: Arc::clone(&mod_snaps_clone),
+                })
+            }),
+            optional: false,
+            enabled: true,
+            depends: Vec::new(),
+        };
+
+        let mut composite = Composite::new(Box::new(shell), vec![module]).unwrap();
+        composite.wake();
+        assert_eq!(composite.woken_fields(), Some(Vec::new()));
+        assert_eq!(shell_snaps.load(Ordering::SeqCst), 0);
+        assert_eq!(mod_snaps.load(Ordering::SeqCst), 0);
+
+        let host = Host::start_local(composite);
+        assert_eq!(shell_snaps.load(Ordering::SeqCst), 1);
+        assert_eq!(mod_snaps.load(Ordering::SeqCst), 1);
+
+        let updates = Arc::new(AtomicUsize::new(0));
+        let updates_clone = Arc::clone(&updates);
+        let _sub = host.subscribe(move |_| {
+            updates_clone.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let add = host.resolve("counter.add").unwrap();
+        let bump = host.resolve("tally.bump").unwrap();
+
+        // Both no-op shell and no-op module return empty dirty lists -> zero snapshots, zero updates.
+        let noop_shell = host.dispatch_blocking(
+            Invocation {
+                command: add,
+                params: vec![Value::Int(0)],
+            },
+            context(),
+        );
+        assert_eq!(noop_shell.revision, 0);
+        let noop_mod = host.dispatch_blocking(
+            Invocation {
+                command: bump,
+                params: vec![],
+            },
+            context(),
+        );
+        assert_eq!(noop_mod.revision, 0);
+        assert_eq!(shell_snaps.load(Ordering::SeqCst), 1);
+        assert_eq!(mod_snaps.load(Ordering::SeqCst), 1);
+        assert_eq!(updates.load(Ordering::SeqCst), 0);
+
+        // Changing shell's field only publishes that field without calling full snapshot.
+        let changed = host.dispatch_blocking(
+            Invocation {
+                command: add,
+                params: vec![Value::Int(5)],
+            },
+            context(),
+        );
+        assert_eq!(changed.revision, 1);
+        assert_eq!(shell_snaps.load(Ordering::SeqCst), 1);
+        assert_eq!(mod_snaps.load(Ordering::SeqCst), 1);
+        assert_eq!(updates.load(Ordering::SeqCst), 1);
+        assert_eq!(host.snapshot().1, vec![Value::Int(5), Value::Int(0)]);
+    }
 }
 
 /// An engine that hands its work to another thread and takes the result in

@@ -61,7 +61,7 @@ inline bool Win::Write(Field field, Value const& written) {
         bern::Report(failure->code + ": " + failure->message);
         return false;
     }
-    CellOf(field).Set(value);
+    Reactive::Batch([&] { CellOf(field).Set(value); });
     Snapshot::Schedule();
     return true;
 }
@@ -300,17 +300,29 @@ inline std::string Base64Encode(uint8_t const* data, size_t len) {
     return out;
 }
 
-inline Value Screenshot(Win const& win) {
+inline void ScreenshotAsync(Win const& win, std::function<void(Value const&)> ok, std::function<void(std::string const&, std::string const&)> fail) {
     HWND hwnd = win.hwnd;
-    if (!hwnd) throw Fault{"capture_failed", "`" + win.id + "` has no native window handle"};
+    if (!hwnd) {
+        fail("capture_failed", "`" + win.id + "` has no native window handle");
+        return;
+    }
     RECT rect{};
-    if (!GetWindowRect(hwnd, &rect)) throw Fault{"capture_failed", "GetWindowRect failed for `" + win.id + "`"};
+    if (!GetWindowRect(hwnd, &rect)) {
+        fail("capture_failed", "GetWindowRect failed for `" + win.id + "`");
+        return;
+    }
     int w = rect.right - rect.left;
     int h = rect.bottom - rect.top;
-    if (w <= 0 || h <= 0) throw Fault{"capture_failed", "`" + win.id + "` has empty bounds"};
+    if (w <= 0 || h <= 0) {
+        fail("capture_failed", "`" + win.id + "` has empty bounds");
+        return;
+    }
 
     HDC memDC = CreateCompatibleDC(nullptr);
-    if (!memDC) throw Fault{"capture_failed", "CreateCompatibleDC failed"};
+    if (!memDC) {
+        fail("capture_failed", "CreateCompatibleDC failed");
+        return;
+    }
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = w;
@@ -323,7 +335,8 @@ inline Value Screenshot(Win const& win) {
     if (!bmp || !bits) {
         if (bmp) DeleteObject(bmp);
         DeleteDC(memDC);
-        throw Fault{"capture_failed", "CreateDIBSection failed"};
+        fail("capture_failed", "CreateDIBSection failed");
+        return;
     }
     HGDIOBJ old = SelectObject(memDC, bmp);
     BOOL okPrint = PrintWindow(hwnd, memDC, 2 /* PW_RENDERFULLCONTENT */);
@@ -331,55 +344,78 @@ inline Value Screenshot(Win const& win) {
     DeleteDC(memDC);
     if (!okPrint) {
         DeleteObject(bmp);
-        throw Fault{"capture_failed", "PrintWindow failed for `" + win.id + "`"};
+        fail("capture_failed", "PrintWindow failed for `" + win.id + "`");
+        return;
     }
-
-    // Encode top-down 32bpp BGRA pixels to PNG in memory via WIC.
-    winrt::com_ptr<IWICImagingFactory> factory;
-    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.put()));
-    winrt::com_ptr<IStream> stream;
-    if (SUCCEEDED(hr)) hr = CreateStreamOnHGlobal(nullptr, TRUE, stream.put());
-    winrt::com_ptr<IWICBitmapEncoder> encoder;
-    if (SUCCEEDED(hr)) hr = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, encoder.put());
-    if (SUCCEEDED(hr)) hr = encoder->Initialize(stream.get(), WICBitmapEncoderNoCache);
-    winrt::com_ptr<IWICBitmapFrameEncode> frame;
-    if (SUCCEEDED(hr)) hr = encoder->CreateNewFrame(frame.put(), nullptr);
-    if (SUCCEEDED(hr)) hr = frame->Initialize(nullptr);
-    if (SUCCEEDED(hr)) hr = frame->SetSize(static_cast<UINT>(w), static_cast<UINT>(h));
-    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
-    if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&fmt);
-    if (SUCCEEDED(hr)) {
-        UINT stride = static_cast<UINT>(w) * 4;
-        hr = frame->WritePixels(static_cast<UINT>(h), stride, stride * static_cast<UINT>(h), static_cast<BYTE*>(bits));
-    }
-    if (SUCCEEDED(hr)) hr = frame->Commit();
-    if (SUCCEEDED(hr)) hr = encoder->Commit();
+    size_t byteCount = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
+    auto pixels = std::make_shared<std::vector<uint8_t>>(byteCount);
+    std::memcpy(pixels->data(), bits, byteCount);
     DeleteObject(bmp);
-    if (FAILED(hr)) throw Fault{"capture_failed", "WIC PNG encoding failed"};
 
-    HGLOBAL hMem = nullptr;
-    if (FAILED(GetHGlobalFromStream(stream.get(), &hMem)) || !hMem) {
-        throw Fault{"capture_failed", "cannot read encoded PNG stream"};
-    }
-    STATSTG stat{};
-    size_t pngLen = SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) ? static_cast<size_t>(stat.cbSize.QuadPart) : GlobalSize(hMem);
-    void* locked = GlobalLock(hMem);
-    if (!locked || pngLen == 0) {
-        if (locked) GlobalUnlock(hMem);
-        throw Fault{"capture_failed", "encoded PNG buffer was empty"};
-    }
-    std::string b64 = Base64Encode(static_cast<uint8_t const*>(locked), pngLen);
-    GlobalUnlock(hMem);
-
-    return Value::Record({
-        Value::Text(win.id),
-        Value::Int(static_cast<int64_t>(w)),
-        Value::Int(static_cast<int64_t>(h)),
-        Value::Float(win.Scale()),
-        Value::Text("image/png"),
-        Value::None(),
-        Value::Some(Value::Text(std::move(b64))),
-    });
+    std::string winId = win.id;
+    double scale = win.Scale();
+    // Encode PNG & Base64 off the UI thread so window screenshots never stall UI rendering.
+    std::thread([pixels = std::move(pixels), w, h, winId = std::move(winId), scale, ok = std::move(ok), fail = std::move(fail)]() mutable {
+        HRESULT initHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        bool uninit = SUCCEEDED(initHr);
+        std::string errMsg;
+        std::string b64;
+        {
+            winrt::com_ptr<IWICImagingFactory> factory;
+            HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.put()));
+            winrt::com_ptr<IStream> stream;
+            if (SUCCEEDED(hr)) hr = CreateStreamOnHGlobal(nullptr, TRUE, stream.put());
+            winrt::com_ptr<IWICBitmapEncoder> encoder;
+            if (SUCCEEDED(hr)) hr = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, encoder.put());
+            if (SUCCEEDED(hr)) hr = encoder->Initialize(stream.get(), WICBitmapEncoderNoCache);
+            winrt::com_ptr<IWICBitmapFrameEncode> frame;
+            if (SUCCEEDED(hr)) hr = encoder->CreateNewFrame(frame.put(), nullptr);
+            if (SUCCEEDED(hr)) hr = frame->Initialize(nullptr);
+            if (SUCCEEDED(hr)) hr = frame->SetSize(static_cast<UINT>(w), static_cast<UINT>(h));
+            WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+            if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&fmt);
+            if (SUCCEEDED(hr)) {
+                UINT stride = static_cast<UINT>(w) * 4;
+                hr = frame->WritePixels(static_cast<UINT>(h), stride, stride * static_cast<UINT>(h), pixels->data());
+            }
+            if (SUCCEEDED(hr)) hr = frame->Commit();
+            if (SUCCEEDED(hr)) hr = encoder->Commit();
+            if (FAILED(hr)) {
+                errMsg = "WIC PNG encoding failed";
+            } else {
+                HGLOBAL hMem = nullptr;
+                if (FAILED(GetHGlobalFromStream(stream.get(), &hMem)) || !hMem) {
+                    errMsg = "cannot read encoded PNG stream";
+                } else {
+                    STATSTG stat{};
+                    size_t pngLen = SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) ? static_cast<size_t>(stat.cbSize.QuadPart) : GlobalSize(hMem);
+                    void* locked = GlobalLock(hMem);
+                    if (!locked || pngLen == 0) {
+                        if (locked) GlobalUnlock(hMem);
+                        errMsg = "encoded PNG buffer was empty";
+                    } else {
+                        b64 = Base64Encode(static_cast<uint8_t const*>(locked), pngLen);
+                        GlobalUnlock(hMem);
+                    }
+                }
+            }
+        }
+        if (uninit) CoUninitialize();
+        if (!errMsg.empty()) {
+            Host::Post([fail = std::move(fail), errMsg = std::move(errMsg)] { fail("capture_failed", errMsg); });
+        } else {
+            Value rec = Value::Record({
+                Value::Text(std::move(winId)),
+                Value::Int(static_cast<int64_t>(w)),
+                Value::Int(static_cast<int64_t>(h)),
+                Value::Float(scale),
+                Value::Text("image/png"),
+                Value::None(),
+                Value::Some(Value::Text(std::move(b64))),
+            });
+            Host::Post([ok = std::move(ok), rec = std::move(rec)] { ok(rec); });
+        }
+    }).detach();
 }
 
 inline std::shared_ptr<Win> OfHwnd(HWND hwnd) {
@@ -2881,29 +2917,20 @@ inline std::string UnifiedLook(Win const& win) {
     return win.barAppearances.back().second;
 }
 
-/// The caption buttons in the window's appearance, or, while a page covers
-/// the window, in the page's: they stand on it.
-inline void ShowCaptionTheme(Win& win) {
-    if (!win.window || win.owner) return;
-    bool dark = TitleBarIsDark(win);
-    if (win.titleBar) {
-        win.titleBar.RequestedTheme(dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light);
-        bool hasPanel = B::customPalette.find("surface.panel") != B::customPalette.end();
-        bool hasCanvas = B::customPalette.find("surface.canvas") != B::customPalette.end();
-        bool themedBar = B::hasRuntimePalette && (hasPanel || hasCanvas)
-            && win.covering.Peek() == 0 && win.underBars.Peek() == 0;
-        win.titleBar.Background(themedBar
-            ? media::Brush(B::RoleBrush(hasPanel ? "surface.panel" : "surface.canvas", dark))
-            : media::Brush(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
-    }
-    SyncDarkWindowIcons(win);
+/// Apply the cross-process `AppWindow().TitleBar()` caption button colors.
+inline void ApplyCaptionBarTheme(Win& win, bool dark) {
+    if (win.closed || !win.window || win.owner) return;
+    uint64_t traceStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
     try {
         using winrt::Microsoft::UI::Windowing::TitleBarTheme;
         auto bar = win.window.AppWindow().TitleBar();
-        auto transparent = winrt::Windows::UI::Colors::Transparent();
+        if (!win.captionInitDone) {
+            auto transparent = winrt::Windows::UI::Colors::Transparent();
+            bar.ButtonBackgroundColor(transparent);
+            bar.ButtonInactiveBackgroundColor(transparent);
+            win.captionInitDone = true;
+        }
         bar.PreferredTheme(dark ? TitleBarTheme::Dark : TitleBarTheme::Light);
-        bar.ButtonBackgroundColor(transparent);
-        bar.ButtonInactiveBackgroundColor(transparent);
         if (dark) {
             bar.ButtonForegroundColor(winrt::Windows::UI::Color{255, 255, 255, 255});
             bar.ButtonHoverForegroundColor(winrt::Windows::UI::Color{255, 255, 255, 255});
@@ -2921,6 +2948,55 @@ inline void ShowCaptionTheme(Win& win) {
         }
     } catch (...) {
     }
+    if (traceStart != 0) {
+        uint64_t traceEnd = bern::Trace::Now();
+        if (traceEnd > traceStart + 200) bern::Trace::UiSpan("ui.caption_theme", traceStart, traceEnd, dark ? 1 : 0);
+    }
+}
+
+/// The caption buttons in the window's appearance, or, while a page covers
+/// the window, in the page's: they stand on it. XAML title bar styling updates
+/// synchronously, while runtime `AppWindow().TitleBar()` COM IPCs coalesce onto
+/// the next compositor frame so nested covering layers never stall mount/unmount.
+inline void ShowCaptionTheme(Win& win, bool synchronous = false) {
+    if (!win.window || win.owner) return;
+    bool dark = TitleBarIsDark(win);
+    bool hasPanel = B::customPalette.find("surface.panel") != B::customPalette.end();
+    bool hasCanvas = B::customPalette.find("surface.canvas") != B::customPalette.end();
+    bool themedBar = B::hasRuntimePalette && (hasPanel || hasCanvas)
+        && win.covering.Peek() == 0 && win.underBars.Peek() == 0;
+    uint64_t tick = B::themeTick.Peek();
+    auto wantedTheme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+    bool themeSynced = !win.titleBar || win.titleBar.RequestedTheme() == wantedTheme;
+    if (!synchronous && themeSynced && win.lastCaptionDark && *win.lastCaptionDark == dark
+        && win.lastCaptionThemedBar && *win.lastCaptionThemedBar == themedBar
+        && win.lastCaptionThemeTick == tick) {
+        return;
+    }
+    bool darkChanged = !win.lastCaptionDark || *win.lastCaptionDark != dark;
+    win.lastCaptionDark = dark;
+    win.lastCaptionThemedBar = themedBar;
+    win.lastCaptionThemeTick = tick;
+    if (win.titleBar) {
+        win.titleBar.RequestedTheme(wantedTheme);
+        win.titleBar.Background(themedBar
+            ? media::Brush(B::RoleBrush(hasPanel ? "surface.panel" : "surface.canvas", dark))
+            : media::Brush(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
+    }
+    SyncDarkWindowIcons(win);
+    if (synchronous || !win.captionInitDone) {
+        ApplyCaptionBarTheme(win, dark);
+        return;
+    }
+    if (!darkChanged || win.captionSyncQueued) return;
+    win.captionSyncQueued = true;
+    Win* raw = &win;
+    std::weak_ptr<bool> alive = win.life;
+    FrameQueue::Schedule([raw, alive] {
+        if (alive.expired() || raw->closed) return;
+        raw->captionSyncQueued = false;
+        ApplyCaptionBarTheme(*raw, TitleBarIsDark(*raw));
+    });
 }
 #else
 inline std::string UnifiedLook(Win const& win) {
@@ -3436,18 +3512,41 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
             if (bar.RightHeader() != trailing) bar.RightHeader(trailing);
             double minHeight = covered && hasHeader ? barHeight : 0.0;
             if (bar.MinHeight() != minHeight) bar.MinHeight(minHeight);
-            if (*refreshing != shown) {
-                *refreshing = shown;
-                try {
-                    // Controls come and go with the pages: what takes the
-                    // pointer is found again after each layout.
-                    bar.AutoRefreshDragRegions(shown);
-                } catch (winrt::hresult_error const&) {
-                }
-            }
             if (raw->unifiedHasHeader.Peek() != hasHeader) raw->unifiedHasHeader.Set(hasHeader);
             if (raw->unifiedTall.Peek() != tall) raw->unifiedTall.Set(tall);
-            FitCaptionHeight(*raw);
+            bool dragChanged = *refreshing != shown;
+            if (dragChanged) *refreshing = shown;
+            if (!raw->captionInitDone) {
+                if (dragChanged) {
+                    try {
+                        bar.AutoRefreshDragRegions(shown);
+                    } catch (winrt::hresult_error const&) {
+                    }
+                }
+                FitCaptionHeight(*raw);
+            } else {
+                if (dragChanged) raw->pendingDragRefresh = shown;
+                if (!raw->dragRefreshQueued) {
+                    raw->dragRefreshQueued = true;
+                    std::weak_ptr<bool> alive = raw->life;
+                    auto weakBar = winrt::make_weak(bar);
+                    FrameQueue::Schedule([raw, alive, weakBar] {
+                        if (alive.expired() || raw->closed) return;
+                        raw->dragRefreshQueued = false;
+                        if (raw->pendingDragRefresh) {
+                            bool wanted = *raw->pendingDragRefresh;
+                            raw->pendingDragRefresh.reset();
+                            if (auto titleBar = weakBar.get()) {
+                                try {
+                                    titleBar.AutoRefreshDragRegions(wanted);
+                                } catch (winrt::hresult_error const&) {
+                                }
+                            }
+                        }
+                        FitCaptionHeight(*raw);
+                    });
+                }
+            }
             // A text the header opens with (with no back button before it)
             // names the window.
             controls::TextBlock nameBlock{nullptr};
@@ -3569,7 +3668,8 @@ inline void RestoreTitleBar(Win& win) {
         bar.ButtonInactiveBackgroundColor(transparent);
     } catch (winrt::hresult_error const&) {
     }
-    ShowCaptionTheme(win);
+    win.captionInitDone = false;
+    ShowCaptionTheme(win, true);
     win.titleBarInsets = {-1, -1, 0};
     FitCaptionHeight(win);
     if (win.titleBar) {
@@ -4654,6 +4754,7 @@ inline void CloseAttachedWindows(Win& host) {
             child->hoverTimerId = 0;
         }
         child->scope->Dispose();
+        DeferredDispose::FlushAll();
         B::AllProbes().erase(child.get());
 #if BERN_WINUI
         if (child->hwnd) originals.erase(child->hwnd);
@@ -5473,6 +5574,7 @@ inline void Ended(std::shared_ptr<Win> const& win) {
     }
     if (win->attachedHost) {
         win->scope->Dispose();
+        DeferredDispose::FlushAll();
         B::AllProbes().erase(win.get());
 #if !BERN_WINUI
         if (win->source) {
@@ -5496,6 +5598,7 @@ inline void Ended(std::shared_ptr<Win> const& win) {
         Ended(sheet);
     }
     win->scope->Dispose();
+    DeferredDispose::FlushAll();
     B::AllProbes().erase(win.get());
     auto waits = std::move(win->waits);
     win->waits.clear();
@@ -6007,7 +6110,7 @@ inline ControlEntry Find(std::string const& target) {
     ControlEntry const* found = nullptr;
     int matches = 0;
     for (auto const& [token, entry] : Controls::entries)
-        if (entry.IsShown() && entry.target == target) {
+        if (entry.target == target && entry.IsShown()) {
             found = &entry;
             ++matches;
         }
@@ -6206,7 +6309,10 @@ inline void Run(uint64_t request, uint32_t index, Reader& reader) {
         if (reader.U8() != 0) targetId = reader.Text();
         if (reader.U8() != 0) (void)reader.Text();
         auto win = targetId ? WindowManager::Named(*targetId) : WindowManager::Default();
-        ok(WindowManager::Screenshot(*win));
+        WindowManager::ScreenshotAsync(
+            *win,
+            [request, index](Value const& result) { Complete(request, index, result); },
+            [request](std::string const& code, std::string const& msg) { Fail(request, code, msg); });
         break;
     }
     default: throw Fault{"unknown_command", "unknown session command " + std::to_string(index)};

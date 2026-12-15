@@ -1358,6 +1358,21 @@ struct Parent {
         if (auto index = items->find(element)) items->remove(*index);
     }
 
+    /// Whether any element inside `entries` carries an active `disappear` leave hook.
+    static bool EntriesHaveLeave(std::vector<Region::Entry> const& entries) {
+        for (auto const& entry : entries) {
+            if (entry.region) {
+                if (EntriesHaveLeave(entry.region->items)) return true;
+                continue;
+            }
+            if (entry.leaving) return true;
+            if (auto hook = LeaveHookOf(entry.element); hook && hook->leave) return true;
+        }
+        return false;
+    }
+
+    bool HasLeave() const { return region && EntriesHaveLeave(region->items); }
+
     /// Let the elements of `entries` go: at once, or after their
     /// `disappear` transition, staying counted in `kept` until then. The
     /// transitions start in `leaves`, once the region holds `kept`.
@@ -1941,6 +1956,15 @@ struct Win {
     /// stands on them. `barLook` counts their changes.
     std::vector<std::pair<uint64_t, std::string>> barAppearances;
     Cell<int> barLook{0};
+    std::optional<bool> lastCaptionDark;
+    std::optional<bool> lastCaptionThemedBar;
+    uint64_t lastCaptionThemeTick = 0;
+#if BERN_WINUI
+    bool captionInitDone = false;
+    bool captionSyncQueued = false;
+    bool dragRefreshQueued = false;
+    std::optional<bool> pendingDragRefresh;
+#endif
     /// Whether a unified window's title bar currently hosts a page header or
     /// merged menu bar and therefore follows the appearance underneath it.
     Cell<bool> unifiedHasHeader{false};
@@ -2086,6 +2110,126 @@ inline void Open(Ctx const& ctx, std::string const& player, Value const& source)
 namespace Snapshot {
 void Schedule();
 }
+
+/// VSync-paced next-frame queue backed by `CompositionTarget::Rendering` with
+/// a timer fallback when rendering is paused (display off / minimized). Keeps
+/// incremental virtualization, teardown, and runtime chrome sync work strictly
+/// bounded per compositor frame instead of starving rendering via `Host::Post`.
+namespace FrameQueue {
+struct State {
+    std::vector<std::function<void()>> pending;
+    bool scheduled = false;
+    winrt::event_token renderToken{};
+    uint64_t generation = 0;
+};
+
+inline State& Shared() {
+    static auto* state = new State();
+    return *state;
+}
+
+inline void Flush() {
+    auto& st = Shared();
+    if (!st.scheduled) return;
+    st.scheduled = false;
+    ++st.generation;
+    if (st.renderToken.value != 0) {
+        media::CompositionTarget::Rendering(st.renderToken);
+        st.renderToken = {};
+    }
+    auto batch = std::move(st.pending);
+    st.pending.clear();
+    for (auto& fn : batch) {
+        if (fn) fn();
+    }
+}
+
+inline void Schedule(std::function<void()> fn) {
+    auto& st = Shared();
+    st.pending.push_back(std::move(fn));
+    if (st.scheduled) return;
+    st.scheduled = true;
+    uint64_t mine = ++st.generation;
+    st.renderToken = media::CompositionTarget::Rendering([](auto&&, auto&&) {
+        Flush();
+    });
+    Host::After(std::chrono::milliseconds(16), [mine] {
+        auto& cur = Shared();
+        if (cur.scheduled && cur.generation == mine) Flush();
+    });
+}
+}  // namespace FrameQueue
+
+/// Frame-budgeted deferred teardown queue for detached virtualized rows and
+/// evicted kept-alive pages. Removes visual hosts immediately on the UI thread,
+/// then disposes reactive scopes and detached XAML subtrees across subsequent
+/// compositor frames within a `<= 1.2 ms` per-frame budget.
+namespace DeferredDispose {
+inline constexpr double kBudgetMs = 1.2;
+
+struct Entry {
+    std::unique_ptr<Scope> scope;
+    controls::Panel host{nullptr};
+};
+
+struct Queue {
+    std::deque<Entry> entries;
+    bool scheduled = false;
+};
+
+inline Queue& State() {
+    static auto* queue = new Queue();
+    return *queue;
+}
+
+inline void Drain() {
+    auto& q = State();
+    q.scheduled = false;
+    double startMs = bern::QpcMillis();
+    size_t disposed = 0;
+    while (!q.entries.empty()) {
+        if (disposed > 0 && (bern::QpcMillis() - startMs) >= kBudgetMs) {
+            q.scheduled = true;
+            FrameQueue::Schedule([] { Drain(); });
+            return;
+        }
+        auto entry = std::move(q.entries.front());
+        q.entries.pop_front();
+        if (entry.scope) entry.scope->Dispose();
+        if (entry.host) {
+            entry.host.Children().Clear();
+            entry.host = nullptr;
+        }
+        ++disposed;
+    }
+}
+
+inline void Enqueue(std::unique_ptr<Scope> scope, controls::Panel host = nullptr) {
+    if ((!scope || scope->disposed) && !host) return;
+    auto& q = State();
+    q.entries.push_back(Entry{std::move(scope), std::move(host)});
+    if (!q.scheduled) {
+        q.scheduled = true;
+        FrameQueue::Schedule([] { Drain(); });
+    }
+}
+
+/// Synchronously drain all queued disposals (used during window teardown before
+/// closing XAML Islands or releasing `Win`).
+inline void FlushAll() {
+    auto& q = State();
+    q.scheduled = false;
+    while (!q.entries.empty()) {
+        auto entry = std::move(q.entries.front());
+        q.entries.pop_front();
+        if (entry.scope) entry.scope->Dispose();
+        if (entry.host) {
+            entry.host.Children().Clear();
+            entry.host = nullptr;
+        }
+    }
+}
+}  // namespace DeferredDispose
 
 inline double CaptionHeight(Win* win) {
     if (win) {

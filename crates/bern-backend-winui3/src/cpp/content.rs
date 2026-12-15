@@ -126,13 +126,22 @@ impl Generator<'_> {
 
     pub(super) fn image(&self, out: &mut Out, element: &Element) {
         let url = element.expr("source").map(|expr| self.getter(expr));
-        let blur = bern_target_api::svg::static_preblur(element)
+        let static_preblur = bern_target_api::svg::static_preblur(element);
+        let blur = static_preblur
             .then(|| {
                 element.number("blur").map(float).or_else(|| {
                     element
                         .expr("blur")
                         .map(|e| format!("R::AsDouble({})", self.expr(e)))
                 })
+            })
+            .flatten();
+        let blur_downsample = (!static_preblur)
+            .then(|| {
+                element
+                    .number("blur")
+                    .filter(|radius| *radius >= 16.0)
+                    .map(float)
             })
             .flatten();
         let props = designated(&[
@@ -172,6 +181,7 @@ impl Generator<'_> {
             ),
             ("saturation", self.len(element, "saturation")),
             ("blur", blur),
+            ("blurDownsample", blur_downsample),
         ]);
         let placeholder: Vec<Node> = element.content().take(1).cloned().collect();
         if placeholder.is_empty() {

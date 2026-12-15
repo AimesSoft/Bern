@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <initializer_list>
 #include <map>
@@ -156,6 +157,10 @@ uint8_t bern_svg_pointer(BernSvgPlayer* player, uint8_t kind, float x, float y);
 uint8_t bern_svg_render(BernSvgPlayer* player, double now_secs, uint32_t width_px, uint32_t height_px, uint8_t format);
 uint8_t const* bern_svg_pixels_ptr(BernSvgPlayer const* player);
 size_t bern_svg_pixels_len(BernSvgPlayer const* player);
+
+uint64_t bern_trace_now();
+uint32_t bern_trace_mask();
+void bern_trace_ui(uint32_t kind, uint64_t key, uint64_t a, uint64_t b, uint64_t t0, uint64_t t1, uint8_t const* name, size_t name_len);
 }
 
 namespace bern {
@@ -181,27 +186,56 @@ struct Value {
     enum class Kind : uint8_t { Unit, Bool, Int, Float, Text, Enum, Optional, Record, List };
 
     Kind kind = Kind::Unit;
-    bool b = false;
-    int64_t i = 0;
-    double f = 0;
-    uint32_t variant = 0;
-    std::shared_ptr<std::string const> text;
-    std::shared_ptr<Values const> items;
+    union {
+        bool b;
+        int64_t i = 0;
+        double f;
+        uint32_t variant;
+    };
+    /// Heap payload: `std::string const` when `kind == Kind::Text`, `Values const`
+    /// for `Enum`/`Optional`/`Record`/`List`, and null for scalars or empty payloads.
+    std::shared_ptr<void const> box;
 
     static Value Unit() { return {}; }
     static Value Bool(bool value) { Value v; v.kind = Kind::Bool; v.b = value; return v; }
     static Value Int(int64_t value) { Value v; v.kind = Kind::Int; v.i = value; return v; }
     static Value Float(double value) { Value v; v.kind = Kind::Float; v.f = value; return v; }
-    static Value Text(std::string value) { Value v; v.kind = Kind::Text; v.text = std::make_shared<std::string const>(std::move(value)); return v; }
-    static Value Enum(uint32_t index, Values fields = {}) { Value v; v.kind = Kind::Enum; v.variant = index; v.items = std::make_shared<Values const>(std::move(fields)); return v; }
-    static Value None() { Value v; v.kind = Kind::Optional; v.items = std::make_shared<Values const>(); return v; }
-    static Value Some(Value inner) { Value v; v.kind = Kind::Optional; v.items = std::make_shared<Values const>(Values{std::move(inner)}); return v; }
-    static Value Record(Values fields) { Value v; v.kind = Kind::Record; v.items = std::make_shared<Values const>(std::move(fields)); return v; }
-    static Value List(Values items) { Value v; v.kind = Kind::List; v.items = std::make_shared<Values const>(std::move(items)); return v; }
+    static Value Text(std::string value) {
+        Value v;
+        v.kind = Kind::Text;
+        if (!value.empty()) v.box = std::make_shared<std::string const>(std::move(value));
+        return v;
+    }
+    static Value Enum(uint32_t index, Values fields = {}) {
+        Value v;
+        v.kind = Kind::Enum;
+        v.variant = index;
+        if (!fields.empty()) v.box = std::make_shared<Values const>(std::move(fields));
+        return v;
+    }
+    static Value None() { Value v; v.kind = Kind::Optional; return v; }
+    static Value Some(Value inner) {
+        Value v;
+        v.kind = Kind::Optional;
+        v.box = std::make_shared<Values const>(Values{std::move(inner)});
+        return v;
+    }
+    static Value Record(Values fields) {
+        Value v;
+        v.kind = Kind::Record;
+        if (!fields.empty()) v.box = std::make_shared<Values const>(std::move(fields));
+        return v;
+    }
+    static Value List(Values items) {
+        Value v;
+        v.kind = Kind::List;
+        if (!items.empty()) v.box = std::make_shared<Values const>(std::move(items));
+        return v;
+    }
 
     Values const& Items() const;
     std::string const& Str() const;
-    bool IsSome() const { return kind == Kind::Optional && items && !items->empty(); }
+    bool IsSome() const { return kind == Kind::Optional && box && !static_cast<Values const*>(box.get())->empty(); }
 
     bool operator==(Value const& other) const;
 };
@@ -807,5 +841,34 @@ winrt::fire_and_forget SavePng(Bytes pixels, int32_t width, int32_t height, doub
 /// Resolve a font family name against process-registered local fonts.
 /// Returns `<normalized_path>#<FamilyName>` when registered, else the trimmed name.
 winrt::hstring ResolveFontSource(winrt::hstring const& name);
+
+/// Monotonic high-resolution clock in milliseconds (`QueryPerformanceCounter`).
+inline double QpcMillis() {
+    static double const kMsPerTick = [] {
+        LARGE_INTEGER freq{};
+        QueryPerformanceFrequency(&freq);
+        return freq.QuadPart > 0 ? 1000.0 / static_cast<double>(freq.QuadPart) : 0.0;
+    }();
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    return static_cast<double>(now.QuadPart) * kMsPerTick;
+}
+
+/// Framework performance trace helpers backed by `bern_trace_*`.
+namespace Trace {
+inline constexpr uint32_t kCategoryUI = 1u << 1;
+inline constexpr uint32_t kKindUiSpan = 8u;
+
+inline bool Enabled(uint32_t categories = kCategoryUI) {
+    return (bern_trace_mask() & categories) != 0;
+}
+
+inline uint64_t Now() { return bern_trace_now(); }
+
+inline void UiSpan(std::string_view name, uint64_t t0, uint64_t t1, uint64_t key = 0, uint32_t category = kCategoryUI) {
+    if ((bern_trace_mask() & category) == 0) return;
+    bern_trace_ui(kKindUiSpan, key, category, 0, t0, t1, reinterpret_cast<uint8_t const*>(name.data()), name.size());
+}
+}
 
 }

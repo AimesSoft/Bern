@@ -15,6 +15,7 @@ pub mod android;
 pub mod control;
 pub mod link;
 pub mod media;
+mod mirror;
 #[cfg(feature = "picture")]
 pub mod picture;
 pub mod query;
@@ -28,7 +29,7 @@ use bern_command::{CallContext, EngineProtocol, Entry, Host};
 use bern_media::MediaHub;
 use bern_protocol::{
     CommandError, CommandOutcome, Invocation, Reader, SessionCommand, Type, Value, Writer, decode,
-    encode, encode_state_field, session_catalog,
+    encode, session_catalog,
 };
 use bern_runtime::{
     CloseDecision, CloseStep, DecisionStep, FactSource, Frame, SessionHandler, SessionSpec,
@@ -511,7 +512,9 @@ fn start_channel(_: &Host, _: &Sessions, _: &MediaHub, _: &str) -> Result<Channe
     )
 }
 
-type MirroredState = Arc<Mutex<Option<(u64, Vec<Value>)>>>;
+use mirror::{KeyedDigest, MirroredSnapshot, build_keyed_mirrors, encode_state_field_mirrored};
+
+type MirroredState = Arc<Mutex<Option<MirroredSnapshot>>>;
 
 /// The running application behind the C handle.
 pub struct BernApp {
@@ -537,7 +540,7 @@ pub struct BernApp {
 
 fn encode_changes(
     host: &dyn EngineLink,
-    previous: Option<&[Value]>,
+    mut mirrored: Option<&mut BTreeMap<usize, KeyedDigest>>,
     revision: u64,
     changes: &[(usize, Value)],
 ) -> Vec<u8> {
@@ -554,8 +557,9 @@ fn encode_changes(
         } else {
             (0, 0)
         };
-        encode_state_field(
-            previous.and_then(|prev| prev.get(*field)),
+        encode_state_field_mirrored(
+            *field,
+            mirrored.as_deref_mut(),
             value,
             &descriptor.state[*field],
             &descriptor.types,
@@ -840,22 +844,17 @@ pub(crate) fn assemble(
                     update.revision,
                     &update.changes,
                 )),
-                Some((prev_rev, prev_vals)) => {
-                    if update.revision <= *prev_rev {
+                Some(mirrored) => {
+                    if update.revision <= mirrored.revision {
                         None
                     } else {
                         let bytes = encode_changes(
                             updates.as_ref(),
-                            Some(prev_vals.as_slice()),
+                            Some(&mut mirrored.keyed_fields),
                             update.revision,
                             &update.changes,
                         );
-                        for (field, value) in &update.changes {
-                            if let Some(slot) = prev_vals.get_mut(*field) {
-                                *slot = value.clone();
-                            }
-                        }
-                        *prev_rev = update.revision;
+                        mirrored.revision = update.revision;
                         Some(bytes)
                     }
                 }
@@ -950,7 +949,11 @@ pub unsafe extern "C" fn bern_app_snapshot(app: *mut BernApp) -> BernBuffer {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (revision, values) = app.host.snapshot();
-        *guard = Some((revision, values.clone()));
+        let keyed_fields = build_keyed_mirrors(app.host.descriptor(), &values);
+        *guard = Some(MirroredSnapshot {
+            revision,
+            keyed_fields,
+        });
         let changes: Vec<(usize, Value)> = values.into_iter().enumerate().collect();
         BernBuffer::from_vec(encode_changes(app.host.as_ref(), None, revision, &changes))
     })
