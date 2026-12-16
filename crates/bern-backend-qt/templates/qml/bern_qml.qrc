@@ -1,0 +1,18 @@
+<RCC>
+    <qresource prefix="/">
+        <file>Bern/BernWindow.qml</file>
+        <file>Bern/BernButton.qml</file>
+        <file>Bern/BernSwitch.qml</file>
+        <file>Bern/BernSlider.qml</file>
+        <file>Bern/BernTextField.qml</file>
+        <file>Bern/BernComboBox.qml</file>
+        <file>Bern/BernProgress.qml</file>
+        <file>Bern/BernScrollView.qml</file>
+        <file>Bern/BernSplitPane.qml</file>
+        <file>Bern/BernTabBar.qml</file>
+        <file>Bern/BernPopup.qml</file>
+        <file>Bern/BernDialog.qml</file>
+        <file>Bern/BernDrawer.qml</file>
+        <file>Bern/BernToolTip.qml</file>
+    </qresource>
+</RCC>

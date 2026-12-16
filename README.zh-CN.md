@@ -7,7 +7,7 @@
 <p><b>用 Rust 编写跨平台原生应用的 UI 框架。</b></p>
 
 <p>业务逻辑和声明式 <code>ui!</code> 界面全用 Rust 编写——不捆绑浏览器内核，也无需按平台手写胶水代码。<br>
-构建时直接编译成各平台自己的原生界面（SwiftUI、WinUI 3、GTK 4、Jetpack Compose，以及可选 GPUI 与 Web），<br>
+构建时直接编译成各平台自己的原生界面（SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Jetpack Compose，以及可选 GPUI 与 Web），<br>
 覆盖桌面、手机、平板、手表、电视与网页。<br>
 基于类型化协议与命令架构：逻辑留在纯 Rust，写漏在编译期报错，自动生成应用 CLI 与 <code>SKILL.md</code>，且随时可用 <code>bern eject</code> 导出配好 Rust FFI 的独立原生工程（无框架锁定）。</p>
 
@@ -18,6 +18,7 @@
 <img alt="tvOS · SwiftUI" src="https://img.shields.io/badge/tvOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
 <img alt="Windows · WinUI 3" src="https://img.shields.io/badge/Windows-WinUI%203-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
 <img alt="Linux · GTK 4" src="https://img.shields.io/badge/Linux-GTK%204-4A86CF?style=for-the-badge&logo=gtk&logoColor=white">
+<img alt="Linux · Qt 6" src="https://img.shields.io/badge/Linux-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white">
 <img alt="Android · Jetpack Compose" src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?style=for-the-badge&logo=android&logoColor=white">
 <img alt="Wear OS · Compose" src="https://img.shields.io/badge/Wear%20OS-Compose-3DDC84?style=for-the-badge&logo=wearos&logoColor=white">
 <img alt="Desktop · GPUI" src="https://img.shields.io/badge/Desktop-GPUI-084CCF?style=for-the-badge&logo=zedindustries&logoColor=white">

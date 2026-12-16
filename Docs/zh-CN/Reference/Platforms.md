@@ -6,6 +6,8 @@
 
 可选的 GPUI 桌面目标（`ui = "gpui"` 以及基于 `gpui-kit-material` 的 Material 3 Expressive 变体 `ui = "gpui-md3e"`，覆盖 macOS、Windows、Linux）现已与 macOS、Windows、Linux 三端原生后端完成桌面能力对齐——包括 `StatusItem`、`Switch(login_item:)`、三端原生 `WebPage`、内置媒体执行器与 `Video(controls:)`、`WindowSet(palette:)`、`NativeView(gpui:)`、全部 UI 会话命令及 `bern package` 打包，详见 [GPUI 平台手册](../Platforms/GPUI.md)。
 
+Linux 还额外提供独立的原生 **Qt 6 Quick / QML** 后端（`platform = "linux"`、`ui = "qt"`），与 GTK 4（`ui = "gtk"`）保持完整桌面能力对齐，原生支持 KDE Breeze（`org.kde.desktop`）/ `Fusion` 控件、`NativeView(qt:)`（`.qt.cpp` 与 `.qt.qml`）、`bern eject` 与 `-qt` 独立打包，详见 [Linux 平台手册](../Platforms/Linux.md)。
+
 ## 编译期功能支持
 
 “支持”表示后端声明接受对应特性；“不适用”表示后端同样声明接受，但那里没有对应的行为（例如电视与桌面窗口没有方向可转），用到时不报错也不警告；“—”表示未声明，用到该特性的声明会被相应能力检查拒绝。它不表示所有属性行为、视觉效果或设备场景都已经验收。颜色覆盖、动效、窗口和媒体还有独立的能力描述，不能只看此表推断完整支持。

@@ -28,6 +28,7 @@ members = [
     "crates/bern-backend-swiftui",
     "crates/bern-backend-web",
     "crates/bern-backend-gtk",
+    "crates/bern-backend-qt",
     "crates/bern-backend-gpui",
     "crates/bern-backend-winui3",
     "crates/bern-backend-compose",
@@ -98,6 +99,7 @@ bern-compiler = { version = "=0.6.2", path = "crates/bern-compiler" }
 bern-backend-swiftui = { version = "=0.6.2", path = "crates/bern-backend-swiftui" }
 bern-backend-web = { version = "=0.6.2", path = "crates/bern-backend-web" }
 bern-backend-gtk = { version = "=0.6.2", path = "crates/bern-backend-gtk" }
+bern-backend-qt = { version = "=0.6.2", path = "crates/bern-backend-qt" }
 bern-backend-gpui = { version = "=0.6.2", path = "crates/bern-backend-gpui" }
 bern-backend-winui3 = { version = "=0.6.2", path = "crates/bern-backend-winui3" }
 bern-backend-compose = { version = "=0.6.2", path = "crates/bern-backend-compose" }

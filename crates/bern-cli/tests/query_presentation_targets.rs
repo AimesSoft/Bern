@@ -155,6 +155,35 @@ fn owning_a_query_does_not_depend_on_presenting_it() {
             "B::PresentWhen(",
         ],
     );
+    let qt = bern_backend_qt::Generator::new(&app).interface();
+    ordered(
+        "Qt page",
+        declaration(&qt, "static void c_page(Parent const& p, Ctx const& c) {"),
+        &[
+            "auto draw = B::OwnQuery(c,",
+            "B::PresentWhen(p, c,",
+            ", draw);",
+            "auto draw = B::OwnQuery(c,",
+            ".grouped = true",
+            "B::Place(p, c,",
+            "B::PresentWhen(p, c,",
+        ],
+    );
+    ordered(
+        "Qt header and success builders",
+        declaration(
+            &qt,
+            "static void c_query_body(Parent const& p, Ctx const& c) {",
+        ),
+        &[
+            "auto statusHeader = ",
+            "c_browse_header(",
+            "auto draw = B::OwnQuery(c,",
+            ".statusHeader = statusHeader",
+            "c_browse_header(",
+            "B::PresentWhen(",
+        ],
+    );
     let web = bern_backend_web::Generator::new(&app).generate(
         0,
         &serde_json::json!({}),

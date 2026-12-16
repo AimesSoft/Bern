@@ -1,0 +1,18 @@
+[package]
+name = "bern-backend-qt"
+description = "Qt 6 QML target: generates Linux applications on Qt 6 Quick and Qt Quick Controls 2 from the Bern IR"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+bern-ir.workspace = true
+bern-protocol.workspace = true
+bern-media.workspace = true
+bern-target-api.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+bern-compiler.workspace = true

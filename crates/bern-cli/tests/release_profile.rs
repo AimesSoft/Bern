@@ -21,6 +21,7 @@ fn every_generated_crate_optimizes_its_releases_across_crates() {
         ("ios", Box::new(bern_backend_swiftui::SwiftUiIos)),
         ("android", Box::new(bern_backend_compose::ComposeAndroid)),
         ("linux", Box::new(bern_backend_gtk::GtkLinux)),
+        ("linux_qt", Box::new(bern_backend_qt::QtLinux)),
         ("windows", Box::new(bern_backend_winui3::WinUi3Windows)),
         ("gpui_macos", Box::new(bern_backend_gpui::Gpui::MACOS)),
         ("gpui_windows", Box::new(bern_backend_gpui::Gpui::WINDOWS)),
@@ -36,6 +37,7 @@ fn every_generated_crate_optimizes_its_releases_across_crates() {
             .cloned()
             .unwrap_or_else(|| {
                 let (base, ui) = match name {
+                    "linux_qt" => ("linux", "qt"),
                     "gpui_macos" => ("macos", "gpui"),
                     "gpui_windows" => ("windows", "gpui"),
                     other => panic!("unexpected synthetic target {other}"),
@@ -136,6 +138,8 @@ fn every_generated_crate_optimizes_its_releases_across_crates() {
             "android: tools/Cargo.toml",
             "linux: app/Cargo.toml",
             "linux: tools/Cargo.toml",
+            "linux_qt: glue/Cargo.toml",
+            "linux_qt: tools/Cargo.toml",
             "windows: glue/Cargo.toml",
             "windows: tools/Cargo.toml",
             "gpui_macos: app/Cargo.toml",

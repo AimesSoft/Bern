@@ -659,6 +659,13 @@ pub fn lint_hardcoded_text(
         ],
         "compose" => &["Text(\"", "Text(text = \""],
         "gtk" => &["Label::new(Some(\"", ".set_label(\"", ".set_text(\""],
+        "qt" => &[
+            "text: \"",
+            "title: \"",
+            "placeholderText: \"",
+            ".setText(QStringLiteral(\"",
+            ".setTitle(QStringLiteral(\"",
+        ],
         "gpui" => &[".child(\""],
         "web" => &[
             ".textContent = \"",

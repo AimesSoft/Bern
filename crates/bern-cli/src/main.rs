@@ -235,6 +235,7 @@ fn registry() -> Registry {
     registry.register(Box::new(bern_backend_swiftui::SwiftUiWatchos));
     registry.register(Box::new(bern_backend_web::WebBrowser));
     registry.register(Box::new(bern_backend_gtk::GtkLinux));
+    registry.register(Box::new(bern_backend_qt::QtLinux));
     registry.register(Box::new(bern_backend_gpui::Gpui::MACOS));
     registry.register(Box::new(bern_backend_gpui::Gpui::WINDOWS));
     registry.register(Box::new(bern_backend_gpui::Gpui::LINUX));
@@ -913,7 +914,7 @@ fn build(options: &Options) -> ExitCode {
                 title,
                 status: doctor::Status::Missing(problem, fix),
                 ..
-            }) = doctor::check(&target_config.platform)
+            }) = doctor::check_target(&target_config.platform, Some(target.descriptor().ui))
             {
                 eprintln!(
                     "   \x1b[1;33mSkipping\x1b[0m {}: needs {title}: {problem}",
@@ -1622,6 +1623,7 @@ mod module_option_tests {
             ("macos", "gpui-md3e"),
             ("windows", "winui3"),
             ("linux", "gtk"),
+            ("linux", "qt"),
             ("android", "compose"),
             ("web_app", "web"),
             ("web_app", "web-ui"),
@@ -1632,7 +1634,7 @@ mod module_option_tests {
                 .find(|t| t.name == name)
                 .unwrap()
                 .clone();
-            if matches!(ui, "gpui" | "gpui-md3e") {
+            if matches!(ui, "gpui" | "gpui-md3e" | "qt") {
                 target.ui = Some(ui.into());
             }
             if ui == "web-ui" {

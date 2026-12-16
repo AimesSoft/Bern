@@ -75,6 +75,13 @@ fn animated_svg_generates_for_every_presenter_without_webview() {
             "\"webpage\"",
         ),
         (
+            "linux_qt",
+            Box::new(bern_backend_qt::QtLinux),
+            "app/CMakeLists.txt",
+            "Qt6::Svg",
+            "BERN_WITH_WEBENGINE",
+        ),
+        (
             "windows",
             Box::new(bern_backend_winui3::WinUi3Windows),
             "app/runtime/bern_pch.h",
@@ -91,8 +98,19 @@ fn animated_svg_generates_for_every_presenter_without_webview() {
                 .targets
                 .iter()
                 .find(|t| t.name == name)
-                .unwrap()
-                .clone(),
+                .cloned()
+                .unwrap_or_else(|| {
+                    assert_eq!(name, "linux_qt");
+                    let mut qt = config
+                        .targets
+                        .iter()
+                        .find(|t| t.name == "linux")
+                        .unwrap()
+                        .clone();
+                    qt.name = "linux_qt".into();
+                    qt.ui = Some("qt".into());
+                    qt
+                }),
             protocol_package: config.protocol_package.name.clone(),
             protocol_path: config.protocol_package.dir.clone(),
             protocol_module: compiled.protocol_module.clone(),

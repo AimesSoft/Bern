@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 /// The backend property names accepted on `NativeView`, matching
 /// `TargetDescriptor::ui`.
-pub const NATIVE_BACKENDS: &[&str] = &["swiftui", "winui3", "compose", "gtk", "gpui", "web"];
+pub const NATIVE_BACKENDS: &[&str] = &["swiftui", "winui3", "compose", "gtk", "qt", "gpui", "web"];
 
 /// The CLI-discoverable functional entry elements a `NativeView` declares.
 pub const NATIVE_ENTRIES: &[&str] = &["NativeAction", "NativeNumber", "NativeBool", "NativeInput"];
@@ -32,6 +32,7 @@ pub fn backend_extensions(backend: &str) -> &'static [&'static str] {
         "winui3" => &[".cpp", ".inl"],
         "compose" => &[".kt"],
         "gtk" | "gpui" => &[".rs"],
+        "qt" => &[".qml", ".cpp"],
         "web" => &[".js"],
         _ => &[],
     }
@@ -44,6 +45,7 @@ pub fn backend_companion_extensions(backend: &str) -> &'static [&'static str] {
         "winui3" => &[".cpp", ".inl", ".h", ".hpp"],
         "compose" => &[".kt"],
         "gtk" | "gpui" => &[".rs"],
+        "qt" => &[".cpp", ".inl", ".h", ".hpp", ".qml", ".js"],
         "web" => &[".js", ".mjs", ".css"],
         _ => &[],
     }

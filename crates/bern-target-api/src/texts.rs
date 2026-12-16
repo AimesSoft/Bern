@@ -1774,7 +1774,7 @@ pub(crate) mod tests {
     fn every_text_a_runtime_shows_is_defined() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut dirs = vec![crates.join("bern-gtk/src")];
-        for backend in ["swiftui", "compose", "gtk", "winui3", "web"] {
+        for backend in ["swiftui", "compose", "gtk", "qt", "winui3", "web"] {
             let backend = crates.join(format!("bern-backend-{backend}"));
             dirs.push(backend.join("src"));
             dirs.push(backend.join("templates"));
