@@ -1806,6 +1806,10 @@ struct Win {
     controls::TitleBar titleBar{nullptr};
     std::array<double, 3> titleBarInsets{-1, -1, 0};
     controls::IconSource titleIcon{nullptr};
+    bool syncingTitleBarActive = false;
+    bool titleBarActiveSyncQueued = false;
+    winrt::weak_ref<xaml::FrameworkElement> titleBarGuardRoot{nullptr};
+    std::vector<std::pair<winrt::weak_ref<xaml::VisualStateGroup>, winrt::event_token>> titleBarGuardTokens;
     HWND cursorShield = nullptr;
     POINT cursorShieldOrigin{};
     enum class FullscreenTransition { None, EnteringFromMaximized, LeavingToMaximized };

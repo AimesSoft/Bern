@@ -7281,23 +7281,93 @@ fn keep_below_bars_preserves_nested_under_bars_layers() {
 
 #[test]
 fn winui_title_bar_syncs_active_visual_states_on_icon_load_and_activation() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
     let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
 
     for part in [
+        "bool syncingTitleBarActive = false;",
+        "bool titleBarActiveSyncQueued = false;",
+        "winrt::weak_ref<xaml::FrameworkElement> titleBarGuardRoot{nullptr};",
+        "std::vector<std::pair<winrt::weak_ref<xaml::VisualStateGroup>, winrt::event_token>> titleBarGuardTokens;",
+    ] {
+        assert!(core.contains(part), "bern_ui_core.inl missing `{part}`");
+    }
+
+    for part in [
+        "inline bool IsWindowActiveNow(Win const& win)",
+        "inline void DetachTitleBarActiveGuard(Win& win)",
+        "inline void AttachTitleBarActiveGuard(Win& win)",
+        "xaml::VisualStateManager::GetVisualStateGroups(layoutRoot)",
+        "group.CurrentStateChanged([raw, alive](auto&&, xaml::VisualStateChangedEventArgs const& args)",
+        "if (std::wstring_view(name).ends_with(L\"Deactivated\"))",
         "inline void SyncTitleBarActive(Win& win, bool active)",
+        "AttachTitleBarActiveGuard(win);",
         "xaml::VisualStateManager::GoToState(bar, active ? L\"IconVisible\" : L\"IconDeactivated\", false);",
         "xaml::VisualStateManager::GoToState(bar, active ? L\"ContentVisible\" : L\"ContentDeactivated\", false);",
+        "xaml::VisualStateManager::GoToState(bar, active ? L\"SubtitleTextVisible\" : L\"SubtitleTextDeactivated\", false);",
         "SyncTitleBarActive(*win, active);",
+        "auto activatedToken = window.Activated([weakWin = std::weak_ptr<Win>(win)](auto&&, xaml::WindowActivatedEventArgs const& args)",
+        "args.WindowActivationState() != xaml::WindowActivationState::Deactivated",
+        "if (auto current = weakWin.lock()) DetachTitleBarActiveGuard(*current);",
         "titleBar.Loaded([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {",
+        "AttachTitleBarActiveGuard(*current);",
         "SyncTitleBarActive(*current, active);",
+        "if (IsWindowActiveNow(*win)) win->focused = true;",
+        "if (IsWindowActiveNow(win)) win.focused = true;",
         "SyncTitleBarActive(*win, win->focused);",
         "UpdateUnifiedActive(*win, win->focused);",
+        "if (contentChanged || rightHeaderChanged) {",
+        "SyncTitleBarActive(win, IsWindowActiveNow(win));",
     ] {
         assert!(
             windows.contains(part),
             "bern_ui_windows.inl missing `{part}`"
         );
     }
+
+    // `Open()` / `Show()` must not overwrite `focused = true` (already set by
+    // synchronous `WM_ACTIVATE`) back to `false` when `GetForegroundWindow()`
+    // lags during startup activation.
+    assert!(
+        !windows.contains("win->focused = win->hwnd && GetForegroundWindow() == win->hwnd;"),
+        "Open() must not overwrite win->focused via GetForegroundWindow() lag"
+    );
+    assert!(
+        !windows.contains("win.focused = win.hwnd && GetForegroundWindow() == win.hwnd;"),
+        "Show() must not overwrite win.focused via GetForegroundWindow() lag"
+    );
+
+    // `WM_NCACTIVATE` must preserve the IME windowed-popup override on `FALSE`
+    // while syncing active title bar state on `TRUE`.
+    let ncactivate = windows
+        .split_once("if (message == WM_NCACTIVATE)")
+        .expect("WM_NCACTIVATE handler in bern_ui_windows.inl")
+        .1
+        .split_once("if (auto win = OfHwnd(hwnd); win && win->movingOrSizing)")
+        .expect("WM_NCACTIVATE section end")
+        .0;
+    assert!(
+        ncactivate.contains("CallWindowProcW(original, hwnd, message, TRUE, lparam)"),
+        "WM_NCACTIVATE(FALSE) must preserve IME popup activation override"
+    );
+    assert!(
+        ncactivate.contains("SyncTitleBarActive(*win, true);"),
+        "WM_NCACTIVATE(TRUE) must sync active TitleBar visual states"
+    );
+
+    // `RestoreTitleBar` must re-sync title bar activation state after
+    // re-attaching `SetTitleBar(win.titleBar)` on leaving fullscreen.
+    let restore = windows
+        .split_once("inline void RestoreTitleBar(Win& win) {")
+        .expect("RestoreTitleBar in bern_ui_windows.inl")
+        .1
+        .split_once("#endif")
+        .expect("RestoreTitleBar end")
+        .0;
+    assert!(
+        restore.contains("SyncTitleBarActive(win, IsWindowActiveNow(win));"),
+        "RestoreTitleBar must sync TitleBar active visual states after leaving fullscreen"
+    );
 }
 
 #[test]
