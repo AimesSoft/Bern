@@ -347,10 +347,9 @@ pub(crate) fn menu_button(
                 .items_center()
                 .gap(rem(6.0))
                 .child(label)
-                .child(md3_icons::render_icon(
+                .child(md3_icons::render_icon_inheriting(
                     if open { "chevron.up" } else { "chevron.down" },
                     16.0,
-                    mat_color(ColorRole::ON_SURFACE_VARIANT),
                 )),
         );
     if enabled {

@@ -2868,7 +2868,18 @@ pub fn app() -> b::AppDef {{
         } else {
             out.push_str("let _ = (gone, list); ");
         }
-        out.push_str("b::scroll_items(c, key, |c| { let mut v: Vec<b::El> = Vec::new(); ");
+        let item_ctx = if matches!(axis, Axis::Row) {
+            "&c.grown(b::Grow::NONE).in_row()".to_string()
+        } else {
+            format!(
+                "&c.grown({})",
+                self.children_greed(&element.children, Axis::Column)
+                    .grow(Axis::Column, false)
+            )
+        };
+        out.push_str(&format!(
+            "b::scroll_items({item_ctx}, key, |c| {{ let mut v: Vec<b::El> = Vec::new(); "
+        ));
         for node in &element.children {
             self.push(out, node, axis);
         }
@@ -3185,24 +3196,25 @@ pub fn app() -> b::AppDef {{
             }
             "Stack" => {
                 let under_bars = element.prop("under_bars").is_some();
-                let stack = format!(
-                    "b::stack(c, b::Layers {{ under_bars: {under_bars}, align: b::Align::{}, width: {}, height: {}, style: {} }}, {})",
+                let children = self.staggered(
+                    element,
+                    self.children_along(&element.children, Axis::Column, Along::Layers),
+                );
+                // Its layers reach under the title bar, where a toolbar keeps
+                // clear of the title bar's buttons and nested `Stack(under_bars:)`
+                // sees `c.is_under_bars()` so `-title_bar` is applied only once.
+                let children = if under_bars {
+                    format!("{{ let c = &c.under_bars(); {children} }}")
+                } else {
+                    children
+                };
+                format!(
+                    "b::stack(c, b::Layers {{ under_bars: {under_bars}, align: b::Align::{}, width: {}, height: {}, style: {} }}, {children})",
                     stack_align(element.keyword("align")),
                     self.length(element, "width"),
                     self.length(element, "height"),
                     self.stack_style(element),
-                    self.staggered(
-                        element,
-                        self.children_along(&element.children, Axis::Column, Along::Layers)
-                    )
-                );
-                // Its layers reach under the title bar, where a toolbar
-                // keeps clear of the title bar's buttons.
-                if under_bars {
-                    format!("{{ let c = &c.under_bars(); {stack} }}")
-                } else {
-                    stack
-                }
+                )
             }
             "ScrollView" => {
                 let horizontal = element.keyword("axis") == Some("horizontal");

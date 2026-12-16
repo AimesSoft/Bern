@@ -579,8 +579,9 @@ pub fn stack(c: &Ctx, props: Layers, children: Vec<El>) -> El {
     };
     let element = c.faded(c.grow().apply(element));
     // Under the title bar: after growing, which would let it shrink back
-    // to the space below the bar.
-    let element = if props.under_bars && c.win().title_bar.get() > 0.0 {
+    // to the space below the bar. Nested `Stack(under_bars:)` inherits the
+    // outer lift and must not subtract `title_bar` a second time.
+    let element = if props.under_bars && !c.is_under_bars() && c.win().title_bar.get() > 0.0 {
         let top = c.win().title_bar.get();
         element
             .mt(px(-top))
@@ -1060,7 +1061,8 @@ pub fn lazy_row(
             Align::Baseline => cell.items_baseline(),
             _ => cell.items_start(),
         };
-        cell = cell.children(row(c, item, *gone));
+        let row_ctx = c.in_row();
+        cell = cell.children(row(&row_ctx, item, *gone));
         if !*gone {
             let probe = gpui::canvas(
                 move |bounds, _, _| {

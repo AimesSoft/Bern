@@ -80,8 +80,8 @@ mod tests {
     use crate::protocol::Value;
     use crate::session::Control;
     use gpui::{
-        AppContext, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window,
-        div,
+        AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
+        StatefulInteractiveElement, Styled, TestAppContext, Window, div,
     };
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -406,5 +406,118 @@ mod tests {
         assert!(has_role("popover_button"), "popover_button must register");
         assert!(has_role("table"), "table must register");
         assert!(has_role("refreshable"), "refreshable must register");
+    }
+
+    #[gpui::test]
+    fn labeled_pickers_stay_within_fixed_width_container_without_overflow(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            super::init(Some((0x3B, 0x6A, 0xA8)), cx);
+        });
+
+        struct LabeledPickerHarness {
+            ctx: Ctx,
+            menu_scroll: gpui::ScrollHandle,
+            seg_scroll: gpui::ScrollHandle,
+        }
+
+        impl Render for LabeledPickerHarness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                theme::sync_window_theme(false, Some((0x3B, 0x6A, 0xA8)), window, cx);
+                let full_row = self.ctx.grown(crate::Grow {
+                    flex: false,
+                    width: true,
+                    height: false,
+                    keep: false,
+                });
+                let options = vec![
+                    (Value::Text("a".into()), "Option A".into()),
+                    (Value::Text("b".into()), "Option B".into()),
+                ];
+                let menu_picker = controls::picker(
+                    &full_row,
+                    "lang_picker",
+                    "Language".into(),
+                    false,
+                    Model::Controlled(Value::Text("a".into()), Rc::new(|_, _| {})),
+                    options.clone(),
+                    crate::controls::PickerStyle::Menu,
+                    crate::look::Shape::Default,
+                    None,
+                );
+                let seg_picker = controls::picker(
+                    &full_row,
+                    "mode_picker",
+                    "Appearance".into(),
+                    false,
+                    Model::Controlled(Value::Text("a".into()), Rc::new(|_, _| {})),
+                    options,
+                    crate::controls::PickerStyle::Segmented,
+                    crate::look::Shape::Default,
+                    None,
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(gpui::px(480.0))
+                    .child(
+                        div()
+                            .id("menu_picker_overflow_probe")
+                            .w(gpui::px(480.0))
+                            .overflow_x_scroll()
+                            .track_scroll(&self.menu_scroll)
+                            .child(menu_picker),
+                    )
+                    .child(
+                        div()
+                            .id("seg_picker_overflow_probe")
+                            .w(gpui::px(480.0))
+                            .overflow_x_scroll()
+                            .track_scroll(&self.seg_scroll)
+                            .child(seg_picker),
+                    )
+            }
+        }
+
+        let win = Win::new(
+            0,
+            1,
+            Rc::from("md3e-labeled-picker"),
+            Vec::new(),
+            (800.0, 600.0),
+            None,
+        );
+        let root_ctx = Ctx::root(
+            crate::theme::of(false, Some((0x3B, 0x6A, 0xA8))),
+            (Some((0x3B, 0x6A, 0xA8)), Some((0x3B, 0x6A, 0xA8))),
+            win,
+            "main",
+            None,
+        );
+        let menu_scroll = gpui::ScrollHandle::new();
+        let seg_scroll = gpui::ScrollHandle::new();
+        let window = cx.add_window({
+            let menu_scroll = menu_scroll.clone();
+            let seg_scroll = seg_scroll.clone();
+            move |_, _| LabeledPickerHarness {
+                ctx: root_ctx,
+                menu_scroll,
+                seg_scroll,
+            }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let menu_overflow = f32::from(menu_scroll.max_offset().x);
+        let seg_overflow = f32::from(seg_scroll.max_offset().x);
+        assert!(
+            menu_overflow <= 0.5,
+            "labeled menu picker must not overflow 480px container, got overflow={menu_overflow}"
+        );
+        assert!(
+            seg_overflow <= 0.5,
+            "labeled segmented picker must not overflow 480px container, got overflow={seg_overflow}"
+        );
     }
 }

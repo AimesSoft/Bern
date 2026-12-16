@@ -233,7 +233,7 @@ pub fn scroll_items(c: &Ctx, key: Value, build: impl FnOnce(&Ctx) -> Vec<El>, v:
         })
     });
     let Some(arrived) = arrived else {
-        v.push(noted(list, key, build(c)));
+        v.push(noted(c, list, key, build(c)));
         return;
     };
     let motion = crate::Motion {
@@ -245,13 +245,17 @@ pub fn scroll_items(c: &Ctx, key: Value, build: impl FnOnce(&Ctx) -> Vec<El>, v:
         "arrival",
         motion,
         false,
-        |c, _| noted(list, key, build(c)),
+        |c, _| noted(c, list, key, build(c)),
     ));
+}
+
+fn noted_fills_width(c: &Ctx) -> bool {
+    c.grow().width && !c.is_in_row() && !c.scroller().is_some_and(|(_, h)| h)
 }
 
 /// `items` in a box that notes where it is laid out, as the item `key` of
 /// the view `list`.
-fn noted(list: Rc<str>, key: Value, items: Vec<El>) -> El {
+fn noted(c: &Ctx, list: Rc<str>, key: Value, items: Vec<El>) -> El {
     let probe = gpui::canvas(
         move |bounds, _, _| {
             SCROLLS.with(|scrolls| {
@@ -264,13 +268,11 @@ fn noted(list: Rc<str>, key: Value, items: Vec<El>) -> El {
     )
     .absolute()
     .size_full();
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .children(items)
-        .child(probe)
-        .into_any_element()
+    let mut box_el = div().relative().flex().flex_col();
+    if noted_fills_width(c) {
+        box_el = box_el.w_full().min_w(crate::units::px(0.0));
+    }
+    box_el.children(items).child(probe).into_any_element()
 }
 
 fn along(point: Point<Pixels>, horizontal: bool) -> f32 {
@@ -1548,6 +1550,120 @@ mod gpui_scroll_tests {
         assert!(
             offset_after < -50.0,
             "ScrollView must move on wheel event, got offset.y={offset_after} (max_y={max_y})"
+        );
+    }
+
+    #[test]
+    fn noted_wrapper_fills_width_only_for_vertical_full_width_rows() {
+        let win = Win::new(
+            0,
+            1,
+            "noted-test".into(),
+            Vec::new(),
+            (1024.0, 768.0),
+            None,
+        );
+        let base = Ctx::root(theme::of(false, None), (None, None), win, "main", None);
+        let vertical_key: Rc<str> = "test/vertical".into();
+        let horizontal_key: Rc<str> = "test/horizontal".into();
+        let full_width = crate::Grow {
+            flex: false,
+            width: true,
+            height: false,
+            keep: false,
+        };
+
+        let vertical_full = base
+            .within_scroll(vertical_key.clone(), false)
+            .grown(full_width);
+        assert!(noted_fills_width(&vertical_full));
+
+        let vertical_auto = base
+            .within_scroll(vertical_key.clone(), false)
+            .grown(crate::Grow::NONE);
+        assert!(!noted_fills_width(&vertical_auto));
+
+        let vertical_in_row = base
+            .within_scroll(vertical_key, false)
+            .grown(full_width)
+            .in_row();
+        assert!(!noted_fills_width(&vertical_in_row));
+
+        let horizontal_full = base.within_scroll(horizontal_key, true).grown(full_width);
+        assert!(!noted_fills_width(&horizontal_full));
+    }
+
+    #[gpui::test]
+    fn nested_under_bars_stack_does_not_double_lift_above_window_top(cx: &mut TestAppContext) {
+        struct NestedUnderBarsView {
+            win: Rc<Win>,
+            inner_top: Rc<Cell<f32>>,
+        }
+
+        impl Render for NestedUnderBarsView {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let viewport = window.viewport_size();
+                let top = 28.0_f32;
+                self.win.width.set(f32::from(viewport.width));
+                self.win.height.set(f32::from(viewport.height) - top);
+                self.win.title_bar.set(top);
+                let c = Ctx::root(
+                    theme::of(false, None),
+                    (None, None),
+                    Rc::clone(&self.win),
+                    "main",
+                    None,
+                );
+                let inner_top = Rc::clone(&self.inner_top);
+                let probe = gpui::canvas(
+                    move |bounds, _, _| inner_top.set(f32::from(bounds.origin.y)),
+                    |_, _, _, _| {},
+                )
+                .size_full()
+                .into_any_element();
+                let inner_ctx = c.under_bars().grown(Grow::ALL);
+                let inner = stack(
+                    &inner_ctx,
+                    Layers {
+                        under_bars: true,
+                        ..Default::default()
+                    },
+                    vec![probe],
+                );
+                let outer = stack(
+                    &c.grown(Grow::ALL),
+                    Layers {
+                        under_bars: true,
+                        ..Default::default()
+                    },
+                    vec![inner],
+                );
+                div().size_full().flex().flex_col().pt(px(top)).child(outer)
+            }
+        }
+
+        let win = Win::new(
+            0,
+            1,
+            "under-bars-test".into(),
+            Vec::new(),
+            (800.0, 600.0),
+            None,
+        );
+        let inner_top = Rc::new(Cell::new(-999.0_f32));
+        let window = cx.add_window({
+            let win = Rc::clone(&win);
+            let inner_top = Rc::clone(&inner_top);
+            move |_, _| NestedUnderBarsView { win, inner_top }
+        });
+        cx.update_window(gpui::AnyWindowHandle::from(window), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(
+            inner_top.get().abs() < 1.0,
+            "nested Stack(under_bars: true) must sit at y=0, got y={}",
+            inner_top.get()
         );
     }
 }
