@@ -433,7 +433,11 @@ pub(crate) fn menu_button(
 pub(crate) fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
     let compact = crate::value::truthy(&c.window("compact"));
     let cover = props.cover_compact && compact;
-    if let Some(dismiss) = &props.dismiss {
+    let dismiss: Option<crate::ctx::Press> = props.dismiss.map(|act| {
+        let c = c.clone();
+        Rc::new(move |_: &mut gpui::App| act(&c)) as crate::ctx::Press
+    });
+    if let Some(dismiss) = &dismiss {
         crate::controls::register_shortcut(c, Some("escape"), dismiss);
     }
     let pose = props.pose;
@@ -471,7 +475,7 @@ pub(crate) fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
         }
     }
 
-    if let Some(dismiss) = props.dismiss {
+    if let Some(dismiss) = dismiss {
         card = card.on_mouse_down_out(move |_, _, cx| dismiss(cx));
     }
 
