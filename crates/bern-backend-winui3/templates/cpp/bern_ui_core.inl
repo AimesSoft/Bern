@@ -229,6 +229,106 @@ inline bool IsShownPeeked(std::shared_ptr<ShownLink const> const& link) {
     return true;
 }
 
+/// Tracks image frames and scrollable virtualized list panels inside a kept-alive
+/// page or reusable hidden window so hidden surfaces and virtualized item trees
+/// can be reclaimed while keeping layout shells, scroll positions, and reactive
+/// bindings intact for sub-millisecond hot return.
+struct PageSurfaceRegistry {
+    struct Slot {
+        uint64_t token = 0;
+        winrt::weak_ref<controls::Grid> frame;
+        std::function<void()> trim;
+        std::function<void()> restore;
+    };
+    struct ListSlot {
+        uint64_t token = 0;
+        winrt::weak_ref<controls::Panel> panel;
+        std::function<void()> trim;
+        std::function<void()> restore;
+    };
+    uint64_t nextToken = 1;
+    bool trimmed = false;
+    std::vector<Slot> slots;
+    std::vector<ListSlot> listSlots;
+    std::deque<Slot> pendingRestore;
+
+    uint64_t Register(controls::Grid const& frame, std::function<void()> trim, std::function<void()> restore) {
+        uint64_t id = nextToken++;
+        slots.push_back(Slot{id, winrt::make_weak(frame), std::move(trim), std::move(restore)});
+        return id;
+    }
+
+    void Unregister(uint64_t token) {
+        auto match = [token](Slot const& s) { return s.token == token || !s.frame.get(); };
+        std::erase_if(slots, match);
+        std::erase_if(pendingRestore, match);
+    }
+
+    uint64_t RegisterList(controls::Panel const& panel, std::function<void()> trim, std::function<void()> restore) {
+        uint64_t id = nextToken++;
+        listSlots.push_back(ListSlot{id, winrt::make_weak(panel), std::move(trim), std::move(restore)});
+        return id;
+    }
+
+    void UnregisterList(uint64_t token) {
+        std::erase_if(listSlots, [token](ListSlot const& s) { return s.token == token || !s.panel.get(); });
+    }
+
+    void Trim() {
+        trimmed = true;
+        pendingRestore.clear();
+        std::erase_if(slots, [](Slot const& s) { return !s.frame.get(); });
+        auto snapshot = slots;
+        for (auto const& s : snapshot) {
+            if (s.frame.get() && s.trim) s.trim();
+        }
+        std::erase_if(listSlots, [](ListSlot const& s) { return !s.panel.get(); });
+        auto listSnapshot = listSlots;
+        for (auto const& s : listSnapshot) {
+            if (s.panel.get() && s.trim) s.trim();
+        }
+    }
+
+    bool BeginRestore() {
+        if (!trimmed) return !pendingRestore.empty();
+        trimmed = false;
+        std::erase_if(listSlots, [](ListSlot const& s) { return !s.panel.get(); });
+        auto listSnapshot = listSlots;
+        for (auto const& s : listSnapshot) {
+            if (s.panel.get() && s.restore) s.restore();
+        }
+        std::erase_if(slots, [](Slot const& s) { return !s.frame.get(); });
+        pendingRestore.assign(slots.begin(), slots.end());
+        return !pendingRestore.empty();
+    }
+
+    bool RestoreSlice(double budgetMs = 1.0) {
+        if (trimmed) {
+            pendingRestore.clear();
+            return true;
+        }
+        double startMs = bern::QpcMillis();
+        size_t done = 0;
+        while (!pendingRestore.empty()) {
+            if (done > 0 && (bern::QpcMillis() - startMs) >= budgetMs) return false;
+            auto slot = std::move(pendingRestore.front());
+            pendingRestore.pop_front();
+            if (slot.frame.get() && slot.restore) {
+                slot.restore();
+                ++done;
+            }
+        }
+        return true;
+    }
+
+    void Clear() {
+        trimmed = false;
+        pendingRestore.clear();
+        slots.clear();
+        listSlots.clear();
+    }
+};
+
 struct Ctx {
     Win* win = nullptr;
     std::string comp;
@@ -251,6 +351,7 @@ struct Ctx {
     bool hasTooltip = false;
     std::optional<Field> nav;
     std::shared_ptr<ShownLink const> shown;
+    std::shared_ptr<PageSurfaceRegistry> pageSurfaces;
     /// `appearance:` of the part this content is in, for its popups.
     std::string appearance;
     /// Base shadows inherited from enclosing surfaceless `Stack` containers.
@@ -313,6 +414,11 @@ struct Ctx {
     Ctx WithShown(Cell<bool> cell) const {
         auto child = *this;
         child.shown = std::make_shared<ShownLink const>(ShownLink{std::move(cell), shown});
+        return child;
+    }
+    Ctx WithPageSurfaces(std::shared_ptr<PageSurfaceRegistry> surfaces) const {
+        auto child = *this;
+        child.pageSurfaces = std::move(surfaces);
         return child;
     }
 
@@ -1376,10 +1482,13 @@ struct Parent {
     /// Let the elements of `entries` go: at once, or after their
     /// `disappear` transition, staying counted in `kept` until then. The
     /// transitions start in `leaves`, once the region holds `kept`.
-    void Let(std::vector<Region::Entry>& entries, std::vector<Region::Entry>& kept, std::vector<std::function<void()>>& leaves) const {
+    /// When `detached` is provided, immediately-removed elements are appended
+    /// there so the caller can defer their XAML subtree destruction.
+    void Let(std::vector<Region::Entry>& entries, std::vector<Region::Entry>& kept, std::vector<std::function<void()>>& leaves,
+        std::vector<xaml::UIElement>* detached = nullptr) const {
         for (auto& entry : entries) {
             if (entry.region) {
-                Let(entry.region->items, kept, leaves);
+                Let(entry.region->items, kept, leaves, detached);
                 continue;
             }
             if (entry.leaving) {
@@ -1388,6 +1497,7 @@ struct Parent {
             }
             auto hook = LeaveHookOf(entry.element);
             if (!hook || !hook->leave) {
+                if (detached && entry.element) detached->push_back(entry.element);
                 Detach(entry.element);
                 continue;
             }
@@ -1409,21 +1519,29 @@ struct Parent {
         }
     }
 
-    /// Remove every element of this region; elements with a `disappear`
-    /// transition stay until it has played.
-    void Clear(bool immediate = false) const {
+    /// Remove every element of this region and return those detached immediately
+    /// (excluding elements playing a `disappear` leave transition) so callers
+    /// can defer destroying heavy detached XAML subtrees across frames.
+    std::vector<xaml::UIElement> ClearDetached(bool immediate = false) const {
+        std::vector<xaml::UIElement> detached;
         if (immediate) {
-            std::vector<xaml::UIElement> elements;
-            region->Elements(elements);
+            region->Elements(detached);
             region->items.clear();
-            for (auto const& element : elements) Detach(element);
-            return;
+            for (auto const& element : detached) Detach(element);
+            return detached;
         }
         std::vector<Region::Entry> kept;
         std::vector<std::function<void()>> leaves;
-        Let(region->items, kept, leaves);
+        Let(region->items, kept, leaves, &detached);
         region->items = std::move(kept);
         for (auto const& leave : leaves) leave();
+        return detached;
+    }
+
+    /// Remove every element of this region; elements with a `disappear`
+    /// transition stay until it has played.
+    void Clear(bool immediate = false) const {
+        (void)ClearDetached(immediate);
     }
 
     /// Put child regions in a new order, keeping their elements; leaving
@@ -1493,8 +1611,16 @@ struct ControlEntry {
     std::function<bool()> enabled;
     Actions actions;
     std::shared_ptr<ShownLink const> shown;
+    std::weak_ptr<bool> scopeLive;
+    bool hasScopeLive = false;
 
-    bool IsShown() const { return IsShownPeeked(shown); }
+    bool IsShown() const {
+        if (hasScopeLive) {
+            auto alive = scopeLive.lock();
+            if (!alive || !*alive) return false;
+        }
+        return IsShownPeeked(shown);
+    }
 };
 
 /// Mounted controls by target. External entries operate them through the
@@ -1505,7 +1631,14 @@ inline int64_t next = 1;
 
 inline void Register(Ctx const& ctx, std::string_view id, std::string role, TextFn label, std::function<bool()> enabled, Actions actions) {
     auto token = next++;
-    entries[token] = ControlEntry{ctx.Target(id), ctx.win, std::move(role), std::move(label), std::move(enabled), std::move(actions), ctx.shown};
+    std::weak_ptr<bool> liveToken;
+    bool hasLive = false;
+    if (Reactive::current) {
+        liveToken = Reactive::current->LiveToken();
+        hasLive = true;
+    }
+    entries[token] = ControlEntry{ctx.Target(id), ctx.win, std::move(role), std::move(label), std::move(enabled), std::move(actions), ctx.shown,
+        std::move(liveToken), hasLive};
     Reactive::OnCleanup([token] { entries.erase(token); });
 }
 }
@@ -1796,6 +1929,17 @@ struct Win {
     HMONITOR dragMonitor = nullptr;
     UINT dragDpi = 0;
     bool closed = false;
+    bool hiddenReusable = false;
+    bool hasWindowScopedResource = false;
+    Cell<bool> windowShown{true};
+    std::shared_ptr<PageSurfaceRegistry> windowSurfaces = std::make_shared<PageSurfaceRegistry>();
+    struct SurfaceGroup {
+        std::weak_ptr<void> owner;
+        std::function<void()> trim;
+        std::function<void()> restore;
+    };
+    std::vector<SurfaceGroup> surfaceGroups;
+    uint64_t reusableTrimGen = 0;
     bool focused = false;
     int failuresShown = 0;
     std::optional<std::array<double, 4>> lastFrame;
@@ -1874,6 +2018,7 @@ struct Win {
 #if BERN_WINUI
     media::SystemBackdrop backdropHandle{nullptr};
     std::function<void(bool)> setBackdropDark;
+    bool backdropDetached = false;
     bool shownOnce = false;
     bool attachedShownOnce = false;
 #endif
@@ -1949,6 +2094,10 @@ struct Win {
         winrt::weak_ref<xaml::UIElement> root;
     };
     std::vector<CoveringLayer> coverings;
+    /// Active window-level `under_bars` / covering layers so `KeepBelowBars`
+    /// can locate hosting children in O(1) upward hops instead of walking
+    /// entire descendant subtrees.
+    std::vector<std::pair<uint64_t, winrt::weak_ref<xaml::UIElement>>> underBarLayers;
 #if BERN_WINUI
     /// The regions a window whose bar is hidden last gave the system for
     /// its drag strip: the controls in it, then the strip.
@@ -1960,14 +2109,32 @@ struct Win {
     /// stands on them. `barLook` counts their changes.
     std::vector<std::pair<uint64_t, std::string>> barAppearances;
     Cell<int> barLook{0};
+    std::optional<bool> lastFrameThemeDark;
     std::optional<bool> lastCaptionDark;
     std::optional<bool> lastCaptionThemedBar;
     uint64_t lastCaptionThemeTick = 0;
 #if BERN_WINUI
     bool captionInitDone = false;
+    std::optional<bool> appliedCaptionDark;
+    std::optional<bool> captionTargetDark;
+    uint64_t captionStepGen = 0;
     bool captionSyncQueued = false;
+    bool captionBarAppearanceDirty = false;
     bool dragRefreshQueued = false;
     std::optional<bool> pendingDragRefresh;
+    bool pendingDarkIconsSync = false;
+    bool pendingTitleIconFit = false;
+    bool pendingTitleBarActive = false;
+    bool pendingCaptionHeightFit = false;
+    bool pendingTitleBarSurfaceTheme = false;
+    bool pendingTitleBarContent = false;
+    bool pendingMenuBarVisibility = false;
+    bool pendingPlaceHeader = false;
+    bool pendingUnifiedCoverSync = false;
+    double cachedRightInsetDip = 0.0;
+    double cachedRightInsetScale = 0.0;
+    double cachedRightInsetWidth = 0.0;
+    media::SolidColorBrush transparentTitleBarBrush{nullptr};
 #endif
     /// Whether a unified window's title bar currently hosts a page header or
     /// merged menu bar and therefore follows the appearance underneath it.
@@ -2144,7 +2311,12 @@ inline void Flush() {
     auto batch = std::move(st.pending);
     st.pending.clear();
     for (auto& fn : batch) {
-        if (fn) fn();
+        if (!fn) continue;
+        try {
+            fn();
+        } catch (...) {
+            ReportCurrent("frame");
+        }
     }
 }
 
@@ -2164,21 +2336,27 @@ inline void Schedule(std::function<void()> fn) {
 }
 }  // namespace FrameQueue
 
-/// Frame-budgeted deferred teardown queue for detached virtualized rows and
-/// evicted kept-alive pages. Removes visual hosts immediately on the UI thread,
-/// then disposes reactive scopes and detached XAML subtrees across subsequent
-/// compositor frames within a `<= 1.2 ms` per-frame budget.
+/// Frame-budgeted deferred teardown queue for detached virtualized rows,
+/// evicted kept-alive pages, and closed conditional branches (`Slot` / `When`).
+/// Removes visual hosts immediately on the UI thread, then slices reactive
+/// scope cleanups and detached XAML subtrees across subsequent compositor
+/// frames within a `<= 1.2 ms` per-frame budget.
 namespace DeferredDispose {
 inline constexpr double kBudgetMs = 1.2;
+inline constexpr size_t kCleanupBatch = 16;
 
 struct Entry {
     std::unique_ptr<Scope> scope;
     controls::Panel host{nullptr};
+    std::vector<xaml::UIElement> detached;
 };
 
 struct Queue {
     std::deque<Entry> entries;
     bool scheduled = false;
+    bool draining = false;
+    uint64_t compactGen = 0;
+    std::vector<std::function<void()>> idleTrimHooks;
 };
 
 inline Queue& State() {
@@ -2186,35 +2364,165 @@ inline Queue& State() {
     return *queue;
 }
 
-inline void Drain() {
-    auto& q = State();
-    q.scheduled = false;
-    double startMs = bern::QpcMillis();
-    size_t disposed = 0;
-    while (!q.entries.empty()) {
-        if (disposed > 0 && (bern::QpcMillis() - startMs) >= kBudgetMs) {
-            q.scheduled = true;
-            FrameQueue::Schedule([] { Drain(); });
-            return;
-        }
-        auto entry = std::move(q.entries.front());
-        q.entries.pop_front();
-        if (entry.scope) entry.scope->Dispose();
-        if (entry.host) {
-            entry.host.Children().Clear();
-            entry.host = nullptr;
-        }
-        ++disposed;
+inline bool IsDraining() {
+    return State().draining;
+}
+
+inline void TrimDxgiDevice(ID3D11Device* device) {
+    if (!device) return;
+    winrt::com_ptr<IDXGIDevice3> dxgi3;
+    if (SUCCEEDED(device->QueryInterface(__uuidof(IDXGIDevice3), dxgi3.put_void())) && dxgi3) {
+        dxgi3->Trim();
     }
 }
 
-inline void Enqueue(std::unique_ptr<Scope> scope, controls::Panel host = nullptr) {
-    if ((!scope || scope->disposed) && !host) return;
+inline void RegisterIdleTrimHook(std::function<void()> hook) {
+    if (!hook) return;
+    State().idleTrimHooks.push_back(std::move(hook));
+}
+
+inline std::atomic<bool>& HeapTrimQueued() {
+    static std::atomic<bool> queued{false};
+    return queued;
+}
+
+inline VOID CALLBACK BackgroundHeapTrimCallback(PTP_CALLBACK_INSTANCE, PVOID) {
+    struct Guard {
+        ~Guard() { HeapTrimQueued().store(false, std::memory_order_release); }
+    } reset;
+    if (HANDLE heap = GetProcessHeap()) HeapCompact(heap, 0);
+    _heapmin();
+}
+
+inline void QueueBackgroundHeapTrim() {
+    if (HeapTrimQueued().exchange(true, std::memory_order_acq_rel)) return;
+    if (!TrySubmitThreadpoolCallback(BackgroundHeapTrimCallback, nullptr, nullptr)) {
+        HeapTrimQueued().store(false, std::memory_order_release);
+    }
+}
+
+inline void RunIdleMemoryTrim() {
+    bern::pictures::TrimMemoryCache();
+    auto hooks = State().idleTrimHooks;
+    for (auto const& hook : hooks) {
+        if (hook) hook();
+    }
+    QueueBackgroundHeapTrim();
+}
+
+inline void ScheduleIdleHeapCompact(Queue& q) {
+    uint64_t gen = ++q.compactGen;
+    Host::After(std::chrono::milliseconds(250), [gen] {
+        auto& st = State();
+        if (st.compactGen != gen || !st.entries.empty() || st.draining) return;
+        RunIdleMemoryTrim();
+    });
+}
+
+inline void RequestIdleTrim() {
     auto& q = State();
-    q.entries.push_back(Entry{std::move(scope), std::move(host)});
-    if (!q.scheduled) {
-        q.scheduled = true;
-        FrameQueue::Schedule([] { Drain(); });
+    if (!q.entries.empty() || q.draining) return;
+    ScheduleIdleHeapCompact(q);
+}
+
+inline void Drain();
+
+/// Schedule the next teardown slice strictly outside `CompositionTarget::Rendering`
+/// via `Host::Post` (normal-priority message pump), optionally waiting for the
+/// next compositor frame tick first so current-frame rendering is never stalled.
+inline void ScheduleDrain(Queue& q, bool nextFrame = true) {
+    if (q.scheduled) return;
+    q.scheduled = true;
+    if (nextFrame) {
+        FrameQueue::Schedule([] {
+            Host::Post([] { Drain(); });
+        });
+    } else {
+        Host::Post([] { Drain(); });
+    }
+}
+
+inline void Drain() {
+    auto& q = State();
+    q.scheduled = false;
+    if (q.draining) return;
+    q.draining = true;
+    struct Guard {
+        Queue& queue;
+        ~Guard() { queue.draining = false; }
+    } guard{q};
+    double startMs = bern::QpcMillis();
+    size_t workUnits = 0;
+    while (!q.entries.empty()) {
+        if (workUnits > 0 && (bern::QpcMillis() - startMs) >= kBudgetMs) {
+            ScheduleDrain(q, true);
+            return;
+        }
+        auto& entry = q.entries.front();
+        if (entry.scope) {
+            if (entry.scope->disposed) {
+                entry.scope.reset();
+                continue;
+            }
+            Scope* frontPtr = entry.scope.get();
+            bool done = entry.scope->DisposeSome(kCleanupBatch);
+            ++workUnits;
+            if (q.entries.empty() || q.entries.front().scope.get() != frontPtr) continue;
+            if (!done) continue;
+            q.entries.front().scope.reset();
+            continue;
+        }
+        if (entry.host) {
+            try {
+                auto children = entry.host.Children();
+                if (children.Size() > 0) {
+                    children.RemoveAtEnd();
+                    ++workUnits;
+                    continue;
+                }
+            } catch (...) {
+                ReportCurrent("dispose");
+            }
+            entry.host = nullptr;
+            ++workUnits;
+            continue;
+        }
+        if (!entry.detached.empty()) {
+            try {
+                entry.detached.pop_back();
+            } catch (...) {
+                ReportCurrent("dispose");
+            }
+            ++workUnits;
+            continue;
+        }
+        q.entries.pop_front();
+    }
+    if (workUnits > 0 && q.entries.empty()) {
+        ScheduleIdleHeapCompact(q);
+    }
+}
+
+inline void Enqueue(std::unique_ptr<Scope> scope, controls::Panel host = nullptr, std::vector<xaml::UIElement> detached = {}) {
+    if ((!scope || scope->disposed) && !host && detached.empty()) return;
+    auto& q = State();
+    ++q.compactGen;
+    q.entries.push_back(Entry{std::move(scope), std::move(host), std::move(detached)});
+    if (!q.scheduled && !q.draining) {
+        ScheduleDrain(q, true);
+    }
+}
+
+/// Insert a nested scope ahead of its currently-draining parent entry so child
+/// `OnCleanup` callbacks always complete before the parent releases its detached
+/// XAML subtree.
+inline void EnqueueFront(std::unique_ptr<Scope> scope, controls::Panel host = nullptr, std::vector<xaml::UIElement> detached = {}) {
+    if ((!scope || scope->disposed) && !host && detached.empty()) return;
+    auto& q = State();
+    ++q.compactGen;
+    q.entries.push_front(Entry{std::move(scope), std::move(host), std::move(detached)});
+    if (!q.scheduled && !q.draining) {
+        ScheduleDrain(q, true);
     }
 }
 
@@ -2223,6 +2531,7 @@ inline void Enqueue(std::unique_ptr<Scope> scope, controls::Panel host = nullptr
 inline void FlushAll() {
     auto& q = State();
     q.scheduled = false;
+    ++q.compactGen;
     while (!q.entries.empty()) {
         auto entry = std::move(q.entries.front());
         q.entries.pop_front();
@@ -2231,6 +2540,7 @@ inline void FlushAll() {
             entry.host.Children().Clear();
             entry.host = nullptr;
         }
+        entry.detached.clear();
     }
 }
 }  // namespace DeferredDispose

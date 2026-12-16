@@ -13,20 +13,35 @@ struct Slot : std::enable_shared_from_this<Slot> {
 
     static std::shared_ptr<Slot> In(Parent target) {
         auto slot = std::make_shared<Slot>(std::move(target));
+        Reactive::OnImmediateCleanup([slot] { slot->Silence(); });
         Reactive::OnCleanup([slot] { slot->End(); });
         return slot;
     }
 
+    void Silence() {
+        if (owner) owner->Silence();
+    }
+
     void End() {
         auto current = std::move(owner);
-        if (current) current->Dispose();
+        if (!current) return;
+        current->Silence();
+        if (DeferredDispose::IsDraining()) {
+            DeferredDispose::EnqueueFront(std::move(current));
+        } else {
+            current->Dispose();
+        }
     }
 
     /// Replace the content with what `build` makes, outside any effect.
     void Fill(std::function<void(Parent const&)> const& build, bool immediate = false) {
         Reactive::Untrack([&] {
-            End();
-            region.Clear(immediate);
+            auto old = std::move(owner);
+            if (old) old->Silence();
+            auto detached = region.ClearDetached(immediate);
+            if (old || !detached.empty()) {
+                DeferredDispose::Enqueue(std::move(old), nullptr, std::move(detached));
+            }
             auto next = std::make_unique<Scope>();
             next->Run([&] {
                 Structure::PageAppearScope stopCapture(nullptr);
@@ -39,8 +54,12 @@ struct Slot : std::enable_shared_from_this<Slot> {
 
     void Clear(bool immediate = false) {
         Reactive::Untrack([&] {
-            End();
-            region.Clear(immediate);
+            auto old = std::move(owner);
+            if (old) old->Silence();
+            auto detached = region.ClearDetached(immediate);
+            if (old || !detached.empty()) {
+                DeferredDispose::Enqueue(std::move(old), nullptr, std::move(detached));
+            }
             return 0;
         });
     }
@@ -129,7 +148,7 @@ inline void SkeletonHost(Parent const& p, Ctx const& ctx, Get active, Build skel
         bool disposed = false;
     };
     auto state = std::make_shared<State>();
-    Reactive::OnCleanup([state] {
+    Reactive::OnImmediateCleanup([state] {
         state->disposed = true;
         ++state->generation;
     });
@@ -209,13 +228,15 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
         Cell<bool> shown{false};
         Cell<Value> payload{Value::Unit()};
         uint64_t lastUsed = 0;
+        uint64_t surfaceGen = 0;
+        std::shared_ptr<PageSurfaceRegistry> surfaces = std::make_shared<PageSurfaceRegistry>();
         std::vector<Structure::PageAppearTarget> appears;
         std::weak_ptr<KeepAlivePages> nested;
     };
 
     controls::Grid container;
     controls::ContentControl focusSink{nullptr};
-    size_t limit = 5;
+    size_t limit = 3;
     uint64_t useSeq = 0;
     bool hasShownAny = false;
     bool inheritInitialSwitch = false;
@@ -298,7 +319,7 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
         }
     }
 
-    explicit KeepAlivePages(size_t maxPages = 5) : limit(maxPages) {
+    explicit KeepAlivePages(size_t maxPages = 3) : limit(maxPages) {
         MarkFill(container);
         focusSink = controls::ContentControl();
         focusSink.IsTabStop(false);
@@ -315,15 +336,37 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
         container.Children().Append(focusSink);
     }
 
-    static std::shared_ptr<KeepAlivePages> Create(size_t maxPages = 5, bool bindNested = false) {
+    static std::shared_ptr<KeepAlivePages> Create(size_t maxPages = 3, bool bindNested = false) {
         auto pages = std::make_shared<KeepAlivePages>(maxPages);
         if (bindNested && Structure::pageAppearCapture && activeNestedSlot && activeNestedSlot->expired()) {
             *activeNestedSlot = pages;
             pages->inheritInitialSwitch = activeParentSwitching;
             pages->inheritInitialEpoch = activeParentEpoch;
         }
+        Reactive::OnImmediateCleanup([pages] { pages->SilenceAll(); });
         Reactive::OnCleanup([pages] { pages->DisposeAll(); });
         return pages;
+    }
+
+    void AttachWindow(Ctx const& ctx) {
+        Win* win = ctx.win;
+        if (!win || win->closed) return;
+        // Nested KeepAlivePages inside an outer keep-alive page are already
+        // owned by their parent entry's `nested` link; registering them at the
+        // window level would double-trigger restore and wake collapsed siblings.
+        if (ctx.pageSurfaces && ctx.pageSurfaces != win->windowSurfaces) return;
+        std::erase_if(win->surfaceGroups, [](Win::SurfaceGroup const& group) { return group.owner.expired(); });
+        std::weak_ptr<KeepAlivePages> weakPages = shared_from_this();
+        auto parentShown = ctx.shown;
+        win->surfaceGroups.push_back(Win::SurfaceGroup{
+            weakPages,
+            [weakPages] {
+                if (auto live = weakPages.lock()) live->TrimAllSurfaces(true);
+            },
+            [weakPages, parentShown] {
+                if (!IsShownPeeked(parentShown)) return;
+                if (auto live = weakPages.lock()) live->RestoreActiveSurfaces();
+            }});
     }
 
     /// Move focus out of `host` before collapsing or evicting it so keyboard
@@ -360,6 +403,91 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
         }
     }
 
+    static void TrimEntrySurfaces(Entry& entry) {
+        if (entry.surfaces) entry.surfaces->Trim();
+        if (auto child = entry.nested.lock()) child->TrimAllSurfaces(false);
+        DecodedCache::Trim(512u << 10);
+        bern::pictures::TrimMemoryCache();
+        DeferredDispose::RequestIdleTrim();
+    }
+
+    static void ScheduleSurfaceRestore(std::shared_ptr<Entry> const& entry) {
+        if (!entry) return;
+        if (auto child = entry->nested.lock()) child->RestoreActiveSurfaces();
+        if (!entry->surfaces || (!entry->surfaces->trimmed && entry->surfaces->pendingRestore.empty())) return;
+        uint64_t gen = ++entry->surfaceGen;
+        if (!entry->surfaces->BeginRestore()) return;
+        std::weak_ptr<Entry> weakEntry = entry;
+        auto pump = std::make_shared<std::function<void()>>();
+        *pump = [weakEntry, gen, pump] {
+            auto live = weakEntry.lock();
+            if (!live || live->surfaceGen != gen || !live->shown.Peek() || !live->surfaces) return;
+            if (!live->surfaces->RestoreSlice(1.0)) {
+                FrameQueue::Schedule([pump] { (*pump)(); });
+            }
+        };
+        FrameQueue::Schedule([pump] { (*pump)(); });
+    }
+
+    static void ScheduleSurfaceTrim(std::shared_ptr<Entry> const& entry, bool delayed) {
+        if (!entry) return;
+        uint64_t gen = ++entry->surfaceGen;
+        std::weak_ptr<Entry> weakEntry = entry;
+        auto run = [weakEntry, gen] {
+            auto live = weakEntry.lock();
+            if (!live || live->surfaceGen != gen || live->shown.Peek()) return;
+            TrimEntrySurfaces(*live);
+        };
+        if (delayed) {
+            Host::After(std::chrono::milliseconds(180), std::move(run));
+        } else {
+            FrameQueue::Schedule(std::move(run));
+        }
+    }
+
+    void EvictInactive() {
+        if (!activeKey) return;
+        std::vector<std::shared_ptr<Entry>> kept;
+        for (auto& entry : entries) {
+            if (!entry) continue;
+            if (entry->key == *activeKey) {
+                kept.push_back(std::move(entry));
+                continue;
+            }
+            ++entry->surfaceGen;
+            if (entry->surfaces) entry->surfaces->Clear();
+            if (entry->shown.Peek()) entry->shown.Set(false);
+            if (entry->owner) entry->owner->Silence();
+            uint32_t idx = 0;
+            if (container.Children().IndexOf(entry->host, idx)) container.Children().RemoveAt(idx);
+            DeferredDispose::Enqueue(std::move(entry->owner), std::move(entry->host));
+        }
+        entries = std::move(kept);
+    }
+
+    void TrimAllSurfaces(bool evictInactive = false) {
+        if (evictInactive) EvictInactive();
+        for (auto& entry : entries) {
+            if (!entry) continue;
+            ++entry->surfaceGen;
+            if (entry->surfaces) entry->surfaces->Trim();
+            if (auto child = entry->nested.lock()) child->TrimAllSurfaces(evictInactive);
+        }
+        DecodedCache::Trim(512u << 10);
+        bern::pictures::TrimMemoryCache();
+        DeferredDispose::RequestIdleTrim();
+    }
+
+    void RestoreActiveSurfaces() {
+        if (!activeKey) return;
+        for (auto& entry : entries) {
+            if (entry && entry->key == *activeKey) {
+                ScheduleSurfaceRestore(entry);
+                return;
+            }
+        }
+    }
+
     void HideAll() {
         activeKey.reset();
         auto snapshot = entries;
@@ -371,6 +499,7 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
                     ReleaseFocusFrom(entry->host);
                     entry->host.Visibility(xaml::Visibility::Collapsed);
                 }
+                ScheduleSurfaceTrim(entry, true);
             }
         });
     }
@@ -381,6 +510,8 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
             auto entry = std::move(*it);
             entries.erase(it);
             if (activeKey && *activeKey == key) activeKey.reset();
+            ++entry->surfaceGen;
+            if (entry->surfaces) entry->surfaces->Clear();
             if (entry->shown.Peek()) entry->shown.Set(false);
             ReleaseFocusFrom(entry->host);
             if (entry->owner) entry->owner->Dispose();
@@ -390,18 +521,28 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
         }
     }
 
+    void SilenceAll() {
+        for (auto& entry : entries) {
+            if (entry) ++entry->surfaceGen;
+            if (entry && entry->owner) entry->owner->Silence();
+        }
+    }
+
     void DisposeAll() {
         activeKey.reset();
         auto dying = std::move(entries);
         entries.clear();
         for (auto& entry : dying) {
+            ++entry->surfaceGen;
+            if (entry->surfaces) entry->surfaces->Clear();
             if (entry->shown.Peek()) entry->shown.Set(false);
             if (entry->owner) entry->owner->Dispose();
         }
         container.Children().Clear();
     }
 
-    void Activate(int64_t key, Value const& payloadValue, std::function<void(Parent const&, Cell<bool>, Cell<Value>)> const& build) {
+    void Activate(int64_t key, Value const& payloadValue,
+        std::function<void(Parent const&, Cell<bool>, Cell<Value>, std::shared_ptr<PageSurfaceRegistry> const&)> const& build) {
         bool const traced = bern::Trace::Enabled();
         uint64_t const traceStart = traced ? bern::Trace::Now() : 0;
         bool hot = false;
@@ -439,6 +580,7 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
                 if (target->host.Visibility() != xaml::Visibility::Visible)
                     target->host.Visibility(xaml::Visibility::Visible);
                 if (!target->shown.Peek()) target->shown.Set(true);
+                ScheduleSurfaceRestore(target);
                 if (switching) PlayEntryTransition(*target, epoch);
             } else {
                 auto host = MakeFlex();
@@ -458,7 +600,7 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
                     Structure::Scope structural(switching);
                     Structure::PageAppearScope capture(&entry->appears);
                     NestedSlotScope nestedScope(&entry->nested, switching, epoch);
-                    build(Parent::Of(host), shownCell, payloadCell);
+                    build(Parent::Of(host), shownCell, payloadCell, entry->surfaces);
                 });
                 if (switching) {
                     lastTransitionEpoch = epoch;
@@ -477,10 +619,35 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
                 if (victim == entries.end()) break;
                 auto dropped = std::move(*victim);
                 entries.erase(victim);
+                ++dropped->surfaceGen;
+                if (dropped->surfaces) dropped->surfaces->Clear();
                 if (dropped->shown.Peek()) dropped->shown.Set(false);
+                if (dropped->owner) dropped->owner->Silence();
                 uint32_t idx = 0;
                 if (container.Children().IndexOf(dropped->host, idx)) container.Children().RemoveAt(idx);
                 DeferredDispose::Enqueue(std::move(dropped->owner), std::move(dropped->host));
+            }
+            // Keep at most the single most-recently-inactive page warm for 180 ms
+            // for fast back-and-forth toggling, and trim older inactive pages
+            // immediately to reclaim hidden bitmap memory without delay.
+            if (!samePage) {
+                std::shared_ptr<Entry> newestInactive;
+                for (auto& entry : entries) {
+                    if (entry->key == key) continue;
+                    if (!newestInactive || entry->lastUsed > newestInactive->lastUsed) newestInactive = entry;
+                }
+                for (auto& entry : entries) {
+                    if (entry->key == key) continue;
+                    bool isNewestInactive = (entry == newestInactive);
+                    if (!entry->surfaces || !entry->surfaces->trimmed) {
+                        if (isNewestInactive) {
+                            ScheduleSurfaceTrim(entry, true);
+                        } else {
+                            ++entry->surfaceGen;
+                            TrimEntrySurfaces(*entry);
+                        }
+                    }
+                }
             }
         });
         if (traced) {
@@ -511,7 +678,8 @@ inline void Match(Parent const& p, Ctx const& ctx, Get value, std::vector<MatchA
         }, std::move(builders));
         return;
     }
-    auto pages = KeepAlivePages::Create(5, true);
+    auto pages = KeepAlivePages::Create(2, true);
+    pages->AttachWindow(ctx);
     auto sharedArms = std::make_shared<std::vector<MatchArm>>(std::move(arms));
     p.Add(pages->container);
     Reactive::Run([pages, sharedArms, value, ctx] {
@@ -536,8 +704,8 @@ inline void Match(Parent const& p, Ctx const& ctx, Get value, std::vector<MatchA
                 return 0;
             }
             auto const& arm = (*sharedArms)[*matched];
-            pages->Activate(*matched, current, [&](Parent const& region, Cell<bool> shown, Cell<Value> armPayload) {
-                auto inner = ctx.WithShown(shown);
+            pages->Activate(*matched, current, [&](Parent const& region, Cell<bool> shown, Cell<Value> armPayload, std::shared_ptr<PageSurfaceRegistry> const& surfaces) {
+                auto inner = ctx.WithShown(shown).WithPageSurfaces(surfaces);
                 for (auto const& [name, field] : arm.bindings)
                     inner = inner.WithLocal(name, [armPayload, field] { return R::Payload(armPayload.Get(), field); });
                 arm.build(region, inner);
@@ -596,6 +764,10 @@ inline void Each(Parent const& p, Ctx const& ctx, EachProps props, Build row) {
     };
     auto region = p.Sub();
     auto rows = std::make_shared<std::vector<std::shared_ptr<Row>>>();
+    Reactive::OnImmediateCleanup([rows] {
+        for (auto& existing : *rows)
+            if (existing && existing->owner) existing->owner->Silence();
+    });
     Reactive::OnCleanup([rows] {
         for (auto& existing : *rows) existing->owner->Dispose();
         rows->clear();
@@ -658,6 +830,52 @@ inline void Each(Parent const& p, Ctx const& ctx, EachProps props, Build row) {
     });
 }
 
+namespace PreviewListPace {
+struct Queue {
+    std::deque<std::function<void()>> tasks;
+    bool scheduled = false;
+};
+
+inline Queue& Shared() {
+    static auto* queue = new Queue();
+    return *queue;
+}
+
+inline void Drain() {
+    auto& q = Shared();
+    q.scheduled = false;
+    double startMs = bern::QpcMillis();
+    size_t ran = 0;
+    while (!q.tasks.empty()) {
+        if (ran > 0 && (bern::QpcMillis() - startMs) >= 1.2) {
+            if (!q.scheduled) {
+                q.scheduled = true;
+                FrameQueue::Schedule([] { Drain(); });
+            }
+            return;
+        }
+        auto fn = std::move(q.tasks.front());
+        q.tasks.pop_front();
+        if (fn) {
+            try {
+                fn();
+            } catch (...) {
+                ReportCurrent("preview list");
+            }
+            ++ran;
+        }
+    }
+}
+
+inline void Schedule(std::function<void()> fn) {
+    auto& q = Shared();
+    q.tasks.push_back(std::move(fn));
+    if (q.scheduled) return;
+    q.scheduled = true;
+    FrameQueue::Schedule([] { Drain(); });
+}
+}  // namespace PreviewListPace
+
 inline void PreviewList(Parent const& p, Ctx const& ctx, Get items, int key, char const* variable,
                         double itemHeight, double gap, double moreHeight, Build row) {
     gap = (std::max)(0.0, gap); moreHeight = (std::max)(0.0, moreHeight);
@@ -677,7 +895,39 @@ inline void PreviewList(Parent const& p, Ctx const& ctx, Get items, int key, cha
     Cell<double> height(0);
     auto resize = panel.SizeChanged([height](auto const&, xaml::SizeChangedEventArgs const& e) mutable { height.Set(e.NewSize().Height); });
     Reactive::OnCleanup([panel, resize] { panel.SizeChanged(resize); });
-    Get visible = [items, height, itemHeight, gap, moreHeight](Ctx const& at) {
+    auto surfaces = ctx.pageSurfaces ? ctx.pageSurfaces : (ctx.win ? ctx.win->windowSurfaces : nullptr);
+    Cell<bool> hiddenTrimmed(surfaces && surfaces->trimmed);
+    auto alive = std::make_shared<bool>(true);
+    auto paceGen = std::make_shared<uint64_t>(0);
+    uint64_t listSurfaceToken = 0;
+    if (surfaces) {
+        listSurfaceToken = surfaces->RegisterList(
+            panel,
+            [hiddenTrimmed, alive, paceGen]() mutable {
+                uint64_t gen = ++*paceGen;
+                PreviewListPace::Schedule([hiddenTrimmed, alive, paceGen, gen]() mutable {
+                    if (!*alive || *paceGen != gen) return;
+                    if (!hiddenTrimmed.Peek()) {
+                        hiddenTrimmed.Set(true);
+                        DeferredDispose::RequestIdleTrim();
+                    }
+                });
+            },
+            [hiddenTrimmed, alive, paceGen]() mutable {
+                uint64_t gen = ++*paceGen;
+                PreviewListPace::Schedule([hiddenTrimmed, alive, paceGen, gen]() mutable {
+                    if (!*alive || *paceGen != gen) return;
+                    if (hiddenTrimmed.Peek()) hiddenTrimmed.Set(false);
+                });
+            });
+    }
+    Reactive::OnImmediateCleanup([surfaces, listSurfaceToken, alive, paceGen] {
+        *alive = false;
+        ++*paceGen;
+        if (surfaces && listSurfaceToken != 0) surfaces->UnregisterList(listSurfaceToken);
+    });
+    Get visible = [items, height, hiddenTrimmed, itemHeight, gap, moreHeight](Ctx const& at) {
+        if (hiddenTrimmed.Get()) return Value::List({});
         auto list = R::AsList(items(at));
         auto total = list.size();
         double h = height.Get();
@@ -690,7 +940,12 @@ inline void PreviewList(Parent const& p, Ctx const& ctx, Get items, int key, cha
         return Value::List(std::move(list));
     };
     Each(Parent::Of(rows), ctx, EachProps{.items = visible, .key = key, .variable = variable}, row);
-    Reactive::Run([ctx, items, visible, height, moreHeight, rows, more] {
+    Reactive::Run([ctx, items, visible, height, hiddenTrimmed, moreHeight, rows, more] {
+        if (hiddenTrimmed.Get()) {
+            rows.Visibility(xaml::Visibility::Collapsed);
+            more.Visibility(xaml::Visibility::Collapsed);
+            return;
+        }
         auto count = R::AsList(visible(ctx)).size();
         auto remaining = R::AsList(items(ctx)).size() - count;
         rows.Visibility(count ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
@@ -1721,7 +1976,8 @@ inline void Tabs(Parent const& p, Ctx const& ctx, TabsProps props, Build const& 
             entry.item.as<controls::Primitives::ToggleButton>().IsChecked(entry.item == item);
     };
 #endif
-    auto pages = KeepAlivePages::Create(5);
+    auto pages = KeepAlivePages::Create(3);
+    pages->AttachWindow(ctx);
     registry->evict = [pages](int64_t token) { pages->EvictKey(token); };
     if (ctx.page) ctx.page->PushTitleWidget(selector, ctx.shown);
     else p.Add(selector);
@@ -1750,8 +2006,8 @@ inline void Tabs(Parent const& p, Ctx const& ctx, TabsProps props, Build const& 
             if (*shown == entry->token) return 0;
             *shown = entry->token;
             auto build = entry->build;
-            pages->Activate(entry->token, Value::Unit(), [&](Parent const& region, Cell<bool> pageShown, Cell<Value>) {
-                build(region, ctx.WithShell().WithShown(pageShown));
+            pages->Activate(entry->token, Value::Unit(), [&](Parent const& region, Cell<bool> pageShown, Cell<Value>, std::shared_ptr<PageSurfaceRegistry> const& surfaces) {
+                build(region, ctx.WithShell().WithShown(pageShown).WithPageSurfaces(surfaces));
             });
             return 0;
         });
@@ -1969,6 +2225,7 @@ inline Build OwnQuery(Ctx const& ctx, QueryProps props, Build const& templ) {
     };
     std::optional<uint64_t> subscription;
     {
+        if (ctx.win) ctx.win->hasWindowScopedResource = true;
         auto opened = Host::Take(bern_query_open(Host::handle, static_cast<uint32_t>(ctx.win->kind), ctx.win->generation, static_cast<uint32_t>(props.query)));
         Reader openReader(opened);
         if (auto failure = Host::Status(opened, openReader)) {
@@ -1983,7 +2240,7 @@ inline Build OwnQuery(Ctx const& ctx, QueryProps props, Build const& templ) {
     if (subscription) {
         auto id = *subscription;
         Host::queries[id] = receive;
-        Reactive::OnCleanup([id] {
+        Reactive::OnImmediateCleanup([id] {
             Host::queries.erase(id);
             if (Host::handle) bern_query_close(Host::handle, id);
         });
@@ -3068,11 +3325,12 @@ inline void Video(Parent const& p, Ctx const& ctx, VideoProps props) {
     auto win = ctx.win;
     TextFn labelText = props.label ? Bound(ctx, props.label) : TextFn([] { return bern::Text::Tr("bern.media.video"); });
     std::string playerId = props.player ? std::string(props.player) : win->id + "/" + ctx.Target(props.id);
+    if (win) win->hasWindowScopedResource = true;
     if (props.source) {
         if (auto failure = Media::Create(playerId, win->id)) {
             win->Fail(*failure);
         } else {
-            Reactive::OnCleanup([playerId] { Media::Release(playerId); });
+            Reactive::OnImmediateCleanup([playerId] { Media::Release(playerId); });
             auto bound = std::make_shared<std::optional<std::optional<std::string>>>();
             auto source = props.source;
             Reactive::Run([bound, source, ctx, playerId, win] {
@@ -3128,7 +3386,7 @@ inline void Video(Parent const& p, Ctx const& ctx, VideoProps props) {
     });
     if (Media::Kernel()) {
         screen->kernel = winrt::make_self<KernelPanel>(screen->sprite, screen->brush);
-        Reactive::OnCleanup([screen] {
+        Reactive::OnImmediateCleanup([screen] {
             screen->disposed = true;
             screen->UnwatchOpacityAncestors();
             screen->UnwatchRoot();
@@ -3143,7 +3401,7 @@ inline void Video(Parent const& p, Ctx const& ctx, VideoProps props) {
         });
     } else {
         if (screen->pageShown) screen->AttachMediaEngine();
-        Reactive::OnCleanup([screen] {
+        Reactive::OnImmediateCleanup([screen] {
             screen->disposed = true;
             screen->UnwatchRoot();
             screen->DetachMediaEngine();
@@ -3351,6 +3609,10 @@ inline void Table(Parent const& p, Ctx const& ctx, TableProps props, std::vector
     auto rows = std::make_shared<std::vector<std::shared_ptr<Row>>>();
     // The list's own changes of the choice, not the draft's, go to the draft.
     auto syncing = std::make_shared<bool>(false);
+    Reactive::OnImmediateCleanup([rows] {
+        for (auto& row : *rows)
+            if (row && row->owner) row->owner->Silence();
+    });
     Reactive::OnCleanup([rows] {
         for (auto& row : *rows) row->owner->Dispose();
         rows->clear();
@@ -3482,9 +3744,11 @@ inline void Table(Parent const& p, Ctx const& ctx, TableProps props, std::vector
         controls::MenuFlyout flyout;
         ThemeMenu(flyout, ctx.appearance);
         AttachLazyMenu(flyout, state);
-        Reactive::OnCleanup([state, flyout] {
+        Reactive::OnImmediateCleanup([state, flyout] {
             state->disposed = true;
             flyout.Hide();
+        });
+        Reactive::OnCleanup([state, flyout] {
             state->Clear(flyout);
         });
         // A right click, the menu key or Shift+F10.

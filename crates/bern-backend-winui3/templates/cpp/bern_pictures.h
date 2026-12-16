@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <coroutine>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -35,6 +36,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <winrt/Windows.Foundation.h>
@@ -69,8 +71,10 @@ using Bytes = winrt::Windows::Storage::Streams::IBuffer;
 inline constexpr double kWaits[] = {BERN_PICTURE_WAITS};
 inline constexpr std::chrono::seconds kSilence{BERN_PICTURE_SILENCE};
 inline constexpr size_t kMaxConcurrentRequests = 4;
+inline constexpr size_t kMaxConcurrentDiskReads = 4;
+inline constexpr size_t kMaxInflightWorkers = 4;
 inline constexpr size_t kSilentRotateThreshold = 3;
-inline constexpr size_t kMaxMemoryCacheBytes = 2u << 20;
+inline constexpr size_t kMaxMemoryCacheBytes = 512u << 10;
 inline constexpr size_t kMaxRefusedUrls = 512;
 inline constexpr size_t kMaxCacheFileBytes = 16u << 20;
 inline constexpr uint64_t kMaxDiskCacheBytes = 256ull << 20;
@@ -104,8 +108,94 @@ struct GateSignal {
     Priority priority = Priority::Normal;
 };
 
-struct CallerWait {
-    winrt::handle event{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+/// Single serialized ThreadPool resume queue so signaling many coroutines at
+/// once never bursts OS worker threads, never re-enters callers inline on the
+/// UI thread, and never recurses on the signaling stack.
+struct CoroutineResumeQueue {
+    std::mutex lock;
+    std::deque<std::coroutine_handle<>> pending;
+    bool running = false;
+
+    static CoroutineResumeQueue& Shared() {
+        static auto* queue = new CoroutineResumeQueue();
+        return *queue;
+    }
+
+    static VOID CALLBACK DrainCallback(PTP_CALLBACK_INSTANCE, PVOID) noexcept {
+        auto& q = Shared();
+        for (;;) {
+            std::coroutine_handle<> next{};
+            {
+                std::lock_guard held(q.lock);
+                if (q.pending.empty()) {
+                    q.running = false;
+                    return;
+                }
+                next = q.pending.front();
+                q.pending.pop_front();
+            }
+            if (next) {
+                try {
+                    next.resume();
+                } catch (...) {
+                }
+            }
+        }
+    }
+
+    static void Post(std::coroutine_handle<> h) noexcept {
+        if (!h) return;
+        auto& q = Shared();
+        bool submit = false;
+        {
+            std::lock_guard held(q.lock);
+            q.pending.push_back(h);
+            if (!q.running) {
+                q.running = true;
+                submit = true;
+            }
+        }
+        if (submit) {
+            if (!TrySubmitThreadpoolCallback(DrainCallback, nullptr, nullptr)) {
+                DrainCallback(nullptr, nullptr);
+            }
+        }
+    }
+};
+
+struct CallerWait : std::enable_shared_from_this<CallerWait> {
+    struct Awaiter {
+        std::shared_ptr<CallerWait> self;
+        bool await_ready() const noexcept { return false; }
+        bool await_suspend(std::coroutine_handle<> h) noexcept {
+            // Move ownership out of the coroutine frame before publishing `h`
+            // so `lock` is unlocked before `keep` can destroy `*this`.
+            auto keep = std::move(self);
+            if (!keep) return false;
+            std::lock_guard held(keep->lock);
+            if (keep->signaled) return false;
+            keep->handle = h;
+            return true;
+        }
+        void await_resume() const noexcept {}
+    };
+
+    std::mutex lock;
+    bool signaled = false;
+    std::coroutine_handle<> handle{};
+
+    Awaiter Wait() noexcept { return Awaiter{shared_from_this()}; }
+
+    void Signal() noexcept {
+        std::coroutine_handle<> h{};
+        {
+            std::lock_guard held(lock);
+            if (signaled) return;
+            signaled = true;
+            h = std::exchange(handle, nullptr);
+        }
+        if (h) CoroutineResumeQueue::Post(h);
+    }
 };
 
 struct Inflight;
@@ -160,16 +250,16 @@ public:
         });
     }
 
-    void AttachInflight(std::weak_ptr<detail::Inflight> task, std::weak_ptr<detail::CallerWait> caller) {
+    void AttachInflight(std::weak_ptr<detail::Inflight> task, std::shared_ptr<detail::CallerWait> const& caller) {
         bool already_ended = false;
         {
             std::lock_guard held(hook_lock_);
-            inflight_hooks_.push_back({std::move(task), std::move(caller)});
             already_ended = ended_.load();
+            if (!already_ended) {
+                inflight_hooks_.push_back({std::move(task), caller});
+            }
         }
-        if (already_ended) {
-            if (auto cw = caller.lock()) SetEvent(cw->event.get());
-        }
+        if (already_ended && caller) caller->Signal();
     }
 
     void DetachCaller(detail::CallerWait const* target) {
@@ -217,7 +307,7 @@ private:
             inflight_hooks_.clear();
         }
         for (auto const& sig : signals) SetEvent(sig->event.get());
-        for (auto const& cw : callers) SetEvent(cw->event.get());
+        for (auto const& cw : callers) cw->Signal();
         SyncTasks(tasks, false);
     }
 
@@ -387,6 +477,16 @@ struct Inflight {
     bool completed = false;
     bool dying = false;
     Bytes result{nullptr};
+    bool initialized = false;
+    bool disk_checked = false;
+    size_t tries = 0;
+    uint64_t seen = 0;
+    bool use_isolated_http11 = false;
+    bool queued = false;
+    bool running = false;
+    bool waiting_pause = false;
+    bool should_pause = false;
+    std::optional<double> pause_seconds;
 
     void SyncDriver();
     void WakeDriver();
@@ -405,6 +505,13 @@ struct Shared {
     /// Concurrent HTTP request limit (max 4).
     size_t active_requests = 0;
     std::deque<std::shared_ptr<GateSignal>> gate_waiters;
+    /// Concurrent disk cache read limit (max 4) to prevent ThreadPool bursts.
+    size_t active_disk_reads = 0;
+    std::deque<std::shared_ptr<GateSignal>> disk_waiters;
+    /// Bounded worker pool (max `kMaxInflightWorkers`) driving in-flight tasks
+    /// so bursts of 50+ image requests never spike the Windows ThreadPool.
+    size_t active_runners = 0;
+    std::vector<std::shared_ptr<Inflight>> pending_runners;
     /// In-flight downloads shared by URL.
     std::unordered_map<std::string, std::shared_ptr<Inflight>> inflight;
     /// Disk cache configuration & counters.
@@ -461,6 +568,17 @@ inline void MemoryKeep(std::wstring const& key, std::shared_ptr<std::vector<uint
     cache.index.emplace(key, inserted);
     cache.size += bytes->size();
     while (cache.size > kMaxMemoryCacheBytes && !cache.lru.empty()) {
+        auto oldest = cache.lru.begin();
+        cache.size -= oldest->second->size();
+        cache.index.erase(oldest->first);
+        cache.lru.pop_front();
+    }
+}
+
+inline void MemoryTrim(size_t targetBytes = 0) {
+    auto& cache = RecentBytes();
+    std::lock_guard held(cache.lock);
+    while (cache.size > targetBytes && !cache.lru.empty()) {
         auto oldest = cache.lru.begin();
         cache.size -= oldest->second->size();
         cache.index.erase(oldest->first);
@@ -769,6 +887,92 @@ private:
     bool acquired_ = false;
 };
 
+inline void ReleaseDiskSlotLocked(Shared& shared) {
+    auto best = shared.disk_waiters.end();
+    for (auto it = shared.disk_waiters.begin(); it != shared.disk_waiters.end();) {
+        auto const& sig = *it;
+        if (!sig || sig->cancelled) {
+            it = shared.disk_waiters.erase(it);
+            continue;
+        }
+        if (best == shared.disk_waiters.end() ||
+            static_cast<uint8_t>(sig->priority) > static_cast<uint8_t>((*best)->priority)) {
+            best = it;
+        }
+        ++it;
+    }
+    if (best != shared.disk_waiters.end()) {
+        auto next = std::move(*best);
+        shared.disk_waiters.erase(best);
+        next->granted.store(true);
+        SetEvent(next->event.get());
+        return;
+    }
+    if (shared.active_disk_reads > 0) --shared.active_disk_reads;
+}
+
+class DiskSlotGuard {
+public:
+    DiskSlotGuard() = default;
+    explicit DiskSlotGuard(bool acquired) : acquired_(acquired) {}
+    DiskSlotGuard(DiskSlotGuard&& other) noexcept : acquired_(other.acquired_) { other.acquired_ = false; }
+    DiskSlotGuard& operator=(DiskSlotGuard&& other) noexcept {
+        if (this != &other) {
+            Release();
+            acquired_ = other.acquired_;
+            other.acquired_ = false;
+        }
+        return *this;
+    }
+    DiskSlotGuard(DiskSlotGuard const&) = delete;
+    DiskSlotGuard& operator=(DiskSlotGuard const&) = delete;
+    ~DiskSlotGuard() { Release(); }
+
+    bool Acquired() const { return acquired_; }
+    void Release() {
+        if (!acquired_) return;
+        acquired_ = false;
+        auto& shared = Pictures();
+        std::lock_guard held(shared.lock);
+        ReleaseDiskSlotLocked(shared);
+    }
+
+private:
+    bool acquired_ = false;
+};
+
+inline foundation::IAsyncOperation<bool> AcquireDiskSlot(std::shared_ptr<Waiter> waiter, Priority priority = Priority::Normal) {
+    auto& shared = Pictures();
+    std::shared_ptr<GateSignal> sig;
+    {
+        std::lock_guard held(shared.lock);
+        if (waiter->Ended() || !waiter->Shown()) co_return false;
+        if (shared.active_disk_reads < kMaxConcurrentDiskReads) {
+            ++shared.active_disk_reads;
+            co_return true;
+        }
+        sig = std::make_shared<GateSignal>();
+        sig->priority = priority;
+        shared.disk_waiters.push_back(sig);
+    }
+    waiter->AttachGate(sig);
+    if (waiter->Ended() || !waiter->Shown()) SetEvent(sig->event.get());
+    co_await winrt::resume_on_signal(sig->event.get());
+    waiter->DetachGate(sig.get());
+
+    std::lock_guard held(shared.lock);
+    if (sig->granted.load()) {
+        if (waiter->Ended() || !waiter->Shown()) {
+            ReleaseDiskSlotLocked(shared);
+            co_return false;
+        }
+        co_return true;
+    }
+    sig->cancelled = true;
+    std::erase(shared.disk_waiters, sig);
+    co_return false;
+}
+
 inline foundation::IAsyncOperation<bool> AcquireSlot(std::shared_ptr<Waiter> waiter, std::string url = {},
     Priority priority = Priority::Normal, std::shared_ptr<Inflight> task = nullptr) {
     auto& shared = Pictures();
@@ -829,6 +1033,10 @@ inline void MemoryKeep(std::wstring const& key, std::shared_ptr<std::vector<uint
     detail::MemoryKeep(key, bytes);
 }
 
+inline void TrimMemoryCache(size_t targetBytes = 0) {
+    detail::MemoryTrim(targetBytes);
+}
+
 inline std::wstring UrlKey(std::string_view url) {
     return detail::UrlKey(url);
 }
@@ -866,7 +1074,6 @@ inline void Enlist(std::shared_ptr<Waiter> const& waiter) {
     auto& shared = Pictures();
     std::lock_guard held(shared.lock);
     shared.waiters.push_back(waiter);
-    if (!shared.client) shared.client = NewClient(false);
     if (shared.listening) return;
     shared.listening = true;
     using winrt::Windows::Networking::Connectivity::NetworkInformation;
@@ -979,6 +1186,7 @@ inline void FinishInflight(std::shared_ptr<Inflight> const& task, Bytes const& b
     std::vector<Inflight::Caller> notify;
     {
         std::lock_guard held(shared.lock);
+        if (task->completed) return;
         if (auto it = shared.inflight.find(task->url); it != shared.inflight.end() && it->second == task) {
             shared.inflight.erase(it);
         }
@@ -987,79 +1195,249 @@ inline void FinishInflight(std::shared_ptr<Inflight> const& task, Bytes const& b
         notify.swap(task->callers);
     }
     for (auto const& c : notify) {
-        if (c.signal) SetEvent(c.signal->event.get());
+        if (c.signal) c.signal->Signal();
     }
 }
 
-inline winrt::fire_and_forget RunInflight(std::shared_ptr<Inflight> task) {
-    co_await winrt::resume_background();
+inline void EnqueueInflight(std::shared_ptr<Inflight> const& task);
+inline winrt::fire_and_forget RunInflightWorker();
 
-    if (auto cached = DiskFind(task->url); cached && !cached->empty()) {
-        Bytes buf = ToBuffer(*cached);
-        if (buf && task->accept(buf)) {
-            MemoryKeep(UrlKey(task->url), cached);
-            FinishInflight(task, buf);
+inline winrt::fire_and_forget PauseAndRequeue(std::shared_ptr<Inflight> task, std::optional<double> seconds) {
+    try {
+        if (!task->driver->Ended()) {
+            co_await Pause(task->driver, seconds);
+        }
+    } catch (...) {
+    }
+    bool requeue = false;
+    {
+        auto& shared = Pictures();
+        std::lock_guard held(shared.lock);
+        task->waiting_pause = false;
+        requeue = !task->completed;
+    }
+    if (requeue) {
+        if (task->driver->Ended()) {
+            FinishInflight(task, nullptr);
+        } else {
+            EnqueueInflight(task);
+        }
+    }
+}
+
+inline foundation::IAsyncAction RunOneInflight(std::shared_ptr<Inflight> task) {
+    if (!task->initialized) {
+        task->initialized = true;
+        Enlist(task->driver);
+        task->disk_checked = !IsCacheableUrl(task->url);
+        task->seen = task->driver->Appearances();
+    }
+    if (task->driver->Ended()) {
+        FinishInflight(task, nullptr);
+        co_return;
+    }
+    if (!task->driver->Shown() || Refused(task->url)) {
+        task->should_pause = true;
+        task->pause_seconds.reset();
+        co_return;
+    }
+    if (!task->disk_checked) {
+        DiskSlotGuard disk_slot(co_await AcquireDiskSlot(task->driver, task->priority));
+        if (!disk_slot.Acquired()) {
+            if (task->driver->Ended()) {
+                FinishInflight(task, nullptr);
+            } else {
+                task->should_pause = true;
+                task->pause_seconds.reset();
+            }
             co_return;
         }
-        DiskRemove(task->url);
-    }
-
-    Enlist(task->driver);
-    size_t tries = 0;
-    uint64_t seen = task->driver->Appearances();
-    auto reading = std::make_shared<Reading>();
-    bool use_isolated_http11 = false;
-
-    while (!task->driver->Ended()) {
-        if (!task->driver->Shown() || Refused(task->url)) {
-            co_await Pause(task->driver, std::nullopt);
-            continue;
-        }
-        if (uint64_t now = task->driver->Appearances(); now != seen) {
-            seen = now;
-            tries = 0;
-            use_isolated_http11 = false;
-        }
-
-        SlotGuard slot(co_await AcquireSlot(task->driver, task->url, task->priority, task));
-        if (!slot.Acquired()) continue;
-
-        http::HttpClient shared_client = Client();
-        http::HttpClient request_client = use_isolated_http11 ? NewClient(true) : shared_client;
-        Bytes bytes = co_await Try(request_client, task->url, reading, task->driver);
-        slot.Release();
-
-        if (*reading != Reading::Silent) {
-            NoteResponsive();
-            use_isolated_http11 = false;
-        }
-        if (*reading == Reading::Picture) {
-            if (bytes && task->accept(bytes)) {
-                auto vec = FromBuffer(bytes);
-                if (vec && !vec->empty()) {
-                    MemoryKeep(UrlKey(task->url), vec);
-                    DiskKeep(task->url, *vec);
-                }
-                FinishInflight(task, bytes);
+        task->disk_checked = true;
+        auto cached = DiskFind(task->url);
+        disk_slot.Release();
+        if (cached && !cached->empty()) {
+            Bytes buf = ToBuffer(*cached);
+            if (buf && task->accept(buf)) {
+                MemoryKeep(UrlKey(task->url), cached);
+                FinishInflight(task, buf);
                 co_return;
             }
-            *reading = Reading::Refused;
+            DiskRemove(task->url);
         }
-        if (*reading == Reading::Refused) {
-            Refuse(task->url);
-            continue;
+        if (task->driver->Ended()) {
+            FinishInflight(task, nullptr);
+            co_return;
         }
-        if (*reading == Reading::Silent) {
-            NoteSilent(request_client);
-            use_isolated_http11 = true;
+        if (!task->driver->Shown()) {
+            task->should_pause = true;
+            task->pause_seconds.reset();
+            co_return;
         }
-        std::optional<double> wait;
-        if (tries < std::size(kWaits)) wait = kWaits[tries] * Jitter();
-        co_await Pause(task->driver, wait);
-        tries = wait ? tries + 1 : 0;
+    }
+    if (uint64_t now = task->driver->Appearances(); now != task->seen) {
+        task->seen = now;
+        task->tries = 0;
+        task->use_isolated_http11 = false;
     }
 
-    FinishInflight(task, nullptr);
+    SlotGuard slot(co_await AcquireSlot(task->driver, task->url, task->priority, task));
+    if (!slot.Acquired()) {
+        if (task->driver->Ended()) {
+            FinishInflight(task, nullptr);
+        } else {
+            task->should_pause = true;
+            task->pause_seconds.reset();
+        }
+        co_return;
+    }
+
+    auto reading = std::make_shared<Reading>();
+    http::HttpClient shared_client = Client();
+    http::HttpClient request_client = task->use_isolated_http11 ? NewClient(true) : shared_client;
+    Bytes bytes = co_await Try(request_client, task->url, reading, task->driver);
+    slot.Release();
+
+    if (*reading != Reading::Silent) {
+        NoteResponsive();
+        task->use_isolated_http11 = false;
+    }
+    if (*reading == Reading::Picture) {
+        if (bytes && task->accept(bytes)) {
+            auto vec = FromBuffer(bytes);
+            if (vec && !vec->empty()) {
+                MemoryKeep(UrlKey(task->url), vec);
+                DiskKeep(task->url, *vec);
+            }
+            FinishInflight(task, bytes);
+            co_return;
+        }
+        *reading = Reading::Refused;
+    }
+    if (*reading == Reading::Refused) {
+        Refuse(task->url);
+        if (task->driver->Ended()) {
+            FinishInflight(task, nullptr);
+        } else {
+            task->should_pause = true;
+            task->pause_seconds.reset();
+        }
+        co_return;
+    }
+    if (*reading == Reading::Silent) {
+        NoteSilent(request_client);
+        task->use_isolated_http11 = true;
+    }
+    if (task->driver->Ended()) {
+        FinishInflight(task, nullptr);
+        co_return;
+    }
+    std::optional<double> wait;
+    if (task->tries < std::size(kWaits)) wait = kWaits[task->tries] * Jitter();
+    task->tries = wait ? task->tries + 1 : 0;
+    task->should_pause = true;
+    task->pause_seconds = wait;
+}
+
+inline winrt::fire_and_forget RunInflightWorker() {
+    struct RunnerGuard {
+        bool active = true;
+        void Release() {
+            if (!active) return;
+            active = false;
+            auto& shared = Pictures();
+            size_t spawn = 0;
+            {
+                std::lock_guard held(shared.lock);
+                if (shared.active_runners > 0) --shared.active_runners;
+                while (shared.active_runners < kMaxInflightWorkers
+                    && spawn < shared.pending_runners.size()) {
+                    ++shared.active_runners;
+                    ++spawn;
+                }
+            }
+            for (size_t i = 0; i < spawn; ++i) RunInflightWorker();
+        }
+        ~RunnerGuard() { Release(); }
+    } guard;
+
+    co_await winrt::resume_background();
+
+    for (;;) {
+        std::shared_ptr<Inflight> task;
+        {
+            auto& shared = Pictures();
+            std::lock_guard held(shared.lock);
+            if (shared.pending_runners.empty()) {
+                if (shared.active_runners > 0) --shared.active_runners;
+                guard.active = false;
+                co_return;
+            }
+            auto best = shared.pending_runners.begin();
+            for (auto it = shared.pending_runners.begin() + 1; it != shared.pending_runners.end(); ++it) {
+                if (static_cast<uint8_t>((*it)->priority) > static_cast<uint8_t>((*best)->priority)) {
+                    best = it;
+                }
+            }
+            task = std::move(*best);
+            shared.pending_runners.erase(best);
+            task->queued = false;
+            if (task->completed) continue;
+            task->running = true;
+            task->should_pause = false;
+            task->pause_seconds.reset();
+        }
+
+        try {
+            co_await RunOneInflight(task);
+        } catch (...) {
+            task->should_pause = false;
+            FinishInflight(task, nullptr);
+        }
+
+        bool should_pause = false;
+        bool need_finish = false;
+        std::optional<double> pause_seconds;
+        {
+            auto& shared = Pictures();
+            std::lock_guard held(shared.lock);
+            task->running = false;
+            if (!task->completed) {
+                if (task->should_pause && !task->driver->Ended()) {
+                    task->waiting_pause = true;
+                    should_pause = true;
+                    pause_seconds = task->pause_seconds;
+                } else {
+                    need_finish = true;
+                }
+            }
+        }
+        if (should_pause) {
+            PauseAndRequeue(std::move(task), pause_seconds);
+        } else if (need_finish) {
+            FinishInflight(task, nullptr);
+        }
+    }
+}
+
+inline void EnqueueInflight(std::shared_ptr<Inflight> const& task) {
+    if (!task) return;
+    if (task->driver->Ended()) {
+        FinishInflight(task, nullptr);
+        return;
+    }
+    bool start_worker = false;
+    {
+        auto& shared = Pictures();
+        std::lock_guard held(shared.lock);
+        if (task->completed || task->queued || task->running || task->waiting_pause) return;
+        task->queued = true;
+        shared.pending_runners.push_back(task);
+        if (shared.active_runners < kMaxInflightWorkers) {
+            ++shared.active_runners;
+            start_worker = true;
+        }
+    }
+    if (start_worker) RunInflightWorker();
 }
 
 }  // namespace detail
@@ -1121,9 +1499,9 @@ inline foundation::IAsyncOperation<Bytes> Until(std::string url, std::shared_ptr
 
         waiter->AttachInflight(task, caller);
         task->SyncDriver();
-        if (is_leader) detail::RunInflight(task);
+        if (is_leader) detail::EnqueueInflight(task);
 
-        co_await winrt::resume_on_signal(caller->event.get());
+        co_await caller->Wait();
         waiter->DetachCaller(caller.get());
 
         if (waiter->Ended()) {

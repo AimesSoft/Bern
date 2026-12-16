@@ -636,8 +636,8 @@ inline void DrawPattern(ID2D1RenderTarget* target, PatternOp const& op, Colors c
 }
 
 /// Whether `list` consists solely of full-canvas unrounded, unstroked,
-/// non-gradient solid rectangles that can be rendered with a native brush
-/// without allocating a WIC/WriteableBitmap surface.
+/// non-gradient solid rectangles that can be collapsed into a single native
+/// `SolidColorBrush` border.
 inline bool IsSolidRectFastPath(std::vector<DrawOp> const& list) {
     if (list.empty()) return false;
     for (auto const& op : list) {
@@ -653,6 +653,32 @@ inline bool IsSolidRectFastPath(std::vector<DrawOp> const& list) {
         if (shape->stroke.has_value()) return false;
     }
     return true;
+}
+
+/// Whether `list` consists solely of `rect` / `rounded` shapes without dashed
+/// strokes or negative coordinates so every shape can be rendered directly as
+/// a GPU-native XAML `controls::Border` (with `SolidColorBrush` or
+/// `LinearGradientBrush`) without allocating a WIC/WriteableBitmap surface.
+inline bool IsNativeBorderFastPath(std::vector<DrawOp> const& list) {
+    if (list.empty()) return false;
+    for (auto const& op : list) {
+        auto shape = std::get_if<ShapeOp>(&op);
+        if (!shape) return false;
+        std::string_view kind = shape->kind ? shape->kind : "rect";
+        if (kind != "rect" && kind != "rounded") return false;
+        if (shape->dash.has_value()) return false;
+        if (shape->x && (!std::isfinite(*shape->x) || *shape->x < 0.0)) return false;
+        if (shape->y && (!std::isfinite(*shape->y) || *shape->y < 0.0)) return false;
+        if (shape->width && (!std::isfinite(*shape->width) || *shape->width < 0.0)) return false;
+        if (shape->height && (!std::isfinite(*shape->height) || *shape->height < 0.0)) return false;
+    }
+    return true;
+}
+
+inline winrt::Windows::UI::Color ApplyOpacity(winrt::Windows::UI::Color color, double opacity) {
+    double clamped = (std::clamp)(opacity, 0.0, 1.0);
+    uint8_t alpha = static_cast<uint8_t>((std::clamp)(std::lround((color.A / 255.0) * clamped * 255.0), 0L, 255L));
+    return winrt::Windows::UI::Color{alpha, color.R, color.G, color.B};
 }
 
 /// Premultiplied Porter-Duff source-over composition of stacked full-canvas
@@ -685,6 +711,167 @@ inline winrt::Windows::UI::Color ComposeSolidRects(std::vector<DrawOp> const& li
     return winrt::Windows::UI::Color{toByte(dstA), toByte(dstR / dstA), toByte(dstG / dstA), toByte(dstB / dstA)};
 }
 
+inline void SetBorderSolidBackground(controls::Border const& border, winrt::Windows::UI::Color color) {
+    if (auto existing = border.Background().try_as<media::SolidColorBrush>()) {
+        if (existing.Color() != color) existing.Color(color);
+        return;
+    }
+    media::SolidColorBrush brush(color);
+    border.Background(brush);
+}
+
+inline void SetBorderGradientBackground(controls::Border const& border, winrt::Windows::UI::Color color, std::string_view fade) {
+    winrt::Windows::Foundation::Point start{0.0f, 0.0f}, end{0.0f, 1.0f};
+    if (fade == "up") {
+        start = {0.0f, 1.0f};
+        end = {0.0f, 0.0f};
+    } else if (fade == "left") {
+        start = {1.0f, 0.0f};
+        end = {0.0f, 0.0f};
+    } else if (fade == "right") {
+        end = {1.0f, 0.0f};
+    }
+    winrt::Windows::UI::Color clear{0, color.R, color.G, color.B};
+    if (auto existing = border.Background().try_as<media::LinearGradientBrush>()) {
+        auto stops = existing.GradientStops();
+        if (stops.Size() == 2) {
+            if (existing.MappingMode() != media::BrushMappingMode::RelativeToBoundingBox)
+                existing.MappingMode(media::BrushMappingMode::RelativeToBoundingBox);
+            if (existing.StartPoint() != start) existing.StartPoint(start);
+            if (existing.EndPoint() != end) existing.EndPoint(end);
+            auto s0 = stops.GetAt(0);
+            auto s1 = stops.GetAt(1);
+            if (s0.Offset() != 0.0) s0.Offset(0.0);
+            if (s0.Color() != color) s0.Color(color);
+            if (s1.Offset() != 1.0) s1.Offset(1.0);
+            if (s1.Color() != clear) s1.Color(clear);
+            return;
+        }
+    }
+    media::LinearGradientBrush brush;
+    brush.MappingMode(media::BrushMappingMode::RelativeToBoundingBox);
+    brush.StartPoint(start);
+    brush.EndPoint(end);
+    media::GradientStop s0;
+    s0.Offset(0.0);
+    s0.Color(color);
+    media::GradientStop s1;
+    s1.Offset(1.0);
+    s1.Color(clear);
+    brush.GradientStops().Append(s0);
+    brush.GradientStops().Append(s1);
+    border.Background(brush);
+}
+
+inline void ApplyNativeShapeBorder(controls::Border const& border, ShapeOp const& shape, Win* win, bool dark) {
+    double x = shape.x.value_or(0.0);
+    double y = shape.y.value_or(0.0);
+    xaml::Thickness margin{x, y, 0.0, 0.0};
+    if (border.Margin() != margin) border.Margin(margin);
+    if (shape.width) {
+        if (border.HorizontalAlignment() != xaml::HorizontalAlignment::Left)
+            border.HorizontalAlignment(xaml::HorizontalAlignment::Left);
+        if (border.Width() != *shape.width) border.Width(*shape.width);
+    } else {
+        if (border.HorizontalAlignment() != xaml::HorizontalAlignment::Stretch)
+            border.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+        if (!std::isnan(border.Width())) border.Width(std::numeric_limits<double>::quiet_NaN());
+    }
+    if (shape.height) {
+        if (border.VerticalAlignment() != xaml::VerticalAlignment::Top)
+            border.VerticalAlignment(xaml::VerticalAlignment::Top);
+        if (border.Height() != *shape.height) border.Height(*shape.height);
+    } else {
+        if (border.VerticalAlignment() != xaml::VerticalAlignment::Stretch)
+            border.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+        if (!std::isnan(border.Height())) border.Height(std::numeric_limits<double>::quiet_NaN());
+    }
+
+    std::string_view kind = shape.kind ? shape.kind : "rect";
+    double radius = kind == "rounded" ? (std::max)(0.0, shape.corner.value_or(8.0)) : 0.0;
+    xaml::CornerRadius corner{radius, radius, radius, radius};
+    if (border.CornerRadius() != corner) border.CornerRadius(corner);
+
+    double opacity = (std::clamp)(shape.opacity.value_or(1.0), 0.0, 1.0);
+    std::optional<winrt::Windows::UI::Color> filled;
+    if (shape.fillFrom) {
+        if (auto average = Pictures::AverageColor(shape.fillFrom)) filled = *average;
+    }
+    if (!filled && (shape.fill || !shape.stroke)) {
+        filled = ColorOf(win, dark, shape.fill.value_or(Paint{"fill.strong"}));
+    }
+    if (filled) {
+        auto color = ApplyOpacity(*filled, opacity);
+        if (shape.fade && shape.fade[0] != '\0') {
+            SetBorderGradientBackground(border, color, shape.fade);
+        } else {
+            SetBorderSolidBackground(border, color);
+        }
+    } else if (border.Background()) {
+        border.Background(nullptr);
+    }
+
+    if (shape.stroke) {
+        double line = (std::max)(0.0, shape.strokeWidth.value_or(1.0));
+        if (line > 0.0) {
+            auto strokeColor = ApplyOpacity(ColorOf(win, dark, *shape.stroke), opacity);
+            if (auto existing = border.BorderBrush().try_as<media::SolidColorBrush>()) {
+                if (existing.Color() != strokeColor) existing.Color(strokeColor);
+            } else {
+                media::SolidColorBrush brush(strokeColor);
+                border.BorderBrush(brush);
+            }
+            xaml::Thickness thickness{line, line, line, line};
+            if (border.BorderThickness() != thickness) border.BorderThickness(thickness);
+            if (filled && border.BackgroundSizing() != controls::BackgroundSizing::OuterBorderEdge) {
+                border.BackgroundSizing(controls::BackgroundSizing::OuterBorderEdge);
+            }
+        } else {
+            if (border.BorderBrush()) border.BorderBrush(nullptr);
+            xaml::Thickness zero{0.0, 0.0, 0.0, 0.0};
+            if (border.BorderThickness() != zero) border.BorderThickness(zero);
+        }
+    } else {
+        if (border.BorderBrush()) border.BorderBrush(nullptr);
+        xaml::Thickness zero{0.0, 0.0, 0.0, 0.0};
+        if (border.BorderThickness() != zero) border.BorderThickness(zero);
+    }
+}
+
+inline void RenderNativeBorders(controls::Grid const& layer, std::vector<DrawOp> const& list, Win* win, bool dark) {
+    auto children = layer.Children();
+    auto ensureCount = [&](uint32_t target) {
+        while (children.Size() > target) children.RemoveAtEnd();
+        while (children.Size() < target) {
+            controls::Border border;
+            border.IsHitTestVisible(false);
+            children.Append(border);
+        }
+    };
+    if (IsSolidRectFastPath(list)) {
+        ensureCount(1);
+        auto border = children.GetAt(0).as<controls::Border>();
+        xaml::Thickness zero{0.0, 0.0, 0.0, 0.0};
+        if (border.Margin() != zero) border.Margin(zero);
+        if (border.HorizontalAlignment() != xaml::HorizontalAlignment::Stretch)
+            border.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+        if (border.VerticalAlignment() != xaml::VerticalAlignment::Stretch)
+            border.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+        if (!std::isnan(border.Width())) border.Width(std::numeric_limits<double>::quiet_NaN());
+        if (!std::isnan(border.Height())) border.Height(std::numeric_limits<double>::quiet_NaN());
+        xaml::CornerRadius flat{0.0, 0.0, 0.0, 0.0};
+        if (border.CornerRadius() != flat) border.CornerRadius(flat);
+        if (border.BorderBrush()) border.BorderBrush(nullptr);
+        if (border.BorderThickness() != zero) border.BorderThickness(zero);
+        SetBorderSolidBackground(border, ComposeSolidRects(list, win, dark));
+        return;
+    }
+    ensureCount(static_cast<uint32_t>(list.size()));
+    for (uint32_t i = 0; i < list.size(); ++i) {
+        ApplyNativeShapeBorder(children.GetAt(i).as<controls::Border>(), std::get<ShapeOp>(list[i]), win, dark);
+    }
+}
+
 }
 
 struct CanvasProps {
@@ -704,18 +891,17 @@ inline double ScaleOf(xaml::UIElement const& element) {
 /// it does when the canvas resizes or its colors change.
 inline void Canvas(Parent const& p, Ctx const& ctx, CanvasProps props, std::function<std::vector<DrawOp>(Ctx const&)> ops) {
     // The drawing has no size of its own: the image sits in a XAML canvas,
-    // which asks for none, and takes the frame's size. Pure solid full-canvas
-    // rectangles bypass the CPU/GPU bitmap pipeline entirely via a native
-    // stretched `Rectangle` with a single composited `SolidColorBrush`.
+    // which asks for none, and takes the frame's size. Rectangles and rounded
+    // rectangles (including linear `fade` gradients and solid strokes) bypass
+    // the CPU/GPU bitmap pipeline entirely via native GPU-rendered `Border`
+    // layers inside `nativeLayer`.
     controls::Grid frame;
-    xaml::Shapes::Rectangle solidRect;
-    media::SolidColorBrush solidBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
-    solidRect.Fill(solidBrush);
-    solidRect.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
-    solidRect.VerticalAlignment(xaml::VerticalAlignment::Stretch);
-    solidRect.IsHitTestVisible(false);
-    solidRect.Visibility(xaml::Visibility::Collapsed);
-    frame.Children().Append(solidRect);
+    controls::Grid nativeLayer;
+    nativeLayer.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    nativeLayer.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    nativeLayer.IsHitTestVisible(false);
+    nativeLayer.Visibility(xaml::Visibility::Collapsed);
+    frame.Children().Append(nativeLayer);
     controls::Canvas surface;
     controls::Image image;
     image.Stretch(media::Stretch::Fill);
@@ -741,7 +927,10 @@ inline void Canvas(Parent const& p, Ctx const& ctx, CanvasProps props, std::func
     }
     // What the drawing depends on besides the state it shows.
     Cell<std::array<double, 3>> size(std::array<double, 3>{0, 0, 1});
-    Cell<bool> dark(false);
+    bool initialDark = ctx.appearance == "dark"
+        ? true
+        : (ctx.appearance == "light" ? false : (ctx.win && ctx.win->root ? IsDark(ctx.win->root) : false));
+    Cell<bool> dark(initialDark);
     frame.SizeChanged([size, image, weak = winrt::make_weak(frame)](auto&&, xaml::SizeChangedEventArgs const& args) mutable {
         auto element = weak.get();
         image.Width(args.NewSize().Width);
@@ -757,14 +946,15 @@ inline void Canvas(Parent const& p, Ctx const& ctx, CanvasProps props, std::func
         size.Set(current);
     });
     auto bitmap = std::make_shared<media::Imaging::WriteableBitmap>(nullptr);
-    Reactive::Run([ctx, ops, size, dark, image, solidRect, solidBrush, bitmap] {
+    Reactive::Run([ctx, ops, size, dark, surface, image, nativeLayer, bitmap] {
         auto list = ops(ctx);
         // Nothing to draw, nothing drawn: a canvas that only holds a place
         // (a spacer, a button's backdrop) makes no bitmap when it appears
         // or resizes, which a resizing column does every frame.
         if (list.empty()) {
-            if (solidRect.Visibility() != xaml::Visibility::Collapsed)
-                solidRect.Visibility(xaml::Visibility::Collapsed);
+            if (nativeLayer.Visibility() != xaml::Visibility::Collapsed)
+                nativeLayer.Visibility(xaml::Visibility::Collapsed);
+            if (nativeLayer.Children().Size() > 0) nativeLayer.Children().Clear();
             if (*bitmap) {
                 *bitmap = nullptr;
                 image.Source(nullptr);
@@ -773,11 +963,12 @@ inline void Canvas(Parent const& p, Ctx const& ctx, CanvasProps props, std::func
         }
         bool night = dark.Get();
         themeTick.Get();
-        if (Draw::IsSolidRectFastPath(list)) {
-            auto color = Draw::ComposeSolidRects(list, ctx.win, night);
-            if (solidBrush.Color() != color) solidBrush.Color(color);
-            if (solidRect.Visibility() != xaml::Visibility::Visible)
-                solidRect.Visibility(xaml::Visibility::Visible);
+        if (Draw::IsNativeBorderFastPath(list)) {
+            Draw::RenderNativeBorders(nativeLayer, list, ctx.win, night);
+            if (nativeLayer.Visibility() != xaml::Visibility::Visible)
+                nativeLayer.Visibility(xaml::Visibility::Visible);
+            if (surface.Visibility() != xaml::Visibility::Collapsed)
+                surface.Visibility(xaml::Visibility::Collapsed);
             if (image.Visibility() != xaml::Visibility::Collapsed)
                 image.Visibility(xaml::Visibility::Collapsed);
             if (*bitmap) {
@@ -786,23 +977,26 @@ inline void Canvas(Parent const& p, Ctx const& ctx, CanvasProps props, std::func
             }
             return;
         }
-        if (solidRect.Visibility() != xaml::Visibility::Collapsed)
-            solidRect.Visibility(xaml::Visibility::Collapsed);
+        if (nativeLayer.Visibility() != xaml::Visibility::Collapsed)
+            nativeLayer.Visibility(xaml::Visibility::Collapsed);
+        if (nativeLayer.Children().Size() > 0) nativeLayer.Children().Clear();
+        if (surface.Visibility() != xaml::Visibility::Visible)
+            surface.Visibility(xaml::Visibility::Visible);
         if (image.Visibility() != xaml::Visibility::Visible)
             image.Visibility(xaml::Visibility::Visible);
         auto [w, h, scale] = size.Get();
         if (w <= 0 || h <= 0) return;
-        Draw::Surface surface;
-        if (!surface.Begin(w, h, scale)) return;
+        Draw::Surface d2dSurface;
+        if (!d2dSurface.Begin(w, h, scale)) return;
         Draw::Colors colors{ctx.win, night};
-        auto* target = surface.target.get();
+        auto* target = d2dSurface.target.get();
         for (auto const& op : list) {
             if (auto shape = std::get_if<ShapeOp>(&op)) Draw::DrawShape(target, *shape, colors, static_cast<float>(w), static_cast<float>(h));
             else if (auto series = std::get_if<SeriesOp>(&op)) Draw::DrawSeries(target, *series, colors, static_cast<float>(w), static_cast<float>(h));
             else if (auto pattern = std::get_if<PatternOp>(&op)) Draw::DrawPattern(target, *pattern, colors, static_cast<float>(w), static_cast<float>(h));
         }
         auto previous = *bitmap;
-        if (surface.End(*bitmap) && *bitmap != previous) image.Source(*bitmap);
+        if (d2dSurface.End(*bitmap) && *bitmap != previous) image.Source(*bitmap);
     });
     p.Add(frame);
 }
@@ -946,6 +1140,8 @@ struct ShadowedIconState : std::enable_shared_from_this<ShadowedIconState> {
         UINT height = 0;
         std::vector<uint8_t> bytes;
     };
+
+    static constexpr size_t kMaxCacheEntries = 64;
 
     static std::unordered_map<std::string, CachedPixels>& Cache() {
         static auto* cache = new std::unordered_map<std::string, CachedPixels>();
@@ -1106,7 +1302,7 @@ struct ShadowedIconState : std::enable_shared_from_this<ShadowedIconState> {
         auto previous = bitmap;
         if (!surface.End(bitmap)) return false;
         if (bitmap != previous) image.Source(bitmap);
-        if (cache.size() >= 256) cache.clear();
+        if (cache.size() >= kMaxCacheEntries) cache.clear();
         auto buffer = bitmap.PixelBuffer();
         CachedPixels entry;
         entry.width = surface.width;
