@@ -42,13 +42,15 @@ pub fn compose_native_files(
         if !emitted.insert(view.symbol.clone()) {
             continue;
         }
+        let def = find_native_source(app, rel_path);
         let user_source = std::fs::read_to_string(project_dir.join(rel_path))
             .ok()
-            .or_else(|| find_native_source(app, rel_path).map(|f| f.source.clone()))
+            .or_else(|| def.map(|f| f.source.clone()))
             .unwrap_or_default();
 
         let (user_imports, user_body) = split_kotlin_header(&user_source);
         let sub_pkg = format!("{package}.native_{}", view.symbol);
+        let view_dir = PathBuf::from(&pkg_dir).join(format!("native_{}", view.symbol));
 
         let mut out = Out::default();
         out.line("// Generated wrapper + co-located Compose native view.");
@@ -68,13 +70,107 @@ pub fn compose_native_files(
         }
 
         out_files.push(ComposeNativeFile {
-            rel_kotlin_path: PathBuf::from(&pkg_dir)
-                .join(format!("native_{}", view.symbol))
-                .join("NativeContent.kt"),
+            rel_kotlin_path: view_dir.join("NativeContent.kt"),
             contents: out.finish(),
         });
+
+        if let Some(def) = def {
+            let mut used_rel_paths = std::collections::BTreeSet::new();
+            used_rel_paths.insert("nativecontent.kt".to_string());
+            for companion in &def.companions {
+                let comp_source = std::fs::read_to_string(project_dir.join(&companion.path))
+                    .ok()
+                    .unwrap_or_else(|| companion.source.clone());
+                let dest_rel = unique_kotlin_rel_path(&companion.rel_path, &mut used_rel_paths);
+                out_files.push(ComposeNativeFile {
+                    rel_kotlin_path: view_dir.join(dest_rel),
+                    contents: rewrite_kotlin_companion(&comp_source, &sub_pkg),
+                });
+            }
+        }
     }
     out_files
+}
+
+fn rewrite_kotlin_companion(source: &str, sub_pkg: &str) -> String {
+    let mut file_annots = Vec::new();
+    let mut imports = Vec::new();
+    let mut pending_comments = Vec::new();
+    let mut body = Vec::new();
+    let mut in_header = true;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if in_header {
+            if trimmed.starts_with("@file:") {
+                file_annots.push(trimmed.to_string());
+                continue;
+            }
+            if trimmed.starts_with("package ") {
+                continue;
+            }
+            if trimmed.starts_with("import ") {
+                imports.push(trimmed.to_string());
+                continue;
+            }
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with("//") {
+                pending_comments.push(line.to_string());
+                continue;
+            }
+            in_header = false;
+            body.append(&mut pending_comments);
+        }
+        body.push(line.to_string());
+    }
+    body.append(&mut pending_comments);
+
+    let mut out = Out::default();
+    out.line("// Co-located Compose native view companion.");
+    out.line("@file:Suppress(\"UNUSED_PARAMETER\", \"unused\", \"RedundantSuppression\")");
+    for annot in file_annots {
+        out.line(annot);
+    }
+    out.line(format!("package {sub_pkg}"));
+    out.line("");
+    if !imports.is_empty() {
+        for imp in imports {
+            out.line(imp);
+        }
+        out.line("");
+    }
+    for line in body {
+        out.line(line);
+    }
+    out.finish()
+}
+
+fn unique_kotlin_rel_path(rel_path: &str, used: &mut std::collections::BTreeSet<String>) -> String {
+    let normalized = rel_path.replace('\\', "/");
+    let trimmed = normalized.trim_start_matches("./").trim_start_matches('/');
+    if used.insert(trimmed.to_ascii_lowercase()) {
+        return trimmed.to_string();
+    }
+    let (dir, file) = match trimmed.rsplit_once('/') {
+        Some((d, f)) => (Some(d), f),
+        None => (None, trimmed),
+    };
+    let (stem, ext) = match file.rsplit_once('.') {
+        Some((s, e)) => (s, format!(".{e}")),
+        None => (file, String::new()),
+    };
+    let mut n = 2usize;
+    loop {
+        let candidate = match dir {
+            Some(d) => format!("{d}/{stem}_{n}{ext}"),
+            None => format!("{stem}_{n}{ext}"),
+        };
+        if used.insert(candidate.to_ascii_lowercase()) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 fn split_kotlin_header(source: &str) -> (Vec<String>, Vec<String>) {
@@ -443,5 +539,60 @@ impl Generator<'_> {
             session_var(&field.session),
             member(&session.fields[field.field].name)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrite_kotlin_companion_replaces_package_and_preserves_file_annotations_and_imports() {
+        let src = r#"// Helper file
+@file:OptIn(ExperimentalStdlibApi::class)
+package com.legacy.pkg
+
+import androidx.compose.ui.geometry.Offset
+import kotlin.math.PI
+
+internal fun circleOffset(): Offset = Offset(PI.toFloat(), 0f)
+"#;
+        let out = rewrite_kotlin_companion(src, "dev.bern.demo.native_main_canvas");
+        assert!(
+            !out.contains("package com.legacy.pkg"),
+            "old package line must be stripped:\n{out}"
+        );
+        let annot_pos = out
+            .find("@file:OptIn(ExperimentalStdlibApi::class)")
+            .expect("file annotation preserved");
+        let pkg_pos = out
+            .find("package dev.bern.demo.native_main_canvas")
+            .expect("target package inserted");
+        assert!(
+            annot_pos < pkg_pos,
+            "@file annotation must precede package declaration:\n{out}"
+        );
+        assert!(out.contains("import androidx.compose.ui.geometry.Offset"));
+        assert!(out.contains("import kotlin.math.PI"));
+        assert!(out.contains("internal fun circleOffset(): Offset = Offset(PI.toFloat(), 0f)"));
+    }
+
+    #[test]
+    fn unique_kotlin_rel_path_avoids_native_content_collision() {
+        let mut used = std::collections::BTreeSet::new();
+        used.insert("nativecontent.kt".to_string());
+
+        assert_eq!(
+            unique_kotlin_rel_path("canvas.compose/Helper.kt", &mut used),
+            "canvas.compose/Helper.kt"
+        );
+        assert_eq!(
+            unique_kotlin_rel_path("NativeContent.kt", &mut used),
+            "NativeContent_2.kt"
+        );
+        assert_eq!(
+            unique_kotlin_rel_path("nativecontent.kt", &mut used),
+            "nativecontent_3.kt"
+        );
     }
 }

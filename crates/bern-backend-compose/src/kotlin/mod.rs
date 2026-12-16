@@ -485,6 +485,9 @@ impl<'a> Generator<'a> {
                 if let Some(seconds) = element.number("idle_area") {
                     effects.push_str(&format!(".bernIdleArea({})", double(seconds)));
                 }
+                if let Some(hidden) = element.expr("cursor_hidden") {
+                    effects.push_str(&format!(".bernCursorHidden({})", self.expr(hidden)));
+                }
                 // A radius that follows state moves with the element's
                 // `animate` spring.
                 if let Some(radius) = self.length(element, "blur")

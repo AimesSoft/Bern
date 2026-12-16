@@ -173,6 +173,12 @@ impl Generator<'_> {
             ("scrollOriginX", Self::number(element, "scroll_origin_x")),
             ("scrollOriginY", Self::number(element, "scroll_origin_y")),
             ("idleArea", Self::number(element, "idle_area")),
+            (
+                "cursorHidden",
+                element
+                    .expr("cursor_hidden")
+                    .map(|hidden| self.getter(hidden)),
+            ),
         ];
         fields
             .iter()

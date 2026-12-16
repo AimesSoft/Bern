@@ -16,10 +16,10 @@ use crate::{
     Global, GlobalElementId, GlyphId, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference,
     IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
     LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
-    MouseMoveEvent, MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas,
-    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
-    Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
-    RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path, PathHash, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams,
+    RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
     SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
     SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
     SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration,
@@ -754,7 +754,8 @@ pub(crate) type AnyMouseListener =
 #[derive(Clone)]
 pub(crate) struct CursorStyleRequest {
     pub(crate) hitbox_id: Option<HitboxId>,
-    pub(crate) style: CursorStyle,
+    /// `None` requests a hidden cursor for the hitbox/window.
+    pub(crate) style: Option<CursorStyle>,
 }
 
 #[derive(Default, Eq, PartialEq)]
@@ -1168,7 +1169,7 @@ impl Frame {
         }
     }
 
-    pub(crate) fn cursor_style(&self, window: &Window) -> Option<CursorStyle> {
+    pub(crate) fn cursor_style(&self, window: &Window) -> Option<Option<CursorStyle>> {
         self.cursor_styles
             .iter()
             .rev()
@@ -1509,6 +1510,8 @@ pub struct Window {
     pub(crate) visibility_observers:
         SingleSubscriberSet<Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
     hovered: Rc<Cell<bool>>,
+    cursor_hidden: Cell<bool>,
+    mouse_exited: Cell<bool>,
     pub(crate) needs_present: Rc<Cell<bool>>,
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
@@ -2113,7 +2116,12 @@ impl Window {
                         // App-driven closure may already have removed the window.
                         if cx.windows.contains_key(window_id) {
                             handle
-                                .update(cx, |_, window, _| window.remove_window())
+                                .update(cx, |_, window, cx| {
+                                    if window.cursor_hidden.replace(false) {
+                                        cx.platform.set_cursor_hidden(false);
+                                    }
+                                    window.remove_window();
+                                })
                                 .with_context(|| format!("handling close for window {window_id:?}"))
                                 .log_err();
                         }
@@ -2459,6 +2467,9 @@ impl Window {
                         if active && let Some(tabs) = window.platform_window.tabbed_windows() {
                             SystemWindowTabController::sync_tab_group(cx, tabs);
                         }
+                        if !active && window.cursor_hidden.replace(false) {
+                            cx.platform.set_cursor_hidden(false);
+                        }
                         window.modifiers = window.platform_window.modifiers();
                         window.capslock = window.platform_window.capslock();
                         window
@@ -2500,8 +2511,11 @@ impl Window {
             let mut cx = cx.to_async();
             move |active| {
                 handle
-                    .update(&mut cx, |_, window, _| {
+                    .update(&mut cx, |_, window, cx| {
                         window.hovered.set(active);
+                        if !active && window.cursor_hidden.replace(false) {
+                            cx.platform.set_cursor_hidden(false);
+                        }
                         window.refresh();
                     })
                     .with_context(|| {
@@ -2711,6 +2725,8 @@ impl Window {
             visibility,
             visibility_observers: SingleSubscriberSet::new(),
             hovered,
+            cursor_hidden: Cell::new(false),
+            mouse_exited: Cell::new(false),
             needs_present,
             scene_animation_interval,
             input_rate_tracker,
@@ -4866,7 +4882,17 @@ impl Window {
         self.invalidator.debug_assert_paint();
         self.next_frame.cursor_styles.push(CursorStyleRequest {
             hitbox_id: Some(hitbox.id),
-            style,
+            style: Some(style),
+        });
+    }
+
+    /// Hides the cursor while the pointer hovers `hitbox`. This method should
+    /// only be called during the paint phase of element drawing.
+    pub fn set_cursor_hidden(&mut self, hitbox: &Hitbox) {
+        self.invalidator.debug_assert_paint();
+        self.next_frame.cursor_styles.push(CursorStyleRequest {
+            hitbox_id: Some(hitbox.id),
+            style: None,
         });
     }
 
@@ -4878,7 +4904,7 @@ impl Window {
         self.invalidator.debug_assert_paint();
         self.next_frame.cursor_styles.push(CursorStyleRequest {
             hitbox_id: None,
-            style,
+            style: Some(style),
         })
     }
 
@@ -6522,11 +6548,25 @@ impl Window {
         // Set the cursor only if we're the active window.
         if self.is_window_hovered() {
             // A drag can start before the next paint records its cursor in the frame.
-            let style = cx
+            match cx
                 .active_drag_cursor_style()
+                .map(Some)
                 .or_else(|| self.rendered_frame.cursor_style(self))
-                .unwrap_or(CursorStyle::Arrow);
-            cx.platform.set_cursor_style(style);
+            {
+                Some(None) if !self.mouse_exited.get() => {
+                    self.cursor_hidden.set(true);
+                    cx.platform.set_cursor_hidden(true);
+                }
+                other => {
+                    if self.cursor_hidden.replace(false) {
+                        cx.platform.set_cursor_hidden(false);
+                    }
+                    let style = other.flatten().unwrap_or(CursorStyle::Arrow);
+                    cx.platform.set_cursor_style(style);
+                }
+            }
+        } else if self.cursor_hidden.replace(false) {
+            cx.platform.set_cursor_hidden(false);
         }
     }
 
@@ -6601,16 +6641,19 @@ impl Window {
             // Track the mouse position with our own state, since accessing the platform
             // API for the mouse position can only occur on the main thread.
             PlatformInput::MouseMove(mouse_move) => {
+                self.mouse_exited.set(false);
                 self.mouse_position = mouse_move.position;
                 self.modifiers = mouse_move.modifiers;
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
+                self.mouse_exited.set(false);
                 self.mouse_position = mouse_down.position;
                 self.modifiers = mouse_down.modifiers;
                 PlatformInput::MouseDown(mouse_down)
             }
             PlatformInput::MouseUp(mouse_up) => {
+                self.mouse_exited.set(false);
                 self.mouse_position = mouse_up.position;
                 self.modifiers = mouse_up.modifiers;
                 PlatformInput::MouseUp(mouse_up)
@@ -6619,7 +6662,11 @@ impl Window {
                 PlatformInput::MousePressure(mouse_pressure)
             }
             PlatformInput::MouseExited(mouse_exited) => {
+                self.mouse_exited.set(true);
                 self.modifiers = mouse_exited.modifiers;
+                if self.cursor_hidden.replace(false) {
+                    cx.platform.set_cursor_hidden(false);
+                }
                 PlatformInput::MouseExited(mouse_exited)
             }
             PlatformInput::ModifiersChanged(modifiers_changed) => {
@@ -6945,7 +6992,9 @@ impl Window {
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
-        self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
+        if !event.is::<MouseExitEvent>() {
+            self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
+        }
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         if self.is_inspector_picking(cx) {
@@ -7000,7 +7049,9 @@ impl Window {
 
         // Runs after the listeners so that a drag they start takes effect in this event. Resolving
         // the cursor any earlier would briefly select whatever is under the pointer instead.
-        self.reset_cursor_style(cx);
+        if !event.is::<MouseExitEvent>() {
+            self.reset_cursor_style(cx);
+        }
     }
 
     // If modifiers are not excessive (e.g. AltGr), and the input handler is accepting text input,

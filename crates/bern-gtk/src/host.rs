@@ -1063,6 +1063,174 @@ impl bern_ffi::platform::Services for Services {
     }
 }
 
+/// Pure decision logic for [`prefer_gl_renderer_before_init`].
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn should_prefer_gl_renderer(
+    gtk_version: (u32, u32),
+    gsk_renderer_env: Option<&str>,
+    wayland_display_env: Option<&str>,
+    gdk_backend_env: Option<&str>,
+    software_gl_forced: bool,
+    hardware_gpu_present: bool,
+) -> bool {
+    if gtk_version < (4, 16) {
+        return false;
+    }
+    if gsk_renderer_env.is_some_and(|value| !value.trim().is_empty()) {
+        return false;
+    }
+    if !wayland_display_env.is_some_and(|value| !value.trim().is_empty()) {
+        return false;
+    }
+    if let Some(backends) = gdk_backend_env.map(str::trim).filter(|s| !s.is_empty()) {
+        let allows_wayland = backends.split(',').any(|item| {
+            let token = item.trim();
+            token.eq_ignore_ascii_case("wayland") || token == "*"
+        });
+        if !allows_wayland {
+            return false;
+        }
+    }
+    if software_gl_forced || !hardware_gpu_present {
+        return false;
+    }
+    true
+}
+
+/// Checks whether environment overrides force software OpenGL rendering.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn software_gl_forced_from_env(
+    libgl_always_software: Option<&str>,
+    mesa_driver_override: Option<&str>,
+    gdk_debug: Option<&str>,
+) -> bool {
+    if libgl_always_software.is_some_and(|value| {
+        let trimmed = value.trim();
+        trimmed == "1"
+            || trimmed.eq_ignore_ascii_case("true")
+            || trimmed.eq_ignore_ascii_case("yes")
+    }) {
+        return true;
+    }
+    if mesa_driver_override.is_some_and(|value| {
+        let trimmed = value.trim();
+        trimmed.eq_ignore_ascii_case("llvmpipe")
+            || trimmed.eq_ignore_ascii_case("softpipe")
+            || trimmed.eq_ignore_ascii_case("swrast")
+    }) {
+        return true;
+    }
+    if gdk_debug.is_some_and(|value| {
+        value
+            .split([',', ':'])
+            .any(|token| token.trim().eq_ignore_ascii_case("gl-software"))
+    }) {
+        return true;
+    }
+    false
+}
+
+/// Pure check for whether a DRM render node's sysfs driver metadata indicates
+/// the virtual `vgem` driver rather than a real hardware GPU.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn drm_driver_is_vgem(driver_link_name: Option<&str>, uevent: Option<&str>) -> bool {
+    if driver_link_name.is_some_and(|driver| driver.trim().eq_ignore_ascii_case("vgem")) {
+        return true;
+    }
+    if uevent.is_some_and(|content| {
+        content.lines().any(|line| {
+            line.trim()
+                .strip_prefix("DRIVER=")
+                .is_some_and(|driver| driver.trim().eq_ignore_ascii_case("vgem"))
+        })
+    }) {
+        return true;
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn is_vgem_render_node(name: &str) -> bool {
+    let device_dir = std::path::Path::new("/sys/class/drm")
+        .join(name)
+        .join("device");
+    let link_name = std::fs::read_link(device_dir.join("driver"))
+        .ok()
+        .and_then(|target| target.file_name().map(|s| s.to_string_lossy().into_owned()));
+    let uevent = std::fs::read_to_string(device_dir.join("uevent")).ok();
+    drm_driver_is_vgem(link_name.as_deref(), uevent.as_deref())
+}
+
+#[cfg(target_os = "linux")]
+fn has_hardware_gpu() -> bool {
+    if let Ok(entries) = std::fs::read_dir("/dev/dri") {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if name.starts_with("renderD") && !is_vgem_render_node(name) {
+                return true;
+            }
+        }
+    }
+    if std::path::Path::new("/proc/driver/nvidia/version").exists()
+        && let Ok(entries) = std::fs::read_dir("/dev")
+    {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if let Some(rest) = name.strip_prefix("nvidia")
+                && !rest.is_empty()
+                && rest.bytes().all(|b| b.is_ascii_digit())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Prefer GTK's OpenGL renderer (`GSK_RENDERER=gl`) before GTK initializes on
+/// Linux Wayland sessions with hardware GPU acceleration and GTK >= 4.16.
+///
+/// Must be called as the very first statement of `main()`, before spawning any
+/// threads or calling `gtk_init` / constructing `adw::Application`.
+pub fn prefer_gl_renderer_before_init() {
+    #[cfg(target_os = "linux")]
+    {
+        let gtk_version = (gtk::major_version(), gtk::minor_version());
+        let gsk_renderer = std::env::var("GSK_RENDERER").ok();
+        let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+        let gdk_backend = std::env::var("GDK_BACKEND").ok();
+        let libgl_sw = std::env::var("LIBGL_ALWAYS_SOFTWARE").ok();
+        let mesa_driver = std::env::var("MESA_LOADER_DRIVER_OVERRIDE").ok();
+        let gdk_debug = std::env::var("GDK_DEBUG").ok();
+        let software_gl = software_gl_forced_from_env(
+            libgl_sw.as_deref(),
+            mesa_driver.as_deref(),
+            gdk_debug.as_deref(),
+        );
+        let hw_gpu = has_hardware_gpu();
+        if should_prefer_gl_renderer(
+            gtk_version,
+            gsk_renderer.as_deref(),
+            wayland_display.as_deref(),
+            gdk_backend.as_deref(),
+            software_gl,
+            hw_gpu,
+        ) {
+            // SAFETY: Called as the first line of `main()` while single-threaded,
+            // before spawning any threads or initializing GTK / `adw::Application`.
+            unsafe {
+                std::env::set_var("GSK_RENDERER", "gl");
+            }
+        }
+    }
+}
+
 pub fn run(def: AppDef, start: StartEngine) -> glib::ExitCode {
     // The definition lives as long as the process.
     let def: &'static AppDef = Box::leak(Box::new(def));
@@ -1399,5 +1567,186 @@ pub(crate) mod tests {
         let css = brand_css(53, 132, 228);
         assert!(css.contains("@define-color accent_bg_color rgb(53,132,228);\n"));
         assert!(css.contains("@define-color accent_color rgb(53,132,228);\n"));
+    }
+
+    #[test]
+    fn prefer_gl_renderer_decision_matrix() {
+        // GTK 4.14 must stay untouched (avoid downgrading ngl to legacy gl).
+        assert!(!should_prefer_gl_renderer(
+            (4, 14),
+            None,
+            Some("wayland-0"),
+            None,
+            false,
+            true,
+        ));
+        assert!(!should_prefer_gl_renderer(
+            (4, 15),
+            None,
+            Some("wayland-0"),
+            None,
+            false,
+            true,
+        ));
+        // GTK 4.16 and 4.18 activate on Wayland with a hardware GPU.
+        assert!(should_prefer_gl_renderer(
+            (4, 16),
+            None,
+            Some("wayland-0"),
+            None,
+            false,
+            true,
+        ));
+        assert!(should_prefer_gl_renderer(
+            (4, 18),
+            None,
+            Some("wayland-0"),
+            None,
+            false,
+            true,
+        ));
+        // Explicit non-empty GSK_RENDERER always wins; empty/whitespace counts as unset.
+        assert!(!should_prefer_gl_renderer(
+            (4, 16),
+            Some("vulkan"),
+            Some("wayland-0"),
+            None,
+            false,
+            true,
+        ));
+        assert!(should_prefer_gl_renderer(
+            (4, 16),
+            Some(""),
+            Some("wayland-0"),
+            None,
+            false,
+            true,
+        ));
+        assert!(should_prefer_gl_renderer(
+            (4, 16),
+            Some("   "),
+            Some("wayland-0"),
+            None,
+            false,
+            true,
+        ));
+        // Wayland display must be present and non-empty.
+        assert!(!should_prefer_gl_renderer(
+            (4, 16),
+            None,
+            None,
+            None,
+            false,
+            true,
+        ));
+        assert!(!should_prefer_gl_renderer(
+            (4, 16),
+            None,
+            Some(""),
+            None,
+            false,
+            true,
+        ));
+        // GDK_BACKEND must allow wayland when explicitly set.
+        assert!(!should_prefer_gl_renderer(
+            (4, 16),
+            None,
+            Some("wayland-0"),
+            Some("x11"),
+            false,
+            true,
+        ));
+        assert!(!should_prefer_gl_renderer(
+            (4, 16),
+            None,
+            Some("wayland-0"),
+            Some("broadway"),
+            false,
+            true,
+        ));
+        assert!(should_prefer_gl_renderer(
+            (4, 16),
+            None,
+            Some("wayland-0"),
+            Some("wayland,x11"),
+            false,
+            true,
+        ));
+        assert!(should_prefer_gl_renderer(
+            (4, 16),
+            None,
+            Some("wayland-0"),
+            Some("x11, wayland"),
+            false,
+            true,
+        ));
+        assert!(should_prefer_gl_renderer(
+            (4, 16),
+            None,
+            Some("wayland-0"),
+            Some("*"),
+            false,
+            true,
+        ));
+        assert!(should_prefer_gl_renderer(
+            (4, 16),
+            None,
+            Some("wayland-0"),
+            Some(""),
+            false,
+            true,
+        ));
+        // Forced software GL or missing hardware GPU skips GL preference.
+        assert!(!should_prefer_gl_renderer(
+            (4, 16),
+            None,
+            Some("wayland-0"),
+            None,
+            true,
+            true,
+        ));
+        assert!(!should_prefer_gl_renderer(
+            (4, 16),
+            None,
+            Some("wayland-0"),
+            None,
+            false,
+            false,
+        ));
+    }
+
+    #[test]
+    fn software_gl_env_detection() {
+        assert!(!software_gl_forced_from_env(None, None, None));
+        assert!(!software_gl_forced_from_env(
+            Some("0"),
+            Some("iris"),
+            Some("opengl,vulkan")
+        ));
+        assert!(software_gl_forced_from_env(Some("1"), None, None));
+        assert!(software_gl_forced_from_env(Some("true"), None, None));
+        assert!(software_gl_forced_from_env(Some("YES"), None, None));
+        assert!(software_gl_forced_from_env(None, Some("llvmpipe"), None));
+        assert!(software_gl_forced_from_env(None, Some("softpipe"), None));
+        assert!(software_gl_forced_from_env(None, Some("swrast"), None));
+        assert!(software_gl_forced_from_env(None, None, Some("gl-software")));
+        assert!(software_gl_forced_from_env(
+            None,
+            None,
+            Some("opengl:gl-software,misc")
+        ));
+    }
+
+    #[test]
+    fn vgem_driver_detection() {
+        assert!(drm_driver_is_vgem(Some("vgem"), None));
+        assert!(drm_driver_is_vgem(Some("VGEM"), None));
+        assert!(drm_driver_is_vgem(
+            None,
+            Some("DEVTYPE=drm_minor\nDRIVER=vgem\n")
+        ));
+        assert!(!drm_driver_is_vgem(Some("i915"), Some("DRIVER=i915\n")));
+        assert!(!drm_driver_is_vgem(Some("amdgpu"), Some("DRIVER=amdgpu\n")));
+        assert!(!drm_driver_is_vgem(None, None));
     }
 }

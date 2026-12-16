@@ -513,6 +513,7 @@ impl Target for WebBrowser {
                 "glow",
                 "glow_opacity",
                 "blur",
+                "cursor_hidden",
             ],
             window_chrome: true,
             text_marks: true,

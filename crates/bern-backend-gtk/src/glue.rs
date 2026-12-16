@@ -100,8 +100,14 @@ bern-ffi = {{ {ffi}{ipc} }}
     )
 }
 
-pub fn main_rs(context: &BuildRequest<'_>, app: &Application) -> String {
-    main_rs_for(context, app, app.protocol.fingerprint(), false)
+pub fn main_rs(context: &BuildRequest<'_>, app: &Application, prefer_gl_renderer: bool) -> String {
+    main_rs_for(
+        context,
+        app,
+        app.protocol.fingerprint(),
+        false,
+        prefer_gl_renderer,
+    )
 }
 
 pub fn main_rs_for(
@@ -109,12 +115,18 @@ pub fn main_rs_for(
     app: &Application,
     fingerprint: u64,
     ejected: bool,
+    prefer_gl_renderer: bool,
 ) -> String {
     let ipc = context
         .target
         .channels
         .iter()
         .any(|channel| channel == "ipc");
+    let pre_init = if prefer_gl_renderer {
+        "    bern_gtk::prefer_gl_renderer_before_init();\n"
+    } else {
+        ""
+    };
     let resource_resolve = if ejected {
         r#"let manifest_res = concat!(env!("CARGO_MANIFEST_DIR"), "/resources");
             let resources = if std::path::Path::new(resources).is_dir() {
@@ -137,7 +149,7 @@ pub fn main_rs_for(
 mod ui;
 
 fn main() -> bern_gtk::glib::ExitCode {{
-    bern_gtk::run(
+{pre_init}    bern_gtk::run(
         ui::app(),
         Box::new(|callbacks, resources, error| {{
             {resource_resolve}// SAFETY: the resource path is valid for this call; `error`

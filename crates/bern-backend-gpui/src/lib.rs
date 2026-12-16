@@ -809,6 +809,7 @@ impl Target for Gpui {
                 "glow",
                 "glow_opacity",
                 "idle_area",
+                "cursor_hidden",
             ],
             window_chrome: true,
             text_marks: true,
@@ -868,6 +869,7 @@ impl Target for Gpui {
             app.protocol.fingerprint(),
             &bern_target_api::glue::descriptor_expr(context),
         );
+        let native_fallbacks = generator.native_view_fallback_files();
         let mut files = vec![
             GeneratedFile::text(
                 "app/Cargo.toml",
@@ -885,6 +887,12 @@ impl Target for Gpui {
             ),
             GeneratedFile::text("tools/src/cli.rs", glue::cli_rs(context, app)),
         ];
+        for (rel, content) in native_fallbacks {
+            files.push(GeneratedFile::text(
+                PathBuf::from("app/src").join(rel),
+                content,
+            ));
+        }
         if self.platform == "windows" {
             files.extend([
                 GeneratedFile::text(

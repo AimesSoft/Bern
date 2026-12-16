@@ -223,6 +223,7 @@ const MOTION: &[&str] = &[
     "appear_delay",
     "stagger",
     "idle_area",
+    "cursor_hidden",
 ];
 
 fn component_names() -> &'static [&'static str] {
@@ -534,6 +535,9 @@ impl Target for WinUi3Windows {
             ),
             GeneratedFile::text("app/app_ui.inl", generator.interface()),
         ];
+        for (rel, content) in generator.native_generated_files() {
+            files.push(GeneratedFile::text(rel, content));
+        }
         if let Some(contents) = dark_app_ico(app, context)? {
             files.push(GeneratedFile {
                 path: "app/app-dark.ico".into(),

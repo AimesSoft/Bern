@@ -46,6 +46,7 @@ linux = "assets/icons/hicolor-dark"  # 可选：深色模式窗口与托盘图�
 [targets.linux]
 platform = "linux"
 ui = "gtk"
+# prefer_gl_renderer = true   # 可选：在 Wayland + 硬件 GPU + GTK >= 4.16 环境下优先启用 GSK_RENDERER=gl
 ```
 
 ## 构建、运行与调试
@@ -91,6 +92,7 @@ target/bern/linux/Tasks/bin/tasks window screenshot --output linux.png
 - **WebPage 与 Ubuntu 24.04+ AppArmor**：开启 `webview = true` 时，`WebPage` 使用 WebKitGTK 6。在 Ubuntu 24.04+ 上，AppArmor 默认限制未配置 profile 的程序创建非特权用户命名空间。`bern package` 生成的 `.deb` 会自动安装所需的 AppArmor profile；若本地运行开发构建或解压 `.tar.gz`，请手动安装对应 profile，或在本地开发测试时临时设置 `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`。
 - **文件关联与图标**：`[[app.opens]]` 会向 `.desktop` 写入 `MimeType=` 条目；`[app.icon].linux` 支持 PNG 或完整的 `hicolor` 图标主题目录。
 - **原生视图**：可通过 `NativeView(linux: "...")` 挂载同仓的 GTK 4 控件。详见 [原生视图](../Topics/Native-Views.md)。
+- **优先使用 OpenGL 渲染器（`prefer_gl_renderer = true`）**：`[targets.<name>]` 下的可选配置，适用于嵌入 OpenGL 绘制表面（例如在 `NativeView` 中使用 `gtk::GLArea`）的 Linux GTK 目标。开启后，Bern 会在 GTK 初始化之前的纯单线程启动阶段设置 `GSK_RENDERER=gl`，且仅在 Wayland + 硬件 GPU + GTK >= 4.16 环境下生效；显式设置的 `GSK_RENDERER` 环境变量始终优先。
 
 ## 打包与签名
 

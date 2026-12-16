@@ -14,6 +14,23 @@ use bern_ir::native::{
 };
 use bern_ir::{Action, Element, Expr};
 use bern_protocol::Type;
+use std::path::Path;
+
+fn native_entry_filename(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("impl.rs")
+}
+
+fn normalize_companion_rel(rel_path: &str) -> String {
+    let normalized = rel_path.replace('\\', "/");
+    normalized
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string()
+}
 
 fn rust_type(ty: &Type) -> &'static str {
     match ty {
@@ -121,30 +138,92 @@ impl Generator<'_> {
             let Some(path) = view.info.file_for("gtk") else {
                 continue;
             };
+            let def = find_native_source(self.app, path);
             let source = self
                 .project_dir
                 .map(|dir| dir.join(path))
                 .filter(|p| p.exists())
                 .and_then(|p| std::fs::read_to_string(p).ok())
-                .or_else(|| find_native_source(self.app, path).map(|def| def.source.clone()))
+                .or_else(|| def.map(|def| def.source.clone()))
                 .unwrap_or_default();
-            let impl_rel = format!("native/{}.rs", view.symbol);
-            extra_files.push((impl_rel.clone(), source));
+            let companions = def.map(|d| d.companions.as_slice()).unwrap_or(&[]);
+            let impl_path = if companions.is_empty() {
+                let impl_rel = format!("native/{}.rs", view.symbol);
+                extra_files.push((impl_rel, source));
+                format!("{}.rs", view.symbol)
+            } else {
+                let entry_name = native_entry_filename(path);
+                extra_files.push((format!("native/{}/{entry_name}", view.symbol), source));
+                for companion in companions {
+                    let comp_source = self
+                        .project_dir
+                        .map(|dir| dir.join(&companion.path))
+                        .filter(|p| p.exists())
+                        .and_then(|p| std::fs::read_to_string(p).ok())
+                        .unwrap_or_else(|| companion.source.clone());
+                    let rel = normalize_companion_rel(&companion.rel_path);
+                    extra_files.push((format!("native/{}/{rel}", view.symbol), comp_source));
+                }
+                format!("{}/{entry_name}", view.symbol)
+            };
+            out.line("#[path = \".\"]");
             out.open(format!("pub(crate) mod native_{} {{", view.symbol));
             out.line("use bern_gtk as b;");
             out.line("use bern_gtk::gtk;");
             out.line("use std::rc::Rc;");
             self.emit_native_types(&mut out, &view.info);
-            out.line(format!(
-                "#[path = {}]",
-                string(&format!("{}.rs", view.symbol))
-            ));
+            out.line(format!("#[path = {}]", string(&impl_path)));
             out.line("mod impl_;");
             out.line("pub use impl_::build;");
             out.close("}");
             out.line("");
         }
         (out.finish(), extra_files)
+    }
+
+    /// Extra files under `app/src/` needed for diskless/in-memory multi-file
+    /// GTK `NativeView` definitions whose entry file does not exist on disk.
+    pub fn native_view_fallback_files(&self) -> Vec<(String, String)> {
+        let views: Vec<CollectedNativeView<'_>> = collect_native_views(self.app)
+            .into_iter()
+            .filter(|v| v.info.file_for("gtk").is_some())
+            .collect();
+        let mut emitted = std::collections::BTreeSet::new();
+        let mut files = Vec::new();
+        for view in &views {
+            if !emitted.insert(view.symbol.clone()) {
+                continue;
+            }
+            let Some(path) = view.info.file_for("gtk") else {
+                continue;
+            };
+            let disk_path = self
+                .project_dir
+                .map(|dir| dir.join(path))
+                .filter(|p| p.exists());
+            if disk_path.is_some() {
+                continue;
+            }
+            let Some(def) = find_native_source(self.app, path) else {
+                continue;
+            };
+            if def.companions.is_empty() {
+                continue;
+            }
+            let entry_name = native_entry_filename(path);
+            files.push((
+                format!("native/{}/{entry_name}", view.symbol),
+                def.source.clone(),
+            ));
+            for companion in &def.companions {
+                let rel = normalize_companion_rel(&companion.rel_path);
+                files.push((
+                    format!("native/{}/{rel}", view.symbol),
+                    companion.source.clone(),
+                ));
+            }
+        }
+        files
     }
 
     /// Emit per-view `mod native_<symbol>` modules at the top of `app/src/ui.rs`.
@@ -165,25 +244,40 @@ impl Generator<'_> {
             let Some(path) = view.info.file_for("gtk") else {
                 continue;
             };
+            let disk_path = self
+                .project_dir
+                .map(|dir| dir.join(path))
+                .filter(|p| p.exists());
+            let def = find_native_source(self.app, path);
+            let use_fallback_dir =
+                disk_path.is_none() && def.is_some_and(|d| !d.companions.is_empty());
+            if use_fallback_dir {
+                out.line("#[path = \"native\"]");
+            }
             out.open(format!("mod native_{} {{", view.symbol));
             out.line("use bern_gtk as b;");
             out.line("use bern_gtk::gtk;");
             out.line("use std::rc::Rc;");
             self.emit_native_types(out, &view.info);
-            let disk_path = self
-                .project_dir
-                .map(|dir| dir.join(path))
-                .filter(|p| p.exists());
             if let Some(real) = disk_path {
                 let slash = real.display().to_string().replace('\\', "/");
                 out.line(format!("#[path = {}]", string(&slash)));
                 out.line("mod impl_;");
-            } else if let Some(def) = find_native_source(self.app, path) {
-                out.open("mod impl_ {");
-                for line in def.source.lines() {
-                    out.line(line);
+            } else if let Some(def) = def {
+                if !def.companions.is_empty() {
+                    let entry_name = native_entry_filename(path);
+                    out.line(format!(
+                        "#[path = {}]",
+                        string(&format!("{}/{entry_name}", view.symbol))
+                    ));
+                    out.line("mod impl_;");
+                } else {
+                    out.open("mod impl_ {");
+                    for line in def.source.lines() {
+                        out.line(line);
+                    }
+                    out.close("}");
                 }
-                out.close("}");
             }
             out.line("pub use impl_::build;");
             out.close("}");

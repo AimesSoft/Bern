@@ -436,6 +436,9 @@ pub const MOTION_PROPS: &[PropSpec] = &[
     // before its window goes idle; with such areas on screen a mouse
     // anywhere else keeps the window awake.
     opt("idle_area", PropKind::Number),
+    // While true, hides the pointer cursor over the element, such as a
+    // custom-drawn surface or an idle media view.
+    opt("cursor_hidden", PropKind::Bool),
     // While true, shows a compile-time projected skeleton placeholder in place
     // of this element after a brief anti-flicker delay, fading smoothly into
     // the real content once ready.

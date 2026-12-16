@@ -546,6 +546,7 @@ func bernEndEditing() {}
 
 extension View {
     func bernIdleArea(_ seconds: Double) -> some View { self }
+    func bernCursorHidden(_ hidden: Bool) -> some View { self }
 
     @ViewBuilder func bernTabAccessory(_ shown: Bool, _ accessory: AnyView) -> some View {
         overlay {

@@ -56,7 +56,7 @@
 | `Player` | 应用播放器目录中的播放器 |
 | `Query` | 类型化查询调用 |
 | `Feature` | 所属功能契约中的入口 |
-| `NativeFile` | 相对声明所在 `.rs` 文件的紧邻原生界面实现路径字面量 |
+| `NativeFile` | 相对声明所在 `.rs` 文件的紧邻原生界面实现路径字面量；支持通过同级 `<stem>/` 子目录或 `mod`/`index`/`entry.<backend>.<ext>` 专属目录自动发现多文件辅助源码 |
 | `NativeName` | 暴露给 `NativeView` 的只读值、文本或草稿字段的小写 `snake_case` 标识符 |
 | `NativeScalar` | 传入 `NativeView` 的只读表达式（`bool`、`i64`、`f64`、`String`，可选的 `i64`/`f64`/`String`；有 `native_lists` 的目标上还可以是 `bool`/`i64`/`f64`/`String` 的 `Vec`） |
 | `NativeDraftField` | 暴露给 `NativeView` 读写的可写会话草稿字段（`bool`、`i64`、`f64`、`String` 或 `Option<f64>`） |
@@ -288,6 +288,7 @@ Query(id: results, query: app.search(draft.text, 20), presented: draft.show_resu
 | `opacity` | `NumberValue`：元素不透明度（0 到 1）；可以跟随状态，配 `animate` 时按它的动效变化（自带 `opacity` 属性的 `Marquee`、`Skeleton`、`Shape`、`Series`、`Pattern` 仍由组件自身处理） |
 | `stagger` | `Number` |
 | `idle_area` | `Number`：鼠标在此停住多少秒后窗口静置；有静置区时，鼠标停在窗口里别处不静置（移出窗口后按窗口的 `idle_after` 静置） |
+| `cursor_hidden` | `Bool`：为真时隐藏元素及其子树范围内的指针光标（例如静置媒体画面或自定义绘制画布） |
 | `at` | `NumberValue` |
 | `from` | `NumberValue` |
 | `to` | `NumberValue` |

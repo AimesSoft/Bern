@@ -1086,12 +1086,9 @@ fn swift_sources(
         ),
     ];
     let mut files = Vec::new();
-    let swift_native: Vec<(String, String)> = app
-        .native_files
-        .iter()
-        .filter(|f| f.backend == "swiftui")
-        .enumerate()
-        .map(|(idx, f)| (format!("BernNative_{idx}.swift"), f.source.clone()))
+    let swift_native: Vec<(String, String)> = crate::native_swift_sources(app)
+        .into_iter()
+        .map(|(name, _, source)| (name, source.to_string()))
         .collect();
     for (name, source) in sources.into_iter().map(|(n, s)| (n.to_string(), s)).chain(
         if frontends == FrontEnds::Current {
@@ -1269,13 +1266,8 @@ fn swiftc(
             args.push(path(&file));
         }
     } else {
-        for idx in 0..app
-            .native_files
-            .iter()
-            .filter(|f| f.backend == "swiftui")
-            .count()
-        {
-            args.push(path(&sources.join(format!("BernNative_{idx}.swift"))));
+        for (name, _, _) in crate::native_swift_sources(app) {
+            args.push(path(&sources.join(name)));
         }
     }
     match (part, frontends) {

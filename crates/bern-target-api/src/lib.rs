@@ -686,6 +686,8 @@ pub struct BuildRequest<'a> {
     pub agent: Option<&'a bern_protocol::agent::AgentConfig>,
     /// Use the progressive panel for title-only help on SwiftUI macOS.
     pub progressive_tooltips: bool,
+    /// Prefer GTK's OpenGL renderer (`GSK_RENDERER=gl`) before GTK initializes on Linux.
+    pub prefer_gl_renderer: bool,
 }
 
 impl BuildContext {
@@ -697,6 +699,7 @@ impl BuildContext {
             context: self,
             agent,
             progressive_tooltips: false,
+            prefer_gl_renderer: false,
         }
     }
 }
@@ -1366,6 +1369,207 @@ mod tests {
             "-"
         );
         assert_eq!(Signing::resolve_local_macos_identity(None, None), "-");
+    }
+
+    #[test]
+    fn cursor_hidden_warns_unless_declared_in_target_motion() {
+        use bern_ir::{
+            AppInfo, Application, Element, Expr, ExprKind, IR_VERSION, Languages, Node,
+            Presentation, Prop, SourceLocation, Theme, ThemeMode, WindowCatalog, WindowChrome,
+            WindowDef, WindowInitial, WindowResizable, WindowRole,
+        };
+        use bern_protocol::{LocalizedText, ProtocolDescriptor, Type, TypeTable, Value};
+
+        struct MotionTarget(&'static [&'static str]);
+        impl Target for MotionTarget {
+            fn descriptor(&self) -> TargetDescriptor {
+                TargetDescriptor {
+                    id: "test-motion",
+                    ui: "gtk",
+                    platforms: &["linux"],
+                    version: "0.1.0",
+                    ir_versions: IR_VERSION..=IR_VERSION,
+                    color_source: ColorSource::Native,
+                    components: &["Stack"],
+                    windows: WindowCapabilities {
+                        native: true,
+                        floating: false,
+                        virtual_windows: false,
+                    },
+                    channels: &["ipc"],
+                    media: None,
+                    styles: &[],
+                    motion: self.0,
+                    window_chrome: false,
+                    text_marks: false,
+                    dynamic_items: false,
+                    features: &[],
+                }
+            }
+            fn check(&self, app: &Application, _config: &TargetConfig) -> Vec<Diagnostic> {
+                check_common(self, app)
+            }
+            fn generate(
+                &self,
+                _app: &Application,
+                _context: &BuildContext,
+            ) -> Result<Vec<GeneratedFile>, Vec<Diagnostic>> {
+                Ok(Vec::new())
+            }
+            fn plan(
+                &self,
+                _app: &Application,
+                _context: &BuildContext,
+            ) -> Result<BuildPlan, Vec<Diagnostic>> {
+                Ok(BuildPlan::default())
+            }
+        }
+
+        let mut props = std::collections::BTreeMap::new();
+        props.insert(
+            "cursor_hidden".into(),
+            Prop::Expr {
+                expr: Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Literal {
+                        value: Value::Bool(true),
+                    },
+                },
+            },
+        );
+        let app = Application {
+            ir_version: IR_VERSION,
+            app: AppInfo {
+                id: "demo".into(),
+                bundle_id: "dev.bern.demo".into(),
+                name: LocalizedText::new([("en", "Demo")]),
+                version: "0.1.0".into(),
+                icon: None,
+                platform_icons: Default::default(),
+                dark_icon: None,
+                dark_platform_icons: Default::default(),
+                titlebar_icon: None,
+                dark_titlebar_icon: None,
+                alternate_icons: Default::default(),
+                publisher: None,
+                files_folder: false,
+                cleartext_http: false,
+                background_audio: false,
+                overlays: false,
+                photos: false,
+                local_network: false,
+                opens: Vec::new(),
+            },
+            languages: Languages {
+                default: "en".into(),
+                supported: vec!["en".into()],
+                strict: true,
+            },
+            theme: Theme {
+                mode: ThemeMode::System,
+                brand_seed: None,
+            },
+            protocol: ProtocolDescriptor {
+                descriptor_version: 1,
+                namespace: "demo".into(),
+                version: 1,
+                types: TypeTable::default(),
+                state: Vec::new(),
+                commands: Vec::new(),
+                events: Vec::new(),
+                modules: Vec::new(),
+            },
+            types: TypeTable::default(),
+            sessions: Vec::new(),
+            windows: WindowCatalog {
+                handle: "AppWindows".into(),
+                primary: "main".into(),
+                windows: vec![WindowDef {
+                    id: "main".into(),
+                    title: LocalizedText::new([("en", "Main")]),
+                    initial: WindowInitial::Open,
+                    presentation: Presentation::Auto,
+                    role: WindowRole::Standard,
+                    overlay: None,
+                    width: None,
+                    height: None,
+                    min_width: None,
+                    min_height: None,
+                    max_width: None,
+                    max_height: None,
+                    resizable: WindowResizable::Both,
+                    content: Node::Element(Element {
+                        kind: "Stack".into(),
+                        id: None,
+                        path: "0".into(),
+                        props,
+                        children: Vec::new(),
+                        template: None,
+                        skeleton: None,
+                        action: None,
+                        source: SourceLocation {
+                            file: "ui.rs".into(),
+                            line: 1,
+                            column: 1,
+                        },
+                    }),
+                    sessions: Vec::new(),
+                    close: None,
+                    chrome: WindowChrome::Standard,
+                    always_on_top: None,
+                    hide_on_deactivate: None,
+                    skip_taskbar: false,
+                    multi: false,
+                    backdrop: None,
+                    appearance: None,
+                    dynamic_height: None,
+                    persist_frame: false,
+                    hover_leave_delay: None,
+                    attach_to: None,
+                    attach_edge: None,
+                    attach_gap: 0.0,
+                    attach_inset: 0.0,
+                    pass_through: false,
+                    no_activate: false,
+                    shown: None,
+                    immersive: None,
+                    idle_after: None,
+                    idle_enabled: None,
+                    landscape: None,
+                }],
+                accent: None,
+                palette: None,
+                appearance: None,
+                icon: None,
+                font_family: None,
+                menu_bar: None,
+                status_item: None,
+            },
+            players: Vec::new(),
+            components: Vec::new(),
+            texts: Vec::new(),
+            resources: Vec::new(),
+            layouts: None,
+            contracts: Vec::new(),
+            style: bern_ir::style::StyleSheet::default(),
+            native_files: Vec::new(),
+        };
+
+        let unsupported = check_common(&MotionTarget(&[]), &app);
+        assert!(
+            unsupported
+                .iter()
+                .any(|d| d.severity == Severity::Warning && d.message.contains("cursor_hidden")),
+            "expected cursor_hidden warning: {unsupported:?}"
+        );
+
+        let supported = check_common(&MotionTarget(&["cursor_hidden"]), &app);
+        assert!(
+            !supported
+                .iter()
+                .any(|d| d.message.contains("cursor_hidden")),
+            "unexpected cursor_hidden warning: {supported:?}"
+        );
     }
 }
 

@@ -52,6 +52,9 @@ impl Generator<'_> {
         if let Some(seconds) = element.number("idle_area") {
             entries.push(("idleArea", Some(seconds.to_string())));
         }
+        if let Some(when) = element.expr("cursor_hidden") {
+            entries.push(("cursorHidden", Some(format!("() => ({})", self.expr(when)))));
+        }
         entries.push(("appearance", Self::keyword(element, "appearance")));
         if let Some(when) = element.expr("glass") {
             entries.push(("glass", Some(format!("() => ({})", self.expr(when)))));

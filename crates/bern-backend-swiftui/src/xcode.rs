@@ -945,8 +945,9 @@ pub(crate) fn eject_apple(
         files.push(GeneratedFile::text(path, rewrite(content)));
     }
 
-    // 3. Copy co-located `NativeView` Swift files into `Sources/Native/`
-    //    ensuring unique basenames across the entire Xcode target.
+    // 3. Copy co-located `NativeView` Swift files (and any companion `.swift`
+    //    files) into `Sources/Native/`, ensuring unique paths across the
+    //    entire Xcode target without leaking external paths.
     let mut used_swift_basenames: BTreeSet<String> = swift_files
         .iter()
         .filter_map(|p| {
@@ -954,6 +955,20 @@ pub(crate) fn eject_apple(
                 .map(|s| s.to_string_lossy().to_ascii_lowercase())
         })
         .collect();
+    let mut emitted_swift_paths: BTreeSet<String> = swift_files
+        .iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
+        .collect();
+    let mut emitted_native_ir_paths: BTreeSet<String> = BTreeSet::new();
+    let sanitize_rel = |raw: &str| -> PathBuf {
+        let mut clean = PathBuf::new();
+        for comp in Path::new(raw).components() {
+            if let std::path::Component::Normal(part) = comp {
+                clean.push(part);
+            }
+        }
+        clean
+    };
     for native in app.native_files.iter().filter(|f| f.backend == "swiftui") {
         let base = bern_target_api::eject::pascal_filename(
             Path::new(&native.path)
@@ -969,9 +984,64 @@ pub(crate) fn eject_apple(
         }
         let disk = context.project_dir.join(&native.path);
         let content = std::fs::read_to_string(&disk).unwrap_or_else(|_| native.source.clone());
-        let path = PathBuf::from(format!("Sources/Native/{stem}.swift"));
-        swift_files.push(path.clone());
-        files.push(GeneratedFile::text(path, rewrite(content)));
+        let swift_companions: Vec<_> = native
+            .companions
+            .iter()
+            .filter(|c| c.rel_path.to_ascii_lowercase().ends_with(".swift"))
+            .collect();
+        if swift_companions.is_empty() {
+            if !emitted_native_ir_paths.insert(native.path.clone()) {
+                continue;
+            }
+            let path = PathBuf::from(format!("Sources/Native/{stem}.swift"));
+            let key = path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            if emitted_swift_paths.insert(key) {
+                swift_files.push(path.clone());
+                files.push(GeneratedFile::text(path, rewrite(content)));
+            }
+        } else {
+            let root = PathBuf::from(format!("Sources/Native/{stem}"));
+            let entry_filename = Path::new(&native.path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("NativeView.swift");
+            if emitted_native_ir_paths.insert(native.path.clone()) {
+                let entry_path = root.join(entry_filename);
+                let key = entry_path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                if emitted_swift_paths.insert(key) {
+                    swift_files.push(entry_path.clone());
+                    files.push(GeneratedFile::text(entry_path, rewrite(content)));
+                }
+            }
+            for comp in swift_companions {
+                if !emitted_native_ir_paths.insert(comp.path.clone()) {
+                    continue;
+                }
+                let rel = sanitize_rel(&comp.rel_path);
+                if rel.as_os_str().is_empty() {
+                    continue;
+                }
+                let comp_path = root.join(rel);
+                let key = comp_path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                if emitted_swift_paths.insert(key) {
+                    let comp_disk = context.project_dir.join(&comp.path);
+                    let comp_content =
+                        std::fs::read_to_string(&comp_disk).unwrap_or_else(|_| comp.source.clone());
+                    swift_files.push(comp_path.clone());
+                    files.push(GeneratedFile::text(comp_path, rewrite(comp_content)));
+                }
+            }
+        }
     }
 
     // 4. Info.plist and localizations under `Resources/`.

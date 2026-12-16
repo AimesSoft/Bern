@@ -4065,3 +4065,321 @@ fn runtime_templates_support_animated_webp() {
         );
     }
 }
+
+#[test]
+fn cursor_hidden_generates_modifier_and_declares_capability() {
+    assert!(
+        ComposeAndroid
+            .descriptor()
+            .motion
+            .contains(&"cursor_hidden")
+    );
+    assert!(
+        bern_backend_compose::ComposeWearos
+            .descriptor()
+            .motion
+            .contains(&"cursor_hidden")
+    );
+
+    let dir =
+        std::env::temp_dir().join(format!("bern-compose-cursor-hidden-{}", std::process::id()));
+    let ui = r#"
+use bern::prelude::*;
+
+#[session]
+pub struct CursorDraft {
+    pub hide: bool,
+}
+
+#[component]
+pub fn app(
+    app: stage::Client,
+    windows: AppWindows,
+    #[session] draft: CursorDraft,
+) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open) {
+                Column(gap: 8) {
+                    Text(content: tr! { "en" => "Visible" })
+                    Text(content: tr! { "en" => "Hidden" }, cursor_hidden: draft.hide)
+                }
+            }
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project(&dir, ui);
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["android"]);
+    let kotlin = bern_backend_compose::Generator::new(&styled).generate("dev.bern.stage", 0);
+    assert!(
+        kotlin.contains(".bernCursorHidden(session_CursorDraft.hide)"),
+        "expected .bernCursorHidden modifier:\n{kotlin}"
+    );
+    assert_eq!(
+        kotlin.matches(".bernCursorHidden(").count(),
+        1,
+        "element without cursor_hidden must not emit .bernCursorHidden:\n{kotlin}"
+    );
+
+    let features = include_str!("../templates/BernFeatures.kt");
+    for expected in [
+        "import androidx.compose.ui.input.pointer.pointerHoverIcon",
+        "fun Modifier.bernCursorHidden(hidden: Boolean): Modifier",
+        "Build.VERSION.SDK_INT < Build.VERSION_CODES.N",
+        "android.view.PointerIcon.TYPE_NULL",
+        "androidx.compose.ui.input.pointer.PointerIcon(",
+        "this.pointerHoverIcon(nullIcon, overrideDescendants = true)",
+    ] {
+        assert!(
+            features.contains(expected),
+            "BernFeatures.kt missing `{expected}`"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn native_view_multi_file_emits_companions_and_keeps_in_mirror() {
+    use bern_target_api::{BuildStep, EjectEngine, EjectOptions};
+
+    let dir = std::env::temp_dir().join(format!(
+        "bern-compose-native-multi-file-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open) {
+                Column(gap: 8) {
+                    NativeView(
+                        id: surface,
+                        label: tr! { "en" => "Surface" },
+                        compose: "surface.compose.kt"
+                    ) {
+                        NativeAction(id: ping, label: tr! { "en" => "Ping" }) => app.tap()
+                    }
+                    NativeView(
+                        id: canvas,
+                        label: tr! { "en" => "Canvas" },
+                        compose: "canvas_dir/mod.compose.kt"
+                    ) {
+                        NativeAction(id: ping, label: tr! { "en" => "Ping" }) => app.tap()
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let protocol = r#"
+#[bern::protocol(namespace = "stage", version = 1)]
+pub mod stage {
+    use bern::prelude::*;
+    #[state]
+    pub struct State {
+        pub active: bool,
+    }
+    #[commands]
+    pub trait Commands {
+        fn tap(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    for (package, source) in [
+        ("stage-protocol", protocol),
+        ("stage-ui", ui),
+        ("stage-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "stage"
+bundle_id = "dev.bern.stage"
+version = "0.1.0"
+name = { "en" = "Stage" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "stage-protocol"
+source = "stage-protocol/src/lib.rs"
+
+[engine]
+package = "stage-core"
+type = "stage_core::Engine"
+
+[ui]
+package = "stage-ui"
+sources = ["stage-ui/src/lib.rs"]
+root = "app"
+
+[targets.android]
+platform = "android"
+"#,
+    )
+    .unwrap();
+
+    let ui_src = dir.join("stage-ui/src");
+    std::fs::create_dir_all(ui_src.join("surface.compose")).unwrap();
+    std::fs::create_dir_all(ui_src.join("canvas_dir/sub")).unwrap();
+    std::fs::write(
+        ui_src.join("surface.compose.kt"),
+        "import androidx.compose.runtime.Composable\n@Composable fun NativeContent(props: Props, actions: Actions, theme: Theme) { helperA() }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ui_src.join("surface.compose/HelperA.kt"),
+        "package com.old.surface\nimport kotlin.math.abs\ninternal fun helperA(): Int = abs(-1)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ui_src.join("canvas_dir/mod.compose.kt"),
+        "import androidx.compose.runtime.Composable\n@Composable fun NativeContent(props: Props, actions: Actions, theme: Theme) { helperB(); helperSub() }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ui_src.join("canvas_dir/HelperB.kt"),
+        "package com.old.canvas\ninternal fun helperB(): Int = 2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ui_src.join("canvas_dir/NativeContent.kt"),
+        "internal fun collidedName(): Int = 3\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ui_src.join("canvas_dir/sub/HelperSub.kt"),
+        "package com.old.canvas.sub\ninternal fun helperSub(): Int = 4\n",
+    )
+    .unwrap();
+
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let ctx = context(&config, &compiled);
+    let files = ComposeAndroid.generate(&compiled.app, &ctx).unwrap();
+
+    let expected_files = [
+        (
+            "dev/bern/stage/native_main_surface/NativeContent.kt",
+            "package dev.bern.stage.native_main_surface",
+        ),
+        (
+            "dev/bern/stage/native_main_surface/surface.compose/HelperA.kt",
+            "package dev.bern.stage.native_main_surface",
+        ),
+        (
+            "dev/bern/stage/native_main_canvas/NativeContent.kt",
+            "package dev.bern.stage.native_main_canvas",
+        ),
+        (
+            "dev/bern/stage/native_main_canvas/HelperB.kt",
+            "package dev.bern.stage.native_main_canvas",
+        ),
+        (
+            "dev/bern/stage/native_main_canvas/NativeContent_2.kt",
+            "package dev.bern.stage.native_main_canvas",
+        ),
+        (
+            "dev/bern/stage/native_main_canvas/sub/HelperSub.kt",
+            "package dev.bern.stage.native_main_canvas",
+        ),
+    ];
+    for (suffix, expected_pkg) in expected_files {
+        let content = file(&files, suffix);
+        assert!(
+            content.contains(expected_pkg),
+            "{suffix} missing `{expected_pkg}`:\n{content}"
+        );
+        assert!(
+            !content.contains("package com.old."),
+            "{suffix} still contains old package:\n{content}"
+        );
+    }
+
+    match ComposeAndroid.plan(&compiled.app, &ctx) {
+        Ok(plan) => {
+            let mirror_keep = plan
+                .steps
+                .iter()
+                .find_map(|step| match step {
+                    BuildStep::Mirror { dir, keep, .. }
+                        if dir.to_string_lossy().ends_with("app/src/main/kotlin") =>
+                    {
+                        Some(keep.clone())
+                    }
+                    _ => None,
+                })
+                .expect("Kotlin Mirror build step");
+            for (suffix, _) in expected_files {
+                assert!(
+                    mirror_keep
+                        .iter()
+                        .any(|p| p.to_string_lossy().replace('\\', "/") == suffix),
+                    "Mirror keep missing `{suffix}`: {mirror_keep:?}"
+                );
+            }
+        }
+        Err(diagnostics)
+            if diagnostics
+                .iter()
+                .all(|d| d.message.contains("Android SDK is not installed")) =>
+        {
+            // Environments without an Android SDK still verify `generate` and `eject`
+            // above/below, and the unit test in `lib.rs` covers `native_keep` directly.
+        }
+        Err(diagnostics) => panic!("unexpected plan diagnostics: {diagnostics:?}"),
+    }
+
+    let opts = EjectOptions {
+        engine: EjectEngine::Source,
+        with_cli: false,
+        release: false,
+        staging_dir: dir.join("staging"),
+    };
+    let ejected = ComposeAndroid.eject(&compiled.app, &ctx, &opts).unwrap();
+    for (suffix, _) in expected_files {
+        let expected_ejected = format!("app/src/main/kotlin/{suffix}");
+        assert!(
+            ejected
+                .files
+                .iter()
+                .any(|f| f.path.to_string_lossy().replace('\\', "/") == expected_ejected),
+            "ejected project missing `{expected_ejected}`"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

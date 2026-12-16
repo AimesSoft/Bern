@@ -95,6 +95,8 @@ pub(crate) struct WindowsPlatformState {
     pub(crate) current_cursor: Cell<Option<HCURSOR>>,
     /// Shared with each window so `WM_SETCURSOR` can read it directly.
     pub(crate) cursor_visible: Arc<AtomicBool>,
+    /// Shared with each window for persistent cursor-style hiding (`cursor_hidden`).
+    pub(crate) cursor_hidden_by_style: Arc<AtomicBool>,
     /// Shared with each window to coordinate draws across windows on the UI
     /// thread; see [`DrawCoordinator`].
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
@@ -128,6 +130,7 @@ impl WindowsPlatformState {
             jump_list: RefCell::new(jump_list),
             current_cursor: Cell::new(current_cursor),
             cursor_visible: Arc::new(AtomicBool::new(true)),
+            cursor_hidden_by_style: Arc::new(AtomicBool::new(false)),
             draw_coordinator: Rc::new(DrawCoordinator::new()),
             graphics: RefCell::new(None),
             low_power_mode_enabled: Cell::new(false),
@@ -321,6 +324,7 @@ impl WindowsPlatform {
             executor: self.foreground_executor.clone(),
             current_cursor: self.inner.state.current_cursor.get(),
             cursor_visible: self.inner.state.cursor_visible.clone(),
+            cursor_hidden_by_style: self.inner.state.cursor_hidden_by_style.clone(),
             drop_target_helper: self
                 .drop_target_helper
                 .clone()
@@ -991,6 +995,33 @@ impl Platform for WindowsPlatform {
         }
     }
 
+    fn set_cursor_hidden(&self, hidden: bool) {
+        if self
+            .inner
+            .state
+            .cursor_hidden_by_style
+            .swap(hidden, Ordering::Relaxed)
+            == hidden
+        {
+            return;
+        }
+        for handle in self.raw_window_handles.read().iter() {
+            let Some(window) = window_from_hwnd(handle.as_raw()) else {
+                continue;
+            };
+            if window.state.hovered.get() {
+                let cursor =
+                    if hidden || !self.inner.state.cursor_visible.load(Ordering::Relaxed) {
+                        None
+                    } else {
+                        window.state.current_cursor.get()
+                    };
+                unsafe { SetCursor(cursor) };
+                break;
+            }
+        }
+    }
+
     fn hide_cursor_until_mouse_moves(&self) {
         if !self
             .inner
@@ -1014,6 +1045,11 @@ impl Platform for WindowsPlatform {
 
     fn is_cursor_visible(&self) -> bool {
         self.inner.state.cursor_visible.load(Ordering::Relaxed)
+            && !self
+                .inner
+                .state
+                .cursor_hidden_by_style
+                .load(Ordering::Relaxed)
     }
 
     fn should_auto_hide_scrollbars(&self) -> bool {
@@ -1501,6 +1537,7 @@ pub(crate) struct WindowCreationInfo {
     pub(crate) executor: ForegroundExecutor,
     pub(crate) current_cursor: Option<HCURSOR>,
     pub(crate) cursor_visible: Arc<AtomicBool>,
+    pub(crate) cursor_hidden_by_style: Arc<AtomicBool>,
     pub(crate) drop_target_helper: IDropTargetHelper,
     pub(crate) validation_number: usize,
     pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,

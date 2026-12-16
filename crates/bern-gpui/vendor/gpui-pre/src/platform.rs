@@ -619,6 +619,12 @@ pub trait Platform: 'static {
 
     fn set_cursor_style(&self, style: CursorStyle);
 
+    /// Shows or hides the mouse cursor persistently for cursor-style requests
+    /// (such as elements opting into a hidden cursor while hovered).
+    fn set_cursor_hidden(&self, hidden: bool) {
+        invoke_cursor_hidden_hook(hidden);
+    }
+
     /// Hides the mouse cursor until the user moves the mouse over one of
     /// this application's windows.
     fn hide_cursor_until_mouse_moves(&self);
@@ -3275,6 +3281,20 @@ pub enum CursorStyle {
     /// A cursor indicating that the operation will result in a context menu
     /// corresponds to the CSS cursor value `context-menu`
     ContextualMenu,
+}
+
+static CURSOR_HIDDEN_HOOK: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// Registers a fallback platform handler used by [`Platform::set_cursor_hidden`]
+/// when the platform crate does not override it directly.
+pub fn set_cursor_hidden_hook(hook: fn(bool)) {
+    let _ = CURSOR_HIDDEN_HOOK.set(hook);
+}
+
+fn invoke_cursor_hidden_hook(hidden: bool) {
+    if let Some(hook) = CURSOR_HIDDEN_HOOK.get() {
+        hook(hidden);
+    }
 }
 
 /// A clipboard item that should be copied to the clipboard

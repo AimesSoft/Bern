@@ -971,6 +971,15 @@ extension View {
     /// `idle_area` matters where a mouse rests; touch and the remote keep
     /// the window's idleness as it was.
     func bernIdleArea(_ seconds: Double) -> some View { self }
+
+    /// `cursor_hidden`: hides the pointer cursor over this view on iOS / iPadOS.
+    @ViewBuilder func bernCursorHidden(_ hidden: Bool) -> some View {
+        #if os(iOS)
+        background(BernCursorHiddenHost(hidden: hidden))
+        #else
+        self
+        #endif
+    }
 }
 
 // MARK: - Tab accessory
@@ -1130,11 +1139,13 @@ struct BernWindowBehavior: ViewModifier {
 final class BernPointerHider: NSObject, UIPointerInteractionDelegate {
     private var hidden = false
     private weak var view: UIView?
+    private weak var regionView: UIView?
     private var interaction: UIPointerInteraction?
 
-    func attach(to view: UIView?, hidden: Bool) {
-        let changed = self.hidden != hidden
+    func attach(to view: UIView?, hidden: Bool, regionView: UIView? = nil) {
+        let changed = self.hidden != hidden || self.regionView !== regionView
         self.hidden = hidden
+        self.regionView = regionView
         if self.view !== view {
             if let interaction, let oldView = self.view {
                 oldView.removeInteraction(interaction)
@@ -1152,8 +1163,65 @@ final class BernPointerHider: NSObject, UIPointerInteractionDelegate {
         }
     }
 
+    func pointerInteraction(
+        _ interaction: UIPointerInteraction,
+        regionFor request: UIPointerRegionRequest,
+        defaultRegion: UIPointerRegion
+    ) -> UIPointerRegion? {
+        guard hidden else { return nil }
+        guard let regionView else { return defaultRegion }
+        guard let host = interaction.view,
+              regionView.window != nil,
+              !regionView.isHidden,
+              regionView.alpha > 0.01
+        else { return nil }
+        let rect = regionView.convert(regionView.bounds, to: host)
+        guard !rect.isEmpty, rect.contains(request.location) else { return nil }
+        return UIPointerRegion(rect: rect)
+    }
+
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
         hidden ? UIPointerStyle.hidden() : nil
+    }
+}
+
+private struct BernCursorHiddenHost: UIViewRepresentable {
+    let hidden: Bool
+
+    final class HostView: UIView {
+        var hiddenCursor = false
+        let hider = BernPointerHider()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            sync()
+        }
+
+        func sync() {
+            if hiddenCursor, let window {
+                hider.attach(to: window, hidden: true, regionView: self)
+            } else {
+                hider.attach(to: nil, hidden: false, regionView: nil)
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.hiddenCursor = hidden
+        return view
+    }
+
+    func updateUIView(_ view: HostView, context: Context) {
+        view.hiddenCursor = hidden
+        view.sync()
+    }
+
+    static func dismantleUIView(_ view: HostView, coordinator: ()) {
+        view.hiddenCursor = false
+        view.sync()
     }
 }
 #endif

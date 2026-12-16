@@ -303,6 +303,7 @@ impl Target for ComposeAndroid {
                 "appear_delay",
                 "stagger",
                 "idle_area",
+                "cursor_hidden",
             ],
             window_chrome: true,
             text_marks: true,

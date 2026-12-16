@@ -1501,6 +1501,9 @@ export function Decorate(p, ctx, spec, build) {
       node.classList.add("bern-idle-area");
       node.dataset.idleAfter = spec.idleArea;
     }
+    if (spec.cursorHidden) {
+      effect(() => node.classList.toggle("bern-cursor-hidden", Boolean(spec.cursorHidden())));
+    }
     if (spec.reveal) {
       node.classList.add("bern-reveal");
       queueMicrotask(() => node.parentElement?.classList.add("bern-reveal-host"));

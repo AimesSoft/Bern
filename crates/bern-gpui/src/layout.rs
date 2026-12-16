@@ -281,6 +281,68 @@ pub fn native_host(c: &Ctx, child: El) -> El {
         .into_any_element()
 }
 
+/// Hides the pointer cursor while hovering `child` when `hidden` is true.
+pub fn cursor_hidden(_c: &Ctx, hidden: bool, child: El) -> El {
+    if !hidden {
+        return child;
+    }
+    CursorHiddenElement { child }.into_any_element()
+}
+
+struct CursorHiddenElement {
+    child: El,
+}
+
+impl gpui::Element for CursorHiddenElement {
+    type RequestLayoutState = ();
+    type PrepaintState = gpui::Hitbox;
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Self::PrepaintState {
+        self.child.prepaint(window, cx);
+        window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        self.child.paint(window, cx);
+        window.set_cursor_hidden(hitbox);
+    }
+}
+
 /// Marks a region whose hover counts down to `window.idle` after `seconds`;
 /// resting over other controls keeps the window awake until the pointer leaves.
 pub fn idle_area(c: &Ctx, key: &'static str, seconds: f64, child: El) -> El {

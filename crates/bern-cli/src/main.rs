@@ -1954,6 +1954,390 @@ mod module_option_tests {
     }
 
     #[test]
+    fn eject_copies_multi_file_native_views_without_external_paths() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let scratch = std::env::temp_dir().join(format!(
+            "bern-eject-multi-native-views-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let proj = scratch.join("project");
+        let ui_src = proj.join("demo-ui/src");
+
+        std::fs::create_dir_all(proj.join("demo-protocol/src")).unwrap();
+        std::fs::create_dir_all(proj.join("demo-core/src")).unwrap();
+        for dir in [
+            "surface.swiftui",
+            "surface.winui3",
+            "surface.compose",
+            "surface.gtk",
+            "surface.gpui",
+            "surface.web",
+            "canvas_swift",
+            "canvas_winui",
+            "canvas_compose",
+            "canvas_gtk",
+            "canvas_gpui",
+            "canvas_web",
+        ] {
+            std::fs::create_dir_all(ui_src.join(dir)).unwrap();
+        }
+
+        let bern_protocol = repo.join("crates/bern-protocol");
+        let bern_crate = repo.join("crates/bern");
+        let toml_path = |p: &Path| p.display().to_string().replace('\\', "/");
+
+        std::fs::write(
+            proj.join("Bern.toml"),
+            r#"[app]
+id = "multi_native"
+bundle_id = "dev.bern.multinative"
+version = "0.1.0"
+name = { "en" = "Multi Native" }
+
+[languages]
+supported = ["en"]
+default = "en"
+strict = true
+
+[protocol]
+package = "demo-protocol"
+source = "demo-protocol/src/lib.rs"
+
+[engine]
+package = "demo-core"
+type = "demo_core::DemoEngine"
+
+[ui]
+package = "demo-ui"
+sources = "demo-ui/src"
+root = "app"
+
+[targets.macos]
+platform = "macos"
+channels = ["ipc"]
+
+[targets.ios]
+platform = "ios"
+channels = ["ipc"]
+
+[targets.windows]
+platform = "windows"
+channels = ["ipc"]
+
+[targets.linux]
+platform = "linux"
+channels = ["ipc"]
+
+[targets.gpui]
+ui = "gpui"
+platform = "macos"
+channels = ["ipc"]
+
+[targets.android]
+platform = "android"
+channels = ["ipc"]
+
+[targets.web_app]
+ui = "web"
+platform = "browser"
+web_mode = "app"
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            proj.join("demo-protocol/Cargo.toml"),
+            format!(
+                "[package]\nname = \"demo-protocol\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nbern-protocol = {{ path = \"{}\" }}\n",
+                toml_path(&bern_protocol)
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            proj.join("demo-protocol/src/lib.rs"),
+            "#[bern::protocol(namespace = \"demo\", version = 1)]\npub mod demo {\n    use bern::prelude::*;\n    #[state]\n    pub struct State { pub count: i64 }\n    #[commands]\n    pub trait Commands {\n        fn ping(&mut self) -> Result<(), CommandError>;\n    }\n}\n",
+        )
+        .unwrap();
+
+        std::fs::write(
+            proj.join("demo-core/Cargo.toml"),
+            format!(
+                "[package]\nname = \"demo-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\ndemo-protocol = {{ path = \"../demo-protocol\" }}\nbern = {{ path = \"{}\" }}\n",
+                toml_path(&bern_crate)
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            proj.join("demo-core/src/lib.rs"),
+            "#[derive(Default)]\npub struct DemoEngine;\n",
+        )
+        .unwrap();
+
+        std::fs::write(
+            proj.join("demo-ui/Cargo.toml"),
+            format!(
+                "[package]\nname = \"demo-ui\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\ndemo-protocol = {{ path = \"../demo-protocol\" }}\nbern = {{ path = \"{}\" }}\n",
+                toml_path(&bern_crate)
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("lib.rs"),
+            r#"use bern::prelude::*;
+
+#[component]
+pub fn app(app: demo::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Multi Native" }, initial: open) {
+                Column(gap: 8) {
+                    NativeView(
+                        id: surface,
+                        label: tr! { "en" => "Surface" },
+                        swiftui: "surface.swiftui.swift",
+                        winui3: "surface.winui3.cpp",
+                        compose: "surface.compose.kt",
+                        gtk: "surface.gtk.rs",
+                        gpui: "surface.gpui.rs",
+                        web: "surface.web.js",
+                    ) {
+                        NativeAction(id: ping, label: tr! { "en" => "Ping" }) => app.ping()
+                    }
+                    NativeView(
+                        id: canvas,
+                        label: tr! { "en" => "Canvas" },
+                        swiftui: "canvas_swift/mod.swiftui.swift",
+                        winui3: "canvas_winui/mod.winui3.cpp",
+                        compose: "canvas_compose/mod.compose.kt",
+                        gtk: "canvas_gtk/mod.gtk.rs",
+                        gpui: "canvas_gpui/mod.gpui.rs",
+                        web: "canvas_web/mod.web.js",
+                    ) {
+                        NativeAction(id: ping, label: tr! { "en" => "Ping" }) => app.ping()
+                    }
+                }
+            }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        // Convention A: sibling `<stem>/` companion subdirectories.
+        std::fs::write(
+            ui_src.join("surface.swiftui.swift"),
+            "import SwiftUI\nstruct SurfaceNativeView: View {\n    let props: SurfaceNativeProps\n    let actions: SurfaceNativeActions\n    let theme: BernNativeTheme\n    var body: some View { EmptyView() }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("surface.swiftui/HelperA.swift"),
+            "// SURFACE_SWIFT_HELPER_TOKEN\nfunc surfaceSwiftHelper() -> Int { 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("surface.winui3.cpp"),
+            "#include \"surface.winui3/helper_a.hpp\"\ninline xaml::UIElement build(Props const&, Actions const&, Theme const&) { return controls::Border(); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("surface.winui3/helper_a.hpp"),
+            "// SURFACE_WINUI_HELPER_TOKEN\ninline int surface_winui_helper() { return 1; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("surface.compose.kt"),
+            "import androidx.compose.runtime.Composable\n@Composable fun NativeContent(props: Props, actions: Actions, theme: Theme) { surfaceComposeHelper() }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("surface.compose/HelperA.kt"),
+            "package com.ignored.surface\n// SURFACE_COMPOSE_HELPER_TOKEN\ninternal fun surfaceComposeHelper(): Int = 1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("surface.gtk.rs"),
+            "#[path = \"surface.gtk/helper_a.rs\"] mod helper_a;\nuse bern_gtk::gtk;\npub fn build(_props: Props, _actions: Actions, _theme: Theme) -> gtk::Box { let _ = helper_a::value(); gtk::Box::new(gtk::Orientation::Vertical, 0) }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("surface.gtk/helper_a.rs"),
+            "// SURFACE_GTK_HELPER_TOKEN\npub fn value() -> i32 { 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("surface.gpui.rs"),
+            "#[path = \"surface.gpui/helper_a.rs\"] mod helper_a;\nuse bern_gpui::gpui::*;\npub fn render(_props: Props, _actions: Actions, _theme: Theme) -> impl IntoElement { let _ = helper_a::value(); div() }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("surface.gpui/helper_a.rs"),
+            "// SURFACE_GPUI_HELPER_TOKEN\npub fn value() -> i32 { 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("surface.web.js"),
+            "import { surfaceWebHelper } from './surface.web/helper_a.js';\nexport function mount() { surfaceWebHelper(); return document.createElement('div'); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("surface.web/helper_a.js"),
+            "// SURFACE_WEB_HELPER_TOKEN\nexport function surfaceWebHelper() { return 1; }\n",
+        )
+        .unwrap();
+
+        // Convention B: dedicated directory with `mod.<backend>.<ext>`.
+        std::fs::write(
+            ui_src.join("canvas_swift/mod.swiftui.swift"),
+            "import SwiftUI\nstruct CanvasNativeView: View {\n    let props: CanvasNativeProps\n    let actions: CanvasNativeActions\n    let theme: BernNativeTheme\n    var body: some View { EmptyView() }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("canvas_swift/HelperB.swift"),
+            "// CANVAS_SWIFT_HELPER_TOKEN\nfunc canvasSwiftHelper() -> Int { 2 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("canvas_winui/mod.winui3.cpp"),
+            "#include \"helper_b.hpp\"\ninline xaml::UIElement build(Props const&, Actions const&, Theme const&) { return controls::Border(); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("canvas_winui/helper_b.hpp"),
+            "// CANVAS_WINUI_HELPER_TOKEN\ninline int canvas_winui_helper() { return 2; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("canvas_compose/mod.compose.kt"),
+            "import androidx.compose.runtime.Composable\n@Composable fun NativeContent(props: Props, actions: Actions, theme: Theme) { canvasComposeHelper() }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("canvas_compose/HelperB.kt"),
+            "package com.ignored.canvas\n// CANVAS_COMPOSE_HELPER_TOKEN\ninternal fun canvasComposeHelper(): Int = 2\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("canvas_gtk/mod.gtk.rs"),
+            "mod helper_b;\nuse bern_gtk::gtk;\npub fn build(_props: Props, _actions: Actions, _theme: Theme) -> gtk::Box { let _ = helper_b::value(); gtk::Box::new(gtk::Orientation::Vertical, 0) }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("canvas_gtk/helper_b.rs"),
+            "// CANVAS_GTK_HELPER_TOKEN\npub fn value() -> i32 { 2 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("canvas_gpui/mod.gpui.rs"),
+            "mod helper_b;\nuse bern_gpui::gpui::*;\npub fn render(_props: Props, _actions: Actions, _theme: Theme) -> impl IntoElement { let _ = helper_b::value(); div() }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("canvas_gpui/helper_b.rs"),
+            "// CANVAS_GPUI_HELPER_TOKEN\npub fn value() -> i32 { 2 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("canvas_web/mod.web.js"),
+            "import { canvasWebHelper } from './helper_b.js';\nexport function mount() { canvasWebHelper(); return document.createElement('div'); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ui_src.join("canvas_web/helper_b.js"),
+            "// CANVAS_WEB_HELPER_TOKEN\nexport function canvasWebHelper() { return 2; }\n",
+        )
+        .unwrap();
+
+        let config = bern_compiler::config::load(&proj.join("Bern.toml")).unwrap();
+        let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+            panic!(
+                "compile failed:\n{}",
+                errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        });
+        let framework = Framework::Path(repo.join("crates"));
+        let reg = registry();
+        let proj_canon = proj.canonicalize().unwrap_or_else(|_| proj.clone());
+        let proj_slash = proj.display().to_string().replace('\\', "/");
+        let proj_canon_slash = proj_canon.display().to_string().replace('\\', "/");
+        let repo_slash = repo.display().to_string().replace('\\', "/");
+
+        for target_config in &config.targets {
+            let target = reg.resolve(target_config).unwrap();
+            let out_dir = scratch.join("out").join(&target_config.name);
+            let mut ctx = context(&config, &compiled, &repo, target_config, &framework, false);
+            ctx.output_dir = out_dir.clone();
+            let app = compiled.app.on_platform(&target_config.platform);
+            let app = bern_target_api::style::for_platforms(&app, target.descriptor().platforms);
+            let opts = bern_target_api::EjectOptions {
+                engine: EjectEngine::Source,
+                with_cli: false,
+                release: false,
+                staging_dir: scratch.join("staging").join(&target_config.name),
+            };
+            let ejected = target.eject(&app, &ctx, &opts).unwrap();
+
+            let (expected_a, expected_b) = match target.descriptor().ui {
+                "swiftui" => ("SURFACE_SWIFT_HELPER_TOKEN", "CANVAS_SWIFT_HELPER_TOKEN"),
+                "winui3" => ("SURFACE_WINUI_HELPER_TOKEN", "CANVAS_WINUI_HELPER_TOKEN"),
+                "compose" => (
+                    "SURFACE_COMPOSE_HELPER_TOKEN",
+                    "CANVAS_COMPOSE_HELPER_TOKEN",
+                ),
+                "gtk" => ("SURFACE_GTK_HELPER_TOKEN", "CANVAS_GTK_HELPER_TOKEN"),
+                "gpui" => ("SURFACE_GPUI_HELPER_TOKEN", "CANVAS_GPUI_HELPER_TOKEN"),
+                "web" => ("SURFACE_WEB_HELPER_TOKEN", "CANVAS_WEB_HELPER_TOKEN"),
+                other => panic!("unexpected backend ui `{other}`"),
+            };
+
+            let mut found_a = false;
+            let mut found_b = false;
+            for file in &ejected.files {
+                // Skip raw Cargo.toml before offline bundler rewrites them.
+                if file.path.file_name().is_some_and(|n| n == "Cargo.toml") {
+                    continue;
+                }
+                if let Ok(text) = std::str::from_utf8(&file.contents) {
+                    if text.contains(expected_a) {
+                        found_a = true;
+                    }
+                    if text.contains(expected_b) {
+                        found_b = true;
+                    }
+                    assert!(
+                        !text.contains(&proj_slash)
+                            && !text.contains(&proj_canon_slash)
+                            && !text.contains(&repo_slash),
+                        "{}/{}: leaked external project path in ejected multi-file native view output",
+                        target_config.name,
+                        file.path.display()
+                    );
+                }
+            }
+            assert!(
+                found_a,
+                "{}: missing Convention A (<stem>/) companion token `{expected_a}` in ejected files",
+                target_config.name
+            );
+            assert!(
+                found_b,
+                "{}: missing Convention B (mod.<backend>.<ext>) companion token `{expected_b}` in ejected files",
+                target_config.name
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
     fn eject_prebuilt_mode_excludes_rust_sources_and_rejects_rust_frontends() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")

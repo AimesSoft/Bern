@@ -76,11 +76,14 @@ pub use features::{
 pub use gio;
 pub use glib;
 pub use gtk;
-pub use host::{dispatch, run};
+pub use host::{dispatch, prefer_gl_renderer_before_init, run};
 pub use lazy::{LazyGrid, LazyRow, LazyRowProps};
 pub use media::{MediaOp, Video, VideoProps, media, media_open, player_state};
 pub use menu_bar::{MenuBarBuilder, MenuBarFn, MenuBarMenu};
-pub use motion::{Curve, Decor, Decorate, Edge, Num, Transition, TransitionKind, staggered};
+pub use motion::{
+    Curve, Decor, Decorate, Edge, Num, Transition, TransitionKind, hidden_cursor,
+    set_widget_cursor_hidden, staggered,
+};
 pub use palette::{SearchItem, SearchItemProps, SearchPalette};
 pub use parent::Parent;
 pub use pointer::{Pointer, PointerProps};

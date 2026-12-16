@@ -101,6 +101,7 @@
 | --- | --- |
 | `Window(idle_enabled:)` | 六个目标都消费启停状态（能力 `idle_control`）：为假时 `window.idle` 保持为假且不计时，变真时重新计时 |
 | 静置区（`idle_area`） | 全部目标（含 GPUI）的动效能力都声明它。macOS、Web、Android、Linux、Windows 与 GPUI 上，页面有静置区时，鼠标在静置区停满该区域时长后窗口静置，停在窗口内其他区域时保持醒着，指针移出窗口后回落到窗口自身的 `idle_after` 计时；触摸、遥控器与键盘仍按 `idle_after`；iOS 与 tvOS 上静置区不改变计时（接上鼠标的 iPad 也是） |
+| 隐藏指针光标（`cursor_hidden`） | 全部六个后端（SwiftUI、WinUI 3 / XAML Islands、Compose、GTK 4、GPUI 与 Web）的动效能力均已声明。为真时在桌面端、外接指针的 iOS / iPadOS（通过 `UIPointerInteraction`）、Android API 24+（通过 `pointerHoverIcon` 搭配 `TYPE_NULL`）与 Web（通过 CSS `cursor: none`）隐藏元素及其子树范围内的指针光标；纯触控设备与 tvOS / watchOS 上自动平滑忽略 |
 | `Window(landscape:)` 在网页上 | 用屏幕方向接口锁成横屏：浏览器只在手机与平板上锁定，多数还要求页面全屏或作为已安装的应用运行，iOS 的 Safari 不提供锁定；被拒绝时保持设备方向，进入全屏时再请求。运行时测试覆盖，未在手机浏览器上实测 |
 | 图片跨分栏 Hero | macOS 使用窗口级覆盖层，Web 使用视口级副本；iOS 与 macOS 其他视图沿用匹配几何。Video 连续画面传递另行验证 |
 | 本地持久化 | 原生 FFI 宿主提供文件存储，Web app 使用同源 localStorage；未安装存储宿主时不持久化 |

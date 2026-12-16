@@ -1043,6 +1043,52 @@ pub struct Decor {
     /// after these seconds; with areas on screen, resting elsewhere does
     /// not.
     pub idle_area: Option<f64>,
+    /// `cursor_hidden`: hides the pointer while over this element.
+    pub cursor_hidden: Option<Get>,
+}
+
+/// Returns a thread-local cached transparent cursor suitable for hiding the
+/// pointer over a widget. Uses a 1x1 transparent [`gtk::gdk::MemoryTexture`]
+/// as the fallback for [`gtk::gdk::Cursor::from_name`] so cursor themes that
+/// do not provide `"none"` still hide the pointer reliably.
+pub fn hidden_cursor() -> gtk::gdk::Cursor {
+    thread_local! {
+        static HIDDEN: RefCell<Option<gtk::gdk::Cursor>> = const { RefCell::new(None) };
+    }
+    HIDDEN.with(|cell| {
+        if let Some(cursor) = cell.borrow().as_ref() {
+            return cursor.clone();
+        }
+        let bytes = glib::Bytes::from_static(&[0, 0, 0, 0]);
+        let texture = gtk::gdk::MemoryTexture::new(
+            1,
+            1,
+            gtk::gdk::MemoryFormat::R8g8b8a8Premultiplied,
+            &bytes,
+            4,
+        );
+        let fallback = gtk::gdk::Cursor::from_texture(&texture, 0, 0, None);
+        let cursor = gtk::gdk::Cursor::from_name("none", Some(&fallback)).unwrap_or(fallback);
+        *cell.borrow_mut() = Some(cursor.clone());
+        cursor
+    })
+}
+
+/// Shows or hides the pointer cursor over `widget`.
+pub fn set_widget_cursor_hidden(widget: &impl IsA<gtk::Widget>, hidden: bool) {
+    if hidden {
+        let cursor = hidden_cursor();
+        widget.set_cursor(Some(&cursor));
+    } else {
+        widget.set_cursor(None);
+    }
+}
+
+/// Returns whether `widget` currently carries a hidden pointer cursor.
+pub(crate) fn is_widget_cursor_hidden(widget: &impl IsA<gtk::Widget>) -> bool {
+    widget
+        .cursor()
+        .is_some_and(|cursor| cursor == hidden_cursor() || cursor.name().as_deref() == Some("none"))
 }
 
 /// Wrap a widget an element made in a motion box: inside a list row the
@@ -1126,6 +1172,14 @@ pub fn Decorate(p: &Parent, ctx: &Ctx, decor: Decor, build: Build) {
         }
         if let Some(seconds) = decor.idle_area {
             ctx.win().watch_idle_area(&outer, seconds);
+        }
+        if let Some(hidden) = &decor.cursor_hidden {
+            let at = ctx.clone();
+            let target = outer.clone();
+            let hidden = Rc::clone(hidden);
+            effect(move || {
+                set_widget_cursor_hidden(&target, crate::value::truthy(&hidden(&at)));
+            });
         }
         if let Some((when, period)) = &decor.spin {
             spin(ctx, &motion, Rc::clone(when), *period);

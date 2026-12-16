@@ -844,6 +844,35 @@ winrt::fire_and_forget SavePng(Bytes pixels, int32_t width, int32_t height, doub
 /// Returns `<normalized_path>#<FamilyName>` when registered, else the trimmed name.
 winrt::hstring ResolveFontSource(winrt::hstring const& name);
 
+/// Cached transparent Win32 cursor handle for local cursor hiding without
+/// mutating the thread-global `ShowCursor` display count.
+inline HCURSOR BernHiddenCursorHandle() {
+    static HCURSOR const kHidden = []() -> HCURSOR {
+        BYTE const andMask[1] = {0xFF};
+        BYTE const xorMask[1] = {0x00};
+        if (HCURSOR cursor = ::CreateCursor(::GetModuleHandleW(nullptr), 0, 0, 1, 1, andMask, xorMask)) {
+            return cursor;
+        }
+        int w = ::GetSystemMetrics(SM_CXCURSOR);
+        int h = ::GetSystemMetrics(SM_CYCURSOR);
+        if (w <= 0) w = 32;
+        if (h <= 0) h = 32;
+        size_t rowBytes = ((static_cast<size_t>(w) + 15u) / 16u) * 2u;
+        std::vector<BYTE> fallbackAnd(rowBytes * static_cast<size_t>(h), 0xFF);
+        std::vector<BYTE> fallbackXor(rowBytes * static_cast<size_t>(h), 0x00);
+        return ::CreateCursor(::GetModuleHandleW(nullptr), 0, 0, w, h, fallbackAnd.data(), fallbackXor.data());
+    }();
+    return kHidden;
+}
+
+/// Apply the cached transparent cursor immediately (suitable for `WM_SETCURSOR`
+/// or `PointerMoved` paths in a `NativeView`).
+inline void BernApplyNativeHiddenCursor() {
+    if (HCURSOR hidden = BernHiddenCursorHandle()) {
+        ::SetCursor(hidden);
+    }
+}
+
 /// Monotonic high-resolution clock in milliseconds (`QueryPerformanceCounter`).
 inline double QpcMillis() {
     static double const kMsPerTick = [] {
