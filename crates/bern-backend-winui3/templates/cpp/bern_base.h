@@ -426,6 +426,8 @@ namespace Reactive {
 inline Effect* observer = nullptr;
 inline Scope* current = nullptr;
 inline int depth = 0;
+inline int drainDepth = 0;
+inline uint64_t drainEpoch = 0;
 inline std::vector<std::shared_ptr<Effect>> queue;
 
 /// Run `body` now and again whenever a cell it read changes, until the

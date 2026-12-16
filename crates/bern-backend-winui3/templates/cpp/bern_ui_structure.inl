@@ -28,7 +28,10 @@ struct Slot : std::enable_shared_from_this<Slot> {
             End();
             region.Clear(immediate);
             auto next = std::make_unique<Scope>();
-            next->Run([&] { build(region); });
+            next->Run([&] {
+                Structure::PageAppearScope stopCapture(nullptr);
+                build(region);
+            });
             owner = std::move(next);
             return 0;
         });
@@ -206,14 +209,94 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
         Cell<bool> shown{false};
         Cell<Value> payload{Value::Unit()};
         uint64_t lastUsed = 0;
+        std::vector<Structure::PageAppearTarget> appears;
+        std::weak_ptr<KeepAlivePages> nested;
     };
 
     controls::Grid container;
     controls::ContentControl focusSink{nullptr};
     size_t limit = 5;
     uint64_t useSeq = 0;
+    bool hasShownAny = false;
+    bool inheritInitialSwitch = false;
+    uint64_t inheritInitialEpoch = 0;
+    uint64_t lastTransitionEpoch = 0;
     std::optional<int64_t> activeKey;
     std::vector<std::shared_ptr<Entry>> entries;
+
+    inline static std::weak_ptr<KeepAlivePages>* activeNestedSlot = nullptr;
+    inline static bool activeParentSwitching = false;
+    inline static uint64_t activeParentEpoch = 0;
+    inline static uint64_t fallbackTransitionEpoch = 0;
+
+    struct NestedSlotScope {
+        std::weak_ptr<KeepAlivePages>* savedSlot;
+        bool savedSwitching;
+        uint64_t savedEpoch;
+        explicit NestedSlotScope(std::weak_ptr<KeepAlivePages>* slot, bool switching, uint64_t epoch)
+            : savedSlot(activeNestedSlot), savedSwitching(activeParentSwitching), savedEpoch(activeParentEpoch) {
+            activeNestedSlot = slot;
+            activeParentSwitching = switching;
+            activeParentEpoch = epoch;
+        }
+        ~NestedSlotScope() {
+            activeNestedSlot = savedSlot;
+            activeParentSwitching = savedSwitching;
+            activeParentEpoch = savedEpoch;
+        }
+    };
+
+    static void ResetEntryTransition(Entry const& entry) {
+        if (auto child = entry.nested.lock()) {
+            child->ResetActiveTransition();
+            return;
+        }
+        if (!entry.appears.empty()) {
+            for (auto const& item : entry.appears) {
+                if (auto el = item.element.get()) {
+                    if (ExistingLayers(el)) LayerSet(el, "enter", 0, 0, 1, 1, 1);
+                }
+            }
+        } else if (entry.host && ExistingLayers(entry.host)) {
+            LayerSet(entry.host, "enter", 0, 0, 1, 1, 1);
+        }
+    }
+
+    void ResetActiveTransition() {
+        if (!activeKey) return;
+        for (auto const& entry : entries) {
+            if (entry->key == *activeKey) {
+                ResetEntryTransition(*entry);
+                return;
+            }
+        }
+    }
+
+    void PlayEntryTransition(Entry const& entry, uint64_t epoch) {
+        if (auto child = entry.nested.lock()) {
+            if (child->lastTransitionEpoch != epoch) child->ReplayActiveTransition(epoch);
+            lastTransitionEpoch = epoch;
+            return;
+        }
+        lastTransitionEpoch = epoch;
+        if (!entry.appears.empty()) {
+            for (auto const& item : entry.appears) {
+                if (auto el = item.element.get()) PlayTransition(el, item.transition, true);
+            }
+        } else if (entry.host) {
+            PlayTransition(entry.host, kKeepAlivePageEnter, true);
+        }
+    }
+
+    void ReplayActiveTransition(uint64_t epoch) {
+        if (!activeKey) return;
+        for (auto const& entry : entries) {
+            if (entry->key == *activeKey) {
+                PlayEntryTransition(*entry, epoch);
+                return;
+            }
+        }
+    }
 
     explicit KeepAlivePages(size_t maxPages = 5) : limit(maxPages) {
         MarkFill(container);
@@ -232,8 +315,13 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
         container.Children().Append(focusSink);
     }
 
-    static std::shared_ptr<KeepAlivePages> Create(size_t maxPages = 5) {
+    static std::shared_ptr<KeepAlivePages> Create(size_t maxPages = 5, bool bindNested = false) {
         auto pages = std::make_shared<KeepAlivePages>(maxPages);
+        if (bindNested && Structure::pageAppearCapture && activeNestedSlot && activeNestedSlot->expired()) {
+            *activeNestedSlot = pages;
+            pages->inheritInitialSwitch = activeParentSwitching;
+            pages->inheritInitialEpoch = activeParentEpoch;
+        }
         Reactive::OnCleanup([pages] { pages->DisposeAll(); });
         return pages;
     }
@@ -279,6 +367,7 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
             for (auto& entry : snapshot) {
                 if (entry->shown.Peek()) entry->shown.Set(false);
                 if (entry->host.Visibility() != xaml::Visibility::Collapsed) {
+                    ResetEntryTransition(*entry);
                     ReleaseFocusFrom(entry->host);
                     entry->host.Visibility(xaml::Visibility::Collapsed);
                 }
@@ -316,6 +405,16 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
         bool const traced = bern::Trace::Enabled();
         uint64_t const traceStart = traced ? bern::Trace::Now() : 0;
         bool hot = false;
+        bool const samePage = activeKey && *activeKey == key;
+        bool const inherited = inheritInitialSwitch;
+        uint64_t const inheritedEpoch = inheritInitialEpoch;
+        inheritInitialSwitch = false;
+        inheritInitialEpoch = 0;
+        bool const switching = (hasShownAny || inherited) && !samePage;
+        uint64_t const epoch = switching
+            ? (inheritedEpoch != 0 ? inheritedEpoch
+                : (Reactive::drainDepth > 0 ? Reactive::drainEpoch : ((++fallbackTransitionEpoch) | (uint64_t{1} << 63))))
+            : 0;
         uint64_t seq = ++useSeq;
         std::shared_ptr<Entry> target;
         auto snapshot = entries;
@@ -326,6 +425,7 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
                 } else {
                     if (entry->shown.Peek()) entry->shown.Set(false);
                     if (entry->host.Visibility() != xaml::Visibility::Collapsed) {
+                        ResetEntryTransition(*entry);
                         ReleaseFocusFrom(entry->host);
                         entry->host.Visibility(xaml::Visibility::Collapsed);
                     }
@@ -339,6 +439,7 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
                 if (target->host.Visibility() != xaml::Visibility::Visible)
                     target->host.Visibility(xaml::Visibility::Visible);
                 if (!target->shown.Peek()) target->shown.Set(true);
+                if (switching) PlayEntryTransition(*target, epoch);
             } else {
                 auto host = MakeFlex();
                 MarkFill(host);
@@ -353,8 +454,20 @@ struct KeepAlivePages : std::enable_shared_from_this<KeepAlivePages> {
                 entries.push_back(entry);
                 auto shownCell = entry->shown;
                 auto payloadCell = entry->payload;
-                entry->owner->Run([&] { build(Parent::Of(host), shownCell, payloadCell); });
+                entry->owner->Run([&] {
+                    Structure::Scope structural(switching);
+                    Structure::PageAppearScope capture(&entry->appears);
+                    NestedSlotScope nestedScope(&entry->nested, switching, epoch);
+                    build(Parent::Of(host), shownCell, payloadCell);
+                });
+                if (switching) {
+                    lastTransitionEpoch = epoch;
+                    if (entry->appears.empty() && entry->nested.expired()) {
+                        PlayTransition(entry->host, kKeepAlivePageEnter, true);
+                    }
+                }
             }
+            hasShownAny = true;
             while (entries.size() > limit) {
                 auto victim = entries.end();
                 for (auto it = entries.begin(); it != entries.end(); ++it) {
@@ -398,7 +511,7 @@ inline void Match(Parent const& p, Ctx const& ctx, Get value, std::vector<MatchA
         }, std::move(builders));
         return;
     }
-    auto pages = KeepAlivePages::Create(5);
+    auto pages = KeepAlivePages::Create(5, true);
     auto sharedArms = std::make_shared<std::vector<MatchArm>>(std::move(arms));
     p.Add(pages->container);
     Reactive::Run([pages, sharedArms, value, ctx] {
@@ -494,6 +607,7 @@ inline void Each(Parent const& p, Ctx const& ctx, EachProps props, Build row) {
         *first = false;
         Reactive::Untrack([&] {
             Structure::Scope structural(animated);
+            Structure::PageAppearScope stopCapture(nullptr);
             std::vector<std::string> orderBefore;
             std::unordered_map<std::string, std::shared_ptr<Row>> old;
             for (auto& existing : *rows) {

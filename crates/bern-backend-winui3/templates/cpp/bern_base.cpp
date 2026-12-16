@@ -499,6 +499,11 @@ void OnCleanup(std::function<void()> cleanup) {
 }
 
 void Drain() {
+    if (drainDepth == 0) ++drainEpoch;
+    ++drainDepth;
+    struct Guard {
+        ~Guard() { --drainDepth; }
+    } guard;
     while (!queue.empty()) {
         auto next = std::move(queue);
         queue.clear();

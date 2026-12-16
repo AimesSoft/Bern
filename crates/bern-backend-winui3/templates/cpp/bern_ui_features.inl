@@ -662,6 +662,7 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
         auto cell = item->value;
         auto rowCtx = rowsCtx.WithShown(item->alive).WithKey([id] { return id; }).WithLocal(name, [cell] { return cell.Get(); });
         Structure::Scope structural(*animated);
+        Structure::PageAppearScope stopCapture(nullptr);
         Reactive::Untrack([&] {
             item->owner->Run([&] { row(item->region, rowCtx); });
             return 0;
@@ -1043,6 +1044,7 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
         auto cell = item->value;
         auto itemCtx = rowsCtx.WithKey([id] { return id; }).WithLocal(name, [cell] { return cell.Get(); });
         Structure::Scope structural(*animated);
+        Structure::PageAppearScope stopCapture(nullptr);
         Reactive::Untrack([&] {
             item->owner->Run([&] { itemBuild(item->region, itemCtx); });
             return 0;
