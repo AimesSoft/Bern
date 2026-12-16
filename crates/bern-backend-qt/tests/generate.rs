@@ -1,0 +1,629 @@
+//! Code-generation and target contract tests for `qt + linux`.
+
+use bern_backend_qt::{Generator, QtLinux, product_name};
+use bern_ir::{Application, Node, Prop};
+use bern_target_api::{
+    BuildContext, BuildStep, EjectEngine, EjectOptions, Framework, Registry, Target, TargetConfig,
+};
+use std::path::{Path, PathBuf};
+
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+fn compile_example(name: &str) -> (bern_compiler::Config, bern_compiler::Compiled) {
+    let root = workspace();
+    let config =
+        bern_compiler::config::load(&root.join("examples").join(name).join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{name}:\n{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    (config, compiled)
+}
+
+fn qt_target(channels: Vec<String>) -> TargetConfig {
+    TargetConfig {
+        name: "linux-qt".into(),
+        platform: "linux".into(),
+        ui: Some("qt".into()),
+        channels,
+        ..TargetConfig::default()
+    }
+}
+
+fn build_context(
+    config: &bern_compiler::Config,
+    compiled: &bern_compiler::Compiled,
+    target: TargetConfig,
+    output_dir: PathBuf,
+) -> BuildContext {
+    let root = workspace();
+    BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir,
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    }
+}
+
+fn find_text<'a>(files: &'a [bern_target_api::GeneratedFile], path: &str) -> &'a str {
+    let file = files
+        .iter()
+        .find(|f| f.path == Path::new(path))
+        .unwrap_or_else(|| panic!("missing generated file `{path}`"));
+    std::str::from_utf8(&file.contents).unwrap()
+}
+
+#[test]
+fn qt_resolves_for_explicit_qt_ui_on_linux() {
+    let mut registry = Registry::new();
+    registry.register(Box::new(QtLinux));
+    let config = qt_target(vec![]);
+    let resolved = registry.resolve(&config).unwrap();
+    assert_eq!(resolved.descriptor().id, "qt-linux");
+    assert_eq!(resolved.descriptor().ui, "qt");
+    assert_eq!(resolved.descriptor().platforms, &["linux"]);
+    assert!(resolved.supports_prebuilt_eject());
+}
+
+#[test]
+fn languages_without_runtime_texts_are_rejected() {
+    let (_, compiled) = compile_example("showcase");
+    let mut app: Application = compiled.app;
+    app.languages.supported.push("qaa".into());
+    let problems = QtLinux.check(&app, &qt_target(vec![]));
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.message.contains("no `qaa` translation")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn hello_generates_a_qt_application() {
+    let root = workspace();
+    let (config, compiled) = compile_example("hello");
+    let target = qt_target(vec!["ipc".into()]);
+    let problems = QtLinux.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(product_name(&compiled.app), "Hello");
+
+    let output = root.join("target/bern-test/qt-hello");
+    let context = build_context(&config, &compiled, target, output.clone());
+    let files = QtLinux.generate(&compiled.app, &context).unwrap();
+
+    let id_h = find_text(&files, "app/app_id.h");
+    assert!(id_h.contains("#define BERN_BUNDLE_ID"), "{id_h}");
+    assert!(id_h.contains("#define BERN_APP_ID \"hello\""), "{id_h}");
+    assert!(id_h.contains("#define BERN_HAS_WEBENGINE 0"), "{id_h}");
+
+    let catalog = find_text(&files, "app/app_catalog.cpp");
+    assert!(catalog.contains("Catalog BernCatalog()"), "{catalog}");
+    assert!(
+        catalog.contains("char const* IconThemeName(std::string_view name)"),
+        "{catalog}"
+    );
+    assert!(
+        catalog.contains("char const* IconPath(std::string_view name)"),
+        "{catalog}"
+    );
+    assert!(
+        catalog.contains("std::pair<char const*, char const*> const kStrings0[]"),
+        "{catalog}"
+    );
+    assert!(!catalog.contains("winrt::"), "{catalog}");
+    assert!(!catalog.contains("wchar_t"), "{catalog}");
+
+    let ui_cpp = find_text(&files, "app/app_ui.cpp");
+    assert!(ui_cpp.contains("#include \"bern_qt.h\""), "{ui_cpp}");
+    assert!(ui_cpp.contains("namespace bern::qt {"), "{ui_cpp}");
+    assert!(ui_cpp.contains("#include \"app_ui.inl\""), "{ui_cpp}");
+
+    let ui_inl = find_text(&files, "app/app_ui.inl");
+    assert!(!ui_inl.contains("unsupported"), "{ui_inl}");
+    assert!(!ui_inl.contains("winrt::"), "{ui_inl}");
+
+    let cmake = find_text(&files, "app/CMakeLists.txt");
+    assert!(
+        cmake.contains("find_package(Qt6 REQUIRED COMPONENTS"),
+        "{cmake}"
+    );
+    assert!(cmake.contains("qml/bern_qml.qrc"), "{cmake}");
+
+    let build_sh = find_text(&files, "app/build.sh");
+    assert!(
+        build_sh.contains("--print=native-static-libs"),
+        "{build_sh}"
+    );
+    assert!(build_sh.contains("BERN_BUILD_JOBS:-2"), "{build_sh}");
+
+    let glue_toml = find_text(&files, "glue/Cargo.toml");
+    assert!(
+        glue_toml.contains("crate-type = [\"staticlib\"]"),
+        "{glue_toml}"
+    );
+    assert!(glue_toml.contains("name = \"bern_app\""), "{glue_toml}");
+
+    let manifest = find_text(&files, "build.json");
+    assert!(manifest.contains(r#""target": "qt-linux""#), "{manifest}");
+    assert!(manifest.contains(r#""ui": "qt""#), "{manifest}");
+
+    let plan = QtLinux.plan(&compiled.app, &context).unwrap();
+    assert!(matches!(&plan.steps[0], BuildStep::Run { program, .. } if program == "cargo"));
+    assert!(
+        plan.steps
+            .iter()
+            .any(|step| matches!(step, BuildStep::Run { program, .. } if program == "bash"))
+    );
+    assert_eq!(
+        plan.products,
+        [
+            output.join("Hello/hello"),
+            output.join("bin/hello"),
+            output.join("skills/hello/SKILL.md"),
+        ]
+    );
+}
+
+#[test]
+fn showcase_generates_a_qt_application() {
+    let root = workspace();
+    let (config, compiled) = compile_example("showcase");
+    let target = qt_target(vec!["ipc".into()]);
+    let problems = QtLinux.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(product_name(&compiled.app), "Showcase");
+
+    let output = root.join("target/bern-test/qt-showcase");
+    let context = build_context(&config, &compiled, target, output);
+    let files = QtLinux.generate(&compiled.app, &context).unwrap();
+
+    let manifest = find_text(&files, "build.json");
+    for expected in [
+        r#""ui": "qt""#,
+        r#""backend": "qt-multimedia""#,
+        r#""presenter": "qtquick-video""#,
+        r#""media/tides.mp4""#,
+    ] {
+        assert!(manifest.contains(expected), "{manifest}");
+    }
+
+    let desktop = find_text(&files, "Showcase/dev.bern.showcase.desktop");
+    assert!(desktop.contains("Name[zh_CN]=Bern 控件展示"), "{desktop}");
+
+    let ui = find_text(&files, "app/app_ui.inl");
+    assert!(!ui.contains("/* unsupported"), "{ui}");
+    assert!(!ui.contains("winrt::"), "{ui}");
+    for expected in [
+        "B::SplitView(p, c,",
+        "B::Navigation(p, c, \"library\"",
+        "B::Query(p, c, {.id = \"library_results\"",
+        "B::SkeletonHost(p, c,",
+        "B::Skeleton(p, c,",
+        "B::Adaptive(p, c, \"clip_choice\"",
+        "B::Tabs(p, c, {.id = \"tabs\"",
+        "B::Video(p, c, {.id = \"preview\", .player = \"preview\"",
+        "static CloseCheck close_settings(Ctx const& c)",
+    ] {
+        assert!(ui.contains(expected), "missing `{expected}`");
+    }
+}
+
+#[test]
+fn gallery_planner_catalog_svg_animation_and_native_controls_generate_for_qt() {
+    let root = workspace();
+    for name in [
+        "gallery",
+        "planner",
+        "catalog",
+        "svg-animation",
+        "native-controls",
+    ] {
+        let (config, compiled) = compile_example(name);
+        let target = qt_target(vec![]);
+        let problems = QtLinux.check(&compiled.app, &target);
+        assert!(
+            problems.iter().all(|p| !p.is_error()),
+            "{name} check errors: {problems:?}"
+        );
+
+        let context = build_context(
+            &config,
+            &compiled,
+            target,
+            root.join(format!("target/bern-test/qt-{name}")),
+        );
+        let files = QtLinux.generate(&compiled.app, &context).unwrap();
+        let ui = find_text(&files, "app/app_ui.inl");
+        let catalog = find_text(&files, "app/app_catalog.cpp");
+        assert!(
+            !ui.contains("/* unsupported"),
+            "{name}: unsupported element in app_ui.inl"
+        );
+        assert!(!ui.contains("winrt::"), "{name}: winrt leak in app_ui.inl");
+        assert!(
+            !catalog.contains("winrt::"),
+            "{name}: winrt leak in app_catalog.cpp"
+        );
+    }
+
+    let (_, gallery) = compile_example("gallery");
+    let ui = Generator::new(&gallery.app).interface();
+    for expected in [
+        "B::StyleDef const S_buttonCard",
+        "B::ContentButton(p, c, {.id = \"open_swatch\"",
+        "B::Inspector(p, c,",
+        "B::PopoverButton(p, c,",
+        "B::SplitButton(p, c,",
+        "B::Drop(p, c,",
+        "B::Pinch(p, c,",
+        "B::Swipe(p, c,",
+        "B::Toast(p, c,",
+        "B::Table(p, c,",
+    ] {
+        assert!(ui.contains(expected), "gallery missing `{expected}`");
+    }
+
+    let (_, svg_demo) = compile_example("svg-animation");
+    let svg_ui = Generator::new(&svg_demo.app).interface();
+    assert!(svg_ui.contains("B::Svg(p, c,"), "{svg_ui}");
+}
+
+fn walk_mut(node: &mut Node, f: &mut impl FnMut(&mut Node)) {
+    f(node);
+    match node {
+        Node::Element(el) => {
+            for child in &mut el.children {
+                walk_mut(child, f);
+            }
+            if let Some(skel) = &mut el.skeleton {
+                for child in skel {
+                    walk_mut(child, f);
+                }
+            }
+        }
+        Node::If(branch) => {
+            for (_, body) in &mut branch.branches {
+                for child in body {
+                    walk_mut(child, f);
+                }
+            }
+            for child in &mut branch.otherwise {
+                walk_mut(child, f);
+            }
+        }
+        Node::IfLet(branch) => {
+            for child in &mut branch.then {
+                walk_mut(child, f);
+            }
+            for child in &mut branch.otherwise {
+                walk_mut(child, f);
+            }
+        }
+        Node::Match(branch) => {
+            for arm in &mut branch.arms {
+                for child in &mut arm.body {
+                    walk_mut(child, f);
+                }
+            }
+        }
+        Node::Component(_) => {}
+    }
+}
+
+#[test]
+fn native_view_supports_qt_cpp_and_qt_qml_dual_suffixes() {
+    let root = workspace();
+    let (config, mut compiled) = compile_example("native-controls");
+
+    // Wire the first NativeView to a `.qt.cpp` file and the second to a `.qt.qml` file.
+    let mut index = 0usize;
+    let mut attach = |node: &mut Node| {
+        if let Node::Element(el) = node
+            && el.kind == "NativeView"
+        {
+            if index == 0 {
+                el.props.insert(
+                    "qt".into(),
+                    Prop::NativeFile {
+                        path: "native-controls-ui/src/first.qt.cpp".into(),
+                    },
+                );
+            } else {
+                el.props.insert(
+                    "qt".into(),
+                    Prop::NativeFile {
+                        path: "native-controls-ui/src/second.qt.qml".into(),
+                    },
+                );
+            }
+            index += 1;
+        }
+    };
+    for component in &mut compiled.app.components {
+        walk_mut(&mut component.body, &mut attach);
+    }
+    for window in &mut compiled.app.windows.windows {
+        walk_mut(&mut window.content, &mut attach);
+    }
+    assert!(
+        index >= 2,
+        "expected at least two NativeViews in native-controls"
+    );
+
+    compiled
+        .app
+        .native_files
+        .push(bern_ir::native::NativeFileDef {
+            path: "native-controls-ui/src/first.qt.cpp".into(),
+            backend: "qt".into(),
+            source:
+                "QQuickItem* build(Props const&, Actions const&, Theme const&) { return nullptr; }"
+                    .into(),
+            companions: Vec::new(),
+        });
+    compiled
+        .app
+        .native_files
+        .push(bern_ir::native::NativeFileDef {
+            path: "native-controls-ui/src/second.qt.qml".into(),
+            backend: "qt".into(),
+            source: "import QtQuick\nItem {}".into(),
+            companions: Vec::new(),
+        });
+
+    let target = qt_target(vec![]);
+    let context = build_context(
+        &config,
+        &compiled,
+        target,
+        root.join("target/bern-test/qt-native-dual"),
+    );
+    let files = QtLinux.generate(&compiled.app, &context).unwrap();
+
+    let ui = find_text(&files, "app/app_ui.inl");
+    assert!(ui.contains("namespace native_"), "{ui}");
+    assert!(ui.contains("QColor accent() const"), "{ui}");
+    assert!(ui.contains("QQuickItem* _el = native_"), "{ui}");
+    assert!(ui.contains("B::MountNativeView(p, c, _el,"), "{ui}");
+    assert!(ui.contains("B::QmlNativeHost _host;"), "{ui}");
+    assert!(ui.contains("QStringLiteral(\"qrc:/bern/native/"), "{ui}");
+    assert!(
+        ui.contains("B::MountQmlNativeView(p, c, std::move(_host));"),
+        "{ui}"
+    );
+    assert!(ui.contains("Controls::Register(c,"), "{ui}");
+    assert!(!ui.contains("winrt::"), "{ui}");
+
+    let qrc = find_text(&files, "app/app_native.qrc");
+    assert!(qrc.contains("<qresource prefix=\"/bern\">"), "{qrc}");
+    assert!(qrc.contains(".qml</file>"), "{qrc}");
+
+    let cmake = find_text(&files, "app/CMakeLists.txt");
+    assert!(cmake.contains("app_native.qrc"), "{cmake}");
+}
+
+#[test]
+fn eject_supports_source_and_prebuilt_cmake_projects() {
+    let root = workspace();
+    let (config, compiled) = compile_example("hello");
+    let target = qt_target(vec!["ipc".into()]);
+
+    for engine in [EjectEngine::Source, EjectEngine::Prebuilt] {
+        let context = build_context(
+            &config,
+            &compiled,
+            target.clone(),
+            root.join(format!("target/bern-test/qt-eject-{engine:?}")),
+        );
+        let options = EjectOptions {
+            engine,
+            with_cli: true,
+            release: false,
+            staging_dir: root.join("target/bern-test/qt-eject-staging"),
+        };
+        let ejected = QtLinux.eject(&compiled.app, &context, &options).unwrap();
+        let cmake = find_text(&ejected.files, "CMakeLists.txt");
+        assert!(cmake.contains("src/catalog/app_catalog.cpp"), "{cmake}");
+        assert!(cmake.contains("src/ui/app_ui.cpp"), "{cmake}");
+        assert!(cmake.contains("qml/bern_qml.qrc"), "{cmake}");
+        assert!(find_text(&ejected.files, "README.md").contains("Qt 6"));
+
+        match engine {
+            EjectEngine::Source => {
+                assert!(find_text(&ejected.files, "scripts/build-rust.sh").contains("cargo build"));
+                assert_eq!(
+                    ejected.rust_manifests,
+                    vec![PathBuf::from("rust/glue/Cargo.toml")]
+                );
+                assert!(ejected.prebuilt_steps.is_empty());
+            }
+            EjectEngine::Prebuilt => {
+                assert!(!ejected.prebuilt_steps.is_empty());
+                assert!(ejected.rust_manifests.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn style_effects_qt_cannot_show_fail_the_check() {
+    let (_, mut compiled) = compile_example("planner");
+    let rule = compiled
+        .app
+        .style
+        .rules
+        .iter_mut()
+        .find(|rule| rule.component == "SidebarItem")
+        .expect("planner styles its sidebar items");
+    rule.states[0]
+        .effects
+        .push(bern_ir::style::StyleEffect::Shadow {
+            radius: 4.0,
+            y: 1.0,
+            opacity: 0.2,
+        });
+    let errors = QtLinux.check(&compiled.app, &qt_target(vec![]));
+    assert!(
+        errors.iter().any(|error| error
+            .message
+            .contains("cannot show `shadow` on `SidebarItem`")),
+        "{errors:?}"
+    );
+    for rule in &mut compiled.app.style.rules {
+        rule.exempt.push("linux".into());
+    }
+    let errors = QtLinux.check(&compiled.app, &qt_target(vec![]));
+    assert!(
+        !errors
+            .iter()
+            .any(|error| error.message.contains("cannot show")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn native_view_companions_and_cursor_hidden_generate_for_qt() {
+    let root = workspace();
+    let (config, mut compiled) = compile_example("native-controls");
+
+    let mut index = 0usize;
+    let mut attach = |node: &mut Node| {
+        if let Node::Element(el) = node
+            && el.kind == "NativeView"
+        {
+            if index == 0 {
+                el.props.insert(
+                    "qt".into(),
+                    Prop::NativeFile {
+                        path: "native-controls-ui/src/first.qt.cpp".into(),
+                    },
+                );
+                el.props.insert(
+                    "cursor_hidden".into(),
+                    Prop::Expr {
+                        expr: bern_ir::Expr {
+                            kind: bern_ir::ExprKind::Literal {
+                                value: bern_protocol::Value::Bool(true),
+                            },
+                            ty: bern_protocol::Type::Bool,
+                        },
+                    },
+                );
+            } else {
+                el.props.insert(
+                    "qt".into(),
+                    Prop::NativeFile {
+                        path: "native-controls-ui/src/second.qt.qml".into(),
+                    },
+                );
+            }
+            index += 1;
+        }
+    };
+    for component in &mut compiled.app.components {
+        walk_mut(&mut component.body, &mut attach);
+    }
+    for window in &mut compiled.app.windows.windows {
+        walk_mut(&mut window.content, &mut attach);
+    }
+    assert!(index >= 2);
+
+    compiled
+        .app
+        .native_files
+        .push(bern_ir::native::NativeFileDef {
+            path: "native-controls-ui/src/first.qt.cpp".into(),
+            backend: "qt".into(),
+            source: "#include \"first.qt/helper.h\"\nQQuickItem* build(Props const&, Actions const&, Theme const&) { return nullptr; }".into(),
+            companions: vec![bern_ir::native::NativeCompanionFile {
+                path: "native-controls-ui/src/first.qt/helper.h".into(),
+                rel_path: "first.qt/helper.h".into(),
+                source: "inline int helper_val() { return 42; }".into(),
+            }],
+        });
+    compiled
+        .app
+        .native_files
+        .push(bern_ir::native::NativeFileDef {
+            path: "native-controls-ui/src/second.qt.qml".into(),
+            backend: "qt".into(),
+            source: "import QtQuick\nimport \"second.qt/util.js\" as Util\nItem {}".into(),
+            companions: vec![bern_ir::native::NativeCompanionFile {
+                path: "native-controls-ui/src/second.qt/util.js".into(),
+                rel_path: "second.qt/util.js".into(),
+                source: "function factor() { return 2; }".into(),
+            }],
+        });
+
+    let target = qt_target(vec![]);
+    let context = build_context(
+        &config,
+        &compiled,
+        target.clone(),
+        root.join("target/bern-test/qt-native-companions"),
+    );
+    let files = QtLinux.generate(&compiled.app, &context).unwrap();
+
+    let ui = find_text(&files, "app/app_ui.inl");
+    assert!(ui.contains(".cursorHidden ="), "{ui}");
+    assert!(ui.contains("first.qt.cpp\""), "{ui}");
+    assert!(ui.contains("second.qt.qml\")"), "{ui}");
+    assert!(
+        files
+            .iter()
+            .any(|f| f.path.to_string_lossy().ends_with("first.qt/helper.h")),
+        "expected C++ companion header to be emitted"
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f.path.to_string_lossy().ends_with("second.qt/util.js")),
+        "expected QML companion script to be emitted"
+    );
+    let qrc = find_text(&files, "app/app_native.qrc");
+    assert!(qrc.contains("second.qt.qml</file>"), "{qrc}");
+    assert!(qrc.contains("second.qt/util.js</file>"), "{qrc}");
+
+    let options = EjectOptions {
+        engine: EjectEngine::Source,
+        with_cli: false,
+        release: false,
+        staging_dir: root.join("target/bern-test/qt-native-companions-eject"),
+    };
+    let ejected = QtLinux.eject(&compiled.app, &context, &options).unwrap();
+    assert!(
+        ejected
+            .files
+            .iter()
+            .any(|f| f.path.to_string_lossy().ends_with("first.qt/helper.h")),
+        "expected C++ companion in ejected tree"
+    );
+    assert!(
+        ejected
+            .files
+            .iter()
+            .any(|f| f.path.to_string_lossy().ends_with("second.qt/util.js")),
+        "expected QML companion in ejected tree"
+    );
+}

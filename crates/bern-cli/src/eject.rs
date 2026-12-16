@@ -101,7 +101,7 @@ pub fn run(options: &Options) -> ExitCode {
                 title,
                 status: doctor::Status::Missing(problem, _),
                 ..
-            }) = doctor::check(&target_config.platform)
+            }) = doctor::check_target(&target_config.platform, Some(target.descriptor().ui))
             {
                 eprintln!(
                     "   \x1b[1;33mSkipping\x1b[0m {}: `--engine prebuilt` needs {title}: {problem}",
@@ -146,7 +146,7 @@ pub fn run(options: &Options) -> ExitCode {
                 title,
                 status: doctor::Status::Missing(problem, fix),
                 ..
-            }) = doctor::check(&target_config.platform)
+            }) = doctor::check_target(&target_config.platform, Some(target.descriptor().ui))
             {
                 eprintln!(
                     "error: prebuilding `{}` needs {title}: {problem}",

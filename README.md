@@ -7,7 +7,7 @@
 <p><b>A cross-platform native UI framework for Rust.</b></p>
 
 <p>Write both your app logic and declarative <code>ui!</code> views in Rust — no embedded browser, no hand-written platform glue.<br>
-At build time, Bern compiles one Rust codebase into SwiftUI, WinUI 3, GTK 4, Jetpack Compose, GPUI and Web DOM/WASM<br>
+At build time, Bern compiles one Rust codebase into SwiftUI, WinUI 3, GTK 4, Qt 6 Quick, Jetpack Compose, GPUI and Web DOM/WASM<br>
 across desktop, mobile, tablet, watch, TV and the Web.<br>
 A typed protocol and command architecture keeps business logic in plain Rust, catches omissions at compile time, ships an app CLI + <code>SKILL.md</code> out of the box, and lets you <code>bern eject</code> into standalone FFI-wired native IDE projects anytime.</p>
 
@@ -18,6 +18,7 @@ A typed protocol and command architecture keeps business logic in plain Rust, ca
 <img alt="tvOS · SwiftUI" src="https://img.shields.io/badge/tvOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
 <img alt="Windows · WinUI 3" src="https://img.shields.io/badge/Windows-WinUI%203-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
 <img alt="Linux · GTK 4" src="https://img.shields.io/badge/Linux-GTK%204-4A86CF?style=for-the-badge&logo=gtk&logoColor=white">
+<img alt="Linux · Qt 6" src="https://img.shields.io/badge/Linux-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white">
 <img alt="Android · Jetpack Compose" src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?style=for-the-badge&logo=android&logoColor=white">
 <img alt="Wear OS · Compose" src="https://img.shields.io/badge/Wear%20OS-Compose-3DDC84?style=for-the-badge&logo=wearos&logoColor=white">
 <img alt="Desktop · GPUI" src="https://img.shields.io/badge/Desktop-GPUI-084CCF?style=for-the-badge&logo=zedindustries&logoColor=white">

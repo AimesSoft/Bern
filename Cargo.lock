@@ -325,6 +325,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bern-backend-qt"
+version = "0.6.2"
+dependencies = [
+ "bern-compiler",
+ "bern-ir",
+ "bern-media",
+ "bern-protocol",
+ "bern-target-api",
+ "serde_json",
+]
+
+[[package]]
 name = "bern-backend-swiftui"
 version = "0.6.2"
 dependencies = [
@@ -370,6 +382,7 @@ dependencies = [
  "bern-backend-compose",
  "bern-backend-gpui",
  "bern-backend-gtk",
+ "bern-backend-qt",
  "bern-backend-swiftui",
  "bern-backend-web",
  "bern-backend-winui3",

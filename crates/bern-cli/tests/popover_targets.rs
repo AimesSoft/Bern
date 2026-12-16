@@ -85,6 +85,9 @@ platform = "ios"
 platform = "android"
 [targets.linux]
 platform = "linux"
+[targets.linux_qt]
+platform = "linux"
+ui = "qt"
 [targets.windows]
 platform = "windows"
 [targets.web_app]
@@ -116,6 +119,11 @@ web_mode = "app"
             "linux",
             Box::new(bern_backend_gtk::GtkLinux),
             "b::dispatch(c, 0, vec![v.clone()], None)",
+        ),
+        (
+            "linux_qt",
+            Box::new(bern_backend_qt::QtLinux),
+            "Dispatch(c, 0, Values{v})",
         ),
         (
             "windows",
@@ -167,7 +175,7 @@ web_mode = "app"
             "macos" | "ios" => "windowTheme: true, style: BernStyles.popoverButton",
             "android" => "windowTheme = true, style = BernStyles.popoverButton",
             "linux" => "window_theme: true, style: Some(&STYLES[",
-            "windows" => ".windowTheme = true, .style = &S_popoverButton",
+            "linux_qt" | "windows" => ".windowTheme = true, .style = &S_popoverButton",
             _ => "windowTheme: true, style: S.popoverButton",
         };
         assert!(

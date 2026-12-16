@@ -1990,6 +1990,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 opt("winui3", PropKind::NativeFile),
                 opt("compose", PropKind::NativeFile),
                 opt("gtk", PropKind::NativeFile),
+                opt("qt", PropKind::NativeFile),
                 opt("gpui", PropKind::NativeFile),
                 opt("web", PropKind::NativeFile),
             ],

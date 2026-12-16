@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/">
+        <file>Bern/BernWebPage.qml</file>
+    </qresource>
+</RCC>

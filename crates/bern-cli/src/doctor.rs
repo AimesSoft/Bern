@@ -10,6 +10,7 @@ const RUST: (u32, u32) = (1, 100);
 const MACOS_SDK: (u32, u32) = (26, 0);
 const GTK: (u32, u32) = (4, 14);
 const LIBADWAITA: (u32, u32) = (1, 5);
+const QT: (u32, u32) = (6, 4);
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,48 +27,81 @@ pub struct Check {
     /// Platforms of the targets this check covers, as `Bern.toml` names
     /// them; empty for the checks every target needs.
     pub platforms: &'static [&'static str],
+    /// Specific UI backend when a platform has more than one native toolchain
+    /// (for example `"qt"` on Linux); `None` for the platform's default check.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub ui: Option<&'static str>,
     pub status: Status,
 }
 
-/// What is checked: title, platforms, the operating system that builds
-/// them (`None` for any), and the check.
+/// What is checked: title, platforms, optional specific UI backend, the
+/// operating system that builds them (`None` for any), and the check.
 type Spec = (
     &'static str,
     &'static [&'static str],
+    Option<&'static str>,
     Option<(&'static str, &'static str)>,
     fn() -> Status,
 );
 
 const SPECS: &[Spec] = &[
-    ("Rust", &[], None, rust),
+    ("Rust", &[], None, None, rust),
     (
         "macOS · SwiftUI",
         &["macos"],
+        None,
         Some(("macos", "macOS")),
         macos,
     ),
-    ("iOS · SwiftUI", &["ios"], Some(("macos", "macOS")), ios),
-    ("tvOS · SwiftUI", &["tvos"], Some(("macos", "macOS")), tvos),
+    (
+        "iOS · SwiftUI",
+        &["ios"],
+        None,
+        Some(("macos", "macOS")),
+        ios,
+    ),
+    (
+        "tvOS · SwiftUI",
+        &["tvos"],
+        None,
+        Some(("macos", "macOS")),
+        tvos,
+    ),
     (
         "watchOS · SwiftUI",
         &["watchos"],
+        None,
         Some(("macos", "macOS")),
         watchos,
     ),
     (
         "Windows · WinUI 3",
         &["windows"],
+        None,
         Some(("windows", "Windows")),
         windows,
     ),
-    ("Linux · GTK 4", &["linux"], Some(("linux", "Linux")), linux),
-    ("Android · Compose", &["android"], None, android),
-    ("Wear OS · Compose", &["wearos"], None, wearos),
-    ("Web · WebAssembly", &["browser"], None, web),
+    (
+        "Linux · GTK 4",
+        &["linux"],
+        None,
+        Some(("linux", "Linux")),
+        linux,
+    ),
+    (
+        "Linux · Qt 6",
+        &["linux"],
+        Some("qt"),
+        Some(("linux", "Linux")),
+        linux_qt,
+    ),
+    ("Android · Compose", &["android"], None, None, android),
+    ("Wear OS · Compose", &["wearos"], None, None, wearos),
+    ("Web · WebAssembly", &["browser"], None, None, web),
 ];
 
 fn run(spec: &Spec) -> Check {
-    let (title, platforms, host, check) = *spec;
+    let (title, platforms, ui, host, check) = *spec;
     let status = match host {
         Some((os, name)) if os != std::env::consts::OS => Status::Elsewhere(name),
         _ => check(),
@@ -75,6 +109,7 @@ fn run(spec: &Spec) -> Check {
     Check {
         title,
         platforms,
+        ui,
         status,
     }
 }
@@ -85,10 +120,24 @@ pub fn checks() -> Vec<Check> {
 }
 
 /// The check for targets on `platform`, if Bern knows the platform.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn check(platform: &str) -> Option<Check> {
+    check_target(platform, None)
+}
+
+/// The check for targets on `(platform, ui)`, falling back to the platform's
+/// default check when no UI-specific check exists.
+pub fn check_target(platform: &str, ui: Option<&str>) -> Option<Check> {
+    if let Some(ui) = ui
+        && let Some(spec) = SPECS.iter().find(|(_, platforms, spec_ui, _, _)| {
+            platforms.contains(&platform) && *spec_ui == Some(ui)
+        })
+    {
+        return Some(run(spec));
+    }
     SPECS
         .iter()
-        .find(|(_, platforms, _, _)| platforms.contains(&platform))
+        .find(|(_, platforms, spec_ui, _, _)| platforms.contains(&platform) && spec_ui.is_none())
         .map(run)
 }
 
@@ -394,6 +443,42 @@ fn linux() -> Status {
     Status::Ready(found.join(", "))
 }
 
+fn linux_qt() -> Status {
+    let packages = "Debian and Ubuntu: sudo apt install cmake ninja-build g++ qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-wayland-dev qt6-multimedia-dev qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-effects\nFedora: sudo dnf install cmake ninja-build gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel qt6-qtwayland-devel qt6-qtmultimedia-devel";
+    if output("cmake", &["--version"]).is_none() {
+        return Status::Missing("cmake is not installed".into(), packages.into());
+    }
+    if output("c++", &["--version"]).is_none() && output("g++", &["--version"]).is_none() {
+        return Status::Missing(
+            "no C++ compiler (c++/g++) is installed".into(),
+            packages.into(),
+        );
+    }
+    let qt_version = output("pkg-config", &["--modversion", "Qt6Quick"])
+        .or_else(|| output("qmake6", &["-query", "QT_VERSION"]));
+    let Some(installed) = qt_version else {
+        return Status::Missing(
+            "Qt 6 Quick development packages are not installed".into(),
+            packages.into(),
+        );
+    };
+    if version(&installed).is_none_or(|v| v < QT) {
+        return Status::Missing(
+            format!("Qt {installed}; Bern needs {}.{} or newer", QT.0, QT.1),
+            packages.into(),
+        );
+    }
+    if output("pkg-config", &["--modversion", "Qt6QuickControls2"]).is_none()
+        && output("pkg-config", &["--modversion", "Qt6Declarative"]).is_none()
+    {
+        return Status::Missing(
+            format!("Qt {installed}, but Qt6QuickControls2 is not installed"),
+            packages.into(),
+        );
+    }
+    Status::Ready(format!("Qt {installed}"))
+}
+
 fn web() -> Status {
     let Some(sysroot) = output("rustc", &["--print", "sysroot"]) else {
         return Status::Missing(
@@ -437,15 +522,23 @@ mod tests {
             assert_eq!(
                 checks
                     .iter()
-                    .filter(|check| check.platforms.contains(&platform))
+                    .filter(|check| check.platforms.contains(&platform) && check.ui.is_none())
                     .count(),
                 1,
                 "{platform}"
             );
         }
+        assert_eq!(
+            checks
+                .iter()
+                .filter(|check| check.platforms.contains(&"linux") && check.ui == Some("qt"))
+                .count(),
+            1,
+            "linux qt"
+        );
         // Exactly the checks whose targets build on another system are
         // reported as elsewhere, whichever system runs the tests.
-        for (check, (_, _, host, _)) in checks.iter().zip(SPECS) {
+        for (check, (_, _, _, host, _)) in checks.iter().zip(SPECS) {
             let elsewhere = host.is_some_and(|(os, _)| os != std::env::consts::OS);
             assert_eq!(
                 matches!(check.status, Status::Elsewhere(_)),

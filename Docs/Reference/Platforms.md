@@ -6,6 +6,8 @@ Updated: 2026-12-17. The tables below are compiled from [bern-target-api](../../
 
 The optional GPUI desktop targets (`ui = "gpui"` and Material 3 Expressive `ui = "gpui-md3e"` over `gpui-kit-material`, on macOS, Windows, and Linux) reach desktop feature parity with the native macOS, Windows, and Linux backends—including `StatusItem`, `Switch(login_item:)`, native `WebPage`, built-in media executors with `Video(controls:)`, `WindowSet(palette:)`, `NativeView(gpui:)`, all UI session commands, and `bern package`; see the [GPUI platform guide](../Platforms/GPUI.md).
 
+Linux also offers an independent native **Qt 6 Quick / QML** backend (`platform = "linux"`, `ui = "qt"`) with full desktop feature parity alongside GTK 4 (`ui = "gtk"`), native KDE Breeze (`org.kde.desktop`) / `Fusion` controls, `NativeView(qt:)` (`.qt.cpp` and `.qt.qml`), `bern eject`, and `-qt` packaging; see the [Linux platform guide](../Platforms/Linux.md).
+
 ## Compile-time feature support
 
 "Supported" means the backend declares that it accepts the corresponding feature; "Not applicable" means the backend also declares that it accepts it, but there is no corresponding behavior there (for example, TVs and desktop windows have no orientation to rotate), and using it reports neither an error nor a warning; "—" means not declared, and declarations that use the feature are rejected by the corresponding capability check. It does not mean that every property behavior, visual effect or device scenario has passed acceptance. Color overrides, motion, windows and media also have separate capability descriptions; full support cannot be inferred from this table alone.
