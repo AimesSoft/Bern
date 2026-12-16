@@ -1,0 +1,612 @@
+//! Material 3 Expressive overlay surfaces and controls:
+//! `panel_with`, `popover_button`, `menu_button`, `modal`, and `split_button`.
+//!
+//! Uses M3E `SURFACE_CONTAINER_HIGH` elevation-3 surfaces, 28dp dialog corners
+//! (`RADIUS_EXTRA_LARGE`), 16dp popover/menu surfaces (`RADIUS_LARGE`),
+//! `MaterialButton`/`IconButton`/`SplitButton` triggers, and M3E `SCRIM`
+//! overlays while keeping 100% of Bern's `overlay` placement math,
+//! `POPOVER_STACK` nested-popover light-dismiss, `Esc` dismissal, and `session`
+//! contracts.
+
+use crate::El;
+use crate::ctx::Ctx;
+use crate::layout::{Style, color};
+use crate::md3e::icons as md3_icons;
+use crate::overlay::{
+    self, Entry, ModalProps, POPOVER_GAP, POPOVER_MARGIN, POPOVER_MIN_MAX_HEIGHT, PopoverProps,
+    SplitProps,
+};
+use crate::session::{Actions, Control};
+use crate::units::px;
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    Anchor, AnchoredPositionMode, ElementId, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, StatefulInteractiveElement, Styled, anchored, deferred, div, point,
+};
+use gpui_kit_material::color::ColorRole;
+use gpui_kit_material::components::{
+    ButtonShape, ButtonSize, ButtonVariant, IconButton, IconButtonVariant, MaterialButton,
+    SplitButton,
+};
+use gpui_kit_material::theme::color as mat_color;
+use gpui_kit_material::tokens::elevation;
+use gpui_kit_material::tokens::shape::{
+    RADIUS_EXTRA_LARGE, RADIUS_LARGE, RADIUS_MEDIUM, RADIUS_SMALL,
+};
+use gpui_kit_material::tokens::typography::{TypeRole, rem};
+use std::rc::Rc;
+
+pub(crate) fn panel_with(
+    c: &Ctx,
+    target: &str,
+    content: impl IntoElement,
+    dismiss: Option<crate::ctx::Press>,
+    style: Option<&'static Style>,
+    placement: Option<&'static str>,
+) -> impl IntoElement {
+    let close = target.to_string();
+    let window_width = c.win().width.get();
+    let window_height = c.win().height.get();
+    let inset = c.win().inset.get();
+    let top_edge = inset + c.win().title_bar.get();
+    let bottom_edge = top_edge + window_height;
+    let place = overlay::opener_bounds(target);
+    let (placed, max_height) = match place {
+        Some(button) => {
+            let gap = gpui::px(POPOVER_GAP);
+            let (above, avail) = overlay::compute_popover_placement(
+                placement,
+                f32::from(button.top()),
+                f32::from(button.bottom()),
+                top_edge,
+                bottom_edge,
+            );
+            let middle = inset + window_width / 2.0;
+            let trailing = f32::from(button.center().x) > middle;
+            let x = if trailing {
+                button.right()
+            } else {
+                button.left()
+            };
+            let (anchor, y) = if above {
+                (
+                    if trailing {
+                        Anchor::BottomRight
+                    } else {
+                        Anchor::BottomLeft
+                    },
+                    button.top() - gap,
+                )
+            } else {
+                (
+                    if trailing {
+                        Anchor::TopRight
+                    } else {
+                        Anchor::TopLeft
+                    },
+                    button.bottom() + gap,
+                )
+            };
+            (
+                anchored()
+                    .position_mode(AnchoredPositionMode::Window)
+                    .anchor(anchor)
+                    .position(point(x, y)),
+                avail,
+            )
+        }
+        None => {
+            let above = placement == Some("above");
+            let fallback_max =
+                (window_height - POPOVER_GAP - POPOVER_MARGIN * 2.0).max(POPOVER_MIN_MAX_HEIGHT);
+            (
+                anchored()
+                    .anchor(if above {
+                        Anchor::BottomLeft
+                    } else {
+                        Anchor::TopLeft
+                    })
+                    .offset(point(
+                        px(0.0),
+                        px(if above { -POPOVER_GAP } else { POPOVER_GAP }),
+                    )),
+                fallback_max,
+            )
+        }
+    };
+
+    let panel_scheme = crate::md3e::theme::scheme_for(c.theme().dark, c.theme().seed);
+    let scheme_role = |role: ColorRole| gpui_kit_material::theme::rgba(panel_scheme.get(role));
+    let bg = style
+        .and_then(|s| s.background)
+        .map(|bg| color(c, bg))
+        .unwrap_or_else(|| scheme_role(ColorRole::SURFACE_CONTAINER_HIGH));
+    let fg = style
+        .and_then(|s| s.foreground)
+        .map(|fg| color(c, fg))
+        .unwrap_or_else(|| scheme_role(ColorRole::ON_SURFACE));
+    let border = scheme_role(ColorRole::OUTLINE_VARIANT);
+
+    let depth = overlay::popover_stack_depth();
+    let panel_box = div()
+        .id(ElementId::Name(format!("{target}.panel").into()))
+        .occlude()
+        .flex()
+        .flex_col()
+        .rounded(RADIUS_LARGE)
+        .bg(bg)
+        .text_color(fg)
+        .border_1()
+        .border_color(border)
+        .shadow(elevation::level3())
+        .overflow_hidden()
+        .max_h(px(max_height))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down_out(move |_, _, cx| {
+            if overlay::has_open_descendant_pub(&close) {
+                return;
+            }
+            overlay::clear_open_popover_pub(&close);
+            match &dismiss {
+                Some(dismiss) => dismiss(cx),
+                None => overlay::set_open(&close, false),
+            }
+        })
+        .child(content);
+
+    let scoped_panel: gpui::AnyElement = if c.theme().dark != gpui_kit_material::theme::is_dark() {
+        gpui_kit_material::scope::Scope::new(ElementId::Name(format!("{target}.scope").into()))
+            .scheme(panel_scheme)
+            .child(panel_box)
+            .into_any_element()
+    } else {
+        panel_box.into_any_element()
+    };
+
+    deferred(
+        placed
+            .snap_to_window_with_margin(px(POPOVER_MARGIN))
+            .child(scoped_panel),
+    )
+    .with_priority(1 + depth)
+}
+
+pub(crate) fn popover_button(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    icon: Option<&'static str>,
+    props: PopoverProps,
+    content: impl FnOnce() -> Vec<El>,
+) -> El {
+    let target = c.key(id);
+    let open = match &props.presented {
+        Some(model) => model.value(c) == crate::protocol::Value::Bool(true),
+        None => overlay::is_open(&target),
+    };
+    let enabled = c.enabled();
+    let toggle: crate::ctx::Press = match &props.presented {
+        Some(model) => {
+            let c = c.clone();
+            let model = model.clone();
+            Rc::new(move |_| model.set(&c, crate::protocol::Value::Bool(!open)))
+        }
+        None => {
+            let target = target.clone();
+            Rc::new(move |_| overlay::set_open(&target, !overlay::is_open(&target)))
+        }
+    };
+    c.list(Control {
+        target: c.target(id),
+        window: c.win().id.clone(),
+        role: "popover_button",
+        label: label.clone(),
+        value: Some(open.to_string()),
+        enabled,
+        actions: Actions {
+            activate: Some(Rc::clone(&toggle)),
+            ..Actions::default()
+        },
+    });
+    if enabled {
+        crate::controls::register_shortcut(c, props.shortcut.as_deref(), &toggle);
+    }
+
+    let btn_size = match props.height {
+        Some(h) if h <= 34.0 => ButtonSize::ExtraSmall,
+        Some(h) if h >= 52.0 => ButtonSize::Medium,
+        _ => ButtonSize::Small,
+    };
+
+    let trigger: El = match icon {
+        Some(icon_name) => {
+            let mut btn = IconButton::new(
+                c.element_id(id),
+                md3_icons::icon_or_fallback(icon_name, Some(open)),
+                label,
+            )
+            .variant(if props.plain {
+                IconButtonVariant::Standard
+            } else {
+                IconButtonVariant::Tonal
+            })
+            .button_size(btn_size)
+            .shape(ButtonShape::Round)
+            .toggle(true)
+            .selected(open)
+            .disabled(!enabled);
+            if enabled {
+                let pressed = Rc::clone(&toggle);
+                btn = btn.on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    pressed(cx);
+                });
+            }
+            div()
+                .flex_none()
+                .when(enabled, |el| {
+                    el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                })
+                .child(btn)
+                .into_any_element()
+        }
+        None => {
+            let mut btn = MaterialButton::new(c.element_id(id))
+                .variant(if props.plain {
+                    ButtonVariant::Text
+                } else {
+                    ButtonVariant::Tonal
+                })
+                .button_size(btn_size)
+                .shape(ButtonShape::Round)
+                .toggle(true)
+                .selected(open)
+                .disabled(!enabled)
+                .accessibility_label(label.clone())
+                .child(label);
+            if enabled {
+                let pressed = Rc::clone(&toggle);
+                btn = btn.on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    pressed(cx);
+                });
+            }
+            div()
+                .flex_none()
+                .when(enabled, |el| {
+                    el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                })
+                .child(btn)
+                .into_any_element()
+        }
+    };
+
+    let panel_ctx = match props.dark {
+        Some(dark) => c.with_appearance(dark),
+        None => c.clone(),
+    };
+    let close: Option<crate::ctx::Press> = props.presented.as_ref().map(|_| Rc::clone(&toggle));
+    if open {
+        overlay::record_open_popover_pub(&target);
+    } else {
+        overlay::clear_open_popover_pub(&target);
+    }
+
+    div()
+        .relative()
+        .flex_none()
+        .child(trigger)
+        .child(overlay::opener_place(&target))
+        .when(open, |element| {
+            let children = overlay::with_popover_scope(&target, content);
+            let body = div()
+                .flex()
+                .flex_col()
+                .min_h(px(0.0))
+                .flex_shrink(1.0)
+                .children(children);
+            element.child(panel_with(
+                &panel_ctx,
+                &target,
+                body,
+                close,
+                props.style,
+                props.placement,
+            ))
+        })
+        .into_any_element()
+}
+
+pub(crate) fn menu_button(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    _shape: crate::look::Shape,
+    height: Option<f32>,
+    items: Vec<Entry>,
+) -> El {
+    let target = c.key(id);
+    let open = overlay::is_open(&target);
+    let enabled = c.enabled();
+    let btn_size = match height {
+        Some(h) if h <= 34.0 => ButtonSize::ExtraSmall,
+        _ => ButtonSize::Small,
+    };
+    let mut btn = MaterialButton::new(c.element_id(id))
+        .variant(ButtonVariant::Outlined)
+        .button_size(btn_size)
+        .shape(ButtonShape::Round)
+        .toggle(true)
+        .selected(open)
+        .disabled(!enabled)
+        .accessibility_label(label.clone())
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(rem(6.0))
+                .child(label)
+                .child(md3_icons::render_icon(
+                    if open { "chevron.up" } else { "chevron.down" },
+                    16.0,
+                    mat_color(ColorRole::ON_SURFACE_VARIANT),
+                )),
+        );
+    if enabled {
+        let target = target.clone();
+        btn = btn.on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            overlay::set_open(&target, !overlay::is_open(&target));
+        });
+    }
+    let trigger = div()
+        .flex_none()
+        .when(enabled, |el| {
+            el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
+        .child(btn);
+
+    let hover = mat_color(ColorRole::ON_SURFACE).opacity(0.08);
+    let selected_bg = mat_color(ColorRole::SECONDARY_CONTAINER);
+    let selected_fg = mat_color(ColorRole::ON_SECONDARY_CONTAINER);
+    let normal_fg = mat_color(ColorRole::ON_SURFACE);
+    let scale = TypeRole::LabelLarge.scale();
+
+    let list = div()
+        .id(ElementId::Name(format!("{target}.list").into()))
+        .flex()
+        .flex_col()
+        .min_w(px(196.0))
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .p(rem(6.0))
+        .gap(rem(2.0))
+        .children(
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(index, (text, checked, choose))| {
+                    let close = target.clone();
+                    let fg = if checked { selected_fg } else { normal_fg };
+                    div()
+                        .id(ElementId::Name(format!("{target}.{index}").into()))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(rem(10.0))
+                        .min_h(rem(38.0))
+                        .px(rem(12.0))
+                        .rounded(RADIUS_SMALL)
+                        .text_size(scale.font_size)
+                        .line_height(scale.line_height)
+                        .font_weight(FontWeight(f32::from(scale.font_weight)))
+                        .text_color(fg)
+                        .when(checked, |el| el.bg(selected_bg))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .child(div().size(px(16.0)).flex_none().when(checked, |mark| {
+                            mark.child(md3_icons::render_icon("checkmark", 16.0, fg))
+                        }))
+                        .child(text)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            overlay::set_open(&close, false);
+                            choose();
+                        })
+                }),
+        );
+
+    div()
+        .relative()
+        .flex_none()
+        .child(trigger)
+        .child(overlay::opener_place(&target))
+        .when(open, |element| {
+            element.child(panel_with(c, &target, list, None, None, None))
+        })
+        .into_any_element()
+}
+
+/// M3E `Modal`: 28dp `RADIUS_EXTRA_LARGE` dialog surface on
+/// `SURFACE_CONTAINER_HIGH` with `elevation::level3()` over a 32% `SCRIM`.
+pub(crate) fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
+    let compact = crate::value::truthy(&c.window("compact"));
+    let cover = props.cover_compact && compact;
+    if let Some(dismiss) = &props.dismiss {
+        crate::controls::register_shortcut(c, Some("escape"), dismiss);
+    }
+    let pose = props.pose;
+    let scale = pose.scale.max(0.001);
+    let window_width = c.win().width.get() / scale;
+    let window_height = c.win().height.get() / scale;
+    let clamped_w = props.width.unwrap_or(560.0).min(window_width - 32.0);
+    let clamped_h = props.height.map(|h| h.min(window_height - 32.0));
+
+    let mut card = div()
+        .id("bern-modal")
+        .occlude()
+        .flex()
+        .flex_col()
+        .bg(mat_color(ColorRole::SURFACE_CONTAINER_HIGH))
+        .text_color(mat_color(ColorRole::ON_SURFACE))
+        .overflow_hidden()
+        .relative()
+        .left(px(pose.x / scale))
+        .top(px(pose.y / scale))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    if cover {
+        card = card.size_full();
+    } else {
+        card = card
+            .w(px(clamped_w))
+            .max_h(px(window_height - 32.0))
+            .rounded(RADIUS_EXTRA_LARGE)
+            .border_1()
+            .border_color(mat_color(ColorRole::OUTLINE_VARIANT))
+            .shadow(elevation::level3());
+        if let Some(h) = clamped_h {
+            card = card.h(px(h));
+        }
+    }
+
+    if let Some(dismiss) = props.dismiss {
+        card = card.on_mouse_down_out(move |_, _, cx| dismiss(cx));
+    }
+
+    let top = c.win().title_bar.get() / scale;
+    let inset = c.win().inset.get() / scale;
+    let scrim_color = mat_color(ColorRole::SCRIM).opacity(0.32);
+
+    deferred(
+        anchored()
+            .position_mode(AnchoredPositionMode::Window)
+            .position(point(px(inset), px(inset)))
+            .child(
+                div()
+                    .w(px(window_width))
+                    .h(px(window_height + top))
+                    .pt(px(top))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(scrim_color)
+                    .opacity(pose.opacity)
+                    .child(card.children(content)),
+            ),
+    )
+    .with_priority(2)
+    .into_any_element()
+}
+
+/// M3E `SplitButton`: directly integrates [`gpui_kit_material::components::SplitButton`]
+/// (primary toggle segment + trailing dropdown segment) while preserving Bern's
+/// `session` controls (`id` + `id.more`), keyboard shortcut, and popover panel.
+pub(crate) fn split_button(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    model: crate::Model,
+    props: SplitProps,
+    content: impl FnOnce() -> Vec<El>,
+) -> El {
+    let enabled = c.enabled();
+    let on = model.value(c) == crate::protocol::Value::Bool(true);
+    let toggle_main: Rc<dyn Fn(bool)> = {
+        let c = c.clone();
+        let model = model.clone();
+        Rc::new(move |next| model.set(&c, crate::protocol::Value::Bool(next)))
+    };
+    let activate_main: crate::ctx::Press = {
+        let toggle_main = Rc::clone(&toggle_main);
+        Rc::new(move |_| toggle_main(!on))
+    };
+    c.list(Control {
+        target: c.target(id),
+        window: c.win().id.clone(),
+        role: "toggle_button",
+        label: label.clone(),
+        value: Some(on.to_string()),
+        enabled,
+        actions: Actions {
+            activate: Some(Rc::clone(&activate_main)),
+            set_bool: Some(Rc::clone(&toggle_main)),
+            ..Actions::default()
+        },
+    });
+    if enabled && let Some(shortcut) = props.shortcut.as_deref() {
+        crate::controls::register_shortcut(c, Some(shortcut), &activate_main);
+    }
+
+    let more = format!("{id}.more");
+    let target = c.key(&more);
+    let open = overlay::is_open(&target);
+    let flip_more: crate::ctx::Press = {
+        let target = target.clone();
+        Rc::new(move |_| overlay::set_open(&target, !overlay::is_open(&target)))
+    };
+    c.list(Control {
+        target: c.target(&more),
+        window: c.win().id.clone(),
+        role: "popover_button",
+        label: props.more_label.clone(),
+        value: Some(open.to_string()),
+        enabled,
+        actions: Actions {
+            activate: Some(Rc::clone(&flip_more)),
+            ..Actions::default()
+        },
+    });
+
+    let btn_size = match props.height {
+        Some(h) if h <= 34.0 => ButtonSize::ExtraSmall,
+        Some(h) if h >= 52.0 => ButtonSize::Medium,
+        _ => ButtonSize::Small,
+    };
+    let mut split = SplitButton::new(c.element_id(id), label, props.more_label)
+        .variant(if on {
+            ButtonVariant::Filled
+        } else {
+            ButtonVariant::Tonal
+        })
+        .button_size(btn_size)
+        .open(open)
+        .disabled(!enabled);
+
+    if let Some(icon_name) = props.icon {
+        split = split.icon(md3_icons::icon_or_fallback(icon_name, Some(on)));
+    }
+    if enabled {
+        let target_toggle = target.clone();
+        split = split
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                toggle_main(!on);
+            })
+            .on_toggle(move |next, _, _| {
+                overlay::set_open(&target_toggle, *next);
+            });
+    }
+
+    let _ = RADIUS_MEDIUM;
+    div()
+        .relative()
+        .flex_none()
+        .when(enabled, |el| {
+            el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
+        .child(split)
+        .child(overlay::opener_place(&target))
+        .when(open, |element| {
+            let body = div()
+                .flex()
+                .flex_col()
+                .min_h(px(0.0))
+                .flex_shrink(1.0)
+                .children(content());
+            element.child(panel_with(c, &target, body, None, None, None))
+        })
+        .into_any_element()
+}

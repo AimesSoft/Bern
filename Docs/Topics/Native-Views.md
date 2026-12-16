@@ -6,7 +6,7 @@ Updated: 2026-12-13. When an application needs a platform-specific control or su
 
 Unlike runtime bridge escape hatches, `NativeView` keeps all semantics, localized strings, CLI entries and fallback behavior in the Rust declaration:
 
-- **Co-located files**: Backend paths (`swiftui`, `winui3`, `compose`, `gtk`, `gpui`, `web`) resolve relative to the declaring `.rs` file. Directory scanning (`sources = "pkg/src"`) skips `*.gtk.rs`, `*.gpui.rs` and `*.native.rs` automatically.
+- **Co-located files**: Backend paths (`swiftui`, `winui3`, `compose`, `gtk`, `gpui`, `web`) resolve relative to the declaring `.rs` file. `gpui` serves both `ui = "gpui"` and `ui = "gpui-md3e"`. Directory scanning (`sources = "pkg/src"`) skips `*.gtk.rs`, `*.gpui.rs` and `*.native.rs` automatically.
 - **No runtime internals exposed**: Each backend generates narrow, strongly typed `Props`, `Actions` and `Theme` structs for the view instead of exposing `BernRuntime` internals.
 - **Mandatory CLI entries**: Every `NativeView` must declare at least one `NativeAction`, `NativeNumber`, `NativeBool` or `NativeInput` child. All six backends register those entries automatically under `<component>.<view>.<entry>` so `ui inspect`, `ui activate`, `ui set-number`, `ui set-bool`, `ui edit` and `ui submit` work without piercing native widget trees.
 - **Default full-width layout**: Without an explicit `width:` prop, `NativeView` fills the container's available width across all six backends so native panels align cleanly inside `Column` layouts. Pass `width:` for a fixed width.
@@ -63,7 +63,7 @@ For each `NativeView`, the backend exposes:
 | WinUI 3 / Islands | `.cpp` / `.inl` | `inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const& theme)` inside `namespace native_<sym>` (`snake_case` fields) | Reactive getters `std::function<T()>` read inside `Reactive::Run(...)` | `#include "<abs_path>"` inside `app_ui.inl` (compiled for both `bern::winui` with `BERN_WINUI=1` and `bern::islands` with `BERN_WINUI=0`) |
 | Compose | `.kt` | `@Composable fun NativeContent(props: Props, actions: Actions, theme: Theme)` in `<pkg>.native_<sym>` (`camelCase` fields) | Direct immutable `data class` values on each recomposition | Emitted into `<pkg>/native_<sym>/NativeContent.kt` and preserved in Gradle `Mirror` |
 | GTK 4 | `.gtk.rs` | `pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widget>` inside `mod native_<sym>` (`snake_case` fields) | Reactive getters `Rc<dyn Fn() -> T>` read inside `bern_gtk::reactive::effect(...)` | `#[path = "<abs_path>"] mod impl_;` inside generated `app/src/ui.rs` |
-| GPUI | `.gpui.rs` | `pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement` inside `mod native_<sym>` (`snake_case` fields) | Direct snapshot values per render frame | `#[path = "<abs_path>"] mod impl_;` inside generated `app/src/ui.rs` |
+| GPUI (`ui = "gpui"` / `ui = "gpui-md3e"`) | `.gpui.rs` | `pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement` inside `mod native_<sym>` (`snake_case` fields) | Direct snapshot values per render frame | `#[path = "<abs_path>"] mod impl_;` inside generated `app/src/ui.rs` (`ui = "gpui-md3e"` reuses `gpui: "<file>.gpui.rs"`) |
 | Web | `.js` | `export function mount({ host, props, actions, theme, effect, onCleanup })` (`camelCase` fields) | Reactive getters `() => val` read inside the passed `effect(...)`; dispose in `onCleanup(...)` | Emitted as ES module `native/<sym>.js`, statically imported by `app.js` and included in `bern package` |
 
 ### Scalar & draft type mapping
@@ -82,6 +82,7 @@ For each `NativeView`, the backend exposes:
 - **Windows (`winui3`)**: `app_ui.inl` compiles once in `bern::winui` (`BERN_WINUI == 1`) and once in `bern::islands` (`BERN_WINUI == 0`). Use the shared `xaml::` / `controls::` / `media::` aliases and guard WinUI 3-only controls (such as `controls::NumberBox`) with `#if BERN_WINUI`. Capture WinRT handles by value in `Reactive::Run([=]() mutable { ... })`.
 - **Android (`compose`)**: Use standard Compose Material 3 composables or embed classic Android widgets through `androidx.compose.ui.viewinterop.AndroidView`. Omit `package` declarations in `*.compose.kt`; the generator hoists your `import` lines under the per-view subpackage.
 - **Linux (`gtk`)**: `bern-gtk` re-exports `gtk`, `adw`, `gio` and `glib`. Read `props` inside `bern_gtk::reactive::effect(...)` and guard widget signal callbacks against re-entrant sync updates.
+- **Desktop GPU (`gpui` / `gpui-md3e`)**: Targets using `ui = "gpui-md3e"` reuse the same `gpui: "<file>.gpui.rs"` file and `render(props, actions, theme)` entry point as `ui = "gpui"`, receiving the active Material 3 Expressive theme colors through `Theme`.
 - **Web (`web`)**: Use the `effect` and `onCleanup` callbacks passed into `mount(...)` instead of re-importing `./bern.js` directly. Browser-native ESM URL imports work directly without a bundler.
 
 ## Verification (`examples/native-controls`)

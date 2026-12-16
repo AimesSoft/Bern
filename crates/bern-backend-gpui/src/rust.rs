@@ -993,6 +993,8 @@ pub struct Generator<'a> {
     app: &'a Application,
     /// The platform whose `style!` rules apply.
     platform: &'a str,
+    /// The UI variant identifier (`"gpui"` or `"gpui-md3e"`).
+    ui: &'static str,
     project_dir: Option<&'a std::path::Path>,
     current_scope: RefCell<String>,
     diagnostics: RefCell<Vec<Diagnostic>>,
@@ -1031,6 +1033,7 @@ impl<'a> Generator<'a> {
         Self {
             app,
             platform,
+            ui: "gpui",
             project_dir: None,
             current_scope: RefCell::new(String::new()),
             diagnostics: RefCell::new(Vec::new()),
@@ -1053,6 +1056,11 @@ impl<'a> Generator<'a> {
         let mut generator = Self::new(app, platform);
         generator.project_dir = Some(project_dir);
         generator
+    }
+
+    pub fn with_ui(mut self, ui: &'static str) -> Self {
+        self.ui = ui;
+        self
     }
 
     fn unsupported(&self, what: String, at: Option<&SourceLocation>) {

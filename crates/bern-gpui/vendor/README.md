@@ -1,9 +1,9 @@
 # Bern GPUI patches
 
 Vendored crates: `gpui-pre`, `gpui-pre-apple`, `gpui-pre-linux`, `gpui-pre-wgpu`,
-and `gpui-pre-windows`, version **0.3.10**, from their published crates.io source
+and `gpui-pre-windows`, version **0.3.16**, from their published crates.io source
 archives. Their package metadata identifies the upstream snapshot as Zed
-`08cbb88`. Original authorship and `LICENSE-APACHE` files remain in each crate.
+`344bcda`. Original authorship and `LICENSE-APACHE` files remain in each crate.
 Upstream: https://github.com/zed-industries/zed (`crates/gpui`,
 `crates/gpui_apple`, `crates/gpui_linux`, `crates/gpui_wgpu`,
 `crates/gpui_windows`).

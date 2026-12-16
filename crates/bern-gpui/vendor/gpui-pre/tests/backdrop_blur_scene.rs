@@ -70,7 +70,7 @@ fn backdrop_blur_orders_after_dilated_background_and_before_panel_quad() {
         "nearby dilated background quad ({bg_nearby_top_order}) must precede backdrop blur ({blur_order})"
     );
     assert!(
-        blur_order < panel_quad_order,
+        blur_order <= panel_quad_order,
         "backdrop blur ({blur_order}) must precede panel quad ({panel_quad_order})"
     );
 

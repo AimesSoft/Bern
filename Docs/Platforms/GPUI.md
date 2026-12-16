@@ -2,11 +2,16 @@
 
 # GPUI (Optional Unified Desktop)
 
-Bern includes an optional **GPUI** backend (`ui = "gpui"`) that renders a unified GPU-accelerated desktop interface on **macOS, Windows, and Linux** using Bern's own theme algorithm (`BernTheme`). It is never the default for any platform—you opt into it explicitly in `Bern.toml` when you want identical GPU-rendered chrome across all three desktop systems alongside (or instead of) the native backends.
+Bern includes two optional **GPUI** desktop backends that render unified GPU-accelerated interfaces on **macOS, Windows, and Linux**:
+
+- **`ui = "gpui"`**: Bern's own self-drawn visual system (`bern-surface` over `BernTheme`, shared with the Web target).
+- **`ui = "gpui-md3e"`**: A **Material 3 Expressive** desktop backend powered by `gpui-kit-material` with Material HCT dynamic color palettes (and `WindowSet(palette:)` runtime overrides), sharing the same GPUI runtime, system integration, media/WebPage hosts, and `NativeView(gpui: "...")` pipeline.
+
+Neither backend is the default for any platform—you opt into them explicitly in `Bern.toml` when you want identical GPU-rendered chrome across all three desktop systems alongside (or instead of) the native backends.
 
 ## Prerequisites
 
-- **Rust 1.99+** (`rustup update`).
+- **Rust 1.100+** (`rustup update`).
 - Platform GPU/windowing build dependencies on the host you build for:
   - **macOS**: Standard Xcode Command Line Tools (no separate Metal compiler toolchain required; shaders compile at runtime via `runtime_shaders`). `WebKit`, `AVFoundation`, `CoreMedia`, and `ServiceManagement` are built into macOS.
   - **Windows**: Visual Studio C++ build tools + Windows 11 SDK (`rc.exe` / `fxc.exe`) and Rust `stable-msvc`. `WebPage` uses the installed Microsoft Edge WebView2 Runtime; built-in media playback uses Windows Media Foundation (`IMFMediaEngine`).
@@ -20,7 +25,7 @@ sudo apt install pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
 
 ## Configuration in `Bern.toml`
 
-Give each desktop OS its own target entry with `ui = "gpui"`:
+Give each desktop OS its own target entry with `ui = "gpui"` (Bern's `bern-surface` look) or `ui = "gpui-md3e"` (Material 3 Expressive via `gpui-kit-material`):
 
 ```toml
 [targets.gpui_macos]
@@ -36,22 +41,38 @@ platform = "linux"
 ui = "gpui"
 ```
 
-GPUI targets can coexist in the same `Bern.toml` with the default native targets (`swiftui`, `winui3`, `gtk`). Use `--target` to select which one to build or run.
+Or opt into Material 3 Expressive across the three desktop platforms:
+
+```toml
+[targets.gpui_md3e_macos]
+platform = "macos"
+ui = "gpui-md3e"
+
+[targets.gpui_md3e_windows]
+platform = "windows"
+ui = "gpui-md3e"
+
+[targets.gpui_md3e_linux]
+platform = "linux"
+ui = "gpui-md3e"
+```
+
+Both `ui = "gpui"` and `ui = "gpui-md3e"` targets can coexist in the same `Bern.toml` with the default native targets (`swiftui`, `winui3`, `gtk`). Use `--target` to select which one to build or run.
 
 ## Build, run, and debug
 
 ```bash
-# Check feature coverage for the GPUI target
+# Check feature coverage for a GPUI target (replace with gpui_md3e_macos for Material 3 Expressive)
 bern check --target gpui_macos
 
 # Build the GPUI binary, generated app CLI, and Skill
 bern build --target gpui_macos
 
-# Build and launch the GPUI app
+# Build and launch the GPUI app (or --target gpui_md3e_macos)
 bern run --target gpui_macos
 ```
 
-Because `bern-gpui` links the same Rust engine in-process and exposes the same IPC channel as the native desktop targets, the generated app CLI, UI session commands (`back`, `focus`, `set_file`, `window.*`, close confirmation protocol), `BERN_TRACE` UI spans, and Skill work identically:
+Because both `ui = "gpui"` and `ui = "gpui-md3e"` link `bern-gpui` and the same Rust engine in-process and expose the same IPC channel as the native desktop targets, the generated app CLI, UI session commands (`back`, `focus`, `set_file`, `window.*`, close confirmation protocol), `BERN_TRACE` UI spans, and Skill work identically:
 
 ```bash
 target/bern/gpui_macos/bin/tasks --help
@@ -72,21 +93,22 @@ Useful debugging environment variables:
 ## Platform behavior and adaptations
 
 - **Full desktop IR parity**: Supports all desktop Bern components, features, styles, and motion tokens—including `Table`/`TableColumn`/`TableMenu`, `List`, `Inspector`, `Marquee`, `WindowButtons`, `Slot`, `Sidebar(fallback:)`, `Drop(opens:)`, `WindowRole::Settings` and `WindowRole::Dialog` (modal blocking), `Window(confirm_close:)`, `WindowSet(palette:)`, `Text(lit*)`, `TextInput(current:)`, `paste:`, `Rail(overhang:)`, `idle_area`, `glow_opacity`, `Stack` border/hover styles, pure-Rust animated `Svg` (`BSVG`), and opt-in in-process `javascript = true`.
-- **Unified visual system (`bern-surface`)**: Lowers self-drawn controls through `bern-surface` over `BernTheme` (shared with the Web target), delivering identical high-contrast neutral palettes, translucent surfaces, perpendicular white capsule slider thumbs, runtime semantic palette overrides, spacing, rounded corners, and spring physics across macOS, Windows, Linux, and Web.
+- **Unified visual system (`ui = "gpui"`, `bern-surface`)**: Lowers self-drawn controls through `bern-surface` over `BernTheme` (shared with the Web target), delivering identical high-contrast neutral palettes, translucent surfaces, perpendicular white capsule slider thumbs, runtime semantic palette overrides, spacing, rounded corners, and spring physics across macOS, Windows, Linux, and Web.
+- **Material 3 Expressive visual system (`ui = "gpui-md3e"`, `gpui-kit-material`)**: Renders desktop controls with Material 3 Expressive components, shapes, and typography via `gpui-kit-material`, generates light/dark color roles with Material HCT dynamic color, respects `WindowSet(palette:)` runtime overrides, and maps Bern semantic icons to Material Symbols—while keeping full runtime parity with `ui = "gpui"` (system integration, native `WebPage`, built-in media executors, and `NativeView(gpui:)`).
 - **Native system integration**:
   - **Menu bar**: Native macOS `MenuBar` (`platform = "macos"`).
   - **Status item (`StatusItem`)**: Native tray icon and dynamic menu on all three platforms (macOS `NSStatusBar`, Windows `Shell_NotifyIconW`, Linux D-Bus `StatusNotifierItem` + `com.canonical.dbusmenu`), keeping the app alive after the last window closes and launching silently with `--at-login`.
   - **Open at Login (`Switch(login_item: true)`)**: macOS `SMAppService` (with LaunchAgent fallback when unbundled), Windows `HKCU\...\Run` registry, and Linux XDG Autostart `.desktop`.
 - **Native embedded `WebPage`**: Uses native platform WebViews (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) supporting `cookies_file`, `cookie_domain`, `user_agent`, and `close_on`, plus native WebKit `content_mode` on macOS (Windows and Linux emit the standard build warning and keep the engine default mode, matching WinUI 3 and GTK).
 - **Media playback (`Video`)**: Ships built-in native media executors on all three platforms (macOS `AVFoundation`, Windows `IMFMediaEngine`, Linux `GStreamer`) along with GPUI's standard `Video(controls:)` playback control bar. When an application supplies its own `MediaKernel`, the application kernel continues to take priority automatically.
-- **Native views**: Co-located GPUI views can be mounted directly via `NativeView(gpui: "...")` (keeping `Fallback` for non-GPUI targets). See [Native views](../Topics/Native-Views.md).
+- **Native views**: Both `ui = "gpui"` and `ui = "gpui-md3e"` mount co-located GPUI views through `NativeView(gpui: "...")` (keeping `Fallback` for non-GPUI targets). See [Native views](../Topics/Native-Views.md).
 
 ## Packaging and signing
 
-`bern package` produces distributable artifacts for all three GPUI desktop targets into `target/bern/dist/`:
+`bern package` produces distributable artifacts for all three desktop targets in both `ui = "gpui"` and `ui = "gpui-md3e"` modes into `target/bern/dist/`:
 
 ```bash
-# macOS: signed (and optionally notarized) .dmg disk image
+# macOS: signed (and optionally notarized) .dmg disk image (also works with gpui_md3e_macos)
 bern package --target gpui_macos
 
 # Windows: portable .zip (with optional signtool signing via BERN_WINDOWS_CERTIFICATE)

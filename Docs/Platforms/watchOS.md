@@ -6,7 +6,7 @@ Bern compiles the watchOS target (`platform = "watchos"`) to a standalone Watch-
 
 ## Prerequisites
 
-- **macOS host** with **Rust 1.99+** and **Xcode 26 or newer** (with the watchOS platform SDK and Apple Watch simulators installed).
+- **macOS host** with **Rust 1.100+** and **Xcode 26 or newer** (with the watchOS platform SDK and Apple Watch simulators installed).
 - Add the Rust targets for the watchOS simulator and Apple Watch hardware:
 
 ```bash

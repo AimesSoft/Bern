@@ -25,17 +25,46 @@ use std::path::PathBuf;
 
 pub use rust::Generator;
 
-/// The `gpui` target on one desktop platform; it builds on that platform.
+/// Visual style variant of the GPUI target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuiStyle {
+    /// Bern's default GPUI visual specification (`ui = "gpui"`).
+    Default,
+    /// Material 3 Expressive visual variant (`ui = "gpui-md3e"`).
+    Md3e,
+}
+
+/// The `gpui` / `gpui-md3e` target on one desktop platform; it builds on that platform.
 pub struct Gpui {
     platform: &'static str,
+    style: GpuiStyle,
 }
 
 impl Gpui {
-    pub const MACOS: Gpui = Gpui { platform: "macos" };
+    pub const MACOS: Gpui = Gpui {
+        platform: "macos",
+        style: GpuiStyle::Default,
+    };
     pub const WINDOWS: Gpui = Gpui {
         platform: "windows",
+        style: GpuiStyle::Default,
     };
-    pub const LINUX: Gpui = Gpui { platform: "linux" };
+    pub const LINUX: Gpui = Gpui {
+        platform: "linux",
+        style: GpuiStyle::Default,
+    };
+    pub const MD3E_MACOS: Gpui = Gpui {
+        platform: "macos",
+        style: GpuiStyle::Md3e,
+    };
+    pub const MD3E_WINDOWS: Gpui = Gpui {
+        platform: "windows",
+        style: GpuiStyle::Md3e,
+    };
+    pub const MD3E_LINUX: Gpui = Gpui {
+        platform: "linux",
+        style: GpuiStyle::Md3e,
+    };
 }
 
 /// The further parts of the IR this target builds.
@@ -678,11 +707,25 @@ fn windows_resource_files(
 }
 
 impl Gpui {
+    fn is_md3e(&self) -> bool {
+        self.style == GpuiStyle::Md3e
+    }
+
+    fn ui(&self) -> &'static str {
+        match self.style {
+            GpuiStyle::Default => "gpui",
+            GpuiStyle::Md3e => "gpui-md3e",
+        }
+    }
+
     fn id(&self) -> &'static str {
-        match self.platform {
-            "macos" => "gpui-macos",
-            "windows" => "gpui-windows",
-            _ => "gpui-linux",
+        match (self.style, self.platform) {
+            (GpuiStyle::Default, "macos") => "gpui-macos",
+            (GpuiStyle::Default, "windows") => "gpui-windows",
+            (GpuiStyle::Default, _) => "gpui-linux",
+            (GpuiStyle::Md3e, "macos") => "gpui-md3e-macos",
+            (GpuiStyle::Md3e, "windows") => "gpui-md3e-windows",
+            (GpuiStyle::Md3e, _) => "gpui-md3e-linux",
         }
     }
 
@@ -712,7 +755,7 @@ impl Target for Gpui {
     fn descriptor(&self) -> TargetDescriptor {
         TargetDescriptor {
             id: self.id(),
-            ui: "gpui",
+            ui: self.ui(),
             platforms: self.platforms(),
             version: env!("CARGO_PKG_VERSION"),
             ir_versions: IR_VERSION..=IR_VERSION,
@@ -791,7 +834,11 @@ impl Target for Gpui {
                 )));
             }
         }
-        diagnostics.extend(Generator::new(app, self.platform).check());
+        diagnostics.extend(
+            Generator::new(app, self.platform)
+                .with_ui(self.ui())
+                .check(),
+        );
         diagnostics
     }
 
@@ -815,7 +862,8 @@ impl Target for Gpui {
         }
         let app = &prepared(app, &context.target);
         bern_target_api::svg::validate(app, context)?;
-        let generator = Generator::with_project_dir(app, self.platform, &context.project_dir);
+        let generator = Generator::with_project_dir(app, self.platform, &context.project_dir)
+            .with_ui(self.ui());
         let ui = generator.generate(
             app.protocol.fingerprint(),
             &bern_target_api::glue::descriptor_expr(context),
@@ -823,7 +871,7 @@ impl Target for Gpui {
         let mut files = vec![
             GeneratedFile::text(
                 "app/Cargo.toml",
-                glue::cargo_toml(context, app, self.platform),
+                glue::cargo_toml(context, app, self.platform, self.is_md3e()),
             ),
             GeneratedFile::text("app/src/main.rs", glue::main_rs(context, app)),
             GeneratedFile::text("app/src/ui.rs", ui),
@@ -866,7 +914,7 @@ impl Target for Gpui {
         }
         let manifest = serde_json::json!({
             "target": self.descriptor().id,
-            "ui": "gpui",
+            "ui": self.ui(),
             "platform": self.platform,
             "ir_version": app.ir_version,
             "generator": "bern-backend-gpui",
@@ -927,7 +975,11 @@ impl Target for Gpui {
         let output = &context.output_dir;
         let bundle = output.join(product_name(app));
         let profile = if context.release { "release" } else { "debug" };
-        let target_dir = context.workspace_dir.join("target/bern-glue-gpui");
+        let target_dir = context.workspace_dir.join(if self.is_md3e() {
+            "target/bern-glue-gpui-md3e"
+        } else {
+            "target/bern-glue-gpui"
+        });
         let built = target_dir.join(profile);
         let tools_target = context.workspace_dir.join("target/bern-tools");
         let tools_built = tools_target.join(profile);
@@ -1135,7 +1187,14 @@ impl Target for Gpui {
         let mut files: Vec<GeneratedFile> = vec![
             GeneratedFile::text(
                 "Cargo.toml",
-                glue::cargo_toml_for(context, app, self.platform, options.with_cli, true),
+                glue::cargo_toml_for(
+                    context,
+                    app,
+                    self.platform,
+                    self.is_md3e(),
+                    options.with_cli,
+                    true,
+                ),
             ),
             GeneratedFile::text("src/main.rs", glue::main_rs_for(context, app, 0, true)),
         ];
@@ -1146,7 +1205,8 @@ impl Target for Gpui {
             ));
         }
 
-        let generator = Generator::with_project_dir(app, self.platform, &context.project_dir);
+        let generator = Generator::with_project_dir(app, self.platform, &context.project_dir)
+            .with_ui(self.ui());
         for (rel, content) in
             generator.generate_split(0, &bern_target_api::glue::descriptor_expr(context))
         {
@@ -1240,7 +1300,11 @@ impl Target for Gpui {
         bern_target_api::script::configure(&mut files, context);
 
         let app_title = app.app.name.get(&app.languages.default).unwrap_or(&product);
-        let platform_label = format!("Desktop · GPUI ({})", self.platform);
+        let platform_label = if self.is_md3e() {
+            format!("Desktop · GPUI MD3E ({})", self.platform)
+        } else {
+            format!("Desktop · GPUI ({})", self.platform)
+        };
         let build_help = format!(
             "Build and run directly with Cargo:\n\n```sh\ncargo run\n```\n\nFor an optimized binary, run `cargo build --release` (executable: `target/release/{exe}`)."
         );

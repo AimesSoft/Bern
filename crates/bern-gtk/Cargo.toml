@@ -4,7 +4,7 @@ description = "GTK 4 runtime of the `gtk + linux` target: libadwaita widgets bou
 version = "0.6.2"
 edition = "2024"
 license = "MIT"
-rust-version = "1.99"
+rust-version = "1.100"
 repository = "https://github.com/AimesSoft/Bern"
 
 # Built only for Linux applications, by the crates `bern build` generates.

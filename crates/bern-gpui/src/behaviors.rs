@@ -1,3 +1,5 @@
+#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports, unreachable_code))]
+
 //! Elements with a life of their own while they are mounted: sliders being
 //! dragged, shortcuts and their recorder, timers, watched values and
 //! toasts. Each is a GPUI element that keeps its state with GPUI between
@@ -220,6 +222,10 @@ impl RenderOnce for Track {
 /// draft previews while dragging; the action runs when the drag ends (and
 /// while dragging with `continuous`).
 pub fn slider(c: &Ctx, id: &'static str, label: String, model: Model, props: SliderProps) -> El {
+    #[cfg(feature = "md3e")]
+    {
+        return crate::md3e::behaviors::slider(c, id, label, model, props);
+    }
     let enabled = c.enabled();
     let value = crate::value::as_f64(&model.value(c));
     let span = props.max - props.min;
@@ -413,6 +419,10 @@ pub fn color_picker(
     model: Model,
     props: ColorPickerProps,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    {
+        return crate::md3e::behaviors::color_picker(c, id, label, model, props);
+    }
     let enabled = c.enabled();
     let current = match model.value(c) {
         Value::Int(n) => n.clamp(0, 0xff_ffff) as u32,
@@ -657,7 +667,7 @@ pub fn shortcut(c: &Ctx, props: ShortcutProps, action: Option<Act>) -> El {
 
 /// The way GPUI names a key combination, written as Bern writes them:
 /// `cmd+shift+k`.
-fn written(event: &KeyDownEvent) -> Option<String> {
+pub(crate) fn written(event: &KeyDownEvent) -> Option<String> {
     let keystroke = &event.keystroke;
     let key = keystroke.key.as_str();
     if matches!(
@@ -765,6 +775,10 @@ pub fn shortcut_input(
     props: ShortcutInputProps,
     choose: crate::ctx::Commit,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    {
+        return crate::md3e::behaviors::shortcut_input(c, id, current, props, choose);
+    }
     let enabled = props.enabled && c.enabled();
     let chosen: Rc<dyn Fn(String)> = {
         let c = c.clone();
@@ -988,6 +1002,10 @@ pub fn toast(
     key: Option<String>,
     duration: Option<f64>,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    {
+        return crate::md3e::behaviors::toast(c, content, icon, key, duration);
+    }
     Notice {
         c: c.clone(),
         key: ElementId::Name(format!("{}.toast", c.key("toast")).into()),

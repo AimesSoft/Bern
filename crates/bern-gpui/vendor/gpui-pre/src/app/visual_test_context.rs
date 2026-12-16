@@ -73,7 +73,7 @@ impl VisualTestAppContext {
 
         let http_client = http_client::FakeHttpClient::with_404_response();
 
-        let mut app = App::new_app(platform.clone(), asset_source, http_client);
+        let app = App::new_app(platform.clone(), asset_source, http_client);
         app.borrow_mut().mode = GpuiMode::test();
 
         Self {
@@ -107,7 +107,7 @@ impl VisualTestAppContext {
         };
 
         let mut cx = self.app.borrow_mut();
-        cx.open_window(
+        cx.open_window_sync(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 focus: false,

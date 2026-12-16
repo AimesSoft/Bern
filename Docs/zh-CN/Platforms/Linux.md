@@ -6,7 +6,7 @@ Bern 将 Linux 目标（`platform = "linux"`）编译为原生的 **GTK 4 + liba
 
 ## 环境准备
 
-- **Rust 1.99+**（`rustup update`）。
+- **Rust 1.100+**（`rustup update`）。
 - **pkg-config**、**GTK 4.14+**、**libadwaita 1.5+** 与 **GStreamer**（用于媒体播放）：
 
 ```bash

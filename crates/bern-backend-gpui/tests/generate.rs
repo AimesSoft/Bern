@@ -2570,3 +2570,216 @@ ui = "gpui"
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gpui_md3e_is_chosen_only_by_name() {
+    let mut registry = Registry::new();
+    registry.register(Box::new(Gpui::MACOS));
+    registry.register(Box::new(Gpui::WINDOWS));
+    registry.register(Box::new(Gpui::LINUX));
+    registry.register(Box::new(Gpui::MD3E_MACOS));
+    registry.register(Box::new(Gpui::MD3E_WINDOWS));
+    registry.register(Box::new(Gpui::MD3E_LINUX));
+    for (platform, id) in [
+        ("macos", "gpui-md3e-macos"),
+        ("windows", "gpui-md3e-windows"),
+        ("linux", "gpui-md3e-linux"),
+    ] {
+        let config = TargetConfig {
+            name: format!("md3e_{platform}"),
+            platform: platform.into(),
+            ui: Some("gpui-md3e".into()),
+            ..TargetConfig::default()
+        };
+        let resolved = registry.resolve(&config).unwrap();
+        assert_eq!(resolved.descriptor().id, id);
+        assert_eq!(resolved.descriptor().ui, "gpui-md3e");
+
+        let plain = TargetConfig {
+            ui: Some("gpui".into()),
+            ..config.clone()
+        };
+        let plain_resolved = registry.resolve(&plain).unwrap();
+        assert_eq!(plain_resolved.descriptor().id, format!("gpui-{platform}"));
+        assert_eq!(plain_resolved.descriptor().ui, "gpui");
+
+        let default = TargetConfig { ui: None, ..config };
+        assert!(registry.resolve(&default).is_err());
+    }
+}
+
+#[test]
+fn gpui_md3e_generates_md3e_feature_isolated_target_dir_and_eject() {
+    let root = workspace();
+    let (config, compiled) = compile("hello");
+    for (target, platform, id) in [
+        (&Gpui::MD3E_MACOS, "macos", "gpui-md3e-macos"),
+        (&Gpui::MD3E_WINDOWS, "windows", "gpui-md3e-windows"),
+        (&Gpui::MD3E_LINUX, "linux", "gpui-md3e-linux"),
+    ] {
+        let cfg = TargetConfig {
+            name: format!("gpui_md3e_{platform}"),
+            platform: platform.into(),
+            ui: Some("gpui-md3e".into()),
+            channels: vec!["ipc".into()],
+            ..TargetConfig::default()
+        };
+        let problems = target.check(&compiled.app, &cfg);
+        assert!(problems.is_empty(), "{id}: {problems:?}");
+        let output = root.join("target/bern-test").join(id);
+        let context = BuildContext {
+            project_dir: config.dir.clone(),
+            workspace_dir: root.clone(),
+            output_dir: output.clone(),
+            target: cfg,
+            protocol_package: config.protocol_package.name.clone(),
+            protocol_path: config.protocol_package.dir.clone(),
+            protocol_module: compiled.protocol_module.clone(),
+            engine_package: config.engine_package.name.clone(),
+            engine_path: config.engine_package.dir.clone(),
+            engine_type: config.engine_type.clone(),
+            modules: Vec::new(),
+            framework: Framework::Path(root.join("crates")),
+            release: false,
+        };
+        let files = target.generate(&compiled.app, &context).unwrap();
+        let file = |name: &str| {
+            let found = files
+                .iter()
+                .find(|file| file.path == Path::new(name))
+                .unwrap_or_else(|| panic!("{id}: missing {name}"));
+            String::from_utf8(found.contents.clone()).unwrap()
+        };
+        let cargo = file("app/Cargo.toml");
+        assert!(
+            cargo.contains(&format!("features = [\"{platform}\", \"md3e\"]")),
+            "{id}: {cargo}"
+        );
+        assert!(cargo.contains("[patch.crates-io]"), "{id}: {cargo}");
+        assert!(cargo.contains("gpui-pre = { path = "), "{id}: {cargo}");
+
+        let build_json = file("build.json");
+        assert!(
+            build_json.contains(&format!(r#""target": "{id}""#)),
+            "{build_json}"
+        );
+        assert!(build_json.contains(r#""ui": "gpui-md3e""#), "{build_json}");
+
+        let plan = target.plan(&compiled.app, &context).unwrap();
+        let expected_target_dir = root
+            .join("target/bern-glue-gpui-md3e")
+            .display()
+            .to_string();
+        assert!(
+            plan.steps.iter().any(|step| matches!(
+                step,
+                bern_target_api::BuildStep::Run { program, args, .. }
+                    if program == "cargo" && args.iter().any(|arg| arg == &expected_target_dir)
+            )),
+            "{id}: expected isolated target dir `{expected_target_dir}` in plan"
+        );
+
+        let ejected = target
+            .eject(
+                &compiled.app,
+                &context,
+                &bern_target_api::EjectOptions {
+                    engine: bern_target_api::EjectEngine::Source,
+                    with_cli: false,
+                    release: false,
+                    staging_dir: root.join("target/bern-test/eject-staging").join(id),
+                },
+            )
+            .unwrap();
+        let ejected_cargo = ejected
+            .files
+            .iter()
+            .find(|f| f.path == Path::new("Cargo.toml"))
+            .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+            .unwrap();
+        assert!(
+            ejected_cargo.contains(&format!("features = [\"{platform}\", \"md3e\"]")),
+            "{id}: {ejected_cargo}"
+        );
+        assert!(
+            ejected_cargo.contains("[patch.crates-io]"),
+            "{id}: {ejected_cargo}"
+        );
+    }
+
+    // Plain `gpui` keeps its original feature set and target directory unchanged.
+    let plain_cfg = gpui_macos();
+    let plain_ctx = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: root.join("target/bern-test/gpui-plain-check"),
+        target: plain_cfg,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let plain_files = Gpui::MACOS.generate(&compiled.app, &plain_ctx).unwrap();
+    let plain_cargo = plain_files
+        .iter()
+        .find(|f| f.path == Path::new("app/Cargo.toml"))
+        .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+        .unwrap();
+    assert!(
+        plain_cargo.contains("features = [\"macos\"]"),
+        "{plain_cargo}"
+    );
+    assert!(!plain_cargo.contains("\"md3e\""), "{plain_cargo}");
+}
+
+#[test]
+fn gpui_md3e_reuses_gpui_native_views() {
+    let root = workspace();
+    let (config, compiled) = compile("native-controls");
+    let cfg = TargetConfig {
+        name: "gpui_md3e_macos".into(),
+        platform: "macos".into(),
+        ui: Some("gpui-md3e".into()),
+        channels: vec!["ipc".into()],
+        ..TargetConfig::default()
+    };
+    let problems = Gpui::MD3E_MACOS.check(&compiled.app, &cfg);
+    assert!(
+        !problems.iter().any(|d| d.is_error()),
+        "gpui-md3e should reuse `gpui` NativeView implementations: {problems:?}"
+    );
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: root.join("target/bern-test/gpui-md3e-native-views"),
+        target: cfg,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = Gpui::MD3E_MACOS.generate(&compiled.app, &context).unwrap();
+    let ui = files
+        .iter()
+        .find(|f| f.path == Path::new("app/src/ui.rs"))
+        .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+        .unwrap();
+    assert!(
+        ui.contains("mod native_"),
+        "expected generated GPUI NativeView module in ui.rs"
+    );
+    assert!(
+        ui.contains("::render(_props, _actions, _theme)"),
+        "expected NativeView render call in ui.rs"
+    );
+}

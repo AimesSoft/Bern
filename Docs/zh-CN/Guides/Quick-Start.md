@@ -6,7 +6,7 @@
 
 ## 前置准备
 
-- **Rust 1.99**（目录下有 `rust-toolchain.toml` 时，`rustup` 会自动安装）。
+- **Rust 1.100**（目录下有 `rust-toolchain.toml` 时，`rustup` 会自动安装）。
 - 你要构建的目标平台对应的原生工具链（Apple 平台需 Xcode、Windows 需 Visual Studio C++ 生成工具、Linux 需 GTK 4 + libadwaita 开发包、Android 需 Android Studio SDK/NDK + Gradle、Web 需 `wasm32-unknown-unknown`）。具体安装命令见[平台操作手册](../Platforms/macOS.md)。
 
 ## 1. 安装 `bern-cli`

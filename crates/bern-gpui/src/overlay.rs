@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports, unreachable_code))]
 //! What shows over the content: the panel of a popover button, the list of
 //! a menu button and modals.
 //!
@@ -65,6 +66,38 @@ fn clear_open_popover(target: &str) {
         map.remove(target);
         map.retain(|_, ancestors| !ancestors.iter().any(|a| a == target));
     });
+}
+
+#[cfg(feature = "md3e")]
+pub(crate) fn opener_bounds(target: &str) -> Option<Bounds<Pixels>> {
+    OPENERS.with(|openers| openers.borrow().get(target).copied())
+}
+
+#[cfg(feature = "md3e")]
+pub(crate) fn popover_stack_depth() -> usize {
+    POPOVER_STACK.with(|stack| stack.borrow().len())
+}
+
+#[cfg(feature = "md3e")]
+pub(crate) fn has_open_descendant_pub(target: &str) -> bool {
+    has_open_descendant(target)
+}
+
+#[cfg(feature = "md3e")]
+pub(crate) fn clear_open_popover_pub(target: &str) {
+    clear_open_popover(target);
+}
+
+#[cfg(feature = "md3e")]
+pub(crate) fn record_open_popover_pub(target: &str) {
+    record_open_popover(target, current_popover_ancestors());
+}
+
+#[cfg(feature = "md3e")]
+pub(crate) fn with_popover_scope<R>(target: &str, f: impl FnOnce() -> R) -> R {
+    POPOVER_STACK.with(|stack| stack.borrow_mut().push(target.to_string()));
+    let _guard = PopoverScopeGuard;
+    f()
 }
 
 /// Notes where the button of the popover or menu `target` is, for its
@@ -158,10 +191,21 @@ pub(crate) fn panel_placed(
     panel_with(c, target, content, None, None, placement)
 }
 
-const POPOVER_GAP: f32 = 6.0;
-const POPOVER_MARGIN: f32 = 8.0;
+pub(crate) const POPOVER_GAP: f32 = 6.0;
+pub(crate) const POPOVER_MARGIN: f32 = 8.0;
 const POPOVER_MIN_BELOW: f32 = 260.0;
-const POPOVER_MIN_MAX_HEIGHT: f32 = 120.0;
+pub(crate) const POPOVER_MIN_MAX_HEIGHT: f32 = 120.0;
+
+#[cfg(feature = "md3e")]
+pub(crate) fn compute_popover_placement(
+    placement: Option<&str>,
+    button_top: f32,
+    button_bottom: f32,
+    top_edge: f32,
+    bottom_edge: f32,
+) -> (bool, f32) {
+    popover_placement(placement, button_top, button_bottom, top_edge, bottom_edge)
+}
 
 /// Choose whether a popover/menu opens above its opener and how tall it may
 /// grow on that side without being pushed back onto the opener button.
@@ -193,125 +237,133 @@ fn panel_with(
     style: Option<&'static Style>,
     placement: Option<&'static str>,
 ) -> impl IntoElement {
-    let close = target.to_string();
-    // Just above or below its button: from the button's trailing edge when the
-    // button is in the window's trailing half, else from its leading edge,
-    // so the panel stays by it instead of being pushed back from the
-    // window's edge.
-    let window_width = c.win().width.get();
-    let window_height = c.win().height.get();
-    let inset = c.win().inset.get();
-    let top_edge = inset + c.win().title_bar.get();
-    let bottom_edge = top_edge + window_height;
-    let place = OPENERS.with(|openers| openers.borrow().get(target).copied());
-    let (placed, max_height) = match place {
-        Some(button) => {
-            let gap = gpui::px(POPOVER_GAP);
-            let (above, avail) = popover_placement(
-                placement,
-                f32::from(button.top()),
-                f32::from(button.bottom()),
-                top_edge,
-                bottom_edge,
-            );
-            let middle = inset + window_width / 2.0;
-            let trailing = f32::from(button.center().x) > middle;
-            let x = if trailing {
-                button.right()
-            } else {
-                button.left()
-            };
-            let (anchor, y) = if above {
+    #[cfg(feature = "md3e")]
+    {
+        crate::md3e::overlay::panel_with(c, target, content, dismiss, style, placement)
+    }
+
+    #[cfg(not(feature = "md3e"))]
+    {
+        let close = target.to_string();
+        // Just above or below its button: from the button's trailing edge when the
+        // button is in the window's trailing half, else from its leading edge,
+        // so the panel stays by it instead of being pushed back from the
+        // window's edge.
+        let window_width = c.win().width.get();
+        let window_height = c.win().height.get();
+        let inset = c.win().inset.get();
+        let top_edge = inset + c.win().title_bar.get();
+        let bottom_edge = top_edge + window_height;
+        let place = OPENERS.with(|openers| openers.borrow().get(target).copied());
+        let (placed, max_height) = match place {
+            Some(button) => {
+                let gap = gpui::px(POPOVER_GAP);
+                let (above, avail) = popover_placement(
+                    placement,
+                    f32::from(button.top()),
+                    f32::from(button.bottom()),
+                    top_edge,
+                    bottom_edge,
+                );
+                let middle = inset + window_width / 2.0;
+                let trailing = f32::from(button.center().x) > middle;
+                let x = if trailing {
+                    button.right()
+                } else {
+                    button.left()
+                };
+                let (anchor, y) = if above {
+                    (
+                        if trailing {
+                            Anchor::BottomRight
+                        } else {
+                            Anchor::BottomLeft
+                        },
+                        button.top() - gap,
+                    )
+                } else {
+                    (
+                        if trailing {
+                            Anchor::TopRight
+                        } else {
+                            Anchor::TopLeft
+                        },
+                        button.bottom() + gap,
+                    )
+                };
                 (
-                    if trailing {
-                        Anchor::BottomRight
-                    } else {
-                        Anchor::BottomLeft
-                    },
-                    button.top() - gap,
+                    anchored()
+                        .position_mode(AnchoredPositionMode::Window)
+                        .anchor(anchor)
+                        .position(point(x, y)),
+                    avail,
                 )
-            } else {
+            }
+            None => {
+                let above = placement == Some("above");
+                let fallback_max = (window_height - POPOVER_GAP - POPOVER_MARGIN * 2.0)
+                    .max(POPOVER_MIN_MAX_HEIGHT);
                 (
-                    if trailing {
-                        Anchor::TopRight
-                    } else {
-                        Anchor::TopLeft
-                    },
-                    button.bottom() + gap,
+                    anchored()
+                        .anchor(if above {
+                            Anchor::BottomLeft
+                        } else {
+                            Anchor::TopLeft
+                        })
+                        .offset(point(
+                            px(0.0),
+                            px(if above { -POPOVER_GAP } else { POPOVER_GAP }),
+                        )),
+                    fallback_max,
                 )
-            };
-            (
-                anchored()
-                    .position_mode(AnchoredPositionMode::Window)
-                    .anchor(anchor)
-                    .position(point(x, y)),
-                avail,
-            )
-        }
-        None => {
-            let above = placement == Some("above");
-            let fallback_max =
-                (window_height - POPOVER_GAP - POPOVER_MARGIN * 2.0).max(POPOVER_MIN_MAX_HEIGHT);
-            (
-                anchored()
-                    .anchor(if above {
-                        Anchor::BottomLeft
-                    } else {
-                        Anchor::TopLeft
-                    })
-                    .offset(point(
-                        px(0.0),
-                        px(if above { -POPOVER_GAP } else { POPOVER_GAP }),
-                    )),
-                fallback_max,
-            )
-        }
-    };
-    let panel_ir =
-        bern_surface::controls::popover_panel(bern_surface::controls::PopoverPanelSpec {
-            background: style.and_then(|s| s.background).map(|bg| {
-                let r = color(c, bg);
-                bern_surface::ColorValue::Rgba(bern_surface::Rgba8::new(
-                    (r.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (r.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (r.b.clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (r.a.clamp(0.0, 1.0) * 255.0).round() as u8,
-                ))
-            }),
-            foreground: style.and_then(|s| s.foreground).map(|fg| {
-                let r = color(c, fg);
-                bern_surface::ColorValue::Rgba(bern_surface::Rgba8::new(
-                    (r.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (r.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (r.b.clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (r.a.clamp(0.0, 1.0) * 255.0).round() as u8,
-                ))
-            }),
-        });
-    let depth = POPOVER_STACK.with(|stack| stack.borrow().len());
-    let panel_box = crate::surface::as_box(&panel_ir)
-        .map(|b| crate::surface::apply_box(c, div(), b))
-        .unwrap_or_else(div)
-        .id(gpui::ElementId::Name(format!("{target}.panel").into()))
-        .occlude()
-        .max_h(px(max_height))
-        .on_mouse_down_out(move |_, _, cx| {
-            if has_open_descendant(&close) {
-                return;
             }
-            clear_open_popover(&close);
-            match &dismiss {
-                Some(dismiss) => dismiss(cx),
-                None => set_open(&close, false),
-            }
-        })
-        .child(content);
-    deferred(
-        placed
-            .snap_to_window_with_margin(px(POPOVER_MARGIN))
-            .child(panel_box),
-    )
-    .with_priority(1 + depth)
+        };
+        let panel_ir =
+            bern_surface::controls::popover_panel(bern_surface::controls::PopoverPanelSpec {
+                background: style.and_then(|s| s.background).map(|bg| {
+                    let r = color(c, bg);
+                    bern_surface::ColorValue::Rgba(bern_surface::Rgba8::new(
+                        (r.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (r.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (r.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (r.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    ))
+                }),
+                foreground: style.and_then(|s| s.foreground).map(|fg| {
+                    let r = color(c, fg);
+                    bern_surface::ColorValue::Rgba(bern_surface::Rgba8::new(
+                        (r.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (r.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (r.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (r.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    ))
+                }),
+            });
+        let depth = POPOVER_STACK.with(|stack| stack.borrow().len());
+        let panel_box = crate::surface::as_box(&panel_ir)
+            .map(|b| crate::surface::apply_box(c, div(), b))
+            .unwrap_or_else(div)
+            .id(gpui::ElementId::Name(format!("{target}.panel").into()))
+            .occlude()
+            .max_h(px(max_height))
+            .on_mouse_down_out(move |_, _, cx| {
+                if has_open_descendant(&close) {
+                    return;
+                }
+                clear_open_popover(&close);
+                match &dismiss {
+                    Some(dismiss) => dismiss(cx),
+                    None => set_open(&close, false),
+                }
+            })
+            .child(content);
+        deferred(
+            placed
+                .snap_to_window_with_margin(px(POPOVER_MARGIN))
+                .child(panel_box),
+        )
+        .with_priority(1 + depth)
+    }
 }
 
 /// The button a popover or menu opens from: a label, an icon or both.
@@ -423,6 +475,9 @@ pub fn popover_button(
     props: PopoverProps,
     content: impl FnOnce() -> Vec<El>,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::overlay::popover_button(c, id, label, icon, props, content);
+
     let target = c.key(id);
     // Open while its draft or the engine says so, else while it was opened
     // here.
@@ -560,6 +615,9 @@ pub(crate) fn menu_button(
     height: Option<f32>,
     items: Vec<Entry>,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::overlay::menu_button(c, id, label, shape, height, items);
+
     let target = c.key(id);
     let open = is_open(&target);
     let enabled = c.enabled();
@@ -642,6 +700,9 @@ pub struct ModalProps {
 /// `Modal`: its content on a card over a scrim that covers the window,
 /// blocking what is under it.
 pub fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::overlay::modal(c, props, content);
+
     let compact = crate::value::truthy(&c.window("compact"));
     let cover = props.cover_compact && compact;
     if let Some(dismiss) = &props.dismiss {
@@ -719,6 +780,9 @@ pub fn split_button(
     props: SplitProps,
     content: impl FnOnce() -> Vec<El>,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::overlay::split_button(c, id, label, model, props, content);
+
     let toggle = crate::controls::switch(
         c,
         id,

@@ -149,3 +149,81 @@ fn every_generated_crate_optimizes_its_releases_across_crates() {
         ]
     );
 }
+
+#[test]
+fn gpui_md3e_generated_crates_optimize_releases() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let config = bern_compiler::config::load(&root.join("examples/gallery/Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let targets: Vec<(&str, &str, Box<dyn Target>)> = vec![
+        (
+            "gpui_md3e_macos",
+            "macos",
+            Box::new(bern_backend_gpui::Gpui::MD3E_MACOS),
+        ),
+        (
+            "gpui_md3e_windows",
+            "windows",
+            Box::new(bern_backend_gpui::Gpui::MD3E_WINDOWS),
+        ),
+        (
+            "gpui_md3e_linux",
+            "linux",
+            Box::new(bern_backend_gpui::Gpui::MD3E_LINUX),
+        ),
+    ];
+    for (name, base, target) in targets {
+        let mut target_config = config
+            .targets
+            .iter()
+            .find(|t| t.name == base)
+            .unwrap()
+            .clone();
+        target_config.name = name.into();
+        target_config.ui = Some("gpui-md3e".into());
+        let context = BuildContext {
+            project_dir: config.dir.clone(),
+            workspace_dir: root.clone(),
+            output_dir: root.join("target/bern-test/release-profile").join(name),
+            target: target_config,
+            protocol_package: config.protocol_package.name.clone(),
+            protocol_path: config.protocol_package.dir.clone(),
+            protocol_module: compiled.protocol_module.clone(),
+            engine_package: config.engine_package.name.clone(),
+            engine_path: config.engine_package.dir.clone(),
+            engine_type: config.engine_type.clone(),
+            modules: Vec::new(),
+            framework: Framework::Path(root.join("crates")),
+            release: true,
+        };
+        let is_windows = base == "windows";
+        let mut saw_app = false;
+        for file in target.generate(&compiled.app, &context).unwrap() {
+            if !file.path.ends_with("Cargo.toml") {
+                continue;
+            }
+            let raw = std::str::from_utf8(&file.contents).unwrap();
+            let manifest: toml::Table = toml::from_str(raw).unwrap();
+            let release = &manifest["profile"]["release"];
+            assert_eq!(release["lto"].as_bool(), Some(true), "{name}");
+            assert_eq!(release["codegen-units"].as_integer(), Some(1), "{name}");
+            if file.path == Path::new("app/Cargo.toml") {
+                saw_app = true;
+                let features = manifest["dependencies"]["bern-gpui"]["features"]
+                    .as_array()
+                    .unwrap();
+                assert!(features.iter().any(|f| f.as_str() == Some(base)), "{raw}");
+                assert!(features.iter().any(|f| f.as_str() == Some("md3e")), "{raw}");
+            }
+            if is_windows {
+                assert_eq!(release["strip"].as_str(), Some("none"), "{name}");
+            } else {
+                assert_eq!(release["strip"].as_bool(), Some(true), "{name}");
+            }
+        }
+        assert!(saw_app, "{name}: missing app/Cargo.toml");
+    }
+}

@@ -32,6 +32,8 @@ mod login_item;
 mod look;
 mod markdown;
 mod marquee;
+#[cfg(feature = "md3e")]
+pub(crate) mod md3e;
 mod media;
 mod media_executor;
 mod menus;

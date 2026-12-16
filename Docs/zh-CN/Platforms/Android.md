@@ -6,7 +6,7 @@ Bern 将 Android 目标（`platform = "android"`）编译为原生的 **Jetpack 
 
 ## 环境准备
 
-- **Rust 1.99+**（`rustup update`）。
+- **Rust 1.100+**（`rustup update`）。
 - **Android Studio** 及 **Android SDK**、**Android NDK**（通过 SDK Manager → SDK Tools 安装）。若安装在非默认路径，请设置 `ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）。
 - **Gradle 9.4 或更新版本**位于 `PATH` 中（也可通过 `BERN_GRADLE` 指定路径，通过 `BERN_JAVA_HOME` 指定 JDK）。
 - 安装与目标 ABI 匹配的 Rust 编译目标：

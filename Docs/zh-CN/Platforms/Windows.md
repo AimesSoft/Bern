@@ -9,7 +9,7 @@ Bern 将 Windows 目标（`platform = "windows"`）编译为原生的 **C++/WinR
 ## 环境准备
 
 - **Windows 10/11 宿主机**（x64 或 arm64）。
-- **Rust 1.99+** 且使用 MSVC 工具链（`rustup default stable-msvc`）。
+- **Rust 1.100+** 且使用 MSVC 工具链（`rustup default stable-msvc`）。
 - **Visual Studio 2022 或更新版本**，勾选 **“使用 C++ 的桌面开发”** 工作负载（仅安装 Visual Studio Build Tools 即可）。
 - **Windows 11 SDK**（包含 `cppwinrt.exe`），可在 Visual Studio Installer 中勾选安装。
 

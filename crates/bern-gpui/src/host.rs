@@ -701,12 +701,18 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
     let (sender, mut events) = unbounded();
     let _ = EVENTS.set(Mutex::new(sender));
     let start = RefCell::new(Some(start));
-    let app = gpui::Application::with_platform(platform())
-        .with_assets(crate::icons::Assets(def.icons))
-        .with_http_client(std::sync::Arc::new(crate::pictures::Patient));
+    let app = gpui::Application::with_platform(platform());
+    #[cfg(not(feature = "md3e"))]
+    let app = app.with_assets(crate::icons::Assets(def.icons));
+    #[cfg(feature = "md3e")]
+    let app = app.with_assets(crate::md3e::CompositeAssets::new(def.icons));
+    let app = app.with_http_client(std::sync::Arc::new(crate::pictures::Patient));
     app.on_open_urls(|urls| send(Event::OpenUrls(urls)));
     app.run(move |cx: &mut App| {
+        #[cfg(not(feature = "md3e"))]
         gpui_base::init(cx);
+        #[cfg(feature = "md3e")]
+        crate::md3e::init(def.brand_seed, cx);
         install_menus(def, cx);
         crate::native::show_icon(def.app_icon);
         // Buttons' shortcuts, wherever the keyboard is.

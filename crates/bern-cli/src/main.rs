@@ -238,6 +238,9 @@ fn registry() -> Registry {
     registry.register(Box::new(bern_backend_gpui::Gpui::MACOS));
     registry.register(Box::new(bern_backend_gpui::Gpui::WINDOWS));
     registry.register(Box::new(bern_backend_gpui::Gpui::LINUX));
+    registry.register(Box::new(bern_backend_gpui::Gpui::MD3E_MACOS));
+    registry.register(Box::new(bern_backend_gpui::Gpui::MD3E_WINDOWS));
+    registry.register(Box::new(bern_backend_gpui::Gpui::MD3E_LINUX));
     registry.register(Box::new(bern_backend_winui3::WinUi3Windows));
     registry.register(Box::new(bern_backend_compose::ComposeAndroid));
     registry.register(Box::new(bern_backend_compose::ComposeWearos));
@@ -1616,6 +1619,7 @@ mod module_option_tests {
         for (name, ui) in [
             ("macos", "swiftui"),
             ("macos", "gpui"),
+            ("macos", "gpui-md3e"),
             ("windows", "winui3"),
             ("linux", "gtk"),
             ("android", "compose"),
@@ -1628,7 +1632,7 @@ mod module_option_tests {
                 .find(|t| t.name == name)
                 .unwrap()
                 .clone();
-            if ui == "gpui" {
+            if matches!(ui, "gpui" | "gpui-md3e") {
                 target.ui = Some(ui.into());
             }
             if ui == "web-ui" {
@@ -1728,6 +1732,23 @@ mod module_option_tests {
             name: "gpui_macos".into(),
             platform: "macos".into(),
             ui: Some("gpui".into()),
+            web_mode: None,
+            web_extension: None,
+            webview: None,
+            javascript: false,
+            android: None,
+            abis: Vec::new(),
+            channels: Vec::new(),
+            frontends: Vec::new(),
+            web_ui: None,
+            page_only: false,
+            separate_packages: false,
+            installer: None,
+        });
+        target_configs.push(bern_target_api::TargetConfig {
+            name: "gpui_md3e_macos".into(),
+            platform: "macos".into(),
+            ui: Some("gpui-md3e".into()),
             web_mode: None,
             web_extension: None,
             webview: None,
@@ -1864,6 +1885,17 @@ mod module_option_tests {
             gpui_toml.contains("vendor/bern/bern-gpui/vendor/gpui-pre"),
             "{gpui_toml}"
         );
+        assert!(!gpui_toml.contains("\"md3e\""), "{gpui_toml}");
+
+        assert!(scratch.join("gpui_md3e_macos/Cargo.toml").is_file());
+        assert!(scratch.join("gpui_md3e_macos/src/ui/mod.rs").is_file());
+        let gpui_md3e_toml =
+            std::fs::read_to_string(scratch.join("gpui_md3e_macos/Cargo.toml")).unwrap();
+        assert!(
+            gpui_md3e_toml.contains("vendor/bern/bern-gpui/vendor/gpui-pre"),
+            "{gpui_md3e_toml}"
+        );
+        assert!(gpui_md3e_toml.contains("\"md3e\""), "{gpui_md3e_toml}");
 
         assert!(scratch.join("web_app/index.html").is_file());
         assert!(scratch.join("web_app/src/app.js").is_file());

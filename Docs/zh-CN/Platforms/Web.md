@@ -11,7 +11,7 @@ Web 目标可在 macOS、Linux 或 Windows 上构建。
 
 ## 环境准备
 
-- **Rust 1.99+**（`rustup update`）。
+- **Rust 1.100+**（`rustup update`）。
 - 安装 WebAssembly Rust 编译目标：
 
 ```bash

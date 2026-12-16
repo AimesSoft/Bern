@@ -45,7 +45,7 @@
 - [Windows](Platforms/Windows.md) — C++/WinRT 双前端（WinUI 3 + XAML Islands）、`.msi` / Direct2D 安装包与 `.zip`
 - [Linux](Platforms/Linux.md) — GTK 4 + libadwaita、StatusNotifierItem、`.deb` 与 `.tar.gz`
 - [Android 与 Wear OS](Platforms/Android.md) — Jetpack Compose Material 3 与 Wear Compose、SAF、`.apk` 与 `.aab`
-- [GPUI](Platforms/GPUI.md) — 可选的跨桌面统一 GPU 渲染后端（`ui = "gpui"`）
+- [GPUI](Platforms/GPUI.md) — 可选的跨桌面统一 GPU 渲染后端（`ui = "gpui"` 与 Material 3 Expressive `ui = "gpui-md3e"`）
 - [Web](Platforms/Web.md) — 纯前端 WASM 应用（`web_mode = "app"`）、原生引擎 WebUI（`web_mode = "ui"`）与内嵌 `web_ui`
 
 ## 专题扩展

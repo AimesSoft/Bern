@@ -30,7 +30,7 @@ A typed protocol and command architecture keeps business logic in plain Rust, ca
 <a href="#eject-to-standalone-native-projects-no-lock-in-and-rust-ffi-starter"><img alt="No lock-in: bern eject" src="https://img.shields.io/badge/lock--in-none%20%C2%B7%20bern%20eject-10B981?style=flat-square"></a>
 <img alt="Memory about 40 MB" src="https://img.shields.io/badge/memory-about%2040%20MB-0EA5E9?style=flat-square">
 <img alt="Skills + CLI" src="https://img.shields.io/badge/AI-Skills%20%2B%20CLI-8B5CF6?style=flat-square">
-<img alt="Rust 1.99" src="https://img.shields.io/badge/Rust-1.99-B7410E?style=flat-square&logo=rust&logoColor=white">
+<img alt="Rust 1.100" src="https://img.shields.io/badge/Rust-1.100-B7410E?style=flat-square&logo=rust&logoColor=white">
 <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square"></a>
 <img alt="Status: early preview" src="https://img.shields.io/badge/status-early%20preview-F59E0B?style=flat-square">
 </p>
@@ -102,7 +102,7 @@ A typed protocol and command architecture keeps business logic in plain Rust, ca
 
 </details>
 
-<p align="center"><sub>One Rust codebase across desktop, mobile, tablet, TV, watch and Web. On system targets Bern draws no pixels of its own;<br>when you want unified GPU rendering, switch to <code>ui = "gpui"</code> without rewriting your app.</sub></p>
+<p align="center"><sub>One Rust codebase across desktop, mobile, tablet, TV, watch and Web. On system targets Bern draws no pixels of its own;<br>when you want unified GPU rendering, switch to <code>ui = "gpui"</code> or Material 3 Expressive <code>ui = "gpui-md3e"</code> without rewriting your app.</sub></p>
 
 ## Why Bern
 
@@ -482,7 +482,7 @@ Omitting the UI technology picks the platform default; an unavailable default fa
 
 ### Using Bern as a GPUI UI framework
 
-GPUI gives Rust apps fast GPU rendering, but ships without a standard control library. Setting `ui = "gpui"` on macOS, Windows or Linux lets you use Bern directly as a declarative UI framework on top of GPUI: your `ui!` declarations get full desktop controls, semantic light/dark theming, spring motion, compile-time i18n and feature checks, and Skills + CLI out of the box. When a view needs bespoke GPU rendering, embed native GPUI code beside the declaration with `NativeView(gpui: "...")`—and switch back to native system controls or expand to iOS, Android, watchOS, Wear OS and the Web without rewriting your app logic.
+GPUI gives Rust apps fast GPU rendering, but ships without a standard control library. Setting `ui = "gpui"` (Bern's `bern-surface` visual system) or `ui = "gpui-md3e"` (**Material 3 Expressive** powered by `gpui-kit-material`, with Material HCT dynamic color and `WindowSet(palette:)` runtime overrides) on macOS, Windows or Linux lets you use Bern directly as a declarative UI framework on top of GPUI: your `ui!` declarations get full desktop controls, semantic light/dark theming, spring motion, native system integration, media/WebPage hosts, compile-time i18n and feature checks, and Skills + CLI out of the box. When a view needs bespoke GPU rendering, both variants reuse the same `NativeView(gpui: "...")` beside the declaration—and you can switch back to native system controls or expand to iOS, Android, watchOS, Wear OS and the Web without rewriting your app logic.
 
 ### Windows and iOS each have two front ends
 
@@ -585,7 +585,7 @@ For the same window showing one line of text, package size, launch time and memo
 
 ## Quick start
 
-You need Rust 1.99 (`rustup` installs it from `rust-toolchain.toml`) plus the toolchain of the target you build. First install the build tool `bern`:
+You need Rust 1.100 (`rustup` installs it from `rust-toolchain.toml`) plus the toolchain of the target you build. First install the build tool `bern`:
 
 ```sh
 cargo binstall bern-cli
@@ -611,7 +611,7 @@ The new app is a window with a counter, with one crate each for the protocol, th
 $ bern doctor
 bern 0.2.2 on macOS (aarch64)
 
-[✓] Rust: rustc 1.99.0, cargo 1.99.0
+[✓] Rust: rustc 1.100.1, cargo 1.100.1
 [✓] macOS · SwiftUI: macOS SDK 26.5, Swift 6.3.2
 [✓] iOS · SwiftUI: iOS simulator SDK 26.5, the aarch64-apple-ios-sim target
 [-] Windows · WinUI 3: builds on Windows

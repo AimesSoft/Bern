@@ -30,7 +30,7 @@
 <a href="#独立ネイティブプロジェクト書き出しロックインなしrust-ffi-雛形"><img alt="ロックインなし：bern eject" src="https://img.shields.io/badge/%E3%83%AD%E3%83%83%E3%82%AF%E3%82%A4%E3%83%B3-%E3%81%AA%E3%81%97%20%C2%B7%20bern%20eject-10B981?style=flat-square"></a>
 <img alt="メモリ約 40 MB" src="https://img.shields.io/badge/%E3%83%A1%E3%83%A2%E3%83%AA-%E7%B4%84%2040%20MB-0EA5E9?style=flat-square">
 <img alt="Skills + CLI" src="https://img.shields.io/badge/AI-Skills%20%2B%20CLI-8B5CF6?style=flat-square">
-<img alt="Rust 1.99" src="https://img.shields.io/badge/Rust-1.99-B7410E?style=flat-square&logo=rust&logoColor=white">
+<img alt="Rust 1.100" src="https://img.shields.io/badge/Rust-1.100-B7410E?style=flat-square&logo=rust&logoColor=white">
 <a href="LICENSE"><img alt="ライセンス：MIT" src="https://img.shields.io/badge/%E3%83%A9%E3%82%A4%E3%82%BB%E3%83%B3%E3%82%B9-MIT-22C55E?style=flat-square"></a>
 <img alt="状態：早期プレビュー" src="https://img.shields.io/badge/%E7%8A%B6%E6%85%8B-%E6%97%A9%E6%9C%9F%E3%83%97%E3%83%AC%E3%83%93%E3%83%A5%E3%83%BC-F59E0B?style=flat-square">
 </p>
@@ -102,7 +102,7 @@
 
 </details>
 
-<p align="center"><sub>ひとつの Rust コードベースでデスクトップ・モバイル・タブレット・テレビ・ウォッチ・Web へ。システム目標では自前のピクセルを一切描かず、<br>統一された GPU 描画が必要なときは <code>ui = "gpui"</code> で GPUI の宣言的 UI フレームワークとしてそのまま使えます。</sub></p>
+<p align="center"><sub>ひとつの Rust コードベースでデスクトップ・モバイル・タブレット・テレビ・ウォッチ・Web へ。システム目標では自前のピクセルを一切描かず、<br>統一された GPU 描画が必要なときは <code>ui = "gpui"</code> または Material 3 Expressive の <code>ui = "gpui-md3e"</code> で GPUI の宣言的 UI フレームワークとしてそのまま使えます。</sub></p>
 
 ## Bern の特長
 
@@ -480,7 +480,7 @@ UI 技術を省略するとプラットフォームの既定が選ばれます�
 
 ### Bern を GPUI の UI フレームワークとして使う
 
-GPUI は高速な GPU 描画をもたらしますが、標準のコントロールライブラリは付属しません。macOS・Windows・Linux で `ui = "gpui"` を指定すると、Bern をそのまま GPUI 上の宣言的 UI フレームワークとして使えます。ひとつの `ui!` 宣言にデスクトップ標準コントロール、ライト／ダークのセマンティックテーマ、ばねモーション、コンパイル時チェック、Skills + CLI がすべて揃います。独自の GPU 描画が必要な箇所は `NativeView(gpui: "...")` でネイティブ GPUI コードを隣接配置でき、ロジックを書き換えずにシステムネイティブ UI やモバイル・ウォッチ・Web へ広げることもできます。
+GPUI は高速な GPU 描画をもたらしますが、標準のコントロールライブラリは付属しません。macOS・Windows・Linux で `ui = "gpui"`（Bern 独自の `bern-surface` ビジュアル）または `ui = "gpui-md3e"`（`gpui-kit-material` による **Material 3 Expressive** デスクトップバックエンド、Material HCT 動的カラーと `WindowSet(palette:)` 上書き対応）を指定すると、Bern をそのまま GPUI 上の宣言的 UI フレームワークとして使えます。ひとつの `ui!` 宣言にデスクトップ標準コントロール、ライト／ダークのセマンティックテーマ、ばねモーション、ネイティブシステム統合、メディア／`WebPage` ホスト、コンパイル時チェック、Skills + CLI がすべて揃います。独自の GPU 描画が必要な箇所は両バリアントとも `NativeView(gpui: "...")` をそのまま共用でき、ロジックを書き換えずにシステムネイティブ UI やモバイル・ウォッチ・Web へ広げることもできます。
 
 ### Windows と iOS にはフロントエンドが 2 つある
 
@@ -583,7 +583,7 @@ UI 層とロジック層がどの言語で、どう実行されるかが、実�
 
 ## クイックスタート
 
-Rust 1.99（`rustup` が `rust-toolchain.toml` に従って自動でインストール）と、ビルドするターゲットのツールチェーンが必要です。まずビルドツール `bern` をインストールします。
+Rust 1.100（`rustup` が `rust-toolchain.toml` に従って自動でインストール）と、ビルドするターゲットのツールチェーンが必要です。まずビルドツール `bern` をインストールします。
 
 ```sh
 cargo binstall bern-cli
@@ -609,7 +609,7 @@ bern run
 $ bern doctor
 bern 0.2.2 on macOS (aarch64)
 
-[✓] Rust: rustc 1.99.0, cargo 1.99.0
+[✓] Rust: rustc 1.100.1, cargo 1.100.1
 [✓] macOS · SwiftUI: macOS SDK 26.5, Swift 6.3.2
 [✓] iOS · SwiftUI: iOS simulator SDK 26.5, the aarch64-apple-ios-sim target
 [-] Windows · WinUI 3: builds on Windows

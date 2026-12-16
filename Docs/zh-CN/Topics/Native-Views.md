@@ -6,7 +6,7 @@
 
 与运行时桥接逃生舱不同，`NativeView` 将所有业务语义、多语言文案、CLI 功能入口与回退行为收口在 Rust 声明处：
 
-- **紧邻文件放置**：各后端文件路径（`swiftui`、`winui3`、`compose`、`gtk`、`gpui`、`web`）相对声明所在的 `.rs` 文件解析。目录扫描（`sources = "pkg/src"`）会自动忽略 `*.gtk.rs`、`*.gpui.rs` 和 `*.native.rs`。
+- **紧邻文件放置**：各后端文件路径（`swiftui`、`winui3`、`compose`、`gtk`、`gpui`、`web`）相对声明所在的 `.rs` 文件解析，其中 `gpui` 同时服务于 `ui = "gpui"` 与 `ui = "gpui-md3e"`。目录扫描（`sources = "pkg/src"`）会自动忽略 `*.gtk.rs`、`*.gpui.rs` 和 `*.native.rs`。
 - **不暴露运行时内部**：各后端为每个视图生成窄且强类型的 `Props`、`Actions` 和 `Theme` 结构体，不将 `BernRuntime` 内部实现暴露给原生代码。
 - **强制规范化 CLI 入口**：每个 `NativeView` 必须至少声明一个 `NativeAction`、`NativeNumber`、`NativeBool` 或 `NativeInput` 子节点。六个后端都会自动以 `<component>.<view>.<entry>` 将它们注册到控件表，`ui inspect`、`ui activate`、`ui set-number`、`ui set-bool`、`ui edit` 与 `ui submit` 无需穿透原生视图树即可直接工作。
 - **默认左右铺满**：未显式传入 `width:` 属性时，`NativeView` 在全部六个后端默认占满容器可用宽度，确保原生面板在 `Column` 布局中对齐整齐；需要固定宽度时传入 `width:` 即可。
@@ -63,7 +63,7 @@ NativeView(
 | WinUI 3 / Islands | `.cpp` / `.inl` | `inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const& theme)`，位于 `namespace native_<sym>`（`snake_case` 字段） | 响应式 getter `std::function<T()>`，在 `Reactive::Run(...)` 内读取 | 在 `app_ui.inl` 中 `#include "<abs_path>"`（同时编入 `BERN_WINUI=1` 与 `BERN_WINUI=0`） |
 | Compose | `.kt` | `@Composable fun NativeContent(props: Props, actions: Actions, theme: Theme)`，位于 `<pkg>.native_<sym>`（`camelCase` 字段） | 每次重组传入不可变 `data class` 直接值 | 发射到 `<pkg>/native_<sym>/NativeContent.kt` 并加入 Gradle `Mirror` 保留列表 |
 | GTK 4 | `.gtk.rs` | `pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widget>`，位于 `mod native_<sym>`（`snake_case` 字段） | 响应式 getter `Rc<dyn Fn() -> T>`，在 `bern_gtk::reactive::effect(...)` 内读取 | 在生成的 `app/src/ui.rs` 中以 `#[path = "<abs_path>"] mod impl_;` 挂接 |
-| GPUI | `.gpui.rs` | `pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement`，位于 `mod native_<sym>`（`snake_case` 字段） | 每帧即时渲染快照值 | 在生成的 `app/src/ui.rs` 中以 `#[path = "<abs_path>"] mod impl_;` 挂接 |
+| GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`） | `.gpui.rs` | `pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement`，位于 `mod native_<sym>`（`snake_case` 字段） | 每帧即时渲染快照值 | 在生成的 `app/src/ui.rs` 中以 `#[path = "<abs_path>"] mod impl_;` 挂接（`ui = "gpui-md3e"` 直接复用 `gpui: "<file>.gpui.rs"`） |
 | Web | `.js` | `export function mount({ host, props, actions, theme, effect, onCleanup })`（`camelCase` 字段） | 响应式 getter `() => val`，在传入的 `effect(...)` 内读取，在 `onCleanup(...)` 释放 | 发射为独立 ES 模块 `native/<sym>.js`，由 `app.js` 静态导入并随 `bern package` 打包 |
 
 ### 标量与草稿类型映射
@@ -82,6 +82,7 @@ NativeView(
 - **Windows（`winui3`）**：`app_ui.inl` 会在 `bern::winui`（`BERN_WINUI == 1`）和 `bern::islands`（`BERN_WINUI == 0`）中各编译一次。请使用共享的 `xaml::` / `controls::` / `media::` 别名，并用 `#if BERN_WINUI` 隔离仅 WinUI 3 存在的控件（如 `controls::NumberBox`）。`Reactive::Run([=]() mutable { ... })` 中请按值捕获 WinRT 对象句柄。
 - **Android（`compose`）**：可直接写 Material 3 Compose 组件，也可用 `androidx.compose.ui.viewinterop.AndroidView` 嵌入传统 Android `View`。`*.compose.kt` 中无需写 `package` 行，生成器会自动将你的 `import` 提升到独立子包声明下方。
 - **Linux（`gtk`）**：`bern-gtk` 已重导出 `gtk`、`adw`、`gio` 与 `glib`。在 `bern_gtk::reactive::effect(...)` 中读取 `props` 并刷新控件，并用同步标记避免信号回调重入。
+- **桌面 GPU（`gpui` / `gpui-md3e`）**：使用 `ui = "gpui-md3e"` 的目标直接复用 `gpui: "<file>.gpui.rs"` 文件与相同的 `render(props, actions, theme)` 入口签名，并通过 `Theme` 获取当前生效的 Material 3 Expressive 语义色。
 - **Web（`web`）**：请使用传入 `mount(...)` 的 `effect` 与 `onCleanup`，不要在原生模块中重新导入无版本号的 `./bern.js`。浏览器原生 HTTPS ESM 导入无需打包器即可直接使用。
 
 ## 实测验证（`examples/native-controls`）

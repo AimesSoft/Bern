@@ -49,7 +49,7 @@ The native build system invokes `cargo` automatically when building in the IDE:
 - **Apple (`.xcodeproj`)**: a **Build Rust Engine** Run Script phase runs `scripts/build-rust.sh` for Xcode's active SDK, architecture(s), and Debug/Release configuration.
 - **Android / Wear OS (Gradle)**: `app/build.gradle.kts` registers `buildRustEngineDebug` / `buildRustEngineRelease` before `merge*JniLibFolders`, using Android Studio's configured NDK.
 - **Windows (Visual Studio `.sln` + `.vcxproj`)**: MSBuild runs `scripts\build-rust.cmd` before linking, matching the active `x64`/`ARM64` platform and `Debug`/`Release` configuration.
-- **Linux (GTK 4) & Desktop (GPUI)**: the ejected folder itself is a standalone Cargo workspace (`cargo run`).
+- **Linux (GTK 4) & Desktop (GPUI / GPUI MD3E)**: the ejected folder itself is a standalone Cargo workspace (`cargo run`).
 - **Web (DOM + WASM)**: `scripts/build-wasm.sh` and `scripts/build-wasm.cmd` compile `rust/page` to `app.wasm`.
 
 Because `--engine source` does not invoke target platform compilers during ejection, any host OS can eject projects for every platform (for example, ejecting Windows, Linux, Android, Apple, and Web projects on macOS).
@@ -58,7 +58,7 @@ Because `--engine source` does not invoke target platform compilers during eject
 
 For non-Rust front ends (Apple SwiftUI, Android / Wear OS Compose, Windows WinUI 3 / Islands, Web), `--engine prebuilt` compiles the Rust engine during ejection, embeds only the resulting native binary, and discards all temporary Rust staging files. The ejected project opens and builds in Xcode, Android Studio, Visual Studio, or a browser with **no Rust toolchain installed**.
 
-Targets whose UI front end is itself written in Rust (`gtk + linux` and `gpui + *`) require Cargo regardless of the engine and therefore only support `--engine source`.
+Targets whose UI front end is itself written in Rust (`gtk + linux`, `gpui + *`, and `gpui-md3e + *`) require Cargo regardless of the engine and therefore only support `--engine source`.
 
 ## Project structure per platform
 
@@ -70,7 +70,7 @@ Generated UI sources are split by concern and stripped of `Do not edit` banners 
 | **Android / Wear OS** | Root Gradle project (`settings.gradle.kts`, `app/build.gradle.kts`, `gradle-wrapper.properties`) | `app/src/main/kotlin/<pkg>/{MainActivity,Models,Styles,AppState}.kt`, `views/`, `windows/`, `dev/bern/runtime/` | `rust/` + Gradle NDK task / `app/src/main/jniLibs/<abi>/libbern_app.so` |
 | **Windows (WinUI 3 / Islands)** | `<Product>.sln` + `<Product>.vcxproj` + `.vcxproj.filters` | `src/catalog/`, `src/ui/{app_ui,styles}.inl`, `src/ui/{views,windows}/`, `src/native/`, `src/runtime/` | `rust/` + `scripts\build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux (GTK 4)** | Standalone `Cargo.toml` | `src/main.rs`, `src/ui/{mod,styles,strings}.rs`, `src/ui/{views,windows,native}/` | Self-contained Cargo workspace (`source` only) |
-| **Desktop (GPUI)** | Standalone `Cargo.toml` (with vendored GPUI patches) | `src/main.rs`, `src/ui/{mod,styles,strings}.rs`, `src/ui/{views,windows,native}/` | Self-contained Cargo workspace (`source` only) |
+| **Desktop (GPUI / `ui = "gpui-md3e"`)** | Standalone `Cargo.toml` (with vendored GPUI patches) | `src/main.rs`, `src/ui/{mod,styles,strings}.rs`, `src/ui/{views,windows,native}/` | Self-contained Cargo workspace (`source` only) |
 | **Web (DOM + WASM)** | Zero-bundler `index.html` + native ES modules | `src/{app,models,styles}.js`, `src/{views,windows,native}/`, `runtime/`, `styles/` | `rust/` + `scripts/build-wasm.{sh,cmd}` / `app.wasm` |
 
 ## Clean defaults & protocol evolution

@@ -6,7 +6,7 @@ Bern 将 tvOS 目标（`platform = "tvos"`）编译为原生的 **SwiftUI** Appl
 
 ## 环境准备
 
-- **macOS 宿主机**，安装 **Rust 1.99+** 与 **Xcode 26 或更新版本**（需包含 tvOS 平台 SDK 与 Apple TV 模拟器）。
+- **macOS 宿主机**，安装 **Rust 1.100+** 与 **Xcode 26 或更新版本**（需包含 tvOS 平台 SDK 与 Apple TV 模拟器）。
 - 安装 tvOS 模拟器与真机的 Rust 编译目标：
 
 ```bash

@@ -1238,14 +1238,6 @@ impl Reflow {
 
 type Sizes = Rc<RefCell<HashMap<String, (f32, f32)>>>;
 
-impl IntoElement for Shifted {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui::Element for Shifted {
     type RequestLayoutState = ();
     type PrepaintState = ();

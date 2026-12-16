@@ -502,218 +502,243 @@ thread_local! {
     static SEEK_BOUNDS: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
 }
 
+#[cfg(feature = "md3e")]
+pub(crate) fn format_media_time_pub(seconds: f64) -> String {
+    format_media_time(seconds)
+}
+
+#[cfg(feature = "md3e")]
+pub(crate) fn record_seek_bounds_pub(key: String, bounds: Bounds<Pixels>) {
+    SEEK_BOUNDS.with(|map| {
+        map.borrow_mut().insert(key, bounds);
+    });
+}
+
+#[cfg(feature = "md3e")]
+pub(crate) fn seek_bounds_pub(key: &str) -> Option<Bounds<Pixels>> {
+    SEEK_BOUNDS.with(|map| map.borrow().get(key).copied())
+}
+
 fn control_bar(c: &Ctx, id: &'static str, player: &str) -> El {
-    use gpui::{InteractiveElement, MouseButton, StatefulInteractiveElement};
-    use std::rc::Rc;
-
-    let playing = crate::value::truthy(&player_field(player, "playing"));
-    let muted = crate::value::truthy(&player_field(player, "muted"));
-    let seekable = crate::value::truthy(&player_field(player, "seekable"));
-    let position = crate::value::as_f64(&player_field(player, "position"));
-    let duration = crate::value::as_f64(&player_field(player, "duration"));
-    let progress = if duration > 0.0 {
-        (position / duration).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let hidden = playing && c.win().idle();
-
-    let player_toggle = player.to_string();
-    let toggle_play: crate::ctx::Press = {
-        let c = c.clone();
-        Rc::new(move |_| {
-            let op = if playing {
-                MediaOp::Pause
-            } else {
-                MediaOp::Play
-            };
-            media(&c, op, &player_toggle, Vec::new());
-        })
-    };
-    let player_mute = player.to_string();
-    let toggle_mute: crate::ctx::Press = {
-        let c = c.clone();
-        Rc::new(move |_| {
-            media(
-                &c,
-                MediaOp::SetMuted,
-                &player_mute,
-                vec![Value::Bool(!muted)],
-            );
-        })
-    };
-    let player_seek = player.to_string();
-    let do_seek: Rc<dyn Fn(f64)> = {
-        let c = c.clone();
-        Rc::new(move |ms: f64| {
-            let target = ms.max(0.0).round() as i64;
-            media(&c, MediaOp::Seek, &player_seek, vec![Value::Int(target)]);
-        })
-    };
-
-    c.list(crate::session::Control {
-        target: c.target(&format!("{id}.play_pause")),
-        window: c.win().id.clone(),
-        role: "button",
-        label: if playing { "Pause" } else { "Play" }.to_string(),
-        value: Some(if playing { "playing" } else { "paused" }.to_string()),
-        enabled: c.enabled(),
-        actions: crate::session::Actions {
-            activate: Some(Rc::clone(&toggle_play)),
-            ..crate::session::Actions::default()
-        },
-    });
-    c.list(crate::session::Control {
-        target: c.target(&format!("{id}.seek")),
-        window: c.win().id.clone(),
-        role: "slider",
-        label: "Seek".to_string(),
-        value: Some(format!("{}", (position * 1000.0).round() as i64)),
-        enabled: c.enabled() && seekable,
-        actions: crate::session::Actions {
-            set_number: Some(Rc::clone(&do_seek)),
-            ..crate::session::Actions::default()
-        },
-    });
-    c.list(crate::session::Control {
-        target: c.target(&format!("{id}.mute")),
-        window: c.win().id.clone(),
-        role: "button",
-        label: if muted { "Unmute" } else { "Mute" }.to_string(),
-        value: Some(muted.to_string()),
-        enabled: c.enabled(),
-        actions: crate::session::Actions {
-            activate: Some(Rc::clone(&toggle_mute)),
-            ..crate::session::Actions::default()
-        },
-    });
-
-    if hidden {
-        return div().into_any_element();
+    #[cfg(feature = "md3e")]
+    {
+        crate::md3e::misc::media_control_bar_md3e(c, id, player)
     }
 
-    let fg = gpui::rgba(0xffffffff);
-    let muted_fg = gpui::rgba(0xffffffb8);
-    let hover_bg = gpui::rgba(0xffffff22);
+    #[cfg(not(feature = "md3e"))]
+    {
+        use gpui::{InteractiveElement, MouseButton, StatefulInteractiveElement};
+        use std::rc::Rc;
 
-    let play_icon = if playing { "pause.fill" } else { "play.fill" };
-    let mute_icon = if muted {
-        "speaker.slash.fill"
-    } else {
-        "speaker.wave.3.fill"
-    };
+        let playing = crate::value::truthy(&player_field(player, "playing"));
+        let muted = crate::value::truthy(&player_field(player, "muted"));
+        let seekable = crate::value::truthy(&player_field(player, "seekable"));
+        let position = crate::value::as_f64(&player_field(player, "position"));
+        let duration = crate::value::as_f64(&player_field(player, "duration"));
+        let progress = if duration > 0.0 {
+            (position / duration).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let hidden = playing && c.win().idle();
 
-    let seek_key = format!("{}/{id}.seek", c.win().id);
-    let seek_key_probe = seek_key.clone();
-    let seek_key_down = seek_key;
-    let seek_cb = Rc::clone(&do_seek);
-    let duration_ms = (duration * 1000.0).max(0.0);
+        let player_toggle = player.to_string();
+        let toggle_play: crate::ctx::Press = {
+            let c = c.clone();
+            Rc::new(move |_| {
+                let op = if playing {
+                    MediaOp::Pause
+                } else {
+                    MediaOp::Play
+                };
+                media(&c, op, &player_toggle, Vec::new());
+            })
+        };
+        let player_mute = player.to_string();
+        let toggle_mute: crate::ctx::Press = {
+            let c = c.clone();
+            Rc::new(move |_| {
+                media(
+                    &c,
+                    MediaOp::SetMuted,
+                    &player_mute,
+                    vec![Value::Bool(!muted)],
+                );
+            })
+        };
+        let player_seek = player.to_string();
+        let do_seek: Rc<dyn Fn(f64)> = {
+            let c = c.clone();
+            Rc::new(move |ms: f64| {
+                let target = ms.max(0.0).round() as i64;
+                media(&c, MediaOp::Seek, &player_seek, vec![Value::Int(target)]);
+            })
+        };
 
-    let scrubber_ir =
-        bern_surface::controls::media_scrubber(bern_surface::controls::MediaScrubberSpec {
-            fraction: progress as f32,
-            enabled: seekable,
-            tint: Some("accent"),
+        c.list(crate::session::Control {
+            target: c.target(&format!("{id}.play_pause")),
+            window: c.win().id.clone(),
+            role: "button",
+            label: if playing { "Pause" } else { "Play" }.to_string(),
+            value: Some(if playing { "playing" } else { "paused" }.to_string()),
+            enabled: c.enabled(),
+            actions: crate::session::Actions {
+                activate: Some(Rc::clone(&toggle_play)),
+                ..crate::session::Actions::default()
+            },
         });
-    let resolved_scrubber = match &scrubber_ir {
-        bern_surface::SurfaceNode::Track(track) => {
-            crate::surface::ResolvedTrack::from_node(c, track)
+        c.list(crate::session::Control {
+            target: c.target(&format!("{id}.seek")),
+            window: c.win().id.clone(),
+            role: "slider",
+            label: "Seek".to_string(),
+            value: Some(format!("{}", (position * 1000.0).round() as i64)),
+            enabled: c.enabled() && seekable,
+            actions: crate::session::Actions {
+                set_number: Some(Rc::clone(&do_seek)),
+                ..crate::session::Actions::default()
+            },
+        });
+        c.list(crate::session::Control {
+            target: c.target(&format!("{id}.mute")),
+            window: c.win().id.clone(),
+            role: "button",
+            label: if muted { "Unmute" } else { "Mute" }.to_string(),
+            value: Some(muted.to_string()),
+            enabled: c.enabled(),
+            actions: crate::session::Actions {
+                activate: Some(Rc::clone(&toggle_mute)),
+                ..crate::session::Actions::default()
+            },
+        });
+
+        if hidden {
+            return div().into_any_element();
         }
-        _ => unreachable!("media_scrubber always lowers to TrackNode"),
-    };
-    let (scrubber_rail, scrubber_thumb) = resolved_scrubber.build_visual(false);
 
-    let seek_track = div()
-        .id(c.element_id(&format!("{id}.seek_track")))
-        .relative()
-        .flex()
-        .items_center()
-        .flex_1()
-        .h(crate::units::px(resolved_scrubber.hit_extent))
-        .cursor_pointer()
-        .child(
-            gpui::canvas(
-                move |bounds, _, _| {
-                    SEEK_BOUNDS.with(|map| {
-                        map.borrow_mut().insert(seek_key_probe.clone(), bounds);
-                    });
-                },
-                |_, _, _, _| {},
+        let fg = gpui::rgba(0xffffffff);
+        let muted_fg = gpui::rgba(0xffffffb8);
+        let hover_bg = gpui::rgba(0xffffff22);
+
+        let play_icon = if playing { "pause.fill" } else { "play.fill" };
+        let mute_icon = if muted {
+            "speaker.slash.fill"
+        } else {
+            "speaker.wave.3.fill"
+        };
+
+        let seek_key = format!("{}/{id}.seek", c.win().id);
+        let seek_key_probe = seek_key.clone();
+        let seek_key_down = seek_key;
+        let seek_cb = Rc::clone(&do_seek);
+        let duration_ms = (duration * 1000.0).max(0.0);
+
+        let scrubber_ir =
+            bern_surface::controls::media_scrubber(bern_surface::controls::MediaScrubberSpec {
+                fraction: progress as f32,
+                enabled: seekable,
+                tint: Some("accent"),
+            });
+        let resolved_scrubber = match &scrubber_ir {
+            bern_surface::SurfaceNode::Track(track) => {
+                crate::surface::ResolvedTrack::from_node(c, track)
+            }
+            _ => unreachable!("media_scrubber always lowers to TrackNode"),
+        };
+        let (scrubber_rail, scrubber_thumb) = resolved_scrubber.build_visual(false);
+
+        let seek_track = div()
+            .id(c.element_id(&format!("{id}.seek_track")))
+            .relative()
+            .flex()
+            .items_center()
+            .flex_1()
+            .h(crate::units::px(resolved_scrubber.hit_extent))
+            .cursor_pointer()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        SEEK_BOUNDS.with(|map| {
+                            map.borrow_mut().insert(seek_key_probe.clone(), bounds);
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             )
-            .absolute()
-            .size_full(),
-        )
-        .child(scrubber_rail)
-        .children(scrubber_thumb)
-        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
-            cx.stop_propagation();
-            if !seekable || duration_ms <= 0.0 {
-                return;
-            }
-            let bounds = SEEK_BOUNDS.with(|map| map.borrow().get(&seek_key_down).copied());
-            if let Some(bounds) = bounds {
-                let w = f32::from(bounds.size.width).max(1.0);
-                let frac = ((f32::from(event.position.x) - f32::from(bounds.origin.x)) / w)
-                    .clamp(0.0, 1.0);
-                seek_cb(f64::from(frac) * duration_ms);
-            }
-        });
+            .child(scrubber_rail)
+            .children(scrubber_thumb)
+            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                cx.stop_propagation();
+                if !seekable || duration_ms <= 0.0 {
+                    return;
+                }
+                let bounds = SEEK_BOUNDS.with(|map| map.borrow().get(&seek_key_down).copied());
+                if let Some(bounds) = bounds {
+                    let w = f32::from(bounds.size.width).max(1.0);
+                    let frac = ((f32::from(event.position.x) - f32::from(bounds.origin.x)) / w)
+                        .clamp(0.0, 1.0);
+                    seek_cb(f64::from(frac) * duration_ms);
+                }
+            });
 
-    let bar_ir = bern_surface::controls::media_bar(bern_surface::controls::MediaBarSpec);
-    crate::surface::as_box(&bar_ir)
-        .map(|b| crate::surface::apply_box(c, div(), b))
-        .unwrap_or_else(div)
-        .absolute()
-        .bottom(crate::units::px(12.0))
-        .left(crate::units::px(12.0))
-        .right(crate::units::px(12.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .id(c.element_id(&format!("{id}.play_btn")))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(crate::units::px(28.0))
-                .rounded(crate::units::px(6.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .child(crate::icons::icon(play_icon, 14.0, fg))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    toggle_play(cx);
-                }),
-        )
-        .child(
-            div()
-                .text_size(crate::units::px(11.5))
-                .text_color(muted_fg)
-                .child(format_media_time(position)),
-        )
-        .child(seek_track)
-        .child(
-            div()
-                .text_size(crate::units::px(11.5))
-                .text_color(muted_fg)
-                .child(format_media_time(duration)),
-        )
-        .child(
-            div()
-                .id(c.element_id(&format!("{id}.mute_btn")))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(crate::units::px(28.0))
-                .rounded(crate::units::px(6.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .child(crate::icons::icon(mute_icon, 14.0, fg))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    toggle_mute(cx);
-                }),
-        )
-        .into_any_element()
+        let bar_ir = bern_surface::controls::media_bar(bern_surface::controls::MediaBarSpec);
+        crate::surface::as_box(&bar_ir)
+            .map(|b| crate::surface::apply_box(c, div(), b))
+            .unwrap_or_else(div)
+            .absolute()
+            .bottom(crate::units::px(12.0))
+            .left(crate::units::px(12.0))
+            .right(crate::units::px(12.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id(c.element_id(&format!("{id}.play_btn")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(crate::units::px(28.0))
+                    .rounded(crate::units::px(6.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .child(crate::icons::icon(play_icon, 14.0, fg))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        toggle_play(cx);
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(crate::units::px(11.5))
+                    .text_color(muted_fg)
+                    .child(format_media_time(position)),
+            )
+            .child(seek_track)
+            .child(
+                div()
+                    .text_size(crate::units::px(11.5))
+                    .text_color(muted_fg)
+                    .child(format_media_time(duration)),
+            )
+            .child(
+                div()
+                    .id(c.element_id(&format!("{id}.mute_btn")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(crate::units::px(28.0))
+                    .rounded(crate::units::px(6.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .child(crate::icons::icon(mute_icon, 14.0, fg))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        toggle_mute(cx);
+                    }),
+            )
+            .into_any_element()
+    }
 }
 
 /// `Video`: the picture of a player, letterboxed or filling the view as

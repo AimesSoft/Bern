@@ -1,8 +1,8 @@
 # Bern GPUI 补丁
 
 此处保留 crates.io 发布源码中的 `gpui-pre`、`gpui-pre-apple`、`gpui-pre-linux`、
-`gpui-pre-wgpu`、`gpui-pre-windows` **0.3.10**。包元数据标明上游快照为 Zed
-`08cbb88`。各包的原作者声明与 `LICENSE-APACHE` 均保留。上游为
+`gpui-pre-wgpu`、`gpui-pre-windows` **0.3.16**。包元数据标明上游快照为 Zed
+`344bcda`。各包的原作者声明与 `LICENSE-APACHE` 均保留。上游为
 https://github.com/zed-industries/zed 中的 `crates/gpui`、`crates/gpui_apple`、
 `crates/gpui_linux`、`crates/gpui_wgpu`、`crates/gpui_windows`。
 
