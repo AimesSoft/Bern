@@ -15,9 +15,9 @@ use crate::units::px;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, DispatchPhase, ElementId, Entity, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, RenderOnce, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, canvas, div,
+    HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, RenderOnce, StatefulInteractiveElement, Styled,
+    Subscription, Task, TouchDragEvent, TouchPhase, Window, canvas, div,
 };
 use gpui_base::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit_material::color::ColorRole;
@@ -29,12 +29,25 @@ use gpui_kit_material::tokens::shape::{RADIUS_MEDIUM, RADIUS_SMALL};
 use gpui_kit_material::tokens::typography::{TypeRole, rem};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // MARK: - Slider
 
+/// Window during which a controlled slider keeps its just-committed thumb
+/// position while waiting for the async engine snapshot to catch up, avoiding
+/// a one-frame snap-back flicker on release.
+const SLIDER_AWAITING_TIMEOUT: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy)]
+struct SliderAwaiting {
+    from_external: f32,
+    target: f32,
+    armed_at: Instant,
+}
+
 #[derive(Default)]
 struct SliderHooks {
+    enabled: bool,
     preview: Option<Rc<dyn Fn(f64)>>,
     commit: Option<Rc<dyn Fn(f64)>>,
 }
@@ -43,7 +56,15 @@ struct Md3SliderHolder {
     state: Entity<SliderState>,
     hooks: Rc<RefCell<SliderHooks>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
-    dragging: Rc<Cell<bool>>,
+    mouse_dragging: Rc<Cell<bool>>,
+    touch_dragging: Rc<Cell<bool>>,
+    key_step_pending: Rc<Cell<bool>>,
+    cancelled_by_disable: Rc<Cell<bool>>,
+    last_external: Rc<Cell<f32>>,
+    /// Snapshot hold while waiting for the async engine state to catch up to a
+    /// just-committed value.
+    awaiting: Rc<Cell<Option<SliderAwaiting>>>,
+    awaiting_task: Rc<RefCell<Option<Task<()>>>>,
     _sub: Subscription,
 }
 
@@ -69,6 +90,44 @@ fn resolved_slider_step(step: Option<f64>) -> f32 {
         .unwrap_or(0.0)
 }
 
+#[cfg(test)]
+thread_local! {
+    static LAST_RENDERED_SLIDER_VALUE: Cell<f32> = const { Cell::new(f32::NAN) };
+}
+
+fn arm_slider_awaiting(
+    target: f32,
+    eps: f32,
+    last_external: &Rc<Cell<f32>>,
+    awaiting: &Rc<Cell<Option<SliderAwaiting>>>,
+    awaiting_task: &Rc<RefCell<Option<Task<()>>>>,
+    window: &Window,
+    cx: &mut App,
+) {
+    let from_external = last_external.get();
+    if (target - from_external).abs() <= eps {
+        awaiting.set(None);
+        awaiting_task.borrow_mut().take();
+        return;
+    }
+    awaiting.set(Some(SliderAwaiting {
+        from_external,
+        target,
+        armed_at: Instant::now(),
+    }));
+    let win_handle = window.window_handle();
+    let awaiting_check = Rc::clone(awaiting);
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(SLIDER_AWAITING_TIMEOUT)
+            .await;
+        if awaiting_check.get().is_some() {
+            let _ = cx.update_window(win_handle, |_, window, _| window.refresh());
+        }
+    });
+    *awaiting_task.borrow_mut() = Some(task);
+}
+
 impl RenderOnce for Md3SliderElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let min = self.props.min as f32;
@@ -79,59 +138,168 @@ impl RenderOnce for Md3SliderElement {
         };
         let step = resolved_slider_step(self.props.step);
         let initial_val = (self.value as f32).clamp(min, max);
+        let eps = ((max - min).abs() * 1e-4).max(1e-4);
 
-        let holder =
-            window.use_keyed_state(self.key.clone(), cx, |window, cx| {
-                let hooks = Rc::new(RefCell::new(SliderHooks::default()));
-                let dragging = Rc::new(Cell::new(false));
-                let state = cx.new(|_| {
-                    SliderState::new()
-                        .min(min)
-                        .max(max)
-                        .step(step)
-                        .default_value(initial_val)
-                });
-                let hooks_sub = Rc::clone(&hooks);
-                let dragging_sub = Rc::clone(&dragging);
-                let sub =
-                    cx.subscribe_in(&state, window, move |_, _, event: &SliderEvent, _, _| {
-                        match event {
-                            SliderEvent::Change(SliderValue::Single(v)) => {
-                                dragging_sub.set(true);
-                                if let Some(preview) = hooks_sub.borrow().preview.clone() {
-                                    preview(f64::from(*v));
-                                }
-                            }
-                            SliderEvent::Release(SliderValue::Single(v)) => {
-                                dragging_sub.set(false);
-                                if let Some(commit) = hooks_sub.borrow().commit.clone() {
-                                    commit(f64::from(*v));
-                                }
-                            }
-                            _ => {}
-                        }
-                    });
-                Md3SliderHolder {
-                    state,
-                    hooks,
-                    bounds: Rc::new(Cell::new(Bounds::default())),
-                    dragging,
-                    _sub: sub,
-                }
+        let holder = window.use_keyed_state(self.key.clone(), cx, |window, cx| {
+            let hooks = Rc::new(RefCell::new(SliderHooks::default()));
+            let mouse_dragging = Rc::new(Cell::new(false));
+            let touch_dragging = Rc::new(Cell::new(false));
+            let key_step_pending = Rc::new(Cell::new(false));
+            let cancelled_by_disable = Rc::new(Cell::new(false));
+            let last_external = Rc::new(Cell::new(initial_val));
+            let awaiting: Rc<Cell<Option<SliderAwaiting>>> = Rc::new(Cell::new(None));
+            let awaiting_task: Rc<RefCell<Option<Task<()>>>> = Rc::new(RefCell::new(None));
+            let state = cx.new(|_| {
+                SliderState::new()
+                    .min(min)
+                    .max(max)
+                    .step(step)
+                    .default_value(initial_val)
             });
+            let hooks_sub = Rc::clone(&hooks);
+            let mouse_drag_sub = Rc::clone(&mouse_dragging);
+            let touch_drag_sub = Rc::clone(&touch_dragging);
+            let key_step_sub = Rc::clone(&key_step_pending);
+            let cancel_sub = Rc::clone(&cancelled_by_disable);
+            let last_ext_sub = Rc::clone(&last_external);
+            let awaiting_sub = Rc::clone(&awaiting);
+            let awaiting_task_sub = Rc::clone(&awaiting_task);
+            let sub = cx.subscribe_in(
+                &state,
+                window,
+                move |_, emitter, event: &SliderEvent, window, cx| match event {
+                    SliderEvent::Change(SliderValue::Single(v)) => {
+                        let (enabled, preview, commit) = {
+                            let h = hooks_sub.borrow();
+                            (h.enabled, h.preview.clone(), h.commit.clone())
+                        };
+                        if !enabled {
+                            key_step_sub.set(false);
+                            return;
+                        }
+                        if mouse_drag_sub.get() || touch_drag_sub.get() {
+                            awaiting_sub.set(None);
+                            awaiting_task_sub.borrow_mut().take();
+                        }
+                        if let Some(preview) = preview {
+                            preview(f64::from(*v));
+                        }
+                        // Modified keyboard stepping (`Shift`/`Fn` + arrow) is
+                        // handled by `MaterialSlider::on_key_down`, which emits
+                        // `Change` without a matching `Release`. Unmodified
+                        // navigation keys go through `gpui_base::Slider` and
+                        // emit `Change` followed by `Release`.
+                        if key_step_sub.replace(false) {
+                            let range_eps = {
+                                let s = emitter.read(cx);
+                                ((s.max_value() - s.min_value()).abs() * 1e-4).max(1e-4)
+                            };
+                            arm_slider_awaiting(
+                                *v,
+                                range_eps,
+                                &last_ext_sub,
+                                &awaiting_sub,
+                                &awaiting_task_sub,
+                                window,
+                                cx,
+                            );
+                            if let Some(commit) = commit {
+                                commit(f64::from(*v));
+                            }
+                        }
+                    }
+                    SliderEvent::Release(SliderValue::Single(v)) => {
+                        mouse_drag_sub.set(false);
+                        touch_drag_sub.set(false);
+                        key_step_sub.set(false);
+                        let (enabled, commit) = {
+                            let h = hooks_sub.borrow();
+                            (h.enabled, h.commit.clone())
+                        };
+                        if !enabled || cancel_sub.replace(false) {
+                            return;
+                        }
+                        let range_eps = {
+                            let s = emitter.read(cx);
+                            ((s.max_value() - s.min_value()).abs() * 1e-4).max(1e-4)
+                        };
+                        arm_slider_awaiting(
+                            *v,
+                            range_eps,
+                            &last_ext_sub,
+                            &awaiting_sub,
+                            &awaiting_task_sub,
+                            window,
+                            cx,
+                        );
+                        if let Some(commit) = commit {
+                            commit(f64::from(*v));
+                        }
+                    }
+                    _ => {}
+                },
+            );
+            Md3SliderHolder {
+                state,
+                hooks,
+                bounds: Rc::new(Cell::new(Bounds::default())),
+                mouse_dragging,
+                touch_dragging,
+                key_step_pending,
+                cancelled_by_disable,
+                last_external,
+                awaiting,
+                awaiting_task,
+                _sub: sub,
+            }
+        });
 
-        let (state, bounds, dragging) = {
+        let (
+            state,
+            bounds,
+            mouse_dragging,
+            touch_dragging,
+            key_step_pending,
+            cancelled_by_disable,
+            last_external,
+            awaiting,
+            awaiting_task,
+        ) = {
             let h = holder.read(cx);
             *h.hooks.borrow_mut() = SliderHooks {
+                enabled: self.enabled,
                 preview: Some(self.preview),
                 commit: Some(self.commit),
             };
             (
                 h.state.clone(),
                 Rc::clone(&h.bounds),
-                Rc::clone(&h.dragging),
+                Rc::clone(&h.mouse_dragging),
+                Rc::clone(&h.touch_dragging),
+                Rc::clone(&h.key_step_pending),
+                Rc::clone(&h.cancelled_by_disable),
+                Rc::clone(&h.last_external),
+                Rc::clone(&h.awaiting),
+                Rc::clone(&h.awaiting_task),
             )
         };
+
+        // If disabled mid-drag, abort any active pointer/touch/awaiting state
+        // and clear `SliderState`'s internal dragging flag while `hooks.enabled`
+        // is `false` so external updates resume cleanly and re-enabling cannot
+        // fire a ghost commit.
+        if !self.enabled {
+            let was_dragging = mouse_dragging.replace(false) | touch_dragging.replace(false);
+            key_step_pending.set(false);
+            awaiting.set(None);
+            awaiting_task.borrow_mut().take();
+            if was_dragging {
+                cancelled_by_disable.set(true);
+                state.update(cx, |s, cx| s.handle_release(cx));
+                let cancel_clear = Rc::clone(&cancelled_by_disable);
+                window.defer(cx, move |_, _| cancel_clear.set(false));
+            }
+        }
 
         // Keep SliderState bounds & value synchronized with Bern state/drafts.
         let (cur_min, cur_max, cur_val) = {
@@ -152,10 +320,34 @@ impl RenderOnce for Md3SliderElement {
         if (state.read(cx).step_value() - step).abs() > 1e-4 {
             state.update(cx, |s, cx| s.set_step(step, window, cx));
         }
-        let eps = ((max - min).abs() * 1e-4).max(1e-4);
-        if !dragging.get() && (cur_val - initial_val).abs() > eps {
-            state.update(cx, |s, cx| s.set_value(initial_val, window, cx));
+        let arrive_tol = ((max - min).abs() * 0.005).max(eps);
+        let prop_changed = (initial_val - last_external.get()).abs() > eps;
+        if prop_changed {
+            last_external.set(initial_val);
         }
+        if !mouse_dragging.get() && !touch_dragging.get() {
+            let should_sync = if let Some(hold) = awaiting.get() {
+                let moved_from_start = (initial_val - hold.from_external).abs() > eps;
+                let arrived = moved_from_start && (initial_val - hold.target).abs() <= arrive_tol;
+                let timed_out = hold.armed_at.elapsed() >= SLIDER_AWAITING_TIMEOUT;
+                let engine_moved =
+                    prop_changed && hold.armed_at.elapsed() >= Duration::from_millis(80);
+                if arrived || timed_out || engine_moved {
+                    awaiting.set(None);
+                    awaiting_task.borrow_mut().take();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+            if should_sync && (cur_val - initial_val).abs() > eps {
+                state.update(cx, |s, cx| s.set_value(initial_val, window, cx));
+            }
+        }
+        #[cfg(test)]
+        LAST_RENDERED_SLIDER_VALUE.with(|cell| cell.set(state.read(cx).value().start()));
 
         let slider_color = match self.props.tint {
             Some("status.error") | Some("status.error.surface") => SliderColor::Error,
@@ -182,37 +374,57 @@ impl RenderOnce for Md3SliderElement {
 
         let measured = Rc::clone(&bounds);
         let vertical = self.props.vertical;
+        // Finish an active mouse press/drag synchronously: emit `Release` on
+        // `SliderState` (idempotent), clear `mouse_dragging`, and ensure the
+        // `awaiting` hold is armed so any same-frame render triggered by
+        // `MouseUp` does not snap the thumb back before the async engine commit
+        // lands.
+        let finish_mouse_drag = {
+            let state = state.clone();
+            let mouse_dragging = Rc::clone(&mouse_dragging);
+            let last_external = Rc::clone(&last_external);
+            let awaiting = Rc::clone(&awaiting);
+            let awaiting_task = Rc::clone(&awaiting_task);
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                if !mouse_dragging.replace(false) {
+                    return;
+                }
+                state.update(cx, |s, cx| s.handle_release(cx));
+                if awaiting.get().is_none() {
+                    let released_val = state.read(cx).value().start();
+                    arm_slider_awaiting(
+                        released_val,
+                        eps,
+                        &last_external,
+                        &awaiting,
+                        &awaiting_task,
+                        window,
+                        cx,
+                    );
+                }
+            })
+        };
         // GPUI's drag system can swallow element-level `on_mouse_up` /
         // `on_mouse_up_out` on drag completion or outside-window release; while
-        // a drag is active, mirror the release into `SliderState::handle_release`
-        // (which is idempotent) so `dragging` never locks up and controlled
-        // non-continuous sliders always commit on release.
-        let release_guard = (self.enabled && dragging.get()).then(|| {
-            let state_up = state.clone();
-            let dragging_up = Rc::clone(&dragging);
-            let state_move = state.clone();
-            let dragging_move = Rc::clone(&dragging);
+        // a mouse drag is active, listen at window capture level so
+        // `mouse_dragging` never locks up and controlled non-continuous sliders
+        // always commit cleanly.
+        let release_guard = (self.enabled && mouse_dragging.get()).then(|| {
+            let finish_up = Rc::clone(&finish_mouse_drag);
+            let finish_move = Rc::clone(&finish_mouse_drag);
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
-                    let state_up = state_up.clone();
-                    let dragging_up = Rc::clone(&dragging_up);
-                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture
-                            && event.button == MouseButton::Left
-                            && dragging_up.get()
-                        {
-                            state_up.update(cx, |s, cx| s.handle_release(cx));
+                    let finish_up = Rc::clone(&finish_up);
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                            finish_up(window, cx);
                         }
                     });
-                    let state_move = state_move.clone();
-                    let dragging_move = Rc::clone(&dragging_move);
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture
-                            && !event.dragging()
-                            && dragging_move.get()
-                        {
-                            state_move.update(cx, |s, cx| s.handle_release(cx));
+                    let finish_move = Rc::clone(&finish_move);
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && !event.dragging() {
+                            finish_move(window, cx);
                         }
                     });
                 },
@@ -220,13 +432,127 @@ impl RenderOnce for Md3SliderElement {
             .absolute()
             .size_0()
         });
+        let touch_guard = self.enabled.then(|| {
+            let state = state.clone();
+            let touch_dragging = Rc::clone(&touch_dragging);
+            let cancel_touch = Rc::clone(&cancelled_by_disable);
+            let last_external = Rc::clone(&last_external);
+            let awaiting = Rc::clone(&awaiting);
+            let awaiting_task = Rc::clone(&awaiting_task);
+            canvas(
+                |b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal),
+                move |_, hitbox, window, _| {
+                    let state = state.clone();
+                    let touch_dragging = Rc::clone(&touch_dragging);
+                    let cancel_touch = Rc::clone(&cancel_touch);
+                    let last_external = Rc::clone(&last_external);
+                    let awaiting = Rc::clone(&awaiting);
+                    let awaiting_task = Rc::clone(&awaiting_task);
+                    window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        match event.phase {
+                            TouchPhase::Started => {
+                                if !window.default_prevented() && hitbox.is_hovered(window) {
+                                    cancel_touch.set(false);
+                                    touch_dragging.set(true);
+                                    awaiting.set(None);
+                                    awaiting_task.borrow_mut().take();
+                                    window.refresh();
+                                }
+                            }
+                            TouchPhase::Ended | TouchPhase::Cancelled => {
+                                if touch_dragging.replace(false) {
+                                    state.update(cx, |s, cx| s.handle_release(cx));
+                                    if awaiting.get().is_none() {
+                                        let released_val = state.read(cx).value().start();
+                                        arm_slider_awaiting(
+                                            released_val,
+                                            eps,
+                                            &last_external,
+                                            &awaiting,
+                                            &awaiting_task,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }
+                            }
+                            TouchPhase::Moved => {}
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full()
+        });
+        let dragging_down = Rc::clone(&mouse_dragging);
+        let cancel_down = Rc::clone(&cancelled_by_disable);
+        let cancel_key = cancelled_by_disable;
+        let key_step_down = Rc::clone(&key_step_pending);
+        let key_step_key = key_step_pending;
+        let awaiting_down = Rc::clone(&awaiting);
+        let awaiting_task_down = Rc::clone(&awaiting_task);
+        let finish_up_in = Rc::clone(&finish_mouse_drag);
+        let finish_up_out = Rc::clone(&finish_mouse_drag);
         let mut wrap = div()
             .id(ElementId::Name(format!("{:?}.hover_wrap", self.key).into()))
             .relative()
             .flex_1()
             .flex()
             .when(self.enabled, |el| {
-                el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // Mark `mouse_dragging = true` synchronously in capture phase
+                // BEFORE `SliderTrack`/`SliderThumb` mutate `SliderState`,
+                // because GPUI delivers `cx.subscribe_in` effects
+                // asynchronously after render and would otherwise overwrite
+                // the dragged thumb back to the stale external value on every
+                // pointer frame.
+                el.capture_any_mouse_down(move |event, window, _| {
+                    if event.button == MouseButton::Left {
+                        cancel_down.set(false);
+                        key_step_down.set(false);
+                        dragging_down.set(true);
+                        awaiting_down.set(None);
+                        awaiting_task_down.borrow_mut().take();
+                        window.refresh();
+                    }
+                })
+                .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+                    let m = event.keystroke.modifiers;
+                    if !m.platform
+                        && !m.control
+                        && !m.alt
+                        && matches!(
+                            event.keystroke.key.as_str(),
+                            "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+                        )
+                    {
+                        cancel_key.set(false);
+                        // Unmodified keys are handled by `gpui_base::Slider`
+                        // (which emits `Change` + `Release`). Only modified
+                        // keys (`Shift`/`Fn`) fall through to `MaterialSlider`,
+                        // which emits `Change` without `Release`.
+                        if m.modified() {
+                            key_step_key.set(true);
+                            let clear = Rc::clone(&key_step_key);
+                            // Defer twice so the cleanup runs strictly after any
+                            // `SliderEvent::Change` emitted during bubble phase,
+                            // while still clearing boundary no-op presses before
+                            // the next user event arrives.
+                            window.defer(cx, move |window, cx| {
+                                window.defer(cx, move |_, _| clear.set(false));
+                            });
+                        }
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                    finish_up_in(window, cx);
+                })
+                .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+                    finish_up_out(window, cx);
+                })
             })
             .when(vertical, |el| el.justify_center().h_full().min_h(px(96.0)))
             .when(!vertical, |el| el.items_center().min_w(px(0.0)))
@@ -235,6 +561,7 @@ impl RenderOnce for Md3SliderElement {
                     .absolute()
                     .size_full(),
             )
+            .children(touch_guard)
             .children(release_guard)
             .child(
                 div()
@@ -877,6 +1204,121 @@ pub(crate) fn shortcut_input(
 #[cfg(test)]
 mod tests {
     use super::resolved_slider_step;
+    use crate::behaviors::SliderProps;
+    use crate::ctx::{Ctx, Model, Win};
+    use crate::protocol::Value;
+    use gpui::{
+        AppContext, Context, InputEvent, IntoElement, KeyDownEvent, Keystroke, Modifiers,
+        MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled,
+        TestAppContext, Window, div, point, px,
+    };
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    struct SliderHarness {
+        ctx: Ctx,
+        external: Rc<Cell<f64>>,
+        enabled: Rc<Cell<bool>>,
+        commits: Rc<RefCell<Vec<f64>>>,
+        step: Option<f64>,
+    }
+
+    impl Render for SliderHarness {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::md3e::theme::sync_window_theme(false, Some((0x3B, 0x6A, 0xA8)), window, cx);
+            let commits = Rc::clone(&self.commits);
+            let val = self.external.get();
+            let base = self.ctx.grown(crate::Grow {
+                flex: false,
+                width: true,
+                height: false,
+                keep: false,
+            });
+            let c = base.with_enabled(self.enabled.get());
+            let s = super::slider(
+                &c,
+                "progress",
+                "Progress".into(),
+                Model::Controlled(
+                    Value::Float(val),
+                    Rc::new(move |_, v| {
+                        commits.borrow_mut().push(crate::value::as_f64(&v));
+                    }),
+                ),
+                SliderProps {
+                    tint: None,
+                    min: 0.0,
+                    max: 1.0,
+                    step: self.step,
+                    continuous: false,
+                    label_hidden: true,
+                    min_icon: None,
+                    max_icon: None,
+                    hover: None,
+                    vertical: false,
+                },
+            );
+            div().w(px(400.0)).h(px(60.0)).flex().items_center().child(s)
+        }
+    }
+
+    struct MountedSlider {
+        handle: gpui::AnyWindowHandle,
+        external: Rc<Cell<f64>>,
+        enabled: Rc<Cell<bool>>,
+        commits: Rc<RefCell<Vec<f64>>>,
+    }
+
+    fn mount_slider_harness(
+        cx: &mut TestAppContext,
+        initial: f64,
+        step: Option<f64>,
+    ) -> MountedSlider {
+        cx.update(|cx| {
+            crate::md3e::init(Some((0x3B, 0x6A, 0xA8)), cx);
+        });
+        let win = Win::new(
+            0,
+            1,
+            Rc::from("md3e-slider-test"),
+            Vec::new(),
+            (600.0, 200.0),
+            None,
+        );
+        let root_ctx = Ctx::root(
+            crate::theme::of(false, Some((0x3B, 0x6A, 0xA8))),
+            (Some((0x3B, 0x6A, 0xA8)), Some((0x3B, 0x6A, 0xA8))),
+            win,
+            "main",
+            None,
+        );
+        let external = Rc::new(Cell::new(initial));
+        let enabled = Rc::new(Cell::new(true));
+        let commits = Rc::new(RefCell::new(Vec::<f64>::new()));
+        let window = cx.add_window({
+            let external = Rc::clone(&external);
+            let enabled = Rc::clone(&enabled);
+            let commits = Rc::clone(&commits);
+            move |_, _| SliderHarness {
+                ctx: root_ctx,
+                external,
+                enabled,
+                commits,
+                step,
+            }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        MountedSlider {
+            handle,
+            external,
+            enabled,
+            commits,
+        }
+    }
 
     #[test]
     fn continuous_slider_uses_zero_step_not_base_default() {
@@ -886,5 +1328,462 @@ mod tests {
         assert_eq!(resolved_slider_step(Some(f64::NAN)), 0.0);
         assert_eq!(resolved_slider_step(Some(f64::INFINITY)), 0.0);
         assert!((resolved_slider_step(Some(0.05)) - 0.05).abs() < 1e-6);
+    }
+
+    #[gpui::test]
+    fn controlled_slider_drag_on_track_and_thumb_commits_smoothly(cx: &mut TestAppContext) {
+        let MountedSlider {
+            handle,
+            external,
+            commits,
+            ..
+        } = mount_slider_harness(cx, 0.25, None);
+
+        // 1. Drag starting on track at x=200 (0.50) -> x=300 (0.75) -> release.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(200.0), px(30.0)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(250.0), px(30.0)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(300.0), px(30.0)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(300.0), px(30.0)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+
+        let track_commits = commits.borrow().clone();
+        assert_eq!(
+            track_commits.len(),
+            1,
+            "expected 1 commit on track drag release, got {track_commits:?}"
+        );
+        assert!(
+            (track_commits[0] - 0.75).abs() < 0.05,
+            "expected track drag commit near 0.75, got {}",
+            track_commits[0]
+        );
+
+        // 2. Re-render immediately while external prop is still stale (0.25):
+        // awaiting window must keep the thumb at ~0.75 without snapping back.
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let after_release_val = super::LAST_RENDERED_SLIDER_VALUE.with(Cell::get);
+        assert!(
+            (after_release_val - 0.75).abs() < 0.05,
+            "slider must not snap back to stale 0.25 before engine reply, got {after_release_val}"
+        );
+
+        // 3. Engine reply arrives (0.752 quantized), then advances to 0.80:
+        // awaiting clears and external sync resumes.
+        external.set(0.752);
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            external.set(0.80);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let synced_val = super::LAST_RENDERED_SLIDER_VALUE.with(Cell::get);
+        assert!(
+            (synced_val - 0.80).abs() < 0.01,
+            "slider must resume syncing external updates after arrival, got {synced_val}"
+        );
+
+        // 4. Drag starting directly on the thumb (~0.80 => x=320) to x=160 (~0.40).
+        commits.borrow_mut().clear();
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(320.0), px(30.0)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(240.0), px(30.0)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(160.0), px(30.0)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(160.0), px(30.0)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+
+        let thumb_commits = commits.borrow().clone();
+        assert_eq!(
+            thumb_commits.len(),
+            1,
+            "expected 1 commit on thumb drag release, got {thumb_commits:?}"
+        );
+        assert!(
+            (thumb_commits[0] - 0.40).abs() < 0.05,
+            "expected thumb drag commit near 0.40, got {}",
+            thumb_commits[0]
+        );
+    }
+
+    #[gpui::test]
+    fn controlled_slider_fine_nudge_holds_without_snapback(cx: &mut TestAppContext) {
+        let MountedSlider {
+            handle,
+            external,
+            commits,
+            ..
+        } = mount_slider_harness(cx, 0.500, None);
+
+        // Drag the thumb past GPUI's drag-start threshold and settle ~1px from
+        // the start (~0.0025, inside the 0.5% arrival tolerance).
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(200.0), px(30.0)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(220.0), px(30.0)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(201.0), px(30.0)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(201.0), px(30.0)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+
+        let committed = {
+            let list = commits.borrow();
+            assert_eq!(list.len(), 1, "expected 1 fine-nudge commit, got {list:?}");
+            list[0]
+        };
+        assert!(
+            (committed - 0.500).abs() > 0.0005 && (committed - 0.500).abs() < 0.005,
+            "expected fine nudge within 0.5% tolerance, got {committed}"
+        );
+
+        // While external prop is still unchanged at 0.500, awaiting must not
+        // misclassify stale 0.500 as arrived and snap back.
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let held = f64::from(super::LAST_RENDERED_SLIDER_VALUE.with(Cell::get));
+        assert!(
+            (held - committed).abs() < 1e-4,
+            "fine nudge must hold at {committed} while external is still 0.500, got {held}"
+        );
+
+        // Once the engine actually reports the new position and advances,
+        // awaiting clears and external sync resumes.
+        external.set(committed);
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            external.set(0.60);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let synced = super::LAST_RENDERED_SLIDER_VALUE.with(Cell::get);
+        assert!(
+            (synced - 0.60).abs() < 0.01,
+            "slider must resume syncing after fine-nudge arrival, got {synced}"
+        );
+    }
+
+    #[gpui::test]
+    fn controlled_slider_keyboard_steps_commit_once_without_boundary_residue(
+        cx: &mut TestAppContext,
+    ) {
+        let MountedSlider {
+            handle,
+            external,
+            commits,
+            ..
+        } = mount_slider_harness(cx, 0.50, None);
+        cx.update_window(handle, |_, window, cx| {
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+
+        // 1. Unmodified `right` arrow (gpui_base::Slider -> Change + Release)
+        // must commit exactly once.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                KeyDownEvent {
+                    keystroke: Keystroke::parse("right").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        let first = commits.borrow().clone();
+        assert_eq!(
+            first.len(),
+            1,
+            "unmodified arrow key must commit once, got {first:?}"
+        );
+        assert!(
+            (first[0] - 0.51).abs() < 0.005,
+            "expected step to ~0.51, got {}",
+            first[0]
+        );
+
+        // 2. `shift-right` (MaterialSlider -> Change only) must also commit once.
+        commits.borrow_mut().clear();
+        external.set(first[0]);
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                KeyDownEvent {
+                    keystroke: Keystroke::parse("shift-right").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        let second = commits.borrow().clone();
+        assert_eq!(
+            second.len(),
+            1,
+            "shift-arrow key must commit once, got {second:?}"
+        );
+        assert!(
+            (second[0] - 0.52).abs() < 0.005,
+            "expected step to ~0.52, got {}",
+            second[0]
+        );
+
+        // 3. Pressing `shift-right` at max boundary (1.0) emits no event and
+        // must not leave stale `key_step_pending` that double-commits later.
+        commits.borrow_mut().clear();
+        external.set(1.0);
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        // Wait for awaiting to settle by jumping straight to 1.0 after arrival:
+        // first arrive at second[0], then move to 1.0.
+        external.set(second[0]);
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            external.set(1.0);
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                KeyDownEvent {
+                    keystroke: Keystroke::parse("shift-right").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        assert!(
+            commits.borrow().is_empty(),
+            "boundary shift-right must not commit, got {:?}",
+            commits.borrow()
+        );
+
+        // Next unmodified `left` from 1.0 must still commit exactly once.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                KeyDownEvent {
+                    keystroke: Keystroke::parse("left").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        let after_boundary = commits.borrow().clone();
+        assert_eq!(
+            after_boundary.len(),
+            1,
+            "arrow after boundary shift-right must commit once, got {after_boundary:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn controlled_slider_disable_mid_drag_clears_state_and_avoids_ghost_commit(
+        cx: &mut TestAppContext,
+    ) {
+        let MountedSlider {
+            handle,
+            external,
+            enabled,
+            commits,
+        } = mount_slider_harness(cx, 0.25, None);
+
+        // Start a drag on the track and move to ~0.75 without releasing.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(200.0), px(30.0)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(300.0), px(30.0)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(commits.borrow().is_empty());
+
+        // Disable the slider mid-drag and update external value to 0.10.
+        enabled.set(false);
+        external.set(0.10);
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(
+            commits.borrow().is_empty(),
+            "disabling mid-drag must not commit, got {:?}",
+            commits.borrow()
+        );
+        let synced_while_disabled = super::LAST_RENDERED_SLIDER_VALUE.with(Cell::get);
+        assert!(
+            (synced_while_disabled - 0.10).abs() < 0.01,
+            "external updates must sync while disabled, got {synced_while_disabled}"
+        );
+
+        // Re-enable and move the mouse with no button pressed: no ghost commit.
+        enabled.set(true);
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(120.0), px(30.0)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(
+            commits.borrow().is_empty(),
+            "re-enabling after mid-drag disable must not fire a ghost commit, got {:?}",
+            commits.borrow()
+        );
     }
 }
