@@ -128,7 +128,7 @@ flowchart LR
     C --> W["WinUI 3 / Islands<br/>Windows"]
     C --> G["GTK 4<br/>Linux"]
     C --> A["Jetpack Compose<br/>Android · Wear OS"]
-    C --> P2["GPUI<br/>macOS · Windows · Linux"]
+    C --> P2["GPUI / GPUI MD3E<br/>macOS · Windows · Linux"]
     C --> B["DOM + WASM<br/>Web"]
     E <--> K[["コマンドカタログ"]]
     K <--> N["ネイティブ UI"]
@@ -292,7 +292,7 @@ pub fn tasks_view(app: tasks::Client, #[session] draft: Draft) -> impl View {
 ```sh
 bern check                          # 型・翻訳漏れ・レイアウト入口の網羅性を検査
 bern run                            # この OS のネイティブ UI を起動（SwiftUI / WinUI 3 / GTK 4）
-bern run --target web_app           # 同じ Rust コードで Android / iOS / GPUI / Web へ
+bern run --target web_app           # 同じ Rust コードで Android / iOS / GPUI / GPUI MD3E / Web へ
 bern package                        # 各ターゲットの配布パッケージ（.dmg / インストーラー / .deb / .apk / .ipa / Web）
 bern eject --target macos           # Rust FFI 配線済みの独立ネイティブ IDE プロジェクトへ書き出し
 
@@ -447,7 +447,7 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # ビルド済�
 | **Android / Wear OS** | Gradle プロジェクト（`app/build.gradle.kts`） | `rust/` + Gradle NDK タスク / `jniLibs/<abi>/libbern_app.so` |
 | **Windows（WinUI 3 / Islands）** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux（GTK 4）** | 独立 Cargo ワークスペース | 自己完結 `Cargo.toml`（`--engine source`） |
-| **デスクトップ（GPUI）** | 独立 Cargo ワークスペース | 自己完結 `Cargo.toml`（`--engine source`） |
+| **デスクトップ（GPUI / `ui = "gpui-md3e"`）** | 独立 Cargo ワークスペース | 自己完結 `Cargo.toml`（`--engine source`） |
 | **Web（DOM + WASM）** | バンドラー不要の `index.html` + ES モジュール | `rust/` + `build-wasm.{sh,cmd}` / ビルド済み `app.wasm` |
 
 既定の `--engine source`（任意のホスト OS から全ターゲットを書き出し可能）はネイティブ UI と Rust エンジンを並行開発したい場合に最適で、`--engine prebuilt` はコンパイル済みエンジンバイナリを埋め込むため、**Rust や Bern を入れていないネイティブ開発者**でもそのまま IDE で開いてビルドできます。詳しくは [Ejecting to standalone native projects](Docs/Topics/Eject.md) を参照してください。
@@ -480,7 +480,7 @@ UI 技術を省略するとプラットフォームの既定が選ばれます�
 
 ### Bern を GPUI の UI フレームワークとして使う
 
-GPUI は高速な GPU 描画をもたらしますが、標準のコントロールライブラリは付属しません。macOS・Windows・Linux で `ui = "gpui"`（Bern 独自の `bern-surface` ビジュアル）または `ui = "gpui-md3e"`（`gpui-kit-material` による **Material 3 Expressive** デスクトップバックエンド、Material HCT 動的カラーと `WindowSet(palette:)` 上書き対応）を指定すると、Bern をそのまま GPUI 上の宣言的 UI フレームワークとして使えます。ひとつの `ui!` 宣言にデスクトップ標準コントロール、ライト／ダークのセマンティックテーマ、ばねモーション、ネイティブシステム統合、メディア／`WebPage` ホスト、コンパイル時チェック、Skills + CLI がすべて揃います。独自の GPU 描画が必要な箇所は両バリアントとも `NativeView(gpui: "...")` をそのまま共用でき、ロジックを書き換えずにシステムネイティブ UI やモバイル・ウォッチ・Web へ広げることもできます。
+GPUI は高速な GPU 描画をもたらしますが、標準のコントロールライブラリは付属しません。macOS・Windows・Linux で `ui = "gpui"`（Bern 独自の `bern-surface` ビジュアル）または `ui = "gpui-md3e"`（`gpui-kit-material` と `gpui-component` による **Material 3 Expressive** デスクトップバックエンド、Material HCT `Spec2025` 動的カラー、Rounded Material Symbols、`WindowSet(palette:)` 実行時上書き対応）を指定すると、Bern をそのまま GPUI 上の宣言的 UI フレームワークとして使えます。ひとつの `ui!` 宣言にデスクトップ標準コントロール、ライト／ダークのセマンティックテーマ、ばねモーション、ネイティブシステム統合、メディア／`WebPage` ホスト、コンパイル時チェック、Skills + CLI がすべて揃います。既定の `ui = "gpui"` ビルドには Material 依存が入らず、両バリアントとも隣接する `NativeView(gpui: "...")` の共用および `.dmg` / `.zip` / `.deb` / `.tar.gz` パッケージ出力に対応し、ロジックを書き換えずにシステムネイティブ UI やモバイル・ウォッチ・Web へ広げることもできます。詳しくは [GPUI プラットフォームガイド](Docs/Platforms/GPUI.md) を参照してください。
 
 ### Windows と iOS にはフロントエンドが 2 つある
 
@@ -627,6 +627,7 @@ bern 0.2.2 on macOS (aarch64)
 - **Windows**：Visual Studio 2022 以降の「C++ によるデスクトップ開発」（Build Tools だけでも可）と Windows 11 SDK。Rust は MSVC ツールチェーンを使います。初回のビルドで Windows SDK の `cppwinrt` が C++/WinRT ヘッダーを生成し、ランタイムと一緒にプリコンパイルします（構成ごとに約 2.4 GB、`target` 内）。以降のビルドはアプリ自身のコードだけをコンパイルし、新しいアプリで約 5 秒、ショーケースで約 9 秒です。アプリのフォルダーには実行ファイル、400 KB のブートストラップ DLL、リソースだけがあり、.NET は不要で、Windows App SDK も同梱しません。
 - **Linux**：GTK 4.14 と libadwaita 1.5 の開発パッケージ。例：`sudo apt install libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev gstreamer1.0-libav`。
 - **Android**：SDK と NDK を入れた Android Studio（SDK Manager → SDK Tools → NDK）、Gradle 9.4 以降、`rustup target add aarch64-linux-android`。初回のビルドで Gradle が Android プラグインと Compose ライブラリをダウンロードします。
+- **デスクトップ GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`）**：各 OS 上でネイティブビルドします。macOS は Xcode Command Line Tools（シェーダーは実行時コンパイル）、Windows は Visual Studio C++ Build Tools + Windows 11 SDK + `stable-msvc`、Linux は X11/Wayland・フォント・GPU 開発ヘッダー（例：`libxkbcommon-dev libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev`）が必要です。詳しくは [GPUI プラットフォームガイド](Docs/Platforms/GPUI.md) を参照してください。
 - **Web**：`rustup target add wasm32-unknown-unknown`。`web_app` ビルドはエンジンを WebAssembly にコンパイルしてページ内で動かし、`web_ui` ビルドはページを独立したエンジンホストの UI にします。`bern run` はホストを起動してそのアドレスを開きます。
 
 </details>

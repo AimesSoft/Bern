@@ -119,7 +119,7 @@ Not supported in `bern-svg` (use static SVGs lowered via `resvg` or native Bern 
 | Android / Wear OS | Compose `Canvas` + JNI `DirectByteBuffer` → `Bitmap` | In-process `libbern_app.so`, zero `android.webkit.WebView` |
 | Windows (WinUI 3 and XAML Islands) | XAML `Image` + `WriteableBitmap` (`BgraPremul`) | In-process `bern-ffi`, zero `WebView2` or child HWND airspace issues |
 | Linux / GTK 4 | `GtkPicture` + `gdk::MemoryTexture` (`R8g8b8a8Premultiplied`) | In-process `bern-gtk`, zero `libwebkitgtk-6.0-4` or AppArmor `userns` profile |
-| GPUI (macOS / Windows / Linux) | GPUI `canvas` + `RenderImage` (`BgraStraight`) | In-process `bern-gpui` |
+| GPUI (`ui = "gpui"` / `ui = "gpui-md3e"`, macOS / Windows / Linux) | GPUI `canvas` + `RenderImage` (`BgraStraight`) | In-process `bern-gpui` |
 | Web (`web_app` and `web_ui`) | `<canvas class="bern-svg">` + `ImageData` (`RgbaStraight`) | `app.wasm` exports, zero `<iframe>` |
 
 ## Standalone Rust crate usage

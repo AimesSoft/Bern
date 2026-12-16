@@ -2,7 +2,7 @@
 
 # 平台能力与验证范围
 
-更新：2026-11-25。下表按 [bern-target-api](../../../crates/bern-target-api/src/lib.rs) 与各后端 `TargetDescriptor.features` 整理。macOS 与 iOS 共用同一份 SwiftUI 清单；tvOS 与 watchOS 与它们共用 SwiftUI 生成器，清单在 [tvOS 描述](../../../crates/bern-backend-swiftui/src/tvos.rs)与 [watchOS 描述](../../../crates/bern-backend-swiftui/src/watchos.rs)中单列。
+更新：2026-12-17。下表按 [bern-target-api](../../../crates/bern-target-api/src/lib.rs) 与各后端 `TargetDescriptor.features` 整理。macOS 与 iOS 共用同一份 SwiftUI 清单；tvOS 与 watchOS 与它们共用 SwiftUI 生成器，清单在 [tvOS 描述](../../../crates/bern-backend-swiftui/src/tvos.rs)与 [watchOS 描述](../../../crates/bern-backend-swiftui/src/watchos.rs)中单列。
 
 可选的 GPUI 桌面目标（`ui = "gpui"` 以及基于 `gpui-kit-material` 的 Material 3 Expressive 变体 `ui = "gpui-md3e"`，覆盖 macOS、Windows、Linux）现已与 macOS、Windows、Linux 三端原生后端完成桌面能力对齐——包括 `StatusItem`、`Switch(login_item:)`、三端原生 `WebPage`、内置媒体执行器与 `Video(controls:)`、`WindowSet(palette:)`、`NativeView(gpui:)`、全部 UI 会话命令及 `bern package` 打包，详见 [GPUI 平台手册](../Platforms/GPUI.md)。
 
@@ -118,7 +118,7 @@
 | 默认骨架图 | `Query`（省略 `loading:` 时默认启用）、`skeleton: <bool>` 容器与显式 `Skeleton` 原语在全部六个后端于编译期直接从真实界面树投影骨架图，自带 120 ms 防闪烁、轻柔呼吸脉冲、减少动态效果适配与统一无障碍播报。见[默认骨架图](UI.md#默认骨架图) |
 | 内置窗口截图（`window.screenshot`） | 内置会话命令 `window screenshot --output <路径>`，在桌面、移动、手表与 Web 后端经应用 CLI 直接截取当前窗口 PNG，不依赖外部录屏权限 |
 | 进程内 JavaScript 与 `bern.cli` | 按目标配置 `javascript = true` 启用：全部原生目标（含 GPUI `ui = "gpui"` / `ui = "gpui-md3e"`、手表端与独立 `web_mode = "ui"` `<app>-host`）统一在进程内运行 QuickJS-NG，不拉起隐藏 WebView；`web_mode = "app"` 使用浏览器 Worker。每个上下文注入 `globalThis.bern.cli(...)` 直通命令目录，并由 Rust 侧 `CliPolicy` 黑白名单控制权限（默认全开）。见[JavaScript 与 `bern.cli`](../Topics/JavaScript.md) |
-| GPUI 视觉变体（`ui = "gpui"` / `ui = "gpui-md3e"`） | 两个可选桌面变体在 macOS、Windows 与 Linux 上共享同一套 GPUI 运行时、系统集成、原生 `WebPage`、内置媒体执行器与 `NativeView(gpui:)`：`ui = "gpui"` 基于 `BernTheme` 经 `bern-surface` 渲染，`ui = "gpui-md3e"` 基于 `gpui-kit-material` 渲染 Material 3 Expressive 控件，支持 Material HCT 动态取色与 `WindowSet(palette:)` 运行时色板覆写。详见 [GPUI 平台手册](../Platforms/GPUI.md) |
+| GPUI 视觉变体（`ui = "gpui"` / `ui = "gpui-md3e"`） | 两个可选桌面变体分别注册按平台区分的目标描述（`gpui-{macos,windows,linux}` 与 `gpui-md3e-{macos,windows,linux}`），并在 macOS、Windows 与 Linux 上共享同一套 GPUI 运行时、系统集成、原生 `WebPage`、内置媒体执行器、`NativeView(gpui:)`、`bern eject` 与 `bern package`：`ui = "gpui"` 在不启用 `bern-gpui` 的 `md3e` 特性下基于 `BernTheme` 经 `bern-surface` 渲染，`ui = "gpui-md3e"` 启用 `md3e`（`gpui-kit-material` + `gpui-component`）渲染 Material 3 Expressive 控件，支持 Material HCT 动态取色（`Spec2025`、`TonalSpot`）与 `WindowSet(palette:)` 覆写、`MotionScheme::Expressive` 及经 `CompositeAssets` 提供的 Rounded Material Symbols。详见 [GPUI 平台手册](../Platforms/GPUI.md) |
 
 ## 最近新增能力的验证
 
@@ -166,6 +166,7 @@
 | 引擎提供的图片：`bern::files::serve`（2026-11-07） | macOS、iOS、tvOS、Android、Windows 和 Linux 上，`Image(source:)` 能显示引擎提供的协议 URL，在内存里解码，不用临时文件，见设计文档“引擎提供的图片”。浏览器和 GPUI 目标暂不读取 |
 | Wear OS 目标 `compose-wearos`、`Layout(size: watch)`、`window.watch`（2026-11-13；2026-11-23 更新） | 独立打包的 Wear Material 3（`1.7.1`，默认 `minSdk = 26`，可通过 `android.min_sdk` 自定义，发布默认 `arm64-v8a` + `armeabi-v7a`）目标，底层共用 Compose 引擎、JNI 与 IPC；`check` 强制要求可达 `Adaptive` 包含 `Layout(size: watch)`，功能契约单独证明 `watch`；编译器、生成器与 `examples/wearos` APK/命令行构建通过；不含 WebView/`WebPage`/`Svg` 运行时 | Wear OS 6.0（API 36，384×384、320 dpi 小圆屏模拟器）：实测 `examples/wearos` 的触控计数、表冠旋转滚动（列表与表单）、右滑返回、`SwitchButton`、`Slider`、`Picker` 滚轮弹层、`Menu` 弹层、显式 `ui focus` 唤起手表输入法、`ui set-language`、未保存草稿关闭 `AlertDialog` 确认协议以及 `--engine wearos` 与引擎的实时同步。手表上未实测：Android 8.0–15 与 32 位 `armeabi-v7a` 构建、视频播放、`Table`、`Tabs`、`SplitView` 与真实手表硬件 |
 | Apple Watch 目标 `swiftui-watchos`（2026-11-14） | 独立的 `watchos` SwiftUI 目标（`MinimumOSVersion = 11.0`、`WKWatchOnly`、`BernWatchKit.swift`），含钥匙串 `secrets`、`MPNowPlayingInfoCenter` `now_playing`、`AVKit.VideoPlayer`、sheet 选择弹层 `BernWatchPicker` / `BernWatchMenu`、可达 `Adaptive` 的 `B401` `Layout(size: watch)` 检查、`watch` 功能契约证明，以及 Watch-Only `-watchos.ipa` 打包（外层 `ITSWatchOnlyContainer` 壳包裹 `Watch/<App>.app`）；Swift 6 类型检查测试与 `examples/wearos` 模拟器 `.app`、真机 `.ipa` 构建均通过；不含 `WebPage`/动态 `Svg`、`file_pick` 与 `paste` | Apple Watch Series 12（46mm，watchOS 27.2 模拟器）：安装 `examples/wearos` 并经 `--engine watchos` IPC 与模拟器截图逐项验证：`Adaptive` 选中 `watch`、`Form` 按钮与滑块单层底板无嵌套边框、`NavigationStack` 推入与返回、`Settings` 二级窗口 sheet 单左上角 `×` 关闭按钮、`Toggle`、`Slider`、`BernWatchPicker`、`TextField` 草稿编辑、运行时 `ui set-language` 及未保存草稿关闭 `Alert`（`ConfirmationRequired` → `Cancel` / `Discard`）。未实测：Apple Watch 物理真机、Sideloadly/真机 `.ipa` 签名安装、视频播放、`Table`、`Tabs`、`SplitView` 以及手表上的钥匙串与系统播放中心交互 |
+| Material 3 Expressive 桌面目标 `gpui-md3e`（2026-12-16） | `bern-backend-gpui` 注册 `gpui-md3e-macos`、`gpui-md3e-windows` 与 `gpui-md3e-linux`，使用独立构建目录（`target/bern-glue-gpui-md3e`）并仅在 `ui = "gpui-md3e"` 下启用 `bern-gpui` 可选 `md3e` 特性（`gpui-component` + `gpui-kit-material`），保持默认 `ui = "gpui"` 零 Material 依赖；后端生成器测试（`gpui_md3e_is_chosen_only_by_name`、`gpui_md3e_generates_md3e_feature_isolated_target_dir_and_eject`、`gpui_md3e_reuses_gpui_native_views`）、`bern-cli` 发布配置测试以及 `bern-gpui` 的 `md3e` 单元/`#[gpui::test]` 测试集覆盖 HCT 动态取色与 `WindowSet(palette:)` 覆写、Material Symbols 图标映射与回退、控件/选择器布局与会话注册、日期/时间桥接以及连续受控滑块拖拽/键盘/禁用态处理 | 已通过无头 `#[gpui::test]` 测试集与 macOS 构建验证；Windows 与 Linux 物理桌面上的完整交互视觉验收及 `gpui-md3e` 独立 `bern eject` Cargo 构建尚未全面实测 |
 
 Firefox 与 Safari 手机布局尚未实测。用于验收的应用在 macOS 上由应用自带的媒体内核播放，其他平台的播放器仍有模拟状态；播放器界面和图片过渡的验收不等于已接入完整媒体播放功能。
 
@@ -173,7 +174,7 @@ Firefox 与 Safari 手机布局尚未实测。用于验收的应用在 macOS 上
 
 - 功能定义及拒绝规则：[bern-target-api 的功能定义](../../../crates/bern-target-api/src/lib.rs)与[功能检查](../../../crates/bern-target-api/src/check/features.rs)。
 - [SwiftUI 清单](../../../crates/bern-backend-swiftui/src/lib.rs)及 [iOS 描述](../../../crates/bern-backend-swiftui/src/ios.rs)、[tvOS 描述](../../../crates/bern-backend-swiftui/src/tvos.rs)、[watchOS 描述](../../../crates/bern-backend-swiftui/src/watchos.rs)。
-- [Web](../../../crates/bern-backend-web/src/lib.rs)、[Compose](../../../crates/bern-backend-compose/src/lib.rs)、[GTK](../../../crates/bern-backend-gtk/src/lib.rs)、[WinUI 3](../../../crates/bern-backend-winui3/src/lib.rs) 清单。
+- [Web](../../../crates/bern-backend-web/src/lib.rs)、[Compose](../../../crates/bern-backend-compose/src/lib.rs)、[GTK](../../../crates/bern-backend-gtk/src/lib.rs)、[WinUI 3](../../../crates/bern-backend-winui3/src/lib.rs)、[GPUI / GPUI MD3E](../../../crates/bern-backend-gpui/src/lib.rs) 清单。
 - 平台手册：[macOS](../Platforms/macOS.md)、[iOS](../Platforms/iOS.md)、[tvOS](../Platforms/tvOS.md)、[watchOS](../Platforms/watchOS.md)、[Android](../Platforms/Android.md)、[Web](../Platforms/Web.md)、[Linux](../Platforms/Linux.md)、[Windows](../Platforms/Windows.md)、[GPUI](../Platforms/GPUI.md)。
 
 新增后端特性时同时更新此表和对应实现记录，并保留对尚未验收场景的说明。

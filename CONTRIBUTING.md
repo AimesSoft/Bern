@@ -29,6 +29,17 @@ cargo test --all-features
 
 With GTK 4 and libadwaita installed, the `bern-backend-gtk` tests also type-check the generated Linux app.
 
+The GPUI runtime `crates/bern-gpui` is also outside the root workspace and is checked separately (replace `macos` with `linux` or `windows` on your host OS; add `,md3e` to verify the Material 3 Expressive `ui = "gpui-md3e"` feature, and `,test-support` to compile and run the headless `#[gpui::test]` suites):
+
+```sh
+cd crates/bern-gpui
+cargo fmt --check
+cargo clippy --features macos,test-support --all-targets -- -D warnings
+cargo test --features macos,test-support
+cargo clippy --features macos,md3e,test-support --all-targets -- -D warnings
+cargo test --features macos,md3e,test-support
+```
+
 ## Regression watchdog
 
 `scripts/bern-watchdog.mjs` scans diffs for high-risk framework regressions—such as unisolated changes to shared backdrop or presenter defaults, overlay header margins, window/fullscreen/title-bar drag regions, focus and scroll dispatch, native control boundaries, and accidental leaks of application names or local paths. Run it against working-tree changes or a commit range before submitting:

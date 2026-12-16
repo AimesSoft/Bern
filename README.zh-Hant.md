@@ -128,7 +128,7 @@ flowchart LR
     C --> W["WinUI 3 / Islands<br/>Windows"]
     C --> G["GTK 4<br/>Linux"]
     C --> A["Jetpack Compose<br/>Android · Wear OS"]
-    C --> P2["GPUI<br/>macOS · Windows · Linux"]
+    C --> P2["GPUI / GPUI MD3E<br/>macOS · Windows · Linux"]
     C --> B["DOM + WASM<br/>Web"]
     E <--> K[["命令目錄"]]
     K <--> N["原生介面"]
@@ -292,7 +292,7 @@ pub fn tasks_view(app: tasks::Client, #[session] draft: Draft) -> impl View {
 ```sh
 bern check                          # 編譯期校驗型別、翻譯完整性與版面入口涵蓋
 bern run                            # 直接執行本機原生介面（SwiftUI / WinUI 3 / GTK 4）
-bern run --target web_app           # 或同一份程式碼切到 Android、iOS、GPUI、Web
+bern run --target web_app           # 或同一份程式碼切到 Android、iOS、GPUI / GPUI MD3E、Web
 bern package                        # 打包各端 release 套件（.dmg / 安裝程式 / .deb / .apk / .ipa / Web）
 bern eject --target macos           # 隨時匯出已配好 Rust FFI 的獨立原生 IDE 專案
 
@@ -447,7 +447,7 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # 預編譯 XCF
 | **Android / Wear OS** | Gradle 專案（`app/build.gradle.kts`） | `rust/` + Gradle NDK 任務 / `jniLibs/<abi>/libbern_app.so` |
 | **Windows（WinUI 3 / Islands）** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux（GTK 4）** | 獨立 Cargo 工作區 | 自包含 `Cargo.toml`（`--engine source`） |
-| **桌面（GPUI）** | 獨立 Cargo 工作區 | 自包含 `Cargo.toml`（`--engine source`） |
+| **桌面（GPUI / `ui = "gpui-md3e"`）** | 獨立 Cargo 工作區 | 自包含 `Cargo.toml`（`--engine source`） |
 | **Web（DOM + WASM）** | 零打包器 `index.html` + ES 模組 | `rust/` + `build-wasm.{sh,cmd}` / 預編譯 `app.wasm` |
 
 預設 `--engine source`（支援跨宿主系統匯出全平台專案）便於繼續同步開發 Rust 引擎與原生介面；`--engine prebuilt` 則直接預編譯並嵌入引擎二進位，讓接手的原生開發者**無需安裝 Rust 或 Bern** 即可直接開啟建置。詳見[匯出為獨立純原生專案](Docs/zh-CN/Topics/Eject.md)。
@@ -480,7 +480,7 @@ js.eval(r#"await bern.cli("media seek --player-id main --position-ms 90000")"#).
 
 ### 把 Bern 當作 GPUI 的 UI 框架
 
-GPUI 提供高效能 GPU 繪製，但本身不帶標準控制項函式庫。在 macOS、Windows 或 Linux 目標裡加上 `ui = "gpui"`（Bern 自有 `bern-surface` 視覺體系）或 `ui = "gpui-md3e"`（基於 `gpui-kit-material` 的 **Material 3 Expressive** 桌面後端，內建 Material HCT 動態取色並支援 `WindowSet(palette:)` 覆寫），就能直接把 Bern 當作 GPUI 的宣告式 UI 框架使用：一份 `ui!` 開箱自帶全套桌面控制項、語意深淺色主題、彈簧動效、原生系統整合、媒體/`WebPage` 宿主、編譯期多語言與功能契約檢查，以及 Skills + CLI。需要自訂 GPU 繪製的地方，兩種變體共同沿用緊鄰宣告的 `NativeView(gpui: "...")`；未來想切回系統原生控制項，或擴展到 iOS、Android、watchOS、Wear OS 與 Web，商業邏輯與宣告都不必重寫。
+GPUI 提供高效能 GPU 繪製，但本身不帶標準控制項函式庫。在 macOS、Windows 或 Linux 目標裡加上 `ui = "gpui"`（Bern 自有 `bern-surface` 視覺體系）或 `ui = "gpui-md3e"`（基於 `gpui-kit-material` 與 `gpui-component` 的 **Material 3 Expressive** 桌面後端，內建 Material HCT `Spec2025` 動態取色、Rounded Material Symbols 與 `WindowSet(palette:)` 執行期覆寫），就能直接把 Bern 當作 GPUI 的宣告式 UI 框架使用：一份 `ui!` 開箱自帶全套桌面控制項、語意深淺色主題、彈簧動效、原生系統整合、媒體/`WebPage` 宿主、編譯期多語言與功能契約檢查，以及 Skills + CLI。預設 `ui = "gpui"` 零 Material 依賴，兩種變體共同沿用緊鄰宣告的 `NativeView(gpui: "...")` 並支援打包為 `.dmg` / `.zip` / `.deb` / `.tar.gz`；未來想切回系統原生控制項，或擴展到 iOS、Android、watchOS、Wear OS 與 Web，商業邏輯與宣告都不必重寫。詳見 [GPUI 平台手冊](Docs/zh-CN/Platforms/GPUI.md)。
 
 ### Windows 與 iOS 各有兩個前端
 
@@ -627,6 +627,7 @@ bern 0.2.2 on macOS (aarch64)
 - **Windows**：Visual Studio 2022 或更新版本的「使用 C++ 的桌面開發」（只裝建置工具也可以），含 Windows 11 SDK；Rust 使用 MSVC 工具鏈。首次建置時以 Windows SDK 的 `cppwinrt` 產生 C++/WinRT 標頭檔，並把它們與執行階段預先編譯（每個設定約 2.4 GB，放在 `target` 中）；之後的建置只編譯應用程式自己的程式碼，新專案約 5 秒，展示應用程式約 9 秒。應用程式目錄只有執行檔、400 KB 的啟動程式 DLL 與資源，不需要 .NET，也不隨附 Windows App SDK。
 - **Linux**：GTK 4.14 與 libadwaita 1.5 的開發套件，例如 `sudo apt install libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev gstreamer1.0-libav`。
 - **Android**：Android Studio（帶 SDK 與 NDK，在 SDK Manager 的 SDK Tools 中勾選 NDK）、Gradle 9.4 或更新版本，以及 `rustup target add aarch64-linux-android`。第一次建置時 Gradle 會下載 Android 外掛與 Compose 程式庫。
+- **桌面端 GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`）**：分別在對應系統原生建置：macOS 需 Xcode Command Line Tools（著色器於執行期編譯），Windows 需 Visual Studio C++ 建置工具 + Windows 11 SDK + `stable-msvc`，Linux 需 X11/Wayland、字型與圖形開發標頭檔（如 `libxkbcommon-dev libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev`）。詳見 [GPUI 平台手冊](Docs/zh-CN/Platforms/GPUI.md)。
 - **Web**：`rustup target add wasm32-unknown-unknown`。`web_app` 建置把引擎編譯為 WebAssembly 在頁面內執行；`web_ui` 建置讓頁面作為獨立引擎宿主的介面，`bern run` 啟動宿主並開啟它的位址。
 
 </details>

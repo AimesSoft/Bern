@@ -28,7 +28,7 @@ javascript = true
 | --- | --- |
 | macOS / iOS / tvOS / watchOS | QuickJS-NG，进程内编译 |
 | Windows / Linux / Android / Wear OS | QuickJS-NG，进程内编译 |
-| 桌面端 GPUI（macOS / Windows / Linux） | QuickJS-NG，进程内编译 |
+| 桌面端 GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`，macOS / Windows / Linux） | QuickJS-NG，进程内编译 |
 | WebUI（`web_mode = "ui"`，独立 `<app>-host`） | QuickJS-NG，进程内编译 |
 | Web（`web_mode = "app"`） | 浏览器 Web Worker |
 

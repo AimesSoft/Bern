@@ -119,7 +119,7 @@ Svg(
 | Android / Wear OS | Compose `Canvas` + JNI `DirectByteBuffer` → `Bitmap` | 进程内 `libbern_app.so`，零 `android.webkit.WebView` 依赖 |
 | Windows（WinUI 3 与 XAML Islands） | XAML `Image` + `WriteableBitmap`（`BgraPremul`） | 进程内 `bern-ffi`，零 `WebView2` 依赖，无子 HWND 遮挡问题 |
 | Linux / GTK 4 | `GtkPicture` + `gdk::MemoryTexture`（`R8g8b8a8Premultiplied`） | 进程内 `bern-gtk`，零 `libwebkitgtk-6.0-4` 依赖，无需 AppArmor `userns` 配置 |
-| GPUI（macOS / Windows / Linux） | GPUI `canvas` + `RenderImage`（`BgraStraight`） | 进程内 `bern-gpui` |
+| GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`，macOS / Windows / Linux） | GPUI `canvas` + `RenderImage`（`BgraStraight`） | 进程内 `bern-gpui` |
 | Web（`web_app` 与 `web_ui`） | `<canvas class="bern-svg">` + `ImageData`（`RgbaStraight`） | `app.wasm` 导出函数，零 `<iframe>` |
 
 ## 作为独立 Rust 库使用

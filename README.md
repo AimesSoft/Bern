@@ -128,7 +128,7 @@ flowchart LR
     C --> W["WinUI 3 / Islands<br/>Windows"]
     C --> G["GTK 4<br/>Linux"]
     C --> A["Jetpack Compose<br/>Android · Wear OS"]
-    C --> P2["GPUI<br/>macOS · Windows · Linux"]
+    C --> P2["GPUI / GPUI MD3E<br/>macOS · Windows · Linux"]
     C --> B["DOM + WASM<br/>Web"]
     E <--> K[["Command catalog"]]
     K <--> N["Native UI"]
@@ -292,7 +292,7 @@ One `bern` tool drives the entire lifecycle — compile-time verification, nativ
 ```sh
 bern check                          # verify types, translations and layout coverage
 bern run                            # run native UI on this OS (SwiftUI / WinUI 3 / GTK 4)
-bern run --target web_app           # or Android, iOS, GPUI, Web from the same Rust code
+bern run --target web_app           # or Android, iOS, GPUI / GPUI MD3E, Web from the same Rust code
 bern package                        # build release .dmg / installer / .deb / .apk / .ipa / Web
 bern eject --target macos           # export standalone native IDE project with Rust FFI wired up
 
@@ -447,7 +447,7 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # prebuilt XCFr
 | **Android / Wear OS** | Gradle project (`app/build.gradle.kts`) | `rust/` + Gradle NDK task / `jniLibs/<abi>/libbern_app.so` |
 | **Windows (WinUI 3 / Islands)** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux (GTK 4)** | Standalone Cargo workspace | Self-contained `Cargo.toml` (`--engine source`) |
-| **Desktop (GPUI)** | Standalone Cargo workspace | Self-contained `Cargo.toml` (`--engine source`) |
+| **Desktop (GPUI / `ui = "gpui-md3e"`)** | Standalone Cargo workspace | Self-contained `Cargo.toml` (`--engine source`) |
 | **Web (DOM + WASM)** | Zero-bundler `index.html` + ES modules | `rust/` + `build-wasm.{sh,cmd}` / prebuilt `app.wasm` |
 
 Choose `--engine source` (default; works cross-host for every target) to keep editing Rust alongside native UI, or `--engine prebuilt` to embed compiled engine binaries so native developers can open and build with **no Rust or Bern installed**. See [Ejecting to standalone native projects](Docs/Topics/Eject.md).
@@ -482,7 +482,7 @@ Omitting the UI technology picks the platform default; an unavailable default fa
 
 ### Using Bern as a GPUI UI framework
 
-GPUI gives Rust apps fast GPU rendering, but ships without a standard control library. Setting `ui = "gpui"` (Bern's `bern-surface` visual system) or `ui = "gpui-md3e"` (**Material 3 Expressive** powered by `gpui-kit-material`, with Material HCT dynamic color and `WindowSet(palette:)` runtime overrides) on macOS, Windows or Linux lets you use Bern directly as a declarative UI framework on top of GPUI: your `ui!` declarations get full desktop controls, semantic light/dark theming, spring motion, native system integration, media/WebPage hosts, compile-time i18n and feature checks, and Skills + CLI out of the box. When a view needs bespoke GPU rendering, both variants reuse the same `NativeView(gpui: "...")` beside the declaration—and you can switch back to native system controls or expand to iOS, Android, watchOS, Wear OS and the Web without rewriting your app logic.
+GPUI gives Rust apps fast GPU rendering, but ships without a standard control library. Setting `ui = "gpui"` (Bern's `bern-surface` visual system) or `ui = "gpui-md3e"` (**Material 3 Expressive** powered by `gpui-kit-material` + `gpui-component`, with Material HCT `Spec2025` dynamic color, Rounded Material Symbols, and `WindowSet(palette:)` runtime overrides) on macOS, Windows or Linux lets you use Bern directly as a declarative UI framework on top of GPUI: your `ui!` declarations get full desktop controls, semantic light/dark theming, spring motion, native system integration, media/WebPage hosts, compile-time i18n and feature checks, and Skills + CLI out of the box. Default `ui = "gpui"` builds compile without Material dependencies, both variants reuse the same `NativeView(gpui: "...")` beside the declaration and package cleanly into `.dmg` / `.zip` / `.deb` / `.tar.gz`, and you can switch back to native system controls or expand to iOS, Android, watchOS, Wear OS and the Web without rewriting your app logic. See the [GPUI platform guide](Docs/Platforms/GPUI.md).
 
 ### Windows and iOS each have two front ends
 
@@ -629,6 +629,7 @@ bern 0.2.2 on macOS (aarch64)
 - **Windows**: Visual Studio 2022 or later with “Desktop development with C++” (the Build Tools are enough) and a Windows 11 SDK; Rust on the MSVC toolchain. The first build generates the C++/WinRT headers with the Windows SDK's `cppwinrt` and precompiles them with the runtime (about 2.4 GB per profile, under `target`); later builds compile only the app's own code, about 5 s for a new app and 9 s for the showcase. The app folder holds only the executable, a 400 KB bootstrapper DLL and the resources: no .NET, no bundled Windows App SDK.
 - **Linux**: GTK 4.14 and libadwaita 1.5 development packages, for example `sudo apt install libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev gstreamer1.0-libav`.
 - **Android**: Android Studio with the SDK and the NDK (SDK Manager → SDK Tools → NDK), Gradle 9.4 or newer, and `rustup target add aarch64-linux-android`. The first build has Gradle download the Android plugin and the Compose libraries.
+- **Desktop GPUI (`ui = "gpui"` / `ui = "gpui-md3e"`)**: Built natively on macOS (Xcode Command Line Tools; Metal shaders compile at runtime), Windows (Visual Studio C++ Build Tools + Windows 11 SDK + `stable-msvc`), or Linux (X11/Wayland, font, and GPU dev headers such as `libxkbcommon-dev libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev`). See the [GPUI platform guide](Docs/Platforms/GPUI.md).
 - **Web**: `rustup target add wasm32-unknown-unknown`. A `web_app` build compiles the engine to WebAssembly and runs it in the page; a `web_ui` build makes the page the UI of a separate engine host, which `bern run` starts before opening its address.
 
 </details>

@@ -40,8 +40,9 @@ brand_seed = "#2F6FE4" # 可选品牌强调色
 ```
 
 - 在 **SwiftUI、WinUI 3、GTK 4 与 Compose** 上，颜色直接取自系统主题，`brand_seed` 映射为系统强调色。
-- 在 **Web 与 GPUI** 上，`bern-theme` 根据 `brand_seed` 推导整套通过对比度校验的浅色、深色与高对比度配色。
-- 需要局部固定外观（例如浅色窗口内的深色视频画框）时，使用 `Stack(appearance: dark) { ... }`；需要运行时切换主题与强调色时，在 `WindowSet(appearance:, accent:)` 上绑定状态。
+- 在 **Web 与 `ui = "gpui"`** 上，`bern-theme` 根据 `brand_seed` 推导整套通过对比度校验的浅色、深色与高对比度配色（经 `bern-surface` 渲染）。
+- 在 **`ui = "gpui-md3e"`** 上，`gpui-kit-material` 通过 Material HCT 动态取色（`Spec2025`、`TonalSpot`，未设置时回退 Material Baseline）从 `brand_seed` 生成 Material 3 Expressive 深浅色角色，并可在其上叠加 `WindowSet(palette:)` 运行时 JSON 色板覆写。
+- 需要局部固定外观（例如浅色窗口内的深色视频画框）时，使用 `Stack(appearance: dark) { ... }`；需要运行时切换主题、强调色或完整语义色板时，在 `WindowSet(appearance:, accent:, palette:)` 上绑定状态。
 - 开发调试时可用环境变量 `BERN_APPEARANCE=dark` 或 `BERN_APPEARANCE=light` 临时覆盖系统外观。
 
 ## 3. 使用 `style!` 自定义样式与弹簧动效
@@ -72,7 +73,7 @@ style! {
 
 通过 `variant: hero` 引用具名样式变体，通过 `appear:`、`disappear:`、`stagger:`、`reflow:` 与共享元素 `hero:` / `hero_key:` 声明结构过渡。
 
-- 所有后端均自动遵循系统的“减少动态效果”设置；本地调试时可使用 `BERN_MOTION=reduce` 模拟减少动态效果，或在 SwiftUI / GPUI 上用 `BERN_MOTION=slow` 以 10 倍慢放逐帧检查动效。
+- 所有后端均自动遵循系统的“减少动态效果”设置（`ui = "gpui-md3e"` 下的 Material 动效会自动从 `MotionScheme::Expressive` 切换为 `MotionScheme::Standard`）；本地调试时可使用 `BERN_MOTION=reduce` 模拟减少动态效果，或在 SwiftUI / GPUI 上用 `BERN_MOTION=slow` 以 10 倍慢放逐帧检查动效。
 
 ## 4. 编译期自动骨架图
 

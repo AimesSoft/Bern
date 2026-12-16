@@ -40,8 +40,9 @@ brand_seed = "#2F6FE4" # optional brand accent color
 ```
 
 - On **SwiftUI, WinUI 3, GTK 4, and Compose**, colors come from the OS theme; `brand_seed` maps to the platform accent.
-- On **Web and GPUI**, `bern-theme` derives a complete light/dark/high-contrast palette from `brand_seed` with verified contrast ratios.
-- Override appearance for a specific region (such as a dark video theater frame inside a light window) using `Stack(appearance: dark) { ... }`, or let users pick theme/accent at runtime via `WindowSet(appearance:, accent:)`.
+- On **Web and `ui = "gpui"`**, `bern-theme` derives a complete light/dark/high-contrast palette from `brand_seed` with verified contrast ratios (rendered via `bern-surface`).
+- On **`ui = "gpui-md3e"`**, `gpui-kit-material` derives Material 3 Expressive light/dark color roles from `brand_seed` via Material HCT dynamic color (`Spec2025`, `TonalSpot`, or Material Baseline when omitted), with runtime `WindowSet(palette:)` JSON overrides layered on top.
+- Override appearance for a specific region (such as a dark video theater frame inside a light window) using `Stack(appearance: dark) { ... }`, or let users pick theme, accent, or full semantic palettes at runtime via `WindowSet(appearance:, accent:, palette:)`.
 - During development, test either mode without changing OS settings by launching with `BERN_APPEARANCE=dark` or `BERN_APPEARANCE=light`.
 
 ## 3. Customizing visuals & motion with `style!`
@@ -72,7 +73,7 @@ style! {
 
 Apply named variants via `variant: hero` on components, and structural transitions via `appear:`, `disappear:`, `stagger:`, `reflow:`, and shared-element `hero:` / `hero_key:`.
 
-- All backends respect OS reduced-motion settings automatically; for local testing, set `BERN_MOTION=reduce` (reduced motion) or `BERN_MOTION=slow` (10× slow motion on SwiftUI/GPUI).
+- All backends respect OS reduced-motion settings automatically (on `ui = "gpui-md3e"`, Material motion switches automatically from `MotionScheme::Expressive` to `MotionScheme::Standard`); for local testing, set `BERN_MOTION=reduce` (reduced motion) or `BERN_MOTION=slow` (10× slow motion on SwiftUI/GPUI).
 
 ## 4. Automatic compile-time skeletons
 

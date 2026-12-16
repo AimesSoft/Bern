@@ -9,6 +9,18 @@ Bern includes two optional **GPUI** desktop backends that render unified GPU-acc
 
 Neither backend is the default for any platform—you opt into them explicitly in `Bern.toml` when you want identical GPU-rendered chrome across all three desktop systems alongside (or instead of) the native backends.
 
+## Choosing between `ui = "gpui"` and `ui = "gpui-md3e"`
+
+| Aspect | `ui = "gpui"` | `ui = "gpui-md3e"` |
+| --- | --- | --- |
+| **Target IDs** | `gpui-macos`, `gpui-windows`, `gpui-linux` | `gpui-md3e-macos`, `gpui-md3e-windows`, `gpui-md3e-linux` |
+| **Visual system** | Bern's own `bern-surface` specification over `BernTheme` (shared with Web) | Material 3 Expressive powered by `gpui-kit-material` + `gpui-component` |
+| **Color & theming** | `BernTheme` light/dark/high-contrast palette from `[theme].brand_seed` + `WindowSet(palette:)` | Material HCT dynamic color (`Spec2025`, `TonalSpot`) from `[theme].brand_seed` (or Material Baseline fallback) + `WindowSet(palette:)` role overlay |
+| **Motion** | `BernTheme` & `style!` springs (reduced motion aware) | Material 3 Expressive `MotionScheme::Expressive` (auto-switches to `MotionScheme::Standard` when Reduce Motion is enabled) + `style!` springs |
+| **Icons** | Bern bundled SVG catalog + app SVG icons | Bern semantic icon names mapped to embedded Rounded Material Symbols via `CompositeAssets`, with automatic fallback to app & Bern SVGs |
+| **Dependency & build isolation** | Compiles `bern-gpui` without the `md3e` feature (zero `gpui-kit-material` / `gpui-component` deps); builds in `target/bern-glue-gpui` | Enables the optional `md3e` feature on `bern-gpui`; builds in `target/bern-glue-gpui-md3e` so caches stay isolated |
+| **Runtime, IPC & `NativeView`** | Full GPUI runtime, CLI/Skill, `StatusItem`, `MenuBar`, `WebPage`, `Video`, `NativeView(gpui:)`, `bern eject`, `bern package` | Identical runtime, system integration, media/WebPage hosts, CLI/Skill, `NativeView(gpui:)`, `bern eject`, and `bern package` |
+
 ## Prerequisites
 
 - **Rust 1.100+** (`rustup update`).
@@ -62,15 +74,20 @@ Both `ui = "gpui"` and `ui = "gpui-md3e"` targets can coexist in the same `Bern.
 ## Build, run, and debug
 
 ```bash
-# Check feature coverage for a GPUI target (replace with gpui_md3e_macos for Material 3 Expressive)
+# Check feature coverage for a GPUI or Material 3 Expressive target
 bern check --target gpui_macos
+bern check --target gpui_md3e_macos
 
 # Build the GPUI binary, generated app CLI, and Skill
 bern build --target gpui_macos
+bern build --target gpui_md3e_macos
 
-# Build and launch the GPUI app (or --target gpui_md3e_macos)
+# Build and launch the GPUI app
 bern run --target gpui_macos
+bern run --target gpui_md3e_macos
 ```
+
+Default `ui = "gpui"` builds compile into `target/bern-glue-gpui` without activating the `md3e` Cargo feature, while `ui = "gpui-md3e"` builds into `target/bern-glue-gpui-md3e` with `bern-gpui`'s optional `md3e` feature enabled—so switching between the two variants never invalidates the other's build cache.
 
 Because both `ui = "gpui"` and `ui = "gpui-md3e"` link `bern-gpui` and the same Rust engine in-process and expose the same IPC channel as the native desktop targets, the generated app CLI, UI session commands (`back`, `focus`, `set_file`, `window.*`, close confirmation protocol), `BERN_TRACE` UI spans, and Skill work identically:
 
@@ -94,7 +111,11 @@ Useful debugging environment variables:
 
 - **Full desktop IR parity**: Supports all desktop Bern components, features, styles, and motion tokens—including `Table`/`TableColumn`/`TableMenu`, `List`, `Inspector`, `Marquee`, `WindowButtons`, `Slot`, `Sidebar(fallback:)`, `Drop(opens:)`, `WindowRole::Settings` and `WindowRole::Dialog` (modal blocking), `Window(confirm_close:)`, `WindowSet(palette:)`, `Text(lit*)`, `TextInput(current:)`, `paste:`, `Rail(overhang:)`, `idle_area`, `glow_opacity`, `Stack` border/hover styles, pure-Rust animated `Svg` (`BSVG`), and opt-in in-process `javascript = true`.
 - **Unified visual system (`ui = "gpui"`, `bern-surface`)**: Lowers self-drawn controls through `bern-surface` over `BernTheme` (shared with the Web target), delivering identical high-contrast neutral palettes, translucent surfaces, perpendicular white capsule slider thumbs, runtime semantic palette overrides, spacing, rounded corners, and spring physics across macOS, Windows, Linux, and Web.
-- **Material 3 Expressive visual system (`ui = "gpui-md3e"`, `gpui-kit-material`)**: Renders desktop controls with Material 3 Expressive components, shapes, and typography via `gpui-kit-material`, generates light/dark color roles with Material HCT dynamic color, respects `WindowSet(palette:)` runtime overrides, and maps Bern semantic icons to Material Symbols—while keeping full runtime parity with `ui = "gpui"` (system integration, native `WebPage`, built-in media executors, and `NativeView(gpui:)`).
+- **Material 3 Expressive visual system (`ui = "gpui-md3e"`, `gpui-kit-material`)**:
+  - **Component coverage**: Renders desktop buttons, switches, checkboxes, pickers/comboboxes, horizontal and vertical sliders (including continuous controlled dragging and hover reporting), linear and ring progress indicators, text/number/date/time/shortcut/color inputs, forms, split views, tabs, toolbars, search fields and command palettes, menus, popovers, alerts, modals, bottom sheets, tables, lists, tree views, reorderable lists, banners, disclosures, tooltips, badges, avatars, skeletons, query states, and the video control bar using Material 3 Expressive styling via `gpui-kit-material` and `gpui-component`.
+  - **Dynamic color & runtime palettes**: Derives Material 3 Expressive light/dark color roles from `[theme].brand_seed` using Material HCT dynamic color (`Spec2025`, `TonalSpot`), falls back to Material's Baseline scheme when no seed is configured, and overlays `WindowSet(palette:)` runtime JSON role overrides (accent/primary, surface containers, text/icon roles, outlines, status colors, and scrim) cleanly on top.
+  - **Motion & icons**: Uses `MotionScheme::Expressive` (automatically falling back to `MotionScheme::Standard` when system Reduce Motion is active) alongside `style!` springs, and resolves icons by mapping Bern semantic icon names to embedded Rounded Material Symbols first, with automatic fallback via `CompositeAssets` to `icons/<name>.svg` (application-owned and Bern bundled SVGs) for unmapped names.
+  - **Shared runtime parity**: Reuses the exact same `ui = "gpui"` runtime, IPC/CLI/Skill, native system integration, native `WebPage`, built-in media executors, `NativeView(gpui: "...")`, `bern eject`, and `bern package` pipelines.
 - **Native system integration**:
   - **Menu bar**: Native macOS `MenuBar` (`platform = "macos"`).
   - **Status item (`StatusItem`)**: Native tray icon and dynamic menu on all three platforms (macOS `NSStatusBar`, Windows `Shell_NotifyIconW`, Linux D-Bus `StatusNotifierItem` + `com.canonical.dbusmenu`), keeping the app alive after the last window closes and launching silently with `--at-login`.

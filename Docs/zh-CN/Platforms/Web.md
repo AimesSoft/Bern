@@ -101,7 +101,7 @@ target/bern/web_app/bin/tasks window screenshot --output web.png
 
 ## 平台行为与适配要点
 
-- **共享自绘视觉体系（`bern-surface`）**：基于 `bern-surface` 与 `bern-theme` 快照输出 `--bern-*` 主题变量与控件样式规则（与 GPUI 共享同一自绘 IR），统一呈现半透明表面、间距、排版与白色竖向胶囊滑块，同时保留语义化 HTML/CSS、原生输入法与 WAI-ARIA，并自动响应系统 `prefers-color-scheme`、`WindowSet(appearance:)` 与 `Window(idle_enabled:)`。
+- **共享自绘视觉体系（`bern-surface`）**：基于 `bern-surface` 与 `bern-theme` 快照输出 `--bern-*` 主题变量与控件样式规则（与 `ui = "gpui"` 共享同一自绘 IR），统一呈现半透明表面、间距、排版与白色竖向胶囊滑块，同时保留语义化 HTML/CSS、原生输入法与 WAI-ARIA，并自动响应系统 `prefers-color-scheme`、`WindowSet(appearance:)` 与 `Window(idle_enabled:)`。
 - **窗口与对话框**：副窗口与 `Dialog` 在视口内渲染为具备无障碍语义的虚拟对话框。
 - **文件与存储**：`web_mode = "app"` 使用同源 `localStorage` 做本地持久化，`web_mode = "ui"` 直接使用原生文件存储。浏览器文件选择器返回 `blob:` URL，可直接交给 `MediaSource` 与 `bern::files::read` 使用。保存动作（`save:`）在浏览器支持时通过 File System Access API 将句柄保存在 `save:page/...` 下，使 `bern::files::write` 可重复覆写同一文件；在接口不可用或受限时自动降级为浏览器原生下载（`download:...`）。
 - **横屏与电视适配**：`Window(landscape: true)` 在支持的移动浏览器中调用 Screen Orientation API；电视浏览器会自动启用 `Layout(size: tv)` 与 `font(tv:)`。
