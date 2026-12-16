@@ -296,7 +296,7 @@ using RowParent = Parent;
 /// every row is built. Rows are built and dropped outside layout, after the
 /// sight or the items change. Laid out as `GridPanel`.
 struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
-    static constexpr double kBuildBudgetMs = 1.5;
+    static constexpr double kBuildBudgetMs = 1.2;
 
     double minWidth = 120;
     double spacing = 8;
@@ -347,6 +347,8 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
     std::function<std::shared_ptr<Item>(size_t)> make;
     std::function<void(std::shared_ptr<Item> const&)> drop;
     bool posted = false;
+    bool disposed = false;
+    bool trimmedWhileHidden = false;
 
     float Horizontal() const { return static_cast<float>(padding.Left + padding.Right); }
     float Vertical() const { return static_cast<float>(padding.Top + padding.Bottom); }
@@ -393,7 +395,7 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
     std::pair<size_t, size_t> VisibleRange() const {
         size_t rows = Rows();
         if (!scrolls) return {0, rows};
-        size_t first = (std::min)(rows, (10 + columns - 1) / columns);
+        size_t first = (std::min)(rows, (8 + columns - 1) / columns);
         if (!sight || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};
         float top = sight->Y - static_cast<float>(padding.Top);
         size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top)));
@@ -405,11 +407,11 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
     std::pair<size_t, size_t> Wanted() const {
         size_t rows = Rows();
         if (!scrolls) return {0, rows};
-        size_t first = (std::min)(rows, (10 + columns - 1) / columns);
+        size_t first = (std::min)(rows, (8 + columns - 1) / columns);
         if (!sight || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};
         float top = sight->Y - static_cast<float>(padding.Top);
-        size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top - sight->Height * 0.25f)));
-        size_t to = (std::min)(rows, RowAt((std::max)(0.0f, top + sight->Height * 1.25f)) + 1);
+        size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top - sight->Height * 0.15f)));
+        size_t to = (std::min)(rows, RowAt((std::max)(0.0f, top + sight->Height * 1.10f)) + 1);
         return {from, (std::max)(from, to)};
     }
 
@@ -427,7 +429,7 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
     /// Reclaim bloated offscreen rows when a page is hidden while keeping the
     /// current preload band intact so hot tab returns never thrash row creation.
     void TrimOffscreen() {
-        if (!scrolls || built.empty()) return;
+        if (disposed || !scrolls || built.empty()) return;
         auto [from, to] = Wanted();
         size_t end = (std::min)(keys.size(), to * columns);
         size_t start = (std::min)(end, from * columns);
@@ -451,11 +453,40 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
         if (trimmed) InvalidateMeasure();
     }
 
+    /// Release every virtualized child subtree while the enclosing kept-alive
+    /// page or reusable window is hidden, preserving `keys`, `values`, cached
+    /// row heights, estimated height, and scroll offset for sub-millisecond
+    /// return followed by frame-budgeted viewport refill.
+    void TrimWhenHidden() {
+        if (disposed || !scrolls) return;
+        trimmedWhileHidden = true;
+        posted = false;
+        if (built.empty() && leaving.empty()) return;
+        for (auto& [key, item] : built) {
+            item->alive.Mutate() = false;
+            if (item->owner) item->owner->Silence();
+            DeferredDispose::Enqueue(std::move(item->owner), std::move(item->host));
+        }
+        built.clear();
+        arranged.clear();
+        for (auto& [host, place] : leaving) {
+            DeferredDispose::Enqueue(nullptr, std::move(host));
+        }
+        leaving.clear();
+        Children().Clear();
+    }
+
+    void RestoreAfterHidden() {
+        if (!trimmedWhileHidden) return;
+        trimmedWhileHidden = false;
+        if (!disposed && !keys.empty()) Later();
+    }
+
     /// Build the rows wanted within the per-frame time budget and drop the rest.
     void Update(bool synchronous = false, std::string const* priorityKey = nullptr) {
         uint64_t traceStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
         posted = false;
-        if (!make) return;
+        if (disposed || !make || trimmedWhileHidden) return;
         auto [from, to] = Wanted();
         size_t end = (std::min)(keys.size(), to * columns);
         size_t start = (std::min)(end, from * columns);
@@ -484,9 +515,13 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
         size_t builtNow = 0;
         bool sliced = false;
         auto tryBuild = [&](size_t idx, bool force) -> bool {
-            if (!force && !synchronous && builtNow > 0 && (bern::QpcMillis() - startMs) >= kBuildBudgetMs) {
-                sliced = true;
-                return false;
+            if (!force && !synchronous && builtNow > 0) {
+                double elapsed = bern::QpcMillis() - startMs;
+                double avgItemMs = elapsed / static_cast<double>(builtNow);
+                if (elapsed >= kBuildBudgetMs || (elapsed + avgItemMs * 0.75) > kBuildBudgetMs * 1.35) {
+                    sliced = true;
+                    return false;
+                }
             }
             if (auto item = make(idx)) {
                 next.emplace(keys[idx], std::move(item));
@@ -537,14 +572,19 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
 
     /// `Update` on the next compositor frame so incremental slices never starve rendering.
     void Later() {
-        if (posted) return;
+        if (disposed || posted || trimmedWhileHidden) return;
         posted = true;
         FrameQueue::Schedule([weak = get_weak()] {
-            if (auto self = weak.get()) self->Update();
+            if (auto self = weak.get(); self && !self->disposed) self->Update();
         });
     }
 
     Size MeasureOverride(Size available) {
+        if (disposed) {
+            float prevH = Rows() ? (std::max)(0.0f, starts.back() - RowGap()) : 0.0f;
+            float prevW = laidWidth >= 0.0f ? laidWidth : 0.0f;
+            return Size{prevW + Horizontal(), prevH + Vertical()};
+        }
         float inner = std::isinf(available.Width) ? 0.0f : (std::max)(0.0f, available.Width - Horizontal());
         // A list from a column given any width wants that of its widest row
         // built, as the column would.
@@ -573,12 +613,17 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
         Lay();
         // Rows that have left are taken away after this layout.
         bool left = std::any_of(leaving.begin(), leaving.end(), [](auto const& gone) { return gone.first.Children().Size() == 0; });
-        if (!Current() || left) Later();
+        if (!trimmedWhileHidden && (!Current() || left)) Later();
         float total = Rows() ? starts.back() - RowGap() : 0.0f;
+        if (scrolls && built.empty() && !keys.empty() && !CellHeight(cell) && guess <= 0.0f && Rows() > 0) {
+            float estRow = list ? 56.0f : (cell > 0.0f ? cell : 120.0f);
+            total = static_cast<float>(Rows()) * (estRow + RowGap()) - RowGap();
+        }
         return Size{inner + Horizontal(), total + Vertical()};
     }
 
     Size ArrangeOverride(Size final) {
+        if (disposed) return final;
         auto gap = static_cast<float>(spacing);
         auto fixed = CellHeight(cell);
         std::vector<std::pair<xaml::UIElement, winrt::Windows::Foundation::Point>> now;
@@ -615,8 +660,8 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
     auto viewport = ctx.scroll ? ctx.scroll->viewer.get() : nullptr;
     grid->scrolls = viewport && !ctx.scroll->horizontal;
     auto keep = winrt::make_weak(panel);
-    auto relayout = [keep] {
-        if (auto panel = keep.get()) panel.InvalidateMeasure();
+    auto relayout = [keep, grid] {
+        if (auto panel = keep.get(); panel && !grid->disposed) panel.InvalidateMeasure();
     };
     BindLen(ctx, props.minWidth, props.animate, [grid, relayout](double v) {
         grid->minWidth = (std::max)(1.0, v);
@@ -676,6 +721,7 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
     };
     grid->drop = [grid](std::shared_ptr<LazyGridPanel::Item> const& item) {
         item->alive.Mutate() = false;
+        if (item->owner) item->owner->Silence();
         uint32_t at = 0;
         if (grid->Children().IndexOf(item->host, at)) grid->Children().RemoveAt(at);
         DeferredDispose::Enqueue(std::move(item->owner), std::move(item->host));
@@ -684,7 +730,7 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
     // effective viewport says nothing.
     auto look = [keep, grid, scroll] {
         auto panel = keep.get();
-        if (!panel || !grid->scrolls) return;
+        if (!panel || grid->disposed || !grid->scrolls) return;
         auto viewer = scroll->viewer.get();
         if (!viewer) return;
         auto port = static_cast<float>(viewer.ViewportHeight());
@@ -697,6 +743,7 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
         }
     };
     auto sighted = panel.EffectiveViewportChanged([grid, look](xaml::FrameworkElement const&, xaml::EffectiveViewportChangedEventArgs const& args) {
+        if (grid->disposed) return;
         auto viewport = args.EffectiveViewport();
         grid->blind = viewport.Height < 0;
         if (grid->blind) look();
@@ -708,7 +755,7 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
     // A scroll view's `position` reaches rows not built yet.
     if (grid->scrolls) {
         auto follow = [grid, look](auto&&, auto&&) {
-            if (!grid->blind) return;
+            if (grid->disposed || !grid->blind) return;
             look();
             if (!grid->Current()) grid->Later();
         };
@@ -718,7 +765,7 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
         scroll->reveal.emplace(revealToken, [keep, grid, weakViewer = scroll->viewer](std::string const& key) -> xaml::UIElement {
             auto panel = keep.get();
             auto viewer = weakViewer.get();
-            if (!panel || !grid->make || !viewer) return nullptr;
+            if (!panel || grid->disposed || !grid->make || !viewer) return nullptr;
             auto at = std::find(grid->keys.begin(), grid->keys.end(), key);
             if (at == grid->keys.end()) return nullptr;
             size_t row = static_cast<size_t>(at - grid->keys.begin()) / grid->columns;
@@ -733,6 +780,7 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
             } catch (winrt::hresult_error const&) {
             }
             grid->sight = Rect{0, y, static_cast<float>(panel.ActualWidth()), port};
+            grid->trimmedWhileHidden = false;
             grid->Update(false, &key);
             auto found = grid->built.find(key);
             if (found == grid->built.end() || found->second->host.Children().Size() == 0) return nullptr;
@@ -751,16 +799,30 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
             Reactive::Untrack([&] {
                 if (!visible) {
                     Host::Post([keep, grid] {
-                        if (auto p = keep.get(); p && !grid->pageShown) grid->TrimOffscreen();
+                        if (auto p = keep.get(); p && !grid->disposed && !grid->pageShown) grid->TrimOffscreen();
                     });
-                } else if (!grid->Current()) {
-                    grid->Later();
+                } else if (!grid->disposed) {
+                    if (grid->trimmedWhileHidden) grid->RestoreAfterHidden();
+                    else if (!grid->Current()) grid->Later();
                 }
                 return 0;
             });
         });
     }
-    Reactive::Run([grid, fromColumn, items = each.items, key = each.key, ctx = rowsCtx, animated, first = std::make_shared<bool>(true)] {
+    auto surfaces = ctx.pageSurfaces ? ctx.pageSurfaces : (ctx.win ? ctx.win->windowSurfaces : nullptr);
+    uint64_t listSurfaceToken = 0;
+    if (surfaces) {
+        if (surfaces->trimmed && grid->scrolls && !grid->pageShown) grid->trimmedWhileHidden = true;
+        listSurfaceToken = surfaces->RegisterList(
+            panel,
+            [keep, grid] {
+                if (auto p = keep.get(); p && !grid->disposed) grid->TrimWhenHidden();
+            },
+            [keep, grid] {
+                if (auto p = keep.get(); p && !grid->disposed) grid->RestoreAfterHidden();
+            });
+    }
+    Reactive::Run([grid, scroll, fromColumn, items = each.items, key = each.key, ctx = rowsCtx, animated, first = std::make_shared<bool>(true)] {
         auto list = R::AsList(items(ctx));
         // A list without rows takes no place, nor a gap, in its column.
         if (fromColumn) {
@@ -787,15 +849,31 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
             // Rows still near the view follow their items' new values.
             for (size_t i = 0; i < list.size(); ++i)
                 if (auto found = grid->built.find(grid->keys[i]); found != grid->built.end()) found->second->value.Set(list[i]);
-            *animated = !*first;
+            bool wasFirst = *first;
+            *animated = !wasFirst;
             *first = false;
             grid->Lay();
-            grid->Update();
+            bool deferInitial = wasFirst && grid->scrolls && (!scroll || !scroll->wantsInitialPosition) && grid->built.empty() && !grid->keys.empty();
+            if (grid->trimmedWhileHidden) {
+                // Hidden and trimmed: keep keys/estimates fresh and refill on restore.
+            } else if (deferInitial) {
+                // Defer initial row creation inside scrollable views to the next
+                // compositor frame after first MeasureOverride so mounting a fresh
+                // list/grid stays sub-4ms without breaking non-scrolling or
+                // `open_at`/`open_center` layout contracts.
+                grid->InvalidateMeasure();
+            } else {
+                grid->Update();
+            }
             *animated = false;
             return 0;
         });
     });
-    Reactive::OnCleanup([impl, sighted, scroll, viewed, sized, revealToken] {
+    Reactive::OnImmediateCleanup([impl, sighted, scroll, viewed, sized, revealToken, surfaces, listSurfaceToken] {
+        impl->disposed = true;
+        impl->make = nullptr;
+        impl->drop = nullptr;
+        if (surfaces && listSurfaceToken != 0) surfaces->UnregisterList(listSurfaceToken);
         impl->EffectiveViewportChanged(sighted);
         if (impl->scrolls) {
             scroll->reveal.erase(revealToken);
@@ -804,6 +882,12 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
                 viewer.SizeChanged(sized);
             }
         }
+        for (auto& [key, item] : impl->built) {
+            item->alive.Mutate() = false;
+            if (item->owner) item->owner->Silence();
+        }
+    });
+    Reactive::OnCleanup([impl] {
         // Detach the panel visually at once, then drain row scopes and detached
         // hosts across subsequent UI frames to avoid synchronous teardown stalls.
         if (auto rawParent = media::VisualTreeHelper::GetParent(*impl)) {
@@ -815,11 +899,10 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
         impl->Children().Clear();
         for (auto& [key, item] : impl->built) {
             item->alive.Mutate() = false;
+            if (item->owner) item->owner->Silence();
             DeferredDispose::Enqueue(std::move(item->owner), std::move(item->host));
         }
         impl->built.clear();
-        impl->make = nullptr;
-        impl->drop = nullptr;
     });
     Place(p, panel);
 }
@@ -828,6 +911,8 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
 /// items near what is in sight (±1 viewport around `HorizontalOffset` and
 /// `ViewportWidth`) and caches measured widths by key.
 struct LazyRowPanel : controls::PanelT<LazyRowPanel> {
+    static constexpr double kBuildBudgetMs = 1.2;
+
     double spacing = 8;
     xaml::Thickness padding{0, 0, 0, 0};
     xaml::VerticalAlignment cross = xaml::VerticalAlignment::Center;
@@ -837,6 +922,7 @@ struct LazyRowPanel : controls::PanelT<LazyRowPanel> {
     struct Item {
         std::string key;
         Cell<Value> value;
+        Cell<bool> alive{true};
         std::unique_ptr<Scope> owner;
         controls::Grid host;
         RowParent outer;
@@ -851,12 +937,16 @@ struct LazyRowPanel : controls::PanelT<LazyRowPanel> {
     float guess = 0;
     bool laid = false;
     bool scrolls = false;
+    bool pageShown = true;
     std::optional<Rect> sight;
     bool blind = true;
     std::vector<float> starts{0.0f};
     std::function<std::shared_ptr<Item>(size_t)> make;
     std::function<void(std::shared_ptr<Item> const&)> drop;
     bool posted = false;
+    bool disposed = false;
+    bool trimmedWhileHidden = false;
+    float lastTallest = 0.0f;
 
     float Horizontal() const { return static_cast<float>(padding.Left + padding.Right); }
     float Vertical() const { return static_cast<float>(padding.Top + padding.Bottom); }
@@ -888,17 +978,80 @@ struct LazyRowPanel : controls::PanelT<LazyRowPanel> {
         return low;
     }
 
-    std::pair<size_t, size_t> Wanted() const {
+    std::pair<size_t, size_t> VisibleRange() const {
         size_t count = keys.size();
         if (!scrolls) return {0, count};
-        size_t first = (std::min)(count, size_t{16});
+        size_t first = (std::min)(count, size_t{8});
         if (!sight || !laid || guess <= 0) return {0, first};
         float port = sight->Width;
         if (port <= 0) return {0, first};
         float left = sight->X - static_cast<float>(padding.Left);
-        size_t from = (std::min)(count, ItemAt((std::max)(0.0f, left - port)));
-        size_t to = (std::min)(count, ItemAt((std::max)(0.0f, left + port * 2)) + 1);
+        size_t from = (std::min)(count, ItemAt((std::max)(0.0f, left)));
+        size_t to = (std::min)(count, ItemAt((std::max)(0.0f, left + port)) + 1);
         return {from, (std::max)(from, to)};
+    }
+
+    std::pair<size_t, size_t> Wanted() const {
+        size_t count = keys.size();
+        if (!scrolls) return {0, count};
+        size_t first = (std::min)(count, size_t{8});
+        if (!sight || !laid || guess <= 0) return {0, first};
+        float port = sight->Width;
+        if (port <= 0) return {0, first};
+        float left = sight->X - static_cast<float>(padding.Left);
+        size_t from = (std::min)(count, ItemAt((std::max)(0.0f, left - port * 0.15f)));
+        size_t to = (std::min)(count, ItemAt((std::max)(0.0f, left + port * 1.10f)) + 1);
+        return {from, (std::max)(from, to)};
+    }
+
+    /// Release off-screen buffer items while this row lives on a collapsed
+    /// kept-alive page, keeping visible items warm for instant hot return.
+    void TrimOffscreen() {
+        if (disposed || !scrolls || !drop || built.empty()) return;
+        auto [visStart, visEnd] = VisibleRange();
+        std::unordered_set<std::string> keep;
+        for (size_t i = visStart; i < (std::min)(keys.size(), visEnd); ++i) keep.insert(keys[i]);
+        bool trimmed = false;
+        for (auto it = built.begin(); it != built.end();) {
+            if (!keep.contains(it->first)) {
+                auto item = std::move(it->second);
+                arranged.erase(it->first);
+                it = built.erase(it);
+                drop(item);
+                trimmed = true;
+            } else {
+                ++it;
+            }
+        }
+        if (trimmed) InvalidateMeasure();
+    }
+
+    /// Release every virtualized child subtree while the enclosing kept-alive
+    /// page or reusable window is hidden, preserving `keys`, `values`, cached
+    /// item widths, row height, and horizontal scroll offset.
+    void TrimWhenHidden() {
+        if (disposed || !scrolls) return;
+        trimmedWhileHidden = true;
+        posted = false;
+        if (built.empty() && leaving.empty()) return;
+        for (auto& [key, item] : built) {
+            item->alive.Mutate() = false;
+            if (item->owner) item->owner->Silence();
+            DeferredDispose::Enqueue(std::move(item->owner), std::move(item->host));
+        }
+        built.clear();
+        arranged.clear();
+        for (auto& [host, place] : leaving) {
+            DeferredDispose::Enqueue(nullptr, std::move(host));
+        }
+        leaving.clear();
+        Children().Clear();
+    }
+
+    void RestoreAfterHidden() {
+        if (!trimmedWhileHidden) return;
+        trimmedWhileHidden = false;
+        if (!disposed && !keys.empty()) Later();
     }
 
     bool Current() const {
@@ -911,19 +1064,62 @@ struct LazyRowPanel : controls::PanelT<LazyRowPanel> {
         return true;
     }
 
-    void Update() {
+    void Update(bool synchronous = false, std::string const* priorityKey = nullptr) {
+        uint64_t traceStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
         posted = false;
-        if (!make) return;
+        if (disposed || !make || trimmedWhileHidden) return;
         auto [from, to] = Wanted();
+        size_t end = (std::min)(keys.size(), to);
+        size_t start = (std::min)(end, from);
+        auto [visFrom, visTo] = VisibleRange();
+        size_t visEnd = (std::min)(end, (std::max)(start, visTo));
+        size_t visStart = (std::min)(visEnd, (std::max)(start, visFrom));
+
         std::unordered_map<std::string, std::shared_ptr<Item>> next;
-        for (size_t i = from; i < (std::min)(keys.size(), to); ++i) {
+        std::vector<size_t> missingVisible;
+        std::vector<size_t> missingBuffer;
+        std::optional<size_t> priorityIndex;
+        for (size_t i = start; i < end; ++i) {
             if (auto found = built.find(keys[i]); found != built.end()) {
-                next.emplace(keys[i], found->second);
+                next.emplace(keys[i], std::move(found->second));
                 built.erase(found);
-            } else if (auto item = make(i)) {
-                next.emplace(keys[i], item);
+            } else if (priorityKey && keys[i] == *priorityKey) {
+                priorityIndex = i;
+            } else if (i >= visStart && i < visEnd) {
+                missingVisible.push_back(i);
+            } else {
+                missingBuffer.push_back(i);
             }
         }
+
+        double startMs = bern::QpcMillis();
+        size_t builtNow = 0;
+        bool sliced = false;
+        auto tryBuild = [&](size_t idx, bool force) -> bool {
+            if (!force && !synchronous && builtNow > 0) {
+                double elapsed = bern::QpcMillis() - startMs;
+                double avgItemMs = elapsed / static_cast<double>(builtNow);
+                if (elapsed >= kBuildBudgetMs || (elapsed + avgItemMs * 0.75) > kBuildBudgetMs * 1.35) {
+                    sliced = true;
+                    return false;
+                }
+            }
+            if (auto item = make(idx)) {
+                next.emplace(keys[idx], std::move(item));
+                ++builtNow;
+            }
+            return true;
+        };
+        if (priorityIndex) tryBuild(*priorityIndex, true);
+        for (size_t idx : missingVisible) {
+            if (!tryBuild(idx, false)) break;
+        }
+        if (!sliced) {
+            for (size_t idx : missingBuffer) {
+                if (!tryBuild(idx, false)) break;
+            }
+        }
+
         std::unordered_set<std::string> present(keys.begin(), keys.end());
         for (auto& [key, item] : built) {
             auto place = arranged.find(key);
@@ -944,17 +1140,26 @@ struct LazyRowPanel : controls::PanelT<LazyRowPanel> {
             return true;
         });
         InvalidateMeasure();
+        if (sliced) Later();
+        if (traceStart != 0) {
+            uint64_t traceEnd = bern::Trace::Now();
+            if (traceEnd > traceStart + 500) bern::Trace::UiSpan("ui.lazy_row.update", traceStart, traceEnd, static_cast<uint64_t>(builtNow));
+        }
     }
 
     void Later() {
-        if (posted) return;
+        if (disposed || posted || trimmedWhileHidden) return;
         posted = true;
-        Host::Post([weak = get_weak()] {
-            if (auto self = weak.get()) self->Update();
+        FrameQueue::Schedule([weak = get_weak()] {
+            if (auto self = weak.get(); self && !self->disposed) self->Update();
         });
     }
 
     Size MeasureOverride(Size available) {
+        if (disposed) {
+            float prevW = keys.empty() ? 0.0f : (std::max)(0.0f, starts.back() - Gap());
+            return Size{prevW + Horizontal(), lastTallest + Vertical()};
+        }
         laid = true;
         float availH = std::isinf(available.Height) ? INFINITY : (std::max)(0.0f, available.Height - Vertical());
         float tallest = 0.0f;
@@ -966,15 +1171,24 @@ struct LazyRowPanel : controls::PanelT<LazyRowPanel> {
             if (guess <= 0 && w > 0) guess = w;
             tallest = (std::max)(tallest, desired.Height);
         }
+        if (scrolls && built.empty() && !keys.empty() && lastTallest > 0.0f) {
+            tallest = lastTallest;
+        } else {
+            lastTallest = tallest;
+        }
         for (auto& [host, place] : leaving) host.Measure(Size{place.Width, place.Height});
         Lay();
         bool left = std::any_of(leaving.begin(), leaving.end(), [](auto const& gone) { return gone.first.Children().Size() == 0; });
-        if (!Current() || left) Later();
+        if (!trimmedWhileHidden && (!Current() || left)) Later();
         float total = keys.empty() ? 0.0f : (std::max)(0.0f, starts.back() - Gap());
+        if (scrolls && built.empty() && !keys.empty() && guess <= 0.0f) {
+            total = static_cast<float>(keys.size()) * (120.0f + Gap()) - Gap();
+        }
         return Size{total + Horizontal(), tallest + Vertical()};
     }
 
     Size ArrangeOverride(Size final) {
+        if (disposed) return final;
         float innerH = (std::max)(0.0f, final.Height - Vertical());
         float gap = Gap();
         std::vector<std::pair<xaml::UIElement, winrt::Windows::Foundation::Point>> now;
@@ -1014,8 +1228,8 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
     LazyRowPanel* row = impl.get();
     KeepReflow(panel, [row](Motion const* motion) { row->reflow = motion; });
     auto keep = winrt::make_weak(panel);
-    auto relayout = [keep] {
-        if (auto panel = keep.get()) panel.InvalidateMeasure();
+    auto relayout = [keep, row] {
+        if (auto panel = keep.get(); panel && !row->disposed) panel.InvalidateMeasure();
     };
     BindLen(ctx, props.gap, props.animate, [row, relayout](double v) {
         row->spacing = (std::max)(0.0, v);
@@ -1040,9 +1254,9 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
         host.VerticalAlignment(cross);
         auto outer = Parent::Aligned(host, std::nullopt, cross);
         auto region = outer.Sub();
-        auto item = std::make_shared<LazyRowPanel::Item>(LazyRowPanel::Item{id, Cell<Value>(row->values[i]), std::make_unique<Scope>(), host, outer, region});
+        auto item = std::make_shared<LazyRowPanel::Item>(LazyRowPanel::Item{id, Cell<Value>(row->values[i]), Cell<bool>(true), std::make_unique<Scope>(), host, outer, region});
         auto cell = item->value;
-        auto itemCtx = rowsCtx.WithKey([id] { return id; }).WithLocal(name, [cell] { return cell.Get(); });
+        auto itemCtx = rowsCtx.WithShown(item->alive).WithKey([id] { return id; }).WithLocal(name, [cell] { return cell.Get(); });
         Structure::Scope structural(*animated);
         Structure::PageAppearScope stopCapture(nullptr);
         Reactive::Untrack([&] {
@@ -1055,9 +1269,11 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
         return item;
     };
     row->drop = [row](std::shared_ptr<LazyRowPanel::Item> const& item) {
-        item->owner->Dispose();
+        item->alive.Mutate() = false;
+        if (item->owner) item->owner->Silence();
         uint32_t at = 0;
         if (row->Children().IndexOf(item->host, at)) row->Children().RemoveAt(at);
+        DeferredDispose::Enqueue(std::move(item->owner), std::move(item->host));
     };
 
     struct ScrollHook {
@@ -1072,7 +1288,7 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
     auto look = [keep, row, hook] {
         auto panel = keep.get();
         auto viewer = hook->viewer.get();
-        if (!panel || !viewer || !row->scrolls) return;
+        if (!panel || !viewer || row->disposed || !row->scrolls) return;
         auto port = static_cast<float>(viewer.ViewportWidth());
         if (port <= 0) return;
         try {
@@ -1083,7 +1299,7 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
         }
     };
     auto attachViewer = [row, hook, look](controls::ScrollViewer const& viewer) {
-        if (!viewer || hook->viewer.get() == viewer) return;
+        if (!viewer || row->disposed || hook->viewer.get() == viewer) return;
         if (auto old = hook->viewer.get()) {
             if (hook->viewed.value) old.ViewChanged(hook->viewed);
             if (hook->sized.value) old.SizeChanged(hook->sized);
@@ -1091,6 +1307,7 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
         hook->viewer = winrt::make_weak(viewer);
         row->scrolls = true;
         auto follow = [row, look](auto&&, auto&&) {
+            if (row->disposed) return;
             look();
             if (!row->Current()) row->Later();
         };
@@ -1105,7 +1322,7 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
         hook->scroll->reveal.emplace(hook->revealToken, [keep, row, weakViewer = hook->scroll->viewer](std::string const& key) -> xaml::UIElement {
             auto panel = keep.get();
             auto viewer = weakViewer.get();
-            if (!panel || !row->make || !viewer) return nullptr;
+            if (!panel || row->disposed || !row->make || !viewer) return nullptr;
             auto at = std::find(row->keys.begin(), row->keys.end(), key);
             if (at == row->keys.end()) return nullptr;
             size_t idx = static_cast<size_t>(at - row->keys.begin());
@@ -1119,14 +1336,15 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
             } catch (winrt::hresult_error const&) {
             }
             row->sight = Rect{x, 0, port, static_cast<float>(panel.ActualHeight())};
-            row->Update();
+            row->trimmedWhileHidden = false;
+            row->Update(false, &key);
             auto found = row->built.find(key);
             if (found == row->built.end() || found->second->host.Children().Size() == 0) return nullptr;
             return found->second->host.Children().GetAt(0);
         });
     }
-    auto loadedToken = panel.Loaded([keep, hook, attachViewer](auto&&, auto&&) {
-        if (hook->viewer.get()) return;
+    auto loadedToken = panel.Loaded([keep, row, hook, attachViewer](auto&&, auto&&) {
+        if (row->disposed || hook->viewer.get()) return;
         auto panel = keep.get();
         if (!panel) return;
         for (xaml::DependencyObject at = media::VisualTreeHelper::GetParent(panel); at; at = media::VisualTreeHelper::GetParent(at)) {
@@ -1137,13 +1355,47 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
         }
     });
     auto sighted = panel.EffectiveViewportChanged([row, look, hook](xaml::FrameworkElement const&, xaml::EffectiveViewportChangedEventArgs const& args) {
+        if (row->disposed) return;
         auto viewport = args.EffectiveViewport();
         row->blind = viewport.Width < 0;
         if (row->blind || hook->viewer.get()) look();
         else row->sight = viewport;
         if (row->scrolls && !row->Current()) row->Later();
     });
-    Reactive::Run([row, items = each.items, key = each.key, ctx = rowsCtx, animated, first = std::make_shared<bool>(true)] {
+    if (ctx.shown) {
+        row->pageShown = ctx.PeekShown();
+        Reactive::Run([keep, row, shown = ctx.shown] {
+            bool visible = IsShownTracked(shown);
+            auto panel = keep.get();
+            if (!panel || row->pageShown == visible) return;
+            row->pageShown = visible;
+            Reactive::Untrack([&] {
+                if (!visible) {
+                    Host::Post([keep, row] {
+                        if (auto p = keep.get(); p && !row->disposed && !row->pageShown) row->TrimOffscreen();
+                    });
+                } else if (!row->disposed) {
+                    if (row->trimmedWhileHidden) row->RestoreAfterHidden();
+                    else if (!row->Current()) row->Later();
+                }
+                return 0;
+            });
+        });
+    }
+    auto surfaces = ctx.pageSurfaces ? ctx.pageSurfaces : (ctx.win ? ctx.win->windowSurfaces : nullptr);
+    uint64_t listSurfaceToken = 0;
+    if (surfaces) {
+        if (surfaces->trimmed && row->scrolls && !row->pageShown) row->trimmedWhileHidden = true;
+        listSurfaceToken = surfaces->RegisterList(
+            panel,
+            [keep, row] {
+                if (auto p = keep.get(); p && !row->disposed) row->TrimWhenHidden();
+            },
+            [keep, row] {
+                if (auto p = keep.get(); p && !row->disposed) row->RestoreAfterHidden();
+            });
+    }
+    Reactive::Run([row, hook, items = each.items, key = each.key, ctx = rowsCtx, animated, first = std::make_shared<bool>(true)] {
         auto list = R::AsList(items(ctx));
         Reactive::Untrack([&] {
             row->values.assign(list.begin(), list.end());
@@ -1153,26 +1405,53 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
             std::erase_if(row->widths, [&present](auto const& entry) { return !present.contains(entry.first); });
             for (size_t i = 0; i < list.size(); ++i)
                 if (auto found = row->built.find(row->keys[i]); found != row->built.end()) found->second->value.Set(list[i]);
-            *animated = !*first;
+            bool wasFirst = *first;
+            *animated = !wasFirst;
             *first = false;
             row->Lay();
-            row->Update();
+            bool deferInitial = wasFirst && row->scrolls && (!hook->scroll || !hook->scroll->wantsInitialPosition) && row->built.empty() && !row->keys.empty();
+            if (row->trimmedWhileHidden) {
+                // Hidden and trimmed: keep keys/widths fresh and refill on restore.
+            } else if (deferInitial) {
+                row->InvalidateMeasure();
+            } else {
+                row->Update();
+            }
             *animated = false;
             return 0;
         });
     });
-    Reactive::OnCleanup([impl, sighted, loadedToken, hook] {
+    Reactive::OnImmediateCleanup([impl, sighted, loadedToken, hook, surfaces, listSurfaceToken] {
+        impl->disposed = true;
+        impl->make = nullptr;
+        impl->drop = nullptr;
+        if (surfaces && listSurfaceToken != 0) surfaces->UnregisterList(listSurfaceToken);
         impl->EffectiveViewportChanged(sighted);
         impl->Loaded(loadedToken);
         if (hook->scroll) hook->scroll->reveal.erase(hook->revealToken);
         if (auto viewer = hook->viewer.get()) {
-            if (hook->viewed.value) viewer.ViewChanged(hook->viewed);
-            if (hook->sized.value) viewer.SizeChanged(hook->sized);
+            if (hook->viewed.value) {
+                viewer.ViewChanged(hook->viewed);
+                hook->viewed = {};
+            }
+            if (hook->sized.value) {
+                viewer.SizeChanged(hook->sized);
+                hook->sized = {};
+            }
         }
-        for (auto& [key, item] : impl->built) item->owner->Dispose();
+        for (auto& [key, item] : impl->built) {
+            item->alive.Mutate() = false;
+            if (item->owner) item->owner->Silence();
+        }
+    });
+    Reactive::OnCleanup([impl] {
+        impl->Children().Clear();
+        for (auto& [key, item] : impl->built) {
+            item->alive.Mutate() = false;
+            if (item->owner) item->owner->Silence();
+            DeferredDispose::Enqueue(std::move(item->owner), std::move(item->host));
+        }
         impl->built.clear();
-        impl->make = nullptr;
-        impl->drop = nullptr;
     });
     Place(p, panel);
 }
@@ -1332,6 +1611,7 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
     scroll->viewer = winrt::make_weak(scroller);
     scroll->horizontal = horizontal;
     scroll->tracksItems = props.snap || props.position.has_value() || props.page.has_value() || static_cast<bool>(props.scrollTo);
+    scroll->wantsInitialPosition = props.openAt.has_value() || props.openCenter.Given();
     auto inner = ctx;
     inner.scroll = scroll;
     children(Parent::Of(panel), inner);
@@ -1476,7 +1756,7 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
                 return 0;
             });
         });
-        Reactive::OnCleanup([weak, restore, currentOffset, saveOffset, wheelCancel] {
+        Reactive::OnImmediateCleanup([weak, restore, currentOffset, saveOffset, wheelCancel] {
             if (restore->live && !restore->activeKey.empty() && !restore->pendingTarget) {
                 if (auto viewer = weak.get()) saveOffset(restore->activeKey, currentOffset(viewer));
             }
@@ -1513,9 +1793,12 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
             if (horizontal) viewer.ChangeView(at * room, nullptr, nullptr, true);
             else viewer.ChangeView(nullptr, at * room, nullptr, true);
         });
-        Reactive::OnCleanup([weak = winrt::make_weak(scroller), token] {
-            if (token->value)
+        Reactive::OnImmediateCleanup([weak = winrt::make_weak(scroller), opened, token] {
+            *opened = true;
+            if (token->value) {
                 if (auto viewer = weak.get()) viewer.LayoutUpdated(*token);
+                *token = {};
+            }
         });
     }
     if (props.openCenter.Given() && !hasInitialSavedRestore) {
@@ -1538,9 +1821,12 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
             if (horizontal) viewer.ChangeView(middle, nullptr, nullptr, true);
             else viewer.ChangeView(nullptr, middle, nullptr, true);
         });
-        Reactive::OnCleanup([weak = winrt::make_weak(scroller), token] {
-            if (token->value)
+        Reactive::OnImmediateCleanup([weak = winrt::make_weak(scroller), opened, token] {
+            *opened = true;
+            if (token->value) {
                 if (auto viewer = weak.get()) viewer.LayoutUpdated(*token);
+                *token = {};
+            }
         });
     }
     // Scrolled by hand: the view moves, and not because it was asked to.
@@ -2594,8 +2880,9 @@ inline void Accelerator(Ctx const& ctx, char const* keys, std::function<bool()> 
     bool isQuiet = static_cast<bool>(quiet);
     std::weak_ptr<bool> alive(ctx.win->life);
     auto shown = ctx.shown;
-    accelerator.Invoked([invoked, typed, isQuiet, win = ctx.win, alive, shown, targetKey = *key, root = winrt::make_weak(ctx.win->root)](auto&&, xaml::Input::KeyboardAcceleratorInvokedEventArgs const& args) {
-        if (shortcutRecording || !IsShownPeeked(shown)) return;
+    auto scopeLive = Reactive::current ? Reactive::current->LiveToken() : nullptr;
+    accelerator.Invoked([invoked, typed, isQuiet, win = ctx.win, alive, shown, scopeLive, targetKey = *key, root = winrt::make_weak(ctx.win->root)](auto&&, xaml::Input::KeyboardAcceleratorInvokedEventArgs const& args) {
+        if ((scopeLive && !*scopeLive) || shortcutRecording || !IsShownPeeked(shown)) return;
         if (typed)
             if (auto element = root.get(); element && element.XamlRoot()) {
                 auto focused = xaml::Input::FocusManager::GetFocusedElement(element.XamlRoot());
@@ -2613,16 +2900,16 @@ inline void Accelerator(Ctx const& ctx, char const* keys, std::function<bool()> 
         }
     });
     if (quiet) {
-        auto quietShown = [quiet = std::move(quiet), shown] { return IsShownPeeked(shown) && quiet(); };
+        auto quietShown = [quiet = std::move(quiet), shown, scopeLive] { return (!scopeLive || *scopeLive) && IsShownPeeked(shown) && quiet(); };
         auto entry = std::make_shared<Win::QuietKey>(Win::QuietKey{*key, modifiers, std::move(quietShown)});
         ctx.win->quietKeys.push_back(entry);
-        Reactive::OnCleanup([win = ctx.win, alive, entry] {
+        Reactive::OnImmediateCleanup([win = ctx.win, alive, entry] {
             if (!alive.expired()) std::erase(win->quietKeys, entry);
         });
     }
     auto root = ctx.win->root;
     root.KeyboardAccelerators().Append(accelerator);
-    Reactive::OnCleanup([weak = winrt::make_weak(root), accelerator] {
+    Reactive::OnImmediateCleanup([weak = winrt::make_weak(root), accelerator] {
         auto root = weak.get();
         if (!root) return;
         uint32_t index;
@@ -2811,7 +3098,7 @@ inline void HoldKeys(Ctx const& ctx, char const* keys, std::function<bool()> isE
         auto quietEnabled = [state, isEnabled, inText, shown] { return IsShownPeeked(shown) && !inText() && (state->down || isEnabled()); };
         auto entry = std::make_shared<Win::QuietKey>(Win::QuietKey{key, modifiers, std::move(quietEnabled), true});
         win->quietKeys.push_back(entry);
-        Reactive::OnCleanup([win, alive, entry] {
+        Reactive::OnImmediateCleanup([win, alive, entry] {
             if (!alive.expired()) std::erase(win->quietKeys, entry);
         });
     }
@@ -2820,7 +3107,7 @@ inline void HoldKeys(Ctx const& ctx, char const* keys, std::function<bool()> isE
             if (!IsShownTracked(shown)) Reactive::Untrack([&] { release(); return 0; });
         });
     }
-    Reactive::OnCleanup([weakRoot, downBox, upBox, lost, win, alive, deactivateCb, release] {
+    Reactive::OnImmediateCleanup([weakRoot, downBox, upBox, lost, win, alive, deactivateCb, release] {
         release();
         if (!alive.expired()) std::erase(win->onDeactivate, deactivateCb);
         auto root = weakRoot.get();
@@ -2910,7 +3197,7 @@ inline void ShortcutInput(Parent const& p, Ctx const& ctx, ShortcutInputProps pr
         button.Content(KeyCaps(keys.c_str(), true));
     });
     Reactive::Run([recording] { shortcutRecording = recording.Get(); });
-    Reactive::OnCleanup([recording] { if (recording.Peek()) shortcutRecording = false; });
+    Reactive::OnImmediateCleanup([recording] { if (recording.Peek()) shortcutRecording = false; });
     if (isEnabled)
         Reactive::Run([button, isEnabled, recording] {
             bool on = isEnabled();
@@ -3146,12 +3433,15 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
 #endif
         Snapshot::Schedule();
     });
-    Reactive::OnCleanup([popover, win = ctx.win, alive = ctx.win ? std::weak_ptr<bool>(ctx.win->life) : std::weak_ptr<bool>()] {
+    Reactive::OnImmediateCleanup([popover, win = ctx.win, alive = ctx.win ? std::weak_ptr<bool>(ctx.win->life) : std::weak_ptr<bool>()] {
+        if (popover->owner) popover->owner->Silence();
         popover->flyout.Hide();
-        popover->Unmount();
 #if BERN_WINUI
         if (win && !alive.expired()) RestoreWindowedPopupImeFocus(win);
 #endif
+    });
+    Reactive::OnCleanup([popover] {
+        popover->Unmount();
     });
     return popover;
 }
@@ -3615,7 +3905,7 @@ inline void Drop(Parent const& p, Ctx const& ctx, DropProps props, Build const& 
             if (take(urls)) Host::openedFiles.clear();
             else if (previous) previous(urls);
         };
-        Reactive::OnCleanup([previous] { Host::onOpen = previous; });
+        Reactive::OnImmediateCleanup([previous] { Host::onOpen = previous; });
     }
     Controls::Register(ctx, props.id, "drop", text, nullptr,
         Actions{.value = [ctx, field] { return R::Url(ctx.Peek(field)); }, .setFile = give, .files = files ? files : "any"});
@@ -3647,7 +3937,7 @@ inline void OpenFilesInEngine() {
 // Do not change global gamma/WMI settings or write the requested value.
 inline void ScreenBrightness(Ctx const& ctx, Field available) {
     SetDraft(ctx, available, Value::Bool(false));
-    Reactive::OnCleanup([ctx, available] { SetDraft(ctx, available, Value::Bool(false)); });
+    Reactive::OnImmediateCleanup([ctx, available] { SetDraft(ctx, available, Value::Bool(false)); });
 }
 
 struct GestureProps {

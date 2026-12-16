@@ -386,7 +386,7 @@ inline void Marquee(Parent const& p, Ctx const& ctx, MarqueeProps props, Build c
             return 0;
         });
     });
-    Reactive::OnCleanup(stop);
+    Reactive::OnImmediateCleanup(stop);
     p.Add(panel);
 }
 
@@ -402,6 +402,11 @@ struct AccordionPanel : controls::PanelT<AccordionPanel> {
     double collapsed = 86, gap = 8, height = 560, corner = 0;
     bool fillsHeight = false;
     std::vector<std::shared_ptr<Spring>> weights;
+    std::vector<double> targets;
+    std::vector<float> measuredWidths;
+    float measuredTotal = -1.0f;
+    float measuredHeight = -1.0f;
+    uint64_t settleGen = 0;
     /// Each column's rounded clip, sized as the column is arranged.
     std::vector<std::pair<winrt::weak_ref<xaml::UIElement>, composition::CompositionRoundedRectangleGeometry>> clips;
 
@@ -423,29 +428,59 @@ struct AccordionPanel : controls::PanelT<AccordionPanel> {
         return widths;
     }
 
+    /// Stable target widths used during `MeasureOverride` and animation so
+    /// spring ticks only update positions and GPU clip widths without re-measuring
+    /// or re-arranging column subtrees on every frame.
+    std::vector<float> StableWidths(float total, size_t n) const {
+        std::vector<float> widths(n, 0);
+        if (n == 0) return widths;
+        float available = (std::max)(0.0f, total - static_cast<float>(gap) * static_cast<float>(n - 1));
+        float closed = (std::min)(static_cast<float>(collapsed), available / static_cast<float>(n));
+        float extra = (std::max)(0.0f, available - closed * static_cast<float>(n));
+        float expanded = closed + extra;
+        for (size_t i = 0; i < n; ++i) {
+            bool targetOpen = i < targets.size() && targets[i] >= 0.5;
+            bool collapsing = i < weights.size() && weights[i]->value > 0.005;
+            widths[i] = (targetOpen || collapsing) ? expanded : closed;
+        }
+        return widths;
+    }
+
     Size MeasureOverride(Size available) {
         size_t n = Children().Size();
         float total = std::isinf(available.Width) ? static_cast<float>(collapsed * n + gap * (n > 0 ? n - 1 : 0)) : available.Width;
-        float measuredHeight = fillsHeight && std::isfinite(available.Height) ? available.Height : static_cast<float>(height);
-        auto widths = Widths(total, n);
-        for (uint32_t i = 0; i < n; ++i) Children().GetAt(i).Measure(Size{widths[i], measuredHeight});
-        return Size{total, measuredHeight};
+        float nextHeight = fillsHeight && std::isfinite(available.Height) ? available.Height : static_cast<float>(height);
+        auto nextWidths = StableWidths(total, n);
+        for (uint32_t i = 0; i < n; ++i) {
+            Children().GetAt(i).Measure(Size{nextWidths[i], nextHeight});
+        }
+        measuredWidths = std::move(nextWidths);
+        measuredTotal = total;
+        measuredHeight = nextHeight;
+        return Size{total, nextHeight};
     }
 
     Size ArrangeOverride(Size final) {
         size_t n = Children().Size();
         float arrangedHeight = fillsHeight ? final.Height : static_cast<float>(height);
         auto widths = Widths(final.Width, n);
+        auto stable = (measuredWidths.size() == n && std::abs(final.Width - measuredTotal) < 0.5f)
+            ? measuredWidths
+            : StableWidths(final.Width, n);
+        std::erase_if(clips, [](auto const& entry) { return !entry.first.get(); });
         float x = 0;
         for (uint32_t i = 0; i < n; ++i) {
             auto child = Children().GetAt(i);
-            child.Arrange(Rect{x, 0, widths[i], arrangedHeight});
+            float arrangeW = (widths[i] > stable[i] + 0.5f) ? widths[i] : stable[i];
+            child.Arrange(Rect{x, 0, arrangeW, arrangedHeight});
             x += widths[i] + static_cast<float>(gap);
-            // Each column clipped to the corner at the size it has now.
-            if (corner <= 0) continue;
+            // Clip each column to its animated width and corner radius so
+            // constant-width arranged subtrees reveal and collapse smoothly on GPU.
             composition::CompositionRoundedRectangleGeometry geometry{nullptr};
             for (auto const& [one, made] : clips)
                 if (one.get() == child) geometry = made;
+            bool needClip = corner > 0 || widths[i] < arrangeW - 0.5f;
+            if (!geometry && !needClip) continue;
             if (!geometry) {
                 try {
                     auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(child);
@@ -457,7 +492,7 @@ struct AccordionPanel : controls::PanelT<AccordionPanel> {
                 }
             }
             float w = widths[i], h = arrangedHeight;
-            float r = (std::min)({static_cast<float>(corner), w / 2, h / 2});
+            float r = corner > 0 ? (std::min)({static_cast<float>(corner), w / 2, h / 2}) : 0.0f;
             geometry.Size(float2{w, h});
             geometry.CornerRadius(float2{r, r});
         }
@@ -482,33 +517,47 @@ inline void Accordion(Parent const& p, Ctx const& ctx, AccordionProps props, Bui
     SetRole(panel, impl->fillsHeight ? L"bern-fill" : L"bern-fill-width");
     AccordionPanel* accordion = impl.get();
     auto keep = winrt::make_weak(panel);
-    auto relayout = [keep] {
+    auto remeasure = [keep] {
         if (auto panel = keep.get()) panel.InvalidateMeasure();
     };
-    BindLen(ctx, props.collapsedWidth, nullptr, [accordion, relayout](double v) { accordion->collapsed = (std::max)(0.0, v); relayout(); });
-    BindLen(ctx, props.gap, nullptr, [accordion, relayout](double v) { accordion->gap = (std::max)(0.0, v); relayout(); });
-    BindLen(ctx, props.height, nullptr, [accordion, relayout](double v) { accordion->height = (std::max)(0.0, v); relayout(); });
-    BindLen(ctx, props.corner, nullptr, [accordion](double v) { accordion->corner = (std::max)(0.0, v); });
+    auto rearrange = [keep] {
+        if (auto panel = keep.get()) panel.InvalidateArrange();
+    };
+    BindLen(ctx, props.collapsedWidth, nullptr, [accordion, remeasure](double v) { accordion->collapsed = (std::max)(0.0, v); remeasure(); });
+    BindLen(ctx, props.gap, nullptr, [accordion, remeasure](double v) { accordion->gap = (std::max)(0.0, v); remeasure(); });
+    BindLen(ctx, props.height, nullptr, [accordion, remeasure](double v) { accordion->height = (std::max)(0.0, v); remeasure(); });
+    BindLen(ctx, props.corner, nullptr, [accordion, rearrange](double v) { accordion->corner = (std::max)(0.0, v); rearrange(); });
     auto count = props.count, selected = props.selected;
     auto motion = props.animate;
     auto first = std::make_shared<bool>(true);
-    Reactive::Run([ctx, count, selected, accordion, relayout, motion, first] {
+    Reactive::Run([ctx, count, selected, accordion, keep, remeasure, rearrange, motion, first] {
         int n = static_cast<int>((std::max)(0.0, count.Now(ctx)));
         int chosen = static_cast<int>(selected.Now(ctx));
         Reactive::Untrack([&] {
-            while (static_cast<int>(accordion->weights.size()) < n) accordion->weights.push_back(Spring::Make(0, [relayout](double) { relayout(); }));
+            while (static_cast<int>(accordion->weights.size()) < n) accordion->weights.push_back(Spring::Make(0, [rearrange](double) { rearrange(); }));
             accordion->weights.resize(n);
+            accordion->targets.resize(n, 0.0);
+            uint64_t settleGen = ++accordion->settleGen;
+            auto onSettled = [keep, accordion, settleGen] {
+                auto panel = keep.get();
+                if (!panel || accordion->settleGen != settleGen) return;
+                for (size_t k = 0; k < accordion->weights.size() && k < accordion->targets.size(); ++k) {
+                    if (std::abs(accordion->weights[k]->value - accordion->targets[k]) > 0.005) return;
+                }
+                panel.InvalidateMeasure();
+            };
             for (int i = 0; i < n; ++i) {
                 double target = i == (std::clamp)(chosen, 0, (std::max)(0, n - 1)) ? 1.0 : 0.0;
+                accordion->targets[i] = target;
                 if (*first) accordion->weights[i]->Set(target);
-                else accordion->weights[i]->To(target, motion);
+                else accordion->weights[i]->To(target, motion, onSettled);
             }
             *first = false;
-            relayout();
+            remeasure();
             return 0;
         });
     });
-    Reactive::OnCleanup([accordion] {
+    Reactive::OnImmediateCleanup([accordion] {
         for (auto const& weight : accordion->weights) Frames::Stop(weight.get());
     });
     children(Parent::Of(panel), ctx);
@@ -918,7 +967,7 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
         });
         loadedToken = *token;
     }
-    Reactive::OnCleanup([dialog, closing, root, sizeToken, themeToken, loadedToken, outsideToken] {
+    Reactive::OnImmediateCleanup([dialog, closing, root, sizeToken, themeToken, loadedToken, outsideToken] {
         *closing = true;
         root.SizeChanged(sizeToken);
         root.ActualThemeChanged(themeToken);
@@ -1114,7 +1163,7 @@ inline void Alert(Parent const&, Ctx const& ctx, AlertProps props) {
         });
         loadedToken = *token;
     }
-    Reactive::OnCleanup([dialog, closing, root, themeToken, loadedToken] {
+    Reactive::OnImmediateCleanup([dialog, closing, root, themeToken, loadedToken] {
         *closing = true;
         root.ActualThemeChanged(themeToken);
         if (loadedToken.value) root.Loaded(loadedToken);
@@ -1151,7 +1200,7 @@ inline void Timer(Parent const&, Ctx const& ctx, TimerProps props) {
         auto mine = ++*generation;
         if (on) (*tick)(mine);
     });
-    Reactive::OnCleanup([generation, tick] {
+    Reactive::OnImmediateCleanup([generation, tick] {
         ++*generation;
         *tick = nullptr;
     });
@@ -1597,7 +1646,7 @@ inline void SearchPalette(Parent const& p, Ctx const& ctx, SearchProps props, Bu
             show();
         });
     }
-    Reactive::OnCleanup([close] { (*close)(); });
+    Reactive::OnImmediateCleanup([close] { (*close)(); });
     Controls::Register(ctx, props.id, "search", prompt ? prompt : TextFn([] { return winrt::hstring(); }), nullptr,
         Actions{.activate = show,
             .edit = [ctx, field](std::string const& value) { SetDraft(ctx, field, Value::Text(value)); },

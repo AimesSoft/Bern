@@ -612,7 +612,8 @@ fn a_unified_title_bar_follows_what_it_stands_on() {
     for part in [
         "inline std::string UnifiedLook(Win const& win)",
         "!win.unifiedHasHeader.Peek()",
-        "bar.RequestedTheme(B::ThemeNamed(UnifiedLook(*raw)));",
+        "else if (std::string under = UnifiedLook(win); !under.empty())",
+        "if (!covered && win.titleBar.RequestedTheme() != wantedTheme)",
         "if (content && !page->Back())",
         "prev.Margin(namedText->original);",
         "bar.IconSource(names ? nullptr : raw->titleIcon);",
@@ -3946,7 +3947,8 @@ fn unified_window_merges_native_menu_bar_into_title_bar() {
         "item.Margin(xaml::Thickness{1, 1, 1, 1});",
         "if (raw->unifiedMenuBar && raw->menuBar)",
         "if (raw->menuBar && !raw->unifiedMenuBar) controls::Canvas::SetZIndex(raw->menuBar, under ? 1 : 0);",
-        "titleBar.Title((raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring() : winrt::hstring(title));",
+        "winrt::hstring wantedBar = (raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring{} : title;",
+        "titleBar.Title(wantedBar);",
         "if (raw->unifiedMenuBar && raw->titleBar) raw->titleBar.InvalidateArrange();",
         "fe.try_as<controls::MenuBarItem>()",
         "control.try_as<controls::MenuBarItem>()",
@@ -4905,7 +4907,7 @@ fn titlebar_height_accounts_for_unified_bar_and_standalone_menubar() {
         "if (win.menuBar && !win.unifiedMenuBar && win.menuBar.Visibility() == xaml::Visibility::Visible) {",
         "height += win.menuBar.ActualHeight();",
         "inline bool HasAncestorBarOffset(xaml::DependencyObject element, IInspectable const& key)",
-        "double top = HasAncestorBarOffset(grid, added) ? 0.0 : TitleBarHeight(*raw);",
+        "double top = (barTop > 0.0 && !HasAncestorBarOffset(grid, added)) ? barTop : 0.0;",
         "raw->covering.Get();",
         "raw->fullscreen.Get();",
         "raw->captionHeight.Get();",
@@ -5900,8 +5902,8 @@ fn reorderable_reuses_keyed_rows_and_images_update_without_teardown_flash() {
     let show_later = &widgets[show_later_start..show_later_end];
     for expected in [
         "if (!bytes->empty() && (key.starts_with(L\"url:\") || key.starts_with(L\"served:\"))) Recent::Keep(key, bytes);",
-        "if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);",
-        "else ClearPictureFrame(frame);",
+        "MountPlaceholder(frame, ctx, placeholder, true);",
+        "ClearPictureFrame(frame);",
     ] {
         assert!(
             show_later.contains(expected),
@@ -5933,9 +5935,9 @@ fn reorderable_reuses_keyed_rows_and_images_update_without_teardown_flash() {
         );
     }
     for expected in [
-        "PresentImageSource(frame, bitmap, props, label);",
-        "PresentImageSource(frame, wb, props, label);",
-        "PresentImageSource(frame, source, props, label);",
+        "PresentImageSource(frame, bitmap, props, label, false, owner);",
+        "PresentImageSource(frame, wb, props, label, false, owner);",
+        "PresentImageSource(frame, source, props, label, false, owner);",
     ] {
         assert!(
             widgets.contains(expected),
@@ -7211,7 +7213,7 @@ fn winui3_shell_and_overlay_runtime_guards_prevent_nested_covers() {
     for part in [
         "auto inner = ctx.WithShell();",
         "detail(Parent::Of(content), ctx.WithPage(page).WithShell());",
-        "build(region, ctx.WithShell().WithShown(pageShown));",
+        "build(region, ctx.WithShell().WithShown(pageShown).WithPageSurfaces(surfaces));",
         "accessory.build(Parent::Of(row), ctx.WithShell());",
     ] {
         assert!(
@@ -7266,11 +7268,11 @@ fn keep_below_bars_preserves_nested_under_bars_layers() {
         "if (element.try_as<controls::NavigationView>() || element.try_as<controls::ScrollViewer>()) return false;",
         "if (auto panel = element.try_as<controls::Panel>()) {",
         "if (UnderBars(child, depth + 1)) return true;",
-        "inline void KeepBelowBars(controls::Grid const& layers, Win& win, bool isWindowRoot = true)",
+        "inline void KeepBelowBars(controls::Grid const& layers, Win& win, bool isWindowRoot = true, std::shared_ptr<ShownLink const> shown = nullptr)",
         "bool splitHere = isWindowRoot;",
         "double wanted = (top > 0.0 && splitHere && !under) ? top : 0.0;",
         "if ((windowUnderBars || covers) && ctx.win) childCtx.inUnderBars = true;",
-        "if (!ctx.inUnderBars) KeepBelowBars(layers, *ctx.win, p.window);",
+        "if (!ctx.inUnderBars) KeepBelowBars(layers, *ctx.win, p.window, ctx.shown);",
     ] {
         assert!(
             widgets.contains(part),
@@ -7735,13 +7737,16 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: Draft
         assert!(core_inl.contains(part), "bern_ui_core.inl missing `{part}`");
     }
     for part in [
-        "static constexpr double kBuildBudgetMs = 1.5;",
-        "size_t first = (std::min)(rows, (10 + columns - 1) / columns);",
-        "top - sight->Height * 0.25f",
-        "top + sight->Height * 1.25f",
+        "static constexpr double kBuildBudgetMs = 1.2;",
+        "size_t first = (std::min)(rows, (8 + columns - 1) / columns);",
+        "top - sight->Height * 0.15f",
+        "top + sight->Height * 1.10f",
+        "size_t first = (std::min)(count, size_t{8});",
+        "left - port * 0.15f",
+        "left + port * 1.10f",
         "std::pair<size_t, size_t> VisibleRange() const",
         "void TrimOffscreen()",
-        "(bern::QpcMillis() - startMs) >= kBuildBudgetMs",
+        "elapsed >= kBuildBudgetMs || (elapsed + avgItemMs * 0.75) > kBuildBudgetMs * 1.35",
         "if (sliced) Later();",
         "DeferredDispose::Enqueue(std::move(item->owner), std::move(item->host));",
         "grid->Update(false, &key);",
@@ -7797,10 +7802,11 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: Draft
 
     // 5. Tightened picture memory cache & HTTP concurrency budgets.
     assert!(pictures.contains("inline constexpr size_t kMaxConcurrentRequests = 4;"));
-    assert!(pictures.contains("inline constexpr size_t kMaxMemoryCacheBytes = 2u << 20;"));
+    assert!(pictures.contains("inline constexpr size_t kMaxInflightWorkers = 4;"));
+    assert!(pictures.contains("inline constexpr size_t kMaxMemoryCacheBytes = 512u << 10;"));
     assert!(pictures.contains("bytes->size() > kMaxMemoryCacheBytes"));
-    assert!(widgets.contains("inline constexpr size_t kMaxBytes = 4u << 20;"));
-    assert!(widgets.contains("inline constexpr size_t kMaxSingleEntryBytes = 3u << 20;"));
+    assert!(widgets.contains("inline constexpr size_t kMaxBytes = 1024u << 10;"));
+    assert!(widgets.contains("inline constexpr size_t kMaxSingleEntryBytes = 768u << 10;"));
 }
 
 #[test]
@@ -7830,7 +7836,7 @@ fn keep_alive_pages_preserve_and_replay_root_transitions() {
         "bool const switching = (hasShownAny || inherited) && !samePage;",
         "Reactive::drainDepth > 0 ? Reactive::drainEpoch : ((++fallbackTransitionEpoch) | (uint64_t{1} << 63))",
         "if (bindNested && Structure::pageAppearCapture && activeNestedSlot && activeNestedSlot->expired())",
-        "KeepAlivePages::Create(5, true);",
+        "KeepAlivePages::Create(2, true);",
         "ResetEntryTransition(*entry);",
         "PlayEntryTransition(*target, epoch);",
         "Structure::Scope structural(switching);",
@@ -7854,4 +7860,429 @@ fn keep_alive_pages_preserve_and_replay_root_transitions() {
             >= 2,
         "bern_ui_features.inl must clear PageAppearScope in LazyGrid and LazyRow item builders"
     );
+}
+
+#[test]
+fn winui3_sub4ms_and_low_memory_runtime_optimizations_are_wired() {
+    let base_h = include_str!("../templates/cpp/bern_base.h");
+    let base_cpp = include_str!("../templates/cpp/bern_base.cpp");
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let drawing = include_str!("../templates/cpp/bern_ui_drawing.inl");
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let structure = include_str!("../templates/cpp/bern_ui_structure.inl");
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    let scene = include_str!("../templates/cpp/bern_ui_scene.inl");
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+
+    // 1. Picture 1:1 downsampling for hero images, bounded unmeasured fallback,
+    // blur >= 4 downsampling, bounded background DecodePool, and bitmap cleanup.
+    for part in [
+        "namespace DecodePool {",
+        "inline constexpr size_t kMaxConcurrent = 4;",
+        "co_await gate.wait->Wait();",
+        "struct WaitGuard {",
+        "uint8_t sizeMode = 0;",
+        "bool trulyUnmeasured = !dipW && !dipH;",
+        "inline double LiveFallbackMaxDip(",
+        "Reactive::OnImmediateCleanup([scope] { scope->Silence(); });",
+        "picture.fixed = !props.animate && !picture.fills && (picture.width || picture.height);",
+        "picture.fallbackMaxDip =",
+        "double blurCapPx = (std::min)(320.0 * scale, 480.0);",
+        "inline bool OwnerEnded(std::shared_ptr<Scope> const& owner)",
+        "pixels = nullptr;",
+        "ReleasePictureSources(frame);",
+        "inline void Clear()",
+    ] {
+        assert!(
+            widgets.contains(part),
+            "bern_ui_widgets.inl missing `{part}`"
+        );
+    }
+    assert!(
+        !widgets.contains("pixels.Close()"),
+        "SoftwareBitmap must be released via COM refcount (pixels = nullptr), never forced Close() while WinUI upload threads may still hold a ref"
+    );
+    assert!(
+        !widgets.contains("picture.fixed = !props.flies"),
+        "hero images with explicit dimensions must not bypass background 1:1 downsampling"
+    );
+    assert!(
+        !widgets.contains("(std::max)(target, 256.0)"),
+        "explicitly sized hero images must not be upscaled to a 256 DIP floor"
+    );
+
+    // 2. AccordionPanel zero-relayout 240 Hz spring animation & immediate modal/timer cleanup.
+    for part in [
+        "std::vector<float> StableWidths(float total, size_t n) const",
+        "panel.InvalidateArrange()",
+        "accordion->weights.push_back(Spring::Make(0, [rearrange](double) { rearrange(); }))",
+        "bool needClip = corner > 0 || widths[i] < arrangeW - 0.5f;",
+        "Reactive::OnImmediateCleanup([close] { (*close)(); });",
+    ] {
+        assert!(scene.contains(part), "bern_ui_scene.inl missing `{part}`");
+    }
+
+    // 3. Reusable auxiliary window hide-keep-alive & stepped caption theme / chrome caches.
+    for part in [
+        "inline std::vector<std::shared_ptr<Win>> hiddenReusable;",
+        "inline bool IsReusableAuxWindow(Win const& win)",
+        "inline bool CanHideReusable(Win const& win)",
+        "inline void HideReusable(std::shared_ptr<Win> const& win)",
+        "inline void DestroyHiddenReusable()",
+        "if (win->hiddenReusable) {",
+        "if (!w || w->closed || w->hiddenReusable) return 0;",
+        "win->hiddenByDeactivate = false;",
+        "inline void RunCaptionBarThemeStep(Win& win, bool dark, int step, uint64_t gen)",
+        "if (!win.captionSyncQueued && win.captionInitDone && win.appliedCaptionDark && *win.appliedCaptionDark == dark) return;",
+        "uint64_t gen = ++win.captionStepGen;",
+        "inline double CachedRightInsetDip(Win& win, double scale)",
+        "if (content.Visibility() != childVis) content.Visibility(childVis);",
+        "if (trailing.Visibility() != childVis) trailing.Visibility(childVis);",
+        "B::ClearTintBrushCache();",
+        "B::DecodedCache::Clear();",
+    ] {
+        assert!(
+            windows.contains(part),
+            "bern_ui_windows.inl missing `{part}`"
+        );
+    }
+
+    // 4. TintBrushes exclusive UI-thread lease pool (no cross-ResourceDictionary
+    // SolidColorBrush sharing) & Hero immediate leave hook.
+    for part in [
+        "struct TintBrushSet {",
+        "inline constexpr size_t kMaxPooledTintBrushSets = 3;",
+        "inline std::vector<IInspectable>& TintBrushKeys()",
+        "inline std::vector<std::shared_ptr<TintBrushSet>>& TintBrushFreePool()",
+        "inline void ClearTintBrushCache()",
+        "inline std::shared_ptr<TintBrushSet> AcquireTintBrushSet(",
+        "inline void ReleaseTintBrushSet(",
+        "bool forcedDark = props.appearance && std::string_view(props.appearance) == \"dark\";",
+        "bool forcedLight = props.appearance && std::string_view(props.appearance) == \"light\";",
+        "if (resolved) set.themeTickSeen = tick;",
+        "Reactive::OnImmediateCleanup(stopListeners);",
+        "if (!fw.XamlRoot() || !fw.IsLoaded()) {",
+        "bool wantsInitialPosition = false;",
+        "Reactive::OnImmediateCleanup([spring] { Frames::Stop(spring.get()); });",
+        "Reactive::OnImmediateCleanup([key, weak = winrt::make_weak(shown), win = ctx.win, alive]",
+    ] {
+        assert!(motion.contains(part), "bern_ui_motion.inl missing `{part}`");
+    }
+    assert!(
+        !motion.contains("CachedTintBrushes("),
+        "TintBrushSet must use exclusive per-element leasing instead of cross-dictionary sharing"
+    );
+
+    // 5. Slot::Clear / Slot::Fill / When reactive silencing, frame-sliced
+    // DeferredDispose with idle HeapCompact, PageSurfaceRegistry, no-upscale
+    // image caps, bounded disk cache reads, and LazyRowPanel frame slicing.
+    for part in [
+        "#include <atomic>",
+        "void ReportCurrent(char const* where);",
+        "void OnImmediateDispose(std::function<void()> cleanup);",
+        "void Silence();",
+        "bool DisposeSome(size_t batch);",
+        "void OnImmediateCleanup(std::function<void()> cleanup);",
+    ] {
+        assert!(base_h.contains(part), "bern_base.h missing `{part}`");
+    }
+    for part in [
+        "void Scope::Silence()",
+        "bool Scope::DisposeSome(size_t batch)",
+        "void Effect::Silence()",
+        "void OnImmediateCleanup(std::function<void()> cleanup)",
+    ] {
+        assert!(base_cpp.contains(part), "bern_base.cpp missing `{part}`");
+    }
+    for part in [
+        "struct PageSurfaceRegistry {",
+        "std::erase_if(pendingRestore, match);",
+        "ReportCurrent(\"frame\");",
+        "std::shared_ptr<PageSurfaceRegistry> pageSurfaces;",
+        "std::vector<xaml::UIElement> ClearDetached(bool immediate = false) const",
+        "inline bool IsDraining()",
+        "inline void ScheduleIdleHeapCompact(Queue& q)",
+        "Host::After(std::chrono::milliseconds(250),",
+        "if (HANDLE heap = GetProcessHeap()) HeapCompact(heap, 0);",
+        "_heapmin();",
+        "inline void TrimDxgiDevice(ID3D11Device* device)",
+        "dxgi3->Trim();",
+        "inline void RequestIdleTrim()",
+        "uint64_t RegisterList(controls::Panel const& panel,",
+        "inline void ScheduleDrain(Queue& q, bool nextFrame = true)",
+        "Host::Post([] { Drain(); });",
+        "inline void EnqueueFront(",
+        "Scope* frontPtr = entry.scope.get();",
+        "bool done = entry.scope->DisposeSome(kCleanupBatch);",
+        "if (q.entries.empty() || q.entries.front().scope.get() != frontPtr) continue;",
+    ] {
+        assert!(core.contains(part), "bern_ui_core.inl missing `{part}`");
+    }
+    for part in [
+        "inline bool IsInHiddenSubtree(xaml::FrameworkElement const& element)",
+        "if (shown && !IsShownTracked(shown))",
+        "inline constexpr double kMaxDecodeSidePx = 1920.0;",
+        "inline void ApplyWindowDecodeBounds(",
+        "if (boundedW < width || boundedH < height)",
+        "scaledW = (std::min)(scaledW, decoder.PixelWidth());",
+        "scaledH = (std::min)(scaledH, decoder.PixelHeight());",
+        "if (surfaces && surfaceToken != 0) surfaces->Unregister(surfaceToken);",
+        "ReportCurrent(\"image download\");",
+    ] {
+        assert!(
+            widgets.contains(part),
+            "bern_ui_widgets.inl missing `{part}`"
+        );
+    }
+    let pictures = include_str!("../templates/cpp/bern_pictures.h");
+    for part in [
+        "inline constexpr size_t kMaxConcurrentDiskReads = 4;",
+        "inline constexpr size_t kMaxInflightWorkers = 4;",
+        "inline foundation::IAsyncOperation<bool> AcquireDiskSlot(",
+        "inline winrt::fire_and_forget RunInflightWorker() {",
+        "inline void EnqueueInflight(std::shared_ptr<Inflight> const& task)",
+        "inline winrt::fire_and_forget PauseAndRequeue(",
+        "inline void TrimMemoryCache(size_t targetBytes = 0)",
+        "DiskSlotGuard disk_slot(co_await AcquireDiskSlot(",
+    ] {
+        assert!(pictures.contains(part), "bern_pictures.h missing `{part}`");
+    }
+    for part in [
+        "Reactive::OnImmediateCleanup([slot] { slot->Silence(); });",
+        "DeferredDispose::EnqueueFront(std::move(current));",
+        "Reactive::OnImmediateCleanup([pages] { pages->SilenceAll(); });",
+        "Reactive::OnImmediateCleanup([playerId] { Media::Release(playerId); });",
+        "static void ScheduleSurfaceRestore(std::shared_ptr<Entry> const& entry)",
+        "static void ScheduleSurfaceTrim(std::shared_ptr<Entry> const& entry, bool delayed)",
+        "Host::After(std::chrono::milliseconds(180), std::move(run));",
+        "void EvictInactive()",
+        "DecodedCache::Trim(512u << 10);",
+        "bern::pictures::TrimMemoryCache();",
+        "auto detached = region.ClearDetached(immediate);",
+        "DeferredDispose::Enqueue(std::move(old), nullptr, std::move(detached));",
+    ] {
+        assert!(
+            structure.contains(part),
+            "bern_ui_structure.inl missing `{part}`"
+        );
+    }
+    for part in [
+        "Reactive::OnImmediateCleanup([previous] { Host::onOpen = previous; });",
+        "Reactive::OnImmediateCleanup([recording] { if (recording.Peek()) shortcutRecording = false; });",
+        "Reactive::OnImmediateCleanup([weak = winrt::make_weak(root), accelerator]",
+        "bool deferInitial = wasFirst && grid->scrolls && (!scroll || !scroll->wantsInitialPosition) && grid->built.empty() && !grid->keys.empty();",
+        "bool deferInitial = wasFirst && row->scrolls && (!hook->scroll || !hook->scroll->wantsInitialPosition) && row->built.empty() && !row->keys.empty();",
+        "scroll->wantsInitialPosition = props.openAt.has_value() || props.openCenter.Given();",
+        "bern::Trace::UiSpan(\"ui.lazy_row.update\"",
+    ] {
+        assert!(
+            features.contains(part),
+            "bern_ui_features.inl missing `{part}`"
+        );
+    }
+    assert!(
+        features.contains("void TrimOffscreen()")
+            && features.matches("void TrimOffscreen()").count() >= 2,
+        "both LazyGridPanel and LazyRowPanel must trim offscreen items on hidden pages"
+    );
+    assert!(
+        features
+            .matches("static constexpr double kBuildBudgetMs = 1.2;")
+            .count()
+            >= 2,
+        "both LazyGridPanel and LazyRowPanel must enforce a 1.2 ms build budget"
+    );
+
+    // 6. Native Border + LinearGradientBrush Canvas fast path, deferred Unloaded
+    // image cleanup, cacheable static cover decodes, KeepAlivePages(3), and
+    // zero-redundant-work chrome mount/unmount.
+    for part in [
+        "inline bool IsNativeBorderFastPath(std::vector<DrawOp> const& list)",
+        "inline void SetBorderGradientBackground(",
+        "media::LinearGradientBrush brush;",
+        "media::BrushMappingMode::RelativeToBoundingBox",
+        "controls::BackgroundSizing::OuterBorderEdge",
+        "inline void ApplyNativeShapeBorder(",
+        "inline void RenderNativeBorders(",
+        "if (Draw::IsNativeBorderFastPath(list))",
+    ] {
+        assert!(
+            drawing.contains(part),
+            "bern_ui_drawing.inl missing `{part}`"
+        );
+    }
+    for part in [
+        "auto lastBarTop = std::make_shared<double>(-1.0);",
+        "if (!*dirty && *lastBarTop == barTop) return 0;",
+        "bool cacheableCover = false;",
+        "inline bool UsesBackgroundDecode(PictureProps const& props)",
+        "picture.cacheableCover = !props.animate && picture.fills && props.fit && std::string_view(props.fit) == \"cover\";",
+        "*token = f.Unloaded([weak, token](auto&&, auto&&) {",
+    ] {
+        assert!(
+            widgets.contains(part),
+            "bern_ui_widgets.inl missing `{part}`"
+        );
+    }
+    assert!(
+        structure.contains("size_t limit = 3;")
+            && structure.contains("KeepAlivePages::Create(2, true);")
+            && structure.contains("KeepAlivePages::Create(3);"),
+        "KeepAlivePages must cap Match keep-alive to 2 while keeping Tabs default at 3"
+    );
+    for part in [
+        "inline void QueueTitleBarTweaks(",
+        "inline void SyncTitleBarSurfaceTheme(",
+        "if (win.captionSyncQueued) {",
+        "win.captionBarAppearanceDirty = true;",
+        "if (controls::Grid::GetRow(raw->holder) != holderRow) controls::Grid::SetRow(raw->holder, holderRow);",
+        "if (controls::Grid::GetRowSpan(raw->holder) != holderSpan) controls::Grid::SetRowSpan(raw->holder, holderSpan);",
+        "if (raw->titleBar && controls::Canvas::GetZIndex(raw->titleBar) != barZ)",
+        "case 8: {",
+        "Host::After(std::chrono::milliseconds(300), [weakWin = std::weak_ptr<Win>(win), trimGen]",
+        "/*surfaceTheme=*/false, /*titleBarContent=*/true, /*menuBarVisibility=*/true",
+        "bool placeHeader = false",
+        "if (doPlaceHeader) {",
+        "live->window.SystemBackdrop(nullptr);",
+        "live->backdropDetached = true;",
+        "!live->Def().noActivate",
+        "if (reattachAfterShow) ApplyBackdrop(*win);",
+    ] {
+        assert!(
+            windows.contains(part),
+            "bern_ui_windows.inl missing `{part}`"
+        );
+    }
+    assert!(
+        base_h.contains("#include <malloc.h>"),
+        "bern_base.h must include <malloc.h> for _heapmin()"
+    );
+    assert!(
+        features.matches("void TrimWhenHidden()").count() >= 2
+            && features.matches("void RestoreAfterHidden()").count() >= 2,
+        "both LazyGridPanel and LazyRowPanel must support full hidden-page item reclaim and frame-sliced restore"
+    );
+    assert!(
+        structure.contains("if (ctx.pageSurfaces && ctx.pageSurfaces != win->windowSurfaces) return;")
+            && structure.contains("if (!entry->surfaces || (!entry->surfaces->trimmed && entry->surfaces->pendingRestore.empty())) return;"),
+        "KeepAlivePages must guard nested window attachment and avoid canceling in-flight surface restore pumps"
+    );
+
+    // 7. PageSurfaceRegistry Trim ordering (slots before listSlots), measured
+    // 1:1 SDR decoding, bounded ShadowedIconState cache, and O(1) KeepBelowBars.
+    let trim_start = core
+        .find("void Trim() {")
+        .expect("PageSurfaceRegistry::Trim missing");
+    let trim_body = &core[trim_start..trim_start + 520];
+    let slots_pos = trim_body
+        .find("auto snapshot = slots;")
+        .expect("PageSurfaceRegistry::Trim must snapshot slots");
+    let list_pos = trim_body
+        .find("auto listSnapshot = listSlots;")
+        .expect("PageSurfaceRegistry::Trim must snapshot listSlots");
+    assert!(
+        slots_pos < list_pos,
+        "PageSurfaceRegistry::Trim must trim image slots synchronously before listSlots unregisters them"
+    );
+    assert!(
+        core.contains("bool backdropDetached = false;")
+            && core.contains("bool pendingPlaceHeader = false;")
+            && core.contains("underBarLayers;")
+            && core.contains("bern::pictures::TrimMemoryCache();"),
+        "bern_ui_core.inl missing R2 v6 Win/idle-trim fields"
+    );
+    assert!(
+        drawing.contains("static constexpr size_t kMaxCacheEntries = 64;")
+            && drawing.contains("if (cache.size() >= kMaxCacheEntries) cache.clear();"),
+        "ShadowedIconState::Cache must be bounded to 64 entries"
+    );
+    for part in [
+        "inline std::vector<xaml::UIElement> CollectUnderBarChildren(",
+        "underChildren = CollectUnderBarChildren(grid, *raw);",
+        "win->underBarLayers.emplace_back(token,",
+        "inline void ApplyMeasuredDecodeBounds(PictureProps& props, controls::Grid const& frame)",
+        "DeferredDispose::RegisterIdleTrimHook([] { Trim(256u << 10); });",
+        "inline void Trim(size_t targetBytes)",
+        "picture.decodeMax = 384.0;",
+        "bool const skipSurfaceTrim = tinyIcon && isPrimaryWindow;",
+    ] {
+        assert!(
+            widgets.contains(part),
+            "bern_ui_widgets.inl missing `{part}`"
+        );
+    }
+
+    // 8. Zero-handle C++20 coroutine awaiters (zero ThreadPool wait bursts),
+    // PreviewList hidden-page trimming, off-UI-thread HeapCompact/_heapmin,
+    // and deferred unified TitleBar cover visibility sync.
+    assert!(
+        base_h.contains("#include <coroutine>"),
+        "bern_base.h must include <coroutine>"
+    );
+    for part in [
+        "#include <coroutine>",
+        "#include <utility>",
+        "struct CoroutineResumeQueue {",
+        "struct CallerWait : std::enable_shared_from_this<CallerWait> {",
+        "auto keep = std::move(self);",
+        "if (h) CoroutineResumeQueue::Post(h);",
+        "co_await caller->Wait();",
+        "if (c.signal) c.signal->Signal();",
+        "for (auto const& cw : callers) cw->Signal();",
+        "if (already_ended && caller) caller->Signal();",
+    ] {
+        assert!(pictures.contains(part), "bern_pictures.h missing `{part}`");
+    }
+    assert!(
+        !pictures.contains("co_await winrt::resume_on_signal(caller->event.get());"),
+        "bern_pictures.h Until() must use zero-handle C++20 awaiter instead of winrt::resume_on_signal"
+    );
+    assert!(
+        !widgets.contains("resume_on_signal"),
+        "bern_ui_widgets.inl DecodePool must not create OS wait handles via winrt::resume_on_signal"
+    );
+    assert!(
+        widgets.contains("struct DecodeResumeQueue {")
+            && widgets.contains(
+                "struct DecodeGateSignal : std::enable_shared_from_this<DecodeGateSignal> {"
+            )
+            && widgets.contains("if (h) DecodeResumeQueue::Post(h);"),
+        "DecodeGateSignal must keep shared_ptr ownership across await_suspend and resume via serialized DecodeResumeQueue"
+    );
+    assert!(
+        widgets.matches("co_await gate.wait->Wait();").count() == 3,
+        "DecodePicture, DecodeAnimatedWebp, and ShowLater must all await gate.wait->Wait()"
+    );
+    for part in [
+        "namespace PreviewListPace {",
+        "Cell<bool> hiddenTrimmed(surfaces && surfaces->trimmed);",
+        "if (hiddenTrimmed.Get()) return Value::List({});",
+        "if (surfaces && listSurfaceToken != 0) surfaces->UnregisterList(listSurfaceToken);",
+    ] {
+        assert!(
+            structure.contains(part),
+            "bern_ui_structure.inl missing `{part}`"
+        );
+    }
+    for part in [
+        "bool pendingUnifiedCoverSync = false;",
+        "inline VOID CALLBACK BackgroundHeapTrimCallback(PTP_CALLBACK_INSTANCE, PVOID)",
+        "TrySubmitThreadpoolCallback(BackgroundHeapTrimCallback, nullptr, nullptr)",
+        "QueueBackgroundHeapTrim();",
+    ] {
+        assert!(core.contains(part), "bern_ui_core.inl missing `{part}`");
+    }
+    for part in [
+        "inline void SyncUnifiedCoverVisibility(Win& win)",
+        "bool unifiedCoverSync = false",
+        "if (doUnifiedCoverSync) {",
+        "bool onlyCoveredChanged = raw->captionInitDone",
+        "/*unifiedCoverSync=*/onlyCoveredChanged",
+    ] {
+        assert!(
+            windows.contains(part),
+            "bern_ui_windows.inl missing `{part}`"
+        );
+    }
 }

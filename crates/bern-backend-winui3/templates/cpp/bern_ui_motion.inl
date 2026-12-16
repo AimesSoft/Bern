@@ -726,7 +726,7 @@ inline void BindLen(Ctx const& ctx, Len const& len, Motion const* motion, std::f
             return 0;
         });
     });
-    Reactive::OnCleanup([spring] { Frames::Stop(spring.get()); });
+    Reactive::OnImmediateCleanup([spring] { Frames::Stop(spring.get()); });
 }
 
 // ---------------------------------------------------------------------------
@@ -922,20 +922,24 @@ inline void SyncRoleBrushes() {
 }
 
 /// The color of `paint` in the light or dark appearance, as `win` shows it.
-inline winrt::Windows::UI::Color ColorOf(Win* win, bool dark, Paint const& paint, double alpha = 1) {
+inline winrt::Windows::UI::Color ColorOf(Win* win, bool dark, Paint const& paint, double alpha = 1, bool* resolved = nullptr) {
+    auto finish = [resolved](winrt::Windows::UI::Color c, bool ok) {
+        if (resolved) *resolved = ok;
+        return c;
+    };
     auto scaled = [alpha](winrt::Windows::UI::Color color) {
         color.A = static_cast<uint8_t>(std::lround(color.A * (std::clamp)(alpha, 0.0, 1.0)));
         return color;
     };
-    if (paint.fixed) return scaled(Rgb(dark ? paint.dark : paint.light));
-    if (!paint.role) return winrt::Windows::UI::Color{0, 0, 0, 0};
+    if (paint.fixed) return finish(scaled(Rgb(dark ? paint.dark : paint.light)), true);
+    if (!paint.role) return finish(winrt::Windows::UI::Color{0, 0, 0, 0}, true);
     std::string role = paint.role;
-    if (auto it = customPalette.find(role); it != customPalette.end()) return scaled(Rgb(dark ? it->second.second : it->second.first));
-    if (auto fallback = RoleFallback(role); fallback && !RoleKey(role)) return scaled(Rgb(dark ? fallback->second : fallback->first));
+    if (auto it = customPalette.find(role); it != customPalette.end()) return finish(scaled(Rgb(dark ? it->second.second : it->second.first)), true);
+    if (auto fallback = RoleFallback(role); fallback && !RoleKey(role)) return finish(scaled(Rgb(dark ? fallback->second : fallback->first)), true);
     auto key = RoleKey(role);
-    if (!key) return scaled(Rgb(dark ? 0xFFFFFF : 0x000000));
+    if (!key) return finish(scaled(Rgb(dark ? 0xFFFFFF : 0x000000)), false);
     auto probes = ProbesOf(win);
-    if (!probes->holder) return scaled(Rgb(dark ? 0xFFFFFF : 0x000000));
+    if (!probes->holder) return finish(scaled(Rgb(dark ? 0xFFFFFF : 0x000000)), false);
     auto id = std::pair<int, std::string>{dark ? 1 : 0, role};
     auto found = probes->borders.find(id);
     if (found == probes->borders.end()) {
@@ -948,14 +952,14 @@ inline winrt::Windows::UI::Color ColorOf(Win* win, bool dark, Paint const& paint
         auto color = solid.Color();
         // A brush's own opacity is part of its color.
         color.A = static_cast<uint8_t>(std::lround(color.A * solid.Opacity()));
-        return scaled(color);
+        return finish(scaled(color), true);
     }
     // Before the probe border enters layout, read the theme dictionary directly.
-    if (auto hit = LookupSystemBrushColor(key, dark)) return scaled(*hit);
+    if (auto hit = LookupSystemBrushColor(key, dark)) return finish(scaled(*hit), true);
     if (!kWinUI)
-        if (auto color = SystemRoleColor(role, dark)) return scaled(*color);
-    if (auto fallback = RoleFallback(role)) return scaled(Rgb(dark ? fallback->second : fallback->first));
-    return scaled(Rgb(dark ? 0xFFFFFF : 0x000000));
+        if (auto color = SystemRoleColor(role, dark)) return finish(scaled(*color), true);
+    if (auto fallback = RoleFallback(role)) return finish(scaled(Rgb(dark ? fallback->second : fallback->first)), false);
+    return finish(scaled(Rgb(dark ? 0xFFFFFF : 0x000000)), false);
 }
 
 /// Whether `element` shows the dark appearance.
@@ -2285,6 +2289,9 @@ struct ScrollInfo {
     /// Set while pointer drag-scrolling owns the view, so `ViewChanged` keeps
     /// `browsing` active and does not snap mid-drag.
     bool dragging = false;
+    /// Set when the scroll view declares `open_at` / `open_center`, requiring
+    /// real first-frame item sizes before the one-shot initial jump runs.
+    bool wantsInitialPosition = false;
 };
 
 inline void TrackScrollItem(std::shared_ptr<ScrollInfo> const& scroll, Scope& owner, std::string const& key, xaml::UIElement const& element) {
@@ -2863,6 +2870,137 @@ inline xaml::ElementTheme ThemeNamed(std::string_view name) {
     return xaml::ElementTheme::Default;
 }
 
+/// Exclusive UI-thread lease pool for `TintBrushes()` overrides.
+/// WinUI 3 forbids inserting the same `SolidColorBrush` instance into two live
+/// `ResourceDictionary` owners simultaneously (which throws `0xc000027b` when a
+/// newly mounted element collides with a previous element awaiting
+/// `DeferredDispose`). Boxed string keys are value types shared process-wide,
+/// while each `TintBrushSet` is exclusively leased to at most one live
+/// `FrameworkElement` at a time: theme listeners detach on `OnImmediateCleanup`,
+/// while brushes are removed and returned to the bounded free pool only once
+/// `OnCleanup` runs and the element has left the live visual tree.
+struct TintBrushSet {
+    uint64_t themeTickSeen = UINT64_MAX;
+    std::optional<uint32_t> lastArgb;
+    bool lastDark = false;
+    std::vector<media::SolidColorBrush> brushes;
+};
+
+inline constexpr size_t kMaxPooledTintBrushSets = 3;
+
+inline std::vector<IInspectable>& TintBrushKeys() {
+    static auto* keys = new std::vector<IInspectable>();
+    return *keys;
+}
+
+inline std::vector<IInspectable> const& EnsureTintBrushKeys() {
+    auto& keys = TintBrushKeys();
+    auto const& entries = TintBrushes();
+    if (keys.size() != entries.size()) {
+        keys.clear();
+        keys.reserve(entries.size());
+        for (auto const& entry : entries) keys.push_back(winrt::box_value(entry.key));
+    }
+    return keys;
+}
+
+inline std::vector<std::shared_ptr<TintBrushSet>>& TintBrushFreePool() {
+    static auto* pool = new std::vector<std::shared_ptr<TintBrushSet>>();
+    return *pool;
+}
+
+inline void ClearTintBrushCache() {
+    TintBrushFreePool().clear();
+    TintBrushKeys().clear();
+}
+
+inline void ApplyTintBrushColors(TintBrushSet& set, winrt::Windows::UI::Color color, uint32_t argb, bool dark, uint64_t tick, bool resolved) {
+    auto const& entries = TintBrushes();
+    if (resolved) set.themeTickSeen = tick;
+    else set.themeTickSeen = (std::numeric_limits<uint64_t>::max)();
+    if (set.lastArgb && *set.lastArgb == argb && set.lastDark == dark) return;
+    set.lastArgb = argb;
+    set.lastDark = dark;
+    uint32_t rgb = argb & 0x00FFFFFFu;
+    for (size_t i = 0; i < entries.size() && i < set.brushes.size(); ++i) {
+        auto const& entry = entries[i];
+        auto step = dark ? entry.dark : entry.light;
+        set.brushes[i].Color(entry.on ? OnAccent(rgb)
+            : entry.selectedText ? SelectedTextHighlight(rgb)
+            : (step == 0 ? color : Shade(rgb, step)));
+    }
+}
+
+inline void UpdateTintBrushSet(TintBrushSet& set, Win* win, bool dark, char const* tintRole) {
+    uint64_t tick = themeTick.Peek();
+    bool resolved = false;
+    auto color = ColorOf(win, dark, Paint(tintRole), 1, &resolved);
+    uint32_t rgb = (uint32_t(color.R) << 16) | (uint32_t(color.G) << 8) | color.B;
+    uint32_t argb = (uint32_t(color.A) << 24) | rgb;
+    ApplyTintBrushColors(set, color, argb, dark, tick, resolved);
+}
+
+inline std::shared_ptr<TintBrushSet> AcquireTintBrushSet(Win* win, bool dark, char const* tintRole) {
+    EnsureTintBrushKeys();
+    auto const& entries = TintBrushes();
+    uint64_t tick = themeTick.Peek();
+    bool resolved = false;
+    auto color = ColorOf(win, dark, Paint(tintRole), 1, &resolved);
+    uint32_t rgb = (uint32_t(color.R) << 16) | (uint32_t(color.G) << 8) | color.B;
+    uint32_t argb = (uint32_t(color.A) << 24) | rgb;
+    auto& pool = TintBrushFreePool();
+    std::shared_ptr<TintBrushSet> set;
+    for (auto it = pool.begin(); it != pool.end(); ++it) {
+        if (*it && (*it)->brushes.size() == entries.size() && (*it)->lastArgb && *(*it)->lastArgb == argb && (*it)->lastDark == dark) {
+            set = std::move(*it);
+            pool.erase(it);
+            if (resolved) set->themeTickSeen = tick;
+            return set;
+        }
+    }
+    while (!pool.empty()) {
+        auto candidate = std::move(pool.back());
+        pool.pop_back();
+        if (candidate && candidate->brushes.size() == entries.size()) {
+            set = std::move(candidate);
+            break;
+        }
+    }
+    if (!set) {
+        set = std::make_shared<TintBrushSet>();
+        set->brushes.reserve(entries.size());
+        for (auto const& entry : entries) {
+            media::SolidColorBrush brush;
+            brush.Opacity(entry.opacity);
+            set->brushes.push_back(std::move(brush));
+        }
+    }
+    ApplyTintBrushColors(*set, color, argb, dark, tick, resolved);
+    return set;
+}
+
+inline void ReleaseTintBrushSet(xaml::FrameworkElement const& fw, std::shared_ptr<TintBrushSet>& leased) {
+    if (!leased) return;
+    auto set = std::move(leased);
+    bool detached = false;
+    if (fw) {
+        try {
+            auto res = fw.Resources();
+            auto const& keys = TintBrushKeys();
+            for (auto const& k : keys) {
+                if (res.HasKey(k)) res.Remove(k);
+            }
+            detached = true;
+        } catch (winrt::hresult_error const&) {
+            detached = false;
+        }
+    }
+    if (detached) {
+        auto& pool = TintBrushFreePool();
+        if (pool.size() < kMaxPooledTintBrushSets) pool.push_back(std::move(set));
+    }
+}
+
 /// The motion and appearance props any element takes, applied to the
 /// element `build` makes: `appear` and `disappear` transitions, a `hero`
 /// key, `reveal: hover`, `appearance`, `nudge`, following scroll with
@@ -2872,7 +3010,7 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
         auto token = nextReduceHolder++;
         auto reduce = props.reduceMotion;
         Reactive::Run([ctx, reduce, token] { reduceHolders[token] = R::Truthy(reduce(ctx)); });
-        Reactive::OnCleanup([token] { reduceHolders.erase(token); });
+        Reactive::OnImmediateCleanup([token] { reduceHolders.erase(token); });
     }
     // Elements inside this one enter with it, not on their own; a
     // staggering container's clock is only for its direct children.
@@ -2901,38 +3039,102 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
             if (auto framework = element.try_as<xaml::FrameworkElement>()) framework.RequestedTheme(ThemeNamed(props.appearance));
         if (props.tint) {
             if (auto framework = element.try_as<xaml::FrameworkElement>()) {
-                auto brushes = std::make_shared<std::vector<std::pair<AccentBrush, media::SolidColorBrush>>>();
-                for (auto const& entry : TintBrushes()) {
-                    media::SolidColorBrush brush;
-                    brush.Opacity(entry.opacity);
-                    framework.Resources().Insert(winrt::box_value(entry.key), brush);
-                    brushes->emplace_back(entry, std::move(brush));
-                }
                 char const* tintRole = props.tint;
-                char const* forcedAppearance = props.appearance;
+                bool forcedDark = props.appearance && std::string_view(props.appearance) == "dark";
+                bool forcedLight = props.appearance && std::string_view(props.appearance) == "light";
+                bool forced = forcedDark || forcedLight;
                 Win* win = ctx.win;
                 std::weak_ptr<bool> alive = win ? std::weak_ptr<bool>(win->life) : std::weak_ptr<bool>();
                 auto weakFramework = winrt::make_weak(framework);
-                auto refresh = [weakFramework, brushes, tintRole, forcedAppearance, win, alive] {
+                struct TintLeaseState {
+                    std::shared_ptr<TintBrushSet> leased;
+                    bool silenced = false;
+                    bool released = false;
+                    winrt::event_token themeToken{};
+                    winrt::event_token loadedToken{};
+                };
+                auto state = std::make_shared<TintLeaseState>();
+                auto refresh = [weakFramework, state, tintRole, forced, forcedDark, win, alive] {
+                    if (state->silenced || state->released) return;
                     auto fw = weakFramework.get();
                     if (!fw) return;
                     Win* liveWin = (win && !alive.expired()) ? win : nullptr;
-                    bool dark = forcedAppearance ? std::string_view(forcedAppearance) == "dark" : IsDark(fw);
-                    auto color = ColorOf(liveWin, dark, Paint(tintRole));
-                    uint32_t rgb = (uint32_t(color.R) << 16) | (uint32_t(color.G) << 8) | color.B;
-                    for (auto const& [entry, brush] : *brushes) {
-                        auto step = dark ? entry.dark : entry.light;
-                        brush.Color(entry.on ? OnAccent(rgb)
-                            : entry.selectedText ? SelectedTextHighlight(rgb)
-                            : (step == 0 ? color : Shade(rgb, step)));
+                    bool dark = forced ? forcedDark : IsDark(fw);
+                    if (!state->leased) {
+                        auto next = AcquireTintBrushSet(liveWin, dark, tintRole);
+                        auto const& keys = EnsureTintBrushKeys();
+                        try {
+                            auto res = fw.Resources();
+                            for (size_t i = 0; i < keys.size() && i < next->brushes.size(); ++i) {
+                                res.Insert(keys[i], next->brushes[i]);
+                            }
+                            state->leased = std::move(next);
+                        } catch (winrt::hresult_error const&) {
+                            try {
+                                auto res = fw.Resources();
+                                for (auto const& k : keys) {
+                                    if (res.HasKey(k)) res.Remove(k);
+                                }
+                            } catch (winrt::hresult_error const&) {
+                            }
+                        }
+                    } else {
+                        UpdateTintBrushSet(*state->leased, liveWin, dark, tintRole);
                     }
                 };
                 Reactive::Run([refresh] {
                     themeTick.Get();
                     refresh();
                 });
-                framework.ActualThemeChanged([refresh](auto&&, auto&&) { refresh(); });
-                framework.Loaded([refresh](auto&&, auto&&) { refresh(); });
+                if (!forced) state->themeToken = framework.ActualThemeChanged([refresh](auto&&, auto&&) { refresh(); });
+                state->loadedToken = framework.Loaded([refresh](auto&&, auto&&) { refresh(); });
+                auto stopListeners = [weakFramework, state] {
+                    if (state->silenced) return;
+                    state->silenced = true;
+                    if (auto fw = weakFramework.get()) {
+                        if (state->themeToken.value) {
+                            fw.ActualThemeChanged(state->themeToken);
+                            state->themeToken = {};
+                        }
+                        if (state->loadedToken.value) {
+                            fw.Loaded(state->loadedToken);
+                            state->loadedToken = {};
+                        }
+                    }
+                };
+                Reactive::OnImmediateCleanup(stopListeners);
+                Reactive::OnCleanup([weakFramework, state, stopListeners] {
+                    stopListeners();
+                    if (state->released) return;
+                    auto fw = weakFramework.get();
+                    if (!fw) {
+                        state->released = true;
+                        state->leased.reset();
+                        return;
+                    }
+                    if (!fw.XamlRoot() || !fw.IsLoaded()) {
+                        state->released = true;
+                        ReleaseTintBrushSet(fw, state->leased);
+                        return;
+                    }
+                    // Still in the live visual tree (playing a `disappear`
+                    // transition): keep its brushes until removal triggers
+                    // `Unloaded`, while never returning them to the pool early.
+                    auto unloadToken = std::make_shared<winrt::event_token>();
+                    *unloadToken = fw.Unloaded([weakFramework, state, unloadToken](auto&&, auto&&) {
+                        if (state->released) return;
+                        state->released = true;
+                        if (auto el = weakFramework.get()) {
+                            if (unloadToken->value) {
+                                el.Unloaded(*unloadToken);
+                                *unloadToken = {};
+                            }
+                            ReleaseTintBrushSet(el, state->leased);
+                        } else {
+                            state->leased.reset();
+                        }
+                    });
+                });
             }
         }
         xaml::UIElement shown = element;
@@ -3007,7 +3209,7 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
             if (props.heroKey) key += "-" + R::KeyText(Reactive::Untrack([&] { return props.heroKey(ctx); }));
             Hero::Enter(key, shown, ctx.win, props.heroMotion);
             std::weak_ptr<bool> alive = ctx.win->life;
-            Reactive::OnCleanup([key, weak = winrt::make_weak(shown), win = ctx.win, alive] {
+            Reactive::OnImmediateCleanup([key, weak = winrt::make_weak(shown), win = ctx.win, alive] {
                 if (alive.expired() || win->closed) return;
                 if (auto element = weak.get()) Hero::Leave(key, element, win);
             });

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <windows.h>
+#include <malloc.h>
 // Before C++/WinRT, so that its objects may implement classic COM
 // interfaces.
 #include <unknwn.h>
@@ -15,9 +16,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <chrono>
+#include <coroutine>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -173,6 +176,8 @@ inline std::string Utf8(winrt::hstring const& text) { return winrt::to_string(te
 
 /// Write a diagnostic line to standard error.
 void Report(std::string_view message);
+/// Report the active C++ / WinRT exception inside a `catch (...)` block.
+void ReportCurrent(char const* where);
 
 // ---------------------------------------------------------------------------
 // Values in Bern's binary layout.
@@ -402,10 +407,19 @@ struct Source {
 
 struct Scope {
     std::vector<std::function<void()>> cleanups;
+    std::vector<std::function<void()>> immediateCleanups;
+    std::vector<std::weak_ptr<Effect>> effects;
+    std::shared_ptr<bool> live;
+    bool silenced = false;
     bool disposed = false;
 
     void OnDispose(std::function<void()> cleanup);
+    void OnImmediateDispose(std::function<void()> cleanup);
+    std::shared_ptr<bool> LiveToken();
+    void Silence();
     void Dispose();
+    /// Run up to `batch` deferred cleanups (LIFO); returns true when finished.
+    bool DisposeSome(size_t batch);
     template <class F> void Run(F&& body);
     ~Scope() { Dispose(); }
 };
@@ -414,11 +428,13 @@ struct Effect : std::enable_shared_from_this<Effect> {
     std::function<void()> body;
     std::vector<std::weak_ptr<Source>> sources;
     std::unique_ptr<Scope> inner;
+    bool silenced = false;
     bool disposed = false;
     bool queued = false;
 
     void Schedule();
     void Run();
+    void Silence();
     void Dispose();
 };
 
@@ -435,6 +451,9 @@ inline std::vector<std::shared_ptr<Effect>> queue;
 void Run(std::function<void()> body);
 /// Register a cleanup with the current scope.
 void OnCleanup(std::function<void()> cleanup);
+/// Register a state-critical cleanup that runs synchronously on silence/close
+/// before visual detachment or deferred teardown.
+void OnImmediateCleanup(std::function<void()> cleanup);
 void Drain();
 
 /// Apply several changes and re-run each affected effect once afterwards.
@@ -520,6 +539,7 @@ class Version {
     Cell<int64_t> cell{0};
 public:
     void Track() const { cell.Get(); }
+    int64_t Peek() const { return cell.Peek(); }
     void Bump() { cell.Set(cell.Peek() + 1); }
 };
 

@@ -3302,7 +3302,7 @@ inline void AttachSearchResults(controls::AutoSuggestBox const& box, Ctx const& 
     content.AddHandler(xaml::UIElement::TappedEvent(), winrt::box_value(xaml::Input::TappedEventHandler([flyout](auto&&, auto&&) {
         Host::Post([flyout] { flyout.Hide(); });
     })), true);
-    Reactive::OnCleanup([flyout] { flyout.Hide(); });
+    Reactive::OnImmediateCleanup([flyout] { flyout.Hide(); });
 }
 
 inline void ApplyMenuItemsLanguage(winrt::Windows::Foundation::Collections::IVector<controls::MenuFlyoutItemBase> const& items, winrt::hstring const& tag) {
@@ -3773,7 +3773,7 @@ inline void Slider(Parent const& p, Ctx const& ctx, SliderProps props) {
             slider.AddHandler(routed, winrt::box_value(Handler(follow)), true);
         slider.AddHandler(xaml::UIElement::PointerExitedEvent(), winrt::box_value(Handler(clear)), true);
         slider.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(Handler(clear)), true);
-        Reactive::OnCleanup([set] { set(std::nullopt); });
+        Reactive::OnImmediateCleanup([set] { set(std::nullopt); });
     }
     controls::Grid track;
     if (props.vertical) {
@@ -5621,6 +5621,39 @@ inline bool UnderBars(xaml::UIElement element, int depth = 0) {
     return false;
 }
 
+/// Locate direct children of `grid` that currently host a visible window-level
+/// `under_bars` or covering layer by walking upward from `win.underBarLayers`
+/// instead of traversing deep descendant trees on every chrome transition.
+inline std::vector<xaml::UIElement> CollectUnderBarChildren(controls::Grid const& grid, Win const& win) {
+    std::vector<xaml::UIElement> result;
+    if (win.underBarLayers.empty()) return result;
+    xaml::DependencyObject gridObj = grid;
+    for (auto const& [_, weakLayer] : win.underBarLayers) {
+        auto layer = weakLayer.get();
+        if (!layer) continue;
+        xaml::DependencyObject cur = layer;
+        for (int depth = 0; cur && depth < 24; ++depth) {
+            if (auto fe = cur.try_as<xaml::FrameworkElement>(); fe && fe.Visibility() == xaml::Visibility::Collapsed) break;
+            if (cur != layer && (cur.try_as<controls::NavigationView>() || cur.try_as<controls::ScrollViewer>())) break;
+            auto parent = media::VisualTreeHelper::GetParent(cur);
+            if (!parent) {
+                if (auto fe = cur.try_as<xaml::FrameworkElement>()) parent = fe.Parent();
+            }
+            if (!parent) break;
+            if (parent == gridObj) {
+                if (auto child = cur.try_as<xaml::UIElement>()) {
+                    if (std::find(result.begin(), result.end(), child) == result.end()) {
+                        result.push_back(std::move(child));
+                    }
+                }
+                break;
+            }
+            cur = parent;
+        }
+    }
+    return result;
+}
+
 /// How far the title bar and any standalone menu bar reach over the window's
 /// content while an `under_bars` layer spans up to the window's top edge.
 inline double TitleBarHeight(Win const& win) {
@@ -5666,37 +5699,71 @@ inline bool HasAncestorBarOffset(xaml::DependencyObject element, IInspectable co
     return false;
 }
 
+/// Whether `element` is currently collapsed or inside a collapsed ancestor
+/// (such as an inactive `KeepAlivePages` tab) so bar-offset recalculations can
+/// be skipped until it becomes visible again.
+inline bool IsInHiddenSubtree(xaml::FrameworkElement const& element) {
+    if (element.Visibility() != xaml::Visibility::Visible) return true;
+    auto node = media::VisualTreeHelper::GetParent(element);
+    for (int depth = 0; node && depth < 16; ++depth) {
+        if (auto fe = node.try_as<xaml::FrameworkElement>(); fe && fe.Visibility() == xaml::Visibility::Collapsed) return true;
+        node = media::VisualTreeHelper::GetParent(node);
+    }
+    return false;
+}
+
 /// While a layer under the bars has the window's content reach up under
 /// the title bar, the other layers of a stack written in the window stay
 /// below it, as they do on the other targets: each is moved down by the
 /// title bar's height, and back when no such layer is shown.
-inline void KeepBelowBars(controls::Grid const& layers, Win& win, bool isWindowRoot = true) {
+inline void KeepBelowBars(controls::Grid const& layers, Win& win, bool isWindowRoot = true, std::shared_ptr<ShownLink const> shown = nullptr) {
     Win* raw = &win;
     auto added = winrt::box_value(L"bern.barTop");
     auto weakLayers = winrt::make_weak(layers);
     auto appliedAny = std::make_shared<bool>(false);
-    auto apply = [weakLayers, raw, added, isWindowRoot, appliedAny](bool force) {
+    auto dirty = std::make_shared<bool>(false);
+    auto disposed = std::make_shared<bool>(false);
+    auto lastBarTop = std::make_shared<double>(-1.0);
+    auto apply = [weakLayers, raw, added, isWindowRoot, shown, appliedAny, dirty, disposed, lastBarTop](bool force) {
+        if (*disposed) return;
         auto grid = weakLayers.get();
         if (!grid) return;
-        if (!force) {
-            if (!grid.IsLoaded() || grid.Visibility() != xaml::Visibility::Visible) return;
-            if (TitleBarHeight(*raw) <= 0.0 && !*appliedAny) return;
+        if (shown && !IsShownPeeked(shown)) {
+            *dirty = true;
+            return;
         }
-        double top = HasAncestorBarOffset(grid, added) ? 0.0 : TitleBarHeight(*raw);
-        bool splitHere = isWindowRoot;
-        if (!splitHere && top > 0.0) {
-            for (auto const& child : grid.Children()) {
-                if (UnderBars(child)) {
-                    splitHere = true;
-                    break;
-                }
+        bool loaded = grid.IsLoaded();
+        if (!force && !*dirty) {
+            if (!loaded || grid.Visibility() != xaml::Visibility::Visible) return;
+            double currentTop = TitleBarHeight(*raw);
+            if (currentTop <= 0.0 && !*appliedAny) {
+                *lastBarTop = currentTop;
+                return;
             }
+        }
+        if (loaded && IsInHiddenSubtree(grid)) {
+            *dirty = true;
+            return;
+        }
+        *dirty = false;
+        double barTop = TitleBarHeight(*raw);
+        if (barTop <= 0.0 && !*appliedAny) {
+            *lastBarTop = barTop;
+            return;
+        }
+        double top = (barTop > 0.0 && !HasAncestorBarOffset(grid, added)) ? barTop : 0.0;
+        bool splitHere = isWindowRoot;
+        std::vector<xaml::UIElement> underChildren;
+        if (top > 0.0) {
+            underChildren = CollectUnderBarChildren(grid, *raw);
+            if (!splitHere && !underChildren.empty()) splitHere = true;
         }
         bool anyPositive = false;
         for (auto const& child : grid.Children()) {
             auto framework = child.try_as<xaml::FrameworkElement>();
             if (!framework) continue;
-            bool under = (top > 0.0 && splitHere) && UnderBars(child);
+            bool under = (top > 0.0 && splitHere)
+                && std::find(underChildren.begin(), underChildren.end(), child) != underChildren.end();
             // A layer found to be under the bars only once its content was
             // built gives back what it was moved down.
             double wanted = (top > 0.0 && splitHere && !under) ? top : 0.0;
@@ -5710,22 +5777,39 @@ inline void KeepBelowBars(controls::Grid const& layers, Win& win, bool isWindowR
             resources.Insert(added, winrt::box_value(wanted));
         }
         *appliedAny = anyPositive;
+        *lastBarTop = barTop;
     };
-    Reactive::Run([raw, apply] {
+    Reactive::Run([raw, shown, apply, dirty, lastBarTop] {
+        // When inside a hidden kept-alive page, stop tracking window chrome
+        // cells until the page becomes shown again so covering mount/unmount
+        // never walks or mutates hidden background tabs.
+        if (shown && !IsShownTracked(shown)) {
+            *dirty = true;
+            return;
+        }
         raw->underBars.Get();
         raw->covering.Get();
         raw->fullscreen.Get();
         raw->captionHeight.Get();
         raw->barLayoutTick.Get();
         Reactive::Untrack([&] {
+            double barTop = TitleBarHeight(*raw);
+            if (!*dirty && *lastBarTop == barTop) return 0;
             apply(true);
             return 0;
         });
     });
     // Layers shown later, and a title bar or menu bar that changes height.
     auto layoutToken = layers.LayoutUpdated([apply](auto&&, auto&&) { apply(false); });
-    Reactive::OnCleanup([weakLayers, layoutToken] {
-        if (auto grid = weakLayers.get()) grid.LayoutUpdated(layoutToken);
+    auto loadedToken = layers.Loaded([apply, dirty](auto&&, auto&&) {
+        if (*dirty) apply(true);
+    });
+    Reactive::OnImmediateCleanup([weakLayers, layoutToken, loadedToken, disposed] {
+        *disposed = true;
+        if (auto grid = weakLayers.get()) {
+            grid.LayoutUpdated(layoutToken);
+            grid.Loaded(loadedToken);
+        }
     });
 }
 
@@ -5763,6 +5847,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
         bool pushedBarAppearance = false;
         uint64_t chromeStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
         Reactive::Batch([&] {
+            win->underBarLayers.emplace_back(token, winrt::make_weak(xaml::UIElement(layers)));
             win->underBars.Set(win->underBars.Peek() + 1);
             if (!covers && !ctx.appearance.empty()) {
                 pushedBarAppearance = true;
@@ -5786,7 +5871,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
             overlayPage->leadingTools.Spacing(0);
         }
         std::weak_ptr<bool> alive = win->life;
-        Reactive::OnCleanup([win, alive, token, pushedBarAppearance, covers] {
+        Reactive::OnImmediateCleanup([win, alive, token, pushedBarAppearance, covers] {
             if (alive.expired() || win->closed) return;
             uint64_t unmountStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
             Reactive::Batch([&] {
@@ -5798,6 +5883,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
                     std::erase_if(win->barAppearances, [token](auto const& layer) { return layer.first == token; });
                     win->barLook.Set(win->barLook.Peek() + 1);
                 }
+                std::erase_if(win->underBarLayers, [token](auto const& layer) { return layer.first == token; });
                 win->underBars.Set(win->underBars.Peek() - 1);
             });
             if (unmountStart != 0) {
@@ -5832,7 +5918,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
     }
     children(Parent::Aligned(layers, h, v), childCtx);
     if (!windowUnderBars && !ctx.inShell && ctx.win) {
-        if (!ctx.inUnderBars) KeepBelowBars(layers, *ctx.win, p.window);
+        if (!ctx.inUnderBars) KeepBelowBars(layers, *ctx.win, p.window, ctx.shown);
     }
     if (overlayPage && ctx.win) {
         auto bar = Header(overlayPage, nullptr, false);
@@ -6017,12 +6103,41 @@ struct PictureProps {
     double blur = 0.0;
     /// Static high blur radius (>= 16) rendered on GPU: triggers Nyquist downsampling at decode time.
     double blurDownsample = 0.0;
+    /// Upper bound in DIPs for unmeasured images (e.g. `fit: cover` with no
+    /// explicit width/height), derived from window bounds (capped at 960 DIP
+    /// when non-fullscreen, up to 1920 DIP in fullscreen).
+    double fallbackMaxDip = 960.0;
+    /// Window physical bounds (each capped at `kMaxDecodeSidePx = 1920`) so
+    /// oversized 4K source artwork never allocates multi-ten-MB bitmaps.
+    double windowPhysW = 0.0;
+    double windowPhysH = 0.0;
+    /// Prioritize this decode ahead of normal thumbnails in the background pool.
+    bool highPriority = false;
+    /// Static `fit: cover` backdrop/fill image eligible for background
+    /// downsampled `DecodePicture` + `DecodedCache` reuse.
+    bool cacheableCover = false;
+    /// Whether the image's size or appearance is driven by an active motion.
+    bool animate = false;
+    /// Whether the image covers its container edge-to-edge (`covers: true`).
+    bool covers = false;
+    /// Actual measured DIP dimensions from layout (`ActualWidth`/`ActualHeight`)
+    /// for unsized, static `fills` frames (such as `aspect` cards) so background
+    /// decoding targets exact 1:1 physical pixels without mutating layout props.
+    std::optional<double> measuredWidth;
+    std::optional<double> measuredHeight;
     /// Fade from 0 to 1 over 250ms when presented asynchronously.
     bool fadeIn = false;
 };
 
+inline constexpr double kMaxDecodeSidePx = 1920.0;
+
 inline bool HighBlurDownsample(PictureProps const& props) {
     return props.blur >= 16.0 || props.blurDownsample >= 16.0;
+}
+
+inline bool UsesBackgroundDecode(PictureProps const& props) {
+    return props.fixed || props.cacheableCover || props.decodeMax || props.saturation || props.staticSaturation
+        || props.blur >= 4.0 || HighBlurDownsample(props) || (props.measuredWidth && props.measuredHeight);
 }
 
 inline double HighBlurTargetSide(double displaySide) {
@@ -6335,10 +6450,354 @@ inline void StopAnimatedWebp(controls::Grid const& frame) {
     }
 }
 
+struct FrameDecodeGenHolder : winrt::implements<FrameDecodeGenHolder, IInspectable> {
+    std::shared_ptr<std::atomic<uint64_t>> gen = std::make_shared<std::atomic<uint64_t>>(0);
+};
+
+inline std::shared_ptr<std::atomic<uint64_t>> FrameDecodeGen(controls::Grid const& frame) {
+    auto key = winrt::box_value(L"bern.decode_gen");
+    auto resources = frame.Resources();
+    if (resources.HasKey(key)) {
+        if (auto holder = winrt::get_self<FrameDecodeGenHolder>(resources.Lookup(key)); holder && holder->gen) {
+            return holder->gen;
+        }
+    }
+    auto holder = winrt::make_self<FrameDecodeGenHolder>();
+    resources.Insert(key, holder.as<IInspectable>());
+    return holder->gen;
+}
+
+inline uint64_t BumpFrameDecodeGen(controls::Grid const& frame) {
+    if (!frame) return 0;
+    return FrameDecodeGen(frame)->fetch_add(1, std::memory_order_acq_rel) + 1;
+}
+
+struct DecodeTicket;
+
+struct DecodeResumeQueue {
+    std::mutex lock;
+    std::deque<std::coroutine_handle<>> pending;
+    bool running = false;
+
+    static DecodeResumeQueue& Shared() {
+        static auto* queue = new DecodeResumeQueue();
+        return *queue;
+    }
+
+    static VOID CALLBACK DrainCallback(PTP_CALLBACK_INSTANCE, PVOID) noexcept {
+        auto& q = Shared();
+        for (;;) {
+            std::coroutine_handle<> next{};
+            {
+                std::lock_guard held(q.lock);
+                if (q.pending.empty()) {
+                    q.running = false;
+                    return;
+                }
+                next = q.pending.front();
+                q.pending.pop_front();
+            }
+            if (next) {
+                try {
+                    next.resume();
+                } catch (...) {
+                }
+            }
+        }
+    }
+
+    static void Post(std::coroutine_handle<> h) noexcept {
+        if (!h) return;
+        auto& q = Shared();
+        bool submit = false;
+        {
+            std::lock_guard held(q.lock);
+            q.pending.push_back(h);
+            if (!q.running) {
+                q.running = true;
+                submit = true;
+            }
+        }
+        if (submit) {
+            if (!TrySubmitThreadpoolCallback(DrainCallback, nullptr, nullptr)) {
+                DrainCallback(nullptr, nullptr);
+            }
+        }
+    }
+};
+
+struct DecodeGateSignal : std::enable_shared_from_this<DecodeGateSignal> {
+    struct Awaiter {
+        std::shared_ptr<DecodeGateSignal> self;
+        bool await_ready() const noexcept { return false; }
+        bool await_suspend(std::coroutine_handle<> h) noexcept {
+            // Move ownership out of the coroutine frame before publishing `h`
+            // so `waitLock` is unlocked before `keep` can destroy `*this`.
+            auto keep = std::move(self);
+            if (!keep) return false;
+            std::lock_guard held(keep->waitLock);
+            if (keep->signaled) return false;
+            keep->handle = h;
+            return true;
+        }
+        void await_resume() const noexcept {}
+    };
+
+    std::mutex waitLock;
+    bool signaled = false;
+    std::coroutine_handle<> handle{};
+    std::shared_ptr<DecodeTicket> ticket;
+    std::atomic<bool> granted{false};
+    bool highPriority = false;
+
+    Awaiter Wait() noexcept { return Awaiter{shared_from_this()}; }
+
+    void Signal() noexcept {
+        std::coroutine_handle<> h{};
+        {
+            std::lock_guard held(waitLock);
+            if (signaled) return;
+            signaled = true;
+            h = std::exchange(handle, nullptr);
+        }
+        if (h) DecodeResumeQueue::Post(h);
+    }
+};
+
+struct DecodeTicket {
+    std::shared_ptr<std::atomic<uint64_t>> frameGen;
+    uint64_t expectedGen = 0;
+    std::atomic<bool> cancelled{false};
+    std::mutex gateLock;
+    std::weak_ptr<DecodeGateSignal> gate;
+
+    bool Stale() const noexcept {
+        if (cancelled.load(std::memory_order_acquire)) return true;
+        if (frameGen && frameGen->load(std::memory_order_acquire) != expectedGen) return true;
+        return false;
+    }
+
+    void AttachGate(std::weak_ptr<DecodeGateSignal> sig) {
+        std::shared_ptr<DecodeGateSignal> wake;
+        {
+            std::lock_guard held(gateLock);
+            gate = std::move(sig);
+            if (Stale()) wake = gate.lock();
+        }
+        if (wake) wake->Signal();
+    }
+
+    void Cancel() {
+        cancelled.store(true, std::memory_order_release);
+        std::shared_ptr<DecodeGateSignal> wake;
+        {
+            std::lock_guard held(gateLock);
+            wake = gate.lock();
+        }
+        if (wake) wake->Signal();
+    }
+};
+
+inline std::shared_ptr<DecodeTicket> MakeDecodeTicket(controls::Grid const& frame, std::shared_ptr<Scope> const& owner) {
+    auto ticket = std::make_shared<DecodeTicket>();
+    if (frame) {
+        ticket->frameGen = FrameDecodeGen(frame);
+        ticket->expectedGen = ticket->frameGen->fetch_add(1, std::memory_order_acq_rel) + 1;
+    }
+    if (owner) {
+        if (owner->disposed || owner->silenced) {
+            ticket->cancelled.store(true, std::memory_order_release);
+        } else {
+            std::weak_ptr<DecodeTicket> weakTicket = ticket;
+            owner->OnImmediateDispose([weakTicket] {
+                if (auto t = weakTicket.lock()) t->Cancel();
+            });
+            owner->OnDispose([weakTicket] {
+                if (auto t = weakTicket.lock()) t->Cancel();
+            });
+        }
+    }
+    return ticket;
+}
+
+/// Global concurrency gate for background image reads and WIC decodes.
+/// Caps active background work at `kMaxConcurrent` slots while excess requests
+/// suspend on zero-handle C++20 coroutine awaiters (zero OS wait handles and
+/// zero ThreadPool wait threads) and discard cancelled/superseded requests
+/// before decode.
+namespace DecodePool {
+inline constexpr size_t kMaxConcurrent = 4;
+
+struct State {
+    std::mutex lock;
+    size_t active = 0;
+    std::deque<std::shared_ptr<DecodeGateSignal>> waiters;
+};
+
+inline State& Shared() {
+    static auto* state = new State();
+    return *state;
+}
+
+inline void ReleaseSlotLocked(State& state, std::shared_ptr<DecodeGateSignal>& next, std::vector<std::shared_ptr<DecodeGateSignal>>& cancelled) {
+    auto best = state.waiters.end();
+    for (auto it = state.waiters.begin(); it != state.waiters.end();) {
+        auto const& sig = *it;
+        if (!sig || (sig->ticket && sig->ticket->Stale())) {
+            if (sig) cancelled.push_back(sig);
+            it = state.waiters.erase(it);
+            continue;
+        }
+        if (best == state.waiters.end() || (sig->highPriority && !(*best)->highPriority)) {
+            best = it;
+            if (sig->highPriority) break;
+        }
+        ++it;
+    }
+    if (best != state.waiters.end()) {
+        next = std::move(*best);
+        state.waiters.erase(best);
+        next->granted.store(true, std::memory_order_release);
+        return;
+    }
+    if (state.active > 0) --state.active;
+}
+
+inline void ReleaseSlot() {
+    std::shared_ptr<DecodeGateSignal> next;
+    std::vector<std::shared_ptr<DecodeGateSignal>> cancelled;
+    {
+        auto& state = Shared();
+        std::lock_guard held(state.lock);
+        ReleaseSlotLocked(state, next, cancelled);
+    }
+    if (next) next->Signal();
+    for (auto const& c : cancelled)
+        if (c) c->Signal();
+}
+
+struct SlotGuard {
+    bool held = false;
+    SlotGuard() = default;
+    explicit SlotGuard(bool acquired) : held(acquired) {}
+    SlotGuard(SlotGuard&& other) noexcept : held(other.held) { other.held = false; }
+    SlotGuard& operator=(SlotGuard&& other) noexcept {
+        if (this != &other) {
+            Release();
+            held = other.held;
+            other.held = false;
+        }
+        return *this;
+    }
+    SlotGuard(SlotGuard const&) = delete;
+    SlotGuard& operator=(SlotGuard const&) = delete;
+    ~SlotGuard() { Release(); }
+
+    void Release() {
+        if (!held) return;
+        held = false;
+        ReleaseSlot();
+    }
+};
+
+struct AcquireResult {
+    bool ok = false;
+    std::shared_ptr<DecodeGateSignal> wait;
+};
+
+inline AcquireResult TryAcquireOrQueue(std::shared_ptr<DecodeTicket> const& ticket, bool highPriority) {
+    if (ticket && ticket->Stale()) return {false, nullptr};
+    auto& state = Shared();
+    std::shared_ptr<DecodeGateSignal> sig;
+    {
+        std::lock_guard held(state.lock);
+        if (state.active < kMaxConcurrent) {
+            ++state.active;
+            return {true, nullptr};
+        }
+        sig = std::make_shared<DecodeGateSignal>();
+        sig->ticket = ticket;
+        sig->highPriority = highPriority;
+        state.waiters.push_back(sig);
+    }
+    if (ticket) ticket->AttachGate(sig);
+    return {true, std::move(sig)};
+}
+
+inline bool FinishAcquire(std::shared_ptr<DecodeGateSignal> const& sig, std::shared_ptr<DecodeTicket> const& ticket) {
+    if (!sig) return false;
+    std::shared_ptr<DecodeGateSignal> next;
+    std::vector<std::shared_ptr<DecodeGateSignal>> cancelled;
+    bool ok = false;
+    {
+        auto& state = Shared();
+        std::lock_guard held(state.lock);
+        if (sig->granted.load(std::memory_order_acquire)) {
+            if (ticket && ticket->Stale()) {
+                ReleaseSlotLocked(state, next, cancelled);
+            } else {
+                ok = true;
+            }
+        } else {
+            std::erase(state.waiters, sig);
+        }
+    }
+    if (next) next->Signal();
+    for (auto const& c : cancelled)
+        if (c) c->Signal();
+    return ok;
+}
+
+inline void AbandonWait(std::shared_ptr<DecodeGateSignal> const& sig) {
+    if (!sig) return;
+    std::shared_ptr<DecodeGateSignal> next;
+    std::vector<std::shared_ptr<DecodeGateSignal>> cancelled;
+    {
+        auto& state = Shared();
+        std::lock_guard held(state.lock);
+        if (sig->granted.load(std::memory_order_acquire)) {
+            ReleaseSlotLocked(state, next, cancelled);
+        } else {
+            std::erase(state.waiters, sig);
+        }
+    }
+    if (next) next->Signal();
+    for (auto const& c : cancelled)
+        if (c) c->Signal();
+}
+
+struct WaitGuard {
+    std::shared_ptr<DecodeGateSignal> sig;
+    bool settled = false;
+    ~WaitGuard() {
+        if (!settled && sig) AbandonWait(sig);
+    }
+    bool Finish(std::shared_ptr<DecodeTicket> const& ticket) {
+        if (settled || !sig) return false;
+        settled = true;
+        return FinishAcquire(sig, ticket);
+    }
+    void Abandon() {
+        if (settled || !sig) return;
+        settled = true;
+        AbandonWait(sig);
+    }
+};
+}  // namespace DecodePool
+
+inline void ReleasePictureSources(controls::Grid const& frame) {
+    if (!frame) return;
+    for (auto child : frame.Children()) {
+        if (auto img = child.try_as<controls::Image>()) img.Source(nullptr);
+    }
+}
+
 inline void ClearPictureFrame(controls::Grid const& frame) {
+    BumpFrameDecodeGen(frame);
     StopAnimatedWebp(frame);
     SetPresentedPicture(frame, false);
     DisposePlaceholder(frame);
+    ReleasePictureSources(frame);
     frame.Children().Clear();
 }
 
@@ -6347,6 +6806,7 @@ inline void ClearPictureFrame(controls::Grid const& frame) {
 inline void ReplaceFrame(controls::Grid const& frame, xaml::UIElement const& next, bool fadeIn = false, bool keepAnimatedWebp = false) {
     if (!keepAnimatedWebp) StopAnimatedWebp(frame);
     DisposePlaceholder(frame);
+    ReleasePictureSources(frame);
     frame.Children().Clear();
     frame.Children().Append(next);
     SetPresentedPicture(frame, true);
@@ -6378,9 +6838,14 @@ inline controls::Image MakeSdrImage(PictureProps const& props, TextFn const& nam
     return image;
 }
 
+inline bool OwnerEnded(std::shared_ptr<Scope> const& owner) {
+    return owner && (owner->disposed || owner->silenced);
+}
+
 /// Update an already-presented `controls::Image` source in place when no
 /// fade-in is requested, avoiding tearing down and reattaching the XAML element.
-inline void PresentImageSource(controls::Grid const& frame, media::ImageSource const& source, PictureProps const& props, TextFn const& name, bool keepAnimatedWebp = false) {
+inline void PresentImageSource(controls::Grid const& frame, media::ImageSource const& source, PictureProps const& props, TextFn const& name,
+    bool keepAnimatedWebp = false, std::shared_ptr<Scope> const& owner = nullptr) {
     if (!keepAnimatedWebp) StopAnimatedWebp(frame);
     if (!props.fadeIn && HasPresentedPicture(frame) && frame.Children().Size() == 1) {
         if (auto existing = frame.Children().GetAt(0).try_as<controls::Image>()) {
@@ -6391,18 +6856,61 @@ inline void PresentImageSource(controls::Grid const& frame, media::ImageSource c
             return;
         }
     }
-    auto image = MakeSdrImage(props, name);
+    controls::Image image{nullptr};
+    if (Reactive::current) {
+        image = MakeSdrImage(props, name);
+    } else if (owner && !OwnerEnded(owner)) {
+        owner->Run([&] { image = MakeSdrImage(props, name); });
+    } else {
+        image = controls::Image();
+        ApplySdrImageProps(image, props);
+        if (name) {
+            auto text = Reactive::Untrack([&] { return name(); });
+            xaml::Automation::AutomationProperties::SetName(image, text);
+        } else {
+            xaml::Automation::AutomationProperties::SetAccessibilityView(image, xaml::Automation::Peers::AccessibilityView::Raw);
+        }
+    }
     image.Source(source);
     ReplaceFrame(frame, image, props.fadeIn, keepAnimatedWebp);
 }
 
 inline PictureProps DecodePropsFor(PictureProps const& props) {
     PictureProps decode = props;
+    if (!props.width && !props.height && props.measuredWidth && props.measuredHeight) {
+        decode.width = props.measuredWidth;
+        decode.height = props.measuredHeight;
+        return decode;
+    }
     if (!props.fixed && props.decodeMax) {
         decode.width.reset();
         decode.height.reset();
     }
     return decode;
+}
+
+/// Populate `measuredWidth`/`measuredHeight` from `frame` (or its immediate
+/// `FrameworkElement` parent) for static, non-cover layout-sized frames (such
+/// as `aspect` cards) so background decoding and `DecodedCache` target exact
+/// 1:1 physical pixels instead of over-decoding to `decodeMax` or `fallbackMaxDip`.
+inline void ApplyMeasuredDecodeBounds(PictureProps& props, controls::Grid const& frame) {
+    if (!frame || props.fixed || props.animate || props.covers || !props.fills || props.width || props.height) return;
+    double mw = frame.ActualWidth();
+    double mh = frame.ActualHeight();
+    if (mw <= 0.0 || mh <= 0.0) {
+        if (auto parent = frame.Parent().try_as<xaml::FrameworkElement>()) {
+            if (mw <= 0.0) mw = parent.ActualWidth();
+            if (mh <= 0.0) mh = parent.ActualHeight();
+        }
+    }
+    if (mw > 0.0 && mh > 0.0) {
+        if (props.decodeMax) {
+            mw = (std::min)(mw, *props.decodeMax);
+            mh = (std::min)(mh, *props.decodeMax);
+        }
+        props.measuredWidth = mw;
+        props.measuredHeight = mh;
+    }
 }
 
 /// Returns true when `bytes` is a GIF87a/GIF89a stream containing at least two image frames.
@@ -6463,14 +6971,15 @@ inline bool IsAnimatedGif(std::vector<uint8_t> const& bytes) {
 /// Sharing a `SoftwareBitmapSource` across `controls::Image` instances on the
 /// UI thread avoids both CPU re-decoding and duplicate GPU texture uploads.
 namespace DecodedCache {
-inline constexpr size_t kMaxBytes = 4u << 20;
-inline constexpr size_t kMaxSingleEntryBytes = 3u << 20;
+inline constexpr size_t kMaxBytes = 1024u << 10;
+inline constexpr size_t kMaxSingleEntryBytes = 768u << 10;
 
 struct Key {
     std::wstring source;
     int32_t width = 0;
     int32_t height = 0;
     uint8_t fit = 0;
+    uint8_t sizeMode = 0;
     int32_t blur = 0;
     int32_t saturation = 100;
     bool operator==(Key const&) const = default;
@@ -6483,6 +6992,7 @@ struct KeyHash {
         mix(static_cast<size_t>(k.width));
         mix(static_cast<size_t>(k.height));
         mix(static_cast<size_t>(k.fit));
+        mix(static_cast<size_t>(k.sizeMode));
         mix(static_cast<size_t>(k.blur));
         mix(static_cast<size_t>(k.saturation));
         return h;
@@ -6501,8 +7011,14 @@ struct Store {
     size_t totalBytes = 0;
 };
 
+inline void Trim(size_t targetBytes = 0);
+
 inline Store& State() {
-    static auto* store = new Store();
+    static auto* store = [] {
+        auto* s = new Store();
+        DeferredDispose::RegisterIdleTrimHook([] { Trim(256u << 10); });
+        return s;
+    }();
     return *store;
 }
 
@@ -6529,7 +7045,30 @@ inline std::optional<Key> KeyFor(PictureProps const& props) {
     int32_t satBucket = shown.staticSaturation
         ? static_cast<int32_t>(std::lround((std::clamp)(*shown.staticSaturation, 0.0, 1.0) * 100.0))
         : 100;
-    return Key{props.cacheKey, cap(shown.width), cap(shown.height), fitCode, blurBucket, satBucket};
+    int32_t wPx = cap(shown.width), hPx = cap(shown.height);
+    uint8_t sizeMode = 0;
+    if (wPx == 0 && hPx == 0 && shown.blur < 4.0 && !HighBlurDownsample(shown) && shown.fallbackMaxDip > 0.0) {
+        wPx = static_cast<int32_t>((std::min)(std::ceil(shown.fallbackMaxDip * scale), 16384.0));
+        sizeMode = 1;
+    }
+    return Key{props.cacheKey, wPx, hPx, fitCode, sizeMode, blurBucket, satBucket};
+}
+
+inline void Clear() {
+    auto& store = State();
+    store.index.clear();
+    store.lru.clear();
+    store.totalBytes = 0;
+}
+
+inline void Trim(size_t targetBytes) {
+    auto& store = State();
+    while (store.totalBytes > targetBytes && !store.lru.empty()) {
+        auto oldest = store.lru.begin();
+        store.totalBytes -= oldest->bytes;
+        store.index.erase(oldest->key);
+        store.lru.pop_front();
+    }
 }
 
 inline media::Imaging::SoftwareBitmapSource Find(PictureProps const& props) {
@@ -6626,70 +7165,98 @@ inline std::optional<std::pair<uint32_t, uint32_t>> SniffImageDimensions(std::ve
 /// Decode `bytes` into `bitmap` on the UI thread, then replace `frame`'s child
 /// only once the bitmap has loaded and `owner` is still active.
 inline winrt::fire_and_forget LoadPicture(winrt::weak_ref<controls::Grid> weakFrame, std::shared_ptr<std::vector<uint8_t>> bytes, std::string name,
-    PictureProps props, TextFn label, std::shared_ptr<Scope> owner) {
+    PictureProps props, TextFn label, std::shared_ptr<Scope> owner, std::shared_ptr<DecodeTicket> ticket = nullptr) {
+    if (OwnerEnded(owner) || (ticket && ticket->Stale())) co_return;
     try {
         media::Imaging::BitmapImage bitmap;
         if (Reduced()) bitmap.AutoPlay(false);
         if (!IsAnimatedGif(*bytes)) {
             double scale = (std::max)(props.scale, 1.0);
-            auto capSide = [&](std::optional<double> side) -> std::optional<double> {
-                if (side && props.decodeMax) return (std::min)(*side, *props.decodeMax);
-                return side ? side : props.decodeMax;
-            };
-            auto dipW = capSide(props.width);
-            auto dipH = capSide(props.height);
+            std::optional<double> dipW = props.width;
+            std::optional<double> dipH = props.height;
             if (!dipW && !dipH) {
                 if (auto f = weakFrame.get()) {
                     if (f.ActualWidth() > 0) dipW = f.ActualWidth();
                     if (f.ActualHeight() > 0) dipH = f.ActualHeight();
+                    if (!dipW && !dipH) {
+                        if (auto parent = f.Parent().try_as<xaml::FrameworkElement>()) {
+                            if (parent.ActualWidth() > 0) dipW = parent.ActualWidth();
+                            if (parent.ActualHeight() > 0) dipH = parent.ActualHeight();
+                        }
+                    }
                 }
             }
-            if (!dipW && !dipH) dipW = 1920.0;
+            if (props.decodeMax) {
+                if (dipW) dipW = (std::min)(*dipW, *props.decodeMax);
+                if (dipH) dipH = (std::min)(*dipH, *props.decodeMax);
+                if (!dipW && !dipH) {
+                    dipW = *props.decodeMax;
+                    dipH = *props.decodeMax;
+                }
+            }
+            bool trulyUnmeasured = !dipW && !dipH;
+            double fallbackCap = props.fallbackMaxDip > 0.0 ? props.fallbackMaxDip : 960.0;
+            if (trulyUnmeasured) dipW = fallbackCap;
             auto natural = SniffImageDimensions(*bytes);
-            auto clampDip = [](double v) -> int32_t {
-                return static_cast<int32_t>((std::clamp)(std::lround(v), 1L, 4096L));
+            auto capDecodePx = [&](double& pxW, double& pxH) {
+                double maxSide = (std::max)(pxW, pxH);
+                if (maxSide > kMaxDecodeSidePx) {
+                    double factor = kMaxDecodeSidePx / maxSide;
+                    pxW = (std::max)(1.0, std::floor(pxW * factor));
+                    pxH = (std::max)(1.0, std::floor(pxH * factor));
+                }
+                if (props.windowPhysW > 0.0 && props.windowPhysH > 0.0) {
+                    double maxArea = props.windowPhysW * props.windowPhysH;
+                    double curArea = pxW * pxH;
+                    if (curArea > maxArea && curArea > 0.0) {
+                        double factor = std::sqrt(maxArea / curArea);
+                        pxW = (std::max)(1.0, std::floor(pxW * factor));
+                        pxH = (std::max)(1.0, std::floor(pxH * factor));
+                    }
+                }
+            };
+            auto clampPx = [](double v) -> int32_t {
+                return static_cast<int32_t>((std::clamp)(std::lround(v), 1L, static_cast<long>(kMaxDecodeSidePx)));
             };
             std::string_view fit = props.fit ? props.fit : "contain";
-            if (dipW && dipH && fit == "fill") {
-                if (!natural || natural->first > *dipW * scale || natural->second > *dipH * scale) {
-                    bitmap.DecodePixelType(media::Imaging::DecodePixelType::Logical);
-                    bitmap.DecodePixelWidth(clampDip(*dipW));
-                    bitmap.DecodePixelHeight(clampDip(*dipH));
+            if (natural) {
+                double srcW = static_cast<double>(natural->first);
+                double srcH = static_cast<double>(natural->second);
+                double targetW = srcW, targetH = srcH;
+                if (dipW && dipH && fit == "fill") {
+                    targetW = (std::min)(srcW, std::ceil(*dipW * scale));
+                    targetH = (std::min)(srcH, std::ceil(*dipH * scale));
+                } else if (dipW || dipH) {
+                    double fx = dipW ? ((*dipW * scale) / srcW) : 0.0;
+                    double fy = dipH ? ((*dipH * scale) / srcH) : 0.0;
+                    double factor = (dipW && dipH) ? (fit == "cover" ? (std::max)(fx, fy) : (std::min)(fx, fy))
+                        : (dipW ? fx : fy);
+                    if (factor > 0.0 && factor < 1.0) {
+                        targetW = (std::max)(1.0, std::ceil(srcW * factor));
+                        targetH = (std::max)(1.0, std::ceil(srcH * factor));
+                    }
                 }
-            } else if (dipW && (!dipH || *dipW >= *dipH)) {
-                double maxDip = *dipW;
-                if (natural) {
-                    double needPx = maxDip * scale;
-                    if (dipH && fit == "cover" && natural->first > 0 && natural->second > 0) {
-                        double coverW = (*dipH) * static_cast<double>(natural->first) / static_cast<double>(natural->second);
-                        maxDip = (std::max)(maxDip, coverW);
-                        needPx = maxDip * scale;
+                capDecodePx(targetW, targetH);
+                // Strictly downsample only: never upscale small artwork beyond its native pixels.
+                targetW = (std::min)(targetW, srcW);
+                targetH = (std::min)(targetH, srcH);
+                if (targetW < srcW || targetH < srcH) {
+                    bitmap.DecodePixelType(media::Imaging::DecodePixelType::Physical);
+                    if (fit == "fill") {
+                        bitmap.DecodePixelWidth(clampPx(targetW));
+                        bitmap.DecodePixelHeight(clampPx(targetH));
+                    } else if (targetW >= targetH) {
+                        bitmap.DecodePixelWidth(clampPx(targetW));
+                    } else {
+                        bitmap.DecodePixelHeight(clampPx(targetH));
                     }
-                    if (static_cast<double>(natural->first) > needPx) {
-                        bitmap.DecodePixelType(media::Imaging::DecodePixelType::Logical);
-                        bitmap.DecodePixelWidth(clampDip(maxDip));
-                    }
-                } else if (props.width || props.decodeMax) {
-                    bitmap.DecodePixelType(media::Imaging::DecodePixelType::Logical);
-                    bitmap.DecodePixelWidth(clampDip(maxDip));
                 }
-            } else if (dipH) {
-                double maxDip = *dipH;
-                if (natural) {
-                    double needPx = maxDip * scale;
-                    if (dipW && fit == "cover" && natural->first > 0 && natural->second > 0) {
-                        double coverH = (*dipW) * static_cast<double>(natural->second) / static_cast<double>(natural->first);
-                        maxDip = (std::max)(maxDip, coverH);
-                        needPx = maxDip * scale;
-                    }
-                    if (static_cast<double>(natural->second) > needPx) {
-                        bitmap.DecodePixelType(media::Imaging::DecodePixelType::Logical);
-                        bitmap.DecodePixelHeight(clampDip(maxDip));
-                    }
-                } else if (props.height || props.decodeMax) {
-                    bitmap.DecodePixelType(media::Imaging::DecodePixelType::Logical);
-                    bitmap.DecodePixelHeight(clampDip(maxDip));
-                }
+            } else if (dipW || dipH || trulyUnmeasured) {
+                double maxDip = dipW && dipH ? (std::max)(*dipW, *dipH) : (dipW ? *dipW : (dipH ? *dipH : fallbackCap));
+                double maxPx = (std::min)(std::ceil(maxDip * scale), kMaxDecodeSidePx);
+                bitmap.DecodePixelType(media::Imaging::DecodePixelType::Physical);
+                if (dipW && (!dipH || *dipW >= *dipH)) bitmap.DecodePixelWidth(clampPx(maxPx));
+                else bitmap.DecodePixelHeight(clampPx(maxPx));
             }
         }
         winrt::Windows::Storage::Streams::InMemoryRandomAccessStream stream;
@@ -6700,11 +7267,11 @@ inline winrt::fire_and_forget LoadPicture(winrt::weak_ref<controls::Grid> weakFr
         stream.Seek(0);
         co_await bitmap.SetSourceAsync(stream);
         auto frame = weakFrame.get();
-        if (!frame || (owner && owner->disposed)) co_return;
-        PresentImageSource(frame, bitmap, props, label);
+        if (!frame || OwnerEnded(owner) || (ticket && ticket->Stale())) co_return;
+        PresentImageSource(frame, bitmap, props, label, false, owner);
     } catch (winrt::hresult_error const& error) {
         Report("image " + name + ": " + Utf8(error.message()));
-        if (auto f = weakFrame.get(); f && (!owner || !owner->disposed)) ClearPictureFrame(f);
+        if (auto f = weakFrame.get(); f && !OwnerEnded(owner) && (!ticket || !ticket->Stale())) ClearPictureFrame(f);
     }
 }
 
@@ -6816,6 +7383,15 @@ inline winrt::Windows::Foundation::IAsyncOperation<winrt::Windows::Graphics::Ima
         auto size = ShownSize(shown, width, height);
         double scale = (std::max)(shown.scale, 1.0);
         double targetWidth = std::ceil(size.first * scale), targetHeight = std::ceil(size.second * scale);
+        if (targetWidth < 1.0 && targetHeight < 1.0 && shown.fallbackMaxDip > 0.0) {
+            double fallbackPx = std::ceil(shown.fallbackMaxDip * scale);
+            double maxNatural = (std::max)(width, height);
+            if (maxNatural > fallbackPx) {
+                double factor = fallbackPx / maxNatural;
+                targetWidth = (std::max)(1.0, std::ceil(width * factor));
+                targetHeight = (std::max)(1.0, std::ceil(height * factor));
+            }
+        }
         if (HighBlurDownsample(shown)) {
             double displayW = targetWidth >= 1.0 ? targetWidth : width;
             double displayH = targetHeight >= 1.0 ? targetHeight : height;
@@ -6826,15 +7402,58 @@ inline winrt::Windows::Foundation::IAsyncOperation<winrt::Windows::Graphics::Ima
                 targetWidth = (std::max)(1.0, std::ceil(displayW * factor));
                 targetHeight = (std::max)(1.0, std::ceil(displayH * factor));
             }
+        } else if (shown.blur >= 4.0) {
+            double displayW = targetWidth >= 1.0 ? targetWidth : width;
+            double displayH = targetHeight >= 1.0 ? targetHeight : height;
+            double maxSide = (std::max)(displayW, displayH);
+            double blurCapPx = (std::min)(320.0 * scale, 480.0);
+            if (maxSide > blurCapPx) {
+                double factor = blurCapPx / maxSide;
+                targetWidth = (std::max)(1.0, std::ceil(displayW * factor));
+                targetHeight = (std::max)(1.0, std::ceil(displayH * factor));
+            }
         }
-        if (targetWidth >= 1.0 && targetHeight >= 1.0 && (targetWidth < width || targetHeight < height)) {
+        // Cap oversized (e.g. 4K) bitmaps to at most `kMaxDecodeSidePx` (1920 px)
+        // on any side and no larger than the window's physical pixel area.
+        double boundedW = targetWidth >= 1.0 ? targetWidth : width;
+        double boundedH = targetHeight >= 1.0 ? targetHeight : height;
+        double curMaxSide = (std::max)(boundedW, boundedH);
+        if (curMaxSide > kMaxDecodeSidePx) {
+            double factor = kMaxDecodeSidePx / curMaxSide;
+            boundedW = (std::max)(1.0, std::floor(boundedW * factor));
+            boundedH = (std::max)(1.0, std::floor(boundedH * factor));
+        }
+        if (shown.windowPhysW > 0.0 && shown.windowPhysH > 0.0) {
+            double maxArea = shown.windowPhysW * shown.windowPhysH;
+            double curArea = boundedW * boundedH;
+            if (curArea > maxArea && curArea > 0.0) {
+                double factor = std::sqrt(maxArea / curArea);
+                boundedW = (std::max)(1.0, std::floor(boundedW * factor));
+                boundedH = (std::max)(1.0, std::floor(boundedH * factor));
+            }
+        }
+        // Strictly downsample only: never upscale small source images beyond
+        // `width x height`; let the WinUI GPU compositor stretch for free.
+        if (boundedW < width || boundedH < height) {
+            std::string_view fit = shown.fit ? shown.fit : "contain";
+            double across = (std::min)(1.0, boundedW / width);
+            double down = (std::min)(1.0, boundedH / height);
+            if (fit != "fill") {
+                double uniform = (std::min)(across, down);
+                across = uniform;
+                down = uniform;
+            }
             // The decoder scales before it turns the picture upright.
-            double across = (std::min)(1.0, targetWidth / width);
-            double down = (std::min)(1.0, targetHeight / height);
             if (decoder.PixelWidth() != decoder.OrientedPixelWidth()) std::swap(across, down);
-            transform.ScaledWidth(static_cast<uint32_t>((std::max)(1L, std::lround(decoder.PixelWidth() * across))));
-            transform.ScaledHeight(static_cast<uint32_t>((std::max)(1L, std::lround(decoder.PixelHeight() * down))));
-            transform.InterpolationMode(imaging::BitmapInterpolationMode::Fant);
+            uint32_t scaledW = static_cast<uint32_t>((std::max)(1L, std::lround(decoder.PixelWidth() * across)));
+            uint32_t scaledH = static_cast<uint32_t>((std::max)(1L, std::lround(decoder.PixelHeight() * down)));
+            scaledW = (std::min)(scaledW, decoder.PixelWidth());
+            scaledH = (std::min)(scaledH, decoder.PixelHeight());
+            if (scaledW < decoder.PixelWidth() || scaledH < decoder.PixelHeight()) {
+                transform.ScaledWidth(scaledW);
+                transform.ScaledHeight(scaledH);
+                transform.InterpolationMode(imaging::BitmapInterpolationMode::Fant);
+            }
         }
     }
     auto bitmap = co_await decoder.GetSoftwareBitmapAsync(imaging::BitmapPixelFormat::Bgra8, imaging::BitmapAlphaMode::Premultiplied, transform,
@@ -6847,15 +7466,22 @@ inline winrt::Windows::Foundation::IAsyncOperation<winrt::Windows::Graphics::Ima
 /// Upload an already-decoded `SoftwareBitmap` on the UI thread and atomically
 /// replace `frame`'s child once ready so switching sources never flashes blank.
 inline winrt::fire_and_forget PresentSoftwareBitmap(winrt::weak_ref<controls::Grid> weakFrame, winrt::Windows::Graphics::Imaging::SoftwareBitmap pixels,
-    std::string name, PictureProps props, TextFn label, std::shared_ptr<Scope> owner) {
+    std::string name, PictureProps props, TextFn label, std::shared_ptr<Scope> owner, std::shared_ptr<DecodeTicket> ticket = nullptr) {
     auto frame = weakFrame.get();
-    if (!frame || !pixels || (owner && owner->disposed)) co_return;
+    if (!frame || !pixels || OwnerEnded(owner) || (ticket && ticket->Stale())) {
+        pixels = nullptr;
+        co_return;
+    }
     try {
         int32_t pw = pixels.PixelWidth(), ph = pixels.PixelHeight();
         if (props.saturation) {
-            if (pw <= 0 || ph <= 0) co_return;
+            if (pw <= 0 || ph <= 0) {
+                pixels = nullptr;
+                co_return;
+            }
             media::Imaging::WriteableBitmap wb(pw, ph);
             pixels.CopyToBuffer(wb.PixelBuffer());
+            pixels = nullptr;
             size_t len = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4;
             // Lazily hold a clean backup of original pixels only while
             // desaturated (< 1.0); once full color is restored, release the
@@ -6889,18 +7515,22 @@ inline winrt::fire_and_forget PresentSoftwareBitmap(winrt::weak_ref<controls::Gr
             };
             if (owner) owner->Run(bind);
             else bind();
-            PresentImageSource(frame, wb, props, label);
+            PresentImageSource(frame, wb, props, label, false, owner);
             co_return;
         }
         media::Imaging::SoftwareBitmapSource source;
         co_await source.SetBitmapAsync(pixels);
+        // Release only our local reference; never force-close the bitmap while
+        // WinUI's internal upload/composition threads may still hold a COM ref.
+        pixels = nullptr;
         DecodedCache::Keep(props, source, pw, ph);
         frame = weakFrame.get();
-        if (!frame || (owner && owner->disposed)) co_return;
-        PresentImageSource(frame, source, props, label);
+        if (!frame || OwnerEnded(owner) || (ticket && ticket->Stale())) co_return;
+        PresentImageSource(frame, source, props, label, false, owner);
     } catch (winrt::hresult_error const& error) {
+        pixels = nullptr;
         Report("image " + name + ": " + Utf8(error.message()));
-        if (auto f = weakFrame.get(); f && (!owner || !owner->disposed)) ClearPictureFrame(f);
+        if (auto f = weakFrame.get(); f && !OwnerEnded(owner) && (!ticket || !ticket->Stale())) ClearPictureFrame(f);
     }
 }
 
@@ -6910,15 +7540,45 @@ inline winrt::fire_and_forget PresentSoftwareBitmap(winrt::weak_ref<controls::Gr
 /// display pixels (1:1) using WIC Fant filtering, and reused via `DecodedCache`.
 inline winrt::fire_and_forget DecodePicture(winrt::weak_ref<controls::Grid> weakFrame, std::shared_ptr<std::vector<uint8_t>> bytes, std::string name,
     PictureProps props, PictureProps shown, TextFn label, std::shared_ptr<Scope> owner = nullptr) {
+    auto initialFrame = weakFrame.get();
+    if (!initialFrame || OwnerEnded(owner)) co_return;
     if (auto cached = DecodedCache::Find(props)) {
-        if (auto frame = weakFrame.get(); frame && (!owner || !owner->disposed)) {
-            PresentImageSource(frame, cached, props, label);
-        }
+        BumpFrameDecodeGen(initialFrame);
+        PresentImageSource(initialFrame, cached, props, label, false, owner);
         co_return;
     }
+    auto ticket = MakeDecodeTicket(initialFrame, owner);
+    initialFrame = nullptr;
     namespace imaging = winrt::Windows::Graphics::Imaging;
     winrt::apartment_context ui;
+    auto gate = DecodePool::TryAcquireOrQueue(ticket, props.highPriority);
+    if (!gate.ok) co_return;
+    if (gate.wait) {
+        DecodePool::WaitGuard waitGuard{gate.wait};
+        bool waited = false;
+        try {
+            co_await gate.wait->Wait();
+            waited = true;
+        } catch (...) {
+            waitGuard.Abandon();
+        }
+        if (!waited || !waitGuard.Finish(ticket)) {
+            co_await ui;
+            co_return;
+        }
+    }
+    DecodePool::SlotGuard decodeSlot{true};
+    if (ticket->Stale()) {
+        decodeSlot.Release();
+        co_await ui;
+        co_return;
+    }
     co_await winrt::resume_background();
+    if (ticket->Stale()) {
+        decodeSlot.Release();
+        co_await ui;
+        co_return;
+    }
     imaging::SoftwareBitmap pixels{nullptr};
     std::string failed;
     try {
@@ -6926,13 +7586,19 @@ inline winrt::fire_and_forget DecodePicture(winrt::weak_ref<controls::Grid> weak
     } catch (winrt::hresult_error const& error) {
         failed = Utf8(error.message());
     }
+    decodeSlot.Release();
+    if (ticket->Stale()) {
+        pixels = nullptr;
+        co_await ui;
+        co_return;
+    }
     co_await ui;
     if (!pixels) {
         Report("image " + name + ": " + failed);
-        if (auto f = weakFrame.get(); f && (!owner || !owner->disposed)) ClearPictureFrame(f);
+        if (auto f = weakFrame.get(); f && !OwnerEnded(owner) && !ticket->Stale()) ClearPictureFrame(f);
         co_return;
     }
-    PresentSoftwareBitmap(std::move(weakFrame), std::move(pixels), std::move(name), std::move(props), std::move(label), std::move(owner));
+    PresentSoftwareBitmap(std::move(weakFrame), std::move(pixels), std::move(name), std::move(props), std::move(label), std::move(owner), std::move(ticket));
 }
 
 /// Present a decoded animated WebP in `frame` using a `WriteableBitmap` driven
@@ -7006,7 +7672,7 @@ inline bool PresentAnimatedWebp(controls::Grid const& frame, Ctx const& ctx, std
         else bind();
     }
 
-    PresentImageSource(frame, player->bitmap, props, label, true);
+    PresentImageSource(frame, player->bitmap, props, label, true, player->owner);
     player->ScheduleNext();
     return true;
 }
@@ -7015,21 +7681,53 @@ inline bool PresentAnimatedWebp(controls::Grid const& frame, Ctx const& ctx, std
 /// Falls back to the standard SDR image path if decoding fails or has < 2 frames.
 inline winrt::fire_and_forget DecodeAnimatedWebp(winrt::weak_ref<controls::Grid> weakFrame, Ctx ctx, std::shared_ptr<std::vector<uint8_t>> bytes, std::string name,
     PictureProps props, PictureProps shown, TextFn label, std::shared_ptr<Scope> owner = nullptr) {
+    auto initialFrame = weakFrame.get();
+    if (!initialFrame || OwnerEnded(owner)) co_return;
+    auto ticket = MakeDecodeTicket(initialFrame, owner);
+    initialFrame = nullptr;
     winrt::apartment_context ui;
     uint32_t maxSide = AnimatedWebpMaxSide(shown);
+    auto gate = DecodePool::TryAcquireOrQueue(ticket, props.highPriority);
+    if (!gate.ok) co_return;
+    if (gate.wait) {
+        DecodePool::WaitGuard waitGuard{gate.wait};
+        bool waited = false;
+        try {
+            co_await gate.wait->Wait();
+            waited = true;
+        } catch (...) {
+            waitGuard.Abandon();
+        }
+        if (!waited || !waitGuard.Finish(ticket)) {
+            co_await ui;
+            co_return;
+        }
+    }
+    DecodePool::SlotGuard decodeSlot{true};
+    if (ticket->Stale()) {
+        decodeSlot.Release();
+        co_await ui;
+        co_return;
+    }
     co_await winrt::resume_background();
+    if (ticket->Stale()) {
+        decodeSlot.Release();
+        co_await ui;
+        co_return;
+    }
     auto decoded = std::make_shared<AnimatedWebpBuffer>();
     if (bern_animated_webp_decode(bytes->data(), bytes->size(), maxSide, &decoded->raw)) {
         decoded->valid = true;
     }
+    decodeSlot.Release();
     co_await ui;
     auto frame = weakFrame.get();
-    if (!frame || (owner && owner->disposed)) co_return;
+    if (!frame || OwnerEnded(owner) || ticket->Stale()) co_return;
     if (!decoded->valid) {
-        if (props.fixed || props.decodeMax || props.saturation || props.staticSaturation || props.blur >= 4.0 || HighBlurDownsample(props)) {
+        if (UsesBackgroundDecode(props)) {
             DecodePicture(std::move(weakFrame), std::move(bytes), std::move(name), std::move(props), std::move(shown), std::move(label), std::move(owner));
         } else {
-            LoadPicture(std::move(weakFrame), std::move(bytes), std::move(name), std::move(props), std::move(label), std::move(owner));
+            LoadPicture(std::move(weakFrame), std::move(bytes), std::move(name), std::move(props), std::move(label), std::move(owner), std::move(ticket));
         }
         co_return;
     }
@@ -7048,16 +7746,19 @@ inline void ShowSdr(controls::Grid const& frame, Ctx const& ctx, PictureProps co
         return;
     }
     if (!owner) owner = LaterScope();
+    PictureProps live = props;
+    ApplyMeasuredDecodeBounds(live, frame);
     bool const animatedWebp = props.blur < 4.0 && bern_animated_webp_is(bytes->data(), bytes->size());
     if (animatedWebp) {
-        DecodeAnimatedWebp(winrt::make_weak(frame), ctx, std::move(bytes), props.source, props, DecodePropsFor(props), name, std::move(owner));
+        DecodeAnimatedWebp(winrt::make_weak(frame), ctx, std::move(bytes), live.source, live, DecodePropsFor(live), name, std::move(owner));
         return;
     }
-    bool const animatedGif = !props.saturation && !props.staticSaturation && props.blur < 4.0 && IsAnimatedGif(*bytes);
-    if (!animatedGif && (props.fixed || props.decodeMax || props.saturation || props.staticSaturation || props.blur >= 4.0 || HighBlurDownsample(props))) {
-        DecodePicture(winrt::make_weak(frame), std::move(bytes), props.source, props, DecodePropsFor(props), name, std::move(owner));
+    bool const animatedGif = !live.saturation && !live.staticSaturation && live.blur < 4.0 && IsAnimatedGif(*bytes);
+    if (!animatedGif && UsesBackgroundDecode(live)) {
+        DecodePicture(winrt::make_weak(frame), std::move(bytes), live.source, live, DecodePropsFor(live), name, std::move(owner));
     } else {
-        LoadPicture(winrt::make_weak(frame), std::move(bytes), props.source, props, name, std::move(owner));
+        auto ticket = MakeDecodeTicket(frame, owner);
+        LoadPicture(winrt::make_weak(frame), std::move(bytes), live.source, live, name, std::move(owner), std::move(ticket));
     }
 }
 
@@ -7163,6 +7864,15 @@ inline std::shared_ptr<Gpu> GetGpu() {
     if (FAILED(factory->CreateDevice(dxgiDevice.get(), device.put()))) return nullptr;
     if (FAILED(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, made->context.put()))) return nullptr;
     gpu = made;
+    static bool trimHookRegistered = false;
+    if (!trimHookRegistered) {
+        trimHookRegistered = true;
+        DeferredDispose::RegisterIdleTrimHook([] {
+            if (auto const& current = CurrentGpu(); current && current->d3d) {
+                DeferredDispose::TrimDxgiDevice(current->d3d.get());
+            }
+        });
+    }
     return gpu;
 }
 
@@ -7707,25 +8417,73 @@ inline std::wstring ResourcePath(std::string_view name) {
     return file;
 }
 
+inline double LiveFallbackMaxDip(Ctx const& ctx, controls::Grid const& frame = nullptr) {
+    if (ctx.win) {
+        bool full = ctx.win->fullscreen.Peek();
+        double winW = std::isfinite(ctx.win->width) && ctx.win->width > 0.0 ? ctx.win->width : (full ? 1920.0 : 960.0);
+        return full ? (std::clamp)(winW, 960.0, 1920.0) : (std::clamp)(winW, 640.0, 960.0);
+    }
+    if (frame && frame.XamlRoot()) {
+        auto rootSize = frame.XamlRoot().Size();
+        double rootW = static_cast<double>(rootSize.Width);
+        if (rootW > 0.0) return (std::clamp)(rootW, 640.0, 1920.0);
+    }
+    return 960.0;
+}
+
+inline void ApplyWindowDecodeBounds(Ctx const& ctx, PictureProps& props, controls::Grid const& frame = nullptr) {
+    ApplyMeasuredDecodeBounds(props, frame);
+    props.fallbackMaxDip = LiveFallbackMaxDip(ctx, frame);
+    if (ctx.win) {
+        props.scale = ctx.win->Scale();
+        double w = std::isfinite(ctx.win->width) && ctx.win->width > 0.0 ? ctx.win->width : 0.0;
+        double h = 0.0;
+        if (ctx.win->root) {
+            double rh = ctx.win->root.ActualHeight();
+            if (std::isfinite(rh) && rh > 0.0) h = rh;
+        }
+        if (h <= 0.0 && ctx.win->lastFrame && std::isfinite((*ctx.win->lastFrame)[3]) && (*ctx.win->lastFrame)[3] > 0.0) {
+            h = (*ctx.win->lastFrame)[3];
+        }
+        if (w > 0.0 && h > 0.0) {
+            double scale = (std::max)(props.scale, 1.0);
+            props.windowPhysW = (std::min)(std::ceil(w * scale), kMaxDecodeSidePx);
+            props.windowPhysH = (std::min)(std::ceil(h * scale), kMaxDecodeSidePx);
+        }
+    } else if (frame && frame.XamlRoot()) {
+        auto sz = frame.XamlRoot().Size();
+        double scale = (std::max)(props.scale, 1.0);
+        if (sz.Width > 0.0 && sz.Height > 0.0) {
+            props.windowPhysW = (std::min)(std::ceil(static_cast<double>(sz.Width) * scale), kMaxDecodeSidePx);
+            props.windowPhysH = (std::min)(std::ceil(static_cast<double>(sz.Height) * scale), kMaxDecodeSidePx);
+        }
+    }
+}
+
 /// Show encoded picture bytes in `frame`: HDR where the display shows it.
 inline void ShowPicture(controls::Grid const& frame, Ctx const& ctx, std::shared_ptr<std::vector<uint8_t>> bytes, PictureProps const& picture, TextFn name,
     std::shared_ptr<Scope> owner = nullptr) {
+    PictureProps live = picture;
+    ApplyWindowDecodeBounds(ctx, live, frame);
     uint32_t kind = bytes->empty() ? 0 : bern_picture_kind(bytes->data(), bytes->size());
-    if (kind != 0 && picture.blur < 4.0 && Hdr::GetGpu()) Hdr::Show(frame, ctx, bytes, picture, name, kind == 3, std::move(owner));
-    else ShowSdr(frame, ctx, picture, std::move(bytes), name, std::move(owner));
+    if (kind != 0 && live.blur < 4.0 && Hdr::GetGpu()) Hdr::Show(frame, ctx, bytes, live, name, kind == 3, std::move(owner));
+    else ShowSdr(frame, ctx, live, std::move(bytes), name, std::move(owner));
 }
 
 /// A scope that ends with the current one, for what shows later.
 inline std::shared_ptr<Scope> LaterScope() {
     auto scope = std::make_shared<Scope>();
+    Reactive::OnImmediateCleanup([scope] { scope->Silence(); });
     Reactive::OnCleanup([scope] { scope->Dispose(); });
     return scope;
 }
 
 inline void MountPlaceholder(controls::Grid const& frame, Ctx const& ctx, Build const& placeholder, bool covers) {
+    BumpFrameDecodeGen(frame);
     StopAnimatedWebp(frame);
     SetPresentedPicture(frame, false);
     DisposePlaceholder(frame);
+    ReleasePictureSources(frame);
     frame.Children().Clear();
     if (placeholder) {
         auto phScope = std::make_shared<Scope>();
@@ -7746,8 +8504,8 @@ inline void MountPlaceholder(controls::Grid const& frame, Ctx const& ctx, Build 
 }
 
 /// Pictures read lately, by file, resource or url, so that a page showing
-/// them again shows them at once; at most 16 MiB are kept across front ends,
-/// thread-safely, the least lately used going first.
+/// them again shows them at once; bounded by `bern::pictures::kMaxMemoryCacheBytes`
+/// across front ends, thread-safely, the least lately used going first.
 namespace Recent {
 inline std::shared_ptr<std::vector<uint8_t>> Find(std::wstring const& key) {
     return bern::pictures::MemoryFind(key);
@@ -7764,10 +8522,46 @@ inline void Keep(std::wstring const& key, std::shared_ptr<std::vector<uint8_t>> 
 /// must not hold the window still while a page builds.
 inline winrt::fire_and_forget ShowLater(winrt::weak_ref<controls::Grid> weak, Ctx ctx, std::wstring key, std::function<std::vector<uint8_t>()> read,
     std::string label, PictureProps picture, TextFn name, std::shared_ptr<Scope> owner, Build placeholder = nullptr) {
+    auto initialFrame = weak.get();
+    if (!initialFrame || OwnerEnded(owner)) co_return;
+    auto ticket = MakeDecodeTicket(initialFrame, owner);
+    initialFrame = nullptr;
     namespace imaging = winrt::Windows::Graphics::Imaging;
     winrt::apartment_context ui;
+    auto gate = DecodePool::TryAcquireOrQueue(ticket, picture.highPriority);
+    if (!gate.ok) co_return;
+    if (gate.wait) {
+        DecodePool::WaitGuard waitGuard{gate.wait};
+        bool waited = false;
+        try {
+            co_await gate.wait->Wait();
+            waited = true;
+        } catch (...) {
+            waitGuard.Abandon();
+        }
+        if (!waited || !waitGuard.Finish(ticket)) {
+            co_await ui;
+            co_return;
+        }
+    }
+    DecodePool::SlotGuard decodeSlot{true};
+    if (ticket->Stale()) {
+        decodeSlot.Release();
+        co_await ui;
+        co_return;
+    }
     co_await winrt::resume_background();
+    if (ticket->Stale()) {
+        decodeSlot.Release();
+        co_await ui;
+        co_return;
+    }
     auto bytes = std::make_shared<std::vector<uint8_t>>(read());
+    if (ticket->Stale()) {
+        decodeSlot.Release();
+        co_await ui;
+        co_return;
+    }
     uint32_t kind = bytes->empty() ? 0 : bern_picture_kind(bytes->data(), bytes->size());
     bool animatedGif = !picture.saturation && !picture.staticSaturation && picture.blur < 4.0 && !bytes->empty() && IsAnimatedGif(*bytes);
     bool animatedWebp = picture.blur < 4.0 && !bytes->empty() && bern_animated_webp_is(bytes->data(), bytes->size());
@@ -7781,61 +8575,87 @@ inline winrt::fire_and_forget ShowLater(winrt::weak_ref<controls::Grid> weak, Ct
         }
     }
     bool decodeHere = !animatedGif && !webp && (kind == 0 || picture.blur >= 4.0) && !bytes->empty()
-        && (picture.fixed || picture.decodeMax || picture.saturation || picture.staticSaturation || picture.blur >= 4.0 || HighBlurDownsample(picture));
+        && UsesBackgroundDecode(picture);
     imaging::SoftwareBitmap pixels{nullptr};
     std::string decodeFailed;
-    if (decodeHere) {
+    if (decodeHere && !ticket->Stale()) {
         try {
             pixels = co_await DecodeSoftwareBitmapAsync(bytes, DecodePropsFor(picture));
         } catch (winrt::hresult_error const& error) {
             decodeFailed = Utf8(error.message());
         }
     }
+    decodeSlot.Release();
+    if (ticket->Stale()) {
+        pixels = nullptr;
+        co_await ui;
+        co_return;
+    }
     co_await ui;
     if (!bytes->empty() && (key.starts_with(L"url:") || key.starts_with(L"served:"))) Recent::Keep(key, bytes);
     auto frame = weak.get();
-    if (!frame || owner->disposed) co_return;
+    if (!frame || OwnerEnded(owner) || ticket->Stale()) {
+        pixels = nullptr;
+        co_return;
+    }
     if (bytes->empty()) {
         Report("image " + label + ": the picture cannot be read");
-        if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
-        else ClearPictureFrame(frame);
+        if (placeholder) {
+            if (owner) owner->Run([&] { MountPlaceholder(frame, ctx, placeholder, true); });
+            else MountPlaceholder(frame, ctx, placeholder, true);
+        } else {
+            ClearPictureFrame(frame);
+        }
         co_return;
     }
     if (webp) {
         if (!PresentAnimatedWebp(frame, ctx, std::move(webp), picture, name, owner)) {
-            if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
-            else ClearPictureFrame(frame);
+            if (placeholder) {
+                if (owner) owner->Run([&] { MountPlaceholder(frame, ctx, placeholder, true); });
+                else MountPlaceholder(frame, ctx, placeholder, true);
+            } else {
+                ClearPictureFrame(frame);
+            }
         }
         co_return;
     }
     if (decodeHere) {
         if (!pixels) {
             Report("image " + label + ": " + decodeFailed);
-            if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
-            else ClearPictureFrame(frame);
+            if (placeholder) {
+                if (owner) owner->Run([&] { MountPlaceholder(frame, ctx, placeholder, true); });
+                else MountPlaceholder(frame, ctx, placeholder, true);
+            } else {
+                ClearPictureFrame(frame);
+            }
             co_return;
         }
-        PresentSoftwareBitmap(std::move(weak), std::move(pixels), std::move(label), std::move(picture), std::move(name), std::move(owner));
+        PresentSoftwareBitmap(std::move(weak), std::move(pixels), std::move(label), std::move(picture), std::move(name), std::move(owner), std::move(ticket));
         co_return;
     }
-    owner->Run([&] { ShowPicture(frame, ctx, bytes, picture, name, owner); });
+    if (owner) owner->Run([&] { ShowPicture(frame, ctx, bytes, picture, name, owner); });
+    else ShowPicture(frame, ctx, bytes, picture, name, owner);
 }
 
 /// Show the picture `key` names: at once when it was read lately, else once
 /// it has been read. Keeps any previously presented picture visible until the
 /// replacement finishes decoding (stale-while-revalidate).
 inline void ShowRead(controls::Grid const& frame, Ctx const& ctx, std::wstring key, std::function<std::vector<uint8_t>()> read, std::string label,
-    PictureProps const& picture, TextFn const& name, Build const& placeholder = nullptr) {
+    PictureProps const& picture, TextFn const& name, Build const& placeholder = nullptr, std::shared_ptr<Scope> owner = nullptr) {
+    if (OwnerEnded(owner)) return;
     PictureProps keyed = picture;
     keyed.cacheKey = key;
+    ApplyWindowDecodeBounds(ctx, keyed, frame);
     if (auto cached = DecodedCache::Find(keyed)) {
+        BumpFrameDecodeGen(frame);
         keyed.fadeIn = false;
-        PresentImageSource(frame, cached, keyed, name);
+        PresentImageSource(frame, cached, keyed, name, false, owner);
         return;
     }
+    if (!owner) owner = LaterScope();
     if (auto bytes = Recent::Find(key)) {
         keyed.fadeIn = false;
-        ShowPicture(frame, ctx, bytes, keyed, name, LaterScope());
+        ShowPicture(frame, ctx, bytes, keyed, name, std::move(owner));
         return;
     }
     PictureProps next = keyed;
@@ -7846,7 +8666,7 @@ inline void ShowRead(controls::Grid const& frame, Ctx const& ctx, std::wstring k
     } else {
         next.fadeIn = false;
     }
-    ShowLater(winrt::make_weak(frame), ctx, std::move(key), std::move(read), std::move(label), next, name, LaterScope(), placeholder);
+    ShowLater(winrt::make_weak(frame), ctx, std::move(key), std::move(read), std::move(label), next, name, std::move(owner), placeholder);
 }
 
 /// Download the picture at `url` and show it in the frame within `owner`,
@@ -7854,31 +8674,51 @@ inline void ShowRead(controls::Grid const& frame, Ctx const& ctx, std::wstring k
 /// one that appears starts over.
 inline winrt::fire_and_forget ShowDownloaded(winrt::weak_ref<controls::Grid> weak, Ctx ctx, std::wstring key, std::string url, PictureProps picture, TextFn name, std::shared_ptr<Scope> owner,
     bern::pictures::Priority priority = bern::pictures::Priority::Normal, bool fadeIn = true, Build placeholder = nullptr) {
-    if (app && !app->catalog.bundleId.empty()) bern::pictures::SetBundleId(app->catalog.bundleId);
-    picture.fadeIn = fadeIn;
-    auto waiter = std::make_shared<bern::pictures::Waiter>();
-    winrt::apartment_context ui;
-    auto holder = weak.get();
-    if (!holder) co_return;
-    auto appeared = holder.Loaded(winrt::auto_revoke, [waiter](auto&&, auto&&) { waiter->Appeared(); });
-    auto left = holder.Unloaded(winrt::auto_revoke, [waiter](auto&&, auto&&) { waiter->Left(); });
-    holder = nullptr;
-    owner->OnDispose([waiter] { waiter->End(); });
-    auto buffer = co_await Pictures::Download(url, waiter, priority);
-    co_await ui;
-    auto frame = weak.get();
-    if (!frame || owner->disposed) co_return;
-    if (!buffer) {
-        if (placeholder) MountPlaceholder(frame, ctx, placeholder, true);
-        else ClearPictureFrame(frame);
-        co_return;
+    if (OwnerEnded(owner)) co_return;
+    try {
+        if (app && !app->catalog.bundleId.empty()) bern::pictures::SetBundleId(app->catalog.bundleId);
+        picture.fadeIn = fadeIn;
+        auto waiter = std::make_shared<bern::pictures::Waiter>();
+        winrt::apartment_context ui;
+        auto holder = weak.get();
+        if (!holder || OwnerEnded(owner)) co_return;
+        auto appeared = holder.Loaded(winrt::auto_revoke, [waiter](auto&&, auto&&) { waiter->Appeared(); });
+        auto left = holder.Unloaded(winrt::auto_revoke, [waiter](auto&&, auto&&) { waiter->Left(); });
+        holder = nullptr;
+        if (owner) owner->OnImmediateDispose([waiter] { waiter->End(); });
+        auto buffer = co_await Pictures::Download(url, waiter, priority);
+        co_await ui;
+        auto frame = weak.get();
+        if (!frame || OwnerEnded(owner)) co_return;
+        if (!buffer) {
+            if (placeholder) {
+                if (owner) owner->Run([&] { MountPlaceholder(frame, ctx, placeholder, true); });
+                else MountPlaceholder(frame, ctx, placeholder, true);
+            } else {
+                ClearPictureFrame(frame);
+            }
+            co_return;
+        }
+        auto bytes = Recent::Find(key);
+        if (!bytes) {
+            bytes = std::make_shared<std::vector<uint8_t>>(buffer.data(), buffer.data() + buffer.Length());
+            Recent::Keep(key, bytes);
+        }
+        if (owner) owner->Run([&] { ShowPicture(frame, ctx, bytes, picture, name, owner); });
+        else ShowPicture(frame, ctx, bytes, picture, name, owner);
+    } catch (winrt::hresult_error const& error) {
+        Report("image " + url + ": " + Utf8(error.message()));
+        if (auto f = weak.get(); f && !OwnerEnded(owner)) {
+            if (placeholder) {
+                if (owner) owner->Run([&] { MountPlaceholder(f, ctx, placeholder, true); });
+                else MountPlaceholder(f, ctx, placeholder, true);
+            } else {
+                ClearPictureFrame(f);
+            }
+        }
+    } catch (...) {
+        ReportCurrent("image download");
     }
-    auto bytes = Recent::Find(key);
-    if (!bytes) {
-        bytes = std::make_shared<std::vector<uint8_t>>(buffer.data(), buffer.data() + buffer.Length());
-        Recent::Keep(key, bytes);
-    }
-    owner->Run([&] { ShowPicture(frame, ctx, bytes, picture, name, owner); });
 }
 
 /// A picture from a declared resource, or from a `MediaSource` the engine
@@ -7913,21 +8753,23 @@ inline void Image(Parent const& p, Ctx const& ctx, ImageProps props, Build place
     props.width = width;
     props.height = height;
     // A picture that sets width or height without animating them decodes on a
-    // background thread at 1:1 physical display pixels. Shared-element (`hero:`)
-    // pictures also decode off the UI thread, respecting any explicit decodeMax
-    // without over-decoding beyond physical display needs.
-    picture.fixed = !props.flies && !props.animate && !picture.fills && (picture.width || picture.height);
-    if (!props.flies) {
+    // background thread at 1:1 physical display pixels and shares `DecodedCache`,
+    // including shared-element (`hero:`) pictures (Hero animates Composition
+    // transforms on the live element and works identically with
+    // `SoftwareBitmapSource`). Only unsized hero pictures fall back to a
+    // bounded `decodeMax`.
+    picture.fixed = !props.animate && !picture.fills && (picture.width || picture.height);
+    picture.cacheableCover = !props.animate && picture.fills && props.fit && std::string_view(props.fit) == "cover";
+    picture.animate = props.animate != nullptr;
+    picture.covers = props.covers;
+    if (props.decodeMax) {
         picture.decodeMax = props.decodeMax;
-    } else if (props.decodeMax) {
-        picture.decodeMax = props.decodeMax;
-    } else {
-        double target = 0.0;
-        if (picture.width) target = (std::max)(target, *picture.width);
-        if (picture.height) target = (std::max)(target, *picture.height);
-        picture.decodeMax = target > 0.0 ? (std::max)(target, 256.0) : 384.0;
+    } else if (props.flies && !picture.width && !picture.height) {
+        picture.decodeMax = 384.0;
     }
     picture.scale = ctx.win ? ctx.win->Scale() : 1.0;
+    picture.fallbackMaxDip = 960.0;
+    picture.highPriority = props.flies || props.covers || (picture.width && *picture.width >= 180.0);
     if (props.saturation.Given()) {
         if (props.saturation.fixed && !props.saturation.bound) {
             double s = (std::clamp)(*props.saturation.fixed, 0.0, 1.0);
@@ -7958,6 +8800,28 @@ inline void Image(Parent const& p, Ctx const& ctx, ImageProps props, Build place
     controls::Grid frame;
     frame.HorizontalAlignment(xaml::HorizontalAlignment::Left);
     frame.VerticalAlignment(xaml::VerticalAlignment::Top);
+    Reactive::OnCleanup([weak = winrt::make_weak(frame)] {
+        auto f = weak.get();
+        if (!f) return;
+        // Release native bitmap sources once detached from the live visual
+        // tree; live Hero ghosts and `disappear:` elements keep their XamlRoot
+        // until their transition completes, so hook a one-shot `Unloaded`
+        // callback to release their bitmap source as soon as they detach.
+        if (!f.XamlRoot()) {
+            ClearPictureFrame(f);
+            return;
+        }
+        auto token = std::make_shared<winrt::event_token>();
+        *token = f.Unloaded([weak, token](auto&&, auto&&) {
+            if (auto unloaded = weak.get()) {
+                if (token->value) {
+                    unloaded.Unloaded(*token);
+                    token->value = 0;
+                }
+                ClearPictureFrame(unloaded);
+            }
+        });
+    });
     if (picture.width && picture.height) {
         BindLen(ctx, props.width, props.animate, [frame](double v) { frame.Width((std::max)(0.0, v)); });
         BindLen(ctx, props.height, props.animate, [frame](double v) { frame.Height((std::max)(0.0, v)); });
@@ -7976,29 +8840,121 @@ inline void Image(Parent const& p, Ctx const& ctx, ImageProps props, Build place
         });
     }
     TextFn name = props.label ? Bound(ctx, props.label) : nullptr;
+    bool const tinyIcon = !props.covers && !picture.fills && picture.width && picture.height
+        && *picture.width <= 48.0 && *picture.height <= 48.0;
+    bool const isPrimaryWindow = !ctx.win || !app || ctx.win->Def().id == app->catalog.primary;
+    bool const skipSurfaceTrim = tinyIcon && isPrimaryWindow;
+    struct ImageSurfaceState {
+        bool trimmed = false;
+        bool disposed = false;
+        std::shared_ptr<Scope> owner;
+        std::shared_ptr<Scope> activeLoad;
+        std::function<void()> reload;
+
+        std::shared_ptr<Scope> NextLoadScope() {
+            if (activeLoad) activeLoad->Dispose();
+            activeLoad = std::make_shared<Scope>();
+            if (disposed) activeLoad->Silence();
+            return activeLoad;
+        }
+
+        void CancelLoad() {
+            if (activeLoad) {
+                activeLoad->Dispose();
+                activeLoad.reset();
+            }
+        }
+    };
+    auto surfaceState = std::make_shared<ImageSurfaceState>();
+    surfaceState->owner = LaterScope();
+    surfaceState->trimmed = !skipSurfaceTrim && ctx.pageSurfaces && ctx.pageSurfaces->trimmed;
+    std::shared_ptr<PageSurfaceRegistry> surfaces = (!skipSurfaceTrim && ctx.pageSurfaces) ? ctx.pageSurfaces : nullptr;
+    uint64_t surfaceToken = 0;
+    if (surfaces) {
+        auto weakFrame = winrt::make_weak(frame);
+        surfaceToken = surfaces->Register(
+            frame,
+            [weakFrame, surfaceState] {
+                if (surfaceState->disposed) return;
+                auto f = weakFrame.get();
+                if (!f) return;
+                for (auto child : f.Children()) {
+                    if (child.try_as<controls::SwapChainPanel>()) return;
+                }
+                surfaceState->trimmed = true;
+                surfaceState->CancelLoad();
+                BumpFrameDecodeGen(f);
+                StopAnimatedWebp(f);
+                ReleasePictureSources(f);
+            },
+            [weakFrame, surfaceState] {
+                if (surfaceState->disposed || !surfaceState->trimmed || OwnerEnded(surfaceState->owner)) return;
+                surfaceState->trimmed = false;
+                auto f = weakFrame.get();
+                if (!f || !surfaceState->reload) return;
+                surfaceState->owner->Run([&] {
+                    if (!surfaceState->disposed && surfaceState->reload) surfaceState->reload();
+                });
+            });
+    }
+    Reactive::OnImmediateCleanup([surfaceState, surfaces, surfaceToken] {
+        surfaceState->disposed = true;
+        surfaceState->reload = nullptr;
+        if (surfaceState->activeLoad) surfaceState->activeLoad->Silence();
+        if (surfaces && surfaceToken != 0) surfaces->Unregister(surfaceToken);
+    });
+    Reactive::OnCleanup([surfaceState] {
+        surfaceState->reload = nullptr;
+        surfaceState->CancelLoad();
+    });
     if (props.source && props.darkSource) {
         // The picture of the frame's theme, shown again when that changes;
         // the theme is known once the frame is in the tree (-1 until then).
         Cell<int> dark(-1);
-        frame.ActualThemeChanged([dark](xaml::FrameworkElement const& element, auto&&) mutable { dark.Set(IsDark(element)); });
-        frame.Loaded([dark](IInspectable const& sender, auto&&) mutable { dark.Set(IsDark(sender.as<xaml::FrameworkElement>())); });
+        auto themeToken = frame.ActualThemeChanged([dark, surfaceState](xaml::FrameworkElement const& element, auto&&) mutable {
+            if (!surfaceState->disposed) dark.Set(IsDark(element));
+        });
+        auto loadedToken = frame.Loaded([dark, surfaceState](IInspectable const& sender, auto&&) mutable {
+            if (!surfaceState->disposed) dark.Set(IsDark(sender.as<xaml::FrameworkElement>()));
+        });
+        Reactive::OnImmediateCleanup([weakFrame = winrt::make_weak(frame), themeToken, loadedToken] {
+            if (auto f = weakFrame.get()) {
+                f.ActualThemeChanged(themeToken);
+                f.Loaded(loadedToken);
+            }
+        });
         char const* light = props.source;
         char const* night = props.darkSource;
         auto ph = props.placeholder;
-        Reactive::Run([frame, ctx, dark, light, night, picture, name, ph] {
+        auto weakFrame = winrt::make_weak(frame);
+        Reactive::Run([weakFrame, ctx, dark, light, night, picture, name, ph, surfaceState] {
             int now = dark.Get();
             if (now < 0) return;
             Reactive::Untrack([&] {
                 PictureProps shown = picture;
                 shown.source = now ? night : light;
                 std::string source = shown.source;
-                ShowRead(frame, ctx, L"resource:" + std::wstring(Wide(source)), [source] { return ResourceBytes(source); }, source, shown, name, ph);
+                surfaceState->reload = [weakFrame, ctx, source, shown, name, ph, surfaceState] {
+                    auto f = weakFrame.get();
+                    if (!f) return;
+                    ShowRead(f, ctx, L"resource:" + std::wstring(Wide(source)), [source] { return ResourceBytes(source); }, source, shown, name, ph,
+                        surfaceState->NextLoadScope());
+                };
+                if (!surfaceState->trimmed) surfaceState->reload();
                 return 0;
             });
         });
     } else if (props.source) {
         std::string source = props.source;
-        ShowRead(frame, ctx, L"resource:" + std::wstring(Wide(source)), [source] { return ResourceBytes(source); }, source, picture, name, props.placeholder);
+        auto ph = props.placeholder;
+        auto weakFrame = winrt::make_weak(frame);
+        surfaceState->reload = [weakFrame, ctx, source, picture, name, ph, surfaceState] {
+            auto f = weakFrame.get();
+            if (!f) return;
+            ShowRead(f, ctx, L"resource:" + std::wstring(Wide(source)), [source] { return ResourceBytes(source); }, source, picture, name, ph,
+                surfaceState->NextLoadScope());
+        };
+        if (!surfaceState->trimmed) surfaceState->reload();
     } else if (props.url) {
         auto url = props.url;
         bool covers = props.covers;
@@ -8008,39 +8964,60 @@ inline void Image(Parent const& p, Ctx const& ctx, ImageProps props, Build place
             : bern::pictures::Priority::Normal;
         auto initialized = std::make_shared<bool>(false);
         auto shown = std::make_shared<std::optional<std::string>>();
-        Reactive::Run([frame, url, ctx, picture, name, initialized, shown, covers, ph, priority] {
+        auto weakFrame = winrt::make_weak(frame);
+        Reactive::Run([weakFrame, url, ctx, picture, name, initialized, shown, covers, ph, priority, surfaceState] {
             auto next = R::Url(url(ctx));
             if (*initialized && *shown == next) return;
             *initialized = true;
             *shown = next;
             Reactive::Untrack([&] {
-                frame.Visibility(next ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
+                auto f = weakFrame.get();
+                if (!f) return 0;
+                f.Visibility(next ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
                 if (!next) {
-                    ClearPictureFrame(frame);
+                    surfaceState->reload = nullptr;
+                    surfaceState->CancelLoad();
+                    ClearPictureFrame(f);
                     return 0;
                 }
-                if (auto path = Host::FilePath(*next)) {
-                    std::wstring file = *path;
-                    ShowRead(frame, ctx, file, [file] { return FileBytes(file); }, *next, picture, name, ph);
-                } else if (Host::Serves(*next)) {
-                    std::string served = *next;
-                    ShowRead(frame, ctx, L"served:" + std::wstring(Wide(served)), [served] { return Host::ServedBytes(served); }, served, picture, name, ph);
-                } else {
-                    if (app && !app->catalog.bundleId.empty()) bern::pictures::SetBundleId(app->catalog.bundleId);
-                    std::wstring key = L"url:" + std::wstring(Wide(*next));
-                    PictureProps keyed = picture;
-                    keyed.cacheKey = key;
-                    if (auto cached = DecodedCache::Find(keyed)) {
-                        keyed.fadeIn = false;
-                        PresentImageSource(frame, cached, keyed, name);
-                    } else if (auto bytes = Recent::Find(key)) {
-                        keyed.fadeIn = false;
-                        ShowPicture(frame, ctx, bytes, keyed, name, LaterScope());
+                std::string nextUrl = *next;
+                auto loadUrl = [weakFrame, ctx, nextUrl, picture, name, covers, ph, priority, surfaceState](bool allowPlaceholderFade) {
+                    auto f = weakFrame.get();
+                    if (!f) return;
+                    if (auto path = Host::FilePath(nextUrl)) {
+                        std::wstring file = *path;
+                        ShowRead(f, ctx, file, [file] { return FileBytes(file); }, nextUrl, picture, name, ph, surfaceState->NextLoadScope());
+                    } else if (Host::Serves(nextUrl)) {
+                        std::string served = nextUrl;
+                        ShowRead(f, ctx, L"served:" + std::wstring(Wide(served)), [served] { return Host::ServedBytes(served); }, served, picture, name, ph,
+                            surfaceState->NextLoadScope());
                     } else {
-                        bool hadPicture = HasPresentedPicture(frame);
-                        if (!hadPicture) MountPlaceholder(frame, ctx, ph, covers);
-                        ShowDownloaded(winrt::make_weak(frame), ctx, std::move(key), *next, keyed, name, LaterScope(), priority, !hadPicture, ph);
+                        if (app && !app->catalog.bundleId.empty()) bern::pictures::SetBundleId(app->catalog.bundleId);
+                        std::wstring key = L"url:" + std::wstring(Wide(nextUrl));
+                        PictureProps keyed = picture;
+                        keyed.cacheKey = key;
+                        ApplyWindowDecodeBounds(ctx, keyed, f);
+                        if (auto cached = DecodedCache::Find(keyed)) {
+                            BumpFrameDecodeGen(f);
+                            keyed.fadeIn = false;
+                            PresentImageSource(f, cached, keyed, name, false, surfaceState->owner);
+                        } else if (auto bytes = Recent::Find(key)) {
+                            keyed.fadeIn = false;
+                            ShowPicture(f, ctx, bytes, keyed, name, surfaceState->NextLoadScope());
+                        } else {
+                            bool hadPicture = HasPresentedPicture(f);
+                            if (allowPlaceholderFade && !hadPicture) MountPlaceholder(f, ctx, ph, covers);
+                            ShowDownloaded(weakFrame, ctx, std::move(key), nextUrl, keyed, name, surfaceState->NextLoadScope(), priority,
+                                allowPlaceholderFade && !hadPicture, ph);
+                        }
                     }
+                };
+                surfaceState->reload = [loadUrl] { loadUrl(false); };
+                if (surfaceState->trimmed) {
+                    surfaceState->CancelLoad();
+                    ReleasePictureSources(f);
+                } else {
+                    loadUrl(true);
                 }
                 return 0;
             });
@@ -8644,10 +9621,12 @@ inline void ContextMenuOn(Ctx const& ctx, xaml::UIElement const& element, std::v
     state->plan = MenuPlan(ctx, items);
     state->appearance = ctx.appearance;
     auto flyout = std::make_shared<controls::MenuFlyout>(nullptr);
-    Reactive::OnCleanup([state, flyout] {
+    Reactive::OnImmediateCleanup([state, flyout] {
         state->disposed = true;
+        if (*flyout) flyout->Hide();
+    });
+    Reactive::OnCleanup([state, flyout] {
         if (*flyout) {
-            flyout->Hide();
             state->Clear(*flyout);
             *flyout = nullptr;
         }
@@ -8798,9 +9777,11 @@ inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& lab
     button.Flyout(flyout);
     auto open = std::make_shared<bool>(false);
     AttachLazyMenu(flyout, state, open);
-    Reactive::OnCleanup([state, flyout] {
+    Reactive::OnImmediateCleanup([state, flyout] {
         state->disposed = true;
         flyout.Hide();
+    });
+    Reactive::OnCleanup([state, flyout] {
         state->Clear(flyout);
     });
     Controls::Register(ctx, id, "menu", text, nullptr,

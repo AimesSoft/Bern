@@ -153,7 +153,7 @@ inline void RestoreTitleBar(Win& win);
 /// Report the current facts to the session runtime, then finish the
 /// presentation commands they satisfy.
 inline void Win::Report() {
-    if (closed || !Host::handle || !hwnd || attachedHost) return;
+    if (closed || hiddenReusable || !Host::handle || !hwnd || attachedHost) return;
 #if BERN_WINUI
     if (presenterDirty) {
         presenterDirty = false;
@@ -213,6 +213,11 @@ inline void Win::Perform(std::function<void()> change, std::function<bool(Facts 
 namespace WindowManager {
 
 inline std::vector<std::shared_ptr<Win>> all;
+/// Reusable non-primary auxiliary windows hidden on close so reopening is
+/// instant (`< 2 ms`) without WinUI 3 HWND/XAML teardown leaks. Destroyed
+/// completely when the primary window closes or the application exits.
+inline std::vector<std::shared_ptr<Win>> hiddenReusable;
+inline bool quitting = false;
 
 inline std::shared_ptr<Win> Find(Win const* win) {
     for (auto const& candidate : all)
@@ -424,6 +429,9 @@ inline std::shared_ptr<Win> OfHwnd(HWND hwnd) {
         for (auto const& child : win->attachedChildren)
             if (child && child->hwnd == hwnd) return child;
     }
+    for (auto const& win : hiddenReusable) {
+        if (win->hwnd == hwnd) return win;
+    }
     return nullptr;
 }
 
@@ -451,9 +459,13 @@ inline void SyncDarkWindowIcons(Win& win);
 
 inline void UpdateFrameTheme(Win& win) {
     if (!win.hwnd || !win.root) return;
-    BOOL dark = IsWindowDark(win) ? TRUE : FALSE;
-    // DWMWA_USE_IMMERSIVE_DARK_MODE: 20 from Windows 10 20H1, 19 before.
-    if (FAILED(DwmSetWindowAttribute(win.hwnd, 20, &dark, sizeof dark))) DwmSetWindowAttribute(win.hwnd, 19, &dark, sizeof dark);
+    bool darkBool = IsWindowDark(win);
+    if (!win.lastFrameThemeDark || *win.lastFrameThemeDark != darkBool) {
+        win.lastFrameThemeDark = darkBool;
+        BOOL dark = darkBool ? TRUE : FALSE;
+        // DWMWA_USE_IMMERSIVE_DARK_MODE: 20 from Windows 10 20H1, 19 before.
+        if (FAILED(DwmSetWindowAttribute(win.hwnd, 20, &dark, sizeof dark))) DwmSetWindowAttribute(win.hwnd, 19, &dark, sizeof dark);
+    }
     SyncDarkWindowIcons(win);
 }
 
@@ -630,6 +642,7 @@ inline void ApplyBackdrop(Win& win) {
                 win.backdropHandle = themed.as<media::SystemBackdrop>();
                 win.setBackdropDark = [themed](bool isDark) { themed->SetDark(isDark); };
                 win.window.SystemBackdrop(win.backdropHandle);
+                win.backdropDetached = false;
             } catch (winrt::hresult_error const&) {
             }
         } else if (win.setBackdropDark) {
@@ -642,19 +655,21 @@ inline void ApplyBackdrop(Win& win) {
             auto color = B::ColorOf(&win, dark, B::Paint(win.attachedHost ? "surface.panel" : "surface.canvas"), 1.0);
             win.root.Background(media::SolidColorBrush(color));
         }
-    } else if (win.Def().backdrop) {
+    } else if (win.Def().backdrop || win.backdropDetached) {
         if (win.attachedHost) {
             if (win.root) win.root.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+            win.backdropDetached = false;
         } else {
             if (!win.backdropHandle) {
                 if (win.Def().utility) {
                     win.backdropHandle = media::DesktopAcrylicBackdrop();
-                } else {
+                } else if (!win.Def().borderless) {
                     win.backdropHandle = media::MicaBackdrop();
                 }
-                win.window.SystemBackdrop(win.backdropHandle);
+                if (win.backdropHandle) win.window.SystemBackdrop(win.backdropHandle);
             }
-            if (win.root) win.root.Background(nullptr);
+            if (win.backdropHandle || win.Def().borderless) win.backdropDetached = false;
+            if (win.root && win.Def().backdrop) win.root.Background(nullptr);
         }
     }
 #else
@@ -992,6 +1007,10 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
         }
         return false;
     case WM_CLOSE:
+        if (win->hiddenReusable) {
+            Ended(win);
+            return false;
+        }
         if (win->allowClose || win->attachedHost) return false;
         RequestCloseSafely(win);
         result = 0;
@@ -2248,6 +2267,9 @@ inline void FitTitleBarInsets(Win& win) {
     fit(first, left);
     fit(last, right);
     fitted = {first.Width().Value, last.Width().Value, scale};
+    win.cachedRightInsetDip = right;
+    win.cachedRightInsetScale = scale;
+    win.cachedRightInsetWidth = win.width;
     if (std::abs(win.rightInset.Peek() - right) > 0.5) win.rightInset.Set(right);
     double height = titleBar.ActualHeight();
     if (height > 0 && std::abs(win.captionHeight.Peek() - height) > 0.5) win.captionHeight.Set(height);
@@ -2729,9 +2751,11 @@ inline xaml::UIElement TopCoveringRoot(Win const& win) {
 /// window while interactive top-bar controls pass through via
 /// `InputNonClientPointerSource`.
 inline void ShowTitleBarContent(controls::TitleBar const& bar, bool shown) {
-    bar.Opacity(shown ? 1.0 : 0.0);
-    bar.IsHitTestVisible(shown);
-    bar.IsPaneToggleButtonVisible(shown && bar.Resources().HasKey(winrt::box_value(L"bern.paneToggle")));
+    double opacity = shown ? 1.0 : 0.0;
+    if (bar.Opacity() != opacity) bar.Opacity(opacity);
+    if (bar.IsHitTestVisible() != shown) bar.IsHitTestVisible(shown);
+    bool wantPane = shown && bar.Resources().HasKey(winrt::box_value(L"bern.paneToggle"));
+    if (bar.IsPaneToggleButtonVisible() != wantPane) bar.IsPaneToggleButtonVisible(wantPane);
 }
 
 /// Keep interactive controls overlapping the top title-bar strip clickable
@@ -3036,87 +3060,297 @@ inline std::string UnifiedLook(Win const& win) {
     return win.barAppearances.back().second;
 }
 
-/// Apply the cross-process `AppWindow().TitleBar()` caption button colors.
-inline void ApplyCaptionBarTheme(Win& win, bool dark) {
-    if (win.closed || !win.window || win.owner) return;
-    uint64_t traceStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
-    try {
-        using winrt::Microsoft::UI::Windowing::TitleBarTheme;
-        auto bar = win.window.AppWindow().TitleBar();
-        if (!win.captionInitDone) {
-            auto transparent = winrt::Windows::UI::Colors::Transparent();
-            bar.ButtonBackgroundColor(transparent);
-            bar.ButtonInactiveBackgroundColor(transparent);
-            win.captionInitDone = true;
-        }
-        bar.PreferredTheme(dark ? TitleBarTheme::Dark : TitleBarTheme::Light);
-        if (dark) {
-            bar.ButtonForegroundColor(winrt::Windows::UI::Color{255, 255, 255, 255});
-            bar.ButtonHoverForegroundColor(winrt::Windows::UI::Color{255, 255, 255, 255});
-            bar.ButtonPressedForegroundColor(winrt::Windows::UI::Color{200, 255, 255, 255});
-            bar.ButtonInactiveForegroundColor(winrt::Windows::UI::Color{160, 255, 255, 255});
-            bar.ButtonHoverBackgroundColor(winrt::Windows::UI::Color{20, 255, 255, 255});
-            bar.ButtonPressedBackgroundColor(winrt::Windows::UI::Color{14, 255, 255, 255});
-        } else {
-            bar.ButtonForegroundColor(winrt::Windows::UI::Color{255, 0, 0, 0});
-            bar.ButtonHoverForegroundColor(winrt::Windows::UI::Color{255, 0, 0, 0});
-            bar.ButtonPressedForegroundColor(winrt::Windows::UI::Color{160, 0, 0, 0});
-            bar.ButtonInactiveForegroundColor(winrt::Windows::UI::Color{115, 0, 0, 0});
-            bar.ButtonHoverBackgroundColor(winrt::Windows::UI::Color{15, 0, 0, 0});
-            bar.ButtonPressedBackgroundColor(winrt::Windows::UI::Color{10, 0, 0, 0});
-        }
-    } catch (...) {
-    }
-    if (traceStart != 0) {
-        uint64_t traceEnd = bern::Trace::Now();
-        if (traceEnd > traceStart + 200) bern::Trace::UiSpan("ui.caption_theme", traceStart, traceEnd, dark ? 1 : 0);
-    }
-}
+inline void FitCaptionHeight(Win& win);
+inline void SyncMenuBarVisibility(Win& win);
+inline void SyncTitleBarSurfaceTheme(Win& win, bool dark, bool covered);
+inline void SyncUnifiedCoverVisibility(Win& win);
+inline void ShowCaptionTheme(Win& win, bool synchronous = false);
 
-/// The caption buttons in the window's appearance, or, while a page covers
-/// the window, in the page's: they stand on it. XAML title bar styling updates
-/// synchronously, while runtime `AppWindow().TitleBar()` COM IPCs coalesce onto
-/// the next compositor frame so nested covering layers never stall mount/unmount.
-inline void ShowCaptionTheme(Win& win, bool synchronous = false) {
-    if (!win.window || win.owner) return;
-    bool dark = TitleBarIsDark(win);
-    bool hasPanel = B::customPalette.find("surface.panel") != B::customPalette.end();
-    bool hasCanvas = B::customPalette.find("surface.canvas") != B::customPalette.end();
-    bool themedBar = B::hasRuntimePalette && (hasPanel || hasCanvas)
-        && win.covering.Peek() == 0 && win.underBars.Peek() == 0;
-    uint64_t tick = B::themeTick.Peek();
-    auto wantedTheme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
-    bool themeSynced = !win.titleBar || win.titleBar.RequestedTheme() == wantedTheme;
-    if (!synchronous && themeSynced && win.lastCaptionDark && *win.lastCaptionDark == dark
-        && win.lastCaptionThemedBar && *win.lastCaptionThemedBar == themedBar
-        && win.lastCaptionThemeTick == tick) {
-        return;
-    }
-    bool darkChanged = !win.lastCaptionDark || *win.lastCaptionDark != dark;
-    win.lastCaptionDark = dark;
-    win.lastCaptionThemedBar = themedBar;
-    win.lastCaptionThemeTick = tick;
-    if (win.titleBar) {
-        win.titleBar.RequestedTheme(wantedTheme);
-        win.titleBar.Background(themedBar
-            ? media::Brush(B::RoleBrush(hasPanel ? "surface.panel" : "surface.canvas", dark))
-            : media::Brush(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
-        SyncTitleBarActive(win, IsWindowActiveNow(win));
-    }
-    SyncDarkWindowIcons(win);
-    if (synchronous || !win.captionInitDone) {
-        ApplyCaptionBarTheme(win, dark);
-        return;
-    }
-    if (!darkChanged || win.captionSyncQueued) return;
-    win.captionSyncQueued = true;
+/// Coalesce non-layout-critical title-bar tweaks (`AutoRefreshDragRegions`,
+/// `FitCaptionHeight`, `FitTitleIcon`, `SyncTitleBarActive`, `SyncDarkWindowIcons`,
+/// `SyncTitleBarSurfaceTheme`, `ShowTitleBarContent`, `SyncMenuBarVisibility`,
+/// `SyncUnifiedCoverVisibility`)
+/// onto the next compositor frame so covering mount/unmount and header churn
+/// never execute redundant WinRT/COM calls or theme walks synchronously mid-batch.
+inline void QueueTitleBarTweaks(Win& win, bool darkIcons, bool titleIconFit, bool titleBarActive,
+    std::optional<bool> dragRefresh, bool captionHeightFit,
+    bool surfaceTheme = false, bool titleBarContent = false, bool menuBarVisibility = false, bool placeHeader = false,
+    bool unifiedCoverSync = false) {
+    if (win.closed || !win.window || win.owner) return;
+    if (darkIcons) win.pendingDarkIconsSync = true;
+    if (titleIconFit) win.pendingTitleIconFit = true;
+    if (titleBarActive) win.pendingTitleBarActive = true;
+    if (dragRefresh) win.pendingDragRefresh = *dragRefresh;
+    if (captionHeightFit) win.pendingCaptionHeightFit = true;
+    if (surfaceTheme) win.pendingTitleBarSurfaceTheme = true;
+    if (titleBarContent) win.pendingTitleBarContent = true;
+    if (menuBarVisibility) win.pendingMenuBarVisibility = true;
+    if (placeHeader) win.pendingPlaceHeader = true;
+    if (unifiedCoverSync) win.pendingUnifiedCoverSync = true;
+    if (win.dragRefreshQueued) return;
+    win.dragRefreshQueued = true;
     Win* raw = &win;
     std::weak_ptr<bool> alive = win.life;
     FrameQueue::Schedule([raw, alive] {
         if (alive.expired() || raw->closed) return;
-        raw->captionSyncQueued = false;
-        ApplyCaptionBarTheme(*raw, TitleBarIsDark(*raw));
+        raw->dragRefreshQueued = false;
+        bool doIcons = raw->pendingDarkIconsSync;
+        raw->pendingDarkIconsSync = false;
+        bool doFitIcon = raw->pendingTitleIconFit;
+        raw->pendingTitleIconFit = false;
+        bool doActive = raw->pendingTitleBarActive;
+        raw->pendingTitleBarActive = false;
+        auto drag = raw->pendingDragRefresh;
+        raw->pendingDragRefresh.reset();
+        bool doHeight = raw->pendingCaptionHeightFit;
+        raw->pendingCaptionHeightFit = false;
+        bool doSurfaceTheme = raw->pendingTitleBarSurfaceTheme;
+        raw->pendingTitleBarSurfaceTheme = false;
+        bool doTitleBarContent = raw->pendingTitleBarContent;
+        raw->pendingTitleBarContent = false;
+        bool doMenuBarVis = raw->pendingMenuBarVisibility;
+        raw->pendingMenuBarVisibility = false;
+        bool doPlaceHeader = raw->pendingPlaceHeader;
+        raw->pendingPlaceHeader = false;
+        bool doUnifiedCoverSync = raw->pendingUnifiedCoverSync;
+        raw->pendingUnifiedCoverSync = false;
+        bool liveCovered = raw->covering.Peek() > 0;
+        if (doUnifiedCoverSync) {
+            SyncUnifiedCoverVisibility(*raw);
+        }
+        if (doTitleBarContent && raw->titleBar && !raw->owner) {
+            ShowTitleBarContent(raw->titleBar, !liveCovered);
+        }
+        if (doMenuBarVis) {
+            SyncMenuBarVisibility(*raw);
+            doPlaceHeader = true;
+        }
+        if (doPlaceHeader) {
+            PlaceHeader(*raw);
+        }
+        if (doSurfaceTheme) {
+            SyncTitleBarSurfaceTheme(*raw, TitleBarIsDark(*raw), liveCovered);
+        }
+        if (drag && raw->titleBar) {
+            try {
+                raw->titleBar.AutoRefreshDragRegions(*drag);
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+        if (doHeight) FitCaptionHeight(*raw);
+        if (doFitIcon && raw->titleBar && !raw->headerNames.Peek()) FitTitleIcon(raw->titleBar);
+        if (doActive && raw->titleBar) {
+            SyncTitleBarActive(*raw, IsWindowActiveNow(*raw));
+        }
+        if (doIcons && (raw->covering.Peek() == 0 || !raw->titleBar)) {
+            SyncDarkWindowIcons(*raw);
+        }
     });
+}
+
+inline void SyncTitleBarSurfaceTheme(Win& win, bool dark, bool covered) {
+    bool hasPanel = B::customPalette.find("surface.panel") != B::customPalette.end();
+    bool hasCanvas = B::customPalette.find("surface.canvas") != B::customPalette.end();
+    bool themedBar = B::hasRuntimePalette && (hasPanel || hasCanvas)
+        && !covered && win.underBars.Peek() == 0;
+    uint64_t tick = B::themeTick.Peek();
+    auto wantedTheme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+    bool darkChanged = !win.lastCaptionDark || *win.lastCaptionDark != dark;
+    bool barStyleChanged = !win.lastCaptionThemedBar || *win.lastCaptionThemedBar != themedBar
+        || (themedBar && (darkChanged || win.lastCaptionThemeTick != tick));
+    win.lastCaptionDark = dark;
+    win.lastCaptionThemedBar = themedBar;
+    win.lastCaptionThemeTick = tick;
+    win.captionBarAppearanceDirty = false;
+    if (win.titleBar) {
+        bool titleThemeChanged = false;
+        if (!covered && win.titleBar.RequestedTheme() != wantedTheme) {
+            win.titleBar.RequestedTheme(wantedTheme);
+            titleThemeChanged = true;
+        }
+        if (barStyleChanged) {
+            if (themedBar) {
+                win.titleBar.Background(media::Brush(B::RoleBrush(hasPanel ? "surface.panel" : "surface.canvas", dark)));
+            } else {
+                if (!win.transparentTitleBarBrush) {
+                    win.transparentTitleBarBrush = media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent());
+                }
+                win.titleBar.Background(media::Brush(win.transparentTitleBarBrush));
+            }
+        }
+        if (titleThemeChanged || barStyleChanged) {
+            SyncTitleBarActive(win, IsWindowActiveNow(win));
+        }
+    }
+}
+
+/// Apply strictly one cross-process `AppWindow().TitleBar()` property write
+/// per compositor frame (`step 0..6`, plus `step 7..8` on initial transparent
+/// button setup) so caption theme transitions stay `<= 2.8 ms/frame`.
+inline void RunCaptionBarThemeStep(Win& win, bool dark, int step, uint64_t gen) {
+    if (win.closed || !win.window || win.owner || win.captionStepGen != gen) return;
+    uint64_t traceStart = bern::Trace::Enabled() ? bern::Trace::Now() : 0;
+    bool finished = false;
+    try {
+        using winrt::Microsoft::UI::Windowing::TitleBarTheme;
+        auto bar = win.window.AppWindow().TitleBar();
+        switch (step) {
+        case 0:
+            if (win.appliedCaptionDark && *win.appliedCaptionDark != dark) {
+                win.appliedCaptionDark.reset();
+            }
+            bar.PreferredTheme(dark ? TitleBarTheme::Dark : TitleBarTheme::Light);
+            break;
+        case 1:
+            bar.ButtonForegroundColor(dark
+                ? winrt::Windows::UI::Color{255, 255, 255, 255}
+                : winrt::Windows::UI::Color{255, 0, 0, 0});
+            break;
+        case 2:
+            bar.ButtonInactiveForegroundColor(dark
+                ? winrt::Windows::UI::Color{160, 255, 255, 255}
+                : winrt::Windows::UI::Color{115, 0, 0, 0});
+            break;
+        case 3:
+            bar.ButtonHoverForegroundColor(dark
+                ? winrt::Windows::UI::Color{255, 255, 255, 255}
+                : winrt::Windows::UI::Color{255, 0, 0, 0});
+            break;
+        case 4:
+            bar.ButtonPressedForegroundColor(dark
+                ? winrt::Windows::UI::Color{200, 255, 255, 255}
+                : winrt::Windows::UI::Color{160, 0, 0, 0});
+            break;
+        case 5:
+            bar.ButtonHoverBackgroundColor(dark
+                ? winrt::Windows::UI::Color{20, 255, 255, 255}
+                : winrt::Windows::UI::Color{15, 0, 0, 0});
+            break;
+        case 6:
+            bar.ButtonPressedBackgroundColor(dark
+                ? winrt::Windows::UI::Color{14, 255, 255, 255}
+                : winrt::Windows::UI::Color{10, 0, 0, 0});
+            if (win.captionInitDone) {
+                win.appliedCaptionDark = dark;
+                win.captionSyncQueued = false;
+                finished = true;
+            }
+            break;
+        case 7: {
+            auto transparent = winrt::Windows::UI::Colors::Transparent();
+            bar.ButtonBackgroundColor(transparent);
+            break;
+        }
+        case 8: {
+            auto transparent = winrt::Windows::UI::Colors::Transparent();
+            bar.ButtonInactiveBackgroundColor(transparent);
+            win.captionInitDone = true;
+            win.appliedCaptionDark = dark;
+            win.captionSyncQueued = false;
+            finished = true;
+            break;
+        }
+        default:
+            win.captionSyncQueued = false;
+            finished = true;
+            break;
+        }
+    } catch (...) {
+        win.captionSyncQueued = false;
+        return;
+    }
+    if (traceStart != 0) {
+        uint64_t traceEnd = bern::Trace::Now();
+        if (traceEnd > traceStart + 200) {
+            bern::Trace::UiSpan("ui.caption_theme", traceStart, traceEnd, (static_cast<uint64_t>(step) << 1) | (dark ? 1u : 0u));
+        }
+    }
+    if (!finished && !win.closed && win.captionStepGen == gen) {
+        Win* raw = &win;
+        std::weak_ptr<bool> alive = win.life;
+        FrameQueue::Schedule([raw, alive, dark, nextStep = step + 1, gen] {
+            if (alive.expired() || raw->closed || raw->captionStepGen != gen) return;
+            RunCaptionBarThemeStep(*raw, dark, nextStep, gen);
+        });
+    } else if (finished && !win.closed && win.captionStepGen == gen
+        && (win.captionBarAppearanceDirty || TitleBarIsDark(win) != dark)) {
+        Win* raw = &win;
+        std::weak_ptr<bool> alive = win.life;
+        FrameQueue::Schedule([raw, alive] {
+            if (alive.expired() || raw->closed) return;
+            ShowCaptionTheme(*raw, false);
+        });
+    }
+}
+
+/// Schedule the cross-process `AppWindow().TitleBar()` caption button colors
+/// as a generation-guarded single-RPC-per-frame state machine (`<= 2.8 ms/frame`).
+inline void ApplyCaptionBarTheme(Win& win, bool dark) {
+    if (win.closed || !win.window || win.owner) return;
+    if (!win.captionSyncQueued && win.captionInitDone && win.appliedCaptionDark && *win.appliedCaptionDark == dark) return;
+    if (win.captionSyncQueued && win.captionTargetDark && *win.captionTargetDark == dark) return;
+    uint64_t gen = ++win.captionStepGen;
+    win.captionTargetDark = dark;
+    win.captionSyncQueued = true;
+    Win* raw = &win;
+    std::weak_ptr<bool> alive = win.life;
+    FrameQueue::Schedule([raw, alive, gen] {
+        if (alive.expired() || raw->closed || raw->captionStepGen != gen) return;
+        bool liveDark = TitleBarIsDark(*raw);
+        if (raw->captionBarAppearanceDirty) {
+            SyncTitleBarSurfaceTheme(*raw, liveDark, raw->covering.Peek() > 0);
+        }
+        if (raw->captionInitDone && raw->appliedCaptionDark && *raw->appliedCaptionDark == liveDark) {
+            raw->captionSyncQueued = false;
+            return;
+        }
+        raw->captionTargetDark = liveDark;
+        RunCaptionBarThemeStep(*raw, liveDark, 0, gen);
+    });
+}
+
+/// The caption buttons in the window's appearance, or, while a page covers
+/// the window, in the page's: they stand on it. XAML title bar styling updates
+/// defer to the next compositor frame via `QueueTitleBarTweaks` unless
+/// `synchronous` is requested, while runtime `AppWindow().TitleBar()` COM
+/// IPCs step across compositor frames via `ApplyCaptionBarTheme` so covering
+/// mounts, unmounts, and auxiliary window opens never stall a UI frame.
+inline void ShowCaptionTheme(Win& win, bool synchronous) {
+    if (!win.window || win.owner) return;
+    bool dark = TitleBarIsDark(win);
+    bool covered = win.covering.Peek() > 0;
+    // When a caption sync is already queued this frame, defer surface appearance
+    // updates to the queued frame and immediately supersede any in-flight step
+    // sequence if the target polarity flipped.
+    if (win.captionSyncQueued) {
+        win.captionBarAppearanceDirty = true;
+        QueueTitleBarTweaks(win, !covered || !win.titleBar, false, false, std::nullopt, false, /*surfaceTheme=*/true);
+        if (!win.captionTargetDark || *win.captionTargetDark != dark) {
+            ApplyCaptionBarTheme(win, dark);
+        }
+        return;
+    }
+    bool hasPanel = B::customPalette.find("surface.panel") != B::customPalette.end();
+    bool hasCanvas = B::customPalette.find("surface.canvas") != B::customPalette.end();
+    bool themedBar = B::hasRuntimePalette && (hasPanel || hasCanvas)
+        && !covered && win.underBars.Peek() == 0;
+    uint64_t tick = B::themeTick.Peek();
+    auto wantedTheme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+    bool themeSynced = !win.titleBar || covered || win.titleBar.RequestedTheme() == wantedTheme;
+    bool captionSynced = !win.captionSyncQueued && win.captionInitDone && win.appliedCaptionDark && *win.appliedCaptionDark == dark;
+    if (themeSynced && captionSynced && win.lastCaptionDark && *win.lastCaptionDark == dark
+        && win.lastCaptionThemedBar && *win.lastCaptionThemedBar == themedBar
+        && win.lastCaptionThemeTick == tick) {
+        return;
+    }
+    if (synchronous) {
+        SyncTitleBarSurfaceTheme(win, dark, covered);
+        if (!covered || !win.titleBar) QueueTitleBarTweaks(win, true, false, false, std::nullopt, false);
+    } else {
+        win.captionBarAppearanceDirty = true;
+        QueueTitleBarTweaks(win, !covered || !win.titleBar, false, false, std::nullopt, false, /*surfaceTheme=*/true);
+    }
+    ApplyCaptionBarTheme(win, dark);
 }
 #else
 inline std::string UnifiedLook(Win const& win) {
@@ -3442,7 +3676,7 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
             bool on = getHide(ctx);
             Reactive::Untrack([&] {
                 auto w = weak.lock();
-                if (!w || w->closed) return 0;
+                if (!w || w->closed || w->hiddenReusable) return 0;
                 w->hideOnDeactivateActive = on;
                 if (!on && w->hiddenByDeactivate && w->hwnd && !w->owner) {
                     w->hiddenByDeactivate = false;
@@ -3558,6 +3792,24 @@ inline void FitCaptionHeight(Win& win) {
     }
 }
 
+inline void SyncUnifiedCoverVisibility(Win& win) {
+    if (!win.titleBar || win.owner || !win.Def().unified) return;
+    bool covered = win.covering.Peek() > 0;
+    bool hasHeader = win.unifiedHasHeader.Peek();
+    double barHeight = win.unifiedTall.Peek() ? 48.0 : kTitleBarButtonHeight;
+    auto childVis = covered ? xaml::Visibility::Collapsed : xaml::Visibility::Visible;
+    if (auto content = win.titleBar.Content()) {
+        if (content.Visibility() != childVis) content.Visibility(childVis);
+        if (content.IsHitTestVisible() != !covered) content.IsHitTestVisible(!covered);
+    }
+    if (auto trailing = win.titleBar.RightHeader()) {
+        if (trailing.Visibility() != childVis) trailing.Visibility(childVis);
+        if (trailing.IsHitTestVisible() != !covered) trailing.IsHitTestVisible(!covered);
+    }
+    double minHeight = covered && hasHeader ? barHeight : 0.0;
+    if (win.titleBar.MinHeight() != minHeight) win.titleBar.MinHeight(minHeight);
+}
+
 /// `chrome: unified`: the page header in the title bar, its leading part and
 /// title after the window's own title and its tools before the caption
 /// buttons; what lies between them still moves the window. While there is no
@@ -3579,12 +3831,26 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
     struct NamedText {
         winrt::weak_ref<controls::TextBlock> block;
         xaml::Thickness original{};
+        int64_t version = -1;
+        bool hasContent = false;
+        bool hadContentElem = false;
+        bool hadBack = false;
+    };
+    struct UnifiedCoverState {
+        bool initialized = false;
+        bool hasHeader = false;
+        bool hasContent = false;
+        bool hasTrailing = false;
     };
     auto namedText = std::make_shared<NamedText>();
+    auto coverState = std::make_shared<UnifiedCoverState>();
     auto refreshing = std::make_shared<bool>(false);
+    auto lastBarHeight = std::make_shared<double>(-1.0);
+    auto lastLayoutHeight = std::make_shared<double>(-1.0);
+    auto expandedHeightKey = winrt::box_value(L"TitleBarExpandedHeight");
     Win* raw = &win;
     std::weak_ptr<Page> weak = page;
-    Reactive::Run([raw, bar, header, tools, weak, namedText, refreshing] {
+    Reactive::Run([raw, bar, header, tools, weak, namedText, coverState, refreshing, lastBarHeight, lastLayoutHeight, expandedHeightKey] {
         auto page = weak.lock();
         if (!page) return;
         page->version.Track();
@@ -3598,15 +3864,23 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
             bool tall = hasContent || hasTrailing;
             bool shown = !covered && hasHeader;
             double barHeight = tall ? 48.0 : kTitleBarButtonHeight;
-            bar.Resources().Insert(winrt::box_value(L"TitleBarExpandedHeight"), winrt::box_value(barHeight));
-            if (media::VisualTreeHelper::GetChildrenCount(bar) > 0) {
+            if (*lastBarHeight != barHeight) {
+                *lastBarHeight = barHeight;
+                bar.Resources().Insert(expandedHeightKey, winrt::box_value(barHeight));
+            }
+            double wantedHeight = hasHeader ? barHeight : kTitleBarButtonHeight;
+            if (*lastLayoutHeight != wantedHeight && media::VisualTreeHelper::GetChildrenCount(bar) > 0) {
                 if (auto layoutRoot = media::VisualTreeHelper::GetChild(bar, 0).try_as<controls::Grid>()) {
-                    double wantedHeight = (shown || (covered && hasHeader)) ? barHeight : kTitleBarButtonHeight;
+                    *lastLayoutHeight = wantedHeight;
                     if (layoutRoot.Height() != wantedHeight) layoutRoot.Height(wantedHeight);
                 }
             }
+            // Keep `header` and `tools` attached to `bar` while a covering page
+            // temporarily hides them so covering mount/unmount never pays for
+            // synchronous `TitleBar` subtree detach/reattach or `window.Title()`
+            // IPC churn; collapsing them disables both rendering and Tab focus.
             xaml::UIElement content = nullptr;
-            if (shown) {
+            if (hasHeader) {
                 if (raw->unifiedMenuBar && raw->menuBar) {
                     if (!raw->unifiedBarBox) {
                         controls::StackPanel box;
@@ -3627,7 +3901,7 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
                     content = header;
                 }
             }
-            xaml::UIElement trailing = shown && hasTrailing ? xaml::UIElement(tools) : nullptr;
+            xaml::UIElement trailing = hasTrailing ? xaml::UIElement(tools) : nullptr;
             bool contentChanged = bar.Content() != content;
             if (contentChanged) bar.Content(content);
             bool rightHeaderChanged = bar.RightHeader() != trailing;
@@ -3635,10 +3909,24 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
             if (contentChanged || rightHeaderChanged) {
                 SyncTitleBarActive(*raw, IsWindowActiveNow(*raw));
             }
-            double minHeight = covered && hasHeader ? barHeight : 0.0;
-            if (bar.MinHeight() != minHeight) bar.MinHeight(minHeight);
             if (raw->unifiedHasHeader.Peek() != hasHeader) raw->unifiedHasHeader.Set(hasHeader);
-            if (raw->unifiedTall.Peek() != tall) raw->unifiedTall.Set(tall);
+            bool tallChanged = raw->unifiedTall.Peek() != tall;
+            if (tallChanged) raw->unifiedTall.Set(tall);
+            bool onlyCoveredChanged = raw->captionInitDone
+                && coverState->initialized
+                && !contentChanged
+                && !rightHeaderChanged
+                && coverState->hasHeader == hasHeader
+                && coverState->hasContent == hasContent
+                && coverState->hasTrailing == hasTrailing;
+            coverState->initialized = true;
+            coverState->hasHeader = hasHeader;
+            coverState->hasContent = hasContent;
+            coverState->hasTrailing = hasTrailing;
+            if (!onlyCoveredChanged) {
+                raw->pendingUnifiedCoverSync = false;
+                SyncUnifiedCoverVisibility(*raw);
+            }
             bool dragChanged = *refreshing != shown;
             if (dragChanged) *refreshing = shown;
             if (!raw->captionInitDone) {
@@ -3649,77 +3937,87 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
                     }
                 }
                 FitCaptionHeight(*raw);
-            } else {
-                if (dragChanged) raw->pendingDragRefresh = shown;
-                if (!raw->dragRefreshQueued) {
-                    raw->dragRefreshQueued = true;
-                    std::weak_ptr<bool> alive = raw->life;
-                    auto weakBar = winrt::make_weak(bar);
-                    FrameQueue::Schedule([raw, alive, weakBar] {
-                        if (alive.expired() || raw->closed) return;
-                        raw->dragRefreshQueued = false;
-                        if (raw->pendingDragRefresh) {
-                            bool wanted = *raw->pendingDragRefresh;
-                            raw->pendingDragRefresh.reset();
-                            if (auto titleBar = weakBar.get()) {
-                                try {
-                                    titleBar.AutoRefreshDragRegions(wanted);
-                                } catch (winrt::hresult_error const&) {
-                                }
-                            }
-                        }
-                        FitCaptionHeight(*raw);
-                    });
-                }
+            } else if (dragChanged || tallChanged || onlyCoveredChanged) {
+                QueueTitleBarTweaks(*raw, false, false, false,
+                    dragChanged ? std::optional<bool>(shown) : std::nullopt, tallChanged,
+                    /*surfaceTheme=*/false, /*titleBarContent=*/false, /*menuBarVisibility=*/false,
+                    /*placeHeader=*/false, /*unifiedCoverSync=*/onlyCoveredChanged);
             }
             // A text the header opens with (with no back button before it)
-            // names the window.
-            controls::TextBlock nameBlock{nullptr};
-            if (content && !page->Back()) {
-                if (hasContent)
-                for (auto const& child : page->leadingTools.Children()) {
-                    if (child.Visibility() != xaml::Visibility::Visible) continue;
-                    if (auto holder = child.try_as<controls::Panel>(); holder && holder.Children().Size() > 0) {
-                        nameBlock = Unwrapped(holder.Children().GetAt(0)).try_as<controls::TextBlock>();
-                        break;
+            // names the window. Skip walking `leadingTools` when only `covered`
+            // flipped without changing page header contents.
+            int64_t ver = page->version.Peek();
+            bool hasBack = static_cast<bool>(page->Back());
+            bool hasContentElem = static_cast<bool>(content);
+            if (namedText->version != ver || namedText->hasContent != hasContent
+                || namedText->hadContentElem != hasContentElem || namedText->hadBack != hasBack) {
+                namedText->version = ver;
+                namedText->hasContent = hasContent;
+                namedText->hadContentElem = hasContentElem;
+                namedText->hadBack = hasBack;
+                controls::TextBlock nameBlock{nullptr};
+                if (content && !page->Back()) {
+                    if (hasContent)
+                    for (auto const& child : page->leadingTools.Children()) {
+                        if (child.Visibility() != xaml::Visibility::Visible) continue;
+                        if (auto holder = child.try_as<controls::Panel>(); holder && holder.Children().Size() > 0) {
+                            nameBlock = Unwrapped(holder.Children().GetAt(0)).try_as<controls::TextBlock>();
+                            break;
+                        }
+                    }
+                }
+                auto prev = namedText->block.get();
+                if (prev && prev != nameBlock) {
+                    prev.Margin(namedText->original);
+                    namedText->block = nullptr;
+                }
+                if (nameBlock && nameBlock != prev) {
+                    namedText->original = nameBlock.Margin();
+                    namedText->block = winrt::make_weak(nameBlock);
+                    auto margin = namedText->original;
+                    margin.Right = (std::max)(margin.Right, 20.0);
+                    nameBlock.Margin(margin);
+                }
+                bool names = static_cast<bool>(nameBlock);
+                if (names != raw->headerNames.Peek()) {
+                    raw->headerNames.Set(names);
+                    bar.IconSource(names ? nullptr : raw->titleIcon);
+                    if (!names) {
+                        QueueTitleBarTweaks(*raw, false, true, true, std::nullopt, false);
                     }
                 }
             }
-            auto prev = namedText->block.get();
-            if (prev && prev != nameBlock) {
-                prev.Margin(namedText->original);
-                namedText->block = nullptr;
-            }
-            if (nameBlock && nameBlock != prev) {
-                namedText->original = nameBlock.Margin();
-                namedText->block = winrt::make_weak(nameBlock);
-                auto margin = namedText->original;
-                margin.Right = (std::max)(margin.Right, 20.0);
-                nameBlock.Margin(margin);
-            }
-            bool names = static_cast<bool>(nameBlock);
-            if (names != raw->headerNames.Peek()) {
-                raw->headerNames.Set(names);
-                bar.IconSource(names ? nullptr : raw->titleIcon);
-                if (!names) {
-                    FitTitleIcon(bar);
-                    SyncTitleBarActive(*raw, IsWindowActiveNow(*raw));
-                }
-            }
             return 0;
         });
     });
-    // The bar in the appearance of the layer it stands on.
-    Reactive::Run([raw, bar] {
-        raw->barLook.Get();
-        raw->covering.Get();
-        raw->unifiedHasHeader.Get();
-        Reactive::Untrack([&] {
-            bar.RequestedTheme(B::ThemeNamed(UnifiedLook(*raw)));
-            ShowCaptionTheme(*raw);
-            return 0;
-        });
-    });
+}
+#endif
+
+#if BERN_WINUI
+/// Cached `AppWindow().TitleBar().RightInset()` in DIPs, refreshed only when
+/// DPI scale or window width changes so covering layer transitions never make
+/// synchronous cross-process COM calls.
+inline double CachedRightInsetDip(Win& win, double scale) {
+    if (scale <= 0.0) return 0.0;
+    if (win.cachedRightInsetDip > 0.0
+        && std::abs(win.cachedRightInsetScale - scale) < 1e-4
+        && std::abs(win.cachedRightInsetWidth - win.width) < 0.5) {
+        return win.cachedRightInsetDip;
+    }
+    double right = win.rightInset.Peek();
+    if (win.window) {
+        try {
+            double queried = win.window.AppWindow().TitleBar().RightInset() / scale;
+            if (queried > 0.0) right = queried;
+        } catch (winrt::hresult_error const&) {
+        }
+    }
+    if (right > 0.0) {
+        win.cachedRightInsetDip = right;
+        win.cachedRightInsetScale = scale;
+        win.cachedRightInsetWidth = win.width;
+    }
+    return right;
 }
 #endif
 
@@ -3735,7 +4033,7 @@ inline void PlaceHeader(Win& win) {
         top = B::TitleBarHeight(win);
         if (win.titleBar && win.window && win.titleBar.XamlRoot()) {
             double scale = win.titleBar.XamlRoot().RasterizationScale();
-            if (scale > 0 && (!win.menuBar || win.unifiedMenuBar)) trailing = win.window.AppWindow().TitleBar().RightInset() / scale + 12;
+            if (scale > 0 && (!win.menuBar || win.unifiedMenuBar)) trailing = CachedRightInsetDip(win, scale) + 12;
         }
     }
 #else
@@ -3785,15 +4083,15 @@ inline void RestoreTitleBar(Win& win) {
         win.window.SetTitleBar(nullptr);
         win.window.SetTitleBar(win.titleBar);
     }
-    try {
-        auto bar = win.window.AppWindow().TitleBar();
-        auto transparent = winrt::Windows::UI::Colors::Transparent();
-        bar.ButtonBackgroundColor(transparent);
-        bar.ButtonInactiveBackgroundColor(transparent);
-    } catch (winrt::hresult_error const&) {
-    }
     win.captionInitDone = false;
-    ShowCaptionTheme(win, true);
+    win.appliedCaptionDark.reset();
+    win.captionTargetDark.reset();
+    ++win.captionStepGen;
+    win.captionSyncQueued = false;
+    win.captionBarAppearanceDirty = false;
+    win.cachedRightInsetScale = 0.0;
+    win.cachedRightInsetWidth = 0.0;
+    ShowCaptionTheme(win);
     win.titleBarInsets = {-1, -1, 0};
     FitCaptionHeight(win);
     if (win.titleBar) {
@@ -4544,38 +4842,81 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
         // `under_bars`: while such a layer is shown the content spans the
         // header's row and, under the title bar, the window's; the bars
         // stay above it.
-        Reactive::Run([raw] {
+        auto lastUnder = std::make_shared<std::optional<bool>>();
+        Reactive::Run([raw, lastUnder] {
             bool under = raw->underBars.Get() > 0;
             Reactive::Untrack([&] {
-                controls::Grid::SetRow(raw->holder, under ? 0 : 1);
-                controls::Grid::SetRowSpan(raw->holder, under ? 2 : 1);
-                if (raw->header) controls::Canvas::SetZIndex(raw->header, under ? 1 : 0);
-                if (raw->root && raw->root.RowDefinitions().Size() > 1 && !raw->owner) {
-                    int32_t totalRows = static_cast<int32_t>(raw->root.RowDefinitions().Size());
-                    controls::Grid::SetRow(raw->host, under ? 0 : raw->hostRow);
-                    controls::Grid::SetRowSpan(raw->host, under ? totalRows : 1);
+                bool firstRun = !lastUnder->has_value();
+                bool changed = firstRun || **lastUnder != under;
+                *lastUnder = under;
+                if (changed) {
+                    int32_t holderRow = under ? 0 : 1;
+                    int32_t holderSpan = under ? 2 : 1;
+                    if (controls::Grid::GetRow(raw->holder) != holderRow) controls::Grid::SetRow(raw->holder, holderRow);
+                    if (controls::Grid::GetRowSpan(raw->holder) != holderSpan) controls::Grid::SetRowSpan(raw->holder, holderSpan);
+                    if (raw->header) controls::Canvas::SetZIndex(raw->header, under ? 1 : 0);
+                    if (raw->root && raw->root.RowDefinitions().Size() > 1 && !raw->owner) {
+                        int32_t totalRows = static_cast<int32_t>(raw->root.RowDefinitions().Size());
+                        int32_t hostRow = under ? 0 : raw->hostRow;
+                        int32_t hostSpan = under ? totalRows : 1;
+                        if (controls::Grid::GetRow(raw->host) != hostRow) controls::Grid::SetRow(raw->host, hostRow);
+                        if (controls::Grid::GetRowSpan(raw->host) != hostSpan) controls::Grid::SetRowSpan(raw->host, hostSpan);
+                        int32_t barZ = under ? 1 : 0;
 #if BERN_WINUI
-                    if (raw->titleBar) controls::Canvas::SetZIndex(raw->titleBar, under ? 1 : 0);
+                        if (raw->titleBar && controls::Canvas::GetZIndex(raw->titleBar) != barZ)
+                            controls::Canvas::SetZIndex(raw->titleBar, barZ);
 #else
-                    if (raw->unifiedTitleBar) controls::Canvas::SetZIndex(raw->unifiedTitleBar, under ? 1 : 0);
+                        if (raw->unifiedTitleBar && controls::Canvas::GetZIndex(raw->unifiedTitleBar) != barZ)
+                            controls::Canvas::SetZIndex(raw->unifiedTitleBar, barZ);
 #endif
-                    if (raw->menuBar && !raw->unifiedMenuBar) controls::Canvas::SetZIndex(raw->menuBar, under ? 1 : 0);
+                        if (raw->menuBar && !raw->unifiedMenuBar) controls::Canvas::SetZIndex(raw->menuBar, under ? 1 : 0);
+                    }
                 }
+#if BERN_WINUI
+                if (firstRun || (changed && (raw->covering.Peek() == 0 || !raw->titleBar))) {
+                    PlaceHeader(*raw);
+                } else if (changed) {
+                    QueueTitleBarTweaks(*raw, false, false, false, std::nullopt, false,
+                        /*surfaceTheme=*/false, /*titleBarContent=*/false, /*menuBarVisibility=*/false, /*placeHeader=*/true);
+                }
+#else
                 PlaceHeader(*raw);
                 ShowCaptionTheme(*raw);
+#endif
                 return 0;
             });
         });
 #if BERN_WINUI
-        Reactive::Run([raw] {
+        auto lastCoveringSync = std::make_shared<std::optional<std::pair<bool, bool>>>();
+        Reactive::Run([raw, lastCoveringSync] {
             bool covered = raw->covering.Get() > 0;
-            (void)raw->fullscreen.Get();
+            bool full = raw->fullscreen.Get();
             Reactive::Untrack([&] {
-                if (raw->titleBar && !raw->owner) ShowTitleBarContent(raw->titleBar, !covered);
-                SyncMenuBarVisibility(*raw);
-                ShowCaptionTheme(*raw);
-                PlaceHeader(*raw);
+                bool firstRun = !lastCoveringSync->has_value();
+                bool changed = firstRun || (*lastCoveringSync)->first != covered || (*lastCoveringSync)->second != full;
+                *lastCoveringSync = std::make_pair(covered, full);
+                if (firstRun) {
+                    if (raw->titleBar && !raw->owner) ShowTitleBarContent(raw->titleBar, !covered);
+                    SyncMenuBarVisibility(*raw);
+                    PlaceHeader(*raw);
+                } else if (changed) {
+                    QueueTitleBarTweaks(*raw, false, false, false, std::nullopt, false,
+                        /*surfaceTheme=*/false, /*titleBarContent=*/true, /*menuBarVisibility=*/true, /*placeHeader=*/true);
+                }
                 QueueTitleBarPassthrough(raw);
+                return 0;
+            });
+        });
+        // Single window-level observer for caption & title-bar theme updates so
+        // `underBars` + `covering` batches invoke `ShowCaptionTheme` strictly once.
+        Reactive::Run([raw] {
+            raw->barLook.Get();
+            raw->underBars.Get();
+            raw->covering.Get();
+            raw->fullscreen.Get();
+            raw->unifiedHasHeader.Get();
+            Reactive::Untrack([&] {
+                ShowCaptionTheme(*raw);
                 return 0;
             });
         });
@@ -4609,6 +4950,7 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
         // Controls written in the window itself are named after it.
         ctx.comp = def.id;
         ctx.page = page;
+        ctx = ctx.WithShown(win->windowShown).WithPageSurfaces(win->windowSurfaces);
         // Apply window theme, runtime palette, accent, and font before building
         // controls so initial `{ThemeResource}` lookups see the right dictionaries.
         FollowTheme(win, ctx);
@@ -5092,6 +5434,69 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         Show(*existing);
         return existing->id;
     }
+    if (!def.multi && !def.dialog && def.attachTo.empty() && def.overlay.empty()) {
+        auto parked = std::find_if(hiddenReusable.begin(), hiddenReusable.end(),
+            [kind](std::shared_ptr<Win> const& candidate) {
+                return candidate && !candidate->closed && candidate->kind == kind && candidate->hwnd && IsWindow(candidate->hwnd);
+            });
+        if (parked != hiddenReusable.end()) {
+            auto win = std::move(*parked);
+            hiddenReusable.erase(parked);
+            auto opened = Host::Take(bern_window_opened(Host::handle, static_cast<uint32_t>(kind)));
+            auto instance = DecodeInstance(opened);
+            win->generation = instance.generation;
+            win->id = instance.id;
+            win->hiddenReusable = false;
+            win->allowClose = false;
+            win->hiddenByDeactivate = false;
+            uint64_t trimGen = ++win->reusableTrimGen;
+            Reactive::Batch([&] {
+                for (auto& [sessionIdx, fresh] : instance.cells) {
+                    auto existing = win->cells.find(sessionIdx);
+                    if (existing != win->cells.end() && existing->second.size() == fresh.size()) {
+                        for (size_t i = 0; i < fresh.size(); ++i) existing->second[i].Set(fresh[i].Peek());
+                    } else {
+                        win->cells[sessionIdx] = std::move(fresh);
+                    }
+                }
+                win->windowShown.Set(true);
+            });
+            std::erase_if(win->surfaceGroups, [](Win::SurfaceGroup const& group) { return group.owner.expired(); });
+            auto groupsSnapshot = win->surfaceGroups;
+            for (auto const& group : groupsSnapshot) {
+                if (!group.owner.expired() && group.restore) group.restore();
+            }
+            if (win->windowSurfaces && win->windowSurfaces->BeginRestore()) {
+                std::weak_ptr<Win> weakWin = win;
+                auto pump = std::make_shared<std::function<void()>>();
+                *pump = [weakWin, trimGen, pump] {
+                    auto live = weakWin.lock();
+                    if (!live || live->closed || live->hiddenReusable || live->reusableTrimGen != trimGen || !live->windowSurfaces) return;
+                    if (!live->windowSurfaces->RestoreSlice(1.0)) {
+                        FrameQueue::Schedule([pump] { (*pump)(); });
+                    }
+                };
+                FrameQueue::Schedule([pump] { (*pump)(); });
+            }
+            all.push_back(win);
+            SyncUtilityOwner(*win);
+            UpdateFrameTheme(*win);
+#if BERN_WINUI
+            bool const reattachAfterShow = win->backdropDetached;
+            if (!reattachAfterShow) ApplyBackdrop(*win);
+#else
+            ApplyBackdrop(*win);
+#endif
+            ShowCaptionTheme(*win);
+            Show(*win);
+#if BERN_WINUI
+            if (reattachAfterShow) ApplyBackdrop(*win);
+#endif
+            win->ScheduleReport();
+            Snapshot::Schedule();
+            return win->id;
+        }
+    }
     auto opened = effectiveKey.empty()
         ? Host::Take(bern_window_opened(Host::handle, static_cast<uint32_t>(kind)))
         : Host::Take(bern_window_opened_keyed(Host::handle, static_cast<uint32_t>(kind),
@@ -5394,12 +5799,21 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         // The title bar names the window beside its icon, as Fluent
         // windows do, unified or not.
         auto titleBar = win->titleBar;
-        Reactive::Run([raw = win.get(), window, titleBar, titleKey] {
+        auto lastWinTitle = std::make_shared<std::optional<winrt::hstring>>();
+        auto lastBarTitle = std::make_shared<std::optional<winrt::hstring>>();
+        Reactive::Run([raw = win.get(), window, titleBar, titleKey, lastWinTitle, lastBarTitle] {
             auto title = bern::Text::Tr(titleKey);
-            window.Title(title);
+            if (!*lastWinTitle || **lastWinTitle != title) {
+                *lastWinTitle = title;
+                window.Title(title);
+            }
             if (titleBar) {
-                titleBar.Title((raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring() : winrt::hstring(title));
-                SyncTitleBarActive(*raw, IsWindowActiveNow(*raw));
+                winrt::hstring wantedBar = (raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring{} : title;
+                if (!*lastBarTitle || **lastBarTitle != wantedBar) {
+                    *lastBarTitle = wantedBar;
+                    titleBar.Title(wantedBar);
+                    SyncTitleBarActive(*raw, IsWindowActiveNow(*raw));
+                }
             }
         });
 #else
@@ -5570,11 +5984,13 @@ inline void Show(Win& win) {
         ShowWindow(win.hwnd, SW_SHOWNOACTIVATE);
 #endif
     } else {
-        if (IsIconic(win.hwnd)) ShowWindow(win.hwnd, SW_RESTORE);
 #if BERN_WINUI
+        if (win.hwnd && !IsWindowVisible(win.hwnd)) ShowWindow(win.hwnd, SW_SHOW);
+        if (IsIconic(win.hwnd)) ShowWindow(win.hwnd, SW_RESTORE);
         win.shownOnce = true;
         win.window.Activate();
 #else
+        if (IsIconic(win.hwnd)) ShowWindow(win.hwnd, SW_RESTORE);
         ShowWindow(win.hwnd, SW_SHOW);
         BringWindowToTop(win.hwnd);
 #endif
@@ -5603,9 +6019,17 @@ inline void Show(Win& win) {
     RepositionAttached(win);
 }
 
+void Ended(std::shared_ptr<Win> const& win);
+void DestroyHiddenReusable();
+
 /// End the application: its windows close without their close checks, as
 /// quitting from the menu of a status item does.
 inline void Quit() {
+    quitting = true;
+    DestroyHiddenReusable();
+    DeferredDispose::FlushAll();
+    B::ClearTintBrushCache();
+    B::DecodedCache::Clear();
 #if BERN_WINUI
     xaml::Application::Current().Exit();
 #else
@@ -5691,10 +6115,142 @@ inline void ExitIfDone() {
     Quit();
 }
 
+inline bool IsReusableAuxWindow(Win const& win) {
+    if (!app) return false;
+    auto const& def = win.Def();
+    return !win.owner
+        && !win.attachedHost
+        && !win.hasWindowScopedResource
+        && win.attachedChildren.empty()
+        && def.id != app->catalog.primary
+        && !def.multi
+        && !def.dialog
+        && def.attachTo.empty()
+        && def.overlay.empty();
+}
+
+inline bool CanHideReusable(Win const& win) {
+    if (quitting || win.closed || win.hiddenReusable) return false;
+    if (!IsReusableAuxWindow(win)) return false;
+    // Never park the last live window when no status item keeps the app open.
+    if (!statusShown && all.size() <= 1) return false;
+    return true;
+}
+
+inline void DestroyHiddenReusable() {
+    auto parked = std::move(hiddenReusable);
+    hiddenReusable.clear();
+    for (auto const& win : parked) {
+        if (!win || win->closed) continue;
+        win->allowClose = true;
+        Ended(win);
+#if BERN_WINUI
+        if (win->window) {
+            try {
+                win->window.Close();
+            } catch (...) {
+            }
+        }
+#else
+        if (win->hwnd && IsWindow(win->hwnd)) {
+            Win10Backdrop::RescueCoreWindow(win->hwnd);
+            DestroyWindow(win->hwnd);
+        }
+#endif
+    }
+}
+
+/// Park a reusable auxiliary window hidden instead of tearing down its HWND
+/// and XAML tree, notifying the Rust session runtime of the close so state
+/// remains identical to a full close.
+inline void HideReusable(std::shared_ptr<Win> const& win) {
+    SavePersistedFrame(*win);
+    if (win->hoverTimerId && win->hwnd) {
+        KillTimer(win->hwnd, win->hoverTimerId);
+        win->hoverTimerId = 0;
+    }
+    if (win->hoverPollTimerId && win->hwnd) {
+        KillTimer(win->hwnd, win->hoverPollTimerId);
+        win->hoverPollTimerId = 0;
+    }
+    if (win->movingOrSizing) {
+        win->movingOrSizing = false;
+        bern::CompositorClock::Release();
+    }
+    std::vector<std::shared_ptr<Win>> sheets;
+    for (auto const& other : all)
+        if (other->owner == win.get()) sheets.push_back(other);
+    for (auto const& sheet : sheets) {
+        sheet->allowClose = true;
+        if (sheet->sheet) sheet->sheet.Hide();
+        Ended(sheet);
+    }
+    auto waits = std::move(win->waits);
+    win->waits.clear();
+    for (auto& wait : waits) wait.second(Failure{"stale_window", "`" + win->id + "` closed while the command ran"});
+    std::erase(all, win);
+    win->hiddenReusable = true;
+    win->hiddenByDeactivate = false;
+    win->focused = false;
+    win->allowClose = false;
+    win->windowShown.Set(false);
+    if (win->root) {
+        if (auto xamlRoot = win->root.XamlRoot()) {
+            for (auto const& popup : media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xamlRoot)) {
+                popup.IsOpen(false);
+            }
+        }
+    }
+    if (win->failures) {
+        ++win->failuresShown;
+#if BERN_WINUI
+        win->failures.as<controls::InfoBar>().IsOpen(false);
+#else
+        win->failures.Visibility(xaml::Visibility::Collapsed);
+#endif
+    }
+    hiddenReusable.push_back(win);
+    if (win->hwnd && IsWindow(win->hwnd)) {
+        ShowWindow(win->hwnd, SW_HIDE);
+    }
+    uint64_t trimGen = ++win->reusableTrimGen;
+    Host::After(std::chrono::milliseconds(300), [weakWin = std::weak_ptr<Win>(win), trimGen] {
+        auto live = weakWin.lock();
+        if (!live || live->closed || !live->hiddenReusable || live->reusableTrimGen != trimGen) return;
+#if BERN_WINUI
+        if (live->window && !live->Def().borderless && !live->Def().noActivate && live->shownOnce && !live->backdropDetached
+            && live->backdropMode != "solid" && live->backdropMode != "acrylic" && live->backdropMode != "material"
+            && live->window.SystemBackdrop()) {
+            try {
+                live->window.SystemBackdrop(nullptr);
+                live->backdropHandle = nullptr;
+                live->setBackdropDark = nullptr;
+                live->backdropDetached = true;
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+#endif
+        if (live->windowSurfaces) live->windowSurfaces->Trim();
+        std::erase_if(live->surfaceGroups, [](Win::SurfaceGroup const& group) { return group.owner.expired(); });
+        auto groupsSnapshot = live->surfaceGroups;
+        for (auto const& group : groupsSnapshot) {
+            if (!group.owner.expired() && group.trim) group.trim();
+        }
+        B::DecodedCache::Trim(512u << 10);
+        bern::pictures::TrimMemoryCache();
+        DeferredDispose::RequestIdleTrim();
+    });
+    if (Host::handle) bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
+    Snapshot::Schedule();
+    Host::Post(ExitIfDone);
+}
+
 /// The window instance ended: release its drafts, controls and
 /// subscriptions; application players stay.
 inline void Ended(std::shared_ptr<Win> const& win) {
     if (win->closed) return;
+    bool const wasHidden = win->hiddenReusable;
+    win->hiddenReusable = false;
     SavePersistedFrame(*win);
     if (win->hoverTimerId && win->hwnd) {
         KillTimer(win->hwnd, win->hoverTimerId);
@@ -5705,10 +6261,15 @@ inline void Ended(std::shared_ptr<Win> const& win) {
         win->hoverPollTimerId = 0;
     }
     win->closed = true;
+    ++win->reusableTrimGen;
+    if (win->windowSurfaces) win->windowSurfaces->Clear();
+    win->surfaceGroups.clear();
+    win->windowShown.Set(false);
     CloseAttachedWindows(*win);
 #if BERN_WINUI
     win->setBackdropDark = nullptr;
     win->backdropHandle = nullptr;
+    win->backdropDetached = false;
     SyncIdleCursor(*win);
     if (win->cursorShield) {
         DestroyWindow(win->cursorShield);
@@ -5752,6 +6313,7 @@ inline void Ended(std::shared_ptr<Win> const& win) {
         return;
     }
     std::erase(all, win);
+    std::erase(hiddenReusable, win);
     // Dialog windows over this one end with it.
     std::vector<std::shared_ptr<Win>> sheets;
     for (auto const& other : all)
@@ -5767,7 +6329,7 @@ inline void Ended(std::shared_ptr<Win> const& win) {
     auto waits = std::move(win->waits);
     win->waits.clear();
     for (auto& wait : waits) wait.second(Failure{"stale_window", "`" + win->id + "` closed while the command ran"});
-    if (Host::handle) bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
+    if (!wasHidden && Host::handle) bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
 #if !BERN_WINUI
     if (win->source) {
         win->source.Content(nullptr);
@@ -5779,6 +6341,15 @@ inline void Ended(std::shared_ptr<Win> const& win) {
     if (win->bigIcon) { DestroyIcon(win->bigIcon); win->bigIcon = nullptr; }
     if (win->smallIcon) { DestroyIcon(win->smallIcon); win->smallIcon = nullptr; }
     win->life.reset();
+    if (app && win->Def().id == app->catalog.primary) {
+        DestroyHiddenReusable();
+    }
+    if (all.empty() && !statusShown) {
+        DestroyHiddenReusable();
+        DeferredDispose::FlushAll();
+        B::ClearTintBrushCache();
+        B::DecodedCache::Clear();
+    }
     Host::Post(ExitIfDone);
 }
 
@@ -5800,6 +6371,10 @@ inline void FinishClose(std::shared_ptr<Win> const& win) {
         auto sheet = win->sheet;
         Ended(win);
         if (sheet) sheet.Hide();
+        return;
+    }
+    if (CanHideReusable(*win)) {
+        HideReusable(win);
         return;
     }
     if (win->hwnd) {
