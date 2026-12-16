@@ -483,7 +483,7 @@ pub fn msi_spec(app: &Application, executable: &str, files: &[Payload]) -> Strin
             guid: deterministic_guid(&format!("comp:{}:assoc:{arch}", app.app.bundle_id)),
             dir: "INSTALLDIR".into(),
             key_reg: "RegKey_Assoc".into(),
-            reg_key: install_reg_key,
+            reg_key: install_reg_key.clone(),
             reg_name: "Associations".into(),
             reg_value: "#1".into(),
             remove_dir_key: None,
@@ -602,7 +602,24 @@ pub fn msi_spec(app: &Application, executable: &str, files: &[Payload]) -> Strin
          wchar_t const* dir;\n    wchar_t const* msi_name;\n    wchar_t const* rel_path;\n    \
          uint64_t size;\n};\n\n\
          struct MsiReg {\n    wchar_t const* id;\n    wchar_t const* key;\n    \
-         wchar_t const* name;\n    wchar_t const* value;\n    wchar_t const* component;\n};\n\n",
+         wchar_t const* name;\n    wchar_t const* value;\n    wchar_t const* component;\n};\n\n\
+         struct MsiUi {\n    wchar_t const* setup_title;\n    wchar_t const* install_heading;\n    \
+         wchar_t const* folder_label;\n    wchar_t const* browse_btn;\n    \
+         wchar_t const* install_btn;\n    wchar_t const* cancel_btn;\n    \
+         wchar_t const* browse_title;\n    wchar_t const* look_in;\n    \
+         wchar_t const* folder_name;\n    wchar_t const* up_btn;\n    \
+         wchar_t const* new_folder_btn;\n    wchar_t const* new_folder_default;\n    \
+         wchar_t const* ok_btn;\n    wchar_t const* yes_btn;\n    \
+         wchar_t const* no_btn;\n    wchar_t const* retry_btn;\n    \
+         wchar_t const* ignore_btn;\n    wchar_t const* abort_btn;\n    \
+         wchar_t const* finish_btn;\n    wchar_t const* close_btn;\n    \
+         wchar_t const* remove_btn;\n    wchar_t const* progress_install;\n    \
+         wchar_t const* progress_remove;\n    wchar_t const* done_install;\n    \
+         wchar_t const* done_remove;\n    wchar_t const* cancel_confirm;\n    \
+         wchar_t const* interrupted_heading;\n    wchar_t const* failed_heading;\n    \
+         wchar_t const* already_installed;\n    wchar_t const* act_copy;\n    \
+         wchar_t const* act_remove_old;\n    wchar_t const* act_shortcuts;\n    \
+         wchar_t const* act_registry;\n    wchar_t const* act_remove_files;\n};\n\n",
     );
 
     let legacy_uninstall_key = format!(
@@ -620,6 +637,7 @@ pub fn msi_spec(app: &Application, executable: &str, files: &[Payload]) -> Strin
         ("kPackageCode", package_code.as_str()),
         ("kInstallDirDefault", &msi_short_long_dir(0, &folder)),
         ("kShortcutMsiName", &format!("APP|{shortcut}")),
+        ("kInstallRegKey", install_reg_key.as_str()),
         ("kLegacyUninstallKey", legacy_uninstall_key.as_str()),
     ] {
         out.push_str(&format!(
@@ -631,6 +649,13 @@ pub fn msi_spec(app: &Application, executable: &str, files: &[Payload]) -> Strin
         "inline constexpr bool kIs64Bit = {};\n",
         architecture() != "x86"
     ));
+
+    let ui_texts = msi_ui_texts(&app.languages.default);
+    out.push_str("\ninline constexpr MsiUi kMsiUi = {\n");
+    for text in ui_texts {
+        out.push_str(&format!("    {},\n", wide(text)));
+    }
+    out.push_str("};\n");
 
     out.push_str(&format!(
         "\ninline constexpr size_t kMsiDirCount = {};\ninline constexpr MsiDir kMsiDirs[] = {{\n",
@@ -731,6 +756,158 @@ pub fn msi_spec(app: &Application, executable: &str, files: &[Payload]) -> Strin
     }
     out.push_str("};\n");
     out
+}
+
+fn msi_ui_texts(lang: &str) -> [&'static str; 34] {
+    if lang.starts_with("zh-Hant") || lang.starts_with("zh-TW") || lang.starts_with("zh-HK") {
+        [
+            "[ProductName] 安裝程式",
+            "安裝 [ProductName]",
+            "安裝目錄：",
+            "瀏覽(&B)...",
+            "安裝(&I)",
+            "取消",
+            "選擇安裝目錄",
+            "尋找範圍：",
+            "目錄路徑：",
+            "上一層",
+            "新增資料夾",
+            "新增資料夾",
+            "確定",
+            "是(&Y)",
+            "否(&N)",
+            "重試(&R)",
+            "忽略(&I)",
+            "中止(&A)",
+            "完成(&F)",
+            "關閉",
+            "解除安裝(&U)",
+            "正在安裝 [ProductName]",
+            "正在解除安裝 [ProductName]",
+            "[ProductName] 安裝完成",
+            "[ProductName] 已解除安裝",
+            "確定要取消安裝 [ProductName] 嗎？",
+            "安裝已取消",
+            "安裝失敗",
+            "[ProductName] 已安裝。",
+            "正在複製檔案…",
+            "正在移除舊版本…",
+            "正在建立捷徑…",
+            "正在更新登錄檔…",
+            "正在移除檔案…",
+        ]
+    } else if lang.starts_with("zh") {
+        [
+            "[ProductName] 安装程序",
+            "安装 [ProductName]",
+            "安装目录：",
+            "浏览(&B)...",
+            "安装(&I)",
+            "取消",
+            "选择安装目录",
+            "查找范围：",
+            "目录路径：",
+            "上一级",
+            "新建文件夹",
+            "新建文件夹",
+            "确定",
+            "是(&Y)",
+            "否(&N)",
+            "重试(&R)",
+            "忽略(&I)",
+            "中止(&A)",
+            "完成(&F)",
+            "关闭",
+            "卸载(&U)",
+            "正在安装 [ProductName]",
+            "正在卸载 [ProductName]",
+            "[ProductName] 安装完成",
+            "[ProductName] 已卸载",
+            "确定要取消安装 [ProductName] 吗？",
+            "安装已取消",
+            "安装失败",
+            "[ProductName] 已安装。",
+            "正在复制文件…",
+            "正在移除旧版本…",
+            "正在创建快捷方式…",
+            "正在更新注册表…",
+            "正在移除文件…",
+        ]
+    } else if lang.starts_with("ja") {
+        [
+            "[ProductName] セットアップ",
+            "[ProductName] をインストール",
+            "インストール先：",
+            "参照(&B)...",
+            "インストール(&I)",
+            "キャンセル",
+            "インストール先を選択",
+            "場所：",
+            "フォルダー：",
+            "上へ",
+            "新しいフォルダー",
+            "新しいフォルダー",
+            "OK",
+            "はい(&Y)",
+            "いいえ(&N)",
+            "再試行(&R)",
+            "無視(&I)",
+            "中止(&A)",
+            "完了(&F)",
+            "閉じる",
+            "アンインストール(&U)",
+            "[ProductName] をインストール中",
+            "[ProductName] をアンインストール中",
+            "[ProductName] のインストール完了",
+            "[ProductName] をアンインストールしました",
+            "[ProductName] のインストールをキャンセルしますか？",
+            "インストールはキャンセルされました",
+            "インストールに失敗しました",
+            "[ProductName] はすでにインストールされています。",
+            "ファイルをコピーしています…",
+            "以前のバージョンを削除しています…",
+            "ショートカットを作成しています…",
+            "レジストリを更新しています…",
+            "ファイルを削除しています…",
+        ]
+    } else {
+        [
+            "[ProductName] Setup",
+            "Install [ProductName]",
+            "Install location:",
+            "&Browse...",
+            "&Install",
+            "Cancel",
+            "Choose Install Folder",
+            "Look in:",
+            "Folder:",
+            "Up",
+            "New Folder",
+            "New Folder",
+            "OK",
+            "&Yes",
+            "&No",
+            "&Retry",
+            "&Ignore",
+            "&Abort",
+            "&Finish",
+            "Close",
+            "&Uninstall",
+            "Installing [ProductName]",
+            "Uninstalling [ProductName]",
+            "[ProductName] Installed",
+            "[ProductName] Uninstalled",
+            "Cancel [ProductName] installation?",
+            "Installation Cancelled",
+            "Installation Failed",
+            "[ProductName] is already installed.",
+            "Copying files...",
+            "Removing previous version...",
+            "Creating shortcuts...",
+            "Updating registry...",
+            "Removing files...",
+        ]
+    }
 }
 
 /// `package.bat` for the default MSI installer: signs the staged programs when
@@ -1089,7 +1266,9 @@ mod tests {
         for expected in [
             r#"kExecutable[] = L"hello.exe";"#,
             r#"kInstallDirDefault[] = L"D0|Hello";"#,
+            r#"kInstallRegKey[] = L"Software\\dev.bern.hello\\Install";"#,
             r#"kLegacyUninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\dev.bern.hello";"#,
+            r#"kMsiUi = {"#,
             r#"L"Dir_1", L"INSTALLDIR", L"D1|bin""#,
             r#"L"F1", L"Comp_Root", L"INSTALLDIR", L"F1.EXE|hello.exe", L"hello.exe", 3000"#,
             r#"L"F2", L"Comp_Dir_1", L"Dir_1", L"F2.EXE|hello.exe", L"bin\\hello.exe", 2000"#,
@@ -1282,9 +1461,26 @@ mod tests {
         assert!(MSI_PACK_CPP.contains("CREATE TABLE `Error`"));
         assert!(MSI_PACK_CPP.contains("CREATE TABLE `MsiFileHash`"));
         assert!(MSI_PACK_CPP.contains("CREATE TABLE `RemoveRegistry`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `AppSearch`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `RegLocator`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `Dialog`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `Control`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `ControlEvent`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `ControlCondition`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `EventMapping`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `TextStyle`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `UIText`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `ActionText`"));
+        assert!(MSI_PACK_CPP.contains("CREATE TABLE `Binary`"));
+        assert!(MSI_PACK_CPP.contains("kInstallRegKey"));
         assert!(MSI_PACK_CPP.contains("kLegacyUninstallKey"));
         assert!(MSI_PACK_CPP.contains("RmLegacyUninstaller"));
-        assert!(MSI_PACK_CPP.contains("LIMITUI"));
+        assert!(MSI_PACK_CPP.contains("InstallDirDlg"));
+        assert!(MSI_PACK_CPP.contains("BrowseDlg"));
+        assert!(MSI_PACK_CPP.contains("ErrorDlg"));
+        assert!(MSI_PACK_CPP.contains("SetTargetPath"));
+        assert!(MSI_PACK_CPP.contains("OLDPRODUCTS;INSTALLDIR"));
+        assert!(!MSI_PACK_CPP.contains(r#"L"LIMITUI""#));
         assert!(MSI_PACK_CPP.contains("MSIFASTINSTALL"));
         assert!(MSI_PACK_CPP.contains("GetFileVersionInfoW"));
         assert!(MSI_PACK_CPP.contains("MsiGetFileHashW"));
