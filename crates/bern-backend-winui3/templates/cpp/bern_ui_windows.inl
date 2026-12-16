@@ -595,8 +595,11 @@ inline void KeepBelowOverlay(Win const& win);
 inline void RepositionAttached(Win& host);
 inline void OpenAttachedWindows(std::shared_ptr<Win> const& host);
 inline void CloseAttachedWindows(Win& host);
+inline bool IsWindowActiveNow(Win const& win);
 #if BERN_WINUI
 inline void SyncIdleCursor(Win& win);
+inline void AttachTitleBarActiveGuard(Win& win);
+inline void DetachTitleBarActiveGuard(Win& win);
 inline void SyncTitleBarActive(Win& win, bool active);
 inline void SyncBorderlessResizeRegions(Win& win);
 #else
@@ -1366,10 +1369,26 @@ inline LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
             }
         }
     }
-    if (message == WM_NCACTIVATE && wparam == FALSE) {
-        if (auto win = OfHwnd(hwnd); win && win->imePopupHwnd && IsWindowVisible(win->imePopupHwnd)
-            && (GetActiveWindow() == win->imePopupHwnd || GetForegroundWindow() == win->imePopupHwnd)) {
-            return CallWindowProcW(original, hwnd, message, TRUE, lparam);
+    if (message == WM_NCACTIVATE) {
+        if (wparam == FALSE) {
+            if (auto win = OfHwnd(hwnd); win && win->imePopupHwnd && IsWindowVisible(win->imePopupHwnd)
+                && (GetActiveWindow() == win->imePopupHwnd || GetForegroundWindow() == win->imePopupHwnd)) {
+                return CallWindowProcW(original, hwnd, message, TRUE, lparam);
+            }
+            if (auto win = OfHwnd(hwnd); win && !win->closed && win->focused
+                && GetForegroundWindow() != hwnd && GetActiveWindow() != hwnd) {
+                win->focused = false;
+                SyncTitleBarActive(*win, false);
+            }
+        } else {
+            if (auto win = OfHwnd(hwnd); win && !win->closed) {
+                win->focused = true;
+            }
+            LRESULT ncResult = CallWindowProcW(original, hwnd, message, wparam, lparam);
+            if (auto win = OfHwnd(hwnd); win && !win->closed && win->focused) {
+                SyncTitleBarActive(*win, true);
+            }
+            return ncResult;
         }
     }
     if (auto win = OfHwnd(hwnd); win && win->movingOrSizing) {
@@ -1882,30 +1901,131 @@ inline std::vector<uint8_t> ReadIconImageBytes(std::wstring const& file, int sid
     return bytes;
 }
 
+inline bool IsWindowActiveNow(Win const& win) {
+    if (win.closed) return false;
+    if (win.focused) return true;
+    if (!win.hwnd) return false;
+    HWND fg = GetForegroundWindow();
+    HWND active = GetActiveWindow();
+    if (fg == win.hwnd || active == win.hwnd) return true;
 #if BERN_WINUI
-inline void SyncTitleBarActive(Win& win, bool active) {
+    if (win.imePopupHwnd && IsWindowVisible(win.imePopupHwnd)
+        && (fg == win.imePopupHwnd || active == win.imePopupHwnd)) {
+        return true;
+    }
+#endif
+    return false;
+}
+
+#if BERN_WINUI
+inline void DetachTitleBarActiveGuard(Win& win) {
+    for (auto const& [weakGroup, token] : win.titleBarGuardTokens) {
+        if (auto group = weakGroup.get()) {
+            try {
+                group.CurrentStateChanged(token);
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+    }
+    win.titleBarGuardTokens.clear();
+    win.titleBarGuardRoot = nullptr;
+}
+
+/// Guard `TitleBar`'s template visual state groups against WinUI 3's internal
+/// `InputActivationListener` reverting an active window's chrome back to
+/// `*Deactivated` (microsoft-ui-xaml#12359) on startup, async activation
+/// callbacks, or property/theme updates. Genuine deactivation still runs
+/// untouched because `raw->focused` is cleared before WinUI processes
+/// `WM_ACTIVATE(WA_INACTIVE)` and `Window::Activated(Deactivated)`.
+inline void AttachTitleBarActiveGuard(Win& win) {
     if (win.closed || !win.titleBar) return;
-    auto bar = win.titleBar;
-    if (bar.IconSource()) {
-        xaml::VisualStateManager::GoToState(bar, active ? L"IconVisible" : L"IconDeactivated", false);
+    try {
+        if (media::VisualTreeHelper::GetChildrenCount(win.titleBar) == 0) return;
+        auto layoutRoot = media::VisualTreeHelper::GetChild(win.titleBar, 0).try_as<xaml::FrameworkElement>();
+        if (!layoutRoot) return;
+        if (auto existing = win.titleBarGuardRoot.get(); existing && existing == layoutRoot) return;
+        DetachTitleBarActiveGuard(win);
+        auto groups = xaml::VisualStateManager::GetVisualStateGroups(layoutRoot);
+        if (!groups) return;
+        Win* raw = &win;
+        std::weak_ptr<bool> alive = win.life;
+        for (auto const& group : groups) {
+            if (!group) continue;
+            bool hasDeactivated = false;
+            if (auto states = group.States()) {
+                for (auto const& state : states) {
+                    if (!state) continue;
+                    auto name = state.Name();
+                    if (std::wstring_view(name).ends_with(L"Deactivated")) {
+                        hasDeactivated = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasDeactivated) continue;
+            auto token = group.CurrentStateChanged([raw, alive](auto&&, xaml::VisualStateChangedEventArgs const& args) {
+                if (alive.expired() || raw->closed || !raw->titleBar || raw->syncingTitleBarActive) return;
+                if (!raw->focused) return;
+                try {
+                    auto next = args.NewState();
+                    if (!next) return;
+                    auto name = next.Name();
+                    if (std::wstring_view(name).ends_with(L"Deactivated")) {
+                        SyncTitleBarActive(*raw, true);
+                        if (!raw->titleBarActiveSyncQueued) {
+                            raw->titleBarActiveSyncQueued = true;
+                            Host::Post([raw, alive] {
+                                if (alive.expired() || raw->closed) return;
+                                raw->titleBarActiveSyncQueued = false;
+                                if (raw->focused) SyncTitleBarActive(*raw, true);
+                            });
+                        }
+                    }
+                } catch (winrt::hresult_error const&) {
+                }
+            });
+            win.titleBarGuardTokens.emplace_back(winrt::make_weak(group), token);
+        }
+        win.titleBarGuardRoot = winrt::make_weak(layoutRoot);
+    } catch (winrt::hresult_error const&) {
     }
-    if (bar.LeftHeader()) {
-        xaml::VisualStateManager::GoToState(bar, active ? L"LeftHeaderVisible" : L"LeftHeaderDeactivated", false);
-    }
-    if (bar.Content()) {
-        xaml::VisualStateManager::GoToState(bar, active ? L"ContentVisible" : L"ContentDeactivated", false);
-    }
-    if (bar.RightHeader()) {
-        xaml::VisualStateManager::GoToState(bar, active ? L"RightHeaderVisible" : L"RightHeaderDeactivated", false);
-    }
-    if (bar.IsPaneToggleButtonVisible()) {
-        xaml::VisualStateManager::GoToState(bar, active ? L"PaneToggleButtonVisible" : L"PaneToggleButtonDeactivated", false);
-    }
-    if (bar.IsBackButtonVisible()) {
-        xaml::VisualStateManager::GoToState(bar, active ? L"BackButtonVisible" : L"BackButtonDeactivated", false);
-    }
-    if (!bar.Title().empty()) {
-        xaml::VisualStateManager::GoToState(bar, active ? L"TitleTextVisible" : L"TitleTextDeactivated", false);
+}
+
+inline void SyncTitleBarActive(Win& win, bool active) {
+    if (win.closed || !win.titleBar || win.syncingTitleBarActive) return;
+    struct SyncGuard {
+        bool& flag;
+        explicit SyncGuard(bool& f) : flag(f) { flag = true; }
+        ~SyncGuard() { flag = false; }
+    } guard(win.syncingTitleBarActive);
+    AttachTitleBarActiveGuard(win);
+    try {
+        auto bar = win.titleBar;
+        if (bar.IconSource()) {
+            xaml::VisualStateManager::GoToState(bar, active ? L"IconVisible" : L"IconDeactivated", false);
+        }
+        if (bar.LeftHeader()) {
+            xaml::VisualStateManager::GoToState(bar, active ? L"LeftHeaderVisible" : L"LeftHeaderDeactivated", false);
+        }
+        if (bar.Content()) {
+            xaml::VisualStateManager::GoToState(bar, active ? L"ContentVisible" : L"ContentDeactivated", false);
+        }
+        if (bar.RightHeader()) {
+            xaml::VisualStateManager::GoToState(bar, active ? L"RightHeaderVisible" : L"RightHeaderDeactivated", false);
+        }
+        if (bar.IsPaneToggleButtonVisible()) {
+            xaml::VisualStateManager::GoToState(bar, active ? L"PaneToggleButtonVisible" : L"PaneToggleButtonDeactivated", false);
+        }
+        if (bar.IsBackButtonVisible()) {
+            xaml::VisualStateManager::GoToState(bar, active ? L"BackButtonVisible" : L"BackButtonDeactivated", false);
+        }
+        if (!bar.Title().empty()) {
+            xaml::VisualStateManager::GoToState(bar, active ? L"TitleTextVisible" : L"TitleTextDeactivated", false);
+        }
+        if (!bar.Subtitle().empty()) {
+            xaml::VisualStateManager::GoToState(bar, active ? L"SubtitleTextVisible" : L"SubtitleTextDeactivated", false);
+        }
+    } catch (winrt::hresult_error const&) {
     }
 }
 
@@ -1941,8 +2061,7 @@ inline winrt::fire_and_forget ShowTitleIcon(controls::TitleBar titleBar, int sid
         if (!win->headerNames.Peek()) {
             titleBar.IconSource(icon);
             FitTitleIcon(titleBar);
-            bool active = win->focused || (win->hwnd && GetForegroundWindow() == win->hwnd);
-            SyncTitleBarActive(*win, active);
+            SyncTitleBarActive(*win, IsWindowActiveNow(*win));
         }
         Snapshot::Schedule();
     } catch (winrt::hresult_error const& error) {
@@ -2982,6 +3101,7 @@ inline void ShowCaptionTheme(Win& win, bool synchronous = false) {
         win.titleBar.Background(themedBar
             ? media::Brush(B::RoleBrush(hasPanel ? "surface.panel" : "surface.canvas", dark))
             : media::Brush(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
+        SyncTitleBarActive(win, IsWindowActiveNow(win));
     }
     SyncDarkWindowIcons(win);
     if (synchronous || !win.captionInitDone) {
@@ -3508,8 +3628,13 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
                 }
             }
             xaml::UIElement trailing = shown && hasTrailing ? xaml::UIElement(tools) : nullptr;
-            if (bar.Content() != content) bar.Content(content);
-            if (bar.RightHeader() != trailing) bar.RightHeader(trailing);
+            bool contentChanged = bar.Content() != content;
+            if (contentChanged) bar.Content(content);
+            bool rightHeaderChanged = bar.RightHeader() != trailing;
+            if (rightHeaderChanged) bar.RightHeader(trailing);
+            if (contentChanged || rightHeaderChanged) {
+                SyncTitleBarActive(*raw, IsWindowActiveNow(*raw));
+            }
             double minHeight = covered && hasHeader ? barHeight : 0.0;
             if (bar.MinHeight() != minHeight) bar.MinHeight(minHeight);
             if (raw->unifiedHasHeader.Peek() != hasHeader) raw->unifiedHasHeader.Set(hasHeader);
@@ -3578,8 +3703,7 @@ inline void PlaceUnifiedHeader(Win& win, controls::Grid const& header, std::shar
                 bar.IconSource(names ? nullptr : raw->titleIcon);
                 if (!names) {
                     FitTitleIcon(bar);
-                    bool active = raw->focused || (raw->hwnd && GetForegroundWindow() == raw->hwnd);
-                    SyncTitleBarActive(*raw, active);
+                    SyncTitleBarActive(*raw, IsWindowActiveNow(*raw));
                 }
             }
             return 0;
@@ -3683,6 +3807,7 @@ inline void RestoreTitleBar(Win& win) {
         if (win.titleBar) ShowTitleBarContent(win.titleBar, win.covering.Peek() == 0);
         QueueTitleBarPassthrough(&win);
     }
+    SyncTitleBarActive(win, IsWindowActiveNow(win));
 }
 #endif
 
@@ -5001,6 +5126,40 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         winrt::check_hresult(window.as<IWindowNative>()->get_WindowHandle(&hwnd));
         win->hwnd = hwnd;
     }
+    auto activatedToken = window.Activated([weakWin = std::weak_ptr<Win>(win)](auto&&, xaml::WindowActivatedEventArgs const& args) {
+        auto current = weakWin.lock();
+        if (!current || current->closed) return;
+        bool active = args.WindowActivationState() != xaml::WindowActivationState::Deactivated;
+        if (!active && current->imePopupHwnd && IsWindowVisible(current->imePopupHwnd)
+            && (GetActiveWindow() == current->imePopupHwnd || GetForegroundWindow() == current->imePopupHwnd)) {
+            active = true;
+        }
+        bool changed = current->focused != active;
+        current->focused = active;
+        if (changed) {
+            if (!active && !current->onDeactivate.empty()) {
+                auto callbacks = current->onDeactivate;
+                for (auto const& cb : callbacks)
+                    if (cb && *cb) (*cb)();
+            }
+            SyncIdleCursor(*current);
+            current->ScheduleReport();
+            if (active) {
+                Snapshot::Schedule();
+                bern::pictures::TryAgain();
+            }
+        }
+        SyncTitleBarActive(*current, active);
+    });
+    win->scope->OnDispose([weakWin = std::weak_ptr<Win>(win), weakWindow = winrt::make_weak(window), activatedToken] {
+        if (auto w = weakWindow.get()) {
+            try {
+                w.Activated(activatedToken);
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+        if (auto current = weakWin.lock()) DetachTitleBarActiveGuard(*current);
+    });
     if (def.utility) {
         window.SystemBackdrop(media::DesktopAcrylicBackdrop());
     } else if (!def.borderless) {
@@ -5091,7 +5250,9 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         });
         titleBar.Loaded([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
             if (auto current = weakWin.lock(); current && !current->closed && current->titleBar) {
-                bool active = current->focused || (current->hwnd && GetForegroundWindow() == current->hwnd);
+                AttachTitleBarActiveGuard(*current);
+                bool active = IsWindowActiveNow(*current);
+                if (active) current->focused = true;
                 SyncTitleBarActive(*current, active);
             }
         });
@@ -5236,7 +5397,10 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         Reactive::Run([raw = win.get(), window, titleBar, titleKey] {
             auto title = bern::Text::Tr(titleKey);
             window.Title(title);
-            if (titleBar) titleBar.Title((raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring() : winrt::hstring(title));
+            if (titleBar) {
+                titleBar.Title((raw->headerNames.Get() || raw->unifiedMenuBar) ? winrt::hstring() : winrt::hstring(title));
+                SyncTitleBarActive(*raw, IsWindowActiveNow(*raw));
+            }
         });
 #else
         HWND hwnd = win->hwnd;
@@ -5336,7 +5500,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
     } else {
         win->shownOnce = true;
         window.Activate();
-        win->focused = win->hwnd && GetForegroundWindow() == win->hwnd;
+        if (IsWindowActiveNow(*win)) win->focused = true;
         SyncTitleBarActive(*win, win->focused);
     }
     if (def.borderless) SyncBorderlessResizeRegions(*win);
@@ -5357,7 +5521,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         BringWindowToTop(win->hwnd);
         SetForegroundWindow(win->hwnd);
         if (!def.borderless && win->island && IsWindow(win->island)) SetFocus(win->island);
-        win->focused = win->hwnd && GetForegroundWindow() == win->hwnd;
+        if (IsWindowActiveNow(*win)) win->focused = true;
         UpdateUnifiedActive(*win, win->focused);
     }
     if (def.borderless) PlaceBorderlessEdgeBars(*win);
@@ -5415,9 +5579,9 @@ inline void Show(Win& win) {
         BringWindowToTop(win.hwnd);
 #endif
         SetForegroundWindow(win.hwnd);
-        win.focused = win.hwnd && GetForegroundWindow() == win.hwnd;
+        if (IsWindowActiveNow(win)) win.focused = true;
 #if BERN_WINUI
-        SyncTitleBarActive(win, win.focused);
+        SyncTitleBarActive(win, IsWindowActiveNow(win));
 #else
         UpdateUnifiedActive(win, win.focused);
 #endif
