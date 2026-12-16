@@ -193,11 +193,13 @@ bool PopulateErrorTable(MSIHANDLE db) {
         {1310, L"Error writing to file: [3]. {{ System error [2].}} Verify that you have access to that directory."},
         {1311, L"Source file not found{{(cabinet)}}: [2]. Verify that the file exists and that you can access it."},
         {1312, L"Cannot create the directory '[2]'. A file with this name already exists. Please rename or remove the file and click Retry, or click Cancel to exit."},
+        {1314, L"The specified path '[2]' is unavailable."},
         {1316, L"A network error occurred while attempting to read from the file: [2]"},
         {1317, L"An error occurred while attempting to create the directory: [2]"},
         {1321, L"The installer has insufficient privileges to modify this file: [2]."},
         {1324, L"The folder path '[2]' contains an invalid character."},
         {1325, L"'[2]' is not a valid short file name."},
+        {1327, L"Invalid Drive: [2]"},
         {1328, L"Error applying patch to file [2]."},
         {1334, L"The file '[2]' cannot be installed because the file cannot be found in cabinet file '[3]'."},
         {1335, L"The cabinet file '[2]' required for this installation is corrupt and cannot be used."},
@@ -301,6 +303,364 @@ bool AddSequence(MSIHANDLE db, wchar_t const* table, wchar_t const* action, wcha
     return ok;
 }
 
+bool AddCustomAction(MSIHANDLE db, wchar_t const* action, int type, wchar_t const* source, wchar_t const* target) {
+    MSIHANDLE rec = MsiCreateRecord(4);
+    MsiRecordSetStringW(rec, 1, action);
+    MsiRecordSetInteger(rec, 2, type);
+    if (source) MsiRecordSetStringW(rec, 3, source);
+    if (target) MsiRecordSetStringW(rec, 4, target);
+    bool ok = InsertRow(db, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES (?, ?, ?, ?)", rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddAppSearch(MSIHANDLE db, wchar_t const* property, wchar_t const* signature) {
+    MSIHANDLE rec = MsiCreateRecord(2);
+    MsiRecordSetStringW(rec, 1, property);
+    MsiRecordSetStringW(rec, 2, signature);
+    bool ok = InsertRow(db, L"INSERT INTO `AppSearch` (`Property`, `Signature_`) VALUES (?, ?)", rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddRegLocator(MSIHANDLE db, wchar_t const* signature, int root, wchar_t const* key, wchar_t const* name, int type) {
+    MSIHANDLE rec = MsiCreateRecord(5);
+    MsiRecordSetStringW(rec, 1, signature);
+    MsiRecordSetInteger(rec, 2, root);
+    MsiRecordSetStringW(rec, 3, key);
+    if (name) MsiRecordSetStringW(rec, 4, name);
+    MsiRecordSetInteger(rec, 5, type);
+    bool ok = InsertRow(
+        db,
+        L"INSERT INTO `RegLocator` (`Signature_`, `Root`, `Key`, `Name`, `Type`) VALUES (?, ?, ?, ?, ?)",
+        rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddTextStyle(MSIHANDLE db, wchar_t const* name, wchar_t const* face, int size, int color, int style_bits) {
+    MSIHANDLE rec = MsiCreateRecord(5);
+    MsiRecordSetStringW(rec, 1, name);
+    MsiRecordSetStringW(rec, 2, face);
+    MsiRecordSetInteger(rec, 3, size);
+    MsiRecordSetInteger(rec, 4, color);
+    MsiRecordSetInteger(rec, 5, style_bits);
+    bool ok = InsertRow(
+        db,
+        L"INSERT INTO `TextStyle` (`TextStyle`, `FaceName`, `Size`, `Color`, `StyleBits`) VALUES (?, ?, ?, ?, ?)",
+        rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddUiText(MSIHANDLE db, wchar_t const* key, wchar_t const* text) {
+    MSIHANDLE rec = MsiCreateRecord(2);
+    MsiRecordSetStringW(rec, 1, key);
+    MsiRecordSetStringW(rec, 2, text);
+    bool ok = InsertRow(db, L"INSERT INTO `UIText` (`Key`, `Text`) VALUES (?, ?)", rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddActionText(MSIHANDLE db, wchar_t const* action, wchar_t const* desc, wchar_t const* tmpl) {
+    MSIHANDLE rec = MsiCreateRecord(3);
+    MsiRecordSetStringW(rec, 1, action);
+    if (desc) MsiRecordSetStringW(rec, 2, desc);
+    if (tmpl) MsiRecordSetStringW(rec, 3, tmpl);
+    bool ok = InsertRow(db, L"INSERT INTO `ActionText` (`Action`, `Description`, `Template`) VALUES (?, ?, ?)", rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddDialog(MSIHANDLE db, wchar_t const* name, int w, int h, int attrs, wchar_t const* title,
+               wchar_t const* first, wchar_t const* def_ctrl, wchar_t const* cancel_ctrl) {
+    MSIHANDLE rec = MsiCreateRecord(10);
+    MsiRecordSetStringW(rec, 1, name);
+    MsiRecordSetInteger(rec, 2, 50);
+    MsiRecordSetInteger(rec, 3, 50);
+    MsiRecordSetInteger(rec, 4, w);
+    MsiRecordSetInteger(rec, 5, h);
+    MsiRecordSetInteger(rec, 6, attrs);
+    MsiRecordSetStringW(rec, 7, title);
+    MsiRecordSetStringW(rec, 8, first);
+    if (def_ctrl) MsiRecordSetStringW(rec, 9, def_ctrl);
+    if (cancel_ctrl) MsiRecordSetStringW(rec, 10, cancel_ctrl);
+    bool ok = InsertRow(
+        db,
+        L"INSERT INTO `Dialog` (`Dialog`, `HCentering`, `VCentering`, `Width`, `Height`, `Attributes`, `Title`, `Control_First`, `Control_Default`, `Control_Cancel`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddControl(MSIHANDLE db, wchar_t const* dlg, wchar_t const* ctrl, wchar_t const* type,
+                int x, int y, int w, int h, int attrs, wchar_t const* prop, wchar_t const* text,
+                wchar_t const* next) {
+    MSIHANDLE rec = MsiCreateRecord(12);
+    MsiRecordSetStringW(rec, 1, dlg);
+    MsiRecordSetStringW(rec, 2, ctrl);
+    MsiRecordSetStringW(rec, 3, type);
+    MsiRecordSetInteger(rec, 4, x);
+    MsiRecordSetInteger(rec, 5, y);
+    MsiRecordSetInteger(rec, 6, w);
+    MsiRecordSetInteger(rec, 7, h);
+    MsiRecordSetInteger(rec, 8, attrs);
+    if (prop) MsiRecordSetStringW(rec, 9, prop);
+    if (text) MsiRecordSetStringW(rec, 10, text);
+    if (next) MsiRecordSetStringW(rec, 11, next);
+    bool ok = InsertRow(
+        db,
+        L"INSERT INTO `Control` (`Dialog_`, `Control`, `Type`, `X`, `Y`, `Width`, `Height`, `Attributes`, `Property`, `Text`, `Control_Next`, `Help`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddControlEvent(MSIHANDLE db, wchar_t const* dlg, wchar_t const* ctrl, wchar_t const* event_name,
+                     wchar_t const* arg, wchar_t const* cond, int ordering) {
+    MSIHANDLE rec = MsiCreateRecord(6);
+    MsiRecordSetStringW(rec, 1, dlg);
+    MsiRecordSetStringW(rec, 2, ctrl);
+    MsiRecordSetStringW(rec, 3, event_name);
+    MsiRecordSetStringW(rec, 4, arg);
+    MsiRecordSetStringW(rec, 5, cond);
+    MsiRecordSetInteger(rec, 6, ordering);
+    bool ok = InsertRow(
+        db,
+        L"INSERT INTO `ControlEvent` (`Dialog_`, `Control_`, `Event`, `Argument`, `Condition`, `Ordering`) VALUES (?, ?, ?, ?, ?, ?)",
+        rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddControlCondition(MSIHANDLE db, wchar_t const* dlg, wchar_t const* ctrl, wchar_t const* action,
+                         wchar_t const* cond) {
+    MSIHANDLE rec = MsiCreateRecord(4);
+    MsiRecordSetStringW(rec, 1, dlg);
+    MsiRecordSetStringW(rec, 2, ctrl);
+    MsiRecordSetStringW(rec, 3, action);
+    MsiRecordSetStringW(rec, 4, cond);
+    bool ok = InsertRow(
+        db,
+        L"INSERT INTO `ControlCondition` (`Dialog_`, `Control_`, `Action`, `Condition`) VALUES (?, ?, ?, ?)",
+        rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+bool AddEventMapping(MSIHANDLE db, wchar_t const* dlg, wchar_t const* ctrl, wchar_t const* event_name,
+                     wchar_t const* attr) {
+    MSIHANDLE rec = MsiCreateRecord(4);
+    MsiRecordSetStringW(rec, 1, dlg);
+    MsiRecordSetStringW(rec, 2, ctrl);
+    MsiRecordSetStringW(rec, 3, event_name);
+    MsiRecordSetStringW(rec, 4, attr);
+    bool ok = InsertRow(
+        db,
+        L"INSERT INTO `EventMapping` (`Dialog_`, `Control_`, `Event`, `Attribute`) VALUES (?, ?, ?, ?)",
+        rec);
+    MsiCloseHandle(rec);
+    return ok;
+}
+
+std::wstring TitleStyled(wchar_t const* text) {
+    return std::wstring(L"{\\DlgTitleFont}") + text;
+}
+
+bool PopulateUiTables(MSIHANDLE db, wchar_t const* icon_path) {
+    bool ok = true;
+
+    // Stream application icon into Binary table for wizard header Icon controls.
+    {
+        MSIHANDLE rec = MsiCreateRecord(2);
+        MsiRecordSetStringW(rec, 1, L"AppIconBin");
+        ok = ok && Check(MsiRecordSetStreamW(rec, 2, icon_path), L"MsiRecordSetStreamW(binary icon)");
+        ok = ok && InsertRow(db, L"INSERT INTO `Binary` (`Name`, `Data`) VALUES (?, ?)", rec);
+        MsiCloseHandle(rec);
+    }
+
+    // Text styles (native Segoe UI with automatic system CJK fallback).
+    ok = ok && AddTextStyle(db, L"DlgFont8", L"Segoe UI", 9, 0, 0);
+    ok = ok && AddTextStyle(db, L"DlgFontBold8", L"Segoe UI", 9, 0, 1);
+    ok = ok && AddTextStyle(db, L"DlgTitleFont", L"Segoe UI", 12, 0, 1);
+
+    // UIText entries used by native DirectoryListNew and cost controls.
+    ok = ok && AddUiText(db, L"NewFolder", kMsiUi.new_folder_default);
+    ok = ok && AddUiText(db, L"bytes", L"bytes");
+    ok = ok && AddUiText(db, L"KB", L"KB");
+    ok = ok && AddUiText(db, L"MB", L"MB");
+    ok = ok && AddUiText(db, L"GB", L"GB");
+    ok = ok && AddUiText(db, L"MenuAbsent", L"Unavailable");
+    ok = ok && AddUiText(db, L"MenuLocal", L"Local");
+    ok = ok && AddUiText(db, L"MenuAllLocal", L"Local");
+    ok = ok && AddUiText(db, L"MenuAdvertise", L"On demand");
+    ok = ok && AddUiText(db, L"MenuCD", L"CD");
+    ok = ok && AddUiText(db, L"MenuAllCD", L"CD");
+    ok = ok && AddUiText(db, L"MenuNetwork", L"Network");
+    ok = ok && AddUiText(db, L"MenuAllNetwork", L"Network");
+    ok = ok && AddUiText(db, L"SelLocalLocal", L"Installed locally");
+    ok = ok && AddUiText(db, L"SelAbsentLocal", L"Will be installed locally");
+    ok = ok && AddUiText(db, L"SelLocalAbsent", L"Will be removed");
+
+    // Live progress descriptions for ProgressDlg.
+    ok = ok && AddActionText(db, L"InstallFiles", kMsiUi.act_copy, L"[1]");
+    ok = ok && AddActionText(db, L"RemoveExistingProducts", kMsiUi.act_remove_old, nullptr);
+    ok = ok && AddActionText(db, L"CreateShortcuts", kMsiUi.act_shortcuts, nullptr);
+    ok = ok && AddActionText(db, L"WriteRegistryValues", kMsiUi.act_registry, nullptr);
+    ok = ok && AddActionText(db, L"RemoveFiles", kMsiUi.act_remove_files, L"[1]");
+    ok = ok && AddActionText(db, L"RemoveShortcuts", kMsiUi.act_remove_files, nullptr);
+    ok = ok && AddActionText(db, L"RemoveRegistryValues", kMsiUi.act_registry, nullptr);
+
+    // Control attribute constants from the Windows Installer schema.
+    constexpr int kVisible = 1;
+    constexpr int kEnabled = 2;
+    constexpr int kSunken = 4;
+    constexpr int kIndirect = 8;
+    constexpr int kTransparent = 65536;
+    constexpr int kNoPrefix = 131072;
+    constexpr int kProgress95 = 65536;
+    constexpr int kIconAttrs = kVisible | 1048576 | 4194304;  // Visible | FixedSize | IconSize32
+    constexpr int kTextAttrs = kVisible | kEnabled | kTransparent | kNoPrefix;
+    constexpr int kBtnAttrs = kVisible | kEnabled;
+    constexpr int kDirComboAttrs = kVisible | kEnabled | kIndirect | 65536 | 131072 | 262144;
+    constexpr int kDirListAttrs = kVisible | kEnabled | kSunken | kIndirect;
+
+    auto add_header = [&](wchar_t const* dlg, wchar_t const* heading) {
+        std::wstring styled = TitleStyled(heading);
+        bool h_ok = true;
+        h_ok = h_ok && AddControl(db, dlg, L"Heading", L"Text", 20, 15, 272, 22, kTextAttrs, nullptr, styled.c_str(), nullptr);
+        h_ok = h_ok && AddControl(db, dlg, L"AppIcon", L"Icon", 304, 12, 24, 24, kIconAttrs, nullptr, L"AppIconBin", nullptr);
+        h_ok = h_ok && AddControl(db, dlg, L"TopLine", L"Line", 0, 48, 350, 1, kVisible, nullptr, nullptr, nullptr);
+        h_ok = h_ok && AddControl(db, dlg, L"BottomLine", L"Line", 0, 162, 350, 1, kVisible, nullptr, nullptr, nullptr);
+        return h_ok;
+    };
+
+    // 1. InstallDirDlg: choose installation folder (pre-filled with remembered or default path).
+    ok = ok && AddDialog(db, L"InstallDirDlg", 350, 200, 3, kMsiUi.setup_title, L"FolderEdit", L"Install", L"Cancel");
+    ok = ok && add_header(L"InstallDirDlg", kMsiUi.install_heading);
+    ok = ok && AddControl(db, L"InstallDirDlg", L"FolderLabel", L"Text", 20, 68, 310, 14, kTextAttrs, nullptr, kMsiUi.folder_label, nullptr);
+    ok = ok && AddControl(db, L"InstallDirDlg", L"FolderEdit", L"PathEdit", 20, 86, 244, 18, kVisible | kEnabled | kSunken, L"INSTALLDIR", nullptr, L"Browse");
+    ok = ok && AddControl(db, L"InstallDirDlg", L"Browse", L"PushButton", 270, 86, 60, 18, kBtnAttrs, nullptr, kMsiUi.browse_btn, L"Install");
+    ok = ok && AddControl(db, L"InstallDirDlg", L"Install", L"PushButton", 202, 172, 62, 18, kBtnAttrs, nullptr, kMsiUi.install_btn, L"Cancel");
+    ok = ok && AddControl(db, L"InstallDirDlg", L"Cancel", L"PushButton", 270, 172, 60, 18, kBtnAttrs, nullptr, kMsiUi.cancel_btn, L"FolderEdit");
+    ok = ok && AddControlEvent(db, L"InstallDirDlg", L"Browse", L"[_BrowseProperty]", L"INSTALLDIR", L"1", 1);
+    ok = ok && AddControlEvent(db, L"InstallDirDlg", L"Browse", L"SpawnDialog", L"BrowseDlg", L"1", 2);
+    ok = ok && AddControlEvent(db, L"InstallDirDlg", L"Install", L"SetTargetPath", L"INSTALLDIR", L"1", 1);
+    ok = ok && AddControlEvent(db, L"InstallDirDlg", L"Install", L"EndDialog", L"Return", L"1", 2);
+    ok = ok && AddControlEvent(db, L"InstallDirDlg", L"Cancel", L"SpawnDialog", L"CancelDlg", L"1", 1);
+
+    // 2. BrowseDlg: native Windows Installer folder browser.
+    ok = ok && AddDialog(db, L"BrowseDlg", 370, 246, 3, kMsiUi.browse_title, L"PathEdit", L"OK", L"Cancel");
+    ok = ok && AddControl(db, L"BrowseDlg", L"LookInLabel", L"Text", 16, 15, 58, 14, kTextAttrs, nullptr, kMsiUi.look_in, nullptr);
+    ok = ok && AddControl(db, L"BrowseDlg", L"DirectoryCombo", L"DirectoryCombo", 76, 12, 146, 80, kDirComboAttrs, L"_BrowseProperty", nullptr, L"Up");
+    ok = ok && AddControl(db, L"BrowseDlg", L"Up", L"PushButton", 228, 12, 48, 18, kBtnAttrs, nullptr, kMsiUi.up_btn, L"NewFolder");
+    ok = ok && AddControl(db, L"BrowseDlg", L"NewFolder", L"PushButton", 282, 12, 72, 18, kBtnAttrs, nullptr, kMsiUi.new_folder_btn, L"DirectoryList");
+    ok = ok && AddControl(db, L"BrowseDlg", L"DirectoryList", L"DirectoryList", 16, 38, 338, 130, kDirListAttrs, L"_BrowseProperty", nullptr, L"PathEdit");
+    ok = ok && AddControl(db, L"BrowseDlg", L"FolderLabel", L"Text", 16, 179, 58, 14, kTextAttrs, nullptr, kMsiUi.folder_name, nullptr);
+    ok = ok && AddControl(db, L"BrowseDlg", L"PathEdit", L"PathEdit", 76, 176, 278, 18, kDirListAttrs, L"_BrowseProperty", nullptr, L"OK");
+    ok = ok && AddControl(db, L"BrowseDlg", L"BottomLine", L"Line", 0, 206, 370, 1, kVisible, nullptr, nullptr, nullptr);
+    ok = ok && AddControl(db, L"BrowseDlg", L"OK", L"PushButton", 226, 216, 60, 18, kBtnAttrs, nullptr, kMsiUi.ok_btn, L"Cancel");
+    ok = ok && AddControl(db, L"BrowseDlg", L"Cancel", L"PushButton", 294, 216, 60, 18, kBtnAttrs, nullptr, kMsiUi.cancel_btn, L"DirectoryCombo");
+    ok = ok && AddControlEvent(db, L"BrowseDlg", L"Up", L"DirectoryListUp", L"0", L"1", 1);
+    ok = ok && AddControlEvent(db, L"BrowseDlg", L"NewFolder", L"DirectoryListNew", L"0", L"1", 1);
+    ok = ok && AddControlEvent(db, L"BrowseDlg", L"OK", L"SetTargetPath", L"[_BrowseProperty]", L"1", 1);
+    ok = ok && AddControlEvent(db, L"BrowseDlg", L"OK", L"EndDialog", L"Return", L"1", 2);
+    ok = ok && AddControlEvent(db, L"BrowseDlg", L"Cancel", L"Reset", L"0", L"1", 1);
+    ok = ok && AddControlEvent(db, L"BrowseDlg", L"Cancel", L"EndDialog", L"Return", L"1", 2);
+
+    // 3. ProgressDlg: modeless native progress dialog during ExecuteAction.
+    ok = ok && AddDialog(db, L"ProgressDlg", 350, 200, 1, kMsiUi.setup_title, L"Cancel", L"Cancel", L"Cancel");
+    {
+        std::wstring prog_inst = TitleStyled(kMsiUi.progress_install);
+        std::wstring prog_rm = TitleStyled(kMsiUi.progress_remove);
+        ok = ok && AddControl(db, L"ProgressDlg", L"HeadingInstall", L"Text", 20, 15, 272, 22, kTextAttrs, nullptr, prog_inst.c_str(), nullptr);
+        ok = ok && AddControl(db, L"ProgressDlg", L"HeadingRemove", L"Text", 20, 15, 272, 22, kTextAttrs, nullptr, prog_rm.c_str(), nullptr);
+    }
+    ok = ok && AddControl(db, L"ProgressDlg", L"AppIcon", L"Icon", 304, 12, 24, 24, kIconAttrs, nullptr, L"AppIconBin", nullptr);
+    ok = ok && AddControl(db, L"ProgressDlg", L"TopLine", L"Line", 0, 48, 350, 1, kVisible, nullptr, nullptr, nullptr);
+    ok = ok && AddControl(db, L"ProgressDlg", L"ActionText", L"Text", 20, 72, 310, 16, kTextAttrs, nullptr, L"", nullptr);
+    ok = ok && AddControl(db, L"ProgressDlg", L"ProgressBar", L"ProgressBar", 20, 94, 310, 14, kVisible | kProgress95, nullptr, nullptr, nullptr);
+    ok = ok && AddControl(db, L"ProgressDlg", L"BottomLine", L"Line", 0, 162, 350, 1, kVisible, nullptr, nullptr, nullptr);
+    ok = ok && AddControl(db, L"ProgressDlg", L"Cancel", L"PushButton", 270, 172, 60, 18, kBtnAttrs, nullptr, kMsiUi.cancel_btn, L"Cancel");
+    ok = ok && AddControlCondition(db, L"ProgressDlg", L"HeadingInstall", L"Hide", L"REMOVE");
+    ok = ok && AddControlCondition(db, L"ProgressDlg", L"HeadingRemove", L"Hide", L"NOT REMOVE");
+    ok = ok && AddEventMapping(db, L"ProgressDlg", L"ActionText", L"ActionText", L"Text");
+    ok = ok && AddEventMapping(db, L"ProgressDlg", L"ProgressBar", L"SetProgress", L"Progress");
+    ok = ok && AddControlEvent(db, L"ProgressDlg", L"Cancel", L"SpawnDialog", L"CancelDlg", L"1", 1);
+
+    // 4. MaintenanceDlg: shown if the exact same MSI version is already installed.
+    ok = ok && AddDialog(db, L"MaintenanceDlg", 350, 200, 3, kMsiUi.setup_title, L"Close", L"Close", L"Close");
+    ok = ok && add_header(L"MaintenanceDlg", L"[ProductName]");
+    ok = ok && AddControl(db, L"MaintenanceDlg", L"BodyText", L"Text", 20, 68, 310, 18, kTextAttrs, nullptr, kMsiUi.already_installed, nullptr);
+    ok = ok && AddControl(db, L"MaintenanceDlg", L"PathText", L"Text", 20, 92, 310, 28, kTextAttrs, nullptr, L"[INSTALLDIR]", nullptr);
+    ok = ok && AddControl(db, L"MaintenanceDlg", L"Remove", L"PushButton", 202, 172, 62, 18, kBtnAttrs, nullptr, kMsiUi.remove_btn, L"Close");
+    ok = ok && AddControl(db, L"MaintenanceDlg", L"Close", L"PushButton", 270, 172, 60, 18, kBtnAttrs, nullptr, kMsiUi.close_btn, L"Remove");
+    ok = ok && AddControlEvent(db, L"MaintenanceDlg", L"Remove", L"[REMOVE]", L"ALL", L"1", 1);
+    ok = ok && AddControlEvent(db, L"MaintenanceDlg", L"Remove", L"EndDialog", L"Return", L"1", 2);
+    ok = ok && AddControlEvent(db, L"MaintenanceDlg", L"Close", L"[MAINT_CLOSE]", L"1", L"1", 1);
+    ok = ok && AddControlEvent(db, L"MaintenanceDlg", L"Close", L"EndDialog", L"Return", L"1", 2);
+
+    // 5. ExitDialog, UserExit, FatalError (standard MSI completion sequences -1, -2, -3).
+    ok = ok && AddDialog(db, L"ExitDialog", 350, 200, 3, kMsiUi.setup_title, L"Finish", L"Finish", L"Finish");
+    {
+        std::wstring done_inst = TitleStyled(kMsiUi.done_install);
+        std::wstring done_rm = TitleStyled(kMsiUi.done_remove);
+        ok = ok && AddControl(db, L"ExitDialog", L"HeadingInstall", L"Text", 20, 15, 272, 22, kTextAttrs, nullptr, done_inst.c_str(), nullptr);
+        ok = ok && AddControl(db, L"ExitDialog", L"HeadingRemove", L"Text", 20, 15, 272, 22, kTextAttrs, nullptr, done_rm.c_str(), nullptr);
+    }
+    ok = ok && AddControl(db, L"ExitDialog", L"AppIcon", L"Icon", 304, 12, 24, 24, kIconAttrs, nullptr, L"AppIconBin", nullptr);
+    ok = ok && AddControl(db, L"ExitDialog", L"TopLine", L"Line", 0, 48, 350, 1, kVisible, nullptr, nullptr, nullptr);
+    ok = ok && AddControl(db, L"ExitDialog", L"DonePath", L"Text", 20, 74, 310, 32, kTextAttrs, nullptr, L"[INSTALLDIR]", nullptr);
+    ok = ok && AddControl(db, L"ExitDialog", L"BottomLine", L"Line", 0, 162, 350, 1, kVisible, nullptr, nullptr, nullptr);
+    ok = ok && AddControl(db, L"ExitDialog", L"Finish", L"PushButton", 270, 172, 60, 18, kBtnAttrs, nullptr, kMsiUi.finish_btn, L"Finish");
+    ok = ok && AddControlCondition(db, L"ExitDialog", L"HeadingInstall", L"Hide", L"REMOVE");
+    ok = ok && AddControlCondition(db, L"ExitDialog", L"HeadingRemove", L"Hide", L"NOT REMOVE");
+    ok = ok && AddControlCondition(db, L"ExitDialog", L"DonePath", L"Hide", L"REMOVE");
+    ok = ok && AddControlEvent(db, L"ExitDialog", L"Finish", L"EndDialog", L"Return", L"1", 1);
+
+    ok = ok && AddDialog(db, L"UserExit", 350, 200, 3, kMsiUi.setup_title, L"Finish", L"Finish", L"Finish");
+    ok = ok && add_header(L"UserExit", kMsiUi.interrupted_heading);
+    ok = ok && AddControl(db, L"UserExit", L"Finish", L"PushButton", 270, 172, 60, 18, kBtnAttrs, nullptr, kMsiUi.finish_btn, L"Finish");
+    ok = ok && AddControlEvent(db, L"UserExit", L"Finish", L"EndDialog", L"Exit", L"1", 1);
+
+    ok = ok && AddDialog(db, L"FatalError", 350, 200, 3, kMsiUi.setup_title, L"Finish", L"Finish", L"Finish");
+    ok = ok && add_header(L"FatalError", kMsiUi.failed_heading);
+    ok = ok && AddControl(db, L"FatalError", L"Finish", L"PushButton", 270, 172, 60, 18, kBtnAttrs, nullptr, kMsiUi.finish_btn, L"Finish");
+    ok = ok && AddControlEvent(db, L"FatalError", L"Finish", L"EndDialog", L"Exit", L"1", 1);
+
+    // 6. CancelDlg: modal cancel confirmation.
+    ok = ok && AddDialog(db, L"CancelDlg", 260, 92, 3, kMsiUi.setup_title, L"No", L"No", L"No");
+    ok = ok && AddControl(db, L"CancelDlg", L"Text", L"Text", 18, 18, 224, 30, kTextAttrs, nullptr, kMsiUi.cancel_confirm, nullptr);
+    ok = ok && AddControl(db, L"CancelDlg", L"Yes", L"PushButton", 116, 62, 60, 18, kBtnAttrs, nullptr, kMsiUi.yes_btn, L"No");
+    ok = ok && AddControl(db, L"CancelDlg", L"No", L"PushButton", 184, 62, 60, 18, kBtnAttrs, nullptr, kMsiUi.no_btn, L"Yes");
+    ok = ok && AddControlEvent(db, L"CancelDlg", L"Yes", L"EndDialog", L"Exit", L"1", 1);
+    ok = ok && AddControlEvent(db, L"CancelDlg", L"No", L"EndDialog", L"Return", L"1", 1);
+
+    // 7. ErrorDlg: standard MSI error dialog (ErrorDialog property) so file
+    // permission, lock, and path validation errors show actionable prompts.
+    ok = ok && AddDialog(db, L"ErrorDlg", 280, 110, 65539, kMsiUi.setup_title, L"ErrorText", nullptr, nullptr);
+    ok = ok && AddControl(db, L"ErrorDlg", L"ErrorText", L"Text", 18, 14, 244, 56, kTextAttrs, nullptr, L"", nullptr);
+    struct ErrBtn {
+        wchar_t const* id;
+        wchar_t const* text;
+        wchar_t const* arg;
+    };
+    ErrBtn const err_btns[] = {
+        {L"Y", kMsiUi.yes_btn, L"ErrorYes"},
+        {L"N", kMsiUi.no_btn, L"ErrorNo"},
+        {L"O", kMsiUi.ok_btn, L"ErrorOk"},
+        {L"C", kMsiUi.cancel_btn, L"ErrorCancel"},
+        {L"R", kMsiUi.retry_btn, L"ErrorRetry"},
+        {L"I", kMsiUi.ignore_btn, L"ErrorIgnore"},
+        {L"A", kMsiUi.abort_btn, L"ErrorAbort"},
+    };
+    for (auto const& b : err_btns) {
+        ok = ok && AddControl(db, L"ErrorDlg", b.id, L"PushButton", 100, 80, 56, 18, kBtnAttrs, nullptr, b.text, nullptr);
+        ok = ok && AddControlEvent(db, L"ErrorDlg", b.id, L"EndDialog", b.arg, L"1", 1);
+    }
+    return ok;
+}
+
 bool SetDatabaseUtf8(MSIHANDLE db, wchar_t const* msi_path) {
     std::wstring path(msi_path);
     size_t slash = path.find_last_of(L"\\/");
@@ -383,6 +743,18 @@ int wmain(int count, wchar_t** arguments) {
         L"CREATE TABLE `Icon` (`Name` CHAR(72) NOT NULL, `Data` OBJECT NOT NULL PRIMARY KEY `Name`)",
         L"CREATE TABLE `Registry` (`Registry` CHAR(72) NOT NULL, `Root` SHORT NOT NULL, `Key` CHAR(255) NOT NULL LOCALIZABLE, `Name` CHAR(255) LOCALIZABLE, `Value` LONGCHAR LOCALIZABLE, `Component_` CHAR(72) NOT NULL PRIMARY KEY `Registry`)",
         L"CREATE TABLE `RemoveRegistry` (`RemoveRegistry` CHAR(72) NOT NULL, `Root` SHORT NOT NULL, `Key` CHAR(255) NOT NULL LOCALIZABLE, `Name` CHAR(255) LOCALIZABLE, `Component_` CHAR(72) NOT NULL PRIMARY KEY `RemoveRegistry`)",
+        L"CREATE TABLE `AppSearch` (`Property` CHAR(72) NOT NULL, `Signature_` CHAR(72) NOT NULL PRIMARY KEY `Property`, `Signature_`)",
+        L"CREATE TABLE `RegLocator` (`Signature_` CHAR(72) NOT NULL, `Root` SHORT NOT NULL, `Key` CHAR(255) NOT NULL, `Name` CHAR(255), `Type` SHORT PRIMARY KEY `Signature_`)",
+        L"CREATE TABLE `Signature` (`Signature` CHAR(72) NOT NULL, `FileName` CHAR(255) NOT NULL, `MinVersion` CHAR(20), `MaxVersion` CHAR(20), `MinSize` LONG, `MaxSize` LONG, `MinDate` LONG, `MaxDate` LONG, `Languages` CHAR(255) PRIMARY KEY `Signature`)",
+        L"CREATE TABLE `Binary` (`Name` CHAR(72) NOT NULL, `Data` OBJECT NOT NULL PRIMARY KEY `Name`)",
+        L"CREATE TABLE `TextStyle` (`TextStyle` CHAR(72) NOT NULL, `FaceName` CHAR(32) NOT NULL, `Size` SHORT NOT NULL, `Color` LONG, `StyleBits` SHORT PRIMARY KEY `TextStyle`)",
+        L"CREATE TABLE `UIText` (`Key` CHAR(72) NOT NULL, `Text` CHAR(255) LOCALIZABLE PRIMARY KEY `Key`)",
+        L"CREATE TABLE `ActionText` (`Action` CHAR(72) NOT NULL, `Description` LONGCHAR LOCALIZABLE, `Template` LONGCHAR LOCALIZABLE PRIMARY KEY `Action`)",
+        L"CREATE TABLE `Dialog` (`Dialog` CHAR(72) NOT NULL, `HCentering` SHORT NOT NULL, `VCentering` SHORT NOT NULL, `Width` SHORT NOT NULL, `Height` SHORT NOT NULL, `Attributes` LONG, `Title` CHAR(128) LOCALIZABLE, `Control_First` CHAR(50) NOT NULL, `Control_Default` CHAR(50), `Control_Cancel` CHAR(50) PRIMARY KEY `Dialog`)",
+        L"CREATE TABLE `Control` (`Dialog_` CHAR(72) NOT NULL, `Control` CHAR(50) NOT NULL, `Type` CHAR(20) NOT NULL, `X` SHORT NOT NULL, `Y` SHORT NOT NULL, `Width` SHORT NOT NULL, `Height` SHORT NOT NULL, `Attributes` LONG, `Property` CHAR(50), `Text` LONGCHAR LOCALIZABLE, `Control_Next` CHAR(50), `Help` CHAR(50) LOCALIZABLE PRIMARY KEY `Dialog_`, `Control`)",
+        L"CREATE TABLE `ControlEvent` (`Dialog_` CHAR(72) NOT NULL, `Control_` CHAR(50) NOT NULL, `Event` CHAR(50) NOT NULL, `Argument` CHAR(255) NOT NULL, `Condition` CHAR(255) NOT NULL, `Ordering` SHORT PRIMARY KEY `Dialog_`, `Control_`, `Event`, `Argument`, `Condition`)",
+        L"CREATE TABLE `ControlCondition` (`Dialog_` CHAR(72) NOT NULL, `Control_` CHAR(50) NOT NULL, `Action` CHAR(50) NOT NULL, `Condition` CHAR(255) NOT NULL PRIMARY KEY `Dialog_`, `Control_`, `Action`, `Condition`)",
+        L"CREATE TABLE `EventMapping` (`Dialog_` CHAR(72) NOT NULL, `Control_` CHAR(50) NOT NULL, `Event` CHAR(50) NOT NULL, `Attribute` CHAR(50) NOT NULL PRIMARY KEY `Dialog_`, `Control_`, `Event`)",
         L"CREATE TABLE `Error` (`Error` SHORT NOT NULL, `Message` LONGCHAR LOCALIZABLE PRIMARY KEY `Error`)",
         L"CREATE TABLE `CustomAction` (`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255) PRIMARY KEY `Action`)",
         L"CREATE TABLE `Upgrade` (`UpgradeCode` CHAR(38) NOT NULL, `VersionMin` CHAR(20), `VersionMax` CHAR(20), `Language` CHAR(255), `Attributes` LONG NOT NULL, `Remove` CHAR(255), `ActionProperty` CHAR(72) NOT NULL PRIMARY KEY `UpgradeCode`, `VersionMin`, `VersionMax`, `Language`, `Attributes`)",
@@ -396,23 +768,32 @@ int wmain(int count, wchar_t** arguments) {
         }
     }
 
-    // 2. Properties (pure per-user without elevation; native Basic UI via LIMITUI;
-    // fast install skips the ~40s System Restore point while keeping rollback).
+    // 2. Properties (pure per-user without elevation; native directory picker UI
+    // with ErrorDialog; fast install skips the System Restore point while keeping rollback).
     bool ok = true;
     ok = ok && PopulateErrorTable(db);
+    ok = ok && PopulateUiTables(db, icon_path);
     ok = ok && AddProperty(db, L"ProductCode", kProductCode);
     ok = ok && AddProperty(db, L"ProductLanguage", L"1033");
     ok = ok && AddProperty(db, L"ProductName", kDisplayName);
     ok = ok && AddProperty(db, L"ProductVersion", kMsiVersion);
     ok = ok && AddProperty(db, L"Manufacturer", kPublisher);
     ok = ok && AddProperty(db, L"UpgradeCode", kUpgradeCode);
-    ok = ok && AddProperty(db, L"LIMITUI", L"1");
+    ok = ok && AddProperty(db, L"DefaultUIFont", L"DlgFont8");
+    ok = ok && AddProperty(db, L"ErrorDialog", L"ErrorDlg");
     ok = ok && AddProperty(db, L"MSIFASTINSTALL", L"1");
     ok = ok && AddProperty(db, L"ARPPRODUCTICON", L"AppIcon.ico");
     ok = ok && AddProperty(db, L"ARPNOMODIFY", L"1");
     ok = ok && AddProperty(db, L"ARPNOREPAIR", L"1");
     ok = ok && AddProperty(db, L"MSIRESTARTMANAGERCONTROL", L"Enable");
-    ok = ok && AddProperty(db, L"SecureCustomProperties", L"OLDPRODUCTS");
+    ok = ok && AddProperty(db, L"SecureCustomProperties", L"OLDPRODUCTS;INSTALLDIR");
+
+    // 2b. Remember previous install location from an earlier MSI or legacy setup.exe.
+    constexpr int kRegLocatorType = 2 | (kIs64Bit ? 16 : 0);  // RawValue | optional 64-bit
+    ok = ok && AddRegLocator(db, L"Sig_MsiInstallDir", 1, kInstallRegKey, L"InstallLocation", kRegLocatorType);
+    ok = ok && AddRegLocator(db, L"Sig_LegacyInstallDir", 1, kLegacyUninstallKey, L"InstallLocation", kRegLocatorType);
+    ok = ok && AddAppSearch(db, L"SAVED_MSI_DIR", L"Sig_MsiInstallDir");
+    ok = ok && AddAppSearch(db, L"SAVED_LEGACY_DIR", L"Sig_LegacyInstallDir");
 
     // 3. Feature.
     {
@@ -550,61 +931,71 @@ int wmain(int count, wchar_t** arguments) {
         MsiCloseHandle(rec);
     }
 
-    // 9b. Record InstallLocation in Settings > Apps (Type 51 property assignment).
-    {
-        MSIHANDLE rec = MsiCreateRecord(4);
-        MsiRecordSetStringW(rec, 1, L"SetARPInstallLocation");
-        MsiRecordSetInteger(rec, 2, 51);
-        MsiRecordSetStringW(rec, 3, L"ARPINSTALLLOCATION");
-        MsiRecordSetStringW(rec, 4, L"[INSTALLDIR]");
-        ok = ok && InsertRow(db, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES (?, ?, ?, ?)", rec);
-        MsiCloseHandle(rec);
-    }
+    // 9b. Declarative Type 51 property assignments (no native code execution):
+    // restore remembered install directory when not overridden on the command line,
+    // and record ARPINSTALLLOCATION for Settings > Apps.
+    ok = ok && AddCustomAction(db, L"SetSavedMsiDir", 51, L"INSTALLDIR", L"[SAVED_MSI_DIR]");
+    ok = ok && AddCustomAction(db, L"SetSavedLegacyDir", 51, L"INSTALLDIR", L"[SAVED_LEGACY_DIR]");
+    ok = ok && AddCustomAction(db, L"SetARPInstallLocation", 51, L"ARPINSTALLLOCATION", L"[INSTALLDIR]");
 
-    // 10. Standard execute and minimal UI sequences.
+    // 10. Standard execute and native directory-picker UI sequences.
     struct Seq {
         wchar_t const* action;
+        wchar_t const* condition;
         int sequence;
     };
     constexpr Seq kExecSeq[] = {
-        {L"FindRelatedProducts", 25},
-        {L"ValidateProductID", 700},
-        {L"CostInitialize", 800},
-        {L"FileCost", 900},
-        {L"CostFinalize", 1000},
-        {L"SetARPInstallLocation", 1050},
-        {L"InstallValidate", 1400},
-        {L"InstallInitialize", 1500},
-        {L"RemoveExistingProducts", 1525},
-        {L"ProcessComponents", 1600},
-        {L"UnpublishFeatures", 1800},
-        {L"UnpublishProduct", 1900},
-        {L"RemoveRegistryValues", 2600},
-        {L"RemoveShortcuts", 3200},
-        {L"RemoveFiles", 3500},
-        {L"RemoveFolders", 3600},
-        {L"CreateFolders", 3700},
-        {L"InstallFiles", 4000},
-        {L"CreateShortcuts", 4500},
-        {L"WriteRegistryValues", 5000},
-        {L"RegisterUser", 6000},
-        {L"RegisterProduct", 6100},
-        {L"PublishFeatures", 6300},
-        {L"PublishProduct", 6400},
-        {L"InstallFinalize", 6600},
+        {L"FindRelatedProducts", nullptr, 25},
+        {L"AppSearch", nullptr, 50},
+        {L"SetSavedMsiDir", L"NOT INSTALLDIR AND SAVED_MSI_DIR", 55},
+        {L"SetSavedLegacyDir", L"NOT Installed AND NOT INSTALLDIR AND SAVED_LEGACY_DIR", 60},
+        {L"ValidateProductID", nullptr, 700},
+        {L"CostInitialize", nullptr, 800},
+        {L"FileCost", nullptr, 900},
+        {L"CostFinalize", nullptr, 1000},
+        {L"SetARPInstallLocation", nullptr, 1050},
+        {L"InstallValidate", nullptr, 1400},
+        {L"InstallInitialize", nullptr, 1500},
+        {L"RemoveExistingProducts", nullptr, 1525},
+        {L"ProcessComponents", nullptr, 1600},
+        {L"UnpublishFeatures", nullptr, 1800},
+        {L"UnpublishProduct", nullptr, 1900},
+        {L"RemoveRegistryValues", nullptr, 2600},
+        {L"RemoveShortcuts", nullptr, 3200},
+        {L"RemoveFiles", nullptr, 3500},
+        {L"RemoveFolders", nullptr, 3600},
+        {L"CreateFolders", nullptr, 3700},
+        {L"InstallFiles", nullptr, 4000},
+        {L"CreateShortcuts", nullptr, 4500},
+        {L"WriteRegistryValues", nullptr, 5000},
+        {L"RegisterUser", nullptr, 6000},
+        {L"RegisterProduct", nullptr, 6100},
+        {L"PublishFeatures", nullptr, 6300},
+        {L"PublishProduct", nullptr, 6400},
+        {L"InstallFinalize", nullptr, 6600},
     };
     for (auto const& s : kExecSeq) {
-        ok = ok && AddSequence(db, L"InstallExecuteSequence", s.action, nullptr, s.sequence);
+        ok = ok && AddSequence(db, L"InstallExecuteSequence", s.action, s.condition, s.sequence);
     }
     constexpr Seq kUiSeq[] = {
-        {L"FindRelatedProducts", 25},
-        {L"CostInitialize", 800},
-        {L"FileCost", 900},
-        {L"CostFinalize", 1000},
-        {L"ExecuteAction", 1300},
+        {L"FindRelatedProducts", nullptr, 25},
+        {L"AppSearch", nullptr, 50},
+        {L"SetSavedMsiDir", L"NOT INSTALLDIR AND SAVED_MSI_DIR", 55},
+        {L"SetSavedLegacyDir", L"NOT Installed AND NOT INSTALLDIR AND SAVED_LEGACY_DIR", 60},
+        {L"ValidateProductID", nullptr, 700},
+        {L"CostInitialize", nullptr, 800},
+        {L"FileCost", nullptr, 900},
+        {L"CostFinalize", nullptr, 1000},
+        {L"InstallDirDlg", L"NOT Installed", 1200},
+        {L"MaintenanceDlg", L"Installed AND NOT REMOVE", 1201},
+        {L"ProgressDlg", L"NOT MAINT_CLOSE", 1250},
+        {L"ExecuteAction", L"NOT MAINT_CLOSE", 1300},
+        {L"ExitDialog", L"NOT MAINT_CLOSE", -1},
+        {L"UserExit", nullptr, -2},
+        {L"FatalError", nullptr, -3},
     };
     for (auto const& s : kUiSeq) {
-        ok = ok && AddSequence(db, L"InstallUISequence", s.action, nullptr, s.sequence);
+        ok = ok && AddSequence(db, L"InstallUISequence", s.action, s.condition, s.sequence);
     }
 
     // 11. Embed the MakeCAB archive into `_Streams`.
