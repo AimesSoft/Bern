@@ -28,7 +28,7 @@ javascript = true
 | --- | --- |
 | macOS / iOS / tvOS / watchOS | QuickJS-NG, compiled in process |
 | Windows / Linux / Android / Wear OS | QuickJS-NG, compiled in process |
-| Desktop GPUI (macOS / Windows / Linux) | QuickJS-NG, compiled in process |
+| Desktop GPUI (`ui = "gpui"` / `ui = "gpui-md3e"`, macOS / Windows / Linux) | QuickJS-NG, compiled in process |
 | WebUI (`web_mode = "ui"`, standalone `<app>-host`) | QuickJS-NG, compiled in process |
 | Web (`web_mode = "app"`) | Browser Web Worker |
 

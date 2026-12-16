@@ -7,7 +7,7 @@ This guide takes you from installing `bern` to creating, checking, running, and 
 ## Prerequisites
 
 - **Rust 1.100** (`rustup` installs it automatically when `rust-toolchain.toml` is present).
-- The platform toolchain for whichever target you want to build (Xcode for Apple platforms, Visual Studio C++ Build Tools for Windows, GTK 4 + libadwaita dev packages for Linux, Android Studio SDK/NDK + Gradle for Android, or `wasm32-unknown-unknown` for Web). See the [Platforms](../Platforms/macOS.md) manuals for exact installation steps.
+- The platform toolchain for whichever target you want to build (Xcode for Apple platforms, Visual Studio C++ Build Tools for Windows, GTK 4 + libadwaita dev packages for Linux, Android Studio SDK/NDK + Gradle for Android, desktop GPU/windowing headers for optional GPUI / `gpui-md3e` targets, or `wasm32-unknown-unknown` for Web). See the [Platforms](../Platforms/macOS.md) and [GPUI](../Platforms/GPUI.md) manuals for exact installation steps.
 
 ## 1. Install `bern-cli`
 
@@ -77,7 +77,8 @@ Without `--target`, `bern run` builds and launches your host OS native target (S
 bern run --target web_app           # Opens in browser (use --port 8080 to keep storage)
 bern run --target ios               # Installs & launches in the booted iOS simulator
 bern run --target android           # Installs & launches on USB-connected device or emulator
-bern run --target gpui_macos        # Runs on the optional GPUI desktop renderer
+bern run --target gpui_macos        # Runs on the optional GPUI desktop renderer (ui = "gpui")
+bern run --target gpui_md3e_macos   # Runs on Material 3 Expressive over GPUI (ui = "gpui-md3e")
 ```
 
 Useful `bern run` flags:
@@ -112,6 +113,7 @@ Release artifacts are written to `target/bern/dist/`:
 | Windows | `<App>-<version>-windows-<arch>.msi` (or `-setup.exe` with `installer = "exe"`) and portable `.zip` |
 | Linux | `<app>_<version>_<arch>.deb` and `.tar.gz` |
 | Android / Wear OS | `.apk` and Play Store `.aab` |
+| Desktop GPUI (`ui = "gpui"` / `ui = "gpui-md3e"`) | macOS `.dmg`, Windows portable `.zip`, Linux `.deb` and `.tar.gz` |
 | Web (`app` / `ui`) | Static site `.zip` / `.tar.gz` (plus host & CLI for `web_ui`) |
 
 Signing credentials are read from environment variables (never committed to your repo); see each platform manual under [Platforms](../Platforms/macOS.md) for signing details.

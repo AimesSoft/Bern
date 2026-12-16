@@ -29,6 +29,17 @@ cargo test --all-features
 
 装了 GTK 4 和 libadwaita 时，`bern-backend-gtk` 的测试还会对生成的 Linux 应用做类型检查。
 
+GPUI 运行时 `crates/bern-gpui` 同样不在根工作区中，需要单独检查（按当前操作系统将 `macos` 替换为 `linux` 或 `windows`；加上 `,md3e` 可一并校验 Material 3 Expressive `ui = "gpui-md3e"` 特性，加上 `,test-support` 以编译并运行无头 `#[gpui::test]` 测试集）：
+
+```sh
+cd crates/bern-gpui
+cargo fmt --check
+cargo clippy --features macos,test-support --all-targets -- -D warnings
+cargo test --features macos,test-support
+cargo clippy --features macos,md3e,test-support --all-targets -- -D warnings
+cargo test --features macos,md3e,test-support
+```
+
 ## 防回归看门狗
 
 `scripts/bern-watchdog.mjs` 会扫描改动中的高危框架回归风险，包括未隔离的共享 Backdrop 或 Presenter 默认样式变更、覆盖页顶栏默认边距、窗口/全屏/标题栏拖拽区、焦点与滚轮调度、原生控件边界，以及意外泄露的具体应用名称或本机路径。提交前可按工作区或提交区间运行：
