@@ -14,9 +14,10 @@ use crate::session::{Actions, Control};
 use crate::units::px;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Bounds, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement, Pixels, RenderOnce,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
+    App, AppContext, Bounds, DispatchPhase, ElementId, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, RenderOnce, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, canvas, div,
 };
 use gpui_base::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit_material::color::ColorRole;
@@ -58,6 +59,16 @@ struct Md3SliderElement {
     hover: Option<Rc<dyn Fn(Option<f64>)>>,
 }
 
+/// Resolve Bern's optional `step` to `gpui-base`'s `SliderState` step value.
+/// `gpui-base` defaults `SliderState::new()` to `step = 1.0`, which snaps
+/// normalized `[0.0, 1.0]` continuous tracks to endpoints; passing `0.0`
+/// selects continuous mode while keeping keyboard/a11y stepping at 1% of range.
+fn resolved_slider_step(step: Option<f64>) -> f32 {
+    step.filter(|s| s.is_finite() && *s > 0.0)
+        .map(|s| s as f32)
+        .unwrap_or(0.0)
+}
+
 impl RenderOnce for Md3SliderElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let min = self.props.min as f32;
@@ -66,11 +77,7 @@ impl RenderOnce for Md3SliderElement {
         } else {
             min + 1.0
         };
-        let step = self
-            .props
-            .step
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .map(|s| s as f32);
+        let step = resolved_slider_step(self.props.step);
         let initial_val = (self.value as f32).clamp(min, max);
 
         let holder =
@@ -78,14 +85,11 @@ impl RenderOnce for Md3SliderElement {
                 let hooks = Rc::new(RefCell::new(SliderHooks::default()));
                 let dragging = Rc::new(Cell::new(false));
                 let state = cx.new(|_| {
-                    let mut s = SliderState::new()
+                    SliderState::new()
                         .min(min)
                         .max(max)
-                        .default_value(initial_val);
-                    if let Some(st) = step {
-                        s = s.step(st);
-                    }
-                    s
+                        .step(step)
+                        .default_value(initial_val)
                 });
                 let hooks_sub = Rc::clone(&hooks);
                 let dragging_sub = Rc::clone(&dragging);
@@ -145,10 +149,8 @@ impl RenderOnce for Md3SliderElement {
                 }
             });
         }
-        if let Some(st) = step
-            && (state.read(cx).step_value() - st).abs() > 1e-4
-        {
-            state.update(cx, |s, cx| s.set_step(st, window, cx));
+        if (state.read(cx).step_value() - step).abs() > 1e-4 {
+            state.update(cx, |s, cx| s.set_step(step, window, cx));
         }
         let eps = ((max - min).abs() * 1e-4).max(1e-4);
         if !dragging.get() && (cur_val - initial_val).abs() > eps {
@@ -180,11 +182,52 @@ impl RenderOnce for Md3SliderElement {
 
         let measured = Rc::clone(&bounds);
         let vertical = self.props.vertical;
+        // GPUI's drag system can swallow element-level `on_mouse_up` /
+        // `on_mouse_up_out` on drag completion or outside-window release; while
+        // a drag is active, mirror the release into `SliderState::handle_release`
+        // (which is idempotent) so `dragging` never locks up and controlled
+        // non-continuous sliders always commit on release.
+        let release_guard = (self.enabled && dragging.get()).then(|| {
+            let state_up = state.clone();
+            let dragging_up = Rc::clone(&dragging);
+            let state_move = state.clone();
+            let dragging_move = Rc::clone(&dragging);
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let state_up = state_up.clone();
+                    let dragging_up = Rc::clone(&dragging_up);
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture
+                            && event.button == MouseButton::Left
+                            && dragging_up.get()
+                        {
+                            state_up.update(cx, |s, cx| s.handle_release(cx));
+                        }
+                    });
+                    let state_move = state_move.clone();
+                    let dragging_move = Rc::clone(&dragging_move);
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture
+                            && !event.dragging()
+                            && dragging_move.get()
+                        {
+                            state_move.update(cx, |s, cx| s.handle_release(cx));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
         let mut wrap = div()
             .id(ElementId::Name(format!("{:?}.hover_wrap", self.key).into()))
             .relative()
             .flex_1()
             .flex()
+            .when(self.enabled, |el| {
+                el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
             .when(vertical, |el| el.justify_center().h_full().min_h(px(96.0)))
             .when(!vertical, |el| el.items_center().min_w(px(0.0)))
             .child(
@@ -192,6 +235,7 @@ impl RenderOnce for Md3SliderElement {
                     .absolute()
                     .size_full(),
             )
+            .children(release_guard)
             .child(
                 div()
                     .when(vertical, |d| d.h_full())
@@ -828,4 +872,19 @@ pub(crate) fn shortcut_input(
         )
         .child(recorder)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolved_slider_step;
+
+    #[test]
+    fn continuous_slider_uses_zero_step_not_base_default() {
+        assert_eq!(resolved_slider_step(None), 0.0);
+        assert_eq!(resolved_slider_step(Some(0.0)), 0.0);
+        assert_eq!(resolved_slider_step(Some(-1.0)), 0.0);
+        assert_eq!(resolved_slider_step(Some(f64::NAN)), 0.0);
+        assert_eq!(resolved_slider_step(Some(f64::INFINITY)), 0.0);
+        assert!((resolved_slider_step(Some(0.05)) - 0.05).abs() < 1e-6);
+    }
 }

@@ -309,6 +309,7 @@ fn button_of(
     }
 
     let wrap = div()
+        .flex_none()
         .when(enabled, |el| {
             el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         })
@@ -622,6 +623,15 @@ pub(crate) fn picker(
         },
     });
 
+    // When a label is shown beside the picker, `c.grow()` belongs to the outer
+    // `[label | field]` row; only a label-less standalone picker expands the
+    // control itself to fill its parent.
+    let field_grow = if label_hidden {
+        c.grow()
+    } else {
+        crate::Grow::NONE
+    };
+
     let field = match style {
         PickerStyle::Segmented => {
             let values: Rc<Vec<Value>> = Rc::new(options.iter().map(|(v, _)| v.clone()).collect());
@@ -659,9 +669,10 @@ pub(crate) fn picker(
                     }
                 });
             }
-            c.grow()
+            field_grow
                 .apply(
                     div()
+                        .flex_none()
                         .when(enabled, |el| {
                             el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         })
@@ -689,57 +700,85 @@ pub(crate) fn picker(
                     }
                     chip
                 });
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(rem(8.0))
-                .children(chips)
+            field_grow
+                .apply(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(rem(8.0))
+                        .children(chips),
+                )
                 .into_any_element()
         }
         PickerStyle::Menu => {
-            let target = c.key(id);
-            let open = crate::overlay::is_open(&target);
-            let values: Rc<Vec<Value>> = Rc::new(options.iter().map(|(v, _)| v.clone()).collect());
-            let labels: Vec<String> = options.into_iter().map(|(_, text)| text).collect();
-            let toggle_target = target.clone();
-            let select_target = target.clone();
-            let choose_cb = Rc::clone(&choose);
-            let mut dropdown = ExposedDropdown::new(c.element_id(id), label.clone())
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .shape(if capsule {
-                    TextFieldShape::Rounded
-                } else {
-                    TextFieldShape::Standard
-                })
-                .show_label(false)
-                .options(labels)
-                .selected(chosen_index)
-                .open(open)
-                .disabled(!enabled);
-            if enabled {
-                dropdown = dropdown
-                    .on_open_change(move |next, _, _| {
-                        crate::overlay::set_open(&toggle_target, *next);
-                    })
-                    .on_select(move |idx, _, _| {
-                        crate::overlay::set_open(&select_target, false);
-                        if let Some(val) = values.get(*idx) {
-                            choose_cb(val.clone());
-                        }
-                    });
-            }
-            c.grow()
-                .apply(
-                    div()
-                        .when(enabled, |el| {
-                            el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            if capsule || height.is_some() {
+                crate::md3e::overlay::menu_button(
+                    &c.grown(field_grow),
+                    id,
+                    chosen_label,
+                    shape,
+                    height,
+                    options
+                        .into_iter()
+                        .map(|(value, text)| {
+                            let checked = value == current;
+                            let choose = Rc::clone(&choose);
+                            (
+                                text,
+                                checked,
+                                Rc::new(move || choose(value.clone())) as Rc<dyn Fn()>,
+                            )
                         })
-                        .child(dropdown),
+                        .collect(),
                 )
-                .into_any_element()
+            } else {
+                let target = c.key(id);
+                let open = crate::overlay::is_open(&target);
+                let values: Rc<Vec<Value>> =
+                    Rc::new(options.iter().map(|(v, _)| v.clone()).collect());
+                let labels: Vec<String> = options.into_iter().map(|(_, text)| text).collect();
+                let toggle_target = target.clone();
+                let select_target = target.clone();
+                let choose_cb = Rc::clone(&choose);
+                let mut dropdown = ExposedDropdown::new(c.element_id(id), label.clone())
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .shape(TextFieldShape::Standard)
+                    .show_label(false)
+                    .options(labels)
+                    .selected(chosen_index)
+                    .open(open)
+                    .disabled(!enabled);
+                if field_grow.width || field_grow.flex {
+                    dropdown = dropdown.full_width();
+                }
+                if enabled {
+                    dropdown = dropdown
+                        .on_open_change(move |next, _, _| {
+                            crate::overlay::set_open(&toggle_target, *next);
+                        })
+                        .on_select(move |idx, _, _| {
+                            crate::overlay::set_open(&select_target, false);
+                            if let Some(val) = values.get(*idx) {
+                                choose_cb(val.clone());
+                            }
+                        });
+                }
+                field_grow
+                    .apply(
+                        div()
+                            .flex_none()
+                            .when(enabled, |el| {
+                                el.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                            })
+                            .child(dropdown),
+                    )
+                    .into_any_element()
+            }
         }
     };
 
@@ -747,21 +786,26 @@ pub(crate) fn picker(
         return field;
     }
     let scale = TypeRole::BodyMedium.scale();
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(rem(12.0))
-        .min_h(rem(40.0))
-        .child(
+    c.grow()
+        .apply(
             div()
-                .flex_1()
-                .text_size(scale.font_size)
-                .line_height(scale.line_height)
-                .text_color(mat_color(ColorRole::ON_SURFACE))
-                .child(label),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(rem(12.0))
+                .min_h(rem(40.0))
+                .min_w(px(0.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(scale.font_size)
+                        .line_height(scale.line_height)
+                        .text_color(mat_color(ColorRole::ON_SURFACE))
+                        .child(label),
+                )
+                .child(field),
         )
-        .child(field)
         .into_any_element()
 }
 

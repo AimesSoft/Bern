@@ -521,10 +521,7 @@ pub(crate) fn detail(
             .into_any_element()
     });
 
-    let bg = style
-        .and_then(|s| s.background)
-        .map(|bg| color(c, bg))
-        .unwrap_or_else(|| mat_color(ColorRole::SURFACE));
+    let bg = style.and_then(|s| s.background).map(|bg| color(c, bg));
     let has_header = title.is_some() || toggle.is_some();
     let title_scale = TypeRole::TitleLarge.scale();
 
@@ -535,7 +532,7 @@ pub(crate) fn detail(
         .min_w(px(0.0))
         .min_h(px(0.0))
         .size_full()
-        .bg(bg);
+        .when_some(bg, |el, bg| el.bg(bg));
 
     if has_header {
         column = column
