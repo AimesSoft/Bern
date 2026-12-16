@@ -55,6 +55,7 @@ const COMMON: &[&str] = &[
     "spin_period",
     "stagger",
     "idle_area",
+    "cursor_hidden",
     // Drawn by the runtime's filters: GPUI blurs and lights nothing itself.
     "blur",
     "opacity",
@@ -3014,6 +3015,10 @@ pub fn app() -> b::AppDef {{
                 "b::idle_area(c, {}, {seconds:?}, {code})",
                 string(&format!("{}#idle", element.path))
             ),
+            None => code,
+        };
+        let code = match element.expr("cursor_hidden") {
+            Some(hidden) => format!("b::cursor_hidden(c, {}, {code})", self.condition(hidden)),
             None => code,
         };
         let code = if leaving {
@@ -6392,5 +6397,146 @@ mod tests {
         assert_eq!(pascal("large_title"), "LargeTitle");
         assert_eq!(pascal("title2"), "Title2");
         assert_eq!(pascal("prominent"), "Prominent");
+    }
+
+    #[test]
+    fn cursor_hidden_codegen_and_motion_capability() {
+        use bern_target_api::Target as _;
+        assert!(
+            crate::Gpui::MACOS
+                .descriptor()
+                .motion
+                .contains(&"cursor_hidden")
+        );
+        assert!(super::COMMON.contains(&"cursor_hidden"));
+
+        let app = test_app();
+        let generator = Generator::new(&app, "macos");
+
+        let mut plain_text = test_element("Text");
+        plain_text
+            .props
+            .insert("content".into(), text_prop("Hello"));
+        let plain_code = generator.element(&plain_text, "c").unwrap();
+        assert!(!plain_code.contains("b::cursor_hidden("), "{plain_code}");
+
+        let mut hidden_text = plain_text;
+        hidden_text.props.insert(
+            "cursor_hidden".into(),
+            Prop::Expr {
+                expr: Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Literal {
+                        value: Value::Bool(true),
+                    },
+                },
+            },
+        );
+        let hidden_code = generator.element(&hidden_text, "c").unwrap();
+        assert!(
+            hidden_code.contains(
+                "b::cursor_hidden(c, rt::truthy(&bern_ffi::protocol::Value::Bool(true)),"
+            ),
+            "{hidden_code}"
+        );
+    }
+
+    #[test]
+    fn native_view_multifile_build_and_eject() {
+        let mut app = test_app();
+        let mut native_el = test_element("NativeView");
+        native_el.id = Some("canvas".into());
+        native_el.props.insert("label".into(), text_prop("Canvas"));
+        native_el.props.insert(
+            "gpui".into(),
+            Prop::NativeFile {
+                path: "src/native/canvas.gpui.rs".into(),
+            },
+        );
+        app.components.push(bern_ir::ComponentDef {
+            name: "Main".into(),
+            module: Vec::new(),
+            params: vec![],
+            body: bern_ir::Node::Element(native_el),
+            source: SourceLocation::default(),
+        });
+
+        // Single-file (no companions): keep existing eject layout and inline fallback.
+        app.native_files = vec![bern_ir::native::NativeFileDef {
+            path: "src/native/canvas.gpui.rs".into(),
+            backend: "gpui".into(),
+            source: "pub fn render() {}\n".into(),
+            companions: vec![],
+        }];
+        let gen_single = Generator::new(&app, "macos");
+        assert!(gen_single.native_view_fallback_files().is_empty());
+        let split_single = gen_single.generate_split(0, "descriptor");
+        let native_mod_single = &split_single
+            .iter()
+            .find(|(p, _)| p == "native/mod.rs")
+            .unwrap()
+            .1;
+        assert!(
+            native_mod_single.contains("#[path = \"main_canvas.rs\"]"),
+            "{native_mod_single}"
+        );
+        assert!(
+            split_single
+                .iter()
+                .any(|(p, _)| p == "native/main_canvas.rs")
+        );
+
+        // Multi-file (with companions): emit subdir + companions in both eject and diskless build.
+        app.native_files[0].companions = vec![bern_ir::native::NativeCompanionFile {
+            path: "src/native/canvas.gpui/tile.rs".into(),
+            rel_path: "canvas.gpui/tile.rs".into(),
+            source: "pub fn tile() {}\n".into(),
+        }];
+        let gen_multi = Generator::new(&app, "macos");
+        let ui_multi = gen_multi.generate(0, "descriptor");
+        assert!(
+            ui_multi.contains("#[path = \"native\"]\nmod native_main_canvas"),
+            "{ui_multi}"
+        );
+        assert!(
+            ui_multi.contains("#[path = \"main_canvas/canvas.gpui.rs\"]"),
+            "{ui_multi}"
+        );
+        let fallback_files = gen_multi.native_view_fallback_files();
+        assert!(
+            fallback_files
+                .iter()
+                .any(|(p, _)| p == "native/main_canvas/canvas.gpui.rs")
+        );
+        assert!(
+            fallback_files
+                .iter()
+                .any(|(p, _)| p == "native/main_canvas/canvas.gpui/tile.rs")
+        );
+
+        let split_multi = gen_multi.generate_split(0, "descriptor");
+        let native_mod_multi = &split_multi
+            .iter()
+            .find(|(p, _)| p == "native/mod.rs")
+            .unwrap()
+            .1;
+        assert!(
+            native_mod_multi.contains("#[path = \".\"]\npub(crate) mod native_main_canvas"),
+            "{native_mod_multi}"
+        );
+        assert!(
+            native_mod_multi.contains("#[path = \"main_canvas/canvas.gpui.rs\"]"),
+            "{native_mod_multi}"
+        );
+        assert!(
+            split_multi
+                .iter()
+                .any(|(p, _)| p == "native/main_canvas/canvas.gpui.rs")
+        );
+        assert!(
+            split_multi
+                .iter()
+                .any(|(p, _)| p == "native/main_canvas/canvas.gpui/tile.rs")
+        );
     }
 }

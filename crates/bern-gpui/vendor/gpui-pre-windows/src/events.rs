@@ -1320,7 +1320,10 @@ impl WindowsWindowInner {
             Some(HCURSOR(lparam.0 as _))
         });
 
-        if had_cursor != self.state.current_cursor.get().is_some() {
+        if had_cursor != self.state.current_cursor.get().is_some()
+            && self.state.cursor_visible.load(Ordering::Relaxed)
+            && !self.state.cursor_hidden_by_style.load(Ordering::Relaxed)
+        {
             unsafe { SetCursor(self.state.current_cursor.get()) };
         }
 
@@ -1343,7 +1346,9 @@ impl WindowsWindowInner {
         {
             return None;
         }
-        let cursor = if self.state.cursor_visible.load(Ordering::Relaxed) {
+        let cursor = if self.state.cursor_visible.load(Ordering::Relaxed)
+            && !self.state.cursor_hidden_by_style.load(Ordering::Relaxed)
+        {
             self.state.current_cursor.get()
         } else {
             None
@@ -1590,7 +1595,9 @@ impl WindowsWindowInner {
 
     /// Clear the hidden flag and restore the cursor immediately
     fn restore_cursor_after_hide(&self) {
-        if !self.state.cursor_visible.swap(true, Ordering::Relaxed) {
+        if !self.state.cursor_visible.swap(true, Ordering::Relaxed)
+            && !self.state.cursor_hidden_by_style.load(Ordering::Relaxed)
+        {
             unsafe {
                 SetCursor(self.state.current_cursor.get());
             }

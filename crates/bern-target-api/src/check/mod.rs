@@ -277,6 +277,11 @@ fn check_motion(descriptor: &TargetDescriptor, app: &Application) -> Vec<Diagnos
                 "target `{}` does not watch where the pointer rests: its windows go idle wherever it is",
                 descriptor.id
             )
+        } else if prop == "cursor_hidden" {
+            format!(
+                "target `{}` does not hide the pointer cursor: `cursor_hidden` keeps the system cursor visible",
+                descriptor.id
+            )
         } else if prop.starts_with("scroll_") {
             format!(
                 "target `{}` does not follow scrolling with `{prop}`: items keep their look",

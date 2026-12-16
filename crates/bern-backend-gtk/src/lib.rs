@@ -314,6 +314,7 @@ impl Target for GtkLinux {
                 "appear_delay",
                 "stagger",
                 "idle_area",
+                "cursor_hidden",
             ],
             window_chrome: true,
             text_marks: true,
@@ -416,18 +417,20 @@ impl Target for GtkLinux {
         let product = product_name(app);
         let executable = executable(app);
         let app_icons = app_icon_svgs(app, context)?;
+        let generator =
+            Generator::with_project_dir(app, &context.project_dir).with_app_icons(app_icons);
+        let ui_rs = generator.generate(
+            app.protocol.fingerprint(),
+            &bern_target_api::glue::descriptor_expr(context),
+        );
+        let native_fallbacks = generator.native_view_fallback_files();
         let mut files = vec![
             GeneratedFile::text("app/Cargo.toml", glue::cargo_toml(context, app)),
-            GeneratedFile::text("app/src/main.rs", glue::main_rs(context, app)),
             GeneratedFile::text(
-                "app/src/ui.rs",
-                Generator::with_project_dir(app, &context.project_dir)
-                    .with_app_icons(app_icons)
-                    .generate(
-                        app.protocol.fingerprint(),
-                        &bern_target_api::glue::descriptor_expr(context),
-                    ),
+                "app/src/main.rs",
+                glue::main_rs(context, app, context.prefer_gl_renderer),
             ),
+            GeneratedFile::text("app/src/ui.rs", ui_rs),
             GeneratedFile::text(
                 "tools/Cargo.toml",
                 bern_target_api::glue::tools_cargo_toml(context, app),
@@ -442,6 +445,12 @@ impl Target for GtkLinux {
                 ),
             ),
         ];
+        for (rel, content) in native_fallbacks {
+            files.push(GeneratedFile::text(
+                PathBuf::from("app/src").join(rel),
+                content,
+            ));
+        }
         // `StatusItem(image:)`: the SVG's shape at the sizes status areas
         // draw, in black on clear; the runtime gives it the bar's colour.
         if let Some(name) = icon::status_image(app) {
@@ -994,7 +1003,10 @@ impl Target for GtkLinux {
             )]);
         }
         let sanitized = sanitized_context(context, options);
-        let context = &sanitized.with_agent(context.agent);
+        let mut ejected_request = sanitized.with_agent(context.agent);
+        ejected_request.prefer_gl_renderer = context.prefer_gl_renderer;
+        ejected_request.progressive_tooltips = context.progressive_tooltips;
+        let context = &ejected_request;
         let generated = self.generate_with(app, context)?;
         let app = &bern_target_api::svg::prepare(app, &context.target);
         let product = product_name(app);
@@ -1006,6 +1018,7 @@ impl Target for GtkLinux {
                 || file.path == Path::new("app/Cargo.toml")
                 || file.path == Path::new("app/src/main.rs")
                 || file.path == Path::new("app/src/ui.rs")
+                || file.path.starts_with("app/src/native")
                 || file.path == Path::new("app/src/cli.rs")
                 || file.path == Path::new("app/Cargo.lock")
                 || file.path == Path::new("tools/Cargo.toml")
@@ -1046,7 +1059,7 @@ impl Target for GtkLinux {
         ));
         files.push(GeneratedFile::text(
             "src/main.rs",
-            glue::main_rs_for(context, app, 0, true),
+            glue::main_rs_for(context, app, 0, true, context.prefer_gl_renderer),
         ));
         if options.with_cli {
             files.push(GeneratedFile::text(
@@ -1195,6 +1208,275 @@ mod tests {
         assert!(
             streaming_code.contains("streaming: Some(b::get(|c| V::Bool(true)))"),
             "streaming Text should emit getter: {streaming_code}"
+        );
+    }
+
+    #[test]
+    fn cursor_hidden_codegen_and_motion_capability() {
+        assert!(GtkLinux.descriptor().motion.contains(&"cursor_hidden"));
+
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello/Bern.toml");
+        let config = bern_compiler::config::load(&manifest).unwrap();
+        let plain_app = bern_compiler::compile(&config).unwrap().app;
+
+        let plain_code = Generator::new(&plain_app).generate(0, "descriptor");
+        assert!(
+            !plain_code.contains("cursor_hidden:"),
+            "plain element should not emit cursor_hidden: {plain_code}"
+        );
+
+        let mut hidden_app = plain_app;
+        let Node::Element(ref mut text) = hidden_app.windows.windows[0].content else {
+            panic!("expected root Text element in hello example");
+        };
+        text.props.insert(
+            "cursor_hidden".into(),
+            bern_ir::Prop::Expr {
+                expr: bern_ir::Expr {
+                    ty: bern_protocol::Type::Bool,
+                    kind: bern_ir::ExprKind::Literal {
+                        value: bern_protocol::Value::Bool(true),
+                    },
+                },
+            },
+        );
+
+        let hidden_code = Generator::new(&hidden_app).generate(0, "descriptor");
+        assert!(
+            hidden_code.contains("cursor_hidden: Some(b::get(|c| V::Bool(true)))"),
+            "cursor_hidden should emit getter: {hidden_code}"
+        );
+    }
+
+    #[test]
+    fn prefer_gl_renderer_emits_pre_init_only_when_enabled() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello/Bern.toml");
+        let config = bern_compiler::config::load(&manifest).unwrap();
+        let app = bern_compiler::compile(&config).unwrap().app;
+        let target_cfg = bern_target_api::TargetConfig {
+            name: "gtk-linux".into(),
+            ui: Some("gtk".into()),
+            platform: "linux".into(),
+            channels: vec!["ipc".into()],
+            ..Default::default()
+        };
+        let build_ctx = BuildContext {
+            project_dir: config.dir.clone(),
+            workspace_dir: config.dir.join("../.."),
+            output_dir: config.dir.join("target/test-gtk"),
+            target: target_cfg,
+            protocol_package: "hello-protocol".into(),
+            protocol_path: config.dir.join("protocol"),
+            protocol_module: "hello_protocol::hello".into(),
+            engine_package: "hello-engine".into(),
+            engine_path: config.dir.join("engine"),
+            engine_type: "hello_engine::Engine".into(),
+            framework: bern_target_api::Framework::Path(config.dir.join("../../crates")),
+            modules: vec![],
+            release: false,
+        };
+        let req_off = build_ctx.with_agent(None);
+        let main_off = glue::main_rs(&req_off, &app, false);
+        assert!(
+            !main_off.contains("prefer_gl_renderer_before_init"),
+            "{main_off}"
+        );
+        assert!(
+            main_off.contains("fn main() -> bern_gtk::glib::ExitCode {\n    bern_gtk::run("),
+            "{main_off}"
+        );
+
+        let main_on = glue::main_rs(&req_off, &app, true);
+        assert!(
+            main_on.contains(
+                "fn main() -> bern_gtk::glib::ExitCode {\n    bern_gtk::prefer_gl_renderer_before_init();\n    bern_gtk::run("
+            ),
+            "{main_on}"
+        );
+
+        let eject_off = glue::main_rs_for(&req_off, &app, 0, true, false);
+        assert!(!eject_off.contains("prefer_gl_renderer_before_init"));
+        let eject_on = glue::main_rs_for(&req_off, &app, 0, true, true);
+        assert!(eject_on.contains(
+            "fn main() -> bern_gtk::glib::ExitCode {\n    bern_gtk::prefer_gl_renderer_before_init();\n    bern_gtk::run("
+        ));
+
+        // Verify `Target::generate_with` and `Target::eject_with` forward `prefer_gl_renderer`.
+        let gen_off = GtkLinux.generate_with(&app, &req_off).unwrap();
+        let gen_main_off = std::str::from_utf8(
+            &gen_off
+                .iter()
+                .find(|f| f.path == Path::new("app/src/main.rs"))
+                .unwrap()
+                .contents,
+        )
+        .unwrap();
+        assert!(!gen_main_off.contains("prefer_gl_renderer_before_init"));
+
+        let mut req_on = build_ctx.with_agent(None);
+        req_on.prefer_gl_renderer = true;
+        let gen_on = GtkLinux.generate_with(&app, &req_on).unwrap();
+        let gen_main_on = std::str::from_utf8(
+            &gen_on
+                .iter()
+                .find(|f| f.path == Path::new("app/src/main.rs"))
+                .unwrap()
+                .contents,
+        )
+        .unwrap();
+        assert!(gen_main_on.contains(
+            "fn main() -> bern_gtk::glib::ExitCode {\n    bern_gtk::prefer_gl_renderer_before_init();\n    bern_gtk::run("
+        ));
+
+        let eject_opts = bern_target_api::EjectOptions {
+            engine: bern_target_api::eject::EjectEngine::Source,
+            with_cli: false,
+            release: false,
+            staging_dir: config.dir.join("target/test-gtk-eject"),
+        };
+        let ejected_off = GtkLinux.eject_with(&app, &req_off, &eject_opts).unwrap();
+        let ejected_main_off = std::str::from_utf8(
+            &ejected_off
+                .files
+                .iter()
+                .find(|f| f.path == Path::new("src/main.rs"))
+                .unwrap()
+                .contents,
+        )
+        .unwrap();
+        assert!(!ejected_main_off.contains("prefer_gl_renderer_before_init"));
+
+        let ejected_on = GtkLinux.eject_with(&app, &req_on, &eject_opts).unwrap();
+        let ejected_main_on = std::str::from_utf8(
+            &ejected_on
+                .files
+                .iter()
+                .find(|f| f.path == Path::new("src/main.rs"))
+                .unwrap()
+                .contents,
+        )
+        .unwrap();
+        assert!(ejected_main_on.contains(
+            "fn main() -> bern_gtk::glib::ExitCode {\n    bern_gtk::prefer_gl_renderer_before_init();\n    bern_gtk::run("
+        ));
+    }
+
+    #[test]
+    fn native_view_multifile_build_and_eject() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello/Bern.toml");
+        let config = bern_compiler::config::load(&manifest).unwrap();
+        let mut app = bern_compiler::compile(&config).unwrap().app;
+
+        let native_el = bern_ir::Element {
+            kind: "NativeView".into(),
+            path: "0".into(),
+            id: Some("canvas".into()),
+            props: [
+                (
+                    "label".into(),
+                    bern_ir::Prop::Text {
+                        text: bern_ir::Text::Dynamic {
+                            expr: bern_ir::Expr {
+                                ty: bern_protocol::Type::Text,
+                                kind: bern_ir::ExprKind::Literal {
+                                    value: bern_protocol::Value::Text("Canvas".into()),
+                                },
+                            },
+                        },
+                    },
+                ),
+                (
+                    "gtk".into(),
+                    bern_ir::Prop::NativeFile {
+                        path: "src/native/canvas.gtk.rs".into(),
+                    },
+                ),
+            ]
+            .into(),
+            action: None,
+            template: None,
+            children: vec![],
+            source: Default::default(),
+            skeleton: None,
+        };
+        app.windows.windows[0].content = Node::Element(native_el);
+
+        // Single-file (no companions): keep existing eject layout and inline fallback.
+        app.native_files = vec![bern_ir::native::NativeFileDef {
+            path: "src/native/canvas.gtk.rs".into(),
+            backend: "gtk".into(),
+            source: "pub fn build() {}\n".into(),
+            companions: vec![],
+        }];
+        let gen_single = Generator::new(&app);
+        assert!(gen_single.native_view_fallback_files().is_empty());
+        let split_single = gen_single.generate_split(0, "descriptor");
+        let native_mod_single = &split_single
+            .iter()
+            .find(|(p, _)| p == "native/mod.rs")
+            .unwrap()
+            .1;
+        assert!(
+            native_mod_single.contains("#[path = \"main_canvas.rs\"]"),
+            "{native_mod_single}"
+        );
+        assert!(
+            split_single
+                .iter()
+                .any(|(p, _)| p == "native/main_canvas.rs")
+        );
+
+        // Multi-file (with companions): emit subdir + companions in both eject and diskless build.
+        app.native_files[0].companions = vec![bern_ir::native::NativeCompanionFile {
+            path: "src/native/canvas.gtk/mip.rs".into(),
+            rel_path: "canvas.gtk/mip.rs".into(),
+            source: "pub fn helper() {}\n".into(),
+        }];
+        let gen_multi = Generator::new(&app);
+        let ui_multi = gen_multi.generate(0, "descriptor");
+        assert!(
+            ui_multi.contains("#[path = \"native\"]\nmod native_main_canvas"),
+            "{ui_multi}"
+        );
+        assert!(
+            ui_multi.contains("#[path = \"main_canvas/canvas.gtk.rs\"]"),
+            "{ui_multi}"
+        );
+        let fallback_files = gen_multi.native_view_fallback_files();
+        assert!(
+            fallback_files
+                .iter()
+                .any(|(p, _)| p == "native/main_canvas/canvas.gtk.rs")
+        );
+        assert!(
+            fallback_files
+                .iter()
+                .any(|(p, _)| p == "native/main_canvas/canvas.gtk/mip.rs")
+        );
+
+        let split_multi = gen_multi.generate_split(0, "descriptor");
+        let native_mod_multi = &split_multi
+            .iter()
+            .find(|(p, _)| p == "native/mod.rs")
+            .unwrap()
+            .1;
+        assert!(
+            native_mod_multi.contains("#[path = \".\"]\npub(crate) mod native_main_canvas"),
+            "{native_mod_multi}"
+        );
+        assert!(
+            native_mod_multi.contains("#[path = \"main_canvas/canvas.gtk.rs\"]"),
+            "{native_mod_multi}"
+        );
+        assert!(
+            split_multi
+                .iter()
+                .any(|(p, _)| p == "native/main_canvas/canvas.gtk.rs")
+        );
+        assert!(
+            split_multi
+                .iter()
+                .any(|(p, _)| p == "native/main_canvas/canvas.gtk/mip.rs")
         );
     }
 }

@@ -2383,3 +2383,196 @@ fn text_streaming_generates_streaming_prop_without_affecting_plain_text() {
     assert!(css.contains("@keyframes bern-stream-fade"));
     assert!(css.contains(".bern-stream-chunk"));
 }
+
+#[test]
+fn cursor_hidden_decorates_element_and_declares_capability() {
+    use bern_target_api::Target;
+    assert!(
+        crate::WebBrowser
+            .descriptor()
+            .motion
+            .contains(&"cursor_hidden")
+    );
+
+    let app = app();
+    let text_lit = |value: &str| dynamic_text(literal_expr(Value::Text(value.into()), Type::Text));
+
+    let mut plain = element("Text");
+    plain.props.insert("content".into(), text_lit("Visible"));
+
+    let mut hidden = element("Text");
+    hidden.props.insert("content".into(), text_lit("Hidden"));
+    hidden.props.insert(
+        "cursor_hidden".into(),
+        Prop::Expr {
+            expr: literal_expr(Value::Bool(true), Type::Bool),
+        },
+    );
+
+    let mut out = Out::default();
+    Generator::new(&app).nodes(&mut out, &[Node::Element(plain), Node::Element(hidden)]);
+    let code = out.finish();
+
+    assert!(
+        code.contains("F.Decorate(p, ctx, { cursorHidden: () => (true) }, (p, ctx) => {"),
+        "cursor_hidden must emit Decorate cursorHidden prop:\n{code}"
+    );
+    assert_eq!(
+        code.matches("cursorHidden").count(),
+        1,
+        "element without cursor_hidden must not emit cursorHidden:\n{code}"
+    );
+
+    let features_js = include_str!("../../templates/features.js");
+    assert!(features_js.contains("bern-cursor-hidden"));
+    let features_css = include_str!("../../templates/features.css");
+    assert!(
+        features_css.contains(
+            ".bern-cursor-hidden,\n.bern-cursor-hidden * {\n  cursor: none !important;\n}"
+        )
+    );
+}
+
+#[test]
+fn native_view_emits_single_and_multi_file_modules_and_imports() {
+    use bern_ir::ComponentDef;
+    use bern_ir::native::{NativeCompanionFile, NativeFileDef};
+    use std::path::Path;
+
+    let mut app = app();
+    let label = |text: &str| dynamic_text(literal_expr(Value::Text(text.into()), Type::Text));
+
+    let mut single_view = element("NativeView");
+    single_view.id = Some("single".into());
+    single_view.props.insert("label".into(), label("Single"));
+    single_view.props.insert(
+        "web".into(),
+        Prop::NativeFile {
+            path: "ui/src/single.web.js".into(),
+        },
+    );
+
+    let mut subdir_view = element("NativeView");
+    subdir_view.id = Some("surface".into());
+    subdir_view.props.insert("label".into(), label("Surface"));
+    subdir_view.props.insert(
+        "web".into(),
+        Prop::NativeFile {
+            path: "ui/src/surface.web.js".into(),
+        },
+    );
+
+    let mut dir_view = element("NativeView");
+    dir_view.id = Some("canvas".into());
+    dir_view.props.insert("label".into(), label("Canvas"));
+    dir_view.props.insert(
+        "web".into(),
+        Prop::NativeFile {
+            path: "ui/src/canvas/mod.web.js".into(),
+        },
+    );
+
+    let mut col = element("Column");
+    col.children = vec![
+        Node::Element(single_view),
+        Node::Element(subdir_view),
+        Node::Element(dir_view),
+    ];
+    app.components.push(ComponentDef {
+        name: "Home".into(),
+        module: vec![],
+        params: vec![],
+        body: Node::Element(col),
+        source: SourceLocation::default(),
+    });
+    app.native_files = vec![
+        NativeFileDef {
+            path: "ui/src/single.web.js".into(),
+            backend: "web".into(),
+            source: "export function mount() { return document.createElement('div'); }".into(),
+            companions: vec![],
+        },
+        NativeFileDef {
+            path: "ui/src/surface.web.js".into(),
+            backend: "web".into(),
+            source: "import { x } from './surface.web/helper.js'; export function mount() { return x(); }".into(),
+            companions: vec![NativeCompanionFile {
+                path: "ui/src/surface.web/helper.js".into(),
+                rel_path: "surface.web/helper.js".into(),
+                source: "export const x = () => document.createElement('canvas');".into(),
+            }],
+        },
+        NativeFileDef {
+            path: "ui/src/canvas/mod.web.js".into(),
+            backend: "web".into(),
+            source: "import { draw } from './helper.js'; export function mount() { return draw(); }".into(),
+            companions: vec![
+                NativeCompanionFile {
+                    path: "ui/src/canvas/helper.js".into(),
+                    rel_path: "helper.js".into(),
+                    source: "export const draw = () => document.createElement('canvas');".into(),
+                },
+                NativeCompanionFile {
+                    path: "ui/src/canvas/theme.css".into(),
+                    rel_path: "theme.css".into(),
+                    source: ".canvas { width: 100%; }".into(),
+                },
+            ],
+        },
+    ];
+
+    let files = super::native::web_native_files(&app, Path::new("/nonexistent"));
+    let paths: Vec<String> = files
+        .iter()
+        .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            "native/home_single.js",
+            "native/home_surface/surface.web.js",
+            "native/home_surface/surface.web/helper.js",
+            "native/home_canvas/mod.web.js",
+            "native/home_canvas/helper.js",
+            "native/home_canvas/theme.css",
+        ]
+    );
+
+    let strings = crate::strings::tables(&app);
+    let single_js = Generator::new(&app).generate(1, &strings, "app.wasm", "app", "42");
+    assert!(
+        single_js.contains("import * as N_home_single from \"./native/home_single.js?v=42\";"),
+        "single-file import must stay unchanged:\n{single_js}"
+    );
+    assert!(
+        single_js.contains(
+            "import * as N_home_surface from \"./native/home_surface/surface.web.js?v=42\";"
+        ),
+        "Rule A multi-file import must point to subdir entry:\n{single_js}"
+    );
+    assert!(
+        single_js
+            .contains("import * as N_home_canvas from \"./native/home_canvas/mod.web.js?v=42\";"),
+        "Rule B multi-file import must point to subdir entry:\n{single_js}"
+    );
+
+    let split = Generator::new(&app).generate_split(0, &strings, "app.wasm", "app");
+    let home_view = split
+        .iter()
+        .find(|(path, _)| path == "src/views/Home.js")
+        .map(|(_, content)| content.as_str())
+        .expect("src/views/Home.js");
+    assert!(
+        home_view.contains("import * as N_home_single from \"../native/home_single.js\";"),
+        "ejected single-file import must stay unchanged:\n{home_view}"
+    );
+    assert!(
+        home_view
+            .contains("import * as N_home_surface from \"../native/home_surface/surface.web.js\";"),
+        "ejected Rule A import must point to subdir entry:\n{home_view}"
+    );
+    assert!(
+        home_view.contains("import * as N_home_canvas from \"../native/home_canvas/mod.web.js\";"),
+        "ejected Rule B import must point to subdir entry:\n{home_view}"
+    );
+}

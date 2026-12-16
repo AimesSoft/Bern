@@ -697,6 +697,8 @@ fn open_urls(urls: Vec<String>, cx: &mut App) {
 }
 
 pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
+    #[cfg(target_os = "macos")]
+    gpui::set_cursor_hidden_hook(crate::native::set_cursor_hidden);
     let shared = install(def);
     let (sender, mut events) = unbounded();
     let _ = EVENTS.set(Mutex::new(sender));

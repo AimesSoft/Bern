@@ -232,6 +232,7 @@ pub struct X11ClientState {
     pub(crate) cursor_cache: FxHashMap<CursorStyle, Option<xproto::Cursor>>,
     pub(crate) invisible_cursor_cache: Option<xproto::Cursor>,
     pub(crate) cursor_hidden_window: Option<xproto::Window>,
+    pub(crate) cursor_hidden_by_style: Option<xproto::Window>,
 
     pointer_device_states: BTreeMap<xinput::DeviceId, PointerDeviceState>,
 
@@ -279,6 +280,9 @@ impl X11ClientStatePtr {
         }
         if state.cursor_hidden_window == Some(x_window) {
             state.cursor_hidden_window = None;
+        }
+        if state.cursor_hidden_by_style == Some(x_window) {
+            state.cursor_hidden_by_style = None;
         }
         state.cursor_styles.remove(&x_window);
     }
@@ -561,6 +565,7 @@ impl X11Connection {
                 cursor_styles: FxHashMap::default(),
                 cursor_cache: FxHashMap::default(),
                 cursor_hidden_window: None,
+                cursor_hidden_by_style: None,
                 invisible_cursor_cache: None,
 
                 pointer_device_states,
@@ -1909,7 +1914,9 @@ impl X11Client {
         state.cursor_styles.insert(focused_window, style);
 
         // Don't clobber the invisible cursor; restore reads back from `cursor_styles`.
-        if state.cursor_hidden_window == Some(focused_window) {
+        if state.cursor_hidden_window == Some(focused_window)
+            || state.cursor_hidden_by_style == Some(focused_window)
+        {
             return;
         }
 
@@ -1931,12 +1938,68 @@ impl X11Client {
         state.xcb_connection.flush().log_err();
     }
 
+    pub(crate) fn set_cursor_hidden(&self, hidden: bool) {
+        let mut state = self.0.borrow_mut();
+        if hidden {
+            let Some(focused_window) = state.mouse_focused_window else {
+                return;
+            };
+            if state.cursor_hidden_by_style == Some(focused_window) {
+                return;
+            }
+            let Some(invisible_cursor) = state.get_or_create_invisible_cursor() else {
+                return;
+            };
+            check_reply(
+                || "Failed to hide cursor",
+                state.xcb_connection.change_window_attributes(
+                    focused_window,
+                    &ChangeWindowAttributesAux {
+                        cursor: Some(invisible_cursor),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .log_err();
+            state.xcb_connection.flush().log_err();
+            state.cursor_hidden_by_style = Some(focused_window);
+        } else {
+            let Some(hidden_window) = state.cursor_hidden_by_style.take() else {
+                return;
+            };
+            if state.cursor_hidden_window == Some(hidden_window) {
+                return;
+            }
+            let style = state
+                .cursor_styles
+                .get(&hidden_window)
+                .copied()
+                .unwrap_or(CursorStyle::Arrow);
+            let Some(cursor) = state.get_cursor_icon(style) else {
+                return;
+            };
+            check_reply(
+                || "Failed to restore cursor style after hide",
+                state.xcb_connection.change_window_attributes(
+                    hidden_window,
+                    &ChangeWindowAttributesAux {
+                        cursor: Some(cursor),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .log_err();
+            state.xcb_connection.flush().log_err();
+        }
+    }
+
     pub(crate) fn hide_cursor_until_mouse_moves(&self) {
         self.0.borrow_mut().hide_cursor_until_mouse_moves();
     }
 
     pub(crate) fn is_cursor_visible(&self) -> bool {
-        self.0.borrow().cursor_hidden_window.is_none()
+        let state = self.0.borrow();
+        state.cursor_hidden_window.is_none() && state.cursor_hidden_by_style.is_none()
     }
 
     pub(crate) fn open_uri(&self, uri: &str) {
@@ -2324,6 +2387,9 @@ impl X11ClientState {
         let Some(hidden_window) = self.cursor_hidden_window.take() else {
             return;
         };
+        if self.cursor_hidden_by_style == Some(hidden_window) {
+            return;
+        }
         let style = self
             .cursor_styles
             .get(&hidden_window)

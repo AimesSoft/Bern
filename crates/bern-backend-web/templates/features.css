@@ -388,6 +388,11 @@
   cursor: none !important;
 }
 
+.bern-cursor-hidden,
+.bern-cursor-hidden * {
+  cursor: none !important;
+}
+
 /* MARK: - Buttons with content and toggle buttons */
 
 .bern-content-button {

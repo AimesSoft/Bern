@@ -129,6 +129,7 @@ pub(crate) const MOTION: &[&str] = &[
     "blur",
     "stagger",
     "idle_area",
+    "cursor_hidden",
 ];
 
 /// IR features SwiftUI builds, on macOS and iOS.
@@ -286,25 +287,57 @@ pub fn product_name(app: &Application) -> String {
     names::pascal(&app.app.id)
 }
 
-/// Co-located `.swift` files for `NativeView` elements. Real files under
-/// `context.project_dir` are compiled directly in place so diagnostics and
-/// debug info point straight back to the source tree; in-memory builds without
-/// a disk checkout fall back to generated files under `Sources/`.
-pub(crate) fn native_swift_generated(
-    app: &Application,
-    context: &BuildContext,
-) -> Vec<GeneratedFile> {
-    let mut files = Vec::new();
+/// All Swift files belonging to `NativeView` elements (each entry plus its
+/// `.swift` companions), returning `(generated_filename, ir_path, source)`
+/// deduplicated by normalized IR path in deterministic order.
+pub(crate) fn native_swift_sources(app: &Application) -> Vec<(String, &str, &str)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
     for (idx, file) in app
         .native_files
         .iter()
         .filter(|f| f.backend == "swiftui")
         .enumerate()
     {
-        if !context.project_dir.join(&file.path).exists() {
+        if seen.insert(file.path.as_str()) {
+            out.push((
+                format!("BernNative_{idx}.swift"),
+                file.path.as_str(),
+                file.source.as_str(),
+            ));
+        }
+        for (cidx, comp) in file
+            .companions
+            .iter()
+            .filter(|c| c.rel_path.to_ascii_lowercase().ends_with(".swift"))
+            .enumerate()
+        {
+            if seen.insert(comp.path.as_str()) {
+                out.push((
+                    format!("BernNative_{idx}_{cidx}.swift"),
+                    comp.path.as_str(),
+                    comp.source.as_str(),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Co-located `.swift` files for `NativeView` elements (including companions).
+/// Real files under `context.project_dir` are compiled directly in place so
+/// diagnostics and debug info point straight back to the source tree; in-memory
+/// builds without a disk checkout fall back to generated files under `Sources/`.
+pub(crate) fn native_swift_generated(
+    app: &Application,
+    context: &BuildContext,
+) -> Vec<GeneratedFile> {
+    let mut files = Vec::new();
+    for (name, path, source) in native_swift_sources(app) {
+        if !context.project_dir.join(path).exists() {
             files.push(GeneratedFile::text(
-                format!("Sources/BernNative_{idx}.swift"),
-                file.source.clone(),
+                format!("Sources/{name}"),
+                source.to_string(),
             ));
         }
     }
@@ -312,21 +345,20 @@ pub(crate) fn native_swift_generated(
 }
 
 pub(crate) fn native_swift_paths(app: &Application, context: &BuildContext) -> Vec<PathBuf> {
-    app.native_files
-        .iter()
-        .filter(|f| f.backend == "swiftui")
-        .enumerate()
-        .map(|(idx, file)| {
-            let real = context.project_dir.join(&file.path);
-            if real.exists() {
-                real
-            } else {
-                context
-                    .output_dir
-                    .join(format!("Sources/BernNative_{idx}.swift"))
-            }
-        })
-        .collect()
+    let mut seen = std::collections::BTreeSet::new();
+    let mut paths = Vec::new();
+    for (name, path, _) in native_swift_sources(app) {
+        let real = context.project_dir.join(path);
+        let resolved = if real.exists() {
+            real
+        } else {
+            context.output_dir.join(format!("Sources/{name}"))
+        };
+        if seen.insert(resolved.clone()) {
+            paths.push(resolved);
+        }
+    }
+    paths
 }
 
 /// The agent skill in the macOS bundle, `Contents/Resources/skills/<cli>`,

@@ -37,6 +37,18 @@ pub fn backend_extensions(backend: &str) -> &'static [&'static str] {
     }
 }
 
+/// File extensions recognized for companion source files of each native UI backend.
+pub fn backend_companion_extensions(backend: &str) -> &'static [&'static str] {
+    match backend {
+        "swiftui" => &[".swift"],
+        "winui3" => &[".cpp", ".inl", ".h", ".hpp"],
+        "compose" => &[".kt"],
+        "gtk" | "gpui" => &[".rs"],
+        "web" => &[".js", ".mjs", ".css"],
+        _ => &[],
+    }
+}
+
 /// Supported types for `NativeValue(value:)` bindings: scalars, optional
 /// numbers and texts, and lists of scalars (see [`is_native_list_type`]).
 pub fn is_native_scalar_type(ty: &Type) -> bool {
@@ -62,6 +74,19 @@ pub fn is_native_draft_type(ty: &Type) -> bool {
     }
 }
 
+/// A companion source file belonging to a multi-file `NativeView`
+/// implementation, discovered alongside its entry file at compile time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeCompanionFile {
+    /// Project-relative normalized path (e.g. `src/native/canvas.gtk/mip.rs`).
+    pub path: String,
+    /// Path relative to the directory containing the entry native file
+    /// (e.g. `canvas.gtk/mip.rs` or `mip.rs`).
+    pub rel_path: String,
+    /// Raw UTF-8 source text.
+    pub source: String,
+}
+
 /// A co-located native UI implementation file referenced by a `NativeView`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeFileDef {
@@ -75,6 +100,10 @@ pub struct NativeFileDef {
     /// it exists on disk, falling back to `source` for generated/in-memory
     /// builds and targets that rewrite or copy files.
     pub source: String,
+    /// Companion source files belonging to this native view implementation,
+    /// sorted by [`NativeCompanionFile::rel_path`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<NativeCompanionFile>,
 }
 
 /// A read-only data binding declared via `NativeValue(name:, value:)`.

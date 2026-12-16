@@ -308,6 +308,9 @@ impl Generator<'_> {
         if let Some(seconds) = element.number("idle_area") {
             out.line(format!(".bernIdleArea({})", double(seconds)));
         }
+        if let Some(hidden) = element.expr("cursor_hidden") {
+            out.line(format!(".bernCursorHidden({})", self.expr(hidden)));
+        }
         if element.kind != "ForEach" && element.kind != "List" && reveals(&element.children) {
             out.line(".bernHoverScope()");
         }

@@ -3925,6 +3925,21 @@ fn any_element_may_be_an_idle_area() {
 }
 
 #[test]
+fn any_element_may_hide_its_cursor() {
+    let label = r#"label: tr! { "en" => "Surface", "ja" => "サーフェス" }"#;
+    let body = format!(
+        "Stack(cursor_hidden: draft.on) {{ Button(id: frame, {label}, cursor_hidden: true) {{ Spacer }} => app.add(1) }}"
+    );
+    if let Err(errors) = compile_ui(&wrap(&body)) {
+        panic!("{body}: {errors:?}");
+    }
+    assert!(
+        errors("Stack(cursor_hidden: 1) { Spacer }").contains("bool"),
+        "non-bool cursor_hidden should fail typecheck"
+    );
+}
+
+#[test]
 fn a_button_shows_a_video_without_controls() {
     let label = r#"label: tr! { "en" => "Pause", "ja" => "一時停止" }"#;
     let body = format!(

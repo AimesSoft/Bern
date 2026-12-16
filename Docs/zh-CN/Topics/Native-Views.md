@@ -6,7 +6,7 @@
 
 与运行时桥接逃生舱不同，`NativeView` 将所有业务语义、多语言文案、CLI 功能入口与回退行为收口在 Rust 声明处：
 
-- **紧邻文件放置**：各后端文件路径（`swiftui`、`winui3`、`compose`、`gtk`、`gpui`、`web`）相对声明所在的 `.rs` 文件解析，其中 `gpui` 同时服务于 `ui = "gpui"` 与 `ui = "gpui-md3e"`。目录扫描（`sources = "pkg/src"`）会自动忽略 `*.gtk.rs`、`*.gpui.rs` 和 `*.native.rs`。
+- **紧邻文件放置**：各后端文件路径（`swiftui`、`winui3`、`compose`、`gtk`、`gpui`、`web`）相对声明所在的 `.rs` 文件解析，其中 `gpui` 同时服务于 `ui = "gpui"` 与 `ui = "gpui-md3e"`。目录扫描（`sources = "pkg/src"`）会自动忽略 `*.gtk.rs`、`*.gpui.rs`、`*.native.rs`、配套子目录（`*.gtk/`、`*.gpui/`、`*.native/`），以及包含 `mod`/`entry`/`index` `.gtk.rs` 或 `.gpui.rs` 的专属目录。
 - **不暴露运行时内部**：各后端为每个视图生成窄且强类型的 `Props`、`Actions` 和 `Theme` 结构体，不将 `BernRuntime` 内部实现暴露给原生代码。
 - **强制规范化 CLI 入口**：每个 `NativeView` 必须至少声明一个 `NativeAction`、`NativeNumber`、`NativeBool` 或 `NativeInput` 子节点。六个后端都会自动以 `<component>.<view>.<entry>` 将它们注册到控件表，`ui inspect`、`ui activate`、`ui set-number`、`ui set-bool`、`ui edit` 与 `ui submit` 无需穿透原生视图树即可直接工作。
 - **默认左右铺满**：未显式传入 `width:` 属性时，`NativeView` 在全部六个后端默认占满容器可用宽度，确保原生面板在 `Column` 布局中对齐整齐；需要固定宽度时传入 `width:` 即可。
@@ -75,6 +75,34 @@ NativeView(
 | `f64` | `Double` | `double` | `Double` | `f64` | `number` |
 | `String` | `String` | `winrt::hstring` | `String` | `String` | `string` |
 | `Option<f64>` | `Double?` | `std::optional<double>` | `Double?` | `Option<f64>` | `number \| null` |
+
+## 多文件原生视图
+
+当原生实现拆分为多个文件时，Bern 支持相对 `NativeView` 入口文件的两种自动发现约定：
+
+1. **同级 `<stem>/` 配套子目录**：在入口文件同级放置与入口主干名相同的目录（例如 `canvas.gtk.rs` 旁的 `canvas.gtk/`，或 `canvas.web.js` 旁的 `canvas.web/`）。编译器会递归收集该目录内所有匹配当前后端后缀的辅助文件。
+2. **专属目录（`mod.<backend>.<ext>`、`index.<backend>.<ext>` 或 `entry.<backend>.<ext>`）**：将入口文件放入独立目录（例如 `canvas/mod.gtk.rs`、`canvas/index.web.js` 或 `canvas/entry.swiftui.swift`）。编译器会递归收集该目录树内所有匹配当前后端后缀的辅助文件，自动跳过隐藏文件、其他已声明的入口文件，以及带有其他后端标记的文件或子目录。
+
+```text
+ui/src/
+├── panel.rs
+├── surface.web.js            # 约定 1：同级 <stem>/ 配套子目录
+├── surface.web/
+│   └── helper.js
+└── canvas/                   # 约定 2：专属目录
+    ├── mod.gtk.rs
+    └── renderer.rs
+```
+
+所有辅助文件都必须位于工程根目录内，并同样接受多语言硬编码文本静态检查。
+
+| 后端 | 允许的辅助文件后缀 | 构建与 `eject` 行为 |
+| --- | --- | --- |
+| SwiftUI | `.swift` | 随入口文件一并编译；`eject` 将入口与所有辅助文件复制到弹出工程的 Swift 源码目录，不残留外部路径 |
+| WinUI 3 / Islands | `.cpp`、`.inl`、`.h`、`.hpp` | 可在入口中按相对路径 `#include`；`eject` 将入口与所有辅助文件一并复制到弹出目录，不残留外部路径 |
+| Compose | `.kt` | 每个辅助文件剥离原 `package` 行并重写为 `package <pkg>.native_<sym>`，输出到 `<pkg>/native_<sym>/<rel_path>`，同时纳入 Gradle `Mirror` 白名单与 `eject` |
+| GTK 4 / GPUI | `.rs` | 入口可直接按相对模块结构引用辅助文件；`eject` 按相对目录结构复制入口与所有辅助文件，不残留外部路径 |
+| Web | `.js`、`.mjs`、`.css` | 单文件视图保持 `native/<sym>.js`；多文件视图输出为 `native/<sym>/<entry_filename>` 并将辅助文件输出到 `native/<sym>/<rel_path>`（`eject` 加 `src/` 前缀），使 `./helper.js` 或 `./<stem>/helper.js` 相对 ESM 导入在浏览器原生生效 |
 
 ## 各平台编写要点
 

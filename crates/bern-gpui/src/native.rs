@@ -166,6 +166,12 @@ pub(crate) fn hide_pointer() {
     }
 }
 
+/// Persistently hide or restore the pointer cursor on macOS (`cursor_hidden`).
+#[cfg(target_os = "macos")]
+pub(crate) fn set_cursor_hidden(hidden: bool) {
+    mac::set_cursor_hidden(hidden);
+}
+
 /// Read plain text from the system clipboard (`paste:` on controls).
 pub(crate) fn clipboard_text(cx: &mut gpui::App) -> Option<String> {
     cx.read_from_clipboard()
@@ -779,6 +785,22 @@ mod mac {
 
     pub(super) fn hide_pointer() {
         NSCursor::setHiddenUntilMouseMoves(true);
+    }
+
+    pub(super) fn set_cursor_hidden(hidden: bool) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static HIDDEN: AtomicBool = AtomicBool::new(false);
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        if HIDDEN.swap(hidden, Ordering::Relaxed) == hidden {
+            return;
+        }
+        if hidden {
+            NSCursor::hide();
+        } else {
+            NSCursor::unhide();
+        }
     }
 
     pub(super) fn reduce_motion() -> bool {

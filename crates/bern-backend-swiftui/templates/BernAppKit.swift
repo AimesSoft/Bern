@@ -4272,6 +4272,75 @@ struct BernIdleArea: ViewModifier {
 
 extension View {
     func bernIdleArea(_ seconds: Double) -> some View { modifier(BernIdleArea(seconds: seconds)) }
+    func bernCursorHidden(_ hidden: Bool) -> some View { modifier(BernCursorHidden(hidden: hidden)) }
+}
+
+/// Cached local transparent `NSCursor` for views that hide the OS pointer over
+/// their own bounds without touching the global `NSCursor.hide()` counter.
+@MainActor
+enum BernCursor {
+    static let hidden: NSCursor = {
+        let image = NSImage(size: NSSize(width: 1, height: 1))
+        if let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 1,
+            pixelsHigh: 1,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 4,
+            bitsPerPixel: 32
+        ) {
+            if let data = rep.bitmapData {
+                data[0] = 0
+                data[1] = 0
+                data[2] = 0
+                data[3] = 0
+            }
+            image.addRepresentation(rep)
+        }
+        return NSCursor(image: image, hotSpot: .zero)
+    }()
+}
+
+/// `cursor_hidden`: hides the pointer cursor only while over this view.
+private struct BernCursorHidden: ViewModifier {
+    let hidden: Bool
+    @State private var hovering = false
+    @State private var pushed = false
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.pointerVisibility(hidden ? .hidden : .automatic)
+        } else {
+            content
+                .onHover { inside in
+                    hovering = inside
+                    sync()
+                }
+                .onChange(of: hidden) { _, _ in
+                    sync()
+                }
+                .onDisappear {
+                    hovering = false
+                    sync()
+                }
+        }
+    }
+
+    @MainActor
+    private func sync() {
+        let want = hidden && hovering
+        if want && !pushed {
+            BernCursor.hidden.push()
+            pushed = true
+        } else if !want && pushed {
+            NSCursor.pop()
+            pushed = false
+        }
+    }
 }
 
 // MARK: - Open panel

@@ -144,6 +144,9 @@ impl Generator<'_> {
         if let Some(seconds) = element.number("idle_area") {
             entries.push(format!("idle_area: Some({})", float(seconds)));
         }
+        if let Some(hidden) = element.expr("cursor_hidden") {
+            entries.push(format!("cursor_hidden: Some({})", self.getter(hidden)));
+        }
         if let Some(scale) = element.number("scroll_scale") {
             entries.push(format!("scroll_scale: Some({})", float(scale)));
         }

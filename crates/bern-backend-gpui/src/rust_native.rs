@@ -15,6 +15,23 @@ use bern_ir::native::{
 };
 use bern_ir::{Action, Element, Expr, SourceLocation};
 use bern_protocol::Type;
+use std::path::Path;
+
+fn native_entry_filename(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("impl.rs")
+}
+
+fn normalize_companion_rel(rel_path: &str) -> String {
+    let normalized = rel_path.replace('\\', "/");
+    normalized
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string()
+}
 
 fn rust_type(ty: &Type) -> &'static str {
     match ty {
@@ -115,27 +132,89 @@ impl Generator<'_> {
             let Some(path) = view.info.file_for_ui(self.ui) else {
                 continue;
             };
+            let def = find_native_source(self.app, path);
             let source = self
                 .project_dir
                 .map(|dir| dir.join(path))
                 .filter(|p| p.exists())
                 .and_then(|p| std::fs::read_to_string(p).ok())
-                .or_else(|| find_native_source(self.app, path).map(|def| def.source.clone()))
+                .or_else(|| def.map(|def| def.source.clone()))
                 .unwrap_or_default();
-            extra.push((format!("native/{}.rs", view.symbol), source));
+            let companions = def.map(|d| d.companions.as_slice()).unwrap_or(&[]);
+            let impl_path = if companions.is_empty() {
+                extra.push((format!("native/{}.rs", view.symbol), source));
+                format!("{}.rs", view.symbol)
+            } else {
+                let entry_name = native_entry_filename(path);
+                extra.push((format!("native/{}/{entry_name}", view.symbol), source));
+                for companion in companions {
+                    let comp_source = self
+                        .project_dir
+                        .map(|dir| dir.join(&companion.path))
+                        .filter(|p| p.exists())
+                        .and_then(|p| std::fs::read_to_string(p).ok())
+                        .unwrap_or_else(|| companion.source.clone());
+                    let rel = normalize_companion_rel(&companion.rel_path);
+                    extra.push((format!("native/{}/{rel}", view.symbol), comp_source));
+                }
+                format!("{}/{entry_name}", view.symbol)
+            };
+            out.push_str("#[path = \".\"]\n");
             out.push_str(&format!("pub(crate) mod native_{} {{\n", view.symbol));
             out.push_str("    use bern_gpui::gpui;\n");
             out.push_str("    use std::rc::Rc;\n");
             self.emit_native_types(&mut out, &view.info);
-            out.push_str(&format!(
-                "    #[path = {}]\n",
-                string(&format!("{}.rs", view.symbol))
-            ));
+            out.push_str(&format!("    #[path = {}]\n", string(&impl_path)));
             out.push_str("    mod impl_;\n");
             out.push_str("    pub use impl_::render;\n");
             out.push_str("}\n\n");
         }
         (out, extra)
+    }
+
+    /// Extra files under `app/src/` needed for diskless/in-memory multi-file
+    /// GPUI `NativeView` definitions whose entry file does not exist on disk.
+    pub fn native_view_fallback_files(&self) -> Vec<(String, String)> {
+        let views: Vec<CollectedNativeView<'_>> = collect_native_views(self.app)
+            .into_iter()
+            .filter(|v| v.info.file_for_ui(self.ui).is_some())
+            .collect();
+        let mut emitted = std::collections::BTreeSet::new();
+        let mut files = Vec::new();
+        for view in &views {
+            if !emitted.insert(view.symbol.clone()) {
+                continue;
+            }
+            let Some(path) = view.info.file_for_ui(self.ui) else {
+                continue;
+            };
+            let disk_path = self
+                .project_dir
+                .map(|dir| dir.join(path))
+                .filter(|p| p.exists());
+            if disk_path.is_some() {
+                continue;
+            }
+            let Some(def) = find_native_source(self.app, path) else {
+                continue;
+            };
+            if def.companions.is_empty() {
+                continue;
+            }
+            let entry_name = native_entry_filename(path);
+            files.push((
+                format!("native/{}/{entry_name}", view.symbol),
+                def.source.clone(),
+            ));
+            for companion in &def.companions {
+                let rel = normalize_companion_rel(&companion.rel_path);
+                files.push((
+                    format!("native/{}/{rel}", view.symbol),
+                    companion.source.clone(),
+                ));
+            }
+        }
+        files
     }
 
     pub(super) fn native_view_modules(&self) -> String {
@@ -155,26 +234,41 @@ impl Generator<'_> {
             let Some(path) = view.info.file_for_ui(self.ui) else {
                 continue;
             };
-            out.push_str(&format!("mod native_{} {{\n", view.symbol));
-            out.push_str("    use bern_gpui::gpui;\n");
-            out.push_str("    use std::rc::Rc;\n");
-            self.emit_native_types(&mut out, &view.info);
             let disk_path = self
                 .project_dir
                 .map(|dir| dir.join(path))
                 .filter(|p| p.exists());
+            let def = find_native_source(self.app, path);
+            let use_fallback_dir =
+                disk_path.is_none() && def.is_some_and(|d| !d.companions.is_empty());
+            if use_fallback_dir {
+                out.push_str("#[path = \"native\"]\n");
+            }
+            out.push_str(&format!("mod native_{} {{\n", view.symbol));
+            out.push_str("    use bern_gpui::gpui;\n");
+            out.push_str("    use std::rc::Rc;\n");
+            self.emit_native_types(&mut out, &view.info);
             if let Some(real) = disk_path {
                 let slash = real.display().to_string().replace('\\', "/");
                 out.push_str(&format!("    #[path = {}]\n", string(&slash)));
                 out.push_str("    mod impl_;\n");
-            } else if let Some(def) = find_native_source(self.app, path) {
-                out.push_str("    mod impl_ {\n");
-                for line in def.source.lines() {
-                    out.push_str("        ");
-                    out.push_str(line);
-                    out.push('\n');
+            } else if let Some(def) = def {
+                if !def.companions.is_empty() {
+                    let entry_name = native_entry_filename(path);
+                    out.push_str(&format!(
+                        "    #[path = {}]\n",
+                        string(&format!("{}/{entry_name}", view.symbol))
+                    ));
+                    out.push_str("    mod impl_;\n");
+                } else {
+                    out.push_str("    mod impl_ {\n");
+                    for line in def.source.lines() {
+                        out.push_str("        ");
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                    out.push_str("    }\n");
                 }
-                out.push_str("    }\n");
             }
             out.push_str("    pub use impl_::render;\n");
             out.push_str("}\n\n");

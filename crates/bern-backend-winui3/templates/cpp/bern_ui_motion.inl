@@ -2735,7 +2735,97 @@ struct DecorateProps {
     /// after these seconds; with areas on screen, resting elsewhere does
     /// not.
     std::optional<double> idleArea;
+    /// `cursor_hidden`: hides the pointer cursor over the element while true.
+    Get cursorHidden;
 };
+
+struct HiddenCursorHook : winrt::implements<HiddenCursorHook, IInspectable> {
+    bool hidden = false;
+    bool hovered = false;
+#if BERN_WINUI
+    bool hasSavedCursor = false;
+    winrt::Microsoft::UI::Input::InputCursor savedCursor{nullptr};
+#endif
+};
+
+inline winrt::com_ptr<HiddenCursorHook> ExistingHiddenCursor(xaml::UIElement const& element) {
+    auto framework = element.try_as<xaml::FrameworkElement>();
+    if (!framework) return nullptr;
+    auto resources = framework.Resources();
+    auto key = winrt::box_value(L"bern.cursorHidden");
+    if (!resources.HasKey(key)) return nullptr;
+    return winrt::get_self<HiddenCursorHook>(resources.Lookup(key))->get_strong();
+}
+
+/// Hide or restore the OS pointer cursor while hovering over `element`.
+/// Leaves `element`'s cursor and pointer handlers untouched when `hidden` is
+/// false, `installHoverTracker` is false, and no hook was previously installed.
+inline void ApplyHiddenCursor(xaml::UIElement const& element, bool hidden, bool installHoverTracker = false) {
+    if (!element) return;
+    auto hook = ExistingHiddenCursor(element);
+    if (!hook) {
+        if (!hidden && !installHoverTracker) return;
+        auto framework = element.try_as<xaml::FrameworkElement>();
+        if (!framework) {
+            if (hidden) BernApplyNativeHiddenCursor();
+            return;
+        }
+        hook = winrt::make_self<HiddenCursorHook>();
+        framework.Resources().Insert(winrt::box_value(L"bern.cursorHidden"), hook.as<IInspectable>());
+        using PointerHandler = xaml::Input::PointerEventHandler;
+        auto weak = hook->get_weak();
+        auto applyIfHidden = [weak](auto&&, auto&&) {
+            if (auto self = weak.get()) {
+                self->hovered = true;
+                if (self->hidden) BernApplyNativeHiddenCursor();
+            }
+        };
+        element.AddHandler(xaml::UIElement::PointerEnteredEvent(), winrt::box_value(PointerHandler(applyIfHidden)), true);
+        element.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(PointerHandler(applyIfHidden)), true);
+        element.AddHandler(xaml::UIElement::PointerExitedEvent(), winrt::box_value(PointerHandler([weak](auto&&, auto&&) {
+            if (auto self = weak.get()) {
+                bool wasHovered = self->hovered;
+                self->hovered = false;
+                if (wasHovered && self->hidden) ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+            }
+        })), true);
+        framework.Unloaded([weak](auto&&, auto&&) {
+            if (auto self = weak.get()) {
+                bool wasHovered = self->hovered;
+                self->hovered = false;
+                if (wasHovered && self->hidden) ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+            }
+        });
+    }
+    bool wasHidden = hook->hidden;
+    hook->hidden = hidden;
+#if BERN_WINUI
+    if (auto prot = element.try_as<xaml::IUIElementProtected>()) {
+        if (hidden) {
+            if (!hook->hasSavedCursor) {
+                if (auto current = prot.ProtectedCursor()) {
+                    hook->savedCursor = current;
+                    hook->hasSavedCursor = true;
+                    prot.ProtectedCursor(nullptr);
+                }
+            } else {
+                prot.ProtectedCursor(nullptr);
+            }
+        } else if (hook->hasSavedCursor) {
+            prot.ProtectedCursor(hook->savedCursor);
+            hook->savedCursor = nullptr;
+            hook->hasSavedCursor = false;
+        }
+    }
+#endif
+    if (hook->hovered && hidden != wasHidden) {
+        if (hidden) {
+            BernApplyNativeHiddenCursor();
+        } else {
+            ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+        }
+    }
+}
 
 /// `idle_area`: while `area` is on screen, a mouse lets the window rest
 /// only over it or another area, after `seconds`. Areas coming and going
@@ -2883,6 +2973,17 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
         if (moves) shown = Wrap(shown);
         p.Add(shown);
         if (props.idleArea && ctx.win) WatchIdleArea(*ctx.win, shown, *props.idleArea);
+        if (props.cursorHidden) {
+            auto hidden = props.cursorHidden;
+            auto weak = winrt::make_weak(shown);
+            Reactive::Run([hidden, ctx, weak] {
+                bool hide = R::Truthy(hidden(ctx));
+                if (auto target = weak.get()) ApplyHiddenCursor(target, hide, true);
+            });
+            Reactive::OnCleanup([weak] {
+                if (auto target = weak.get()) ApplyHiddenCursor(target, false);
+            });
+        }
         // With a delay the entrance plays on the first display too.
         if (props.appear) {
             if (pageAppears && !clock && !props.appearDelay && pageAppears->size() < 4)

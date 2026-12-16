@@ -17,7 +17,25 @@ use bern_protocol::Type;
 use bern_target_api::GeneratedFile;
 use std::path::Path;
 
-/// Emit `native/<symbol>.js` files for every `NativeView` with a `web` source.
+/// Entry module path relative to `native/`:
+/// - `<symbol>.js` when the view has no companion files (preserves existing layout);
+/// - `<symbol>/<entry_filename>` when companion files exist so relative ESM
+///   imports like `./helper.js` or `./<stem>/helper.js` resolve natively.
+fn web_entry_rel_path(app: &Application, symbol: &str, rel_path: &str) -> String {
+    if find_native_source(app, rel_path).is_some_and(|def| !def.companions.is_empty()) {
+        let entry_name = Path::new(rel_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("index.js");
+        format!("{symbol}/{entry_name}")
+    } else {
+        format!("{symbol}.js")
+    }
+}
+
+/// Emit `native/<symbol>.js` (single-file) or `native/<symbol>/<entry_filename>`
+/// plus companion files for every `NativeView` with a `web` source.
 pub fn web_native_files(app: &Application, project_dir: &Path) -> Vec<GeneratedFile> {
     let mut files = Vec::new();
     let mut emitted = std::collections::BTreeSet::new();
@@ -28,14 +46,25 @@ pub fn web_native_files(app: &Application, project_dir: &Path) -> Vec<GeneratedF
         if !emitted.insert(view.symbol.clone()) {
             continue;
         }
+        let def = find_native_source(app, rel_path);
         let source = std::fs::read_to_string(project_dir.join(rel_path))
             .ok()
-            .or_else(|| find_native_source(app, rel_path).map(|f| f.source.clone()))
+            .or_else(|| def.map(|f| f.source.clone()))
             .unwrap_or_default();
-        files.push(GeneratedFile::text(
-            format!("native/{}.js", view.symbol),
-            source,
-        ));
+        let entry_rel = web_entry_rel_path(app, &view.symbol, rel_path);
+        files.push(GeneratedFile::text(format!("native/{entry_rel}"), source));
+
+        if let Some(def) = def {
+            for companion in &def.companions {
+                let comp_source = std::fs::read_to_string(project_dir.join(&companion.path))
+                    .ok()
+                    .unwrap_or_else(|| companion.source.clone());
+                files.push(GeneratedFile::text(
+                    format!("native/{}/{}", view.symbol, companion.rel_path),
+                    comp_source,
+                ));
+            }
+        }
     }
     files
 }
@@ -45,12 +74,16 @@ impl Generator<'_> {
     pub(super) fn native_imports_from(&self, out: &mut Out, prefix: &str) {
         let mut emitted = std::collections::BTreeSet::new();
         for view in collect_native_views(self.app) {
-            if view.info.file_for("web").is_none() || !emitted.insert(view.symbol.clone()) {
+            let Some(rel_path) = view.info.file_for("web") else {
+                continue;
+            };
+            if !emitted.insert(view.symbol.clone()) {
                 continue;
             }
+            let entry_rel = web_entry_rel_path(self.app, &view.symbol, rel_path);
             out.line(format!(
-                "import * as N_{} from \"{prefix}{}.js\";",
-                view.symbol, view.symbol
+                "import * as N_{} from \"{prefix}{entry_rel}\";",
+                view.symbol
             ));
         }
     }
@@ -59,12 +92,16 @@ impl Generator<'_> {
     pub(super) fn native_imports(&self, out: &mut Out, version: &str) {
         let mut emitted = std::collections::BTreeSet::new();
         for view in collect_native_views(self.app) {
-            if view.info.file_for("web").is_none() || !emitted.insert(view.symbol.clone()) {
+            let Some(rel_path) = view.info.file_for("web") else {
+                continue;
+            };
+            if !emitted.insert(view.symbol.clone()) {
                 continue;
             }
+            let entry_rel = web_entry_rel_path(self.app, &view.symbol, rel_path);
             out.line(format!(
-                "import * as N_{} from \"./native/{}.js?v={version}\";",
-                view.symbol, view.symbol
+                "import * as N_{} from \"./native/{entry_rel}?v={version}\";",
+                view.symbol
             ));
         }
     }

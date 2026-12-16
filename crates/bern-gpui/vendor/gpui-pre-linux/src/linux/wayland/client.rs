@@ -416,6 +416,7 @@ pub(crate) struct WaylandClientState {
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
     cursor_hidden_window: Option<WaylandWindowStatePtr>,
+    cursor_hidden_by_style: bool,
     clipboard: Clipboard,
     data_offers: Vec<DataOffer<WlDataOffer>>,
     primary_data_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>,
@@ -855,6 +856,9 @@ impl WaylandClientState {
         if self.cursor_hidden_window.take().is_none() {
             return;
         }
+        if self.cursor_hidden_by_style {
+            return;
+        }
         let Some(style) = self.cursor_style else {
             return;
         };
@@ -1145,6 +1149,7 @@ impl WaylandConnection {
             enter_token: None,
             cursor_style: None,
             cursor_hidden_window: None,
+            cursor_hidden_by_style: false,
             clipboard: Clipboard::new(conn.clone(), handle.clone()),
             data_offers: Vec::new(),
             primary_data_offer: None,
@@ -1404,7 +1409,7 @@ impl WaylandConnection {
         state.cursor_style = Some(style);
 
         // Don't clobber the invisible cursor; restore reads back from `cursor_style`.
-        if state.cursor_hidden_window.is_some() {
+        if state.cursor_hidden_window.is_some() || state.cursor_hidden_by_style {
             return;
         }
 
@@ -1427,12 +1432,46 @@ impl WaylandConnection {
         }
     }
 
+    pub(crate) fn set_cursor_hidden(&self, hidden: bool) {
+        let mut state = self.0.borrow_mut();
+        if state.cursor_hidden_by_style == hidden {
+            return;
+        }
+        state.cursor_hidden_by_style = hidden;
+        if hidden {
+            if let Some(wl_pointer) = state.wl_pointer.clone() {
+                let serial = state.serial_tracker.get(SerialKind::MouseEnter);
+                wl_pointer.set_cursor(serial.as_raw(), None, 0, 0);
+            }
+            return;
+        }
+        if state.cursor_hidden_window.is_some() {
+            return;
+        }
+        let style = state.cursor_style.unwrap_or(CursorStyle::Arrow);
+        let serial = state.serial_tracker.get(SerialKind::MouseEnter);
+        if let Some(cursor_shape_device) = &state.cursor_shape_device {
+            cursor_shape_device.set_shape(serial.as_raw(), to_shape(style));
+        } else if let Some(focused_window) = state.mouse_focused_window.clone()
+            && let Some(wl_pointer) = state.wl_pointer.clone()
+        {
+            let scale = focused_window.primary_output_scale();
+            state.cursor.set_icon(
+                &wl_pointer,
+                serial.as_raw(),
+                cursor_style_to_icon_names(style),
+                scale,
+            );
+        }
+    }
+
     pub(crate) fn hide_cursor_until_mouse_moves(&self) {
         self.0.borrow_mut().hide_cursor_until_mouse_moves();
     }
 
     pub(crate) fn is_cursor_visible(&self) -> bool {
-        self.0.borrow().cursor_hidden_window.is_none()
+        let state = self.0.borrow();
+        state.cursor_hidden_window.is_none() && !state.cursor_hidden_by_style
     }
 
     pub(crate) fn open_uri(&self, uri: &str) {
@@ -2580,6 +2619,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     state.mouse_location = None;
                     state.button_pressed = None;
                     state.cursor_hidden_window = None;
+                    state.cursor_hidden_by_style = false;
 
                     drop(state);
                     focused_window.handle_input(input);

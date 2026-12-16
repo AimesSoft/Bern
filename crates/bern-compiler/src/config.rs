@@ -342,6 +342,10 @@ struct RawTarget {
     javascript: bool,
     #[serde(default)]
     progressive_tooltips: bool,
+    /// Prefer GTK's OpenGL renderer (`GSK_RENDERER=gl`) before GTK initializes,
+    /// for Linux GTK targets embedding OpenGL surfaces.
+    #[serde(default)]
+    prefer_gl_renderer: bool,
     #[serde(default)]
     agent: bool,
     android: Option<bern_target_api::AndroidOptions>,
@@ -498,7 +502,12 @@ fn rust_files(path: &Path, written: &str, found: &mut Vec<String>) -> Result<(),
         }
         let child = format!("{written}/{name}");
         match entry.file_type() {
-            Ok(kind) if kind.is_dir() => rust_files(&entry.path(), &child, found)?,
+            Ok(kind) if kind.is_dir() => {
+                let entry_path = entry.path();
+                if !is_native_rust_dir(&name, &entry_path) {
+                    rust_files(&entry_path, &child, found)?;
+                }
+            }
             Ok(kind) if kind.is_file() && name.ends_with(".rs") && !is_native_rust_file(&name) => {
                 found.push(child)
             }
@@ -512,6 +521,26 @@ fn rust_files(path: &Path, written: &str, found: &mut Vec<String>) -> Result<(),
 /// sit beside Bern UI files in the same directory and are not Bern UI sources.
 fn is_native_rust_file(name: &str) -> bool {
     name.ends_with(".gtk.rs") || name.ends_with(".gpui.rs") || name.ends_with(".native.rs")
+}
+
+/// Directories holding companion Rust files for a `NativeView` rather than
+/// Bern UI modules: either `<stem>.gtk`, `<stem>.gpui`, `<stem>.native`, or
+/// a dedicated directory containing `mod`/`entry`/`index` for `gtk` or `gpui`.
+fn is_native_rust_dir(name: &str, dir: &Path) -> bool {
+    if name.ends_with(".gtk") || name.ends_with(".gpui") || name.ends_with(".native") {
+        return true;
+    }
+    const DEDICATED_ENTRIES: &[&str] = &[
+        "mod.gtk.rs",
+        "mod.gpui.rs",
+        "entry.gtk.rs",
+        "entry.gpui.rs",
+        "index.gtk.rs",
+        "index.gpui.rs",
+    ];
+    DEDICATED_ENTRIES
+        .iter()
+        .any(|entry| dir.join(entry).is_file())
 }
 
 /// Resolve `pkg/src/a/b.rs` into the package directory and module path.
@@ -1277,6 +1306,13 @@ fn target_config(name: String, target: RawTarget, errors: &mut Vec<Diagnostic>) 
             "target `{name}`: progressive_tooltips requires a SwiftUI macOS target"
         )));
     }
+    if target.prefer_gl_renderer
+        && (target.platform != "linux" || target.ui.as_deref().is_some_and(|ui| ui != "gtk"))
+    {
+        errors.push(Diagnostic::error(format!(
+            "target `{name}`: prefer_gl_renderer requires a GTK Linux target"
+        )));
+    }
     if target.platform == "browser" && target.webview == Some(false) {
         errors.push(Diagnostic::error(format!(
             "target `{name}`: the browser provides JavaScript; webview cannot be disabled"
@@ -1742,6 +1778,7 @@ pub fn load_excluding(path: &Path, excluded: &[String]) -> Result<Config, Vec<Di
 pub struct BuildSettings {
     agents: BTreeMap<String, bern_protocol::agent::AgentConfig>,
     progressive_tooltips: BTreeSet<String>,
+    prefer_gl_renderer: BTreeSet<String>,
 }
 
 impl BuildSettings {
@@ -1752,6 +1789,7 @@ impl BuildSettings {
         let name = &context.target.name;
         let mut request = context.with_agent(self.agents.get(name));
         request.progressive_tooltips = self.progressive_tooltips.contains(name);
+        request.prefer_gl_renderer = self.prefer_gl_renderer.contains(name);
         request
     }
 }
@@ -1789,6 +1827,9 @@ pub fn load_build(
         .map(|(name, target)| {
             if target.progressive_tooltips {
                 settings.progressive_tooltips.insert(name.clone());
+            }
+            if target.prefer_gl_renderer {
+                settings.prefer_gl_renderer.insert(name.clone());
             }
             let agent = target.agent;
             let mut t = target_config(name, target, &mut errors);
@@ -2322,6 +2363,92 @@ mod tests {
                 (true, errors)
             );
         }
+    }
+
+    #[test]
+    fn prefer_gl_renderer_is_opt_in_for_gtk_linux() {
+        let parse = |text: &str| {
+            let mut errors = Vec::new();
+            let raw = toml::from_str::<RawTarget>(text).unwrap();
+            let enabled = raw.prefer_gl_renderer;
+            target_config("linux".into(), raw, &mut errors);
+            (enabled, errors.len())
+        };
+        assert_eq!(parse("platform = 'linux'"), (false, 0));
+        for (platform, errors) in [
+            ("platform = 'linux'", 0),
+            ("platform = 'linux'\nui = 'gtk'", 0),
+            ("platform = 'linux'\nui = 'gpui'", 1),
+            ("platform = 'macos'", 1),
+            ("platform = 'windows'", 1),
+        ] {
+            assert_eq!(
+                parse(&format!("{platform}\nprefer_gl_renderer = true")),
+                (true, errors)
+            );
+        }
+    }
+
+    #[test]
+    fn rust_files_skips_native_companion_and_dedicated_entry_dirs() {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bern-rust-files-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("ui/src");
+        let write = |rel: &str| {
+            let path = src.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "// test\n").unwrap();
+        };
+
+        // Regular Bern UI sources that must be discovered.
+        write("lib.rs");
+        write("pages/home.rs");
+        write("native/host.rs");
+
+        // Flat native entry files (already skipped by is_native_rust_file).
+        write("native/canvas.gtk.rs");
+        write("native/canvas.gpui.rs");
+        write("native/canvas.native.rs");
+
+        // Rule A companion directories (<stem>.gtk / .gpui / .native).
+        write("native/canvas.gtk/mip.rs");
+        write("native/canvas.gtk/sub/gl.rs");
+        write("native/canvas.gpui/shader.rs");
+        write("native/canvas.native/helper.rs");
+
+        // Rule B dedicated directories (mod/entry/index .gtk.rs / .gpui.rs).
+        write("native/mod_gtk/mod.gtk.rs");
+        write("native/mod_gtk/mip.rs");
+        write("native/mod_gtk/sub/gl.rs");
+        write("native/mod_gpui/mod.gpui.rs");
+        write("native/mod_gpui/helper.rs");
+        write("native/entry_gtk/entry.gtk.rs");
+        write("native/entry_gtk/helper.rs");
+        write("native/entry_gpui/entry.gpui.rs");
+        write("native/entry_gpui/helper.rs");
+        write("native/index_gtk/index.gtk.rs");
+        write("native/index_gtk/helper.rs");
+        write("native/index_gpui/index.gpui.rs");
+        write("native/index_gpui/helper.rs");
+
+        let mut found = Vec::new();
+        rust_files(&src, "ui/src", &mut found).unwrap();
+        found.sort();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            found,
+            vec![
+                "ui/src/lib.rs".to_string(),
+                "ui/src/native/host.rs".to_string(),
+                "ui/src/pages/home.rs".to_string(),
+            ]
+        );
     }
 
     #[test]

@@ -56,7 +56,7 @@ Updated: 2026-11-20. This table is exported from the current public definitions 
 | `Player` | A player in the app's player catalog |
 | `Query` | Typed query call |
 | `Feature` | An entry point in the owning feature contract |
-| `NativeFile` | Relative path literal to a co-located native UI implementation file next to the declaring `.rs` file |
+| `NativeFile` | Relative path literal to a co-located native UI implementation file next to the declaring `.rs` file; supports multi-file companions via a sibling `<stem>/` directory or a dedicated `mod`/`index`/`entry.<backend>.<ext>` directory |
 | `NativeName` | Lowercase `snake_case` identifier naming a prop or draft slot exposed to a `NativeView` |
 | `NativeScalar` | Read-only expression passed into a `NativeView` (`bool`, `i64`, `f64`, `String`, optional `i64`/`f64`/`String`, or, on targets with `native_lists`, a `Vec` of `bool`/`i64`/`f64`/`String`) |
 | `NativeDraftField` | Writable session draft field exposed to a `NativeView` (`bool`, `i64`, `f64`, `String`, or `Option<f64>`) |
@@ -288,6 +288,7 @@ The following properties are open only to layout elements for which `ComponentSp
 | `opacity` | `NumberValue`: element opacity from 0 to 1; can follow state, and with `animate` changes with its motion (elements with their own `opacity` property — `Marquee`, `Skeleton`, `Shape`, `Series`, `Pattern` — apply it directly) |
 | `stagger` | `Number` |
 | `idle_area` | `Number`: the number of seconds the mouse must rest here before the window goes idle; when there are idle areas, the mouse resting elsewhere in the window does not make the window idle (once it leaves the window, the window goes idle after its `idle_after`) |
+| `cursor_hidden` | `Bool`: while true, hides the pointer cursor over the element and its descendants (such as an idle media surface or custom-drawn canvas) |
 | `at` | `NumberValue` |
 | `from` | `NumberValue` |
 | `to` | `NumberValue` |

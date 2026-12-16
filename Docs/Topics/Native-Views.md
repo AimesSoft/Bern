@@ -6,7 +6,7 @@ Updated: 2026-12-13. When an application needs a platform-specific control or su
 
 Unlike runtime bridge escape hatches, `NativeView` keeps all semantics, localized strings, CLI entries and fallback behavior in the Rust declaration:
 
-- **Co-located files**: Backend paths (`swiftui`, `winui3`, `compose`, `gtk`, `gpui`, `web`) resolve relative to the declaring `.rs` file. `gpui` serves both `ui = "gpui"` and `ui = "gpui-md3e"`. Directory scanning (`sources = "pkg/src"`) skips `*.gtk.rs`, `*.gpui.rs` and `*.native.rs` automatically.
+- **Co-located files**: Backend paths (`swiftui`, `winui3`, `compose`, `gtk`, `gpui`, `web`) resolve relative to the declaring `.rs` file. `gpui` serves both `ui = "gpui"` and `ui = "gpui-md3e"`. Directory scanning (`sources = "pkg/src"`) skips `*.gtk.rs`, `*.gpui.rs`, `*.native.rs`, companion directories (`*.gtk/`, `*.gpui/`, `*.native/`), and dedicated native directories containing `mod`/`entry`/`index` `.gtk.rs` or `.gpui.rs` automatically.
 - **No runtime internals exposed**: Each backend generates narrow, strongly typed `Props`, `Actions` and `Theme` structs for the view instead of exposing `BernRuntime` internals.
 - **Mandatory CLI entries**: Every `NativeView` must declare at least one `NativeAction`, `NativeNumber`, `NativeBool` or `NativeInput` child. All six backends register those entries automatically under `<component>.<view>.<entry>` so `ui inspect`, `ui activate`, `ui set-number`, `ui set-bool`, `ui edit` and `ui submit` work without piercing native widget trees.
 - **Default full-width layout**: Without an explicit `width:` prop, `NativeView` fills the container's available width across all six backends so native panels align cleanly inside `Column` layouts. Pass `width:` for a fixed width.
@@ -75,6 +75,34 @@ For each `NativeView`, the backend exposes:
 | `f64` | `Double` | `double` | `Double` | `f64` | `number` |
 | `String` | `String` | `winrt::hstring` | `String` | `String` | `string` |
 | `Option<f64>` | `Double?` | `std::optional<double>` | `Double?` | `Option<f64>` | `number \| null` |
+
+## Multi-file native views
+
+When a native implementation grows beyond a single file, Bern discovers companion files automatically using either of two conventions relative to the entry file declared on `NativeView`:
+
+1. **Sibling `<stem>/` companion subdirectory**: Place a directory next to the entry file matching its file stem (for example `canvas.gtk/` next to `canvas.gtk.rs`, or `canvas.web/` next to `canvas.web.js`). All companion files with matching backend extensions inside that directory tree are collected automatically.
+2. **Dedicated directory (`mod.<backend>.<ext>`, `index.<backend>.<ext>`, or `entry.<backend>.<ext>`)**: Place the entry file inside its own folder (for example `canvas/mod.gtk.rs`, `canvas/index.web.js`, or `canvas/entry.swiftui.swift`). All companion files with matching extensions in that folder tree are collected automatically while skipping dotfiles, other declared entry files, and files or subdirectories tagged for other backends.
+
+```text
+ui/src/
+├── panel.rs
+├── surface.web.js            # Convention 1: sibling <stem>/ directory
+├── surface.web/
+│   └── helper.js
+└── canvas/                   # Convention 2: dedicated directory
+    ├── mod.gtk.rs
+    └── renderer.rs
+```
+
+Companion files must stay inside the project root and go through the same hardcoded-text l10n lint as entry files.
+
+| Backend | Allowed companion extensions | Build & `eject` behavior |
+| --- | --- | --- |
+| SwiftUI | `.swift` | Compiled alongside the entry file; `eject` copies entry and companions into the ejected Swift sources with no external paths |
+| WinUI 3 / Islands | `.cpp`, `.inl`, `.h`, `.hpp` | Included relative to the entry file; `eject` copies entry and companions into the ejected native tree with no external paths |
+| Compose | `.kt` | Each companion's existing `package` line is replaced with `package <pkg>.native_<sym>` and emitted under `<pkg>/native_<sym>/<rel_path>`, preserved in Gradle `Mirror` and `eject` |
+| GTK 4 / GPUI | `.rs` | Relative Rust module paths work from the entry file; `eject` copies entry and companions into the ejected crate preserving relative layout with no external paths |
+| Web | `.js`, `.mjs`, `.css` | Single-file views stay at `native/<sym>.js`; multi-file views emit as `native/<sym>/<entry_filename>` with companions at `native/<sym>/<rel_path>` (`src/native/...` on `eject`) so relative ESM imports (`./helper.js`, `./<stem>/helper.js`) resolve natively |
 
 ## Platform notes
 

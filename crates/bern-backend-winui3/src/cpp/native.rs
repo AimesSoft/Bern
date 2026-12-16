@@ -15,6 +15,27 @@ use bern_ir::native::{
 };
 use bern_ir::{Action, Element, Expr};
 use bern_protocol::Type;
+use std::path::Path;
+
+fn sanitize_rel_path(raw: &str) -> String {
+    Path::new(raw)
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn native_entry_filename(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "view.inl".into())
+}
 
 fn cpp_type(ty: &Type) -> &'static str {
     match ty {
@@ -95,8 +116,9 @@ fn pack_cpp(var: &str, ty: &Type) -> String {
 
 impl Generator<'_> {
     /// Emit per-view `namespace native_<symbol>` definitions that include
-    /// ejected relative files under `../native/<symbol>.inl`, returning both
-    /// the wrapper header content and the copied native files.
+    /// ejected relative files under `../native/<symbol>.inl` (or
+    /// `../native/<symbol>/<entry_filename>` when companions are present),
+    /// returning both the wrapper header content and the copied native files.
     pub(super) fn native_view_namespaces_split(&self) -> (String, Vec<(String, String)>) {
         let views: Vec<CollectedNativeView<'_>> = collect_native_views(self.app)
             .into_iter()
@@ -110,6 +132,7 @@ impl Generator<'_> {
         out.line("// Ejected from Bern — edit freely.");
         out.line("");
         let mut emitted = std::collections::BTreeSet::new();
+        let mut emitted_paths = std::collections::BTreeSet::new();
         let mut native_files = Vec::new();
         for view in &views {
             if !emitted.insert(view.symbol.clone()) {
@@ -118,22 +141,95 @@ impl Generator<'_> {
             let Some(path) = view.info.file_for("winui3") else {
                 continue;
             };
+            let def = find_native_source(self.app, path);
             let source = self
                 .project_dir
                 .map(|dir| dir.join(path))
                 .filter(|p| p.exists())
                 .and_then(|p| std::fs::read_to_string(p).ok())
-                .or_else(|| find_native_source(self.app, path).map(|def| def.source.clone()))
+                .or_else(|| def.map(|d| d.source.clone()))
                 .unwrap_or_default();
-            let rel = format!("native/{}.inl", view.symbol);
-            native_files.push((rel.clone(), source));
+            let companions = def.map(|d| d.companions.as_slice()).unwrap_or(&[]);
+            let entry_rel = if companions.is_empty() {
+                format!("native/{}.inl", view.symbol)
+            } else {
+                format!("native/{}/{}", view.symbol, native_entry_filename(path))
+            };
+            if emitted_paths.insert(entry_rel.to_ascii_lowercase()) {
+                native_files.push((entry_rel.clone(), source));
+            }
+            for comp in companions {
+                let clean = sanitize_rel_path(&comp.rel_path);
+                if clean.is_empty() {
+                    continue;
+                }
+                let comp_rel = format!("native/{}/{clean}", view.symbol);
+                if emitted_paths.insert(comp_rel.to_ascii_lowercase()) {
+                    let comp_source = self
+                        .project_dir
+                        .map(|dir| dir.join(&comp.path))
+                        .filter(|p| p.exists())
+                        .and_then(|p| std::fs::read_to_string(p).ok())
+                        .unwrap_or_else(|| comp.source.clone());
+                    native_files.push((comp_rel, comp_source));
+                }
+            }
             out.open(format!("namespace native_{} {{", view.symbol));
             self.emit_native_types(&mut out, &view.info);
-            out.line(format!("#include \"../{rel}\""));
+            out.line(format!("#include \"../{entry_rel}\""));
             out.close("}");
             out.line("");
         }
         (out.finish(), native_files)
+    }
+
+    /// Generated native files under `app/native/<symbol>/...` for diskless
+    /// multi-file `NativeView` definitions whose entry file is not present on
+    /// disk, so relative `#include`s inside the entry file resolve cleanly.
+    pub fn native_generated_files(&self) -> Vec<(String, String)> {
+        let views: Vec<CollectedNativeView<'_>> = collect_native_views(self.app)
+            .into_iter()
+            .filter(|v| v.info.file_for("winui3").is_some())
+            .collect();
+        if views.is_empty() {
+            return Vec::new();
+        }
+        let mut emitted = std::collections::BTreeSet::new();
+        let mut emitted_paths = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for view in &views {
+            if !emitted.insert(view.symbol.clone()) {
+                continue;
+            }
+            let Some(path) = view.info.file_for("winui3") else {
+                continue;
+            };
+            let has_disk = self.project_dir.is_some_and(|dir| dir.join(path).exists());
+            if has_disk {
+                continue;
+            }
+            let Some(def) = find_native_source(self.app, path) else {
+                continue;
+            };
+            if def.companions.is_empty() {
+                continue;
+            }
+            let entry_rel = format!("app/native/{}/{}", view.symbol, native_entry_filename(path));
+            if emitted_paths.insert(entry_rel.to_ascii_lowercase()) {
+                out.push((entry_rel, def.source.clone()));
+            }
+            for comp in &def.companions {
+                let clean = sanitize_rel_path(&comp.rel_path);
+                if clean.is_empty() {
+                    continue;
+                }
+                let comp_rel = format!("app/native/{}/{clean}", view.symbol);
+                if emitted_paths.insert(comp_rel.to_ascii_lowercase()) {
+                    out.push((comp_rel, comp.source.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// Emit per-view `namespace native_<symbol>` definitions at the top of
@@ -165,8 +261,16 @@ impl Generator<'_> {
                 let slash = real.display().to_string().replace('\\', "/");
                 out.line(format!("#include \"{slash}\""));
             } else if let Some(def) = find_native_source(self.app, path) {
-                for line in def.source.lines() {
-                    out.line(line);
+                if !def.companions.is_empty() {
+                    out.line(format!(
+                        "#include \"native/{}/{}\"",
+                        view.symbol,
+                        native_entry_filename(path)
+                    ));
+                } else {
+                    for line in def.source.lines() {
+                        out.line(line);
+                    }
                 }
             }
             out.close("}");

@@ -40,6 +40,7 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -3876,6 +3877,25 @@ fun Modifier.bernIdleArea(seconds: Double): Modifier {
             }
         }
     }
+}
+
+/// `cursor_hidden`: while true, hides the pointer cursor over the element
+/// and its descendants. On Android API 24+ applies the platform `TYPE_NULL`
+/// pointer icon via `pointerHoverIcon`; older API levels leave the modifier
+/// unchanged.
+@Composable
+fun Modifier.bernCursorHidden(hidden: Boolean): Modifier {
+    if (!hidden || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return this
+    val context = LocalContext.current
+    val nullIcon = remember(context) {
+        androidx.compose.ui.input.pointer.PointerIcon(
+            android.view.PointerIcon.getSystemIcon(
+                context,
+                android.view.PointerIcon.TYPE_NULL,
+            )
+        )
+    }
+    return this.pointerHoverIcon(nullIcon, overrideDescendants = true)
 }
 
 // MARK: - Gestures bound to values

@@ -1833,14 +1833,19 @@ fn install_borderless_interactions(win: &Rc<Win>) {
     if needs_edge_resize {
         let resizable = def.resizable;
         let borderless = def.borderless;
+        let resize_cursor_active = Rc::new(StdCell::new(false));
         let cursor_motion = gtk::EventControllerMotion::new();
         cursor_motion.set_propagation_phase(gtk::PropagationPhase::Capture);
         let win_move = Rc::downgrade(win);
+        let active_move = Rc::clone(&resize_cursor_active);
         cursor_motion.connect_motion(move |_, x, y| {
             let Some(win) = win_move.upgrade() else {
                 return;
             };
-            if win.immersive.peek() && win.idle.peek() {
+            if (win.immersive.peek() && win.idle.peek())
+                || crate::motion::is_widget_cursor_hidden(&win.window)
+            {
+                active_move.set(false);
                 return;
             }
             let edge = resize_edge(
@@ -1851,15 +1856,29 @@ fn install_borderless_interactions(win: &Rc<Win>) {
                 f64::from(win.window.width()),
                 f64::from(win.window.height()),
             );
-            win.window
-                .set_cursor_from_name(edge.map(resize_cursor_name));
+            match edge {
+                Some(edge) => {
+                    active_move.set(true);
+                    win.window
+                        .set_cursor_from_name(Some(resize_cursor_name(edge)));
+                }
+                None => {
+                    if active_move.replace(false) {
+                        win.window.set_cursor_from_name(None);
+                    }
+                }
+            }
         });
         let win_leave = Rc::downgrade(win);
+        let active_leave = Rc::clone(&resize_cursor_active);
         cursor_motion.connect_leave(move |_| {
             let Some(win) = win_leave.upgrade() else {
                 return;
             };
-            if !(win.immersive.peek() && win.idle.peek()) {
+            if active_leave.replace(false)
+                && !(win.immersive.peek() && win.idle.peek())
+                && !crate::motion::is_widget_cursor_hidden(&win.window)
+            {
                 win.window.set_cursor_from_name(None);
             }
         });
@@ -2447,9 +2466,7 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
                 }
                 // The pointer hides while the window rests immersed.
                 let hidden = on && shown.idle.get();
-                shown
-                    .window
-                    .set_cursor_from_name(if hidden { Some("none") } else { None });
+                crate::motion::set_widget_cursor_hidden(&shown.window, hidden);
             });
         }
         if let Some(backdrop) = def.backdrop {
