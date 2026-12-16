@@ -542,6 +542,10 @@ inline void LayerSet(xaml::UIElement const& element, std::string const& name, do
 /// The spring with which a short fade plays when motion is reduced.
 inline Motion const kQuickFade{0.15, 1};
 inline Motion const kNudgeUp{0.12, 1};
+/// Default page entrance for kept-alive top-level pages that do not declare a
+/// root `appear:` transition (critically damped 220 ms rise + fade).
+inline Motion const kPageEnter{0.22, 1.0};
+inline Transition const kKeepAlivePageEnter{Transition::Slide, 0.8, "bottom", 12.0, &kPageEnter};
 
 // ---------------------------------------------------------------------------
 // Structural motion: which mounting elements play `appear`
@@ -553,6 +557,16 @@ namespace Structure {
 inline bool entering = false;
 inline bool updating = false;
 
+struct PageAppearTarget {
+    winrt::weak_ref<xaml::UIElement> element;
+    Transition transition;
+};
+
+/// Active only during the direct root build of a `KeepAlivePages` entry so the
+/// page's own root `appear:` element(s) can replay on subsequent hot switches
+/// without re-running child stagger springs.
+inline std::vector<PageAppearTarget>* pageAppearCapture = nullptr;
+
 struct Scope {
     bool savedEntering, savedUpdating;
     explicit Scope(bool animated) : savedEntering(entering), savedUpdating(updating) {
@@ -563,6 +577,14 @@ struct Scope {
         entering = savedEntering;
         updating = savedUpdating;
     }
+};
+
+struct PageAppearScope {
+    std::vector<PageAppearTarget>* saved;
+    explicit PageAppearScope(std::vector<PageAppearTarget>* target) : saved(pageAppearCapture) {
+        pageAppearCapture = target;
+    }
+    ~PageAppearScope() { pageAppearCapture = saved; }
 };
 }
 
@@ -2765,6 +2787,7 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
     // Elements inside this one enter with it, not on their own; a
     // staggering container's clock is only for its direct children.
     bool animated = Structure::entering;
+    auto* pageAppears = Structure::pageAppearCapture;
     auto clock = ctx.clock;
     Ctx inner = ctx;
     inner.clock = nullptr;
@@ -2777,6 +2800,7 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
     target.window = p.window;
     {
         Structure::Scope quiet(false);
+        Structure::PageAppearScope stopCapture(nullptr);
         build(target, inner);
     }
     std::vector<xaml::UIElement> made;
@@ -2860,8 +2884,12 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
         p.Add(shown);
         if (props.idleArea && ctx.win) WatchIdleArea(*ctx.win, shown, *props.idleArea);
         // With a delay the entrance plays on the first display too.
-        if (props.appear && (animated || (clock && clock->play) || props.appearDelay))
-            PlayTransition(shown, *props.appear, true, nullptr, (clock && clock->play ? Turn(clock) : 0) + props.appearDelay.value_or(0));
+        if (props.appear) {
+            if (pageAppears && !clock && !props.appearDelay && pageAppears->size() < 4)
+                pageAppears->push_back(Structure::PageAppearTarget{winrt::make_weak(shown), *props.appear});
+            if (animated || (clock && clock->play) || props.appearDelay)
+                PlayTransition(shown, *props.appear, true, nullptr, (clock && clock->play ? Turn(clock) : 0) + props.appearDelay.value_or(0));
+        }
         if (props.disappear) {
             auto hook = winrt::make_self<LeaveHook>();
             auto transition = *props.disappear;

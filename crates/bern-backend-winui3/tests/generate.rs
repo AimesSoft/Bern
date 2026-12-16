@@ -7732,3 +7732,56 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: Draft
     assert!(widgets.contains("inline constexpr size_t kMaxBytes = 4u << 20;"));
     assert!(widgets.contains("inline constexpr size_t kMaxSingleEntryBytes = 3u << 20;"));
 }
+
+#[test]
+fn keep_alive_pages_preserve_and_replay_root_transitions() {
+    let base_h = include_str!("../templates/cpp/bern_base.h");
+    let base_cpp = include_str!("../templates/cpp/bern_base.cpp");
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    let structure = include_str!("../templates/cpp/bern_ui_structure.inl");
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+
+    assert!(base_h.contains("inline uint64_t drainEpoch = 0;"));
+    assert!(base_cpp.contains("if (drainDepth == 0) ++drainEpoch;"));
+
+    for part in [
+        "inline Transition const kKeepAlivePageEnter",
+        "struct PageAppearTarget",
+        "struct PageAppearScope",
+        "auto* pageAppears = Structure::pageAppearCapture;",
+        "Structure::PageAppearScope stopCapture(nullptr);",
+        "pageAppears->push_back(Structure::PageAppearTarget{winrt::make_weak(shown), *props.appear});",
+    ] {
+        assert!(motion.contains(part), "bern_ui_motion.inl missing `{part}`");
+    }
+
+    for part in [
+        "bool const samePage = activeKey && *activeKey == key;",
+        "bool const switching = (hasShownAny || inherited) && !samePage;",
+        "Reactive::drainDepth > 0 ? Reactive::drainEpoch : ((++fallbackTransitionEpoch) | (uint64_t{1} << 63))",
+        "if (bindNested && Structure::pageAppearCapture && activeNestedSlot && activeNestedSlot->expired())",
+        "KeepAlivePages::Create(5, true);",
+        "ResetEntryTransition(*entry);",
+        "PlayEntryTransition(*target, epoch);",
+        "Structure::Scope structural(switching);",
+        "Structure::PageAppearScope capture(&entry->appears);",
+        "NestedSlotScope nestedScope(&entry->nested, switching, epoch);",
+        "PlayTransition(entry->host, kKeepAlivePageEnter, true);",
+        "if (child->lastTransitionEpoch != epoch) child->ReplayActiveTransition(epoch);",
+    ] {
+        assert!(
+            structure.contains(part),
+            "bern_ui_structure.inl missing `{part}`"
+        );
+    }
+
+    // Dynamic lists/grids must clear root appear capture so per-card transitions
+    // never replay en masse on hot page switches.
+    assert!(
+        features
+            .matches("Structure::PageAppearScope stopCapture(nullptr);")
+            .count()
+            >= 2,
+        "bern_ui_features.inl must clear PageAppearScope in LazyGrid and LazyRow item builders"
+    );
+}
