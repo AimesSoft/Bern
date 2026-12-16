@@ -741,6 +741,12 @@ fn swipe_generates_session_binding_and_separate_commit() {
         assert!(!code.contains("b::on_commit("));
     }
     swipe.props.insert(
+        "track".into(),
+        Prop::Keyword {
+            value: "true".into(),
+        },
+    );
+    swipe.props.insert(
         "continuous".into(),
         Prop::Keyword {
             value: "true".into(),
@@ -753,9 +759,20 @@ fn swipe_generates_session_binding_and_separate_commit() {
         },
     );
     app.components[0].body = Node::Element(swipe);
+    let check_cfg = TargetConfig {
+        name: "gpui_md3e_linux".into(),
+        platform: "linux".into(),
+        ui: Some("gpui-md3e".into()),
+        ..TargetConfig::default()
+    };
+    let problems = Gpui::MD3E_LINUX.check(&app, &check_cfg);
+    assert!(
+        !problems.iter().any(|d| d.is_error()),
+        "Swipe(track: true) must be accepted by GPUI check: {problems:?}"
+    );
     let code = bern_backend_gpui::Generator::new(&app, "macos").generate(0, "{}");
     assert!(
-        code.contains("continuous: true, active: Some(b::Field"),
+        code.contains("track: true, continuous: true, active: Some(b::Field"),
         "{code}"
     );
 }

@@ -410,6 +410,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "max",
             "axis",
             "distance",
+            "track",
             "continuous",
             "active",
         ],
