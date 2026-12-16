@@ -49,7 +49,7 @@ bern eject --target windows --out ./native-win --force
 - **Apple（`.xcodeproj`）**：内置 **Build Rust Engine** Run Script 构建阶段，自动执行 `scripts/build-rust.sh`，按 Xcode 当前选中的 SDK、架构与 Debug/Release 配置编译并链接。
 - **Android / Wear OS（Gradle）**：`app/build.gradle.kts` 在 `merge*JniLibFolders` 前挂接 `buildRustEngineDebug` / `buildRustEngineRelease` 任务，自动使用 Android Studio 配置的 NDK 编译 `.so`。
 - **Windows（Visual Studio `.sln` + `.vcxproj`）**：MSBuild 在链接前自动执行 `scripts\build-rust.cmd`，匹配当前 `x64`/`ARM64` 平台与 `Debug`/`Release` 配置。
-- **Linux（GTK 4）与桌面端（GPUI）**：导出目录本身就是独立的自包含 Cargo 工作区（直接 `cargo run`）。
+- **Linux（GTK 4）与桌面端（GPUI / GPUI MD3E）**：导出目录本身就是独立的自包含 Cargo 工作区（直接 `cargo run`）。
 - **Web（DOM + WASM）**：附带 `scripts/build-wasm.sh` 与 `scripts/build-wasm.cmd`，一键编译 `rust/page` 生成 `app.wasm`。
 
 因为 `--engine source` 在导出阶段不需要调用目标平台的本地编译器，任意操作系统都可以跨平台导出全部平台的原生源码项目（例如在 macOS 上一次导出 Windows、Linux、Android、Apple 与 Web 项目）。
@@ -58,7 +58,7 @@ bern eject --target windows --out ./native-win --force
 
 对非 Rust 前端目标（Apple SwiftUI、Android / Wear OS Compose、Windows WinUI 3 / Islands、Web），`--engine prebuilt` 会在导出时编译 Rust 引擎，将产物二进制直接集成到原生工程，并清理所有临时 Rust 中间文件。导出后的项目可在**完全未安装 Rust 工具链**的机器上直接用 Xcode、Android Studio、Visual Studio 或浏览器打开构建。
 
-前端本身使用 Rust 编写的目标（`gtk + linux` 与 `gpui + *`）无论引擎形态都需要 Cargo，因此仅支持 `--engine source`。
+前端本身使用 Rust 编写的目标（`gtk + linux`、`gpui + *` 与 `gpui-md3e + *`）无论引擎形态都需要 Cargo，因此仅支持 `--engine source`。
 
 ## 各平台导出目录结构
 
@@ -70,7 +70,7 @@ bern eject --target windows --out ./native-win --force
 | **Android / Wear OS** | 根目录 Gradle 工程（`settings.gradle.kts`、`app/build.gradle.kts`、`gradle-wrapper.properties`） | `app/src/main/kotlin/<pkg>/{MainActivity,Models,Styles,AppState}.kt`、`views/`、`windows/`、`dev/bern/runtime/` | `rust/` + Gradle NDK 任务 / `app/src/main/jniLibs/<abi>/libbern_app.so` |
 | **Windows（WinUI 3 / Islands）** | `<Product>.sln` + `<Product>.vcxproj` + `.vcxproj.filters` | `src/catalog/`、`src/ui/{app_ui,styles}.inl`、`src/ui/{views,windows}/`、`src/native/`、`src/runtime/` | `rust/` + `scripts\build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux（GTK 4）** | 独立 `Cargo.toml` | `src/main.rs`、`src/ui/{mod,styles,strings}.rs`、`src/ui/{views,windows,native}/` | 自包含 Cargo 工作区（仅 `source`） |
-| **桌面端（GPUI）** | 独立 `Cargo.toml`（含 vendored GPUI 补丁） | `src/main.rs`、`src/ui/{mod,styles,strings}.rs`、`src/ui/{views,windows,native}/` | 自包含 Cargo 工作区（仅 `source`） |
+| **桌面端（GPUI / `ui = "gpui-md3e"`）** | 独立 `Cargo.toml`（含 vendored GPUI 补丁） | `src/main.rs`、`src/ui/{mod,styles,strings}.rs`、`src/ui/{views,windows,native}/` | 自包含 Cargo 工作区（仅 `source`） |
 | **Web（DOM + WASM）** | 零打包器 `index.html` + 浏览器原生 ES 模块 | `src/{app,models,styles}.js`、`src/{views,windows,native}/`、`runtime/`、`styles/` | `rust/` + `scripts/build-wasm.{sh,cmd}` / `app.wasm` |
 
 ## 精简默认配置与协议演进

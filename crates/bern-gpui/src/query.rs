@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports))]
 //! The result of an asynchronous query. Each `Query` a window shows holds
 //! a subscription of that window instance; parameters go to the engine
 //! only when they change, only the current answer is shown, and a
@@ -359,7 +360,9 @@ impl OwnedQuery {
         let failed = props
             .failed
             .unwrap_or_else(|| text::tr("bern.query.failed"));
+        #[cfg(not(feature = "md3e"))]
         let secondary = c.color("text.secondary");
+        #[cfg(not(feature = "md3e"))]
         let retry_button = |c: &Ctx| {
             let retry = Rc::clone(&retry);
             let hover = c.slot("button.standard", "hover", "background");
@@ -381,6 +384,7 @@ impl OwnedQuery {
                     retry(cx)
                 })
         };
+        #[cfg(not(feature = "md3e"))]
         let line = |content: Vec<El>| {
             div()
                 .flex()
@@ -393,6 +397,31 @@ impl OwnedQuery {
                 .text_color(secondary)
                 .children(content)
                 .into_any_element()
+        };
+        let render_loading = |label: String| -> El {
+            #[cfg(feature = "md3e")]
+            return crate::md3e::misc::query_loading_md3e(c, self.id, label);
+            #[cfg(not(feature = "md3e"))]
+            line(vec![div().child(label).into_any_element()])
+        };
+        let render_failed = |label: String| -> El {
+            #[cfg(feature = "md3e")]
+            return crate::md3e::misc::query_failed_md3e(c, self.id, label, Rc::clone(&retry));
+            #[cfg(not(feature = "md3e"))]
+            line(vec![
+                icons::icon("exclamationmark.triangle", 16.0, c.color("status.warning")),
+                div().child(label).into_any_element(),
+                retry_button(c).into_any_element(),
+            ])
+        };
+        let render_empty = |icon_name: &'static str, label: String| -> El {
+            #[cfg(feature = "md3e")]
+            return crate::md3e::misc::query_empty_md3e(icon_name, label);
+            #[cfg(not(feature = "md3e"))]
+            line(vec![
+                icons::icon(icon_name, 16.0, secondary),
+                div().child(label).into_any_element(),
+            ])
         };
         let is_loading = state.phase == 1 || (state.phase == 0 && state.data.is_none());
         let skel_phase = skeleton.as_ref().map(|_| {
@@ -413,21 +442,15 @@ impl OwnedQuery {
                 };
                 Some(div().flex().flex_col().children(items).into_any_element())
             } else {
-                Some(line(vec![div().child(loading.clone()).into_any_element()]))
+                Some(render_loading(loading.clone()))
             }
         } else if state.phase == 4 && state.data.is_none() {
-            Some(line(vec![
-                icons::icon("exclamationmark.triangle", 16.0, c.color("status.warning")),
-                div().child(failed.clone()).into_any_element(),
-                retry_button(c).into_any_element(),
-            ]))
+            Some(render_failed(failed.clone()))
         } else if visible.is_none() && has_empty {
-            Some(line(vec![
-                icons::icon(props.icon.unwrap_or("tray"), 16.0, secondary),
-                div()
-                    .child(props.empty.clone().unwrap_or_default())
-                    .into_any_element(),
-            ]))
+            Some(render_empty(
+                props.icon.unwrap_or("tray"),
+                props.empty.clone().unwrap_or_default(),
+            ))
         } else {
             None
         };
@@ -442,12 +465,8 @@ impl OwnedQuery {
         }
         // Data, with what the query is doing again above it.
         let note = match state.phase {
-            3 => Some(line(vec![div().child(loading).into_any_element()])),
-            4 => Some(line(vec![
-                icons::icon("exclamationmark.triangle", 16.0, c.color("status.warning")),
-                div().child(failed).into_any_element(),
-                retry_button(c).into_any_element(),
-            ])),
+            3 => Some(render_loading(loading)),
+            4 => Some(render_failed(failed)),
             _ => None,
         };
         let fade = match skel_phase {

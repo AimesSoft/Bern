@@ -9,7 +9,7 @@ By default, Bern builds a **dual-frontend executable**: when the system has **Wi
 ## Prerequisites
 
 - **Windows 10/11 host** (x64 or arm64).
-- **Rust 1.99+** targeting the MSVC toolchain (`rustup default stable-msvc`).
+- **Rust 1.100+** targeting the MSVC toolchain (`rustup default stable-msvc`).
 - **Visual Studio 2022 or newer** with the **"Desktop development with C++"** workload (Visual Studio Build Tools are sufficient).
 - **Windows 11 SDK** (providing `cppwinrt.exe`), installed through the Visual Studio Installer.
 

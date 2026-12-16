@@ -6,7 +6,7 @@ Bern compiles the iOS target (`platform = "ios"`) to a native **SwiftUI + UIKit*
 
 ## Prerequisites
 
-- **macOS host** with **Rust 1.99+** and **Xcode 26 or newer** (including the iOS platform SDK and simulators).
+- **macOS host** with **Rust 1.100+** and **Xcode 26 or newer** (including the iOS platform SDK and simulators).
 - Add the Rust targets for the iOS simulator and physical devices:
 
 ```bash

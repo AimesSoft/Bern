@@ -11,7 +11,7 @@ Web targets can be built on macOS, Linux, or Windows.
 
 ## Prerequisites
 
-- **Rust 1.99+** (`rustup update`).
+- **Rust 1.100+** (`rustup update`).
 - Add the WebAssembly Rust target:
 
 ```bash

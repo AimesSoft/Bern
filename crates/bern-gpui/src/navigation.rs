@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports, unreachable_code))]
 //! Navigation: a stack of pushed routes with a way back, the links that
 //! push them, and a sidebar beside a detail column whose items choose the
 //! page.
@@ -80,6 +81,9 @@ pub fn navigation(
     title: Option<String>,
     content: Vec<El>,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::navigation::navigation(c, id, path, depth, title, content);
+
     let nav_id = id.unwrap_or("navigation");
     let back_fn: Rc<dyn Fn() -> bool> = {
         let c = c.clone();
@@ -159,6 +163,9 @@ pub fn navigation(
 
 /// `NavLink`: a row that pushes `route` onto the navigation's path.
 pub fn nav_link(c: &Ctx, id: &'static str, label: String, route: Value, children: Vec<El>) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::navigation::nav_link(c, id, label, route, children);
+
     let Some(path) = c.nav() else {
         return div()
             .flex()
@@ -245,6 +252,9 @@ pub fn sidebar(
     footer: Vec<El>,
     style: Option<&'static Style>,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::navigation::sidebar(c, width, header, items, footer, style);
+
     let top = c.win().title_bar.get();
     let under_bar = top > 0.0 && !c.in_modal_content();
     let ir = ir_sidebar(SidebarSpec {
@@ -309,6 +319,9 @@ pub fn sidebar_item(
     badge: Option<i64>,
     style: Option<&'static ControlStyle>,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::navigation::sidebar_item(c, value, label, icon, badge, style);
+
     let model = match c.sidebar() {
         Some(selection) => Model::Field(selection, None),
         None => Model::Controlled(Value::Unit, Rc::new(|_, _| {})),
@@ -456,6 +469,9 @@ pub fn detail(
     footer: Vec<El>,
     style: Option<&'static Style>,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::navigation::detail(c, title, collapsed, content, footer, style);
+
     let toggle = collapsed.map(|field| {
         let folded = c.read(field) == Value::Bool(true);
         let label = crate::text::tr(if folded {

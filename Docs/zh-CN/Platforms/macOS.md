@@ -6,7 +6,7 @@ Bern 将 macOS 目标（`platform = "macos"`）编译为原生的 **SwiftUI + Ap
 
 ## 环境准备
 
-- **Rust 1.99+**（`rustup update`）。
+- **Rust 1.100+**（`rustup update`）。
 - 从 App Store 安装 **Xcode 26 或更新版本**（macOS SDK 26.0+），并将激活的开发者目录指向 Xcode：
 
 ```bash

@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "md3e", allow(unreachable_code))]
 //! Containers: columns, rows, flows, layers, scrolling, adaptive layouts
 //! and tabs.
 //!
@@ -370,12 +371,18 @@ pub fn spacer(_c: &Ctx) -> El {
 
 /// `Divider`: a hairline across its container, lowered through `bern-surface`.
 pub fn divider(c: &Ctx) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::layout::divider(c);
+
     let ir = bern_surface::controls::divider(bern_surface::controls::DividerSpec);
     crate::surface::GpuiRenderer::new(c).render(&ir)
 }
 
 /// `List`: a vertical list of static or keyed rows, lowered through `bern-surface`.
 pub fn list(c: &Ctx, children: Vec<El>) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::layout::list(c, children);
+
     let ir = bern_surface::controls::list(bern_surface::controls::ListSpec { gap: 2.0 });
     let element = crate::surface::as_box(&ir)
         .map(|b| crate::surface::apply_box(c, div(), b))
@@ -392,6 +399,9 @@ pub fn inspector(
     body: El,
     panel: Vec<El>,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::layout::inspector(c, presented, width, body, panel);
+
     let open = c.read(presented) == crate::protocol::Value::Bool(true);
     let ir = bern_surface::controls::inspector(bern_surface::controls::InspectorSpec {
         presented: open,
@@ -426,14 +436,6 @@ pub fn window_buttons(c: &Ctx, trailing: bool) -> El {
 /// A layer of a stack that covers it whole with an opaque surface
 /// (`cover`).
 pub struct Cover(El);
-
-impl IntoElement for Cover {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl gpui::Element for Cover {
     type RequestLayoutState = ();
@@ -661,6 +663,9 @@ pub fn tabs(
     content: Vec<El>,
     accessory: Option<Vec<El>>,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::layout::tabs(c, id, tabs, selected, model, content, accessory);
+
     let tab_items: Vec<El> = tabs
         .into_iter()
         .enumerate()
@@ -1302,6 +1307,16 @@ pub struct PreviewProps {
     pub more_height: f32,
 }
 
+#[cfg(feature = "md3e")]
+pub(crate) fn preview_height(target: &str) -> Option<f32> {
+    PREVIEW_HEIGHTS.with(|heights| heights.borrow().get(target).copied())
+}
+
+#[cfg(feature = "md3e")]
+pub(crate) fn record_preview_height(target: String, height: f32) -> bool {
+    PREVIEW_HEIGHTS.with(|heights| record_extent(&mut heights.borrow_mut(), target, height))
+}
+
 /// `PreviewList`: as many whole rows as its height holds, then a `+N`
 /// badge for the rest when not all fit; it does not scroll.
 pub fn preview_list(
@@ -1312,6 +1327,9 @@ pub fn preview_list(
     props: PreviewProps,
     row: &dyn Fn(&Ctx, crate::protocol::Value) -> Vec<El>,
 ) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::layout::preview_list(c, id, items, key, props, row);
+
     let target = c.key(id);
     let height = PREVIEW_HEIGHTS.with(|heights| heights.borrow().get(&target).copied());
     let step = props.item_height + props.gap;
@@ -1391,6 +1409,9 @@ pub struct AccordionProps {
 /// `Accordion`: columns side by side, the chosen one taking the width the
 /// others, each `collapsed_width` wide, leave.
 pub fn accordion(c: &Ctx, props: AccordionProps, columns: Vec<El>) -> El {
+    #[cfg(feature = "md3e")]
+    return crate::md3e::layout::accordion(c, props, columns);
+
     let columns = columns.into_iter().enumerate().map(|(index, column)| {
         let element = div()
             .flex()

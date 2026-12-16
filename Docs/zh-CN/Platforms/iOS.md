@@ -6,7 +6,7 @@ Bern 在 macOS 上将 iOS 目标（`platform = "ios"`）编译为原生的 **Swi
 
 ## 环境准备
 
-- **macOS 宿主机**，安装 **Rust 1.99+** 与 **Xcode 26 或更新版本**（需包含 iOS 平台 SDK 与模拟器）。
+- **macOS 宿主机**，安装 **Rust 1.100+** 与 **Xcode 26 或更新版本**（需包含 iOS 平台 SDK 与模拟器）。
 - 安装 iOS 模拟器与真机的 Rust 编译目标：
 
 ```bash

@@ -458,7 +458,7 @@ NativeView(
 }
 ```
 
-- **紧邻文件放置**：各后端文件属性（`swiftui`、`winui3`、`compose`、`gtk`、`gpui`、`web`）相对声明所在的 `.rs` 文件解析。配置目录扫描（`sources = "my-ui/src"`）时，编译器会自动跳过 `*.gtk.rs`、`*.gpui.rs` 与 `*.native.rs`。
+- **紧邻文件放置**：各后端文件属性（`swiftui`、`winui3`、`compose`、`gtk`、`gpui`、`web`）相对声明所在的 `.rs` 文件解析（其中 `gpui` 同时服务于 `ui = "gpui"` 与 `ui = "gpui-md3e"`）。配置目录扫描（`sources = "my-ui/src"`）时，编译器会自动跳过 `*.gtk.rs`、`*.gpui.rs` 与 `*.native.rs`。
 - **默认尺寸**：未显式指定 `width:` 时，`NativeView` 在全部六个后端默认左右铺满容器可用宽度，避免在 `Column` 布局中缩成左侧小块；放在 `Stack` 内且未显式指定尺寸时同时铺满宽高；需要固定尺寸时显式传入 `width:` 或 `height:` 即可。
 - **强制规范化 CLI 入口**：每个 `NativeView` 必须至少声明一个 `NativeAction`、`NativeNumber`、`NativeBool` 或 `NativeInput`。各后端会自动以 `<component>.<view>.<entry>` 注册到控件表，`ui inspect`、`ui activate`、`ui set-number`、`ui set-bool`、`ui edit` 与 `ui submit` 无需穿透原生视图树即可直接发现和驱动。
 - **多语言与静态检查**：所有展示文本通过 `NativeText(name:, content: tr! { ... })` 或入口的 `label:` 传入。编译器还会扫描原生文件中明显的硬编码展示字面量并发出警告（需要豁免的纯技术行可用 `// bern-ignore-l10n`）。
@@ -470,7 +470,7 @@ NativeView(
 | WinUI 3 | `.cpp` / `.inl` | `inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const& theme)` |
 | Compose | `.kt` | `@Composable fun NativeContent(props: Props, actions: Actions, theme: Theme)` |
 | GTK 4 | `.gtk.rs` | `pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widget>` |
-| GPUI | `.gpui.rs` | `pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement` |
+| GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`） | `.gpui.rs` | `pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement` |
 | Web | `.js` | `export function mount({ host, props, actions, theme, effect, onCleanup })` |
 
 完整的六后端示例见 `examples/native-controls/`。

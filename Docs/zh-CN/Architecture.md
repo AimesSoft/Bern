@@ -12,7 +12,7 @@ Bern 是面向 Rust 的跨平台原生 UI 框架。开发者在 `.rs` 文件中�
 - **Windows（C++/WinRT）**：WinUI 3，无运行时环境自动回退系统 XAML（`xaml-islands`）
 - **Linux**：GTK 4 + libadwaita
 - **Android 与 Wear OS**：Kotlin + Jetpack Compose（Material 3 / Wear Compose）
-- **桌面 GPU（可选）**：GPUI（macOS、Windows、Linux）
+- **桌面 GPU（可选）**：GPUI（macOS、Windows、Linux——基于 `bern-surface` 的 `ui = "gpui"` 与基于 `gpui-kit-material` 的 Material 3 Expressive `ui = "gpui-md3e"`）
 - **Web**：DOM + WebAssembly（`web_mode = "app"` 或 `"ui"`）
 
 Bern 不为渲染界面内嵌浏览器或 JS 引擎，也不会把任意 Rust 代码转译成 Swift、C++ 或 Kotlin。扩展新后端不会改动语法解析器、公共 IR 或应用业务逻辑。
@@ -38,9 +38,9 @@ Bern 不为渲染界面内嵌浏览器或 JS 引擎，也不会把任意 Rust �
 ## 4. 平台原生保真与自动主题
 
 - **默认使用系统原生控件**：在系统原生目标（SwiftUI、WinUI 3、GTK 4、Compose）上，生成代码直接使用平台标准容器、控件、字体层级、输入法、无障碍与系统深浅色。自绘渲染仅用于缺少系统设计语言的后端（Web、GPUI）或显式声明的 `Canvas` / `style!`。
-- **共享自绘中间表示（`bern-surface`）**：Web 与 GPUI（以及未来的自绘画布/GPU 渲染后端）共享一层建立在 `bern-theme` 快照之上的平台无关盒模型与绘制 IR（`bern-surface`）。所有自绘控件统一降维出一致的布局、间距、半透明表面叠色、边框、阴影、排版与交互态，再分别落地为真实 Web DOM/CSS（保留原生输入法、滚动物理与 ARIA 无障碍）或 GPUI 的 Taffy/GPU 绘制管线；系统原生目标则始终保持使用平台原生控件。
+- **共享自绘中间表示（`bern-surface`）与 Material 3 Expressive（`ui = "gpui-md3e"`）**：Web 与 `ui = "gpui"`（以及未来的自绘画布/GPU 渲染后端）共享一层建立在 `bern-theme` 快照之上的平台无关盒模型与绘制 IR（`bern-surface`），统一降维出一致的布局、间距、半透明表面叠色、边框、阴影、排版与交互态。启用 `ui = "gpui-md3e"` 时，GPUI 视觉层切换为 `gpui-kit-material`（Material 3 Expressive 控件与 Material HCT 动态取色），同时完整复用相同的 GPUI 运行时、系统集成、媒体/`WebPage` 宿主与 `NativeView(gpui: "...")` 管线；系统原生目标则始终保持使用平台原生控件。
 - **显式目标选择**：省略 `ui` 时解析该平台的默认原生技术。默认后端不可用或缺少必需能力时直接报错，绝不静默降级为 Web 或自绘后端。
-- **零配置深浅色**：每个控件与主题角色默认跟随系统外观。原生目标直接消费操作系统语义色；Web 与 GPUI 消费由 `bern-surface` 基于 `bern-theme` 对比度快照解析的统一调色板。
+- **零配置深浅色**：每个控件与主题角色默认跟随系统外观。原生目标直接消费操作系统语义色；Web 与 `ui = "gpui"` 消费由 `bern-surface` 基于 `bern-theme` 对比度快照解析的统一调色板；`ui = "gpui-md3e"` 通过 Material HCT 动态生成深浅色角色并支持 `WindowSet(palette:)` 运行时覆写。
 
 ## 5. 编译期静态保障与诊断
 

@@ -6,7 +6,7 @@ Bern 将 watchOS 目标（`platform = "watchos"`）编译为独立的 Watch-Only
 
 ## 环境准备
 
-- **macOS 宿主机**，安装 **Rust 1.99+** 与 **Xcode 26 或更新版本**（需包含 watchOS 平台 SDK 与 Apple Watch 模拟器）。
+- **macOS 宿主机**，安装 **Rust 1.100+** 与 **Xcode 26 或更新版本**（需包含 watchOS 平台 SDK 与 Apple Watch 模拟器）。
 - 安装 watchOS 模拟器与真机的 Rust 编译目标：
 
 ```bash

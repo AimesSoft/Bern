@@ -16,11 +16,13 @@
 
 use crate::Ctx;
 use crate::units::px;
+#[cfg(all(not(target_os = "macos"), not(feature = "md3e")))]
+use gpui::StatefulInteractiveElement;
 #[cfg(not(target_os = "macos"))]
 use gpui::prelude::FluentBuilder;
 use gpui::{AnyElement, Div, IntoElement, Stateful, Styled, Window, WindowButtonLayout, div};
 #[cfg(not(target_os = "macos"))]
-use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement};
+use gpui::{InteractiveElement, ParentElement};
 
 /// What the frame takes from a window this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -300,64 +302,79 @@ fn platform_bar(
     c: &Ctx,
     frame: Frame,
     bar: Div,
-    _: &str,
+    title: &str,
     hidden: bool,
-    _: Option<WindowButtonLayout>,
+    layout: Option<WindowButtonLayout>,
     window: &Window,
 ) -> AnyElement {
-    use gpui::WindowControlArea;
-    let active = window.is_window_active();
-    let glyph = if active {
-        c.color("text.primary")
-    } else {
-        c.color("text.secondary")
-    };
-    let font = caption_font(window);
-    let hover = c.color("hover.overlay");
-    let pressed = c.color("pressed.overlay");
-    let button = |id: &'static str, symbol: char, area: WindowControlArea| {
-        div()
-            .id(id)
-            .w(px(CAPTION.0))
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .font_family(font)
-            .text_size(px(10.0))
-            .text_color(glyph)
-            .window_control_area(area)
-            .when(area == WindowControlArea::Close, |close| {
-                let red = gpui::rgb(0xc42b1c);
-                close
-                    .hover(move |style| style.bg(red).text_color(gpui::white()))
-                    .active(move |style| {
-                        style
-                            .bg(gpui::Rgba { a: 0.9, ..red })
-                            .text_color(gpui::white())
-                    })
-            })
-            .when(area != WindowControlArea::Close, |other| {
-                other
-                    .hover(move |style| style.bg(hover))
-                    .active(move |style| style.bg(pressed))
-            })
-            .child(symbol.to_string())
-    };
-    let free = div().flex_1().h_full();
-    let bar = bar.child(if frame.toolbar { free } else { drag(free) });
-    if hidden {
-        return bar.into_any_element();
+    #[cfg(feature = "md3e")]
+    {
+        crate::md3e::chrome::platform_bar_md3e(c, frame, bar, title, hidden, layout, window)
     }
-    let restore = window.is_maximized();
-    bar.child(button("bern-minimize", '\u{e921}', WindowControlArea::Min))
-        .child(button(
-            "bern-maximize",
-            if restore { '\u{e923}' } else { '\u{e922}' },
-            WindowControlArea::Max,
-        ))
-        .child(button("bern-close", '\u{e8bb}', WindowControlArea::Close))
-        .into_any_element()
+
+    #[cfg(not(feature = "md3e"))]
+    {
+        let _ = (title, layout);
+        use gpui::WindowControlArea;
+        let active = window.is_window_active();
+        let glyph = if active {
+            c.color("text.primary")
+        } else {
+            c.color("text.secondary")
+        };
+        let font = caption_font(window);
+        let hover = c.color("hover.overlay");
+        let pressed = c.color("pressed.overlay");
+        let button = |id: &'static str, symbol: char, area: WindowControlArea| {
+            div()
+                .id(id)
+                .w(px(CAPTION.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(font)
+                .text_size(px(10.0))
+                .text_color(glyph)
+                .window_control_area(area)
+                .when(area == WindowControlArea::Close, |close| {
+                    let red = gpui::rgb(0xc42b1c);
+                    close
+                        .hover(move |style| style.bg(red).text_color(gpui::white()))
+                        .active(move |style| {
+                            style
+                                .bg(gpui::Rgba { a: 0.9, ..red })
+                                .text_color(gpui::white())
+                        })
+                })
+                .when(area != WindowControlArea::Close, |other| {
+                    other
+                        .hover(move |style| style.bg(hover))
+                        .active(move |style| style.bg(pressed))
+                })
+                .child(symbol.to_string())
+        };
+        let free = div().flex_1().h_full();
+        let bar = bar.child(if frame.toolbar { free } else { drag(free) });
+        if hidden {
+            return bar.into_any_element();
+        }
+        let restore = window.is_maximized();
+        bar.child(button("bern-minimize", '\u{e921}', WindowControlArea::Min))
+            .child(button(
+                "bern-maximize",
+                if restore { '\u{e923}' } else { '\u{e922}' },
+                WindowControlArea::Max,
+            ))
+            .child(button("bern-close", '\u{e8bb}', WindowControlArea::Close))
+            .into_any_element()
+    }
+}
+
+/// The font of the caption glyphs this system has.
+#[cfg(all(target_os = "windows", feature = "md3e"))]
+pub(crate) fn caption_font_pub(window: &Window) -> &'static str {
+    caption_font(window)
 }
 
 /// The font of the caption glyphs this system has.
@@ -398,102 +415,110 @@ fn platform_bar(
     layout: Option<WindowButtonLayout>,
     window: &Window,
 ) -> AnyElement {
-    use gpui::{MouseButton, WindowButton};
-    let layout = layout.unwrap_or_else(WindowButtonLayout::linux_default);
-    let controls = window.window_controls();
-    let shown = |button: &WindowButton| match button {
-        WindowButton::Minimize => controls.minimize,
-        WindowButton::Maximize => controls.maximize,
-        WindowButton::Close => true,
-    };
-    let glyph = if window.is_window_active() {
-        c.color("text.primary")
-    } else {
-        c.color("text.secondary")
-    };
-    let rest = gpui::Rgba {
-        a: 0.1,
-        ..c.color("text.primary")
-    };
-    let hover = gpui::Rgba {
-        a: 0.15,
-        ..c.color("text.primary")
-    };
-    let pressed = gpui::Rgba {
-        a: 0.3,
-        ..c.color("text.primary")
-    };
-    let maximized = window.is_maximized();
-    let side = |buttons: &[Option<WindowButton>]| {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(12.0))
-            .px(px(10.0))
-            .children(
-                buttons
-                    .iter()
-                    .flatten()
-                    .filter(|button| !hidden && shown(button))
-                    .map(|&button| {
-                        let symbol = match button {
-                            WindowButton::Minimize => Symbol::Minimize,
-                            WindowButton::Maximize if maximized => Symbol::Restore,
-                            WindowButton::Maximize => Symbol::Maximize,
-                            WindowButton::Close => Symbol::Close,
-                        };
-                        div()
-                            .id(match button {
-                                WindowButton::Minimize => "bern-minimize",
-                                WindowButton::Maximize => "bern-maximize",
-                                WindowButton::Close => "bern-close",
-                            })
-                            .size(px(24.0))
-                            .rounded_full()
-                            .bg(rest)
-                            .hover(move |style| style.bg(hover))
-                            .active(move |style| style.bg(pressed))
-                            .child(symbol_canvas(symbol, glyph))
-                            // The bar under the button does not start a move.
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                match button {
-                                    WindowButton::Minimize => window.minimize_window(),
-                                    WindowButton::Maximize => window.zoom_window(),
-                                    WindowButton::Close => window.remove_window(),
-                                }
-                            })
+    #[cfg(feature = "md3e")]
+    {
+        crate::md3e::chrome::platform_bar_md3e(c, frame, bar, title, hidden, layout, window)
+    }
+
+    #[cfg(not(feature = "md3e"))]
+    {
+        use gpui::{MouseButton, WindowButton};
+        let layout = layout.unwrap_or_else(WindowButtonLayout::linux_default);
+        let controls = window.window_controls();
+        let shown = |button: &WindowButton| match button {
+            WindowButton::Minimize => controls.minimize,
+            WindowButton::Maximize => controls.maximize,
+            WindowButton::Close => true,
+        };
+        let glyph = if window.is_window_active() {
+            c.color("text.primary")
+        } else {
+            c.color("text.secondary")
+        };
+        let rest = gpui::Rgba {
+            a: 0.1,
+            ..c.color("text.primary")
+        };
+        let hover = gpui::Rgba {
+            a: 0.15,
+            ..c.color("text.primary")
+        };
+        let pressed = gpui::Rgba {
+            a: 0.3,
+            ..c.color("text.primary")
+        };
+        let maximized = window.is_maximized();
+        let side = |buttons: &[Option<WindowButton>]| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .px(px(10.0))
+                .children(
+                    buttons
+                        .iter()
+                        .flatten()
+                        .filter(|button| !hidden && shown(button))
+                        .map(|&button| {
+                            let symbol = match button {
+                                WindowButton::Minimize => Symbol::Minimize,
+                                WindowButton::Maximize if maximized => Symbol::Restore,
+                                WindowButton::Maximize => Symbol::Maximize,
+                                WindowButton::Close => Symbol::Close,
+                            };
+                            div()
+                                .id(match button {
+                                    WindowButton::Minimize => "bern-minimize",
+                                    WindowButton::Maximize => "bern-maximize",
+                                    WindowButton::Close => "bern-close",
+                                })
+                                .size(px(24.0))
+                                .rounded_full()
+                                .bg(rest)
+                                .hover(move |style| style.bg(hover))
+                                .active(move |style| style.bg(pressed))
+                                .child(symbol_canvas(symbol, glyph))
+                                // The bar under the button does not start a move.
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    match button {
+                                        WindowButton::Minimize => window.minimize_window(),
+                                        WindowButton::Maximize => window.zoom_window(),
+                                        WindowButton::Close => window.remove_window(),
+                                    }
+                                })
+                        }),
+                )
+        };
+        let bar = if frame.toolbar { bar } else { drag(bar) };
+        bar.child(side(&layout.left))
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .min_w(px(0.0))
+                    .when(frame.titled, |middle| {
+                        middle.child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(glyph)
+                                .truncate()
+                                .child(title.to_string()),
+                        )
                     }),
             )
-    };
-    let bar = if frame.toolbar { bar } else { drag(bar) };
-    bar.child(side(&layout.left))
-        .child(
-            div()
-                .flex_1()
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .min_w(px(0.0))
-                .when(frame.titled, |middle| {
-                    middle.child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(glyph)
-                            .truncate()
-                            .child(title.to_string()),
-                    )
-                }),
-        )
-        .child(side(&layout.right))
-        .into_any_element()
+            .child(side(&layout.right))
+            .into_any_element()
+    }
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(feature = "md3e")))]
 #[derive(Clone, Copy)]
 enum Symbol {
     Minimize,
@@ -504,7 +529,7 @@ enum Symbol {
 
 /// A window button's symbol, 16 points, drawn in `color` like Adwaita's
 /// symbolic icons.
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(feature = "md3e")))]
 fn symbol_canvas(symbol: Symbol, color: gpui::Rgba) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| {},

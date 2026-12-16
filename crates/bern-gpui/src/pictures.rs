@@ -605,7 +605,7 @@ impl HttpClient for Patient {
     fn send(
         &self,
         request: http::Request<AsyncBody>,
-    ) -> BoxFuture<'static, http_client::Result<Response<AsyncBody>>> {
+    ) -> BoxFuture<'static, gpui::Result<Response<AsyncBody>>> {
         let url = request.uri().to_string();
         Box::pin(async move {
             let (status, bytes) = fetch(&url, true).await;

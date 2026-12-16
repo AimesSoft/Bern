@@ -6,7 +6,7 @@ Bern compiles the macOS target (`platform = "macos"`) to a native **SwiftUI + Ap
 
 ## Prerequisites
 
-- **Rust 1.99+** (`rustup update`).
+- **Rust 1.100+** (`rustup update`).
 - **Xcode 26 or newer** (macOS SDK 26.0+) installed from the App Store, with active developer directory set to Xcode:
 
 ```bash

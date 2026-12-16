@@ -6,7 +6,7 @@ Bern compiles Android (`platform = "android"`) to native **Jetpack Compose (Mate
 
 ## Prerequisites
 
-- **Rust 1.99+** (`rustup update`).
+- **Rust 1.100+** (`rustup update`).
 - **Android Studio** with the **Android SDK** and **Android NDK** (via SDK Manager → SDK Tools). Set `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) if installed outside the default location.
 - **Gradle 9.4 or newer** on `PATH` (or override via `BERN_GRADLE`; override JDK via `BERN_JAVA_HOME` if needed).
 - Install the Rust target(s) matching the ABIs you build:

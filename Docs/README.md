@@ -45,7 +45,7 @@ Operational manuals covering prerequisites, `Bern.toml` configuration, building/
 - [Windows](Platforms/Windows.md) — C++/WinRT dual frontends (WinUI 3 + XAML Islands), `.msi` / Direct2D installer & `.zip`
 - [Linux](Platforms/Linux.md) — GTK 4 + libadwaita, StatusNotifierItem, `.deb` & `.tar.gz`
 - [Android & Wear OS](Platforms/Android.md) — Jetpack Compose Material 3 & Wear Compose, SAF, `.apk` & `.aab`
-- [GPUI](Platforms/GPUI.md) — Optional unified GPU-rendered desktop backend (`ui = "gpui"`)
+- [GPUI](Platforms/GPUI.md) — Optional unified GPU-rendered desktop backends (`ui = "gpui"` and Material 3 Expressive `ui = "gpui-md3e"`)
 - [Web](Platforms/Web.md) — Standalone WASM App (`web_mode = "app"`), native-backed WebUI (`web_mode = "ui"`), and embedded `web_ui`
 
 ## Topics

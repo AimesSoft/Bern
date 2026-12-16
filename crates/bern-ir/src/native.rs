@@ -162,6 +162,14 @@ impl<'a> NativeViewInfo<'a> {
     pub fn file_for(&self, backend: &str) -> Option<&'a str> {
         self.files.get(backend).copied()
     }
+
+    /// Resolve the co-located native file for `ui`, falling back to `gpui`
+    /// when `ui` is `"gpui-md3e"` (which shares the GPUI rendering and host
+    /// contract).
+    pub fn file_for_ui(&self, ui: &str) -> Option<&'a str> {
+        self.file_for(ui)
+            .or_else(|| (ui == "gpui-md3e").then(|| self.file_for("gpui")).flatten())
+    }
 }
 
 /// One `NativeView` discovered in an [`Application`], paired with its owning

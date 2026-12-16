@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The oldest Rust that builds Bern.
-const RUST: (u32, u32) = (1, 99);
+const RUST: (u32, u32) = (1, 100);
 /// The oldest macOS SDK the SwiftUI target compiles against (Xcode 26).
 const MACOS_SDK: (u32, u32) = (26, 0);
 const GTK: (u32, u32) = (4, 14);
@@ -421,11 +421,11 @@ mod tests {
 
     #[test]
     fn versions_are_read_from_tool_output() {
-        assert_eq!(version("rustc 1.99.0 (abc 2026-09-01)"), Some((1, 99)));
+        assert_eq!(version("rustc 1.100.1 (abc 2026-09-01)"), Some((1, 100)));
         assert_eq!(version("26.1"), Some((26, 1)));
         assert_eq!(version("4.14.2"), Some((4, 14)));
         assert_eq!(version("none"), None);
-        assert!((1, 98) < RUST && (1, 100) > RUST);
+        assert!((1, 99) < RUST && (1, 101) > RUST);
     }
 
     #[test]

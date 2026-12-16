@@ -367,8 +367,19 @@ fn run(
         Some(SessionCommand::WindowOpen) => {
             let kind_id = reader.text().map_err(malformed)?;
             let key = optional_key(reader)?;
-            let id = windows::open_kind_keyed(&kind_id, key.as_deref().unwrap_or(""), cx)?;
-            Ok(Some(Value::Text(id)))
+            if let Some(id) = windows::open_kind_keyed_async(
+                &kind_id,
+                key.as_deref().unwrap_or(""),
+                cx,
+                Box::new(move |outcome| match outcome {
+                    Ok(id) => complete(request, index, Value::Text(id)),
+                    Err(failure) => fail(request, &failure),
+                }),
+            )? {
+                Ok(Some(Value::Text(id)))
+            } else {
+                Ok(None)
+            }
         }
         Some(SessionCommand::WindowClose) => {
             let target = reader.text().map_err(malformed)?;

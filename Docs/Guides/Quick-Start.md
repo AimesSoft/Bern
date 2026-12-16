@@ -6,7 +6,7 @@ This guide takes you from installing `bern` to creating, checking, running, and 
 
 ## Prerequisites
 
-- **Rust 1.99** (`rustup` installs it automatically when `rust-toolchain.toml` is present).
+- **Rust 1.100** (`rustup` installs it automatically when `rust-toolchain.toml` is present).
 - The platform toolchain for whichever target you want to build (Xcode for Apple platforms, Visual Studio C++ Build Tools for Windows, GTK 4 + libadwaita dev packages for Linux, Android Studio SDK/NDK + Gradle for Android, or `wasm32-unknown-unknown` for Web). See the [Platforms](../Platforms/macOS.md) manuals for exact installation steps.
 
 ## 1. Install `bern-cli`

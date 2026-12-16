@@ -30,7 +30,7 @@
 <a href="#匯出獨立原生專案無鎖定與-rust-ffi-範本"><img alt="無鎖定：bern eject" src="https://img.shields.io/badge/%E9%8E%96%E5%AE%9A-%E7%84%A1%20%C2%B7%20bern%20eject-10B981?style=flat-square"></a>
 <img alt="記憶體約 40 MB" src="https://img.shields.io/badge/%E8%A8%98%E6%86%B6%E9%AB%94-%E7%B4%84%2040%20MB-0EA5E9?style=flat-square">
 <img alt="Skills + CLI" src="https://img.shields.io/badge/AI-Skills%20%2B%20CLI-8B5CF6?style=flat-square">
-<img alt="Rust 1.99" src="https://img.shields.io/badge/Rust-1.99-B7410E?style=flat-square&logo=rust&logoColor=white">
+<img alt="Rust 1.100" src="https://img.shields.io/badge/Rust-1.100-B7410E?style=flat-square&logo=rust&logoColor=white">
 <a href="LICENSE"><img alt="授權：MIT" src="https://img.shields.io/badge/%E6%8E%88%E6%AC%8A-MIT-22C55E?style=flat-square"></a>
 <img alt="狀態：早期預覽" src="https://img.shields.io/badge/%E7%8B%80%E6%85%8B-%E6%97%A9%E6%9C%9F%E9%A0%90%E8%A6%BD-F59E0B?style=flat-square">
 </p>
@@ -102,7 +102,7 @@
 
 </details>
 
-<p align="center"><sub>同一份 Rust 程式碼涵蓋桌面、手機、平板、電視、手錶與網頁。在系統原生目標上 Bern 不自行繪製任何像素；<br>需要統一 GPU 渲染時，切換到 <code>ui = "gpui"</code> 即可直接將 Bern 作為 GPUI 的宣告式 UI 框架。</sub></p>
+<p align="center"><sub>同一份 Rust 程式碼涵蓋桌面、手機、平板、電視、手錶與網頁。在系統原生目標上 Bern 不自行繪製任何像素；<br>需要統一 GPU 渲染時，切換到 <code>ui = "gpui"</code> 或 Material 3 Expressive <code>ui = "gpui-md3e"</code> 即可直接將 Bern 作為 GPUI 的宣告式 UI 框架。</sub></p>
 
 ## 核心特色
 
@@ -480,7 +480,7 @@ js.eval(r#"await bern.cli("media seek --player-id main --position-ms 90000")"#).
 
 ### 把 Bern 當作 GPUI 的 UI 框架
 
-GPUI 提供高效能 GPU 繪製，但本身不帶標準控制項函式庫。在 macOS、Windows 或 Linux 目標裡加上 `ui = "gpui"`，就能直接把 Bern 當作 GPUI 的宣告式 UI 框架使用：一份 `ui!` 開箱自帶全套桌面控制項、語意深淺色主題、彈簧動效、編譯期多語言與功能契約檢查，以及 Skills + CLI。需要自訂 GPU 繪製的地方，以 `NativeView(gpui: "...")` 緊鄰嵌入原生 GPUI 程式碼即可；未來想切回系統原生控制項，或擴展到 iOS、Android、watchOS、Wear OS 與 Web，商業邏輯與宣告都不必重寫。
+GPUI 提供高效能 GPU 繪製，但本身不帶標準控制項函式庫。在 macOS、Windows 或 Linux 目標裡加上 `ui = "gpui"`（Bern 自有 `bern-surface` 視覺體系）或 `ui = "gpui-md3e"`（基於 `gpui-kit-material` 的 **Material 3 Expressive** 桌面後端，內建 Material HCT 動態取色並支援 `WindowSet(palette:)` 覆寫），就能直接把 Bern 當作 GPUI 的宣告式 UI 框架使用：一份 `ui!` 開箱自帶全套桌面控制項、語意深淺色主題、彈簧動效、原生系統整合、媒體/`WebPage` 宿主、編譯期多語言與功能契約檢查，以及 Skills + CLI。需要自訂 GPU 繪製的地方，兩種變體共同沿用緊鄰宣告的 `NativeView(gpui: "...")`；未來想切回系統原生控制項，或擴展到 iOS、Android、watchOS、Wear OS 與 Web，商業邏輯與宣告都不必重寫。
 
 ### Windows 與 iOS 各有兩個前端
 
@@ -583,7 +583,7 @@ iOS 兩個前端都保留時，寫 `packages = "separate"` 可以打成兩個 `.
 
 ## 快速開始
 
-需要 Rust 1.99（`rustup` 依 `rust-toolchain.toml` 自動安裝），以及所建置目標的工具鏈。先安裝建置工具 `bern`：
+需要 Rust 1.100（`rustup` 依 `rust-toolchain.toml` 自動安裝），以及所建置目標的工具鏈。先安裝建置工具 `bern`：
 
 ```sh
 cargo binstall bern-cli
@@ -609,7 +609,7 @@ bern run
 $ bern doctor
 bern 0.2.2 on macOS (aarch64)
 
-[✓] Rust: rustc 1.99.0, cargo 1.99.0
+[✓] Rust: rustc 1.100.1, cargo 1.100.1
 [✓] macOS · SwiftUI: macOS SDK 26.5, Swift 6.3.2
 [✓] iOS · SwiftUI: iOS simulator SDK 26.5, the aarch64-apple-ios-sim target
 [-] Windows · WinUI 3: builds on Windows

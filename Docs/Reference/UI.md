@@ -458,7 +458,7 @@ NativeView(
 }
 ```
 
-- **Co-located files**: Backend paths (`swiftui`, `winui3`, `compose`, `gtk`, `gpui`, `web`) resolve relative to the declaring `.rs` file. Directory scanning (`sources = "my-ui/src"`) automatically ignores `*.gtk.rs`, `*.gpui.rs` and `*.native.rs`.
+- **Co-located files**: Backend paths (`swiftui`, `winui3`, `compose`, `gtk`, `gpui`, `web`) resolve relative to the declaring `.rs` file (`gpui` serves both `ui = "gpui"` and `ui = "gpui-md3e"`). Directory scanning (`sources = "my-ui/src"`) automatically ignores `*.gtk.rs`, `*.gpui.rs` and `*.native.rs`.
 - **Default sizing**: Without an explicit `width:`, a `NativeView` fills the container's available width across all six backends so native panels and controls align cleanly inside `Column` layouts; inside a `Stack`, an unsized `NativeView` fills both width and height. Pass `width:` or `height:` when fixed dimensions are desired.
 - **Mandatory CLI entries**: Every `NativeView` must declare at least one `NativeAction`, `NativeNumber`, `NativeBool` or `NativeInput` entry. Each backend registers them automatically under `<component>.<view>.<entry>` so `ui inspect`, `ui activate`, `ui set-number`, `ui set-bool`, `ui edit` and `ui submit` work without piercing native widget trees.
 - **Localization**: Pass all user-visible strings through `NativeText(name:, content: tr! { ... })` or entry `label:`s. The compiler warns on obvious hardcoded display strings in native files (suppressible per line with `// bern-ignore-l10n`).
@@ -470,7 +470,7 @@ NativeView(
 | WinUI 3 | `.cpp` / `.inl` | `inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const& theme)` |
 | Compose | `.kt` | `@Composable fun NativeContent(props: Props, actions: Actions, theme: Theme)` |
 | GTK 4 | `.gtk.rs` | `pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widget>` |
-| GPUI | `.gpui.rs` | `pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement` |
+| GPUI (`ui = "gpui"` / `ui = "gpui-md3e"`) | `.gpui.rs` | `pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement` |
 | Web | `.js` | `export function mount({ host, props, actions, theme, effect, onCleanup })` |
 
 See `examples/native-controls/` for a complete six-backend demonstration.

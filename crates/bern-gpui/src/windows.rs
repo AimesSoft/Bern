@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "md3e", allow(unused_imports))]
 //! Native windows of the `WindowSet`: GPUI opens one platform window per
 //! instance on every desktop, and the session runtime learns of each,
 //! including window facts (`bern_window_facts`), close confirmation
@@ -105,11 +106,20 @@ struct WindowView {
     win: Rc<Win>,
 }
 
+struct PendingOpen {
+    kind: usize,
+    key: Rc<str>,
+    id: String,
+    waiters: Vec<OpenCallback>,
+}
+
 thread_local! {
     /// The root views of the open windows.
     static VIEWS: RefCell<Vec<WeakEntity<WindowView>>> = const { RefCell::new(Vec::new()) };
     /// Open dialog window instance ids; while non-empty, non-dialog windows are blocked.
     static OPEN_DIALOGS: RefCell<Vec<Rc<str>>> = const { RefCell::new(Vec::new()) };
+    /// Window instances currently being created asynchronously by `App::open_window`.
+    static PENDING_OPENS: RefCell<Vec<PendingOpen>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Whether `window_id` is currently blocked by an open modal dialog window
@@ -117,10 +127,7 @@ thread_local! {
 pub(crate) fn is_blocked(window_id: &str) -> bool {
     OPEN_DIALOGS.with(|dialogs| {
         let dialogs = dialogs.borrow();
-        if !dialogs.is_empty() && !dialogs.iter().any(|id| id.as_ref() == window_id) {
-            return true;
-        }
-        false
+        !dialogs.is_empty() && !dialogs.iter().any(|id| id.as_ref() == window_id)
     })
 }
 
@@ -527,132 +534,159 @@ fn close_dialog_overlay(
     win: &Rc<Win>,
     pending: &PendingClose,
 ) -> gpui::AnyElement {
-    let detail = if pending.can_save {
-        text::tr("bern.close.save_detail")
-    } else {
-        text::tr("bern.close.discard_detail")
-    };
-    let decide = |decision: u32| {
-        let win = Rc::clone(win);
+    #[cfg(feature = "md3e")]
+    {
+        let _ = ctx;
+        let win_rc = Rc::clone(win);
         let confirmation = pending.id.clone();
-        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-            cx.stop_propagation();
+        let decide: crate::md3e::misc::CloseDecisionFn = Rc::new(move |decision, window, cx| {
             let handle = window.window_handle();
             confirm_close_inner(
                 def,
-                &win,
+                &win_rc,
                 handle,
                 &confirmation,
                 decision,
                 cx,
                 Box::new(|_| {}),
             );
-        }
-    };
-    let cancel_bg = ctx.slot("button.standard", "rest", "background");
-    let cancel_fg = ctx.slot("button.standard", "rest", "foreground");
-    let cancel_border = ctx.slot("button.standard", "rest", "border");
-    let popup_border = ctx.color("popup.border");
-    let destructive_bg = ctx.slot("button.destructive", "rest", "background");
-    let destructive_fg = ctx.slot("button.destructive", "rest", "foreground");
-    let primary_bg = ctx.slot("button.prominent", "rest", "background");
-    let primary_fg = ctx.slot("button.prominent", "rest", "foreground");
+        });
+        crate::md3e::misc::close_dialog_overlay_md3e(
+            pending.message.clone(),
+            pending.can_save,
+            decide,
+        )
+    }
 
-    let mut buttons = div().flex().flex_row().justify_end().gap(px(8.0));
-    buttons = buttons.child(
-        div()
-            .id("bern-close-cancel")
-            .px(px(14.0))
-            .h(px(32.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(cancel_border)
-            .bg(cancel_bg)
-            .text_color(cancel_fg)
-            .text_size(px(13.0))
-            .font_weight(FontWeight::MEDIUM)
-            .child(text::tr("bern.close.cancel"))
-            .on_click(decide(2)),
-    );
-    buttons = buttons.child(
-        div()
-            .id("bern-close-discard")
-            .px(px(14.0))
-            .h(px(32.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.0))
-            .bg(destructive_bg)
-            .text_color(destructive_fg)
-            .text_size(px(13.0))
-            .font_weight(FontWeight::MEDIUM)
-            .child(if pending.can_save {
-                text::tr("bern.close.dont_save")
-            } else {
-                text::tr("bern.close.discard")
-            })
-            .on_click(decide(1)),
-    );
-    if pending.can_save {
+    #[cfg(not(feature = "md3e"))]
+    {
+        let detail = if pending.can_save {
+            text::tr("bern.close.save_detail")
+        } else {
+            text::tr("bern.close.discard_detail")
+        };
+        let decide = |decision: u32| {
+            let win = Rc::clone(win);
+            let confirmation = pending.id.clone();
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                let handle = window.window_handle();
+                confirm_close_inner(
+                    def,
+                    &win,
+                    handle,
+                    &confirmation,
+                    decision,
+                    cx,
+                    Box::new(|_| {}),
+                );
+            }
+        };
+        let cancel_bg = ctx.slot("button.standard", "rest", "background");
+        let cancel_fg = ctx.slot("button.standard", "rest", "foreground");
+        let cancel_border = ctx.slot("button.standard", "rest", "border");
+        let popup_border = ctx.color("popup.border");
+        let destructive_bg = ctx.slot("button.destructive", "rest", "background");
+        let destructive_fg = ctx.slot("button.destructive", "rest", "foreground");
+        let primary_bg = ctx.slot("button.prominent", "rest", "background");
+        let primary_fg = ctx.slot("button.prominent", "rest", "foreground");
+
+        let mut buttons = div().flex().flex_row().justify_end().gap(px(8.0));
         buttons = buttons.child(
             div()
-                .id("bern-close-save")
+                .id("bern-close-cancel")
                 .px(px(14.0))
                 .h(px(32.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(8.0))
-                .bg(primary_bg)
-                .text_color(primary_fg)
+                .border_1()
+                .border_color(cancel_border)
+                .bg(cancel_bg)
+                .text_color(cancel_fg)
                 .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
-                .child(text::tr("bern.close.save"))
-                .on_click(decide(0)),
+                .child(text::tr("bern.close.cancel"))
+                .on_click(decide(2)),
         );
-    }
-
-    div()
-        .id("bern-close-backdrop")
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(ctx.color("scrim"))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
+        buttons = buttons.child(
             div()
-                .w(px(380.0))
-                .p(px(20.0))
+                .id("bern-close-discard")
+                .px(px(14.0))
+                .h(px(32.0))
                 .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(popup_border)
-                .backdrop_filter(px(24.0), 1.6)
-                .bg(ctx.color("popup.surface"))
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ctx.color("text.primary"))
-                        .child(pending.message.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(ctx.color("text.secondary"))
-                        .child(detail),
-                )
-                .child(buttons),
-        )
-        .into_any_element()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .bg(destructive_bg)
+                .text_color(destructive_fg)
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .child(if pending.can_save {
+                    text::tr("bern.close.dont_save")
+                } else {
+                    text::tr("bern.close.discard")
+                })
+                .on_click(decide(1)),
+        );
+        if pending.can_save {
+            buttons = buttons.child(
+                div()
+                    .id("bern-close-save")
+                    .px(px(14.0))
+                    .h(px(32.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.0))
+                    .bg(primary_bg)
+                    .text_color(primary_fg)
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(text::tr("bern.close.save"))
+                    .on_click(decide(0)),
+            );
+        }
+
+        div()
+            .id("bern-close-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(ctx.color("scrim"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(380.0))
+                    .p(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(popup_border)
+                    .backdrop_filter(px(24.0), 1.6)
+                    .bg(ctx.color("popup.surface"))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ctx.color("text.primary"))
+                            .child(pending.message.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(ctx.color("text.secondary"))
+                            .child(detail),
+                    )
+                    .child(buttons),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for WindowView {
@@ -691,6 +725,11 @@ impl Render for WindowView {
             .set(f32::from(viewport.height) - top - 2.0 * frame.inset);
         crate::controls::clear_shortcuts();
         let ctx = self.ctx(window.appearance(), None);
+        #[cfg(feature = "md3e")]
+        {
+            let theme = ctx.theme();
+            crate::md3e::theme::sync_window_theme(theme.dark, theme.seed, window, cx);
+        }
         if let Some(enabled) = self.def.idle_enabled {
             let enabled = enabled(&ctx);
             if !enabled {
@@ -911,7 +950,10 @@ pub(crate) fn command(cx: &mut App, op: crate::WindowOp, kind_id: &str, key: Opt
         });
     match (op, handle) {
         (crate::WindowOp::Open, None) => {
-            if let Err(failure) = open(kind, def, effective_key, cx) {
+            if find_pending_open(kind, effective_key).is_some() {
+                return;
+            }
+            if let Err(failure) = open(kind, def, effective_key, cx, None) {
                 eprintln!("bern: window `{kind_id}` did not open: {}", failure.message);
             }
         }
@@ -964,15 +1006,25 @@ pub(crate) fn open_settings(cx: &mut App) {
     }
 }
 
+type OpenCallback = Box<dyn FnOnce(Result<String, Failure>)>;
+
 /// Open a window kind (or bring its open instance forward), returning its
 /// instance id.
 pub(crate) fn open_kind(kind_id: &str, cx: &mut App) -> Result<String, Failure> {
-    open_kind_keyed(kind_id, "", cx)
+    open_kind_keyed(kind_id, "", cx, None)
 }
 
 /// Open a keyed window instance `(kind_id, key)` (or bring its existing
-/// instance forward), returning its instance id.
-pub(crate) fn open_kind_keyed(kind_id: &str, key: &str, cx: &mut App) -> Result<String, Failure> {
+/// instance forward). When `on_done` is provided and opening runs
+/// asynchronously, `on_done` is invoked once the window is created and
+/// `Ok(None)` is returned; when an existing instance is already open,
+/// `Ok(Some(id))` is returned immediately.
+pub(crate) fn open_kind_keyed_async(
+    kind_id: &str,
+    key: &str,
+    cx: &mut App,
+    on_done: OpenCallback,
+) -> Result<Option<String>, Failure> {
     let host = host();
     let Some(kind) = host.def.windows.iter().position(|def| def.id == kind_id) else {
         return Err(Failure::new(
@@ -982,6 +1034,46 @@ pub(crate) fn open_kind_keyed(kind_id: &str, key: &str, cx: &mut App) -> Result<
     };
     let def = &host.def.windows[kind];
     let effective_key = if def.multi { key } else { "" };
+    if let Some(id) = find_or_activate_existing(kind, def, effective_key, cx) {
+        return Ok(Some(id));
+    }
+    let Some(on_done) = attach_pending_open_waiter(kind, effective_key, on_done) else {
+        return Ok(None);
+    };
+    open(kind, def, effective_key, cx, Some(on_done))?;
+    Ok(None)
+}
+
+fn open_kind_keyed(
+    kind_id: &str,
+    key: &str,
+    cx: &mut App,
+    on_done: Option<OpenCallback>,
+) -> Result<String, Failure> {
+    let host = host();
+    let Some(kind) = host.def.windows.iter().position(|def| def.id == kind_id) else {
+        return Err(Failure::new(
+            "target_not_found",
+            format!("no window kind `{kind_id}`"),
+        ));
+    };
+    let def = &host.def.windows[kind];
+    let effective_key = if def.multi { key } else { "" };
+    if let Some(id) = find_or_activate_existing(kind, def, effective_key, cx) {
+        return Ok(id);
+    }
+    if let Some(id) = find_pending_open(kind, effective_key) {
+        return Ok(id);
+    }
+    open(kind, def, effective_key, cx, on_done)
+}
+
+fn find_or_activate_existing(
+    kind: usize,
+    def: &'static WindowDef,
+    effective_key: &str,
+    cx: &mut App,
+) -> Option<String> {
     for handle in cx.windows() {
         let existing = handle
             .update(cx, |root, window, cx| {
@@ -1004,11 +1096,51 @@ pub(crate) fn open_kind_keyed(kind_id: &str, key: &str, cx: &mut App) -> Result<
             })
             .ok()
             .flatten();
-        if let Some(id) = existing {
-            return Ok(id);
+        if existing.is_some() {
+            return existing;
         }
     }
-    open(kind, def, effective_key, cx)
+    None
+}
+
+fn find_pending_open(kind: usize, effective_key: &str) -> Option<String> {
+    PENDING_OPENS.with(|pending| {
+        pending
+            .borrow()
+            .iter()
+            .find(|entry| entry.kind == kind && entry.key.as_ref() == effective_key)
+            .map(|entry| entry.id.clone())
+    })
+}
+
+fn attach_pending_open_waiter(
+    kind: usize,
+    effective_key: &str,
+    waiter: OpenCallback,
+) -> Option<OpenCallback> {
+    PENDING_OPENS.with(|pending| {
+        let mut list = pending.borrow_mut();
+        if let Some(entry) = list
+            .iter_mut()
+            .find(|entry| entry.kind == kind && entry.key.as_ref() == effective_key)
+        {
+            entry.waiters.push(waiter);
+            None
+        } else {
+            Some(waiter)
+        }
+    })
+}
+
+fn take_pending_open_waiters(window_id: &str) -> Vec<OpenCallback> {
+    PENDING_OPENS.with(|pending| {
+        let mut list = pending.borrow_mut();
+        if let Some(pos) = list.iter().position(|entry| entry.id == window_id) {
+            list.remove(pos).waiters
+        } else {
+            Vec::new()
+        }
+    })
 }
 
 /// Request closing an open window instance by id, running the close protocol.
@@ -1299,7 +1431,7 @@ pub(crate) fn open_initial(cx: &mut App) {
     let host = host();
     for (kind, def) in host.def.windows.iter().enumerate() {
         if def.open
-            && let Err(failure) = open(kind, def, "", cx)
+            && let Err(failure) = open(kind, def, "", cx, None)
         {
             eprintln!(
                 "bern: window `{}` did not open: {}: {}",
@@ -1336,7 +1468,13 @@ fn instance(bytes: &[u8]) -> Result<Instance, Failure> {
     Ok((generation, id, drafts))
 }
 
-fn open(kind: usize, def: &'static WindowDef, key: &str, cx: &mut App) -> Result<String, Failure> {
+fn open(
+    kind: usize,
+    def: &'static WindowDef,
+    key: &str,
+    cx: &mut App,
+    on_done: Option<OpenCallback>,
+) -> Result<String, Failure> {
     let _ = crate::login_item::refresh();
     let host = host();
     let bytes = if key.is_empty() {
@@ -1418,7 +1556,20 @@ fn open(kind: usize, def: &'static WindowDef, key: &str, cx: &mut App) -> Result
     let returned = win.id.to_string();
     let close_win = Rc::clone(&win);
     let facts_win = Rc::clone(&win);
-    cx.open_window(options, move |window, cx| {
+    let fail_win = Rc::clone(&win);
+    PENDING_OPENS.with(|pending| {
+        let mut waiters = Vec::new();
+        if let Some(done) = on_done {
+            waiters.push(done);
+        }
+        pending.borrow_mut().push(PendingOpen {
+            kind,
+            key: Rc::clone(&win.key),
+            id: returned.clone(),
+            waiters,
+        });
+    });
+    let open_task = cx.open_window(options, move |window, cx| {
         if offscreen {
             crate::native::move_offscreen(window);
         }
@@ -1491,7 +1642,30 @@ fn open(kind: usize, def: &'static WindowDef, key: &str, cx: &mut App) -> Result
         });
         VIEWS.with(|views| views.borrow_mut().push(view.downgrade()));
         cx.new(|cx| gpui_base::Root::new(view, window, cx))
+    });
+    let win_id = returned.clone();
+    cx.spawn(async move |_cx| match open_task.await {
+        Ok(_) => {
+            for done in take_pending_open_waiters(&win_id) {
+                done(Ok(win_id.clone()));
+            }
+        }
+        Err(error) => {
+            let waiters = take_pending_open_waiters(&win_id);
+            cleanup_closed(&fail_win);
+            let failure = Failure::new("window_failed", error.to_string());
+            if waiters.is_empty() {
+                eprintln!(
+                    "bern: window `{}` did not open: {}: {}",
+                    def.id, failure.code, failure.message
+                );
+            } else {
+                for done in waiters {
+                    done(Err(failure.clone()));
+                }
+            }
+        }
     })
-    .map_err(|error| Failure::new("window_failed", error.to_string()))?;
+    .detach();
     Ok(returned)
 }

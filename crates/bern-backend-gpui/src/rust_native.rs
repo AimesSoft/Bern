@@ -98,7 +98,7 @@ impl Generator<'_> {
     pub(super) fn native_view_modules_split(&self) -> (String, Vec<(String, String)>) {
         let views: Vec<CollectedNativeView<'_>> = collect_native_views(self.app)
             .into_iter()
-            .filter(|v| v.info.file_for("gpui").is_some())
+            .filter(|v| v.info.file_for_ui(self.ui).is_some())
             .collect();
         if views.is_empty() {
             return (String::new(), Vec::new());
@@ -112,7 +112,7 @@ impl Generator<'_> {
             if !emitted.insert(view.symbol.clone()) {
                 continue;
             }
-            let Some(path) = view.info.file_for("gpui") else {
+            let Some(path) = view.info.file_for_ui(self.ui) else {
                 continue;
             };
             let source = self
@@ -141,7 +141,7 @@ impl Generator<'_> {
     pub(super) fn native_view_modules(&self) -> String {
         let views: Vec<CollectedNativeView<'_>> = collect_native_views(self.app)
             .into_iter()
-            .filter(|v| v.info.file_for("gpui").is_some())
+            .filter(|v| v.info.file_for_ui(self.ui).is_some())
             .collect();
         if views.is_empty() {
             return String::new();
@@ -152,7 +152,7 @@ impl Generator<'_> {
             if !emitted.insert(view.symbol.clone()) {
                 continue;
             }
-            let Some(path) = view.info.file_for("gpui") else {
+            let Some(path) = view.info.file_for_ui(self.ui) else {
                 continue;
             };
             out.push_str(&format!("mod native_{} {{\n", view.symbol));
@@ -268,7 +268,7 @@ impl Generator<'_> {
     pub(super) fn native_view_code(&self, element: &Element) -> Option<String> {
         let info = inspect_native_view(element)?;
         let at = Some(&element.source);
-        if info.file_for("gpui").is_none() {
+        if info.file_for_ui(self.ui).is_none() {
             let fallback = info.fallback?;
             return Some(format!(
                 "b::column(c, b::Flex::default(), {})",

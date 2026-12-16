@@ -6,7 +6,7 @@ Bern compiles the tvOS target (`platform = "tvos"`) to a native **SwiftUI** Appl
 
 ## Prerequisites
 
-- **macOS host** with **Rust 1.99+** and **Xcode 26 or newer** (with the tvOS platform SDK and Apple TV simulators installed).
+- **macOS host** with **Rust 1.100+** and **Xcode 26 or newer** (with the tvOS platform SDK and Apple TV simulators installed).
 - Add the Rust targets for the tvOS simulator and Apple TV hardware:
 
 ```bash

@@ -6,7 +6,7 @@ Bern compiles the Linux target (`platform = "linux"`) to a native **GTK 4 + liba
 
 ## Prerequisites
 
-- **Rust 1.99+** (`rustup update`).
+- **Rust 1.100+** (`rustup update`).
 - **pkg-config**, **GTK 4.14+**, **libadwaita 1.5+**, and **GStreamer** (for media playback):
 
 ```bash

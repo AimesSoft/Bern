@@ -41,7 +41,7 @@ fn check_native_views(descriptor: &TargetDescriptor, app: &Application) -> Vec<D
         let Some(view) = bern_ir::native::inspect_native_view(element) else {
             return;
         };
-        if view.file_for(descriptor.ui).is_none() && view.fallback.is_none() {
+        if view.file_for_ui(descriptor.ui).is_none() && view.fallback.is_none() {
             diagnostics.push(
                 Diagnostic::error(format!(
                     "`NativeView` `{}` has no `{}` native file and no `Fallback` for target `{}`",
