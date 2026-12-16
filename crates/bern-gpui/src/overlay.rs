@@ -694,7 +694,7 @@ pub struct ModalProps {
     /// moves and scales.
     pub pose: crate::Pose,
     /// Optional dismiss action run on Escape or clicking outside the card.
-    pub dismiss: Option<crate::ctx::Press>,
+    pub dismiss: Option<crate::ctx::Act>,
 }
 
 /// `Modal`: its content on a card over a scrim that covers the window,
@@ -705,7 +705,11 @@ pub fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
 
     let compact = crate::value::truthy(&c.window("compact"));
     let cover = props.cover_compact && compact;
-    if let Some(dismiss) = &props.dismiss {
+    let dismiss: Option<crate::ctx::Press> = props.dismiss.map(|act| {
+        let c = c.clone();
+        Rc::new(move |_: &mut gpui::App| act(&c)) as crate::ctx::Press
+    });
+    if let Some(dismiss) = &dismiss {
         crate::controls::register_shortcut(c, Some("escape"), dismiss);
     }
     // In motion the modal is built at its scale (`motion::moving`): the
@@ -730,7 +734,7 @@ pub fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
         .relative()
         .left(px(pose.x / scale))
         .top(px(pose.y / scale));
-    let card = if let Some(dismiss) = props.dismiss {
+    let card = if let Some(dismiss) = dismiss {
         card.on_mouse_down_out(move |_, _, cx| dismiss(cx))
     } else {
         card
@@ -895,5 +899,17 @@ mod tests {
         assert!(above);
         let (above, _) = popover_placement(Some("below"), 680.0, 716.0, 38.0, 750.0);
         assert!(!above);
+    }
+
+    #[test]
+    fn modal_props_accepts_generated_act_dismiss_closure() {
+        let called = Rc::new(std::cell::Cell::new(false));
+        let flag = Rc::clone(&called);
+        let props = ModalProps {
+            width: Some(420.0),
+            dismiss: Some(crate::ctx::act(move |_: &Ctx| flag.set(true))),
+            ..ModalProps::default()
+        };
+        assert!(props.dismiss.is_some());
     }
 }
