@@ -226,7 +226,11 @@ pub(crate) fn sidebar(
     footer: Vec<El>,
     style: Option<&'static Style>,
 ) -> El {
-    let top = c.win().title_bar.get();
+    let top = if c.win().inline_menu.get() {
+        0.0
+    } else {
+        c.win().title_bar.get()
+    };
     let under_bar = top > 0.0 && !c.in_modal_content();
     let width = width.unwrap_or(256.0);
     let bg = style

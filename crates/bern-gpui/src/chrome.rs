@@ -40,6 +40,11 @@ pub(crate) struct Frame {
     /// A toolbar stands in the title bar's row: the bar is the row's
     /// height, and the toolbar's free room moves the window.
     pub(crate) toolbar: bool,
+    /// A desktop horizontal menu bar stands inline in the unified title
+    /// bar's row, whose free room moves the window while caption buttons
+    /// stay on top at the leading/trailing edges.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) inline_menu: bool,
 }
 
 /// macOS's title bar, which a unified window's content runs under.
@@ -71,9 +76,9 @@ pub(crate) const TOOLBAR_ROW: f32 = 48.0;
 pub(crate) const TOOLBAR_ROW: f32 = 46.0;
 
 /// The decorations a window asks the system for: Linux draws a unified
-/// window's own.
-pub(crate) fn decorations(unified: bool) -> Option<gpui::WindowDecorations> {
-    if cfg!(any(target_os = "linux", target_os = "freebsd")) && unified {
+/// or borderless window's own (or none at all for borderless).
+pub(crate) fn decorations(unified: bool, borderless: bool) -> Option<gpui::WindowDecorations> {
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) && (unified || borderless) {
         Some(gpui::WindowDecorations::Client)
     } else {
         None
@@ -81,11 +86,15 @@ pub(crate) fn decorations(unified: bool) -> Option<gpui::WindowDecorations> {
 }
 
 /// The frame of `window` as it is now: full screen, maximized or tiled
-/// windows have no shadow, and full screen no title bar of its own.
+/// windows have no shadow, borderless windows have no title bar or frame,
+/// and full screen no title bar of its own.
 /// `toolbar`: a toolbar stood in the title bar's row the last time the
 /// window drew.
 #[allow(unused_variables)]
-pub(crate) fn frame(window: &Window, unified: bool, toolbar: bool) -> Frame {
+pub(crate) fn frame(window: &Window, unified: bool, borderless: bool, toolbar: bool) -> Frame {
+    if borderless {
+        return Frame::default();
+    }
     #[cfg(target_os = "macos")]
     {
         Frame {
@@ -132,6 +141,7 @@ pub(crate) fn frame(window: &Window, unified: bool, toolbar: bool) -> Frame {
             drawn: true,
             titled: !unified,
             toolbar,
+            inline_menu: false,
         }
     }
 }
@@ -356,7 +366,11 @@ fn platform_bar(
                 .child(symbol.to_string())
         };
         let free = div().flex_1().h_full();
-        let bar = bar.child(if frame.toolbar { free } else { drag(free) });
+        let bar = bar.child(if frame.toolbar || frame.inline_menu {
+            free
+        } else {
+            drag(free)
+        });
         if hidden {
             return bar.into_any_element();
         }
@@ -493,7 +507,11 @@ fn platform_bar(
                         }),
                 )
         };
-        let bar = if frame.toolbar { bar } else { drag(bar) };
+        let bar = if frame.toolbar || frame.inline_menu {
+            bar
+        } else {
+            drag(bar)
+        };
         bar.child(side(&layout.left))
             .child(
                 div()

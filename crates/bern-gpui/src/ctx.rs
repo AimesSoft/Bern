@@ -95,6 +95,9 @@ pub(crate) struct Win {
     /// which sizes the title bar, and in the frame being built.
     pub(crate) bar_toolbar: Cell<bool>,
     pub(crate) bar_toolbar_built: Cell<bool>,
+    /// A desktop horizontal menu bar occupies the unified title bar's row,
+    /// so window content starts strictly below it instead of extending under it.
+    pub(crate) inline_menu: Cell<bool>,
     /// macOS's window buttons where AppKit put them, before they were
     /// moved, and where they were put last.
     #[cfg(target_os = "macos")]
@@ -164,6 +167,7 @@ impl Win {
             caption: Cell::new((0.0, 0.0)),
             bar_toolbar: Cell::new(false),
             bar_toolbar_built: Cell::new(false),
+            inline_menu: Cell::new(false),
             #[cfg(target_os = "macos")]
             lights: Cell::new(None),
             #[cfg(target_os = "macos")]

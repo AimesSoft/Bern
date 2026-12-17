@@ -701,9 +701,17 @@ impl Render for WindowView {
         report_facts(&self.win, self.def, window, 1, false);
         // The frame the system leaves to the window: the title bar content
         // runs under or starts below, and on Linux a shadow around it.
-        let frame = crate::chrome::frame(window, self.def.unified, self.win.bar_toolbar.get());
+        #[allow(unused_mut)]
+        let mut frame = crate::chrome::frame(
+            window,
+            self.def.unified,
+            self.def.borderless,
+            self.win.bar_toolbar.get(),
+        );
         if frame.drawn {
             window.set_client_inset(gpui::px(frame.inset));
+        } else if self.def.borderless {
+            window.set_client_inset(gpui::px(0.0));
         }
         #[cfg(target_os = "macos")]
         crate::chrome::place_lights(window, &self.win, frame);
@@ -773,6 +781,19 @@ impl Render for WindowView {
                 crate::bar::show(menu_bar(&ctx), cx);
             }
         }
+        #[cfg(not(target_os = "macos"))]
+        let inline_menu = self.def.id == def.primary
+            && frame.drawn
+            && !frame.titled
+            && !frame.toolbar
+            && crate::bar::has_visible_menus();
+        #[cfg(target_os = "macos")]
+        let inline_menu = false;
+        self.win.inline_menu.set(inline_menu);
+        #[cfg(not(target_os = "macos"))]
+        {
+            frame.inline_menu = inline_menu;
+        }
         crate::query::begin(&self.win.id);
         crate::media::begin(&self.win.id);
         crate::webpage::begin(&self.win.id);
@@ -806,6 +827,17 @@ impl Render for WindowView {
         let video = crate::media::has_video(&self.win.id);
         // An immersive window at rest shows no title bar buttons.
         let hidden = self.win.idle() && self.win.immersive.get();
+        #[cfg(not(target_os = "macos"))]
+        let menu_strip = if self.def.id == def.primary && crate::bar::has_visible_menus() {
+            if frame.inline_menu {
+                let (lead, trail) = self.win.caption.get();
+                crate::bar::bar_strip(&ctx, Some((frame.top, lead, trail)))
+            } else {
+                crate::bar::bar_strip(&ctx, None)
+            }
+        } else {
+            None
+        };
         let title_bar = crate::chrome::title_bar(
             &ctx,
             frame,
@@ -826,16 +858,16 @@ impl Render for WindowView {
             .map(|f| f.trim().to_string())
             .filter(|f| !f.is_empty());
         #[cfg(not(target_os = "macos"))]
-        let menu_strip = (self.def.id == def.primary)
-            .then(|| crate::bar::bar_strip(&ctx))
-            .flatten();
+        let root_top = if frame.inline_menu { 0.0 } else { top };
+        #[cfg(target_os = "macos")]
+        let root_top = top;
         let root = div()
             .id("bern-window")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .pt(px(top))
+            .pt(px(root_top))
             .map(|root| match video {
                 true => root.child(crate::media::backdrop(&self.win.id, canvas, frame.corner)),
                 false => root.bg(canvas),
@@ -893,6 +925,7 @@ impl Render for WindowView {
                     .flex_1()
                     .min_w(px(0.0))
                     .min_h(px(0.0))
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .child(content),
@@ -1567,7 +1600,7 @@ fn open(
         },
         is_resizable: resizable(def),
         app_id: Some(host.def.bundle_id.to_string()),
-        window_decorations: crate::chrome::decorations(def.unified),
+        window_decorations: crate::chrome::decorations(def.unified, def.borderless),
         // A frame drawn on Linux has a shadow around the window.
         window_background: if cfg!(any(target_os = "linux", target_os = "freebsd")) {
             gpui::WindowBackgroundAppearance::Transparent

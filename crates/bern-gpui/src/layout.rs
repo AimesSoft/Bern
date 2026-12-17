@@ -497,6 +497,9 @@ pub fn inspector(
 /// `WindowButtons`: the horizontal room the window's own caption buttons take
 /// at `trailing` (or leading when false) under a unified title bar.
 pub fn window_buttons(c: &Ctx, trailing: bool) -> El {
+    if c.win().inline_menu.get() {
+        return div().flex_none().w(px(0.0)).h(px(0.0)).into_any_element();
+    }
     let (leading_w, trailing_w) = c.win().caption.get();
     let width = if trailing { trailing_w } else { leading_w };
     if width <= 0.5 {
@@ -591,7 +594,11 @@ pub fn stack(c: &Ctx, props: Layers, children: Vec<El>) -> El {
     // Under the title bar: after growing, which would let it shrink back
     // to the space below the bar. Nested `Stack(under_bars:)` inherits the
     // outer lift and must not subtract `title_bar` a second time.
-    let element = if props.under_bars && !c.is_under_bars() && c.win().title_bar.get() > 0.0 {
+    let element = if props.under_bars
+        && !c.is_under_bars()
+        && !c.win().inline_menu.get()
+        && c.win().title_bar.get() > 0.0
+    {
         let top = c.win().title_bar.get();
         element
             .mt(px(-top))

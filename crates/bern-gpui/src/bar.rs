@@ -766,10 +766,29 @@ fn render_menu_panel(
     }
 }
 
+/// Whether the desktop menu bar currently has at least one visible menu.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn has_visible_menus() -> bool {
+    MENUS.with(|menus| {
+        menus.borrow().iter().any(|menu| {
+            let title = resolved_menu_title(&menu.label, menu.role);
+            !title.is_empty() && !menu.entries.is_empty()
+        })
+    })
+}
+
 /// Compact desktop horizontal menu bar for Linux and Windows when the primary
 /// window declares a `MenuBar`; returns `None` when no menus are declared.
+///
+/// When `inline_in_titlebar` is `Some((bar_height, leading_room, trailing_room))`,
+/// the menu strip occupies the unified title bar's row directly alongside the
+/// window caption buttons, with the remaining free space acting as the window
+/// drag region.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn bar_strip(c: &Ctx) -> Option<crate::El> {
+pub(crate) fn bar_strip(
+    c: &Ctx,
+    inline_in_titlebar: Option<(f32, f32, f32)>,
+) -> Option<crate::El> {
     let visible: Vec<(String, Vec<BarEntry>)> = MENUS.with(|menus| {
         menus
             .borrow()
@@ -805,7 +824,17 @@ pub(crate) fn bar_strip(c: &Ctx) -> Option<crate::El> {
     let win_height = c.win().height.get();
     let inset = c.win().inset.get();
     let top = c.win().title_bar.get();
-    let max_menu_height = (win_height - BAR_HEIGHT - 16.0).max(120.0);
+    let is_inline = inline_in_titlebar.is_some();
+    let (strip_h, lead_room, trail_room) = match inline_in_titlebar {
+        Some((h, lead, trail)) => (h, lead.max(0.0), trail.max(0.0)),
+        None => (BAR_HEIGHT, 0.0, 0.0),
+    };
+    let button_h = if is_inline { 24.0 } else { 22.0 };
+    let max_menu_height = if is_inline {
+        (win_height - 16.0).max(120.0)
+    } else {
+        (win_height - BAR_HEIGHT - 16.0).max(120.0)
+    };
 
     let mut strip = div()
         .id("bern-menu-bar")
@@ -814,9 +843,8 @@ pub(crate) fn bar_strip(c: &Ctx) -> Option<crate::El> {
         .flex_none()
         .items_center()
         .w_full()
-        .h(px(BAR_HEIGHT))
-        .px(px(6.0))
-        .gap(px(2.0))
+        .h(px(strip_h))
+        .overflow_hidden()
         .bg(palette.bar_bg)
         .border_b_1()
         .border_color(palette.bar_border)
@@ -824,6 +852,18 @@ pub(crate) fn bar_strip(c: &Ctx) -> Option<crate::El> {
         .on_mouse_down(MouseButton::Left, |_, _, _| {
             close_menu();
         });
+
+    let mut track = div()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .items_center()
+        .overflow_hidden()
+        .gap(px(2.0))
+        .when(!is_inline || lead_room <= 0.0, |el| el.pl(px(6.0)))
+        .when(!is_inline || trail_room <= 0.0, |el| el.pr(px(6.0)));
 
     let mut open_dropdown: Option<gpui::AnyElement> = None;
 
@@ -848,7 +888,7 @@ pub(crate) fn bar_strip(c: &Ctx) -> Option<crate::El> {
             .flex_row()
             .flex_none()
             .items_center()
-            .h(px(22.0))
+            .h(px(button_h))
             .px(px(8.0))
             .rounded(px(4.0))
             .bg(btn_bg)
@@ -902,7 +942,7 @@ pub(crate) fn bar_strip(c: &Ctx) -> Option<crate::El> {
                 .absolute()
                 .inset_0(),
             );
-        strip = strip.child(button);
+        track = track.child(button);
 
         if is_open {
             let anchor = BUTTON_BOUNDS.with(|slot| slot.borrow().get(idx).copied().flatten());
@@ -918,13 +958,36 @@ pub(crate) fn bar_strip(c: &Ctx) -> Option<crate::El> {
         }
     }
 
+    if is_inline {
+        track = track.child(crate::chrome::drag(
+            div().flex_1().min_w(px(0.0)).h_full(),
+        ));
+    }
+
+    if is_inline && lead_room > 0.0 {
+        strip = strip.child(div().flex_none().w(px(lead_room)).h_full());
+    }
+    strip = strip.child(track);
+    if is_inline && trail_room > 0.0 {
+        strip = strip.child(div().flex_none().w(px(trail_room)).h_full());
+    }
+
     if let Some(dropdown) = open_dropdown {
-        let backdrop_h = (win_height - BAR_HEIGHT).max(0.0);
+        let backdrop_y = if is_inline {
+            inset + strip_h
+        } else {
+            inset + top + BAR_HEIGHT
+        };
+        let backdrop_h = if is_inline {
+            win_height.max(0.0)
+        } else {
+            (win_height - BAR_HEIGHT).max(0.0)
+        };
         let backdrop = deferred(
             anchored()
                 .position_mode(AnchoredPositionMode::Window)
                 .anchor(Anchor::TopLeft)
-                .position(point(px(inset), px(inset + top + BAR_HEIGHT)))
+                .position(point(px(inset), px(backdrop_y)))
                 .child(
                     div()
                         .id("bern-menu-bar-backdrop")
