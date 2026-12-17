@@ -23,8 +23,9 @@
 <text x="148.0" y="58.0" font-size="13.5" fill="#F0F6FC">Rust（<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.4" fill="#79C0FF">ui!</tspan> 宣告）</text>
 <text x="290.0" y="58.0" font-size="13.5" fill="#F0F6FC">Rust</text>
 <text x="418.0" y="58.0" font-size="13.5" fill="#F0F6FC">建置時產生 SwiftUI、WinUI 3、GTK</text>
-<text x="418.0" y="78.0" font-size="13.5" fill="#F0F6FC">4、Jetpack Compose、GPUI 與 Web</text>
-<text x="418.0" y="98.0" font-size="13.5" fill="#F0F6FC">程式碼，系統目標即原生控制項</text>
+<text x="418.0" y="78.0" font-size="13.5" fill="#F0F6FC">4、Qt 6 Quick、Jetpack Compose、</text>
+<text x="418.0" y="98.0" font-size="13.5" fill="#F0F6FC">GPUI 與 Web 程式碼，系統目標即原生</text>
+<text x="418.0" y="118.0" font-size="13.5" fill="#F0F6FC">控制項</text>
 <text x="672.0" y="58.0" font-size="13.5" fill="#F0F6FC">預設無（WinUI 3 取自系</text>
 <text x="672.0" y="78.0" font-size="13.5" fill="#F0F6FC">統、無則退回系統</text>
 <text x="672.0" y="98.0" font-size="13.5" fill="#F0F6FC">XAML）；可按需啟用行程</text>

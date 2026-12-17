@@ -23,9 +23,9 @@
 <text x="148.0" y="58.0" font-size="13.5" fill="#1F2328">Rust（<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.4" fill="#0550AE">ui!</tspan> 宣言）</text>
 <text x="290.0" y="58.0" font-size="13.5" fill="#1F2328">Rust</text>
 <text x="418.0" y="58.0" font-size="13.5" fill="#1F2328">ビルド時に SwiftUI、WinUI 3、GTK</text>
-<text x="418.0" y="78.0" font-size="13.5" fill="#1F2328">4、Jetpack Compose、GPUI、Web の</text>
-<text x="418.0" y="98.0" font-size="13.5" fill="#1F2328">コードを生成し、システム目標はネイテ</text>
-<text x="418.0" y="118.0" font-size="13.5" fill="#1F2328">ィブコントロール</text>
+<text x="418.0" y="78.0" font-size="13.5" fill="#1F2328">4、Qt 6 Quick、Jetpack Compose、</text>
+<text x="418.0" y="98.0" font-size="13.5" fill="#1F2328">GPUI、Web のコードを生成し、システ</text>
+<text x="418.0" y="118.0" font-size="13.5" fill="#1F2328">ム目標はネイティブコントロール</text>
 <text x="672.0" y="58.0" font-size="13.5" fill="#1F2328">既定でなし（WinUI 3 も</text>
 <text x="672.0" y="78.0" font-size="13.5" fill="#1F2328">システムのもの、なけれ</text>
 <text x="672.0" y="98.0" font-size="13.5" fill="#1F2328">ばシステム XAML）。必要</text>

@@ -7,7 +7,7 @@ REPO_PATHS = [
     ("core", ["`crates/bern`", "`crates/bern-macros` · `bern-syntax`", "`crates/bern-compiler` · `bern-ir`"]),
     ("runtime", ["`crates/bern-protocol` · `bern-command` · `bern-runtime`", "`crates/bern-ffi`",
                  "`crates/bern-transport-ipc` · `-ws`", "`crates/bern-media` · `bern-svg` · `bern-script`"]),
-    ("targets", ["`crates/bern-backend-swiftui` · `-winui3` · `-gtk` · `-compose` · `-gpui` · `-web`",
+    ("targets", ["`crates/bern-backend-swiftui` · `-winui3` · `-gtk` · `-qt` · `-compose` · `-gpui` · `-web`",
                  "`crates/bern-gtk` · `bern-gpui`", "`crates/bern-theme`"]),
     ("entries", ["`crates/bern-adapter-cli` · `-json`", "`crates/bern-cli`"]),
     ("examples", ["`examples/showcase` · `hello` · `planner` · `gallery`",
@@ -52,7 +52,7 @@ TEXT = {
     "zh-Hans": dict(
         why=[
             dict(icon="window", title="编译成真正的原生界面", blocks=[
-                ("lead", "用 Rust 写一套界面，构建时直接生成 SwiftUI、WinUI 3、GTK 4、Compose、GPUI 与 Web 代码。"),
+                ("lead", "用 Rust 写一套界面，构建时直接生成 SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Compose、GPUI 与 Web 代码。"),
                 ("list", ["系统目标即平台原生控件，默认无 WebView", "外观、深浅色、输入法与无障碍跟随系统", "需要统一 GPU 渲染时一键切到 `ui = \"gpui\"`"]),
                 ("note", "无框架锁定：随时用 `bern eject` 导出配好 Rust FFI 的独立原生 IDE 工程，也可用作原生调 Rust 的起步模板。"),
             ]),
@@ -109,7 +109,8 @@ TEXT = {
                 ("windows", "Windows", "winui3 + windows",
                  "C++/WinRT：有 Windows App Runtime 2（其他程序装的或 Windows 11 自带的）时用 WinUI 3，没有时回退到系统 XAML，也可以只编译其中一个",
                  "Windows 10 2004 及以上", "应用进程内（静态链接）", "ok"),
-                ("linux", "Linux", "gtk + linux", "GTK 4.14 与 libadwaita 1.5，遵循 GNOME HIG", "", "应用进程内", "ok"),
+                ("linux", "Linux", "gtk + linux", "GTK 4.14 与 libadwaita 1.5（Linux 默认），遵循 GNOME HIG", "", "应用进程内", "ok"),
+                ("qt", "Linux (Qt 6)", "qt + linux", "Qt 6 Quick / QML，KDE Breeze / 系统配色 Fusion", "Qt 6.4 及以上", "应用进程内", "ok"),
                 ("android", "Android", "compose + android", "Jetpack Compose 与 Material 3，覆盖手机、平板与 Android TV，跟随壁纸取色与遥控器焦点",
                  "Android 8.0 及以上", "应用进程内（JNI）", "ok"),
                 ("android", "Wear OS", "compose + wearos", "Wear OS Compose Material 3，圆屏手表布局与表冠滚动",
@@ -124,7 +125,7 @@ TEXT = {
         technology=dict(
             head=("框架", "写界面", "业务逻辑", "界面怎么画", "随应用携带", "许可证"),
             rows=list(zip(TECH_KEYS, [
-                ("Rust（`ui!` 声明）", "Rust", "构建时生成 SwiftUI、WinUI 3、GTK 4、Jetpack Compose、GPUI 与 Web 代码，系统目标即原生控件",
+                ("Rust（`ui!` 声明）", "Rust", "构建时生成 SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Jetpack Compose、GPUI 与 Web 代码，系统目标即原生控件",
                  "默认无（WinUI 3 取自系统、无则回退系统 XAML）；可选按需启用进程内 JS", "MIT"),
                 ("Rust", "Rust", "自带 GPU 渲染（Metal、Vulkan、DirectX）", "无额外运行时", "Apache-2.0"),
                 ("Rust（RSX，类 React）", "Rust", "桌面与移动端默认用系统 WebView，Web 为 WebAssembly；原生渲染器 Blitz 仍在实验",
@@ -176,13 +177,13 @@ TEXT = {
                 ("1 · 2", "编译边界验证；macOS SwiftUI，界面、CLI 与 JSON 驱动同一引擎", [], "done"),
                 ("3", "Web 视觉规范、主题内核、WebAssembly 应用与 WebUI 两种构建", [], "done"),
                 ("4", "自适应布局、菜单、功能契约、运行时切换语言", [], "done"),
-                ("5", "多平台原生前端与可选自绘前端", [("GTK 4", "done"), ("WinUI 3", "done"), ("iOS / iPadOS", "done"), ("tvOS", "done"), ("watchOS", "done"), ("Android / 平板 / TV", "done"), ("Wear OS", "done"), ("GPUI", "done"),
+                ("5", "多平台原生前端与可选自绘前端", [("GTK 4", "done"), ("Qt 6", "done"), ("WinUI 3", "done"), ("iOS / iPadOS", "done"), ("tvOS", "done"), ("watchOS", "done"), ("Android / 平板 / TV", "done"), ("Wear OS", "done"), ("GPUI", "done"),
                                     ("`flutter + macos`", "next")], "wip"),
                 ("6", "标准控件体系、自动骨架图、原生嵌入、脚本扩展与开发工具", [("全套控件", "done"), ("默认骨架图", "done"), ("`NativeView`", "done"),
                                                        ("`window.screenshot`", "done"), ("`bern.cli` + 黑白名单", "done"),
                                                        ("`new` / `run` / `package` / `eject`", "done")], "done"),
                 ("7", "样式覆盖、动效与自绘，模块化应用，媒体类应用的组件", [("SwiftUI", "done"), ("Compose", "done"), ("GTK", "done"),
-                                                       ("WinUI 3", "done"), ("GPUI", "done"), ("Web", "done")], "done"),
+                                                       ("Qt 6", "done"), ("WinUI 3", "done"), ("GPUI", "done"), ("Web", "done")], "done"),
             ],
         ),
         repository=repo(("核心", "运行时", "目标模块", "入口与工具", "示例与文档"), [
@@ -193,7 +194,7 @@ TEXT = {
             "原生前端调用的进程内 C 接口",
             "本地控制通道与 WebSocket 传输",
             "媒体内核、纯 Rust 动画 SVG 与进程内 JS（`bern.cli`）",
-            "六个目标模块：生成器及其运行时",
+            "七个目标模块：生成器及其运行时",
             "GTK 与 GPUI 运行时，只在对应生成的应用中编译",
             "为没有原生主题的目标提供的 Bern 色彩算法",
             "从命令目录派生的应用 CLI 与 JSON 入口",
@@ -206,7 +207,7 @@ TEXT = {
     "zh-Hant": dict(
         why=[
             dict(icon="window", title="編譯成真正的原生介面", blocks=[
-                ("lead", "用 Rust 寫一套介面，建置時直接產生 SwiftUI、WinUI 3、GTK 4、Compose、GPUI 與 Web 程式碼。"),
+                ("lead", "用 Rust 寫一套介面，建置時直接產生 SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Compose、GPUI 與 Web 程式碼。"),
                 ("list", ["系統目標即平台原生控制項，預設無 WebView", "外觀、深淺色、輸入法與無障礙跟隨系統", "需要統一 GPU 繪製時一鍵切換 `ui = \"gpui\"`"]),
                 ("note", "無框架鎖定：隨時用 `bern eject` 匯出配好 Rust FFI 的獨立原生 IDE 專案，也可作為原生呼叫 Rust 的起步範本。"),
             ]),
@@ -263,7 +264,8 @@ TEXT = {
                 ("windows", "Windows", "winui3 + windows",
                  "C++/WinRT：有 Windows App Runtime 2（其他程式安裝的或 Windows 11 內建的）時用 WinUI 3，沒有時退回系統 XAML，也可以只編譯其中之一",
                  "Windows 10 2004 以上", "應用程式行程內（靜態連結）", "ok"),
-                ("linux", "Linux", "gtk + linux", "GTK 4.14 與 libadwaita 1.5，遵循 GNOME HIG", "", "應用程式行程內", "ok"),
+                ("linux", "Linux", "gtk + linux", "GTK 4.14 與 libadwaita 1.5（Linux 預設），遵循 GNOME HIG", "", "應用程式行程內", "ok"),
+                ("qt", "Linux (Qt 6)", "qt + linux", "Qt 6 Quick / QML，KDE Breeze / 系統配色 Fusion", "Qt 6.4 以上", "應用程式行程內", "ok"),
                 ("android", "Android", "compose + android", "Jetpack Compose 與 Material 3，涵蓋手機、平板與 Android TV，跟隨桌布取色與遙控器焦點",
                  "Android 8.0 以上", "應用程式行程內（JNI）", "ok"),
                 ("android", "Wear OS", "compose + wearos", "Wear OS Compose Material 3，圓錶版面與錶冠捲動",
@@ -278,7 +280,7 @@ TEXT = {
         technology=dict(
             head=("框架", "寫介面", "商業邏輯", "介面怎麼畫", "隨應用程式攜帶", "授權"),
             rows=list(zip(TECH_KEYS, [
-                ("Rust（`ui!` 宣告）", "Rust", "建置時產生 SwiftUI、WinUI 3、GTK 4、Jetpack Compose、GPUI 與 Web 程式碼，系統目標即原生控制項",
+                ("Rust（`ui!` 宣告）", "Rust", "建置時產生 SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Jetpack Compose、GPUI 與 Web 程式碼，系統目標即原生控制項",
                  "預設無（WinUI 3 取自系統、無則退回系統 XAML）；可按需啟用行程內 JS", "MIT"),
                 ("Rust", "Rust", "自帶 GPU 繪製（Metal、Vulkan、DirectX）", "無額外執行環境", "Apache-2.0"),
                 ("Rust（RSX，類 React）", "Rust", "桌面與行動端預設使用系統 WebView，Web 為 WebAssembly；原生繪製器 Blitz 仍在實驗",
@@ -330,13 +332,13 @@ TEXT = {
                 ("1 · 2", "編譯邊界驗證；macOS SwiftUI，介面、CLI、JSON 驅動同一引擎", [], "done"),
                 ("3", "Web 視覺規範、主題核心、WebAssembly 應用程式與 WebUI 兩種建置", [], "done"),
                 ("4", "自適應版面、選單、功能契約、執行時切換語言", [], "done"),
-                ("5", "多平台原生前端與可選自繪前端", [("GTK 4", "done"), ("WinUI 3", "done"), ("iOS / iPadOS", "done"), ("tvOS", "done"), ("watchOS", "done"), ("Android / 平板 / TV", "done"), ("Wear OS", "done"), ("GPUI", "done"),
+                ("5", "多平台原生前端與可選自繪前端", [("GTK 4", "done"), ("Qt 6", "done"), ("WinUI 3", "done"), ("iOS / iPadOS", "done"), ("tvOS", "done"), ("watchOS", "done"), ("Android / 平板 / TV", "done"), ("Wear OS", "done"), ("GPUI", "done"),
                                     ("`flutter + macos`", "next")], "wip"),
                 ("6", "標準控制項體系、自動骨架圖、原生嵌入、腳本擴充與開發工具", [("全套控制項", "done"), ("預設骨架圖", "done"), ("`NativeView`", "done"),
                                                        ("`window.screenshot`", "done"), ("`bern.cli` + 黑白名單", "done"),
                                                        ("`new` / `run` / `package` / `eject`", "done")], "done"),
                 ("7", "樣式覆寫、動效與自繪，模組化應用程式，媒體類應用程式的元件", [("SwiftUI", "done"), ("Compose", "done"), ("GTK", "done"),
-                                                            ("WinUI 3", "done"), ("GPUI", "done"), ("Web", "done")], "done"),
+                                                            ("Qt 6", "done"), ("WinUI 3", "done"), ("GPUI", "done"), ("Web", "done")], "done"),
             ],
         ),
         repository=repo(("核心", "執行環境", "目標模組", "入口與工具", "範例與文件"), [
@@ -347,7 +349,7 @@ TEXT = {
             "原生前端呼叫的行程內 C 介面",
             "本機控制通道與 WebSocket 傳輸",
             "媒體核心、純 Rust 動畫 SVG 與行程內 JS（`bern.cli`）",
-            "六個目標模組：產生器及其執行環境",
+            "七個目標模組：產生器及其執行環境",
             "GTK 與 GPUI 執行環境，只在對應產生的應用程式中編譯",
             "為沒有原生主題的目標提供的 Bern 色彩演算法",
             "從命令目錄衍生的應用程式 CLI 與 JSON 入口",
@@ -360,7 +362,7 @@ TEXT = {
     "en": dict(
         why=[
             dict(icon="window", title="Compiled into native UI", blocks=[
-                ("lead", "Write UI once in Rust; Bern generates SwiftUI, WinUI 3, GTK 4, Compose, GPUI and Web code."),
+                ("lead", "Write once in Rust; Bern generates SwiftUI, WinUI 3, GTK 4, Qt 6 Quick, Compose, GPUI and Web code."),
                 ("list", ["Real OS controls, zero WebView by default", "Look, dark mode, IME and a11y from the OS",
                           "Switch to `ui = \"gpui\"` for unified GPU UI"]),
                 ("note", "Zero lock-in: run `bern eject` anytime for standalone native IDE projects with Rust FFI wired up — also a quick native-to-Rust starter."),
@@ -421,7 +423,8 @@ TEXT = {
                 ("windows", "Windows", "winui3 + windows",
                  "C++/WinRT: WinUI 3 when a Windows App Runtime 2 is present (installed by another app or shipped with Windows 11), otherwise the system XAML; either can also be built alone",
                  "Windows 10 2004+", "In process (statically linked)", "ok"),
-                ("linux", "Linux", "gtk + linux", "GTK 4.14 + libadwaita 1.5, following the GNOME HIG", "", "In process", "ok"),
+                ("linux", "Linux", "gtk + linux", "GTK 4.14 + libadwaita 1.5 (Linux default), following the GNOME HIG", "", "In process", "ok"),
+                ("qt", "Linux (Qt 6)", "qt + linux", "Qt 6 Quick / QML with KDE Breeze or system-palette Fusion", "Qt 6.4+", "In process", "ok"),
                 ("android", "Android", "compose + android", "Jetpack Compose with Material 3 across phones, tablets and Android TV, with wallpaper colors and D-pad focus",
                  "Android 8.0+", "In process (JNI)", "ok"),
                 ("android", "Wear OS", "compose + wearos", "Wear OS Compose Material 3, round watch layout and rotary input",
@@ -436,7 +439,7 @@ TEXT = {
         technology=dict(
             head=("Framework", "UI written in", "Logic", "How the UI is drawn", "Ships with the app", "License"),
             rows=list(zip(TECH_KEYS, [
-                ("Rust (`ui!` declarations)", "Rust", "Generates SwiftUI, WinUI 3, GTK 4, Jetpack Compose, GPUI and Web code at build time; system targets use native controls",
+                ("Rust (`ui!` declarations)", "Rust", "Generates SwiftUI, WinUI 3, GTK 4, Qt 6 Quick, Jetpack Compose, GPUI and Web code at build time; system targets use native controls",
                  "Nothing by default (WinUI 3 uses the system, falling back to system XAML); opt-in in-process JS", "MIT"),
                 ("Rust", "Rust", "Its own GPU renderer (Metal, Vulkan, DirectX)", "No extra runtime", "Apache-2.0"),
                 ("Rust (RSX, React-like)", "Rust", "The system WebView on desktop and mobile, WebAssembly on the web; the native renderer Blitz is experimental",
@@ -497,13 +500,13 @@ TEXT = {
                 ("1 · 2", "Compile-time boundary; macOS SwiftUI with UI, CLI and JSON on one engine", [], "done"),
                 ("3", "Web visual spec, theme kernel, WebAssembly app and WebUI builds", [], "done"),
                 ("4", "Adaptive layouts, menus, feature contracts, runtime language switching", [], "done"),
-                ("5", "Native front ends and optional GPU front end", [("GTK 4", "done"), ("WinUI 3", "done"), ("iOS / iPadOS", "done"), ("tvOS", "done"), ("watchOS", "done"), ("Android / Tablet / TV", "done"), ("Wear OS", "done"), ("GPUI", "done"),
+                ("5", "Native front ends and optional GPU front end", [("GTK 4", "done"), ("Qt 6", "done"), ("WinUI 3", "done"), ("iOS / iPadOS", "done"), ("tvOS", "done"), ("watchOS", "done"), ("Android / Tablet / TV", "done"), ("Wear OS", "done"), ("GPUI", "done"),
                                                ("`flutter + macos`", "next")], "wip"),
                 ("6", "Standard controls, automatic skeletons, native views, scripting and tooling",
                  [("Full control set", "done"), ("Auto skeletons", "done"), ("`NativeView`", "done"), ("`window.screenshot`", "done"),
                   ("`bern.cli` + policy", "done"), ("`new` / `run` / `package` / `eject`", "done")], "done"),
                 ("7", "Style overrides, motion and drawing; modular apps; components for media apps",
-                 [("SwiftUI", "done"), ("Compose", "done"), ("GTK", "done"), ("WinUI 3", "done"), ("GPUI", "done"), ("Web", "done")], "done"),
+                 [("SwiftUI", "done"), ("Compose", "done"), ("GTK", "done"), ("Qt 6", "done"), ("WinUI 3", "done"), ("GPUI", "done"), ("Web", "done")], "done"),
             ],
         ),
         repository=repo(("Core", "Runtime", "Targets", "Entries and tools", "Examples and docs"), [
@@ -514,7 +517,7 @@ TEXT = {
             "The in-process C interface native front ends call",
             "Local control channel and WebSocket transport",
             "Media kernel, pure-Rust animated SVG and in-process JS (`bern.cli`)",
-            "Six target modules: generators and their runtimes",
+            "Seven target modules: generators and their runtimes",
             "GTK and GPUI runtimes, compiled only inside generated apps",
             "Bern's color algorithm for targets without a native theme",
             "App CLI and JSON entries derived from the command catalog",
@@ -527,7 +530,7 @@ TEXT = {
     "ja": dict(
         why=[
             dict(icon="window", title="ネイティブ UI へコンパイル", blocks=[
-                ("lead", "Rust で一度書けば、ビルド時に SwiftUI、WinUI 3、GTK 4、Compose、GPUI、Web を生成します。"),
+                ("lead", "Rust で書けば、ビルド時に SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Compose、GPUI、Web を生成します。"),
                 ("list", ["OS 標準のコントロール、既定で WebView なし", "外観・ダークモード・IME は OS に準拠", "統一 GPU 描画は `ui = \"gpui\"` で切替"]),
                 ("note", "ロックインなし：いつでも `bern eject` で Rust FFI 配線済みの独立ネイティブ IDE プロジェクトを書き出せ、ネイティブ＋Rust の雛形にも使えます。"),
             ]),
@@ -584,7 +587,8 @@ TEXT = {
                 ("windows", "Windows", "winui3 + windows",
                  "C++/WinRT：Windows App Runtime 2（ほかのアプリが入れたもの、または Windows 11 に付属のもの）があれば WinUI 3、なければシステムの XAML。どちらか一方だけのビルドも可能",
                  "Windows 10 2004 以降", "プロセス内（静的リンク）", "ok"),
-                ("linux", "Linux", "gtk + linux", "GTK 4.14 と libadwaita 1.5、GNOME HIG に準拠", "", "プロセス内", "ok"),
+                ("linux", "Linux", "gtk + linux", "GTK 4.14 と libadwaita 1.5（Linux 既定）、GNOME HIG に準拠", "", "プロセス内", "ok"),
+                ("qt", "Linux (Qt 6)", "qt + linux", "Qt 6 Quick / QML、KDE Breeze／システム配色の Fusion", "Qt 6.4 以降", "プロセス内", "ok"),
                 ("android", "Android", "compose + android", "Jetpack Compose と Material 3、スマホ・タブレット・Android TV に対応し、壁紙の色とリモコンフォーカスに追従",
                  "Android 8.0 以降", "プロセス内（JNI）", "ok"),
                 ("android", "Wear OS", "compose + wearos", "Wear OS Compose Material 3、円形ウォッチ向けレイアウトと回転入力",
@@ -599,7 +603,7 @@ TEXT = {
         technology=dict(
             head=("フレームワーク", "UI の記述", "ロジック", "UI の描き方", "アプリに同梱するもの", "ライセンス"),
             rows=list(zip(TECH_KEYS, [
-                ("Rust（`ui!` 宣言）", "Rust", "ビルド時に SwiftUI、WinUI 3、GTK 4、Jetpack Compose、GPUI、Web のコードを生成し、システム目標はネイティブコントロール",
+                ("Rust（`ui!` 宣言）", "Rust", "ビルド時に SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Jetpack Compose、GPUI、Web のコードを生成し、システム目標はネイティブコントロール",
                  "既定でなし（WinUI 3 もシステムのもの、なければシステム XAML）。必要に応じてプロセス内 JS を有効化", "MIT"),
                 ("Rust", "Rust", "独自の GPU 描画（Metal、Vulkan、DirectX）", "追加のランタイムなし", "Apache-2.0"),
                 ("Rust（RSX、React 風）", "Rust", "デスクトップとモバイルは既定でシステムの WebView、Web は WebAssembly。ネイティブ描画の Blitz は実験段階",
@@ -660,13 +664,13 @@ TEXT = {
                 ("1 · 2", "コンパイル境界の検証。macOS SwiftUI で UI・CLI・JSON が同じエンジンを動かす", [], "done"),
                 ("3", "Web のビジュアル仕様、テーマカーネル、WebAssembly アプリと WebUI の 2 種類のビルド", [], "done"),
                 ("4", "アダプティブレイアウト、メニュー、機能契約、実行時の言語切り替え", [], "done"),
-                ("5", "マルチプラットフォームのネイティブ／選択式 GPU フロントエンド", [("GTK 4", "done"), ("WinUI 3", "done"), ("iOS / iPadOS", "done"), ("tvOS", "done"), ("watchOS", "done"),
+                ("5", "マルチプラットフォームのネイティブ／選択式 GPU フロントエンド", [("GTK 4", "done"), ("Qt 6", "done"), ("WinUI 3", "done"), ("iOS / iPadOS", "done"), ("tvOS", "done"), ("watchOS", "done"),
                                               ("Android / タブレット / TV", "done"), ("Wear OS", "done"), ("GPUI", "done"), ("`flutter + macos`", "next")], "wip"),
                 ("6", "標準コントロール体系、自動スケルトン、ネイティブ埋め込み、スクリプトとツール",
                  [("標準コントロール一式", "done"), ("自動スケルトン", "done"), ("`NativeView`", "done"), ("`window.screenshot`", "done"),
                   ("`bern.cli` + ポリシー", "done"), ("`new` / `run` / `package` / `eject`", "done")], "done"),
                 ("7", "スタイルの上書き、モーション、描画、モジュール化アプリ、メディアアプリ向けのコンポーネント",
-                 [("SwiftUI", "done"), ("Compose", "done"), ("GTK", "done"), ("WinUI 3", "done"), ("GPUI", "done"), ("Web", "done")], "done"),
+                 [("SwiftUI", "done"), ("Compose", "done"), ("GTK", "done"), ("Qt 6", "done"), ("WinUI 3", "done"), ("GPUI", "done"), ("Web", "done")], "done"),
             ],
         ),
         repository=repo(("コア", "ランタイム", "ターゲット", "入口とツール", "サンプルと文書"), [
@@ -677,7 +681,7 @@ TEXT = {
             "ネイティブフロントエンドが呼ぶプロセス内 C インターフェース",
             "ローカル制御チャネルと WebSocket 通信",
             "メディアカーネル、純 Rust アニメーション SVG、プロセス内 JS（`bern.cli`）",
-            "6 つのターゲットモジュール：ジェネレーターとそのランタイム",
+            "7 つのターゲットモジュール：ジェネレーターとそのランタイム",
             "GTK・GPUI ランタイム。対応する生成アプリの中でのみコンパイルされる",
             "ネイティブのテーマを持たないターゲット向けの Bern 配色アルゴリズム",
             "コマンドカタログから派生するアプリ CLI と JSON 入口",
@@ -692,11 +696,11 @@ TEXT = {
 
 ALT = {
     "zh-Hans": dict(
-        why="核心特色：编译成真正的原生界面，用 Rust 生成 SwiftUI、WinUI 3、GTK 4、Compose、GPUI 与 Web 代码，默认无 WebView，且随时可用 bern eject 导出配好 Rust FFI 的独立原生工程；全 Rust 开发、逻辑与界面分离，协议定义状态与命令、引擎纯 Rust 可独立单测、漏翻译与漏入口编译期报错并自动生成 CLI 与 SKILL.md；轻到不像跨平台，macOS 内存 39 MB、0.4 秒出窗口、应用包 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB",
+        why="核心特色：编译成真正的原生界面，用 Rust 生成 SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Compose、GPUI 与 Web 代码，默认无 WebView，且随时可用 bern eject 导出配好 Rust FFI 的独立原生工程；全 Rust 开发、逻辑与界面分离，协议定义状态与命令、引擎纯 Rust 可独立单测、漏翻译与漏入口编译期报错并自动生成 CLI 与 SKILL.md；轻到不像跨平台，macOS 内存 39 MB、0.4 秒出窗口、应用包 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB",
         ai="AI 漏掉的五类问题与 Bern 的处理：少写一种语言报 B102，某个布局缺功能入口报 B201，入口没有登记到功能报 B202，入口只在条件分支里报 B203，给按钮挂任意代码则根本写不出来",
         measured="实测数据：macOS（SwiftUI）启动 0.41 秒、内存 39 MB、应用包 2.7 MB；Windows（WinUI 3）0.32 秒、35 MB、应用目录 4.2 MB；Web 全部资源 gzip 后 189 KB",
         more="更多能力：每个操作都是命令、编译期就做检查、业务逻辑留在 Rust、从第一天起就本地化、深浅色零配置、声明式多窗口",
-        platforms="支持的平台：macOS、iOS / iPadOS、watchOS、tvOS、Windows、Linux、Android（手机、平板、电视）、Wear OS、GPUI、Web 应用与 WebUI 均已可用；下一步是 flutter + macos 与 HarmonyOS",
+        platforms="支持的平台：macOS、iOS / iPadOS、watchOS、tvOS、Windows、Linux（GTK 4 与 Qt 6）、Android（手机、平板、电视）、Wear OS、GPUI、Web 应用与 WebUI 均已可用；下一步是 flutter + macos 与 HarmonyOS",
         technology="十二个框架的技术路线：写界面与业务逻辑的语言、界面怎么画、随应用携带什么、许可证",
         capabilities="平台与能力：各框架对 macOS、Windows、Linux、移动端、Web 的支持，以及原生外观、Skills + CLI 与编译期检查；Bern 全平台支持且三项能力都具备",
         choose="怎么选：Electron、Tauri、Flutter、React Native、Avalonia、Qt、GPUI、Dioxus、uni-app、NSH、Exact 与 Bern 各自适合的场景和代价",
@@ -704,11 +708,11 @@ ALT = {
         repository="仓库结构：核心、运行时、目标模块、入口与工具、示例与文档各自包含的 crate 与目录",
     ),
     "zh-Hant": dict(
-        why="核心特色：編譯成真正的原生介面，用 Rust 產生 SwiftUI、WinUI 3、GTK 4、Compose、GPUI 與 Web 程式碼，預設無 WebView，且隨時可用 bern eject 匯出配好 Rust FFI 的獨立原生專案；全 Rust 開發、邏輯與介面分離，協定定義狀態與命令、引擎純 Rust 可獨立單測、漏翻譯與漏入口編譯期報錯並自動產生 CLI 與 SKILL.md；輕到不像跨平台，macOS 記憶體 39 MB、0.4 秒出現視窗、應用程式套件 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB",
+        why="核心特色：編譯成真正的原生介面，用 Rust 產生 SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Compose、GPUI 與 Web 程式碼，預設無 WebView，且隨時可用 bern eject 匯出配好 Rust FFI 的獨立原生專案；全 Rust 開發、邏輯與介面分離，協定定義狀態與命令、引擎純 Rust 可獨立單測、漏翻譯與漏入口編譯期報錯並自動產生 CLI 與 SKILL.md；輕到不像跨平台，macOS 記憶體 39 MB、0.4 秒出現視窗、應用程式套件 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB",
         ai="AI 漏掉的五類問題與 Bern 的處理：少寫一種語言報 B102，某個版面缺功能入口報 B201，入口沒有登記到功能報 B202，入口只在條件分支裡報 B203，給按鈕掛任意程式碼則根本寫不出來",
         measured="實測數據：macOS（SwiftUI）啟動 0.41 秒、記憶體 39 MB、應用程式套件 2.7 MB；Windows（WinUI 3）0.32 秒、35 MB、應用程式目錄 4.2 MB；Web 全部資源 gzip 後 189 KB",
         more="更多能力：每個操作都是命令、編譯期就做檢查、商業邏輯留在 Rust、從第一天起就在地化、深淺色零設定、宣告式多視窗",
-        platforms="支援的平台：macOS、iOS / iPadOS、watchOS、tvOS、Windows、Linux、Android（手機、平板、電視）、Wear OS、GPUI、Web 應用程式與 WebUI 均已可用；下一步是 flutter + macos 與 HarmonyOS",
+        platforms="支援的平台：macOS、iOS / iPadOS、watchOS、tvOS、Windows、Linux（GTK 4 與 Qt 6）、Android（手機、平板、電視）、Wear OS、GPUI、Web 應用程式與 WebUI 均已可用；下一步是 flutter + macos 與 HarmonyOS",
         technology="十二個框架的技術路線：寫介面與商業邏輯的語言、介面怎麼畫、隨應用程式攜帶什麼、授權",
         capabilities="平台與能力：各框架對 macOS、Windows、Linux、行動端、Web 的支援，以及原生外觀、Skills + CLI 與編譯期檢查；Bern 全平台支援且三項能力都具備",
         choose="怎麼選：Electron、Tauri、Flutter、React Native、Avalonia、Qt、GPUI、Dioxus、uni-app、NSH、Exact 與 Bern 各自適合的情境與代價",
@@ -716,11 +720,11 @@ ALT = {
         repository="儲存庫結構：核心、執行環境、目標模組、入口與工具、範例與文件各自包含的 crate 與目錄",
     ),
     "en": dict(
-        why="Why Bern: compiled into native UI, generating SwiftUI, WinUI 3, GTK 4, Compose, GPUI and Web code from Rust with zero WebView by default and zero lock-in via bern eject; all Rust with logic separated from UI, plain Rust engine, compile-time checks for omissions and automatic app CLI plus SKILL.md; too light to feel cross-platform, 39 MB, 0.4 s and 2.7 MB on macOS, 35 MB, 0.3 s and 4.2 MB on Windows, 189 KB on the web",
+        why="Why Bern: compiled into native UI, generating SwiftUI, WinUI 3, GTK 4, Qt 6 Quick, Compose, GPUI and Web code from Rust with zero WebView by default and zero lock-in via bern eject; all Rust with logic separated from UI, plain Rust engine, compile-time checks for omissions and automatic app CLI plus SKILL.md; too light to feel cross-platform, 39 MB, 0.4 s and 2.7 MB on macOS, 35 MB, 0.3 s and 4.2 MB on Windows, 189 KB on the web",
         ai="Five things an AI forgets and what Bern does: a missing language is B102, a feature without an entry in some layout is B201, an entry not registered to a feature is B202, an entry only inside a conditional branch is B203, and arbitrary code on a button cannot be written at all",
         measured="Measured: macOS (SwiftUI) launches in 0.41 s with 39 MB of memory and a 2.7 MB bundle; Windows (WinUI 3) in 0.32 s with 35 MB and a 4.2 MB folder; the web app is 189 KB gzipped",
         more="More: every action is a command, checked at compile time, your logic stays in Rust, localized from day one, dark mode with zero setup, declarative multi-window",
-        platforms="Platforms: macOS, iOS / iPadOS, watchOS, tvOS, Windows, Linux, Android (phone, tablet, TV), Wear OS, GPUI, the web app and WebUI are all available; next are flutter + macos and HarmonyOS",
+        platforms="Platforms: macOS, iOS / iPadOS, watchOS, tvOS, Windows, Linux (GTK 4 & Qt 6), Android (phone, tablet, TV), Wear OS, GPUI, the web app and WebUI are all available; next are flutter + macos and HarmonyOS",
         technology="How twelve frameworks work: the languages for UI and logic, how the UI is drawn, what ships with the app, and the license",
         capabilities="Platforms and capabilities: support for macOS, Windows, Linux, mobile and the web, plus native look, Skills + CLI and compile-time checks; Bern supports every platform column and has all three capabilities",
         choose="Which one to choose: what Electron, Tauri, Flutter, React Native, Avalonia, Qt, GPUI, Dioxus, uni-app, NSH, Exact and Bern are best for, and what each costs",
@@ -728,11 +732,11 @@ ALT = {
         repository="Repository: the crates and directories in core, runtime, targets, entries and tools, and examples and docs",
     ),
     "ja": dict(
-        why="Bern の特長：本物のネイティブ UI へコンパイルし、Rust から SwiftUI、WinUI 3、GTK 4、Compose、GPUI、Web のコードを生成、既定で WebView なし、さらに bern eject でロックインなし。すべて Rust でロジックと UI を分離し、普通の Rust エンジン、コンパイル時の漏れ検査、アプリ CLI と SKILL.md が自動で付属。クロスプラットフォームとは思えない軽さで、macOS は 39 MB・0.4 秒・2.7 MB、Windows は 35 MB・0.3 秒・4.2 MB、Web は 189 KB",
+        why="Bern の特長：本物のネイティブ UI へコンパイルし、Rust から SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Compose、GPUI、Web のコードを生成、既定で WebView なし、さらに bern eject でロックインなし。すべて Rust でロジックと UI を分離し、普通の Rust エンジン、コンパイル時の漏れ検査、アプリ CLI と SKILL.md が自動で付属。クロスプラットフォームとは思えない軽さで、macOS は 39 MB・0.4 秒・2.7 MB、Windows は 35 MB・0.3 秒・4.2 MB、Web は 189 KB",
         ai="AI が漏らす 5 つのことと Bern の扱い：翻訳の不足は B102、あるレイアウトに機能の入口がないと B201、入口が機能に未登録なら B202、入口が条件分岐の中だけなら B203、ボタンへの任意のコードはそもそも書けない",
         measured="実測値：macOS（SwiftUI）は起動 0.41 秒、メモリ 39 MB、アプリバンドル 2.7 MB。Windows（WinUI 3）は 0.32 秒、35 MB、アプリフォルダー 4.2 MB。Web は全アセットを gzip して 189 KB",
         more="その他の機能：すべての操作はコマンド、コンパイル時にチェック、ロジックは Rust のまま、初日からローカライズ、ダークモードは設定不要、宣言的マルチウィンドウ",
-        platforms="対応プラットフォーム：macOS、iOS / iPadOS、watchOS、tvOS、Windows、Linux、Android（スマホ・タブレット・TV）、Wear OS、GPUI、Web アプリ、WebUI がすべて利用可能。次は flutter + macos と HarmonyOS",
+        platforms="対応プラットフォーム：macOS、iOS / iPadOS、watchOS、tvOS、Windows、Linux（GTK 4・Qt 6）、Android（スマホ・タブレット・TV）、Wear OS、GPUI、Web アプリ、WebUI がすべて利用可能。次は flutter + macos と HarmonyOS",
         technology="12 のフレームワークの技術：UI とロジックの言語、UI の描き方、アプリに同梱するもの、ライセンス",
         capabilities="プラットフォームと機能：macOS、Windows、Linux、モバイル、Web への対応と、ネイティブの外観、Skills + CLI、コンパイル時チェック。Bern は全プラットフォームに対応し、3 つの機能をすべて備える",
         choose="どれを選ぶか：Electron、Tauri、Flutter、React Native、Avalonia、Qt、GPUI、Dioxus、uni-app、NSH、Exact、Bern それぞれに向いている用途と代償",
