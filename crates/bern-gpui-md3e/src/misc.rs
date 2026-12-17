@@ -372,12 +372,13 @@ pub(crate) fn media_control_bar_md3e(c: &Ctx, id: &'static str, player: &str) ->
         return div().into_any_element();
     }
 
-    let primary = mat_color(ColorRole::PRIMARY);
-    let fg = gpui::rgba(0xffffffff);
-    let muted_fg = gpui::rgba(0xffffffc4);
-    let bar_bg = gpui::rgba(0x141418d9);
-    let track_inactive = gpui::rgba(0xffffff3d);
-    let hover_bg = gpui::rgba(0xffffff24);
+    let palette = crate::theme::media_overlay_palette(c.theme().seed);
+    let primary = palette.primary;
+    let fg = palette.fg;
+    let muted_fg = palette.muted_fg;
+    let bar_bg = palette.bar_bg;
+    let track_inactive = palette.track_inactive;
+    let hover_bg = palette.hover_bg;
 
     let play_icon = if playing { "pause.fill" } else { "play.fill" };
     let mute_icon = if muted {

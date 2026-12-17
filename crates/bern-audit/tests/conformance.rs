@@ -758,3 +758,67 @@ impl BehaviorKit for StructKit {
         "unconsumed field SliderProps.continuous must still be flagged: {slider_prop_defects:?}"
     );
 }
+
+#[test]
+fn l1_ast_traces_struct_update_rest_and_macro_token_props() {
+    let dir = TempDirGuard::new("rest-and-macro-props");
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("src/lib.rs"),
+        r#"
+pub struct MacroRestKit;
+
+struct RecorderEl {
+    props: ShortcutInputProps,
+}
+
+impl RenderOnce for RecorderEl {
+    fn render(self, _w: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let _ = (self.props.enabled, self.props.prompt, self.props.empty);
+        div()
+    }
+}
+
+impl BehaviorKit for MacroRestKit {
+    fn shortcut_input(&self, c: &Ctx, id: &'static str, _current: String, props: ShortcutInputProps, _choose: Commit) -> El {
+        c.list(Control { target: id.into() });
+        RecorderEl { props: ShortcutInputProps { enabled: true, ..props } }.into_any_element()
+    }
+}
+
+impl LayoutKit for MacroRestKit {
+    fn accordion(&self, c: &Ctx, props: AccordionProps, _children: Vec<El>) -> El {
+        let _k = format!("{}#open", c.key(props.id));
+        div().into_any_element()
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let gpui_src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bern-gpui/src");
+    let props = PropsSchemaRegistry::load_from_bern_gpui_src(&gpui_src);
+    let ast = bern_audit::ast_kit::audit_kit_sources(dir.path(), &props, None);
+    let subjects: Vec<&str> = ast
+        .findings
+        .iter()
+        .filter(|f| f.code == "KIT030" || f.code == "KIT031")
+        .map(|f| f.subject.as_str())
+        .collect();
+    assert!(
+        !subjects
+            .iter()
+            .any(|s| s.contains("(ShortcutInputProps.prompt)")),
+        "struct update `..props` must trace into RenderOnce: {subjects:?}"
+    );
+    assert!(
+        !subjects
+            .iter()
+            .any(|s| s.contains("(ShortcutInputProps.empty)")),
+        "struct update `..props` must trace into RenderOnce: {subjects:?}"
+    );
+    assert!(
+        !subjects.iter().any(|s| s.contains("(AccordionProps.id)")),
+        "macro invocation `format!(..., c.key(props.id))` must mark props.id consumed: {subjects:?}"
+    );
+}

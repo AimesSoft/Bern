@@ -643,11 +643,28 @@ pub(crate) fn switch(
             if enabled {
                 sw = sw.on_change(move |next, _, _| toggle(*next));
             }
+            let sw_el: El = if let Some(fg_name) = props.look.and_then(|s| s.foreground) {
+                let fg = bern_gpui::host_kit::layout::color(c, fg_name);
+                let scoped = crate::theme::scheme_with_role_rgba(
+                    c.theme().dark,
+                    c.theme().seed,
+                    ColorRole::ON_PRIMARY,
+                    fg,
+                );
+                gpui_kit_material::scope::Scope::new(ElementId::Name(
+                    format!("{}.look", c.key(id)).into(),
+                ))
+                .scheme(scoped)
+                .child(sw)
+                .into_any_element()
+            } else {
+                sw.into_any_element()
+            };
             let wrap = div()
                 .when(enabled, |el| {
                     el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 })
-                .child(sw);
+                .child(sw_el);
             if props.label_hidden {
                 wrap.into_any_element()
             } else {
