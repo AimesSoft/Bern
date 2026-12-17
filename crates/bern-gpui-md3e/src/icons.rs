@@ -3,10 +3,10 @@
 //! Maps Bern's SF Symbols catalog names and common semantic aliases to
 //! `gpui_kit_material::icons::Symbol` (Rounded style, optional filled state).
 //! Any icon name not present in the mapping gracefully falls back to Bern's
-//! bundled SVG asset (`icons/<name>.svg`) via [`crate::md3e::CompositeAssets`],
+//! bundled SVG asset (`icons/<name>.svg`) via [`bern_gpui::CompositeAssets`],
 //! guaranteeing zero missing icons.
 
-use crate::units::px;
+use bern_gpui::host_kit::px;
 use gpui::{AnyElement, InteractiveElement, IntoElement, Rgba, SharedString, Styled, svg};
 use gpui_kit_material::icons::{Icon as MaterialIcon, Style, Symbol};
 
@@ -284,9 +284,9 @@ pub(crate) fn icon_or_fallback(name: &str, filled_override: Option<bool>) -> Mat
 /// Symbols (Rounded) when mapped and gracefully falling back to Bern's bundled
 /// SVG asset otherwise.
 pub(crate) fn render_icon(name: &str, size: f32, color: Rgba) -> AnyElement {
-    let blur = crate::filters::building_blur();
+    let blur = bern_gpui::host_kit::filters::building_blur();
     if blur > 0.05 {
-        return crate::filters::blurred_icon(name, size, color, blur);
+        return bern_gpui::host_kit::filters::blurred_icon(name, size, color, blur);
     }
     let path: SharedString = match resolve_symbol(name) {
         Some((symbol, filled)) => symbol
@@ -327,7 +327,11 @@ pub(crate) fn render_icon_grouped(
             .into(),
         None => format!("icons/{name}.svg").into(),
     };
-    let mut glyph = svg().path(path).size(px(size)).flex_none().text_color(color);
+    let mut glyph = svg()
+        .path(path)
+        .size(px(size))
+        .flex_none()
+        .text_color(color);
     if let Some((group, hover_color)) = hover_group {
         glyph = glyph.group_hover(group, move |s| s.text_color(hover_color));
     }

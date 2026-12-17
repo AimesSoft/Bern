@@ -114,7 +114,7 @@ pub(crate) fn receive_state(bytes: &[u8]) -> bool {
 /// `players.<player>.<field>` in a declaration, from the player's last
 /// reported state; before any, the state of a player that has loaded
 /// nothing.
-pub(crate) fn player_field(player: &str, field: &str) -> Value {
+pub fn player_field(player: &str, field: &str) -> Value {
     PLAYERS_READ.with(|read| read.set(true));
     PLAYERS.with(|players| {
         let players = players.borrow();
@@ -482,7 +482,7 @@ fn detach(token: &str, view: View) {
     }
 }
 
-fn format_media_time(seconds: f64) -> String {
+pub fn format_media_time(seconds: f64) -> String {
     let total = if seconds.is_finite() && seconds > 0.0 {
         seconds.floor() as u64
     } else {
@@ -502,30 +502,21 @@ thread_local! {
     static SEEK_BOUNDS: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn format_media_time_pub(seconds: f64) -> String {
-    format_media_time(seconds)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn record_seek_bounds_pub(key: String, bounds: Bounds<Pixels>) {
+pub fn record_seek_bounds(key: String, bounds: Bounds<Pixels>) {
     SEEK_BOUNDS.with(|map| {
         map.borrow_mut().insert(key, bounds);
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn seek_bounds_pub(key: &str) -> Option<Bounds<Pixels>> {
+pub fn seek_bounds(key: &str) -> Option<Bounds<Pixels>> {
     SEEK_BOUNDS.with(|map| map.borrow().get(key).copied())
 }
 
 fn control_bar(c: &Ctx, id: &'static str, player: &str) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        crate::md3e::misc::media_control_bar_md3e(c, id, player)
-    }
+    crate::kit::active().media_control_bar(c, id, player)
+}
 
-    #[cfg(not(feature = "md3e"))]
+pub(crate) fn default_media_control_bar(c: &Ctx, id: &'static str, player: &str) -> El {
     {
         use gpui::{InteractiveElement, MouseButton, StatefulInteractiveElement};
         use std::rc::Rc;

@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports, unreachable_code))]
 //! `Menu`: a button that opens a list of commands, and the option labels of
 //! pickers; `ContextMenu`: the commands a button opens with a secondary
 //! click; `ControlGroup`: controls on one capsule surface.
@@ -100,9 +99,16 @@ pub fn menu(
     props: MenuProps,
     entries: Vec<MenuEntry>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::menus::menu(c, id, label, props, entries);
+    crate::kit::active().menu(c, id, label, props, entries)
+}
 
+pub(crate) fn default_menu(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    props: MenuProps,
+    entries: Vec<MenuEntry>,
+) -> El {
     let target = c.key(id);
     let open = crate::overlay::is_open(&target);
     let enabled = c.enabled();
@@ -273,9 +279,15 @@ pub fn context_menu(
     button: &dyn Fn(&Ctx) -> El,
     entries: Vec<MenuEntry>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::menus::context_menu(c, id, button, entries);
+    crate::kit::active().context_menu(c, id, button, entries)
+}
 
+pub(crate) fn default_context_menu(
+    c: &Ctx,
+    id: &'static str,
+    button: &dyn Fn(&Ctx) -> El,
+    entries: Vec<MenuEntry>,
+) -> El {
     let target = format!("{}#context", c.key(id));
     // The button takes the room the wrapper is given.
     let grow = c.grow();
@@ -307,15 +319,21 @@ pub fn context_menu(
 }
 
 /// The rows of a menu's panel; choosing one closes the panel `target`.
-pub(crate) fn entry_list(
+pub fn entry_list(
     c: &Ctx,
     target: &str,
     entries: Vec<MenuEntry>,
     hide_disabled: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::menus::entry_list(c, target, entries, hide_disabled);
+    crate::kit::active().entry_list(c, target, entries, hide_disabled)
+}
 
+pub(crate) fn default_entry_list(
+    c: &Ctx,
+    target: &str,
+    entries: Vec<MenuEntry>,
+    hide_disabled: bool,
+) -> gpui::Stateful<gpui::Div> {
     let check_color = c.slot("menu", "selected", "check");
     let error = c.color("status.error");
     let disabled = c.color("disabled.foreground");
@@ -399,9 +417,10 @@ pub(crate) fn entry_list(
 
 /// `ControlGroup`: related controls side by side on one capsule surface.
 pub fn control_group(c: &Ctx, height: Option<f32>, children: Vec<El>) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::menus::control_group(c, height, children);
+    crate::kit::active().control_group(c, height, children)
+}
 
+pub(crate) fn default_control_group(c: &Ctx, height: Option<f32>, children: Vec<El>) -> El {
     let ir =
         bern_surface::controls::control_group(bern_surface::controls::ControlGroupSpec { height });
     crate::surface::GpuiRenderer::new(c)

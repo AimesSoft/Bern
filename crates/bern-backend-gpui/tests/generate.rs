@@ -2669,11 +2669,25 @@ fn gpui_md3e_generates_md3e_feature_isolated_target_dir_and_eject() {
         };
         let cargo = file("app/Cargo.toml");
         assert!(
-            cargo.contains(&format!("features = [\"{platform}\", \"md3e\"]")),
+            cargo.contains(&format!("features = [\"{platform}\"]")),
             "{id}: {cargo}"
+        );
+        assert!(
+            !cargo.contains("\"md3e\""),
+            "{id}: bern-gpui must not carry legacy md3e feature: {cargo}"
+        );
+        assert!(
+            cargo.contains("bern-gpui-md3e = { path = "),
+            "{id}: expected bern-gpui-md3e crate dependency: {cargo}"
         );
         assert!(cargo.contains("[patch.crates-io]"), "{id}: {cargo}");
         assert!(cargo.contains("gpui-pre = { path = "), "{id}: {cargo}");
+
+        let main_rs = file("app/src/main.rs");
+        assert!(
+            main_rs.contains("bern_gpui::run_with_kit::<bern_gpui_md3e::Md3eKit>("),
+            "{id}: {main_rs}"
+        );
 
         let build_json = file("build.json");
         assert!(
@@ -2681,6 +2695,7 @@ fn gpui_md3e_generates_md3e_feature_isolated_target_dir_and_eject() {
             "{build_json}"
         );
         assert!(build_json.contains(r#""ui": "gpui-md3e""#), "{build_json}");
+        assert!(build_json.contains(r#""kit": "md3e""#), "{build_json}");
 
         let plan = target.plan(&compiled.app, &context).unwrap();
         let expected_target_dir = root
@@ -2715,12 +2730,27 @@ fn gpui_md3e_generates_md3e_feature_isolated_target_dir_and_eject() {
             .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
             .unwrap();
         assert!(
-            ejected_cargo.contains(&format!("features = [\"{platform}\", \"md3e\"]")),
+            ejected_cargo.contains(&format!("features = [\"{platform}\"]")),
+            "{id}: {ejected_cargo}"
+        );
+        assert!(!ejected_cargo.contains("\"md3e\""), "{id}: {ejected_cargo}");
+        assert!(
+            ejected_cargo.contains("bern-gpui-md3e = { path = "),
             "{id}: {ejected_cargo}"
         );
         assert!(
             ejected_cargo.contains("[patch.crates-io]"),
             "{id}: {ejected_cargo}"
+        );
+        let ejected_main = ejected
+            .files
+            .iter()
+            .find(|f| f.path == Path::new("src/main.rs"))
+            .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+            .unwrap();
+        assert!(
+            ejected_main.contains("bern_gpui::run_with_kit::<bern_gpui_md3e::Md3eKit>("),
+            "{id}: {ejected_main}"
         );
     }
 
@@ -2752,6 +2782,217 @@ fn gpui_md3e_generates_md3e_feature_isolated_target_dir_and_eject() {
         "{plain_cargo}"
     );
     assert!(!plain_cargo.contains("\"md3e\""), "{plain_cargo}");
+    assert!(!plain_cargo.contains("bern-gpui-md3e"), "{plain_cargo}");
+    let plain_main = plain_files
+        .iter()
+        .find(|f| f.path == Path::new("app/src/main.rs"))
+        .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+        .unwrap();
+    assert!(plain_main.contains("bern_gpui::run("), "{plain_main}");
+    assert!(!plain_main.contains("run_with_kit"), "{plain_main}");
+}
+
+#[test]
+fn gpui_kit_config_injects_builtin_md3e_and_custom_kits() {
+    use bern_target_api::{KitConfig, KitSource};
+
+    let root = workspace();
+    let (config, compiled) = compile("hello");
+    let make_ctx = |name: &str| BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: root.join("target/bern-test").join(name),
+        target: gpui_macos(),
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+
+    // 1. `ui = "gpui"` + explicit built-in `kit = "md3e"` matches `ui = "gpui-md3e"`.
+    let md3e_kit = KitConfig::builtin_md3e();
+    let ctx_md3e = make_ctx("gpui-kit-md3e");
+    let mut req_md3e = ctx_md3e.with_agent(None);
+    req_md3e.kit = Some(&md3e_kit);
+    let files = Gpui::MACOS.generate_with(&compiled.app, &req_md3e).unwrap();
+    let cargo = String::from_utf8(
+        files
+            .iter()
+            .find(|f| f.path == Path::new("app/Cargo.toml"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    let main_rs = String::from_utf8(
+        files
+            .iter()
+            .find(|f| f.path == Path::new("app/src/main.rs"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    assert!(cargo.contains("features = [\"macos\"]"), "{cargo}");
+    assert!(!cargo.contains("\"md3e\""), "{cargo}");
+    assert!(cargo.contains("bern-gpui-md3e = { path = "), "{cargo}");
+    assert!(
+        main_rs.contains("bern_gpui::run_with_kit::<bern_gpui_md3e::Md3eKit>("),
+        "{main_rs}"
+    );
+    let plan = Gpui::MACOS.plan_with(&compiled.app, &req_md3e).unwrap();
+    let expected_md3e_dir = root
+        .join("target/bern-glue-gpui-md3e")
+        .display()
+        .to_string();
+    assert!(
+        plan.steps.iter().any(|step| matches!(
+            step,
+            bern_target_api::BuildStep::Run { program, args, .. }
+                if program == "cargo" && args.iter().any(|arg| arg == &expected_md3e_dir)
+        )),
+        "expected isolated dir `{expected_md3e_dir}`"
+    );
+
+    // 2. Third-party custom kits across path, registry version, and git sources.
+    let cases = [
+        (
+            "custom-path",
+            KitConfig {
+                name: "custom_path".into(),
+                package: "my-gpui-kit".into(),
+                entry: "my_gpui_kit::CustomKit".into(),
+                features: vec!["glass".into()],
+                default_features: Some(false),
+                source: KitSource::Path {
+                    path: PathBuf::from("../kits/my-gpui-kit"),
+                },
+            },
+            r#"my-gpui-kit = { path = "../kits/my-gpui-kit", default-features = false, features = ["glass"] }"#,
+            "target/bern-glue-gpui-custom_path",
+        ),
+        (
+            "custom-version",
+            KitConfig {
+                name: "ocean".into(),
+                package: "ocean-gpui-kit".into(),
+                entry: "ocean_gpui_kit::OceanKit".into(),
+                features: vec![],
+                default_features: None,
+                source: KitSource::Registry {
+                    version: "0.4.1".into(),
+                },
+            },
+            r#"ocean-gpui-kit = { version = "0.4.1" }"#,
+            "target/bern-glue-gpui-ocean",
+        ),
+        (
+            "custom-git",
+            KitConfig {
+                name: "nord-kit".into(),
+                package: "nord-gpui-kit".into(),
+                entry: "nord_gpui_kit::NordKit".into(),
+                features: vec!["icons".into()],
+                default_features: None,
+                source: KitSource::Git {
+                    git: "https://example.com/nord-gpui-kit.git".into(),
+                    branch: Some("main".into()),
+                    tag: None,
+                    rev: None,
+                },
+            },
+            r#"nord-gpui-kit = { git = "https://example.com/nord-gpui-kit.git", branch = "main", features = ["icons"] }"#,
+            "target/bern-glue-gpui-nord-kit",
+        ),
+    ];
+
+    for (slug, kit_cfg, expected_dep, expected_rel_dir) in cases {
+        let ctx = make_ctx(&format!("gpui-kit-{slug}"));
+        let mut req = ctx.with_agent(None);
+        req.kit = Some(&kit_cfg);
+
+        let files = Gpui::MACOS.generate_with(&compiled.app, &req).unwrap();
+        let cargo = String::from_utf8(
+            files
+                .iter()
+                .find(|f| f.path == Path::new("app/Cargo.toml"))
+                .unwrap()
+                .contents
+                .clone(),
+        )
+        .unwrap();
+        let main_rs = String::from_utf8(
+            files
+                .iter()
+                .find(|f| f.path == Path::new("app/src/main.rs"))
+                .unwrap()
+                .contents
+                .clone(),
+        )
+        .unwrap();
+        assert!(cargo.contains(expected_dep), "{slug}: {cargo}");
+        assert!(
+            main_rs.contains(&format!("bern_gpui::run_with_kit::<{}>(", kit_cfg.entry)),
+            "{slug}: {main_rs}"
+        );
+
+        let plan = Gpui::MACOS.plan_with(&compiled.app, &req).unwrap();
+        let expected_dir = root.join(expected_rel_dir).display().to_string();
+        assert!(
+            plan.steps.iter().any(|step| matches!(
+                step,
+                bern_target_api::BuildStep::Run { program, args, .. }
+                    if program == "cargo" && args.iter().any(|arg| arg == &expected_dir)
+            )),
+            "{slug}: expected isolated target dir `{expected_dir}`"
+        );
+
+        let ejected = Gpui::MACOS
+            .eject_with(
+                &compiled.app,
+                &req,
+                &bern_target_api::EjectOptions {
+                    engine: bern_target_api::EjectEngine::Source,
+                    with_cli: false,
+                    release: false,
+                    staging_dir: root.join("target/bern-test/eject-staging").join(slug),
+                },
+            )
+            .unwrap();
+        let ejected_cargo = String::from_utf8(
+            ejected
+                .files
+                .iter()
+                .find(|f| f.path == Path::new("Cargo.toml"))
+                .unwrap()
+                .contents
+                .clone(),
+        )
+        .unwrap();
+        let ejected_main = String::from_utf8(
+            ejected
+                .files
+                .iter()
+                .find(|f| f.path == Path::new("src/main.rs"))
+                .unwrap()
+                .contents
+                .clone(),
+        )
+        .unwrap();
+        assert!(
+            ejected_cargo.contains(expected_dep),
+            "{slug}: {ejected_cargo}"
+        );
+        assert!(
+            ejected_main.contains(&format!("bern_gpui::run_with_kit::<{}>(", kit_cfg.entry)),
+            "{slug}: {ejected_main}"
+        );
+    }
 }
 
 #[test]

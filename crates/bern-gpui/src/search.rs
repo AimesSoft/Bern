@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports, unreachable_code))]
 //! Search: a field whose results show below it while it is in use, or a
 //! palette that a field in the toolbar opens over the window; the
 //! palette's items are chosen with the arrow keys and Return.
@@ -47,7 +46,7 @@ struct Palette {
 
 /// The spring the palette grows out of its field and goes back with
 /// (`hero`).
-pub(crate) const GROWTH: crate::Curve = (0.48, 0.86);
+pub const GROWTH: crate::Curve = (0.48, 0.86);
 
 thread_local! {
     static PALETTE: RefCell<Option<Palette>> = const { RefCell::new(None) };
@@ -59,12 +58,12 @@ thread_local! {
     static COLLECTING: RefCell<Option<(usize, Vec<crate::ctx::Press>)>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn open_key() -> Option<String> {
+pub fn open_key() -> Option<String> {
     PALETTE.with(|palette| palette.borrow().as_ref().map(|palette| palette.key.clone()))
 }
 
 /// The palette goes back into its field, and is gone once there.
-pub(crate) fn close() {
+pub fn close() {
     let closing = PALETTE.with(|palette| match palette.borrow_mut().as_mut() {
         Some(palette) if !palette.closing => {
             palette.closing = true;
@@ -77,8 +76,7 @@ pub(crate) fn close() {
     }
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn set_palette_open(key: String) {
+pub fn set_palette_open(key: String) {
     PALETTE.with(|palette| {
         *palette.borrow_mut() = Some(Palette {
             key,
@@ -89,18 +87,15 @@ pub(crate) fn set_palette_open(key: String) {
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn clear_palette() {
+pub fn clear_palette() {
     PALETTE.with(|palette| palette.borrow_mut().take());
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn palette_highlight() -> usize {
+pub fn palette_highlight() -> usize {
     PALETTE.with(|palette| palette.borrow().as_ref().map_or(0, |p| p.highlight))
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn set_palette_highlight(index: usize) {
+pub fn set_palette_highlight(index: usize) {
     PALETTE.with(|palette| {
         if let Some(palette) = palette.borrow_mut().as_mut()
             && palette.highlight != index
@@ -111,31 +106,26 @@ pub(crate) fn set_palette_highlight(index: usize) {
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn palette_closing() -> bool {
+pub fn palette_closing() -> bool {
     PALETTE.with(|palette| palette.borrow().as_ref().is_some_and(|p| p.closing))
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn palette_items_len() -> usize {
+pub fn palette_items_len() -> usize {
     PALETTE.with(|palette| palette.borrow().as_ref().map_or(0, |p| p.items.len()))
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn begin_collecting(highlight: usize) {
+pub fn begin_collecting(highlight: usize) {
     COLLECTING.with(|c| *c.borrow_mut() = Some((highlight, Vec::new())));
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn take_collected() -> Vec<crate::ctx::Press> {
+pub fn take_collected() -> Vec<crate::ctx::Press> {
     COLLECTING
         .with(|c| c.borrow_mut().take())
         .map(|(_, items)| items)
         .unwrap_or_default()
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn finish_collecting(items: Vec<crate::ctx::Press>) {
+pub fn finish_collecting(items: Vec<crate::ctx::Press>) {
     PALETTE.with(|palette| {
         if let Some(palette) = palette.borrow_mut().as_mut() {
             palette.highlight = palette.highlight.min(items.len().saturating_sub(1));
@@ -144,8 +134,7 @@ pub(crate) fn finish_collecting(items: Vec<crate::ctx::Press>) {
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn collect_nav_item(choose: crate::ctx::Press) -> Option<(usize, bool)> {
+pub fn collect_nav_item(choose: crate::ctx::Press) -> Option<(usize, bool)> {
     COLLECTING.with(|collecting| {
         let mut collecting = collecting.borrow_mut();
         let (highlight, items) = collecting.as_mut()?;
@@ -154,13 +143,11 @@ pub(crate) fn collect_nav_item(choose: crate::ctx::Press) -> Option<(usize, bool
     })
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn record_field_bounds(key: String, bounds: gpui::Bounds<gpui::Pixels>) {
+pub fn record_field_bounds(key: String, bounds: gpui::Bounds<gpui::Pixels>) {
     FIELDS.with(|fields| fields.borrow_mut().insert(key, bounds));
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn field_bounds(key: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+pub fn field_bounds(key: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
     FIELDS.with(|fields| fields.borrow().get(key).copied())
 }
 
@@ -224,7 +211,7 @@ pub(crate) fn keystroke(key: &str, cx: &mut App) -> bool {
 }
 
 /// `cmd+k` as the platform writes it: `⌘K` on a Mac, `Ctrl+K` elsewhere.
-pub(crate) fn shortcut_text(shortcut: &str) -> String {
+pub fn shortcut_text(shortcut: &str) -> String {
     let mac = cfg!(target_os = "macos");
     let parts: Vec<String> = shortcut
         .split('+')
@@ -256,9 +243,17 @@ pub fn search(
     submit: Option<Act>,
     results: Option<crate::ctx::Content<'_>>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::search::search_md3e(c, id, field, props, submit, results);
+    crate::kit::active().search(c, id, field, props, submit, results)
+}
 
+pub(crate) fn default_search(
+    c: &Ctx,
+    id: &'static str,
+    field: Field,
+    props: SearchProps,
+    submit: Option<Act>,
+    results: Option<crate::ctx::Content<'_>>,
+) -> El {
     if props.palette {
         return palette(c, id, field, props, submit, results);
     }
@@ -653,9 +648,16 @@ pub fn search_item(
     action: Option<Act>,
     content: Option<Vec<El>>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::search::search_item_md3e(c, id, props, action, content);
+    crate::kit::active().search_item(c, id, props, action, content)
+}
 
+pub(crate) fn default_search_item(
+    c: &Ctx,
+    id: &'static str,
+    props: SearchItemProps,
+    action: Option<Act>,
+    content: Option<Vec<El>>,
+) -> El {
     let run = controls::press(c, props.pick, action);
     let choose: crate::ctx::Press = Rc::new(move |cx| {
         close();
@@ -748,9 +750,10 @@ pub fn search_item(
 /// `Toolbar`: a bar of the window's or page's actions, those before its
 /// `Spacer` at the leading end and the rest at the trailing end.
 pub fn toolbar(c: &Ctx, leading: Vec<El>, trailing: Vec<El>) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::search::toolbar_md3e(c, leading, trailing);
+    crate::kit::active().toolbar(c, leading, trailing)
+}
 
+pub(crate) fn default_toolbar(c: &Ctx, leading: Vec<El>, trailing: Vec<El>) -> El {
     // An immersive window hides it.
     if c.win().immersive.get() {
         return div().into_any_element();

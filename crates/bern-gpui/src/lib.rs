@@ -26,14 +26,14 @@ mod filters;
 mod form;
 mod gestures;
 mod host;
+pub mod host_kit;
 mod icons;
+pub mod kit;
 mod layout;
 mod login_item;
 mod look;
 mod markdown;
 mod marquee;
-#[cfg(feature = "md3e")]
-pub(crate) mod md3e;
 mod media;
 mod media_executor;
 mod menus;
@@ -114,7 +114,7 @@ pub use layout::{
 };
 pub use look::{ControlSize, ControlStyle, Look, Shape};
 pub use media::{MediaOp, VideoProps, media, video};
-pub use menus::{MenuEntry, MenuProps, context_menu, control_group, menu, menu_item};
+pub use menus::{MenuEntry, MenuProps, context_menu, control_group, entry_list, menu, menu_item};
 pub use motion::{
     Curve, Edge, Motion, Pose, Transition, TransitionKind, eased, hero_key, leave, leaving, left,
     left_row, moving, reflow_origin, reflowed, rows, staggered,
@@ -334,7 +334,9 @@ pub fn rgba_render_image(
     if width == 0 || height == 0 {
         return None;
     }
-    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
     if rgba.len() != expected {
         return None;
     }
@@ -344,12 +346,17 @@ pub fn rgba_render_image(
     bgra_render_image(width, height, rgba)
 }
 
-/// Run the application: start the engine, open the initial windows and
-/// keep running until the last window closes.
+/// Register `K` as the active [`kit::GpuiKit`] and run the application until
+/// the last window closes.
+pub fn run_with_kit<K: kit::GpuiKit + Default>(def: AppDef, start: StartEngine) {
+    kit::run_with_kit::<K>(def, start);
+}
+
+/// Run the application with Bern's built-in [`kit::DefaultKit`]: start the
+/// engine, open the initial windows and keep running until the last window
+/// closes.
 pub fn run(def: AppDef, start: StartEngine) {
-    // The definition lives as long as the process.
-    let def: &'static AppDef = Box::leak(Box::new(def));
-    host::run(def, start);
+    run_with_kit::<kit::DefaultKit>(def, start);
 }
 
 #[cfg(test)]
@@ -362,7 +369,10 @@ mod render_image_helper_tests {
         assert!(bgra_render_image(2, 2, vec![0; 12]).is_none());
         let img = bgra_render_image(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 128])
             .expect("valid 2x1 bgra image");
-        assert_eq!(img.as_bytes(0), Some(&[10, 20, 30, 255, 40, 50, 60, 128][..]));
+        assert_eq!(
+            img.as_bytes(0),
+            Some(&[10, 20, 30, 255, 40, 50, 60, 128][..])
+        );
     }
 
     #[test]

@@ -3,13 +3,13 @@
 //!
 //! Pure layout primitives (`column`, `row`, `flow`, `stack`, `grid`,
 //! `lazy_row`, `lazy_grid`, `scroll`, `adaptive`, `spacer`, `reveal`,
-//! `idle_area`, `window_buttons`) remain untouched in `crate::layout`.
+//! `idle_area`, `window_buttons`) remain untouched in `bern_gpui::layout`.
 
-use crate::El;
-use crate::ctx::Ctx;
-use crate::layout::{AccordionProps, Grow, PreviewProps};
-use crate::md3e::icons as md3_icons;
-use crate::units::px;
+use crate::icons as md3_icons;
+use bern_gpui::El;
+use bern_gpui::host_kit::Ctx;
+use bern_gpui::host_kit::layout::{AccordionProps, Grow, PreviewProps};
+use bern_gpui::host_kit::px;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -56,12 +56,12 @@ pub(crate) fn list(c: &Ctx, children: Vec<El>) -> El {
 /// `OUTLINE_VARIANT` edge) beside `body` while `presented` is true.
 pub(crate) fn inspector(
     c: &Ctx,
-    presented: crate::Field,
+    presented: bern_gpui::Field,
     width: Option<f32>,
     body: El,
     panel: Vec<El>,
 ) -> El {
-    let open = c.read(presented) == crate::protocol::Value::Bool(true);
+    let open = c.read(presented) == bern_gpui::protocol::Value::Bool(true);
     let panel_width = width.unwrap_or(280.0);
     let mut row = div()
         .flex()
@@ -96,9 +96,14 @@ pub(crate) fn inspector(
 pub(crate) fn tabs(
     c: &Ctx,
     id: &'static str,
-    tabs: Vec<(crate::protocol::Value, String, Option<&'static str>, bool)>,
-    selected: crate::protocol::Value,
-    model: crate::Model,
+    tabs: Vec<(
+        bern_gpui::protocol::Value,
+        String,
+        Option<&'static str>,
+        bool,
+    )>,
+    selected: bern_gpui::protocol::Value,
+    model: bern_gpui::Model,
     content: Vec<El>,
     accessory: Option<Vec<El>>,
 ) -> El {
@@ -118,14 +123,14 @@ pub(crate) fn tabs(
             let model = model.clone();
             let pick = value.clone();
             let choose: Rc<dyn Fn()> = Rc::new(move || model.set(&ctx, pick.clone()));
-            c.list(crate::session::Control {
+            c.list(bern_gpui::host_kit::Control {
                 target: c.target(&target),
                 window: c.win().id.clone(),
                 role: "tab",
                 label: label.clone(),
                 value: Some(chosen.to_string()),
                 enabled,
-                actions: crate::session::Actions {
+                actions: bern_gpui::host_kit::Actions {
                     activate: Some(Rc::new({
                         let choose = Rc::clone(&choose);
                         move |_: &mut gpui::App| choose()
@@ -235,24 +240,24 @@ pub(crate) fn tabs(
 pub(crate) fn preview_list(
     c: &Ctx,
     id: &str,
-    items: Vec<crate::protocol::Value>,
+    items: Vec<bern_gpui::protocol::Value>,
     key: usize,
     props: PreviewProps,
-    row: &dyn Fn(&Ctx, crate::protocol::Value) -> Vec<El>,
+    row: &dyn Fn(&Ctx, bern_gpui::protocol::Value) -> Vec<El>,
 ) -> El {
     let target = c.key(id);
-    let height = crate::layout::preview_height(&target);
+    let height = bern_gpui::host_kit::layout::preview_height(&target);
     let step = props.item_height + props.gap;
     let fits = |room: f32| (((room + props.gap) / step).floor().max(0.0)) as usize;
     let total = items.len();
     let shown = match height {
         None => total,
-        Some(height) if fits(height / crate::units::scale()) >= total => total,
-        Some(height) => fits(height / crate::units::scale() - props.more_height - props.gap),
+        Some(height) if fits(height / bern_gpui::host_kit::scale()) >= total => total,
+        Some(height) => fits(height / bern_gpui::host_kit::scale() - props.more_height - props.gap),
     };
     let measured = target.clone();
     let rows = items.into_iter().take(shown).map(|item| {
-        let key = crate::value::at(item.clone(), &[key]);
+        let key = bern_gpui::value::at(item.clone(), &[key]);
         let c = c.with_item(&key);
         div()
             .flex()
@@ -296,8 +301,9 @@ pub(crate) fn preview_list(
             gpui::canvas(
                 move |bounds, _, _| {
                     let height = f32::from(bounds.size.height);
-                    if crate::layout::record_preview_height(measured.clone(), height) {
-                        crate::host::redraw();
+                    if bern_gpui::host_kit::layout::record_preview_height(measured.clone(), height)
+                    {
+                        bern_gpui::host_kit::host::redraw();
                     }
                 },
                 |_, _, _, _| {},
@@ -332,7 +338,7 @@ pub(crate) fn accordion(c: &Ctx, props: AccordionProps, columns: Vec<El>) -> El 
             .child(column);
         let open = if selected { 1.0 } else { 0.0 };
         let open = match props.motion {
-            Some(curve) => crate::motion::spring_to(
+            Some(curve) => bern_gpui::host_kit::motion::spring_to(
                 c,
                 &format!("{}#open{index}", c.key(props.id)),
                 curve,

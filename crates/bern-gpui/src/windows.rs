@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(unused_imports))]
 //! Native windows of the `WindowSet`: GPUI opens one platform window per
 //! instance on every desktop, and the session runtime learns of each,
 //! including window facts (`bern_window_facts`), close confirmation
@@ -131,8 +130,22 @@ pub(crate) fn is_blocked(window_id: &str) -> bool {
     })
 }
 
-/// Whether the window draws dark: the application's choice, else the
-/// system's.
+/// Parse `BERN_APPEARANCE=light|dark` override for runtime visual verification.
+fn parse_appearance_override(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "light" => Some(false),
+        "dark" => Some(true),
+        _ => None,
+    }
+}
+
+fn env_appearance_override() -> Option<bool> {
+    let raw = std::env::var("BERN_APPEARANCE").ok()?;
+    parse_appearance_override(&raw)
+}
+
+/// Whether the window draws dark: the application's choice, else
+/// `BERN_APPEARANCE`, else the system's appearance.
 fn dark(win: &Rc<Win>, system: WindowAppearance) -> bool {
     let def = host().def;
     let chosen = def.appearance.map(|appearance| {
@@ -147,10 +160,12 @@ fn dark(win: &Rc<Win>, system: WindowAppearance) -> bool {
     match chosen {
         Some(Appearance::Light) => false,
         Some(Appearance::Dark) => true,
-        _ => matches!(
-            system,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        ),
+        _ => env_appearance_override().unwrap_or_else(|| {
+            matches!(
+                system,
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            )
+        }),
     }
 }
 
@@ -534,159 +549,150 @@ fn close_dialog_overlay(
     win: &Rc<Win>,
     pending: &PendingClose,
 ) -> gpui::AnyElement {
-    #[cfg(feature = "md3e")]
-    {
-        let _ = ctx;
-        let win_rc = Rc::clone(win);
-        let confirmation = pending.id.clone();
-        let decide: crate::md3e::misc::CloseDecisionFn = Rc::new(move |decision, window, cx| {
-            let handle = window.window_handle();
-            confirm_close_inner(
-                def,
-                &win_rc,
-                handle,
-                &confirmation,
-                decision,
-                cx,
-                Box::new(|_| {}),
-            );
-        });
-        crate::md3e::misc::close_dialog_overlay_md3e(
-            pending.message.clone(),
-            pending.can_save,
-            decide,
-        )
-    }
-
-    #[cfg(not(feature = "md3e"))]
-    {
-        let detail = if pending.can_save {
-            text::tr("bern.close.save_detail")
-        } else {
-            text::tr("bern.close.discard_detail")
-        };
-        let decide = |decision: u32| {
-            let win = Rc::clone(win);
-            let confirmation = pending.id.clone();
-            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                cx.stop_propagation();
-                let handle = window.window_handle();
-                confirm_close_inner(
-                    def,
-                    &win,
-                    handle,
-                    &confirmation,
-                    decision,
-                    cx,
-                    Box::new(|_| {}),
-                );
-            }
-        };
-        let cancel_bg = ctx.slot("button.standard", "rest", "background");
-        let cancel_fg = ctx.slot("button.standard", "rest", "foreground");
-        let cancel_border = ctx.slot("button.standard", "rest", "border");
-        let popup_border = ctx.color("popup.border");
-        let destructive_bg = ctx.slot("button.destructive", "rest", "background");
-        let destructive_fg = ctx.slot("button.destructive", "rest", "foreground");
-        let primary_bg = ctx.slot("button.prominent", "rest", "background");
-        let primary_fg = ctx.slot("button.prominent", "rest", "foreground");
-
-        let mut buttons = div().flex().flex_row().justify_end().gap(px(8.0));
-        buttons = buttons.child(
-            div()
-                .id("bern-close-cancel")
-                .px(px(14.0))
-                .h(px(32.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(cancel_border)
-                .bg(cancel_bg)
-                .text_color(cancel_fg)
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .child(text::tr("bern.close.cancel"))
-                .on_click(decide(2)),
+    let win_rc = Rc::clone(win);
+    let confirmation = pending.id.clone();
+    let decide: crate::kit::CloseDecisionFn = Rc::new(move |decision, window, cx| {
+        let handle = window.window_handle();
+        confirm_close_inner(
+            def,
+            &win_rc,
+            handle,
+            &confirmation,
+            decision,
+            cx,
+            Box::new(|_| {}),
         );
-        buttons = buttons.child(
-            div()
-                .id("bern-close-discard")
-                .px(px(14.0))
-                .h(px(32.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(8.0))
-                .bg(destructive_bg)
-                .text_color(destructive_fg)
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .child(if pending.can_save {
-                    text::tr("bern.close.dont_save")
-                } else {
-                    text::tr("bern.close.discard")
-                })
-                .on_click(decide(1)),
-        );
-        if pending.can_save {
-            buttons = buttons.child(
-                div()
-                    .id("bern-close-save")
-                    .px(px(14.0))
-                    .h(px(32.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(8.0))
-                    .bg(primary_bg)
-                    .text_color(primary_fg)
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(text::tr("bern.close.save"))
-                    .on_click(decide(0)),
-            );
+    });
+    crate::kit::active().close_dialog_overlay(
+        ctx,
+        pending.message.clone(),
+        pending.can_save,
+        decide,
+    )
+}
+
+pub(crate) fn default_close_dialog_overlay(
+    ctx: &Ctx,
+    message: String,
+    can_save: bool,
+    decide_fn: crate::kit::CloseDecisionFn,
+) -> gpui::AnyElement {
+    let detail = if can_save {
+        text::tr("bern.close.save_detail")
+    } else {
+        text::tr("bern.close.discard_detail")
+    };
+    let decide = |decision: u32| {
+        let decide_fn = Rc::clone(&decide_fn);
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            decide_fn(decision, window, cx);
         }
+    };
+    let cancel_bg = ctx.slot("button.standard", "rest", "background");
+    let cancel_fg = ctx.slot("button.standard", "rest", "foreground");
+    let cancel_border = ctx.slot("button.standard", "rest", "border");
+    let popup_border = ctx.color("popup.border");
+    let destructive_bg = ctx.slot("button.destructive", "rest", "background");
+    let destructive_fg = ctx.slot("button.destructive", "rest", "foreground");
+    let primary_bg = ctx.slot("button.prominent", "rest", "background");
+    let primary_fg = ctx.slot("button.prominent", "rest", "foreground");
 
+    let mut buttons = div().flex().flex_row().justify_end().gap(px(8.0));
+    buttons = buttons.child(
         div()
-            .id("bern-close-backdrop")
-            .absolute()
-            .inset_0()
+            .id("bern-close-cancel")
+            .px(px(14.0))
+            .h(px(32.0))
             .flex()
             .items_center()
             .justify_center()
-            .bg(ctx.color("scrim"))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .w(px(380.0))
-                    .p(px(20.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(popup_border)
-                    .backdrop_filter(px(24.0), 1.6)
-                    .bg(ctx.color("popup.surface"))
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ctx.color("text.primary"))
-                            .child(pending.message.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(ctx.color("text.secondary"))
-                            .child(detail),
-                    )
-                    .child(buttons),
-            )
-            .into_any_element()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(cancel_border)
+            .bg(cancel_bg)
+            .text_color(cancel_fg)
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .child(text::tr("bern.close.cancel"))
+            .on_click(decide(2)),
+    );
+    buttons = buttons.child(
+        div()
+            .id("bern-close-discard")
+            .px(px(14.0))
+            .h(px(32.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.0))
+            .bg(destructive_bg)
+            .text_color(destructive_fg)
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .child(if can_save {
+                text::tr("bern.close.dont_save")
+            } else {
+                text::tr("bern.close.discard")
+            })
+            .on_click(decide(1)),
+    );
+    if can_save {
+        buttons = buttons.child(
+            div()
+                .id("bern-close-save")
+                .px(px(14.0))
+                .h(px(32.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .bg(primary_bg)
+                .text_color(primary_fg)
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .child(text::tr("bern.close.save"))
+                .on_click(decide(0)),
+        );
     }
+
+    div()
+        .id("bern-close-backdrop")
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(ctx.color("scrim"))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .w(px(380.0))
+                .p(px(20.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(popup_border)
+                .backdrop_filter(px(24.0), 1.6)
+                .bg(ctx.color("popup.surface"))
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ctx.color("text.primary"))
+                        .child(message),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(ctx.color("text.secondary"))
+                        .child(detail),
+                )
+                .child(buttons),
+        )
+        .into_any_element()
 }
 
 impl Render for WindowView {
@@ -733,11 +739,9 @@ impl Render for WindowView {
             .set(f32::from(viewport.height) - top - 2.0 * frame.inset);
         crate::controls::clear_shortcuts();
         let ctx = self.ctx(window.appearance(), None);
-        #[cfg(feature = "md3e")]
         {
-            window.set_rem_size(gpui::px(14.0));
             let theme = ctx.theme();
-            crate::md3e::theme::sync_window_theme(theme.dark, theme.seed, window, cx);
+            crate::kit::active().sync_window_theme(theme.dark, theme.seed, window, cx);
         }
         if let Some(enabled) = self.def.idle_enabled {
             let enabled = enabled(&ctx);
@@ -936,6 +940,17 @@ impl Render for WindowView {
         #[cfg(target_os = "macos")]
         let root = root.child(content);
         let root = root.children(title_bar).children(close_overlay);
+        if let Some(dump_path) = layout_dump_path() {
+            dump_window_layout(
+                &dump_path,
+                self,
+                window.appearance(),
+                viewport,
+                top,
+                frame.inset,
+                ctx.theme().dark,
+            );
+        }
         if let Some(t0) = frame_t0 {
             crate::trace::frame(&self.win.id, t0, crate::trace::now());
         }
@@ -1724,4 +1739,173 @@ fn open(
     })
     .detach();
     Ok(returned)
+}
+
+fn layout_dump_path() -> Option<String> {
+    std::env::var("BERN_LAYOUT_DUMP")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+thread_local! {
+    static LAYOUT_DUMPS: RefCell<std::collections::BTreeMap<String, serde_json::Value>> =
+        const { RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+fn bounds_to_json(b: gpui::Bounds<gpui::Pixels>) -> serde_json::Value {
+    serde_json::json!({
+        "x": f32::from(b.origin.x),
+        "y": f32::from(b.origin.y),
+        "width": f32::from(b.size.width),
+        "height": f32::from(b.size.height),
+    })
+}
+
+fn known_control_bounds(window_id: &str, target: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    let keyed = format!("{window_id}/{target}");
+    crate::overlay::opener_bounds(target)
+        .or_else(|| crate::overlay::opener_bounds(&keyed))
+        .or_else(|| crate::search::field_bounds(target))
+        .or_else(|| crate::search::field_bounds(&keyed))
+        .or_else(|| crate::extra::tooltip_bounds(target))
+        .or_else(|| crate::extra::tooltip_bounds(&keyed))
+        .or_else(|| crate::extra::split_bounds(target))
+        .or_else(|| crate::extra::split_bounds(&keyed))
+}
+
+fn build_window_layout_snapshot(
+    window_id: &str,
+    def_id: &str,
+    dark: bool,
+    viewport_width: f32,
+    viewport_height: f32,
+    content_width: f32,
+    content_height: f32,
+    title_bar: f32,
+    inset: f32,
+    frame_seq: u64,
+    controls: &[Control],
+) -> serde_json::Value {
+    let entries: Vec<serde_json::Value> = controls
+        .iter()
+        .map(|ctrl| {
+            let bounds = known_control_bounds(window_id, &ctrl.target).map(bounds_to_json);
+            serde_json::json!({
+                "target": ctrl.target,
+                "window": ctrl.window.as_ref(),
+                "role": ctrl.role,
+                "label": ctrl.label,
+                "value": ctrl.value,
+                "enabled": ctrl.enabled,
+                "bounds": bounds,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "kit_id": crate::kit::active().descriptor().id,
+        "window_id": window_id,
+        "def_id": def_id,
+        "dark": dark,
+        "frame_seq": frame_seq,
+        "viewport": {
+            "width": viewport_width,
+            "height": viewport_height,
+        },
+        "content": {
+            "width": content_width,
+            "height": content_height,
+        },
+        "title_bar": title_bar,
+        "inset": inset,
+        "control_count": entries.len(),
+        "controls": entries,
+    })
+}
+
+fn dump_window_layout(
+    path: &str,
+    view: &WindowView,
+    system: WindowAppearance,
+    viewport: gpui::Size<gpui::Pixels>,
+    title_bar: f32,
+    inset: f32,
+    dark: bool,
+) {
+    let listed = Rc::new(RefCell::new(Vec::new()));
+    let listing_ctx = view.ctx(system, Some(Rc::clone(&listed)));
+    drop((view.def.content)(&listing_ctx.grown(crate::Grow::ALL)));
+    let controls = listed.take();
+    let snapshot = build_window_layout_snapshot(
+        &view.win.id,
+        view.def.id,
+        dark,
+        f32::from(viewport.width),
+        f32::from(viewport.height),
+        view.win.width.get(),
+        view.win.height.get(),
+        title_bar,
+        inset,
+        view.win.frame_seq.get(),
+        &controls,
+    );
+    let payload = LAYOUT_DUMPS.with(|dumps| {
+        let mut map = dumps.borrow_mut();
+        map.insert(view.win.id.to_string(), snapshot.clone());
+        serde_json::json!({
+            "kit_id": crate::kit::active().descriptor().id,
+            "dark": dark,
+            "viewport": snapshot["viewport"],
+            "content": snapshot["content"],
+            "controls": snapshot["controls"],
+            "windows": map.values().cloned().collect::<Vec<_>>(),
+        })
+    });
+    if let Ok(json) = serde_json::to_string_pretty(&payload) {
+        if let Some(parent) = std::path::Path::new(path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(error) = std::fs::write(path, json) {
+            eprintln!("bern: failed to write BERN_LAYOUT_DUMP to `{path}`: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod runtime_probe_tests {
+    use super::*;
+
+    #[test]
+    fn appearance_override_parses_light_and_dark() {
+        assert_eq!(parse_appearance_override("light"), Some(false));
+        assert_eq!(parse_appearance_override("LIGHT"), Some(false));
+        assert_eq!(parse_appearance_override(" dark "), Some(true));
+        assert_eq!(parse_appearance_override("system"), None);
+        assert_eq!(parse_appearance_override(""), None);
+    }
+
+    #[test]
+    fn layout_dump_snapshot_includes_window_dimensions_and_controls() {
+        let controls = vec![Control {
+            target: "main.submit".into(),
+            window: Rc::from("main#1"),
+            role: "button",
+            label: "Save".into(),
+            value: None,
+            enabled: true,
+            actions: crate::session::Actions::default(),
+        }];
+        let snapshot = build_window_layout_snapshot(
+            "main#1", "main", true, 1280.0, 800.0, 1280.0, 772.0, 28.0, 0.0, 3, &controls,
+        );
+        assert_eq!(snapshot["kit_id"], "default");
+        assert_eq!(snapshot["dark"], true);
+        assert_eq!(snapshot["viewport"]["width"], 1280.0);
+        assert_eq!(snapshot["viewport"]["height"], 800.0);
+        assert_eq!(snapshot["control_count"], 1);
+        assert_eq!(snapshot["controls"][0]["target"], "main.submit");
+        assert_eq!(snapshot["controls"][0]["role"], "button");
+    }
 }

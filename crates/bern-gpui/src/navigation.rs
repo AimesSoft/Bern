@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports, unreachable_code))]
 //! Navigation: a stack of pushed routes with a way back, the links that
 //! push them, and a sidebar beside a detail column whose items choose the
 //! page.
@@ -81,9 +80,17 @@ pub fn navigation(
     title: Option<String>,
     content: Vec<El>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::navigation::navigation(c, id, path, depth, title, content);
+    crate::kit::active().navigation(c, id, path, depth, title, content)
+}
 
+pub(crate) fn default_navigation(
+    c: &Ctx,
+    id: Option<&'static str>,
+    path: Field,
+    depth: usize,
+    title: Option<String>,
+    content: Vec<El>,
+) -> El {
     let nav_id = id.unwrap_or("navigation");
     let back_fn: Rc<dyn Fn() -> bool> = {
         let c = c.clone();
@@ -163,9 +170,16 @@ pub fn navigation(
 
 /// `NavLink`: a row that pushes `route` onto the navigation's path.
 pub fn nav_link(c: &Ctx, id: &'static str, label: String, route: Value, children: Vec<El>) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::navigation::nav_link(c, id, label, route, children);
+    crate::kit::active().nav_link(c, id, label, route, children)
+}
 
+pub(crate) fn default_nav_link(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    route: Value,
+    children: Vec<El>,
+) -> El {
     let Some(path) = c.nav() else {
         return div()
             .flex()
@@ -252,9 +266,17 @@ pub fn sidebar(
     footer: Vec<El>,
     style: Option<&'static Style>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::navigation::sidebar(c, width, header, items, footer, style);
+    crate::kit::active().sidebar(c, width, header, items, footer, style)
+}
 
+pub(crate) fn default_sidebar(
+    c: &Ctx,
+    width: Option<f32>,
+    header: Vec<El>,
+    items: Vec<El>,
+    footer: Vec<El>,
+    style: Option<&'static Style>,
+) -> El {
     let top = if c.win().inline_menu.get() {
         0.0
     } else {
@@ -323,9 +345,17 @@ pub fn sidebar_item(
     badge: Option<i64>,
     style: Option<&'static ControlStyle>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::navigation::sidebar_item(c, value, label, icon, badge, style);
+    crate::kit::active().sidebar_item(c, value, label, icon, badge, style)
+}
 
+pub(crate) fn default_sidebar_item(
+    c: &Ctx,
+    value: Value,
+    label: String,
+    icon: Option<&'static str>,
+    badge: Option<i64>,
+    style: Option<&'static ControlStyle>,
+) -> El {
     let model = match c.sidebar() {
         Some(selection) => Model::Field(selection, None),
         None => Model::Controlled(Value::Unit, Rc::new(|_, _| {})),
@@ -473,9 +503,17 @@ pub fn detail(
     footer: Vec<El>,
     style: Option<&'static Style>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::navigation::detail(c, title, collapsed, content, footer, style);
+    crate::kit::active().detail(c, title, collapsed, content, footer, style)
+}
 
+pub(crate) fn default_detail(
+    c: &Ctx,
+    title: Option<String>,
+    collapsed: Option<Field>,
+    content: Vec<El>,
+    footer: Vec<El>,
+    style: Option<&'static Style>,
+) -> El {
     let toggle = collapsed.map(|field| {
         let folded = c.read(field) == Value::Bool(true);
         let label = crate::text::tr(if folded {

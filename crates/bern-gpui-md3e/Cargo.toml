@@ -1,0 +1,53 @@
+[package]
+name = "bern-gpui-md3e"
+description = "Material 3 Expressive (`GpuiKit`) visual kit for Bern's GPUI target"
+version = "0.6.2"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+publish = false
+
+# Built only for applications that select `ui = "gpui-md3e"` or `kit = "md3e"`.
+# Kept outside the Bern workspace so default GPUI and non-GPUI targets never
+# pull in `gpui-component` or `gpui-kit-material`.
+[workspace]
+
+[dependencies]
+bern-gpui = { path = "../bern-gpui" }
+bern-surface = { path = "../bern-surface" }
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-base = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
+gpui-component = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
+gpui-kit-material = { version = "=0.6.0", default-features = false, features = [
+    "buttons",
+    "progress",
+    "loading",
+    "feedback",
+    "selection",
+    "inputs",
+    "menus",
+    "pickers",
+    "dialogs",
+    "containment",
+    "navigation",
+    "adaptive",
+    "window-chrome",
+    "shapes",
+    "dynamic-color",
+    "embedded-symbols",
+    "serde",
+] }
+
+[features]
+default = []
+test-support = ["bern-gpui/test-support", "gpui/test-support"]
+macos = ["bern-gpui/macos"]
+linux = ["bern-gpui/linux"]
+windows = ["bern-gpui/windows"]
+
+[patch.crates-io]
+gpui-pre = { path = "../bern-gpui/vendor/gpui-pre" }
+gpui-pre-apple = { path = "../bern-gpui/vendor/gpui-pre-apple" }
+gpui-pre-linux = { path = "../bern-gpui/vendor/gpui-pre-linux" }
+gpui-pre-wgpu = { path = "../bern-gpui/vendor/gpui-pre-wgpu" }
+gpui-pre-windows = { path = "../bern-gpui/vendor/gpui-pre-windows" }

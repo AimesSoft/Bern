@@ -1,5 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports, unreachable_code))]
-
 //! Controls drawn after Bern's visual specification: buttons, icon
 //! buttons, switches, pickers, text fields and drop areas. A pointer press,
 //! a key and an external entry (`ui.activate`, `ui.edit`, …) run the same
@@ -100,12 +98,7 @@ fn field_type(field: Field) -> Option<crate::protocol::Type> {
         .map(|(_, ty, _)| ty.clone())
 }
 
-pub(crate) fn write_picked_paths(
-    c: &Ctx,
-    field: Field,
-    paths: &[std::path::PathBuf],
-    save: bool,
-) -> bool {
+pub fn write_picked_paths(c: &Ctx, field: Field, paths: &[std::path::PathBuf], save: bool) -> bool {
     let ty = field_type(field);
     let value = match ty {
         Some(crate::protocol::Type::Text) if save => {
@@ -183,7 +176,7 @@ fn pick(c: &Ctx, prompt: FilePrompt, then: Option<Act>, cx: &mut App) {
 pub(crate) type FileHandler = Rc<dyn Fn(String)>;
 
 /// Build `set_file` + `file_kinds` actions for a control with a `FilePrompt`.
-pub(crate) fn file_actions(
+pub fn file_actions(
     c: &Ctx,
     pick: Option<&FilePrompt>,
     action: Option<&Act>,
@@ -209,15 +202,11 @@ pub(crate) fn file_actions(
 
 /// The action of a pressed button: the open/save panel or clipboard paste
 /// first, then the declared action.
-pub(crate) fn press(
-    c: &Ctx,
-    pick_into: Option<FilePrompt>,
-    action: Option<Act>,
-) -> crate::ctx::Press {
+pub fn press(c: &Ctx, pick_into: Option<FilePrompt>, action: Option<Act>) -> crate::ctx::Press {
     press_with_paste(c, pick_into, None, action)
 }
 
-pub(crate) fn press_with_paste(
+pub fn press_with_paste(
     c: &Ctx,
     pick_into: Option<FilePrompt>,
     paste_into: Option<Field>,
@@ -392,7 +381,7 @@ pub(crate) fn run_shortcut(keystroke: &str, cx: &mut App) -> bool {
     }
 }
 
-pub(crate) fn register_shortcut(c: &Ctx, shortcut: Option<&str>, press: &crate::ctx::Press) {
+pub fn register_shortcut(c: &Ctx, shortcut: Option<&str>, press: &crate::ctx::Press) {
     register_shortcut_with_quiet(c, shortcut, press, false);
 }
 
@@ -574,7 +563,7 @@ fn pressable_face(
 
 /// A control's colors at rest, under the pointer and pressed; `None`
 /// where a state gives no feedback.
-pub(crate) struct States {
+pub struct States {
     pub rest: Colors,
     pub hover: Option<Colors>,
     pub pressed: Option<Colors>,
@@ -584,7 +573,7 @@ pub(crate) struct States {
 /// `build` makes the control at the current scale; a `style!` rule's
 /// `scale` draws it again at that scale over an invisible copy that keeps
 /// its place.
-pub(crate) fn painted(
+pub fn painted(
     c: &Ctx,
     id: &str,
     build: impl Fn() -> gpui::Div,
@@ -598,7 +587,7 @@ pub(crate) fn painted(
     })
 }
 
-pub(crate) fn painted_face(
+pub fn painted_face(
     c: &Ctx,
     id: &str,
     build: impl Fn() -> gpui::Div,
@@ -734,10 +723,15 @@ pub(crate) fn painted_face(
 /// points across, 8 points round by default, in the colors of its recipe
 /// and `style!` rules at rest, under the pointer, pressed and disabled.
 pub fn button(c: &Ctx, id: &'static str, props: ButtonProps, action: Option<Act>) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        return crate::md3e::controls::button(c, id, props, action);
-    }
+    crate::kit::active().button(c, id, props, action)
+}
+
+pub(crate) fn default_button(
+    c: &Ctx,
+    id: &'static str,
+    props: ButtonProps,
+    action: Option<Act>,
+) -> El {
     button_of(c, id, props, action, None)
 }
 
@@ -750,10 +744,16 @@ pub fn button_with(
     action: Option<Act>,
     content: crate::ctx::Content<'_>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        return crate::md3e::controls::button_with(c, id, props, action, content);
-    }
+    crate::kit::active().button_with(c, id, props, action, content)
+}
+
+pub(crate) fn default_button_with(
+    c: &Ctx,
+    id: &'static str,
+    props: ButtonProps,
+    action: Option<Act>,
+    content: crate::ctx::Content<'_>,
+) -> El {
     button_of(c, id, props, action, Some(content))
 }
 
@@ -964,10 +964,16 @@ pub fn icon_button(
     props: IconButtonProps,
     action: Option<Act>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        return crate::md3e::controls::icon_button(c, id, icon, props, action);
-    }
+    crate::kit::active().icon_button(c, id, icon, props, action)
+}
+
+pub(crate) fn default_icon_button(
+    c: &Ctx,
+    id: &'static str,
+    icon: &'static str,
+    props: IconButtonProps,
+    action: Option<Act>,
+) -> El {
     let enabled = props.enabled && c.enabled();
     let (set_file, file_kinds) = file_actions(c, props.pick.as_ref(), action.as_ref());
     let press = press_with_paste(c, props.pick, props.paste, action);
@@ -1070,10 +1076,16 @@ pub struct SwitchProps {
 /// `Switch`: its label at the leading edge and the switch at the trailing
 /// one, or a box before the label.
 pub fn switch(c: &Ctx, id: &'static str, label: String, model: Model, props: SwitchProps) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        return crate::md3e::controls::switch(c, id, label, model, props);
-    }
+    crate::kit::active().switch(c, id, label, model, props)
+}
+
+pub(crate) fn default_switch(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    model: Model,
+    props: SwitchProps,
+) -> El {
     let style = props.style;
     let enabled = c.enabled();
     let on = model.value(c) == Value::Bool(true);
@@ -1244,20 +1256,31 @@ pub fn picker(
     shape: Shape,
     height: Option<f32>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        return crate::md3e::controls::picker(
-            c,
-            id,
-            label,
-            label_hidden,
-            model,
-            options,
-            style,
-            shape,
-            height,
-        );
-    }
+    crate::kit::active().picker(
+        c,
+        id,
+        label,
+        label_hidden,
+        model,
+        options,
+        style,
+        shape,
+        height,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn default_picker(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    label_hidden: bool,
+    model: Model,
+    options: Vec<(Value, String)>,
+    style: PickerStyle,
+    shape: Shape,
+    height: Option<f32>,
+) -> El {
     let enabled = c.enabled();
     let capsule = shape != Shape::Default;
     let current = model.value(c);
@@ -1508,18 +1531,17 @@ thread_local! {
 }
 
 /// Whether the field `key` has the keyboard, or lost it a moment ago.
-pub(crate) fn focused(key: &str) -> bool {
+pub fn focused(key: &str) -> bool {
     FOCUS.with(|focus| focus.borrow().get(key).is_some_and(|(focused, _)| *focused))
 }
 
 /// Give the field `key` the keyboard when it next draws.
-pub(crate) fn request_focus(key: &str) {
+pub fn request_focus(key: &str) {
     FOCUS_REQUEST.with(|request| *request.borrow_mut() = Some(key.to_string().into()));
     crate::host::redraw();
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn take_focus_request(key: &SharedString) -> bool {
+pub fn take_focus_request(key: &SharedString) -> bool {
     FOCUS_REQUEST.with(|request| {
         let mut request = request.borrow_mut();
         let mine = request.as_ref() == Some(key);
@@ -1530,8 +1552,7 @@ pub(crate) fn take_focus_request(key: &SharedString) -> bool {
     })
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn apply_clear_key(c: &Ctx, id: &str, field: Field, key: i64) {
+pub fn apply_clear_key(c: &Ctx, id: &str, field: Field, key: i64) {
     if !c.listing() {
         let target = c.key(id);
         let changed = CLEAR_KEYS.with(|keys| {
@@ -1572,9 +1593,9 @@ fn blurred(key: &SharedString, count: u64) {
 
 /// What a field's editing calls: the closures of its last build.
 #[derive(Default)]
-pub(crate) struct Hooks {
-    pub(crate) change: Option<Rc<dyn Fn(String)>>,
-    pub(crate) submit: Option<Rc<dyn Fn()>>,
+pub struct Hooks {
+    pub change: Option<Rc<dyn Fn(String)>>,
+    pub submit: Option<Rc<dyn Fn()>>,
 }
 
 enum Editor {
@@ -1604,7 +1625,7 @@ struct TextField {
 
 /// Run a field's hooks for `event`; focus changes are noted by `key`, a
 /// blur a moment later so a press on what the field shows still lands.
-pub(crate) fn hooked<T: 'static>(
+pub fn hooked<T: 'static>(
     key: &SharedString,
     hooks: &Rc<RefCell<Hooks>>,
     event: &InputEvent,
@@ -1805,10 +1826,16 @@ impl RenderOnce for TextField {
 
 /// `TextInput`: a field editing a text draft; Enter submits.
 pub fn text_input(c: &Ctx, id: &str, props: InputProps, field: Field, submit: Option<Act>) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        return crate::md3e::controls::text_input(c, id, props, field, submit);
-    }
+    crate::kit::active().text_input(c, id, props, field, submit)
+}
+
+pub(crate) fn default_text_input(
+    c: &Ctx,
+    id: &str,
+    props: InputProps,
+    field: Field,
+    submit: Option<Act>,
+) -> El {
     let enabled = c.enabled();
     let value = crate::value::as_text(&c.read(field));
     let change: Rc<dyn Fn(String)> = {
@@ -1887,10 +1914,15 @@ pub fn text_input(c: &Ctx, id: &str, props: InputProps, field: Field, submit: Op
 /// `TextInput(current:)`: controlled text field showing engine state; each
 /// edit commits via `model` while preserving in-progress edits during focus.
 pub fn text_input_controlled(c: &Ctx, id: &str, props: InputProps, model: Model) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        return crate::md3e::controls::text_input_controlled(c, id, props, model);
-    }
+    crate::kit::active().text_input_controlled(c, id, props, model)
+}
+
+pub(crate) fn default_text_input_controlled(
+    c: &Ctx,
+    id: &str,
+    props: InputProps,
+    model: Model,
+) -> El {
     let enabled = c.enabled();
     let value = crate::value::as_text(&model.value(c));
     let change: Rc<dyn Fn(String)> = {
@@ -1956,12 +1988,21 @@ pub fn drop_area(
     action: Option<Act>,
     children: Vec<El>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        return crate::md3e::controls::drop_area(
-            c, id, label, files, opens, field, over, action, children,
-        );
-    }
+    crate::kit::active().drop_area(c, id, label, files, opens, field, over, action, children)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn default_drop_area(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    files: &'static str,
+    opens: bool,
+    field: Field,
+    over: Option<Field>,
+    action: Option<Act>,
+    children: Vec<El>,
+) -> El {
     let enabled = c.enabled();
     let prompt = FilePrompt {
         field,

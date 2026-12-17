@@ -414,7 +414,7 @@ pub(crate) fn forget(win: &str) {
 }
 
 /// Whether motion is reduced where `c` builds.
-pub(crate) fn reduced(c: &Ctx) -> bool {
+pub fn reduced(c: &Ctx) -> bool {
     with_scene(c, |scene| scene.reduced())
 }
 
@@ -1368,12 +1368,12 @@ pub fn eased(c: &Ctx, id: &str, curve: Curve, value: f32) -> f32 {
 
 /// The value of the spring `key` on its way to `target`, moving with
 /// `curve`; it starts at the target. `unit` is the size of a change.
-pub(crate) fn spring_to(c: &Ctx, key: &str, curve: Curve, target: f32, unit: f32) -> f32 {
+pub fn spring_to(c: &Ctx, key: &str, curve: Curve, target: f32, unit: f32) -> f32 {
     spring_from(c, key, None, curve, target, unit)
 }
 
 /// The same, starting at `start` where given rather than at the target.
-pub(crate) fn spring_from(
+pub fn spring_from(
     c: &Ctx,
     key: &str,
     start: Option<f32>,

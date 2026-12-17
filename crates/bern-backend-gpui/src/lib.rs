@@ -17,9 +17,10 @@ mod rust;
 use bern_ir::style::StyleState;
 use bern_ir::{Application, IR_VERSION};
 use bern_target_api::{
-    BuildContext, BuildPlan, BuildStep, ColorSource, Diagnostic, GeneratedFile, MediaSupport, Run,
-    Signing, StyleSupport, Target, TargetConfig, TargetDescriptor, WindowCapabilities, archive,
-    check_common, dist_dir, feature, files_below, package_architecture, skill,
+    BuildContext, BuildPlan, BuildRequest, BuildStep, ColorSource, Diagnostic, GeneratedFile,
+    KitConfig, MediaSupport, Run, Signing, StyleSupport, Target, TargetConfig, TargetDescriptor,
+    WindowCapabilities, archive, check_common, dist_dir, feature, files_below,
+    package_architecture, skill,
 };
 use std::path::PathBuf;
 
@@ -711,6 +712,25 @@ impl Gpui {
         self.style == GpuiStyle::Md3e
     }
 
+    fn resolve_kit(&self, request: &BuildRequest<'_>) -> KitConfig {
+        if self.is_md3e() {
+            KitConfig::builtin_md3e()
+        } else {
+            request
+                .kit
+                .cloned()
+                .unwrap_or_else(KitConfig::builtin_default)
+        }
+    }
+
+    fn glue_target_dir(workspace_dir: &std::path::Path, kit: &KitConfig) -> PathBuf {
+        if kit.is_builtin_default() {
+            workspace_dir.join("target/bern-glue-gpui")
+        } else {
+            workspace_dir.join(format!("target/bern-glue-gpui-{}", kit.cache_slug()))
+        }
+    }
+
     fn ui(&self) -> &'static str {
         match self.style {
             GpuiStyle::Default => "gpui",
@@ -869,13 +889,14 @@ impl Target for Gpui {
             app.protocol.fingerprint(),
             &bern_target_api::glue::descriptor_expr(context),
         );
+        let kit = self.resolve_kit(context);
         let native_fallbacks = generator.native_view_fallback_files();
         let mut files = vec![
             GeneratedFile::text(
                 "app/Cargo.toml",
-                glue::cargo_toml(context, app, self.platform, self.is_md3e()),
+                glue::cargo_toml(context, app, self.platform, &kit),
             ),
-            GeneratedFile::text("app/src/main.rs", glue::main_rs(context, app)),
+            GeneratedFile::text("app/src/main.rs", glue::main_rs(context, app, &kit)),
             GeneratedFile::text("app/src/ui.rs", ui),
             GeneratedFile::text(
                 "tools/Cargo.toml",
@@ -923,6 +944,7 @@ impl Target for Gpui {
         let manifest = serde_json::json!({
             "target": self.descriptor().id,
             "ui": self.ui(),
+            "kit": kit.name,
             "platform": self.platform,
             "ir_version": app.ir_version,
             "generator": "bern-backend-gpui",
@@ -978,16 +1000,22 @@ impl Target for Gpui {
         app: &Application,
         context: &BuildContext,
     ) -> Result<BuildPlan, Vec<Diagnostic>> {
+        self.plan_with(app, &context.with_agent(None))
+    }
+
+    fn plan_with(
+        &self,
+        app: &Application,
+        request: &BuildRequest<'_>,
+    ) -> Result<BuildPlan, Vec<Diagnostic>> {
+        let context = request.context;
+        let kit = self.resolve_kit(request);
         let app = &prepared(app, &context.target);
         let executable = bern_target_api::glue::program(app);
         let output = &context.output_dir;
         let bundle = output.join(product_name(app));
         let profile = if context.release { "release" } else { "debug" };
-        let target_dir = context.workspace_dir.join(if self.is_md3e() {
-            "target/bern-glue-gpui-md3e"
-        } else {
-            "target/bern-glue-gpui"
-        });
+        let target_dir = Self::glue_target_dir(&context.workspace_dir, &kit);
         let built = target_dir.join(profile);
         let tools_target = context.workspace_dir.join("target/bern-tools");
         let tools_built = tools_target.join(profile);
@@ -1144,6 +1172,17 @@ impl Target for Gpui {
         context: &BuildContext,
         signing: &Signing,
     ) -> Result<BuildPlan, Vec<Diagnostic>> {
+        self.package_with(app, &context.with_agent(None), signing)
+    }
+
+    fn package_with(
+        &self,
+        app: &Application,
+        request: &BuildRequest<'_>,
+        signing: &Signing,
+    ) -> Result<BuildPlan, Vec<Diagnostic>> {
+        let _kit = self.resolve_kit(request);
+        let context = request.context;
         let app = &prepared(app, &context.target);
         match self.platform {
             "macos" => package_macos(app, context, signing),
@@ -1186,7 +1225,10 @@ impl Target for Gpui {
             )]);
         }
         let sanitized = sanitized_context(context, options);
-        let context = &sanitized.with_agent(context.agent);
+        let mut ejected_request = sanitized.with_agent(context.agent);
+        ejected_request.kit = context.kit;
+        let context = &ejected_request;
+        let kit = self.resolve_kit(context);
         let app = &prepared(app, &context.target);
         bern_target_api::svg::validate(app, context)?;
         let product = product_name(app);
@@ -1195,16 +1237,12 @@ impl Target for Gpui {
         let mut files: Vec<GeneratedFile> = vec![
             GeneratedFile::text(
                 "Cargo.toml",
-                glue::cargo_toml_for(
-                    context,
-                    app,
-                    self.platform,
-                    self.is_md3e(),
-                    options.with_cli,
-                    true,
-                ),
+                glue::cargo_toml_for(context, app, self.platform, &kit, options.with_cli, true),
             ),
-            GeneratedFile::text("src/main.rs", glue::main_rs_for(context, app, 0, true)),
+            GeneratedFile::text(
+                "src/main.rs",
+                glue::main_rs_for(context, app, 0, true, &kit),
+            ),
         ];
         if options.with_cli {
             files.push(GeneratedFile::text(
@@ -1308,8 +1346,10 @@ impl Target for Gpui {
         bern_target_api::script::configure(&mut files, context);
 
         let app_title = app.app.name.get(&app.languages.default).unwrap_or(&product);
-        let platform_label = if self.is_md3e() {
+        let platform_label = if kit.is_builtin_md3e() {
             format!("Desktop · GPUI MD3E ({})", self.platform)
+        } else if !kit.is_builtin_default() {
+            format!("Desktop · GPUI · {} ({})", kit.name, self.platform)
         } else {
             format!("Desktop · GPUI ({})", self.platform)
         };

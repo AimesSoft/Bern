@@ -6,6 +6,7 @@
 //! build tool is separate from the application CLI that `bern build`
 //! generates.
 
+mod audit;
 mod doctor;
 mod eject;
 mod eject_rust;
@@ -35,6 +36,7 @@ Usage:
   bern package [--manifest PATH] [--target NAME]
   bern eject  [--manifest PATH] [--target NAME] [--out DIR] [--engine source|prebuilt] [--release] [--with-cli] [--force]
   bern check  [--manifest PATH] [--target NAME]
+  bern audit  [--target ID] [--kit DIR] [--format text|json|markdown] [--out PATH] [--compile] [--runtime] [--baseline PATH] [--write-baseline PATH]
   bern doctor [--manifest PATH]
   bern ir     [--manifest PATH]
   bern --version
@@ -47,13 +49,20 @@ Commands:
   package      Make release packages to install, in target/bern/dist
   eject        Emit standalone native IDE projects that build without Bern
   check        Check declarations, translations and feature coverage
+  audit        Full-surface conformance audit for backends and GPUI kits (L0-L3)
   doctor       Show what this computer needs to build each target
   ir           Print the compiled IR as JSON
 
 Options:
   --manifest   Path to Bern.toml (default: search from the current directory)
   --target     Target name from [targets.<name>]
-  --out        Output directory for `bern eject` (default: ejected/<target>)
+  --out        Output path for `bern eject` (directory) or `bern audit` (report file)
+  --kit        Path to a GPUI kit crate directory for `bern audit --kit <path>`
+  --format     Output format for `bern audit`: `text` (default), `json`, or `markdown`
+  --compile    Run real compiler checks during `bern audit` L2 verification
+  --runtime    Run L3 offscreen GPUI runtime contract probe during `bern audit`
+  --baseline   Compare `bern audit` results against a saved baseline JSON snapshot
+  --write-baseline  Save the current `bern audit` snapshot as a baseline JSON file
   --engine     How `bern eject` ships the Rust engine: `source` (default,
                offline self-contained Rust workspace) or `prebuilt` (compiled
                engine binary; no Rust toolchain required)
@@ -101,6 +110,13 @@ struct Options {
     eject_engine: Option<EjectEngine>,
     with_cli: bool,
     force: bool,
+    /// `bern audit` options.
+    audit_kit: Option<PathBuf>,
+    audit_format: Option<audit::AuditFormat>,
+    audit_compile: bool,
+    audit_runtime: bool,
+    audit_baseline: Option<PathBuf>,
+    audit_write_baseline: Option<PathBuf>,
 }
 
 fn parse() -> Result<Options, String> {
@@ -141,6 +157,17 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
             "--exclude-module",
         ],
         "check" => &["--manifest", "--target", "--exclude-module"],
+        "audit" => &[
+            "--target",
+            "--kit",
+            "--format",
+            "--out",
+            "--compile",
+            "--runtime",
+            "--baseline",
+            "--write-baseline",
+            "--bern-path",
+        ],
         "doctor" => &["--manifest"],
         "ir" => &["--manifest", "--exclude-module"],
         other => return Err(format!("unknown command `{other}`\n\n{USAGE}")),
@@ -203,6 +230,23 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
             }
             "--with-cli" => options.with_cli = true,
             "--force" => options.force = true,
+            "--kit" => options.audit_kit = Some(value()?.into()),
+            "--format" => {
+                options.audit_format = Some(match value()?.as_str() {
+                    "text" => audit::AuditFormat::Text,
+                    "json" => audit::AuditFormat::Json,
+                    "markdown" | "md" => audit::AuditFormat::Markdown,
+                    other => {
+                        return Err(format!(
+                            "--format must be `text`, `json`, or `markdown`, not `{other}`"
+                        ));
+                    }
+                });
+            }
+            "--compile" => options.audit_compile = true,
+            "--runtime" => options.audit_runtime = true,
+            "--baseline" => options.audit_baseline = Some(value()?.into()),
+            "--write-baseline" => options.audit_write_baseline = Some(value()?.into()),
             "--exclude-module" => {
                 for id in value()?.split(',').map(str::trim) {
                     if !bern_syntax::valid_id(id) {
@@ -534,6 +578,7 @@ fn main() -> ExitCode {
     };
     match options.command.as_str() {
         "new" => create(&options),
+        "audit" => audit::run(&options),
         "doctor" => doctor(&options),
         "eject" => eject::run(&options),
         _ => build(&options),
@@ -1115,7 +1160,7 @@ fn build(options: &Options) -> ExitCode {
         }
         print_notes(&plan.notes);
         if options.command == "package" {
-            let mut packages = match target.package(&app, &context, &signing) {
+            let mut packages = match target.package_with(&app, &request, &signing) {
                 Ok(packages) => packages,
                 Err(errors) => {
                     report(&errors);
@@ -1887,17 +1932,25 @@ mod module_option_tests {
             gpui_toml.contains("vendor/bern/bern-gpui/vendor/gpui-pre"),
             "{gpui_toml}"
         );
-        assert!(!gpui_toml.contains("\"md3e\""), "{gpui_toml}");
+        assert!(!gpui_toml.contains("bern-gpui-md3e"), "{gpui_toml}");
 
         assert!(scratch.join("gpui_md3e_macos/Cargo.toml").is_file());
         assert!(scratch.join("gpui_md3e_macos/src/ui/mod.rs").is_file());
+        assert!(
+            scratch
+                .join("gpui_md3e_macos/vendor/bern/bern-gpui-md3e/Cargo.toml")
+                .is_file()
+        );
         let gpui_md3e_toml =
             std::fs::read_to_string(scratch.join("gpui_md3e_macos/Cargo.toml")).unwrap();
         assert!(
             gpui_md3e_toml.contains("vendor/bern/bern-gpui/vendor/gpui-pre"),
             "{gpui_md3e_toml}"
         );
-        assert!(gpui_md3e_toml.contains("\"md3e\""), "{gpui_md3e_toml}");
+        assert!(
+            gpui_md3e_toml.contains("vendor/bern/bern-gpui-md3e"),
+            "{gpui_md3e_toml}"
+        );
 
         assert!(scratch.join("web_app/index.html").is_file());
         assert!(scratch.join("web_app/src/app.js").is_file());

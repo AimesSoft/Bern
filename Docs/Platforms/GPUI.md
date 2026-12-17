@@ -18,7 +18,7 @@ Neither backend is the default for any platform—you opt into them explicitly i
 | **Color & theming** | `BernTheme` light/dark/high-contrast palette from `[theme].brand_seed` + `WindowSet(palette:)` | Material HCT dynamic color (`Spec2025`, `TonalSpot`) from `[theme].brand_seed` (or Material Baseline fallback) + `WindowSet(palette:)` role overlay |
 | **Motion** | `BernTheme` & `style!` springs (reduced motion aware) | Material 3 Expressive `MotionScheme::Expressive` (auto-switches to `MotionScheme::Standard` when Reduce Motion is enabled) + `style!` springs |
 | **Icons** | Bern bundled SVG catalog + app SVG icons | Bern semantic icon names mapped to embedded Rounded Material Symbols via `CompositeAssets`, with automatic fallback to app & Bern SVGs |
-| **Dependency & build isolation** | Compiles `bern-gpui` without the `md3e` feature (zero `gpui-kit-material` / `gpui-component` deps); builds in `target/bern-glue-gpui` | Enables the optional `md3e` feature on `bern-gpui`; builds in `target/bern-glue-gpui-md3e` so caches stay isolated |
+| **Dependency & build isolation** | Links `bern-gpui` with `DefaultKit` only (zero `gpui-kit-material` / `gpui-component` deps); builds in `target/bern-glue-gpui` | Links the standalone `bern-gpui-md3e` kit crate (`Md3eKit`) alongside `bern-gpui`; builds in `target/bern-glue-gpui-md3e` so caches stay isolated |
 | **Runtime, IPC & `NativeView`** | Full GPUI runtime, CLI/Skill, `StatusItem`, `MenuBar`, `WebPage`, `Video`, `NativeView(gpui:)`, `bern eject`, `bern package` | Identical runtime, system integration, media/WebPage hosts, CLI/Skill, `NativeView(gpui:)`, `bern eject`, and `bern package` |
 
 ## Prerequisites
@@ -69,7 +69,7 @@ platform = "linux"
 ui = "gpui-md3e"
 ```
 
-Both `ui = "gpui"` and `ui = "gpui-md3e"` targets can coexist in the same `Bern.toml` with the default native targets (`swiftui`, `winui3`, `gtk`). Use `--target` to select which one to build or run.
+Both `ui = "gpui"` and `ui = "gpui-md3e"` targets can coexist in the same `Bern.toml` with the default native targets (`swiftui`, `winui3`, `gtk`). Use `--target` to select which one to build or run. To plug in third-party Rust GPUI visual kits via `[kits.<name>]` and `kit = "<name>"`, see [GPUI UI kits](../Topics/GPUI-Kits.md) and [Backend & GPUI kit audit](../Topics/Backend-Audit.md).
 
 ## Build, run, and debug
 
@@ -87,7 +87,7 @@ bern run --target gpui_macos
 bern run --target gpui_md3e_macos
 ```
 
-Default `ui = "gpui"` builds compile into `target/bern-glue-gpui` without activating the `md3e` Cargo feature, while `ui = "gpui-md3e"` builds into `target/bern-glue-gpui-md3e` with `bern-gpui`'s optional `md3e` feature enabled—so switching between the two variants never invalidates the other's build cache.
+Default `ui = "gpui"` builds compile into `target/bern-glue-gpui` using `bern_gpui::kit::DefaultKit`, while `ui = "gpui-md3e"` (or `ui = "gpui"` with `kit = "md3e"`) links the standalone `bern-gpui-md3e` crate and builds into `target/bern-glue-gpui-md3e`—so switching between kits never invalidates another kit's build cache.
 
 Because both `ui = "gpui"` and `ui = "gpui-md3e"` link `bern-gpui` and the same Rust engine in-process and expose the same IPC channel as the native desktop targets, the generated app CLI, UI session commands (`back`, `focus`, `set_file`, `window.*`, close confirmation protocol), `BERN_TRACE` UI spans, and Skill work identically:
 

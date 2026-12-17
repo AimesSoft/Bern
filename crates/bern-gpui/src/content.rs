@@ -1,5 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(dead_code, unreachable_code))]
-
 //! What content shows: text in the type scale, labels with icons, pictures
 //! of declared resources and progress.
 
@@ -187,18 +185,34 @@ pub(crate) fn align_offset(
 
 /// `Text`.
 pub fn text(c: &Ctx, content: String, props: TextProps) -> El {
-    #[cfg(feature = "md3e")]
-    let (size, line, weight) = crate::md3e::content::text_metrics(props.style, props.bold);
-    #[cfg(not(feature = "md3e"))]
-    let (size, line, weight) = {
-        let (size, line, weight) = props.style.metrics();
-        let weight = if props.bold {
-            gpui::FontWeight::BOLD
-        } else {
-            weight
-        };
-        (size, line, weight)
+    crate::kit::active().text(c, content, props)
+}
+
+pub(crate) fn default_text(c: &Ctx, content: String, props: TextProps) -> El {
+    let (size, line, weight) = props.style.metrics();
+    let weight = if props.bold {
+        gpui::FontWeight::BOLD
+    } else {
+        weight
     };
+    let color = match (props.color, props.emphasis) {
+        (Some(role), _) => c.color(role),
+        (None, Emphasis::Primary) => c.foreground(),
+        (None, emphasis) => c.color(emphasis.role()),
+    };
+    render_text_with(c, content, props, (size, line, weight), color)
+}
+
+/// Shared text layout/rendering helper for external kits that supply custom
+/// typography metrics and foreground color while preserving markdown, ruby,
+/// blur, and text-mark semantics.
+pub fn render_text_with(
+    c: &Ctx,
+    content: String,
+    props: TextProps,
+    (size, line, weight): (f32, f32, gpui::FontWeight),
+    color: gpui::Rgba,
+) -> El {
     let (size, line) = match props.size {
         Some(custom) => (custom, (custom * line / size).round()),
         None => (size, line),
@@ -223,15 +237,6 @@ pub fn text(c: &Ctx, content: String, props: TextProps) -> El {
         (_, Some(family)) => div().font_family(family),
         (TextStyle::Code, None) => div().font_family(MONOSPACE),
         _ => div(),
-    };
-    let color = match (props.color, props.emphasis) {
-        (Some(role), _) => c.color(role),
-        #[cfg(feature = "md3e")]
-        (None, emphasis) => crate::md3e::content::emphasis_color(c, emphasis),
-        #[cfg(not(feature = "md3e"))]
-        (None, Emphasis::Primary) => c.foreground(),
-        #[cfg(not(feature = "md3e"))]
-        (None, emphasis) => c.color(emphasis.role()),
     };
     let blur = c.blur();
     let element = element
@@ -1164,10 +1169,18 @@ pub fn label(
     font_size: Option<f32>,
     icon_only: bool,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        return crate::md3e::content::label(c, title, icon, style, color, font_size, icon_only);
-    }
+    crate::kit::active().label(c, title, icon, style, color, font_size, icon_only)
+}
+
+pub(crate) fn default_label(
+    c: &Ctx,
+    title: String,
+    icon: Option<&'static str>,
+    style: TextStyle,
+    color: Option<&'static str>,
+    font_size: Option<f32>,
+    icon_only: bool,
+) -> El {
     let (size, line, weight) = style.metrics();
     let (size, line) = match font_size {
         Some(custom) => (custom, (custom * line / size).round()),
@@ -1890,10 +1903,16 @@ pub enum Fit {
 /// the top, clockwise, with round ends, `width` across and `stroke` thick;
 /// lowered through `bern-surface::controls::progress_ring`.
 pub fn progress_ring(c: &Ctx, value: f64, total: f64, width: f32, stroke: f32) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        return crate::md3e::content::progress_ring(c, value, total, width, stroke);
-    }
+    crate::kit::active().progress_ring(c, value, total, width, stroke)
+}
+
+pub(crate) fn default_progress_ring(
+    c: &Ctx,
+    value: f64,
+    total: f64,
+    width: f32,
+    stroke: f32,
+) -> El {
     let fraction = if total > 0.0 {
         (value / total).clamp(0.0, 1.0) as f32
     } else {
@@ -1910,10 +1929,10 @@ pub fn progress_ring(c: &Ctx, value: f64, total: f64, width: f32, stroke: f32) -
 /// `Progress`: a bar filled by `value` of `total`, or an indeterminate one
 /// without; the label above it, lowered through `bern-surface::controls::progress`.
 pub fn progress(c: &Ctx, value: Option<(f64, f64)>, label: Option<String>) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        return crate::md3e::content::progress(c, value, label);
-    }
+    crate::kit::active().progress(c, value, label)
+}
+
+pub(crate) fn default_progress(c: &Ctx, value: Option<(f64, f64)>, label: Option<String>) -> El {
     let fraction = value
         .map(|(value, total)| {
             if total > 0.0 {

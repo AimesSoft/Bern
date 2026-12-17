@@ -882,6 +882,7 @@ mod tests {
             }],
             root: "app".into(),
             targets: Vec::new(),
+            kits: BTreeMap::new(),
             libraries: Vec::new(),
             modules: Vec::new(),
             build_modules: bern_syntax::build::Modules::default(),

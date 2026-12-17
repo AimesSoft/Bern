@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports, unreachable_code))]
 //! `Table`: rows of data in columns, keyed by `key`.
 //!
 //! `selection` holds the keys of the chosen rows (click selects one,
@@ -52,23 +51,21 @@ thread_local! {
     static ANCHOR: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
 }
 
-pub(crate) fn read_selection(c: &Ctx, selection: Option<Field>) -> Vec<Value> {
+pub fn read_selection(c: &Ctx, selection: Option<Field>) -> Vec<Value> {
     selection
         .map(|field| crate::value::as_list(c.read(field)))
         .unwrap_or_default()
 }
 
-pub(crate) fn key_matches(a: &Value, b: &Value) -> bool {
+pub fn key_matches(a: &Value, b: &Value) -> bool {
     a == b || crate::value::key_text(a) == crate::value::key_text(b)
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn get_anchor(table_key: &str) -> Option<usize> {
+pub fn get_anchor(table_key: &str) -> Option<usize> {
     ANCHOR.with(|a| a.borrow().get(table_key).copied())
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn set_anchor(table_key: String, row_idx: usize) {
+pub fn set_anchor(table_key: String, row_idx: usize) {
     ANCHOR.with(|a| a.borrow_mut().insert(table_key, row_idx));
 }
 
@@ -86,9 +83,20 @@ pub fn table(
     primary: Option<Act>,
     menu: Option<TableMenuFn>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::table::table_md3e(c, id, props, rows, columns, var_name, primary, menu);
+    crate::kit::active().table(c, id, props, rows, columns, var_name, primary, menu)
+}
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn default_table(
+    c: &Ctx,
+    id: &'static str,
+    props: TableProps,
+    rows: Vec<TableRowData>,
+    columns: Vec<TableColumnDef>,
+    var_name: &'static str,
+    primary: Option<Act>,
+    menu: Option<TableMenuFn>,
+) -> El {
     let enabled = c.enabled();
     let table_key = c.key(id);
     let selected = read_selection(c, props.selection);

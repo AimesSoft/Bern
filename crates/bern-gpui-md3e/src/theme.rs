@@ -75,7 +75,7 @@ pub(crate) fn init_motion(cx: &App) {
 /// color using HCT dynamic color generation (`SpecVersion::Spec2025`), then
 /// layer any active `WindowSet(palette:)` runtime role overrides on top.
 pub(crate) fn scheme_for(dark: bool, seed: Option<SeedRgb>) -> Scheme {
-    let rev = crate::theme::palette_revision();
+    let rev = bern_gpui::host_kit::theme::palette_revision();
     let key = (dark, seed, rev);
     SCHEME_CACHE.with(|cache| {
         if let Some(existing) = cache.borrow().get(&key) {
@@ -115,7 +115,7 @@ fn apply_palette_overrides(mut scheme: Scheme, dark: bool) -> Scheme {
         explicit.insert(role);
     };
 
-    crate::theme::for_each_palette_override(|role, (light_rgb, dark_rgb)| {
+    bern_gpui::host_kit::theme::for_each_palette_override(|role, (light_rgb, dark_rgb)| {
         let rgb = if dark { dark_rgb } else { light_rgb };
         let color = srgb_to_kit(rgb);
         match role {
@@ -506,6 +506,63 @@ fn schedule_component_theme_advance(window: &mut Window) {
     });
 }
 
+pub(crate) fn menu_bar_palette(
+    dark: bool,
+    seed: Option<SeedRgb>,
+) -> bern_gpui::kit::MenuBarPalette {
+    let scheme = scheme_for(dark, seed);
+    let color = |role: ColorRole| mat_theme::rgba(scheme.get(role));
+    let bar_bg = color(ColorRole::SURFACE_CONTAINER);
+    let fg = color(ColorRole::ON_SURFACE);
+    let fg_muted = color(ColorRole::ON_SURFACE_VARIANT);
+    let mut fg_disabled = fg;
+    fg_disabled.a = 0.38;
+    let outline = color(ColorRole::OUTLINE_VARIANT);
+    let mut divider = outline;
+    divider.a = 0.55;
+    let menu_bg = color(ColorRole::SURFACE_CONTAINER_HIGH);
+    bern_gpui::kit::MenuBarPalette {
+        bar_bg,
+        fg,
+        fg_muted,
+        fg_disabled,
+        bar_border: outline,
+        menu_bg,
+        menu_border: outline,
+        divider,
+        bar_hover: mat_theme::blend(bar_bg, fg, 0.08),
+        bar_active: mat_theme::blend(bar_bg, fg, 0.12),
+        item_hover: mat_theme::blend(menu_bg, fg, 0.08),
+        check: color(ColorRole::PRIMARY),
+    }
+}
+
+pub(crate) fn render_menu_bar_panel(
+    palette: &bern_gpui::kit::MenuBarPalette,
+    list: bern_gpui::El,
+) -> bern_gpui::El {
+    use bern_gpui::host_kit::px;
+    use gpui::{InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div};
+
+    div()
+        .occlude()
+        .flex()
+        .flex_col()
+        .min_w(px(208.0))
+        .max_w(px(340.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(palette.menu_border)
+        .bg(palette.menu_bg)
+        .text_color(palette.fg)
+        .shadow(gpui_kit_material::tokens::elevation::level3())
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(list)
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,7 +587,7 @@ mod tests {
 
     #[test]
     fn runtime_palette_override_applies_to_md3e_scheme() {
-        crate::theme::set_palette(
+        bern_gpui::host_kit::theme::set_palette(
             r##"{"accent":{"light":"#112233","dark":"#445566"},"surface.canvas":{"light":"#fefefe","dark":"#101112"}}"##,
         );
         let light = scheme_for(false, None);
@@ -540,7 +597,7 @@ mod tests {
         assert_eq!(light.get(ColorRole::SURFACE), Color::hex(0xfefefe));
         assert_eq!(dark.get(ColorRole::SURFACE), Color::hex(0x101112));
         // Clean up global TLS state for sibling tests.
-        crate::theme::set_palette("");
+        bern_gpui::host_kit::theme::set_palette("");
     }
 
     fn channel_spread(color: Color) -> f32 {
@@ -549,7 +606,7 @@ mod tests {
 
     #[test]
     fn neutral_seed_uses_monochrome_without_color_cast() {
-        crate::theme::set_palette("");
+        bern_gpui::host_kit::theme::set_palette("");
         for dark in [false, true] {
             let scheme = scheme_for(dark, Some((0xea, 0xea, 0xea)));
             for role in [
@@ -578,7 +635,7 @@ mod tests {
 
     #[test]
     fn colored_seed_keeps_tonal_spot_derivation() {
-        crate::theme::set_palette("");
+        bern_gpui::host_kit::theme::set_palette("");
         let rgb = (0x3b, 0x82, 0xf6);
         for dark in [false, true] {
             let actual = scheme_for(dark, Some(rgb));
@@ -594,7 +651,7 @@ mod tests {
 
     #[test]
     fn partial_palette_override_harmonizes_accent_and_surface_ladder() {
-        crate::theme::set_palette(
+        bern_gpui::host_kit::theme::set_palette(
             r##"{
                 "accent": { "light": "#222222", "dark": "#EAEAEA" },
                 "surface.canvas": { "light": "#F8F8F8", "dark": "#141414" },
@@ -651,7 +708,7 @@ mod tests {
             }
         }
         // Explicit overrides for container/outline must be respected untouched.
-        crate::theme::set_palette(
+        bern_gpui::host_kit::theme::set_palette(
             r##"{
                 "accent": { "light": "#222222", "dark": "#EAEAEA" },
                 "primary_container": { "light": "#336699", "dark": "#224466" },
@@ -665,6 +722,6 @@ mod tests {
             Color::hex(0x336699)
         );
         assert_eq!(light.get(ColorRole::OUTLINE_VARIANT), Color::hex(0xaa5500));
-        crate::theme::set_palette("");
+        bern_gpui::host_kit::theme::set_palette("");
     }
 }

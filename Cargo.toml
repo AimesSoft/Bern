@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-# The GTK and GPUI runtimes build only inside generated applications.
-exclude = ["crates/bern-gtk", "crates/bern-gpui"]
+# The GTK and GPUI runtimes (plus standalone GPUI kits) build only inside generated applications.
+exclude = ["crates/bern-gtk", "crates/bern-gpui", "crates/bern-gpui-md3e"]
 members = [
     "crates/bern-protocol",
     "crates/bern-syntax",
@@ -32,6 +32,7 @@ members = [
     "crates/bern-backend-gpui",
     "crates/bern-backend-winui3",
     "crates/bern-backend-compose",
+    "crates/bern-audit",
     "examples/showcase/showcase-protocol",
     "examples/showcase/showcase-core",
     "examples/showcase/showcase-ui",
@@ -108,6 +109,7 @@ bern-backend-qt = { version = "=0.6.2", path = "crates/bern-backend-qt" }
 bern-backend-gpui = { version = "=0.6.2", path = "crates/bern-backend-gpui" }
 bern-backend-winui3 = { version = "=0.6.2", path = "crates/bern-backend-winui3" }
 bern-backend-compose = { version = "=0.6.2", path = "crates/bern-backend-compose" }
+bern-audit = { version = "=0.6.2", path = "crates/bern-audit" }
 bern-adapter-json = { version = "=0.6.2", path = "crates/bern-adapter-json" }
 bern-transport-ipc = { version = "=0.6.2", path = "crates/bern-transport-ipc" }
 bern-transport-ws = { version = "=0.6.2", path = "crates/bern-transport-ws" }

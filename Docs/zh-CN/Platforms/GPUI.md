@@ -18,7 +18,7 @@ Bern 提供两个可选的 **GPUI** 桌面端后端，可在 **macOS、Windows �
 | **色彩与主题** | 由 `[theme].brand_seed` 经 `BernTheme` 推导浅色/深色/高对比色板，支持 `WindowSet(palette:)` | 由 `[theme].brand_seed` 经 Material HCT 动态取色（`Spec2025`、`TonalSpot`）生成深浅色角色（未设种子时回退 Material Baseline），并支持 `WindowSet(palette:)` 角色覆写 |
 | **动效体系** | `BernTheme` 与 `style!` 弹簧物理（自动遵循减少动态效果） | Material 3 Expressive 的 `MotionScheme::Expressive`（系统开启减少动态效果时自动切换 `MotionScheme::Standard`）+ `style!` 弹簧 |
 | **图标体系** | Bern 内置 SVG 图标集 + 应用自有 SVG | 优先将 Bern 语义图标名映射至内嵌 Rounded Material Symbols，未映射项经 `CompositeAssets` 自动回退至 `icons/<name>.svg`（应用自有与 Bern 内置 SVG） |
-| **依赖与构建隔离** | 编译 `bern-gpui` 时不启用 `md3e` 特性（零 `gpui-kit-material` / `gpui-component` 依赖），产物目录为 `target/bern-glue-gpui` | 启用 `bern-gpui` 可选 `md3e` 特性，产物目录为 `target/bern-glue-gpui-md3e`，与默认变体构建缓存互不干扰 |
+| **依赖与构建隔离** | 仅链接 `bern-gpui` 及其 `DefaultKit`（零 `gpui-kit-material` / `gpui-component` 依赖），产物目录为 `target/bern-glue-gpui` | 额外链接独立套件 crate `bern-gpui-md3e`（`Md3eKit`），产物目录为 `target/bern-glue-gpui-md3e`，与默认变体构建缓存互不干扰 |
 | **运行时、IPC 与 `NativeView`** | 完整 GPUI 运行时、CLI/Skill、`StatusItem`、`MenuBar`、`WebPage`、`Video`、`NativeView(gpui:)`、`bern eject`、`bern package` | 完全共享同一套运行时、系统集成、媒体/`WebPage` 宿主、CLI/Skill、`NativeView(gpui:)`、`bern eject` 与 `bern package` |
 
 ## 环境准备
@@ -69,7 +69,7 @@ platform = "linux"
 ui = "gpui-md3e"
 ```
 
-`ui = "gpui"` 与 `ui = "gpui-md3e"` 目标均可与默认的系统原生目标（`swiftui`、`winui3`、`gtk`）共存于同一份 `Bern.toml`，构建和运行时用 `--target` 指定即可。
+`ui = "gpui"` 与 `ui = "gpui-md3e"` 目标均可与默认的系统原生目标（`swiftui`、`winui3`、`gtk`）共存于同一份 `Bern.toml`，构建和运行时用 `--target` 指定即可。如需通过 `[kits.<name>]` 与 `kit = "<name>"` 接入第三方 Rust GPUI 视觉套件，请参阅 [GPUI UI 套件](../Topics/GPUI-Kits.md) 与 [后端与 GPUI 套件全量审计](../Topics/Backend-Audit.md)。
 
 ## 构建、运行与调试
 
@@ -87,7 +87,7 @@ bern run --target gpui_macos
 bern run --target gpui_md3e_macos
 ```
 
-默认 `ui = "gpui"` 构建输出在 `target/bern-glue-gpui` 且不激活 `md3e` Cargo 特性，而 `ui = "gpui-md3e"` 在 `target/bern-glue-gpui-md3e` 中启用 `bern-gpui` 的可选 `md3e` 特性——在两种变体之间来回切换时不会互相失效对方的编译缓存。
+默认 `ui = "gpui"` 构建输出在 `target/bern-glue-gpui` 并使用 `bern_gpui::kit::DefaultKit`，而 `ui = "gpui-md3e"`（或 `ui = "gpui"` 搭配 `kit = "md3e"`）链接独立的 `bern-gpui-md3e` crate 并构建在 `target/bern-glue-gpui-md3e`——在不同套件之间切换时不会互相失效对方的编译缓存。
 
 `ui = "gpui"` 与 `ui = "gpui-md3e"` 均在进程内链接 `bern-gpui` 与同一份 Rust 引擎，并暴露相同的本地 IPC 通道，因此配套应用 CLI、全部 UI 会话命令（`back`、`focus`、`set_file`、`window.*`、关闭确认协议）、`BERN_TRACE` 界面线程追踪打点与 Skill 的用法与原生桌面目标完全一致：
 

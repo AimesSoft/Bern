@@ -2,11 +2,10 @@
 //! progress indicators (`LinearProgress`, `CircularProgress`,
 //! `LoadingIndicator`).
 
-use crate::El;
-use crate::content::{Emphasis, TextStyle};
-use crate::ctx::Ctx;
-use crate::md3e::icons as md3_icons;
-use crate::units::px;
+use crate::icons as md3_icons;
+use bern_gpui::host_kit::Ctx;
+use bern_gpui::host_kit::px;
+use bern_gpui::{El, Emphasis, TextProps, TextStyle};
 use gpui::{ElementId, FontWeight, IntoElement, ParentElement, Rgba, Styled, div};
 use gpui_kit_material::color::ColorRole;
 use gpui_kit_material::components::{CircularProgress, LinearProgress, LoadingIndicator};
@@ -66,9 +65,7 @@ pub(crate) fn text_metrics(style: TextStyle, bold: bool) -> (f32, f32, FontWeigh
         TextStyle::Control => "control",
         TextStyle::Code => "code",
     };
-    let own = crate::host::host()
-        .def
-        .text_weights
+    let own = bern_gpui::host_kit::host::text_weights()
         .iter()
         .find(|(name, _, _)| *name == style_name)
         .map(|(_, weight, custom_size)| (*weight, *custom_size));
@@ -98,6 +95,15 @@ pub(crate) fn emphasis_color(c: &Ctx, emphasis: Emphasis) -> Rgba {
             muted
         }
     }
+}
+
+pub(crate) fn text(c: &Ctx, content: String, props: TextProps) -> El {
+    let metrics = text_metrics(props.style, props.bold);
+    let color = match (props.color, props.emphasis) {
+        (Some(role), _) => c.color(role),
+        (None, emphasis) => emphasis_color(c, emphasis),
+    };
+    bern_gpui::host_kit::content::render_text_with(c, content, props, metrics, color)
 }
 
 /// Material 3 Expressive `Label`: Material Symbol icon paired with M3E

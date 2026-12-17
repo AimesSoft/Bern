@@ -3,17 +3,17 @@
 //! `TimePicker`, `EmptyState`, `Badge`, `Avatar`, `TreeView`, `SplitPane`,
 //! `Reorderable`, `BottomSheet`, and `Refreshable`.
 
-use crate::controls::ButtonProps;
-use crate::ctx::{Act, Ctx, Model, Press};
-use crate::extra::{
+use bern_gpui::host_kit::controls::ButtonProps;
+use bern_gpui::host_kit::extra::{
     self, AlertActionSpec, AvatarProps, BottomSheetProps, DatePickerProps, NumberInputProps,
     ReorderableProps, SplitPaneProps, TimePickerProps, TooltipProps, TreeViewProps,
 };
-use crate::icons;
-use crate::protocol::Value;
-use crate::session::{Actions, Control};
-use crate::units::px;
-use crate::{El, Prominence, Role};
+use bern_gpui::host_kit::icons;
+use bern_gpui::host_kit::px;
+use bern_gpui::host_kit::{Act, Ctx, Model, Press};
+use bern_gpui::host_kit::{Actions, Control};
+use bern_gpui::protocol::Value;
+use bern_gpui::{El, Prominence, Role};
 use bern_surface::controls::{BadgeTone, BannerSeverity};
 use gpui::prelude::*;
 use gpui::{
@@ -123,7 +123,7 @@ pub(crate) fn tooltip_md3e(c: &Ctx, key: &'static str, props: TooltipProps, chil
     let formatted_keys = props
         .keys
         .as_deref()
-        .map(extra::format_shortcut_keys_pub)
+        .map(extra::format_shortcut_keys)
         .filter(|s| !s.is_empty());
     let detail = props.detail.filter(|d| !d.trim().is_empty());
     let has_detail = detail.is_some();
@@ -353,12 +353,12 @@ pub(crate) fn disclosure_md3e(
     icon: Option<&'static str>,
     model: Option<Model>,
     then: Option<Act>,
-    children: impl FnOnce() -> Vec<El>,
+    children: &mut dyn FnMut() -> Vec<El>,
 ) -> El {
     let key = c.key(id);
     let expanded = match &model {
-        Some(m) => crate::value::truthy(&m.value(c)),
-        None => extra::disclosure_open_pub(&key),
+        Some(m) => bern_gpui::value::truthy(&m.value(c)),
+        None => extra::disclosure_open(&key),
     };
     let set_open: Rc<dyn Fn(bool)> = {
         let c = c.clone();
@@ -367,11 +367,11 @@ pub(crate) fn disclosure_md3e(
         let then = then.clone();
         Rc::new(move |next: bool| {
             if let Some(m) = &model {
-                if crate::value::truthy(&m.value(&c)) != next {
+                if bern_gpui::value::truthy(&m.value(&c)) != next {
                     m.set(&c, Value::Bool(next));
                 }
-            } else if extra::disclosure_open_pub(&key) != next {
-                extra::set_disclosure_open_pub(&key, next);
+            } else if extra::disclosure_open(&key) != next {
+                extra::set_disclosure_open(&key, next);
                 if let Some(act) = &then {
                     act(&c);
                 }
@@ -480,7 +480,7 @@ pub(crate) fn number_input_md3e(
         }
         (v * factor).round() / factor
     };
-    let current = clamp_round(crate::value::as_f64(&model.value(c)));
+    let current = clamp_round(bern_gpui::value::as_f64(&model.value(c)));
     let formatted = if prec == 0 {
         format!("{}", current.round() as i64)
     } else {
@@ -494,7 +494,7 @@ pub(crate) fn number_input_md3e(
                 return;
             }
             let next = clamp_round(raw);
-            if (crate::value::as_f64(&model.value(&c)) - next).abs() > 1e-12 {
+            if (bern_gpui::value::as_f64(&model.value(&c)) - next).abs() > 1e-12 {
                 model.set(&c, Value::Float(next));
             }
         })
@@ -506,7 +506,7 @@ pub(crate) fn number_input_md3e(
         window: c.win().id.clone(),
         role: "number_input",
         label: props.label.clone(),
-        value: Some(crate::value::number(current)),
+        value: Some(bern_gpui::value::number(current)),
         enabled,
         actions: Actions {
             edit: Some(Rc::new(move |text| {
@@ -651,7 +651,7 @@ pub(crate) fn alert_md3e(
                 "cancel" => (Role::Cancel, Prominence::Plain),
                 _ => (Role::Normal, Prominence::Prominent),
             };
-            crate::controls::button(
+            bern_gpui::host_kit::controls::button(
                 c,
                 spec.id,
                 ButtonProps {
@@ -670,7 +670,7 @@ pub(crate) fn alert_md3e(
         let c_esc = c.clone();
         let on_dismiss = Rc::clone(on_dismiss);
         let esc_press: Press = Rc::new(move |_| on_dismiss(&c_esc));
-        crate::controls::register_shortcut(c, Some("escape"), &esc_press);
+        bern_gpui::host_kit::controls::register_shortcut(c, Some("escape"), &esc_press);
     }
 
     let surface_high = mat_color(ColorRole::SURFACE_CONTAINER_HIGH);
@@ -752,7 +752,7 @@ pub(crate) fn alert_md3e(
 pub(crate) fn ymd_to_jiff_date((y, m, d): (i64, i64, i64)) -> Option<Date> {
     let year = i16::try_from(y.clamp(1, 9999)).ok()?;
     let month = i8::try_from(m.clamp(1, 12)).ok()?;
-    let day = i8::try_from(d.clamp(1, extra::days_in_month_pub(y, m))).ok()?;
+    let day = i8::try_from(d.clamp(1, extra::days_in_month(y, m))).ok()?;
     Date::new(year, month, day).ok()
 }
 
@@ -887,9 +887,11 @@ impl RenderOnce for Md3DockedDatePickerElement {
                         if let Some(date) = selection.start() {
                             on_commit(jiff_date_to_ymd(date));
                         }
-                        crate::overlay::set_open(&close_key, false);
+                        bern_gpui::host_kit::overlay::set_open(&close_key, false);
                     })
-                    .on_cancel(move |_, _| crate::overlay::set_open(&close_key_cancel, false)),
+                    .on_cancel(move |_, _| {
+                        bern_gpui::host_kit::overlay::set_open(&close_key_cancel, false)
+                    }),
             )
     }
 }
@@ -901,8 +903,8 @@ pub(crate) fn date_picker_md3e(
     model: Model,
 ) -> El {
     let enabled = props.enabled && c.enabled();
-    let min_ymd = props.min.as_ref().map(extra::date_ymd_pub);
-    let max_ymd = props.max.as_ref().map(extra::date_ymd_pub);
+    let min_ymd = props.min.as_ref().map(extra::date_ymd);
+    let max_ymd = props.max.as_ref().map(extra::date_ymd);
     let clamp = move |mut ymd: (i64, i64, i64)| -> (i64, i64, i64) {
         if let Some(lo) = min_ymd
             && ymd < lo
@@ -916,7 +918,7 @@ pub(crate) fn date_picker_md3e(
         }
         ymd
     };
-    let current = clamp(extra::date_ymd_pub(&model.value(c)));
+    let current = clamp(extra::date_ymd(&model.value(c)));
     let c_edit = c.clone();
     let m_edit = model.clone();
     c.list(Control {
@@ -924,20 +926,20 @@ pub(crate) fn date_picker_md3e(
         window: c.win().id.clone(),
         role: "date_picker",
         label: props.label.clone(),
-        value: Some(extra::format_iso_date_pub(current)),
+        value: Some(extra::format_iso_date(current)),
         enabled,
         actions: Actions {
             edit: Some(Rc::new(move |text| {
-                if let Some(parsed) = extra::parse_iso_date_pub(&text) {
+                if let Some(parsed) = extra::parse_iso_date(&text) {
                     let next = clamp(parsed);
-                    m_edit.set(&c_edit, extra::date_value_pub(next));
+                    m_edit.set(&c_edit, extra::date_value(next));
                 }
             })),
             ..Actions::default()
         },
     });
 
-    let formatted = extra::format_iso_date_pub(current);
+    let formatted = extra::format_iso_date(current);
     let surface_high = mat_color(ColorRole::SURFACE_CONTAINER_HIGH);
     let outline_variant = mat_color(ColorRole::OUTLINE_VARIANT);
     let on_surface = mat_color(ColorRole::ON_SURFACE);
@@ -945,7 +947,7 @@ pub(crate) fn date_picker_md3e(
     let hover_bg = on_surface.opacity(state::HOVER);
 
     let key = format!("{}/{}.date_popover", c.win().id, c.key(id));
-    let is_open = enabled && crate::overlay::is_open(&key);
+    let is_open = enabled && bern_gpui::host_kit::overlay::is_open(&key);
 
     let c_dec = c.clone();
     let m_dec = model.clone();
@@ -963,8 +965,8 @@ pub(crate) fn date_picker_md3e(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    let next = clamp(extra::shift_date_pub(current, -1));
-                    m_dec.set(&c_dec, extra::date_value_pub(next));
+                    let next = clamp(extra::shift_date(current, -1));
+                    m_dec.set(&c_dec, extra::date_value(next));
                 })
         });
 
@@ -984,8 +986,8 @@ pub(crate) fn date_picker_md3e(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    let next = clamp(extra::shift_date_pub(current, 1));
-                    m_inc.set(&c_inc, extra::date_value_pub(next));
+                    let next = clamp(extra::shift_date(current, 1));
+                    m_inc.set(&c_inc, extra::date_value(next));
                 })
         });
 
@@ -1009,11 +1011,11 @@ pub(crate) fn date_picker_md3e(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    let next = !crate::overlay::is_open(&key_toggle);
-                    crate::overlay::set_open(&key_toggle, next);
+                    let next = !bern_gpui::host_kit::overlay::is_open(&key_toggle);
+                    bern_gpui::host_kit::overlay::set_open(&key_toggle, next);
                 })
         })
-        .child(crate::overlay::opener_place(&key))
+        .child(bern_gpui::host_kit::overlay::opener_place(&key))
         .child(icons::icon("calendar", 14.0, on_surface_variant))
         .child(formatted);
 
@@ -1026,10 +1028,10 @@ pub(crate) fn date_picker_md3e(
             current,
             on_commit: Rc::new(move |ymd| {
                 let next = clamp(ymd);
-                m_commit.set(&c_commit, extra::date_value_pub(next));
+                m_commit.set(&c_commit, extra::date_value(next));
             }),
         };
-        crate::overlay::panel(
+        bern_gpui::host_kit::overlay::panel(
             c,
             &key,
             div()
@@ -1166,10 +1168,10 @@ impl RenderOnce for Md3TimePickerElement {
                 TimePicker::new(self.id, &state)
                     .on_confirm(move |time, _, _| {
                         on_commit(jiff_time_to_minutes(time));
-                        crate::overlay::set_open(&close_key, false);
+                        bern_gpui::host_kit::overlay::set_open(&close_key, false);
                     })
                     .on_cancel(move |_, _| {
-                        crate::overlay::set_open(&close_key_cancel, false);
+                        bern_gpui::host_kit::overlay::set_open(&close_key_cancel, false);
                     }),
             )
     }
@@ -1186,7 +1188,7 @@ pub(crate) fn time_picker_md3e(
     let hi = props.max.clamp(lo, 1439.0);
     let step = props.step.round().clamp(1.0, 60.0);
     let current =
-        extra::clamp_time_minutes_pub(crate::value::as_f64(&model.value(c)), lo, hi, step);
+        extra::clamp_time_minutes(bern_gpui::value::as_f64(&model.value(c)), lo, hi, step);
     let c_edit = c.clone();
     let m_edit = model.clone();
     let c_num = c.clone();
@@ -1196,14 +1198,14 @@ pub(crate) fn time_picker_md3e(
         window: c.win().id.clone(),
         role: "time_picker",
         label: props.label.clone(),
-        value: Some(extra::format_time_minutes_pub(current)),
+        value: Some(extra::format_time_minutes(current)),
         enabled,
         actions: Actions {
             edit: Some(Rc::new(move |text| {
-                if let Some(mins) = extra::parse_time_minutes_pub(&text) {
+                if let Some(mins) = extra::parse_time_minutes(&text) {
                     m_edit.set(
                         &c_edit,
-                        Value::Float(extra::clamp_time_minutes_pub(mins, lo, hi, step)),
+                        Value::Float(extra::clamp_time_minutes(mins, lo, hi, step)),
                     );
                 }
             })),
@@ -1211,7 +1213,7 @@ pub(crate) fn time_picker_md3e(
                 if v.is_finite() {
                     m_num.set(
                         &c_num,
-                        Value::Float(extra::clamp_time_minutes_pub(v, lo, hi, step)),
+                        Value::Float(extra::clamp_time_minutes(v, lo, hi, step)),
                     );
                 }
             })),
@@ -1219,7 +1221,7 @@ pub(crate) fn time_picker_md3e(
         },
     });
 
-    let formatted = extra::format_time_minutes_pub(current);
+    let formatted = extra::format_time_minutes(current);
     let surface_high = mat_color(ColorRole::SURFACE_CONTAINER_HIGH);
     let outline_variant = mat_color(ColorRole::OUTLINE_VARIANT);
     let on_surface = mat_color(ColorRole::ON_SURFACE);
@@ -1227,7 +1229,7 @@ pub(crate) fn time_picker_md3e(
     let hover_bg = on_surface.opacity(state::HOVER);
 
     let key = format!("{}/{}.time_popover", c.win().id, c.key(id));
-    let is_open = enabled && crate::overlay::is_open(&key);
+    let is_open = enabled && bern_gpui::host_kit::overlay::is_open(&key);
 
     let c_dec = c.clone();
     let m_dec = model.clone();
@@ -1247,7 +1249,7 @@ pub(crate) fn time_picker_md3e(
                     cx.stop_propagation();
                     m_dec.set(
                         &c_dec,
-                        Value::Float(extra::clamp_time_minutes_pub(current - step, lo, hi, step)),
+                        Value::Float(extra::clamp_time_minutes(current - step, lo, hi, step)),
                     );
                 })
         });
@@ -1270,7 +1272,7 @@ pub(crate) fn time_picker_md3e(
                     cx.stop_propagation();
                     m_inc.set(
                         &c_inc,
-                        Value::Float(extra::clamp_time_minutes_pub(current + step, lo, hi, step)),
+                        Value::Float(extra::clamp_time_minutes(current + step, lo, hi, step)),
                     );
                 })
         });
@@ -1295,11 +1297,11 @@ pub(crate) fn time_picker_md3e(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    let next = !crate::overlay::is_open(&key_toggle);
-                    crate::overlay::set_open(&key_toggle, next);
+                    let next = !bern_gpui::host_kit::overlay::is_open(&key_toggle);
+                    bern_gpui::host_kit::overlay::set_open(&key_toggle, next);
                 })
         })
-        .child(crate::overlay::opener_place(&key))
+        .child(bern_gpui::host_kit::overlay::opener_place(&key))
         .child(icons::icon("clock", 14.0, on_surface_variant))
         .child(formatted);
 
@@ -1316,11 +1318,11 @@ pub(crate) fn time_picker_md3e(
             on_commit: Rc::new(move |mins| {
                 m_commit.set(
                     &c_commit,
-                    Value::Float(extra::clamp_time_minutes_pub(mins, lo, hi, step)),
+                    Value::Float(extra::clamp_time_minutes(mins, lo, hi, step)),
                 );
             }),
         };
-        crate::overlay::panel(
+        bern_gpui::host_kit::overlay::panel(
             c,
             &key,
             div()
@@ -1527,14 +1529,14 @@ pub(crate) fn avatar_md3e(c: &Ctx, props: AvatarProps) -> El {
             div()
                 .absolute()
                 .inset_0()
-                .child(crate::content::image(
+                .child(bern_gpui::image(
                     c,
                     res,
                     None,
                     Some(side),
                     Some(side),
                     Some(radius),
-                    crate::content::Fit::Cover,
+                    bern_gpui::Fit::Cover,
                     false,
                     None,
                     None,
@@ -1550,13 +1552,13 @@ pub(crate) fn avatar_md3e(c: &Ctx, props: AvatarProps) -> El {
             div()
                 .absolute()
                 .inset_0()
-                .child(crate::content::image_url(
+                .child(bern_gpui::image_url(
                     c,
                     url,
                     Some(side),
                     Some(side),
                     Some(radius),
-                    crate::content::Fit::Cover,
+                    bern_gpui::Fit::Cover,
                     false,
                     None,
                     None,
@@ -1605,9 +1607,10 @@ pub(crate) fn tree_view_md3e(
     action: Option<Act>,
 ) -> El {
     let store_key = c.key(id);
-    let key_of = |item: &Value| crate::value::at(item.clone(), &[props.key_field]);
-    let parent_of =
-        |item: &Value| crate::value::some(crate::value::at(item.clone(), &[props.parent_field]));
+    let key_of = |item: &Value| bern_gpui::value::at(item.clone(), &[props.key_field]);
+    let parent_of = |item: &Value| {
+        bern_gpui::value::some(bern_gpui::value::at(item.clone(), &[props.parent_field]))
+    };
 
     let selected_val: Option<Value> = match props.selection {
         Some(f) => {
@@ -1621,21 +1624,24 @@ pub(crate) fn tree_view_md3e(
         None => extra::tree_selection_get(&store_key),
     };
     let expanded_list: Vec<Value> = match props.expanded {
-        Some(f) => crate::value::as_list(c.read(f)),
+        Some(f) => bern_gpui::value::as_list(c.read(f)),
         None => extra::tree_expanded_get(&store_key),
     };
-    let expanded_keys: HashSet<String> = expanded_list.iter().map(crate::value::key_text).collect();
+    let expanded_keys: HashSet<String> = expanded_list
+        .iter()
+        .map(bern_gpui::value::key_text)
+        .collect();
 
     let mut by_key: HashMap<String, usize> = HashMap::new();
     for (idx, item) in items.iter().enumerate() {
-        by_key.insert(crate::value::key_text(&key_of(item)), idx);
+        by_key.insert(bern_gpui::value::key_text(&key_of(item)), idx);
     }
     let mut children_of: HashMap<String, Vec<usize>> = HashMap::new();
     let mut roots: Vec<usize> = Vec::new();
     for (idx, item) in items.iter().enumerate() {
         match parent_of(item) {
             Some(pid) => {
-                let pk = crate::value::key_text(&pid);
+                let pk = bern_gpui::value::key_text(&pid);
                 if by_key.contains_key(&pk) {
                     children_of.entry(pk).or_default().push(idx);
                 } else {
@@ -1665,8 +1671,8 @@ pub(crate) fn tree_view_md3e(
         visited: &mut HashSet<String>,
         out: &mut Vec<FlatRow>,
     ) {
-        let key = crate::value::at(items[idx].clone(), &[key_field]);
-        let kt = crate::value::key_text(&key);
+        let key = bern_gpui::value::at(items[idx].clone(), &[key_field]);
+        let kt = bern_gpui::value::key_text(&key);
         if !visited.insert(kt.clone()) {
             return;
         }
@@ -1720,7 +1726,7 @@ pub(crate) fn tree_view_md3e(
                 c.write(f, k);
             } else {
                 extra::tree_selection_set(&store_key, k);
-                crate::host::redraw();
+                bern_gpui::host_kit::host::redraw();
             }
         })
     };
@@ -1729,12 +1735,12 @@ pub(crate) fn tree_view_md3e(
         let store_key = store_key.clone();
         let exp_field = props.expanded;
         Rc::new(move |k: Value| {
-            let kt = crate::value::key_text(&k);
+            let kt = bern_gpui::value::key_text(&k);
             let mut cur = match exp_field {
-                Some(f) => crate::value::as_list(c.read(f)),
+                Some(f) => bern_gpui::value::as_list(c.read(f)),
                 None => extra::tree_expanded_get(&store_key),
             };
-            if let Some(pos) = cur.iter().position(|v| crate::value::key_text(v) == kt) {
+            if let Some(pos) = cur.iter().position(|v| bern_gpui::value::key_text(v) == kt) {
                 cur.remove(pos);
             } else {
                 cur.push(k);
@@ -1743,7 +1749,7 @@ pub(crate) fn tree_view_md3e(
                 c.write(f, Value::List(cur));
             } else {
                 extra::tree_expanded_set(&store_key, cur);
-                crate::host::redraw();
+                bern_gpui::host_kit::host::redraw();
             }
         })
     };
@@ -1752,7 +1758,7 @@ pub(crate) fn tree_view_md3e(
         .iter()
         .map(|item| {
             let k = key_of(item);
-            (crate::value::key_text(&k), k)
+            (bern_gpui::value::key_text(&k), k)
         })
         .collect();
     let cli_select = {
@@ -1789,7 +1795,7 @@ pub(crate) fn tree_view_md3e(
         window: c.win().id.clone(),
         role: "tree_view",
         label: props.label,
-        value: selected_val.as_ref().map(crate::value::key_text),
+        value: selected_val.as_ref().map(bern_gpui::value::key_text),
         enabled: c.enabled(),
         actions: Actions {
             activate: cli_activate,
@@ -1805,7 +1811,7 @@ pub(crate) fn tree_view_md3e(
     let selected_fg = mat_color(ColorRole::ON_SECONDARY_CONTAINER);
     let hover_bg = on_surface.opacity(state::HOVER);
 
-    let selected_text = selected_val.as_ref().map(crate::value::key_text);
+    let selected_text = selected_val.as_ref().map(bern_gpui::value::key_text);
     let mut rows_els: Vec<El> = Vec::with_capacity(flat.len());
     for entry in flat {
         let is_selected = selected_text.as_deref() == Some(entry.key_text.as_str());
@@ -1915,7 +1921,7 @@ pub(crate) fn split_pane_md3e(
         r
     };
     let current = match props.ratio {
-        Some(f) => clamp_ratio(crate::value::as_f64(&c.read(f)), 0.0),
+        Some(f) => clamp_ratio(bern_gpui::value::as_f64(&c.read(f)), 0.0),
         None => clamp_ratio(extra::split_ratio_get(&store_key), 0.0),
     };
     let write_ratio: Rc<dyn Fn(f64)> = {
@@ -1927,7 +1933,7 @@ pub(crate) fn split_pane_md3e(
                 c.write(f, Value::Float(next));
             } else {
                 extra::split_ratio_set(&store_key, next);
-                crate::host::redraw();
+                bern_gpui::host_kit::host::redraw();
             }
         })
     };
@@ -2170,7 +2176,8 @@ pub(crate) fn reorderable_md3e(
 
     let mut rows_els: Vec<El> = Vec::with_capacity(count);
     for (idx, item) in items.into_iter().enumerate() {
-        let kt = crate::value::key_text(&crate::value::at(item.clone(), &[props.key_field]));
+        let kt =
+            bern_gpui::value::key_text(&bern_gpui::value::at(item.clone(), &[props.key_field]));
         let row_ctx = c.with_key(kt.clone());
         let content = row(&row_ctx, item);
         let actions = props.move_buttons.then(|| {
@@ -2266,7 +2273,7 @@ pub(crate) fn reorderable_md3e(
                         if from != to {
                             commit_drop(from, to);
                         } else {
-                            crate::host::redraw();
+                            bern_gpui::host_kit::host::redraw();
                         }
                     }
                 })
@@ -2327,7 +2334,7 @@ pub(crate) fn bottom_sheet_md3e(
         let c_esc = c.clone();
         let on_dismiss = Rc::clone(on_dismiss);
         let esc_press: Press = Rc::new(move |_| on_dismiss(&c_esc));
-        crate::controls::register_shortcut(c, Some("escape"), &esc_press);
+        bern_gpui::host_kit::controls::register_shortcut(c, Some("escape"), &esc_press);
     }
 
     let sheet_bg = mat_color(ColorRole::SURFACE_CONTAINER_LOW);

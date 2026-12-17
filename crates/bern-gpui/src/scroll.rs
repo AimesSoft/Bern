@@ -1555,14 +1555,7 @@ mod gpui_scroll_tests {
 
     #[test]
     fn noted_wrapper_fills_width_only_for_vertical_full_width_rows() {
-        let win = Win::new(
-            0,
-            1,
-            "noted-test".into(),
-            Vec::new(),
-            (1024.0, 768.0),
-            None,
-        );
+        let win = Win::new(0, 1, "noted-test".into(), Vec::new(), (1024.0, 768.0), None);
         let base = Ctx::root(theme::of(false, None), (None, None), win, "main", None);
         let vertical_key: Rc<str> = "test/vertical".into();
         let horizontal_key: Rc<str> = "test/horizontal".into();

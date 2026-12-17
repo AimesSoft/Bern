@@ -10,12 +10,12 @@ thread_local! {
 }
 
 /// `value` points at the current scale.
-pub(crate) fn px(value: f32) -> Pixels {
+pub fn px(value: f32) -> Pixels {
     gpui::px(value * SCALE.with(Cell::get))
 }
 
 /// The scale content is being built at.
-pub(crate) fn scale() -> f32 {
+pub fn scale() -> f32 {
     SCALE.with(Cell::get)
 }
 

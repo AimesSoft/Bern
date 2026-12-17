@@ -7,17 +7,17 @@
 //! draft & controlled model updates, keyboard shortcuts, focus tracking, and
 //! disabled/reveal semantics.
 
-use crate::El;
-use crate::controls::{
+use crate::icons as md3_icons;
+use bern_gpui::El;
+use bern_gpui::host_kit::controls::{
     self, ButtonProps, FilePrompt, Hooks, IconButtonProps, InputKind, InputProps, PickerStyle,
     Prominence, Role, SwitchProps, SwitchStyle,
 };
-use crate::ctx::{Act, Ctx, Field, Model};
-use crate::look::{ControlSize, Shape};
-use crate::md3e::icons as md3_icons;
-use crate::protocol::Value;
-use crate::session::{Actions, Control};
-use crate::units::px;
+use bern_gpui::host_kit::look::{ControlSize, Shape};
+use bern_gpui::host_kit::px;
+use bern_gpui::host_kit::{Act, Ctx, Field, Model};
+use bern_gpui::host_kit::{Actions, Control};
+use bern_gpui::protocol::Value;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, ElementId, Entity, ExternalPaths, InteractiveElement, IntoElement,
@@ -79,7 +79,10 @@ fn map_button_tone(role: Role) -> ButtonTone {
     }
 }
 
-fn map_button_shape(shape: Shape, style: Option<&crate::look::ControlStyle>) -> ButtonShape {
+fn map_button_shape(
+    shape: Shape,
+    style: Option<&bern_gpui::host_kit::look::ControlStyle>,
+) -> ButtonShape {
     match shape {
         Shape::Capsule | Shape::Chip => ButtonShape::Round,
         Shape::Default => match style.and_then(|s| s.corner) {
@@ -98,7 +101,7 @@ pub(crate) fn button_with(
     id: &'static str,
     props: ButtonProps,
     action: Option<Act>,
-    content: crate::ctx::Content<'_>,
+    content: bern_gpui::host_kit::Content<'_>,
 ) -> El {
     button_of(c, id, props, action, Some(content))
 }
@@ -108,7 +111,7 @@ fn button_of(
     id: &'static str,
     props: ButtonProps,
     action: Option<Act>,
-    content: Option<crate::ctx::Content<'_>>,
+    content: Option<bern_gpui::host_kit::Content<'_>>,
 ) -> El {
     let double_tap = props.double_tap.clone();
     let enabled = props.enabled && c.enabled();
@@ -143,17 +146,18 @@ fn button_of(
         && !framed
     {
         let corner = style.and_then(|s| s.corner).unwrap_or(12.0);
-        let (_, _, text) = crate::look::metrics(style.and_then(|s| s.size), props.shape);
-        let inner = c.grown(crate::Grow::NONE).with_foreground(
+        let (_, _, text) =
+            bern_gpui::host_kit::look::metrics(style.and_then(|s| s.size), props.shape);
+        let inner = c.grown(bern_gpui::Grow::NONE).with_foreground(
             style
                 .and_then(|s| s.base.foreground)
-                .map(|fg| crate::layout::color(c, fg))
+                .map(|fg| bern_gpui::host_kit::layout::color(c, fg))
                 .unwrap_or_else(|| c.foreground()),
         );
         let group = c.reveals();
         let build = move || {
             div()
-                .when(group, |el| el.group(crate::layout::REVEAL))
+                .when(group, |el| el.group(bern_gpui::host_kit::layout::REVEAL))
                 .flex()
                 .flex_row()
                 .flex_none()
@@ -169,7 +173,7 @@ fn button_of(
                 })
                 .children(content(&inner))
         };
-        let clear = crate::look::Colors {
+        let clear = bern_gpui::host_kit::look::Colors {
             background: c.color("transparent"),
             foreground: c.color("text.primary"),
             border: None,
@@ -178,23 +182,24 @@ fn button_of(
         };
         let rest = clear.with(c, style.map(|s| &s.base));
         let element = if !enabled {
-            crate::look::paint(
+            bern_gpui::host_kit::look::paint(
                 build().id(c.element_id(id)),
                 rest.with(c, style.and_then(|s| s.disabled.as_ref())),
             )
         } else {
-            let state = |rules: Option<&crate::look::Look>,
-                         default: Option<crate::look::Colors>| {
-                match rules {
-                    Some(rules) if rules.none => None,
-                    Some(rules) => Some(rest.with(c, Some(rules))),
-                    None => default,
-                }
-            };
+            let state =
+                |rules: Option<&bern_gpui::host_kit::look::Look>,
+                 default: Option<bern_gpui::host_kit::look::Colors>| {
+                    match rules {
+                        Some(rules) if rules.none => None,
+                        Some(rules) => Some(rest.with(c, Some(rules))),
+                        None => default,
+                    }
+                };
             let hover = state(style.and_then(|s| s.hover.as_ref()), None);
             let pressed = state(
                 style.and_then(|s| s.pressed.as_ref()),
-                Some(crate::look::Colors {
+                Some(bern_gpui::host_kit::look::Colors {
                     opacity: 0.85,
                     ..rest
                 }),
@@ -223,7 +228,7 @@ fn button_of(
         return match double_tap {
             Some(action) => {
                 let context = c.clone();
-                crate::gestures::ButtonGesture {
+                bern_gpui::host_kit::ButtonGesture {
                     key: ElementId::Name(format!("{}#tap", c.key(id)).into()),
                     element,
                     press,
@@ -268,7 +273,7 @@ fn button_of(
             _ => ColorRole::PRIMARY,
         };
         let inner = c
-            .grown(crate::Grow::NONE)
+            .grown(bern_gpui::Grow::NONE)
             .with_foreground(mat_color(fg_role));
         btn = btn.children(content(&inner));
     } else if !props.label.is_empty() {
@@ -327,7 +332,7 @@ fn button_of(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(btn),
         );
-        return crate::gestures::ButtonGesture {
+        return bern_gpui::host_kit::ButtonGesture {
             key: ElementId::Name(format!("{}#tap", c.key(id)).into()),
             element: wrapper,
             press,
@@ -572,7 +577,7 @@ pub(crate) fn switch(
         Rc::new(move |value| model.set(&c, Value::Bool(value)))
     };
     let flip = Rc::clone(&toggle);
-    let activate: crate::ctx::Press = Rc::new(move |_| flip(!on));
+    let activate: bern_gpui::host_kit::Press = Rc::new(move |_| flip(!on));
     c.list(Control {
         target: c.target(id),
         window: c.win().id.clone(),
@@ -697,9 +702,9 @@ pub(crate) fn picker(
         let choose = Rc::clone(&choose);
         let options = options.clone();
         Rc::new(move |wanted: &str| {
-            let found = options
-                .iter()
-                .find(|(value, label)| label == wanted || crate::value::key_text(value) == wanted);
+            let found = options.iter().find(|(value, label)| {
+                label == wanted || bern_gpui::value::key_text(value) == wanted
+            });
             match found {
                 Some((value, _)) => {
                     choose(value.clone());
@@ -728,7 +733,7 @@ pub(crate) fn picker(
     let field_grow = if label_hidden {
         c.grow()
     } else {
-        crate::Grow::NONE
+        bern_gpui::Grow::NONE
     };
 
     let field = match style {
@@ -820,7 +825,7 @@ pub(crate) fn picker(
         }
         PickerStyle::Menu => {
             if capsule || height.is_some() || label_hidden {
-                crate::md3e::overlay::menu_button(
+                crate::overlay::menu_button(
                     &c.grown(field_grow),
                     id,
                     chosen_label,
@@ -841,7 +846,7 @@ pub(crate) fn picker(
                 )
             } else {
                 let target = c.key(id);
-                let open = crate::overlay::is_open(&target);
+                let open = bern_gpui::host_kit::overlay::is_open(&target);
                 let values: Rc<Vec<Value>> =
                     Rc::new(options.iter().map(|(v, _)| v.clone()).collect());
                 let labels: Vec<String> = options.into_iter().map(|(_, text)| text).collect();
@@ -861,10 +866,10 @@ pub(crate) fn picker(
                 if enabled {
                     dropdown = dropdown
                         .on_open_change(move |next, _, _| {
-                            crate::overlay::set_open(&toggle_target, *next);
+                            bern_gpui::host_kit::overlay::set_open(&toggle_target, *next);
                         })
                         .on_select(move |idx, _, _| {
-                            crate::overlay::set_open(&select_target, false);
+                            bern_gpui::host_kit::overlay::set_open(&select_target, false);
                             if let Some(val) = values.get(*idx) {
                                 choose_cb(val.clone());
                             }
@@ -970,8 +975,7 @@ impl RenderOnce for Md3TextFieldElement {
                 }
                 kind => {
                     let editor = cx.new(|cx| {
-                        let s =
-                            InputState::new(window, cx).masked(kind == InputKind::Secure);
+                        let s = InputState::new(window, cx).masked(kind == InputKind::Secure);
                         if uses_material_field {
                             s
                         } else {
@@ -1229,11 +1233,11 @@ pub(crate) fn text_input(
     submit: Option<Act>,
 ) -> El {
     let enabled = c.enabled();
-    let value = crate::value::as_text(&c.read(field));
+    let value = bern_gpui::value::as_text(&c.read(field));
     let change: Rc<dyn Fn(String)> = {
         let c = c.clone();
         Rc::new(move |text| {
-            if crate::value::as_text(&c.read(field)) != text {
+            if bern_gpui::value::as_text(&c.read(field)) != text {
                 c.write(field, Value::Text(text));
             }
         })
@@ -1252,7 +1256,7 @@ pub(crate) fn text_input(
         controls::apply_clear_key(c, id, field, key);
     }
     let focus_key = c.key(id);
-    let focus: crate::ctx::Press = Rc::new(move |_| controls::request_focus(&focus_key));
+    let focus: bern_gpui::host_kit::Press = Rc::new(move |_| controls::request_focus(&focus_key));
     c.list(Control {
         target: c.target(id),
         window: c.win().id.clone(),
@@ -1294,7 +1298,7 @@ pub(crate) fn text_input(
 
 pub(crate) fn text_input_controlled(c: &Ctx, id: &str, props: InputProps, model: Model) -> El {
     let enabled = c.enabled();
-    let value = crate::value::as_text(&model.value(c));
+    let value = bern_gpui::value::as_text(&model.value(c));
     let change: Rc<dyn Fn(String)> = {
         let c = c.clone();
         let model = model.clone();
@@ -1303,7 +1307,7 @@ pub(crate) fn text_input_controlled(c: &Ctx, id: &str, props: InputProps, model:
         })
     };
     let focus_key = c.key(id);
-    let focus: crate::ctx::Press = Rc::new(move |_| controls::request_focus(&focus_key));
+    let focus: bern_gpui::host_kit::Press = Rc::new(move |_| controls::request_focus(&focus_key));
     c.list(Control {
         target: c.target(id),
         window: c.win().id.clone(),
@@ -1366,7 +1370,7 @@ pub(crate) fn drop_area(
         && enabled
         && let Some(deliver) = set_file.as_ref()
     {
-        crate::host::register_opener(&c.win().id, files, Rc::clone(deliver));
+        bern_gpui::host_kit::host::register_opener(&c.win().id, files, Rc::clone(deliver));
     }
     c.list(Control {
         target: c.target(id),
@@ -1382,7 +1386,7 @@ pub(crate) fn drop_area(
         },
     });
 
-    let active = over.is_some_and(|over_field| crate::value::truthy(&c.read(over_field)));
+    let active = over.is_some_and(|over_field| bern_gpui::value::truthy(&c.read(over_field)));
     let ctx = c.clone();
     let moved = c.clone();
     let over_fill = mat_color(ColorRole::PRIMARY_CONTAINER).opacity(0.18);
@@ -1401,7 +1405,7 @@ pub(crate) fn drop_area(
         .when_some(over, |element, over_field| {
             element.on_drag_move::<ExternalPaths>(move |event, _, _| {
                 let inside = event.bounds.contains(&event.event.position);
-                if crate::value::truthy(&moved.read(over_field)) != inside {
+                if bern_gpui::value::truthy(&moved.read(over_field)) != inside {
                     moved.write(over_field, Value::Bool(inside));
                 }
             })

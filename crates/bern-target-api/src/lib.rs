@@ -337,6 +337,93 @@ pub mod feature {
     /// Co-located platform-native UI views (`NativeView`) with declared Bern
     /// control entries and optional `Fallback`.
     pub const NATIVE_VIEW: &str = "native_view";
+
+    /// Every feature constant declared in [`feature`], used by conformance
+    /// audits as the canonical feature set.
+    pub const ALL: &[&str] = &[
+        BUTTON_CONTENT,
+        POINTER_EVENTS,
+        WHEEL,
+        HOVER,
+        SLIDER_HOVER,
+        PLAYER_STATE,
+        REVEAL,
+        TOOLBAR_SEARCH,
+        SEARCH_RESULTS,
+        SESSION_ACTIONS,
+        TOGGLE_BUTTON,
+        DIALOG_WINDOWS,
+        BOUND_LENGTHS,
+        SCROLL_ANCHOR,
+        SCROLL_BROWSING,
+        BOUND_BLUR,
+        WEB_CONTENT_MODE,
+        TEXT_BOLD,
+        APPEARANCE,
+        SHORTCUTS,
+        BOUND_SHORTCUTS,
+        SHORTCUT_INPUT,
+        MENU_BAR,
+        STATUS_ITEM,
+        RUNTIME_THEME,
+        RUNTIME_PALETTE,
+        RUNTIME_IMAGES,
+        PICTURE_FILLS,
+        COVER_IMAGES,
+        FILE_PICK,
+        TABLE,
+        CONTROLLED_TEXT,
+        WATCH,
+        LOGIN_SWITCH,
+        PASTE,
+        SCROLL_SNAP,
+        RAILS,
+        POPOVER_BUTTON,
+        TEXT_WEIGHTS,
+        TEXT_LINES,
+        IMAGE_CORNERS,
+        SIDEBAR_WIDTH,
+        CONTROLLED_VALUES,
+        SEARCH_PALETTE,
+        IMAGE_TEMPLATE,
+        ADAPTIVE_IMAGES,
+        SCALED_SCENE,
+        ACCORDION_LAYOUT,
+        CAPSULE_CONTROLS,
+        MODAL_FLOW_TIMER,
+        PAGE_BADGES,
+        IDLE_CONTROL,
+        QUIET_SHORTCUTS,
+        APP_ICONS,
+        POPUP_PLACEMENT,
+        SWITCH_KNOB,
+        BOLD_MENUS,
+        TOOLTIP_KEYS,
+        VERTICAL_SLIDERS,
+        HOLD_SHORTCUTS,
+        NATIVE_LISTS,
+        FILL_BUTTONS,
+        GRID_CELLS,
+        PAGE_SEARCH,
+        FORM_LAYOUT,
+        MODAL_COVER,
+        WINDOW_LANDSCAPE,
+        WINDOW_SHORT,
+        TAB_ACCESSORY,
+        EDGE_GROW,
+        DELAYED_APPEAR,
+        TOOLBAR_LEADING,
+        AXIS_PADDING,
+        ICON_MENUS,
+        ICON_LABELS,
+        ICON_TABS,
+        ROW_BASELINE,
+        SIDEBAR_HEADER,
+        UNTITLED_DETAIL,
+        SIZE_CLASSES,
+        TEXT_FORMATS,
+        NATIVE_VIEW,
+    ];
 }
 
 /// Whether the application writes numbers, dates or durations in its
@@ -677,6 +764,158 @@ pub struct BuildContext {
     pub release: bool,
 }
 
+/// Where Cargo fetches a third-party or built-in GPUI UI kit crate from.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KitSource {
+    /// A kit shipped with Bern itself (`"default"` or `"md3e"`).
+    Builtin { id: String },
+    /// A registry dependency (`version = "..."`).
+    Registry { version: String },
+    /// A local crate (`path = "..."`), resolved relative to `Bern.toml`.
+    Path { path: PathBuf },
+    /// A Git dependency (`git = "..."`, with optional `branch`, `tag`, or `rev`).
+    Git {
+        git: String,
+        branch: Option<String>,
+        tag: Option<String>,
+        rev: Option<String>,
+    },
+}
+
+/// A GPUI UI kit declared under `[kits.<name>]` in `Bern.toml` and referenced
+/// by `[targets.<name>].kit`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KitConfig {
+    /// Kit identifier from `[kits.<name>]`, or `"default"` / `"md3e"` for built-ins.
+    pub name: String,
+    /// Cargo package name of the kit crate (defaults to `name` when omitted).
+    pub package: String,
+    /// Rust path to the type implementing `bern_gpui::kit::GpuiKit` (for example
+    /// `bern_gpui_md3e::Md3eKit`).
+    pub entry: String,
+    /// Optional Cargo feature names enabled on the kit dependency.
+    #[serde(default)]
+    pub features: Vec<String>,
+    /// Optional `default-features` flag for the kit dependency.
+    #[serde(default)]
+    pub default_features: Option<bool>,
+    /// Where Cargo fetches the kit crate from.
+    pub source: KitSource,
+}
+
+impl KitConfig {
+    /// Built-in default GPUI visual specification (`bern_gpui::kit::DefaultKit`).
+    pub fn builtin_default() -> Self {
+        Self {
+            name: "default".into(),
+            package: "bern-gpui".into(),
+            entry: "bern_gpui::kit::DefaultKit".into(),
+            features: Vec::new(),
+            default_features: None,
+            source: KitSource::Builtin {
+                id: "default".into(),
+            },
+        }
+    }
+
+    /// Built-in Material 3 Expressive GPUI kit (`bern_gpui_md3e::Md3eKit`).
+    pub fn builtin_md3e() -> Self {
+        Self {
+            name: "md3e".into(),
+            package: "bern-gpui-md3e".into(),
+            entry: "bern_gpui_md3e::Md3eKit".into(),
+            features: Vec::new(),
+            default_features: None,
+            source: KitSource::Builtin { id: "md3e".into() },
+        }
+    }
+
+    /// Whether this kit is the built-in default visual specification.
+    pub fn is_builtin_default(&self) -> bool {
+        matches!(&self.source, KitSource::Builtin { id } if id == "default")
+    }
+
+    /// Whether this kit is the built-in Material 3 Expressive kit.
+    pub fn is_builtin_md3e(&self) -> bool {
+        matches!(&self.source, KitSource::Builtin { id } if id == "md3e")
+    }
+
+    /// Safe slug for isolating the generated glue target directory
+    /// (`target/bern-glue-gpui-<slug>`).
+    pub fn cache_slug(&self) -> String {
+        let mut slug = String::with_capacity(self.name.len());
+        for ch in self.name.chars() {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                slug.push(ch.to_ascii_lowercase());
+            } else {
+                slug.push('-');
+            }
+        }
+        let trimmed = slug.trim_matches('-');
+        if trimmed.is_empty() {
+            "kit".into()
+        } else {
+            trimmed.into()
+        }
+    }
+
+    /// Render the Cargo dependency entry (`<package> = { ... }`) for generated
+    /// glue manifests. Returns `None` for the built-in default kit (which lives
+    /// inside `bern-gpui` itself).
+    pub fn cargo_dependency_line(&self, framework: &Framework) -> Option<String> {
+        if self.is_builtin_default() {
+            return None;
+        }
+        let mut fields = Vec::new();
+        match &self.source {
+            KitSource::Builtin { id } if id == "md3e" => {
+                let inner = framework.dependency(&self.package);
+                let trimmed = inner
+                    .trim()
+                    .trim_start_matches('{')
+                    .trim_end_matches('}')
+                    .trim();
+                if !trimmed.is_empty() {
+                    fields.push(trimmed.to_string());
+                }
+            }
+            KitSource::Builtin { .. } => return None,
+            KitSource::Registry { version } => {
+                fields.push(format!("version = {}", toml_string(version)));
+            }
+            KitSource::Path { path } => {
+                fields.push(format!("path = {}", toml_string(&path.to_string_lossy())));
+            }
+            KitSource::Git {
+                git,
+                branch,
+                tag,
+                rev,
+            } => {
+                fields.push(format!("git = {}", toml_string(git)));
+                if let Some(branch) = branch {
+                    fields.push(format!("branch = {}", toml_string(branch)));
+                }
+                if let Some(tag) = tag {
+                    fields.push(format!("tag = {}", toml_string(tag)));
+                }
+                if let Some(rev) = rev {
+                    fields.push(format!("rev = {}", toml_string(rev)));
+                }
+            }
+        }
+        if let Some(default_features) = self.default_features {
+            fields.push(format!("default-features = {default_features}"));
+        }
+        if !self.features.is_empty() {
+            let list: Vec<String> = self.features.iter().map(|f| toml_string(f)).collect();
+            fields.push(format!("features = [{}]", list.join(", ")));
+        }
+        Some(format!("{} = {{ {} }}", self.package, fields.join(", ")))
+    }
+}
+
 /// Optional generation settings are passed alongside the stable, literal-constructible
 /// [`TargetConfig`] and [`BuildContext`]. A request belongs to one target build.
 #[derive(Clone, Copy, Debug)]
@@ -688,6 +927,8 @@ pub struct BuildRequest<'a> {
     pub progressive_tooltips: bool,
     /// Prefer GTK's OpenGL renderer (`GSK_RENDERER=gl`) before GTK initializes on Linux.
     pub prefer_gl_renderer: bool,
+    /// Optional GPUI UI kit selected via `[targets.<name>].kit` and `[kits.<name>]`.
+    pub kit: Option<&'a KitConfig>,
 }
 
 impl BuildContext {
@@ -700,6 +941,7 @@ impl BuildContext {
             agent,
             progressive_tooltips: false,
             prefer_gl_renderer: false,
+            kit: None,
         }
     }
 }
@@ -794,6 +1036,18 @@ pub trait Target: Send + Sync {
     /// Steps that turn generated files into the final product.
     fn plan(&self, app: &Application, context: &BuildContext)
     -> Result<BuildPlan, Vec<Diagnostic>>;
+
+    /// Steps that turn a release build, which `plan` has made, into the
+    /// packages people install, in [`dist_dir`], carrying the same options
+    /// used for code generation and planning.
+    fn package_with(
+        &self,
+        app: &Application,
+        request: &BuildRequest<'_>,
+        signing: &Signing,
+    ) -> Result<BuildPlan, Vec<Diagnostic>> {
+        self.package(app, request, signing)
+    }
 
     /// Steps that turn a release build, which `plan` has made, into the
     /// packages people install, in [`dist_dir`].
@@ -949,6 +1203,11 @@ impl Registry {
             .iter()
             .map(|target| target.descriptor())
             .collect()
+    }
+
+    /// Iterate over every registered target backend in registration order.
+    pub fn targets(&self) -> impl Iterator<Item = &dyn Target> {
+        self.targets.iter().map(AsRef::as_ref)
     }
 
     /// Resolve the target for a configuration. A missing default backend is
@@ -1570,6 +1829,76 @@ mod tests {
                 .any(|d| d.message.contains("cursor_hidden")),
             "unexpected cursor_hidden warning: {supported:?}"
         );
+    }
+
+    #[test]
+    fn feature_all_has_unique_entries_and_covers_core_constants() {
+        let unique: std::collections::BTreeSet<&str> = feature::ALL.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            feature::ALL.len(),
+            "feature::ALL must not contain duplicate entries"
+        );
+        assert!(feature::ALL.len() >= 80);
+        assert!(unique.contains(feature::BUTTON_CONTENT));
+        assert!(unique.contains(feature::DIALOG_WINDOWS));
+    }
+
+    #[test]
+    fn kit_config_slug_and_cargo_dependency_lines() {
+        let framework = Framework::Path(PathBuf::from("/workspace/bern"));
+
+        let default_kit = KitConfig::builtin_default();
+        assert!(default_kit.is_builtin_default());
+        assert!(!default_kit.is_builtin_md3e());
+        assert_eq!(default_kit.cache_slug(), "default");
+        assert_eq!(default_kit.cargo_dependency_line(&framework), None);
+
+        let md3e = KitConfig::builtin_md3e();
+        assert!(md3e.is_builtin_md3e());
+        assert_eq!(md3e.cache_slug(), "md3e");
+        let md3e_line = md3e
+            .cargo_dependency_line(&framework)
+            .expect("md3e dependency line");
+        assert!(md3e_line.starts_with("bern-gpui-md3e = {"));
+        assert!(md3e_line.contains("/workspace/bern/bern-gpui-md3e"));
+
+        let registry_kit = KitConfig {
+            name: "Retro.98!".into(),
+            package: "bern-kit-retro98".into(),
+            entry: "bern_kit_retro98::RetroKit".into(),
+            features: vec!["bevel".into(), "crt".into()],
+            default_features: Some(false),
+            source: KitSource::Registry {
+                version: "0.2.0".into(),
+            },
+        };
+        assert_eq!(registry_kit.cache_slug(), "retro-98");
+        let reg_line = registry_kit
+            .cargo_dependency_line(&framework)
+            .expect("registry dependency line");
+        assert!(reg_line.contains("version = \"0.2.0\""));
+        assert!(reg_line.contains("default-features = false"));
+        assert!(reg_line.contains("features = [\"bevel\", \"crt\"]"));
+
+        let git_kit = KitConfig {
+            name: "aurora".into(),
+            package: "bern-kit-aurora".into(),
+            entry: "bern_kit_aurora::AuroraKit".into(),
+            features: Vec::new(),
+            default_features: None,
+            source: KitSource::Git {
+                git: "https://example.com/aurora.git".into(),
+                branch: Some("main".into()),
+                tag: None,
+                rev: None,
+            },
+        };
+        let git_line = git_kit
+            .cargo_dependency_line(&framework)
+            .expect("git dependency line");
+        assert!(git_line.contains("git = \"https://example.com/aurora.git\""));
+        assert!(git_line.contains("branch = \"main\""));
     }
 }
 

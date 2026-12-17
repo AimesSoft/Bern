@@ -122,7 +122,7 @@ impl Drop for TapMount {
 }
 
 #[derive(IntoElement)]
-pub(crate) struct ButtonGesture {
+pub struct ButtonGesture {
     pub key: ElementId,
     pub element: Stateful<Div>,
     pub press: Press,

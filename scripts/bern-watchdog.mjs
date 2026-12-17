@@ -60,7 +60,7 @@ const BACKEND_DEFS = [
   { id: 'winui3', label: 'WinUI 3 (Windows)', prefixes: ['crates/bern-backend-winui3/'] },
   { id: 'gtk', label: 'GTK 4 / Libadwaita (Linux)', prefixes: ['crates/bern-backend-gtk/', 'crates/bern-gtk/'] },
   { id: 'qt', label: 'Qt 6 Quick / QML (Linux)', prefixes: ['crates/bern-backend-qt/'] },
-  { id: 'gpui', label: 'GPUI (Desktop)', prefixes: ['crates/bern-backend-gpui/', 'crates/bern-gpui/'] },
+  { id: 'gpui', label: 'GPUI (Desktop)', prefixes: ['crates/bern-backend-gpui/', 'crates/bern-gpui/', 'crates/bern-gpui-md3e/'] },
   { id: 'compose', label: 'Jetpack Compose (Android/Wear)', prefixes: ['crates/bern-backend-compose/'] },
   { id: 'web', label: 'Web', prefixes: ['crates/bern-backend-web/'] },
 ];

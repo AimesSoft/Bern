@@ -52,6 +52,8 @@
 
 - [导出为独立纯原生项目](Topics/Eject.md) — `bern eject` 可随时导出标准 `.xcodeproj`、Gradle、Visual Studio `.sln`/`.vcxproj`、Qt 6 CMake、独立 Cargo 与零打包器 ES 模块工程（支持 `--engine source` 与 `--engine prebuilt`）。
 - [原生视图](Topics/Native-Views.md) — 与 Rust 源码同仓的跨平台原生视图（`NativeView`），含类型化 props、`tr!` 校验、CLI 入口与 `Fallback`。
+- [GPUI UI 套件](Topics/GPUI-Kits.md) — 可插拔第三方 Rust GPUI 视觉套件（`[kits.<name>]`、15 域 `GpuiKit` 契约、显式委托回退与独立 `bern-gpui-md3e`）。
+- [后端与 GPUI 套件全量审计](Topics/Backend-Audit.md) — L0–L3 全量合规看门狗（`bern audit` 与 `bern_audit::assert_kit_conformance`）。
 - [JavaScript 与 `bern.cli`](Topics/JavaScript.md) — 按目标开启的进程内 JavaScript（`bern::script`）、`bern.cli(...)` 与宿主 `CliPolicy` 策略。
 - [动画 SVG](Topics/Animated-SVG.md) — 编译期 `BSVG` 字节码与全平台纯 Rust 动画渲染。
 - [按模块构建](Topics/Module-Builds.md) — 使用 `bern new --module` 与 `--exclude-module` 拆分独立功能模块。

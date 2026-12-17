@@ -3,13 +3,12 @@
 //! an SVG as a mask in the color it is given, as a template image.
 
 use crate::units::px;
-#[cfg(not(feature = "md3e"))]
 use gpui::svg;
 use gpui::{AssetSource, IntoElement, ParentElement, Rgba, SharedString, Styled, div};
 use std::borrow::Cow;
 
 /// The application's icons as GPUI assets, at `icons/<name>.svg`.
-pub(crate) struct Assets(pub(crate) &'static [(&'static str, &'static str)]);
+pub struct Assets(pub &'static [(&'static str, &'static str)]);
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
@@ -34,24 +33,21 @@ impl AssetSource for Assets {
 }
 
 /// The icon `name`, `size` points square, in `color`.
-pub(crate) fn icon(name: &str, size: f32, color: Rgba) -> gpui::AnyElement {
-    #[cfg(feature = "md3e")]
-    {
-        crate::md3e::icons::render_icon(name, size, color)
+pub fn icon(name: &str, size: f32, color: Rgba) -> gpui::AnyElement {
+    crate::kit::active().render_icon(name, size, color)
+}
+
+pub(crate) fn default_render_icon(name: &str, size: f32, color: Rgba) -> gpui::AnyElement {
+    let blur = crate::filters::building_blur();
+    if blur > 0.05 {
+        return crate::filters::blurred_icon(name, size, color, blur);
     }
-    #[cfg(not(feature = "md3e"))]
-    {
-        let blur = crate::filters::building_blur();
-        if blur > 0.05 {
-            return crate::filters::blurred_icon(name, size, color, blur);
-        }
-        svg()
-            .path(SharedString::from(format!("icons/{name}.svg")))
-            .size(px(size))
-            .flex_none()
-            .text_color(color)
-            .into_any_element()
-    }
+    svg()
+        .path(SharedString::from(format!("icons/{name}.svg")))
+        .size(px(size))
+        .flex_none()
+        .text_color(color)
+        .into_any_element()
 }
 
 /// Two copies of the same mask, the accent clipped from the top down.

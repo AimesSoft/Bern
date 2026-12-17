@@ -7,9 +7,7 @@
 use bern_surface::{Rgba8, SurfacePalette};
 use bern_theme::{ContrastPolicy, Mode, Srgb};
 use gpui::Rgba;
-#[cfg(feature = "md3e")]
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -20,16 +18,15 @@ type Pair = ((u8, u8, u8), (u8, u8, u8));
 /// slider pill tokens.
 pub struct Theme {
     palette: SurfacePalette,
-    pub(crate) dark: bool,
-    #[cfg(feature = "md3e")]
-    pub(crate) seed: Option<(u8, u8, u8)>,
+    pub dark: bool,
+    pub seed: Option<(u8, u8, u8)>,
 }
 
-pub(crate) fn rgba(color: Srgb, alpha: u8) -> Rgba {
+pub fn rgba(color: Srgb, alpha: u8) -> Rgba {
     rgba8(Rgba8::from_srgb(color, alpha))
 }
 
-pub(crate) fn rgba8(color: Rgba8) -> Rgba {
+pub fn rgba8(color: Rgba8) -> Rgba {
     let [r, g, b, a] = color.to_f32_array();
     Rgba { r, g, b, a }
 }
@@ -39,7 +36,6 @@ thread_local! {
     /// JSON `{ "<role>": { "light": "#RRGGBB", "dark": "#RRGGBB" } }`.
     static PALETTE_RAW: RefCell<String> = const { RefCell::new(String::new()) };
     static PALETTE_MAP: RefCell<BTreeMap<String, Pair>> = const { RefCell::new(BTreeMap::new()) };
-    #[cfg(feature = "md3e")]
     static PALETTE_REVISION: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -53,7 +49,7 @@ fn parse_hex(value: &str) -> Option<(u8, u8, u8)> {
 }
 
 /// Update runtime palette overrides from `WindowSet(palette:)`.
-pub(crate) fn set_palette(raw: &str) {
+pub fn set_palette(raw: &str) {
     let unchanged = PALETTE_RAW.with(|current| *current.borrow() == raw);
     if unchanged {
         return;
@@ -77,17 +73,14 @@ pub(crate) fn set_palette(raw: &str) {
         }
     }
     PALETTE_MAP.with(|slot| *slot.borrow_mut() = map);
-    #[cfg(feature = "md3e")]
     PALETTE_REVISION.with(|rev| rev.set(rev.get().wrapping_add(1)));
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn palette_revision() -> u64 {
+pub fn palette_revision() -> u64 {
     PALETTE_REVISION.with(|rev| rev.get())
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn for_each_palette_override(mut f: impl FnMut(&str, Pair)) {
+pub fn for_each_palette_override(mut f: impl FnMut(&str, Pair)) {
     PALETTE_MAP.with(|slot| {
         for (role, pair) in slot.borrow().iter() {
             f(role.as_str(), *pair);
@@ -124,12 +117,8 @@ impl Theme {
             let (r, g, b) = if self.dark { dark } else { light };
             return rgba(Srgb::new(r, g, b), 0xff);
         }
-        #[cfg(feature = "md3e")]
-        {
-            let scheme = crate::md3e::theme::scheme_for(self.dark, self.seed);
-            if let Some(color) = crate::md3e::theme::bern_role_color(&scheme, role) {
-                return color;
-            }
+        if let Some(color) = crate::kit::active().resolve_role_color(self, role) {
+            return color;
         }
         rgba8(self.palette.role(role))
     }
@@ -161,7 +150,7 @@ thread_local! {
 }
 
 /// The theme of a mode for a seed; none means Bern's own.
-pub(crate) fn of(dark: bool, seed: Option<(u8, u8, u8)>) -> Rc<Theme> {
+pub fn of(dark: bool, seed: Option<(u8, u8, u8)>) -> Rc<Theme> {
     THEMES.with(|themes| {
         Rc::clone(themes.borrow_mut().entry((dark, seed)).or_insert_with(|| {
             let mode = if dark { Mode::Dark } else { Mode::Light };
@@ -169,7 +158,6 @@ pub(crate) fn of(dark: bool, seed: Option<(u8, u8, u8)>) -> Rc<Theme> {
             Rc::new(Theme {
                 palette: SurfacePalette::generate(srgb_seed, mode, ContrastPolicy::Standard),
                 dark,
-                #[cfg(feature = "md3e")]
                 seed,
             })
         }))

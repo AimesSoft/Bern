@@ -4,25 +4,36 @@
 //! safe insets, Windows `WindowControlArea` hit-testing, close-button danger hover,
 //! and fullscreen restoration contracts.
 
+use bern_gpui::Ctx;
+use bern_gpui::host_kit::chrome::Frame;
 #[cfg(not(target_os = "macos"))]
-use crate::Ctx;
+use bern_gpui::host_kit::chrome::drag;
 #[cfg(not(target_os = "macos"))]
-use crate::chrome::{Frame, drag};
-#[cfg(not(target_os = "macos"))]
-use crate::units::px;
+use bern_gpui::host_kit::px;
 #[cfg(not(target_os = "macos"))]
 use gpui::prelude::FluentBuilder;
+use gpui::{AnyElement, Div, IntoElement, Window, WindowButtonLayout};
 #[cfg(not(target_os = "macos"))]
-use gpui::{
-    AnyElement, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, WindowButtonLayout, div,
-};
+use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div};
 #[cfg(not(target_os = "macos"))]
 use gpui_kit_material::color::ColorRole;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit_material::theme::color as mat_color;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit_material::tokens::state;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn platform_bar_md3e(
+    _c: &Ctx,
+    _frame: Frame,
+    bar: Div,
+    _title: &str,
+    _hidden: bool,
+    _layout: Option<WindowButtonLayout>,
+    _window: &Window,
+) -> AnyElement {
+    bar.into_any_element()
+}
 
 /// Material 3 Expressive Windows caption bar preserving `WindowControlArea::{Drag,Min,Max,Close}`.
 #[cfg(target_os = "windows")]
@@ -49,7 +60,7 @@ pub(crate) fn platform_bar_md3e(
     let pressed = on_surface.opacity(state::PRESS);
     let danger_bg = mat_color(ColorRole::ERROR);
     let danger_fg = mat_color(ColorRole::ON_ERROR);
-    let font = crate::chrome::caption_font_pub(window);
+    let font = bern_gpui::host_kit::chrome::caption_font(window);
 
     let button = |id: &'static str, symbol: char, area: WindowControlArea| {
         div()
@@ -177,7 +188,7 @@ pub(crate) fn platform_bar_md3e(
                                 el.hover(move |s| s.bg(hover))
                                     .active(move |s| s.bg(pressed))
                             })
-                            .child(crate::md3e::icons::render_icon_grouped(
+                            .child(crate::icons::render_icon_grouped(
                                 icon_name,
                                 12.0,
                                 glyph,

@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports, unreachable_code))]
 //! Forms: a scrolling page of grouped sections, each a card of rows with
 //! an optional title above and footer below; a plain section sets its rows
 //! on the page itself. Lowered through `bern-surface::controls::{form, section}`.
@@ -33,9 +32,15 @@ pub struct FormProps {
 /// `Form`: sections down a page that scrolls, under the page's title. In a
 /// `Modal` there is no page, and the title is not shown, as on the web.
 pub fn form(c: &Ctx, props: FormProps, title: Option<String>, children: Vec<El>) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::form::form_md3e(c, props, title, children);
+    crate::kit::active().form(c, props, title, children)
+}
 
+pub(crate) fn default_form(
+    c: &Ctx,
+    props: FormProps,
+    title: Option<String>,
+    children: Vec<El>,
+) -> El {
     let title = title.filter(|_| !c.in_modal_content());
     let ir = ir_form(FormSpec {
         title: title.clone(),
@@ -80,9 +85,16 @@ pub fn section(
     props: SectionProps,
     rows: Vec<El>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::form::section_md3e(c, title, footer, props, rows);
+    crate::kit::active().section(c, title, footer, props, rows)
+}
 
+pub(crate) fn default_section(
+    c: &Ctx,
+    title: Option<String>,
+    footer: Option<String>,
+    props: SectionProps,
+    rows: Vec<El>,
+) -> El {
     let form = c.form();
     // In a sidebar a section is a titled group of its items.
     let props = if c.sidebar().is_some() {
