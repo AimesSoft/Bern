@@ -1556,28 +1556,36 @@ void Picker(Parent const& p, Ctx const& c, PickerProps props) {
 
     std::string_view style = props.style ? props.style : "dropdown";
     if (style == "segmented" || style == "chips") {
-        auto* host = new BernBoxItem(style == "chips" ? BoxMode::Flow : BoxMode::Row);
-        host->gap = style == "chips" ? 6.0 : 2.0;
-        host->fillWidth = true;
-        col->fillWidth = true;
+        bool isChips = (style == "chips");
+        auto* host = new BernBoxItem(isChips ? BoxMode::Flow : BoxMode::Row);
+        host->gap = isChips ? 6.0 : 2.0;
+        if (isChips) {
+            host->fillWidth = true;
+            col->fillWidth = true;
+        } else {
+            // Segmented pickers size to their options' natural width (matching
+            // GTK `linked` boxes and WinUI 3 segment groups) so placing one in
+            // a horizontal toolbar row does not stretch it across the whole bar.
+            col->setProperty("bernOwnWidth", true);
+        }
         for (auto const& opt : props.options) {
             QQuickItem* btn = CreateQmlItem("qrc:/Bern/BernButton.qml",
                 "import QtQuick; import QtQuick.Controls; Button { }");
             if (!btn) continue;
-            if (style == "chips") {
+            if (isChips) {
                 btn->setProperty("capsule", true);
             } else {
-                btn->setProperty("bernFillW", true);
                 btn->setProperty("cornerRadius", 5.0);
-                btn->setProperty("leftPadding", 4.0);
-                btn->setProperty("rightPadding", 4.0);
+                btn->setProperty("leftPadding", 10.0);
+                btn->setProperty("rightPadding", 10.0);
             }
             QPointer<QQuickItem> weakBtn(btn);
-            Reactive::Run([weakBtn, c, opt, readTag, isSeg = (style == "segmented")] {
+            Reactive::Run([weakBtn, c, opt, readTag, shape = props.shape, isSeg = !isChips] {
                 if (!weakBtn) return;
                 if (opt.label) weakBtn->setProperty("text", opt.label(c));
                 bool isSel = readTag() == opt.value;
                 weakBtn->setProperty("prominence", isSel ? QStringLiteral("primary") : (isSeg ? QStringLiteral("quiet") : QStringLiteral("standard")));
+                ApplyControlShape(weakBtn, shape, c);
             });
             ConnectQml(btn, SIGNAL(clicked()), btn, [selectVariant, v = opt.value] { selectVariant(v); });
             Parent::Of(host).Add(btn);
