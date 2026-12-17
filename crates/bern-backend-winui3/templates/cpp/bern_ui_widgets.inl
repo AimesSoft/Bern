@@ -5621,11 +5621,19 @@ inline bool UnderBars(xaml::UIElement element, int depth = 0) {
     return false;
 }
 
-/// Locate direct children of `grid` that currently host a visible window-level
-/// `under_bars` or covering layer by walking upward from `win.underBarLayers`
-/// instead of traversing deep descendant trees on every chrome transition.
+/// Locate direct children of `grid` that either carry the `bern.underBars`
+/// resource marker directly (such as a covering layer's overlay `Header` bar)
+/// or currently host a visible window-level `under_bars` / covering layer by
+/// walking upward from `win.underBarLayers` instead of traversing deep
+/// descendant trees on every chrome transition.
 inline std::vector<xaml::UIElement> CollectUnderBarChildren(controls::Grid const& grid, Win const& win) {
     std::vector<xaml::UIElement> result;
+    auto underBarsKey = winrt::box_value(L"bern.underBars");
+    for (auto const& child : grid.Children()) {
+        if (auto fe = child.try_as<xaml::FrameworkElement>(); fe && fe.Resources().HasKey(underBarsKey)) {
+            result.push_back(child);
+        }
+    }
     if (win.underBarLayers.empty()) return result;
     xaml::DependencyObject gridObj = grid;
     for (auto const& [_, weakLayer] : win.underBarLayers) {
