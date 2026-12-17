@@ -2214,13 +2214,25 @@ void WindowDragArea(Parent const& p, Ctx const& c, Build children) {
         if (ev->type() == QEvent::MouseButtonPress) {
             auto* me = static_cast<QMouseEvent*>(ev);
             if (me->button() == Qt::LeftButton) {
-                win->window->startSystemMove();
+                me->accept();
+                if (!(win->window->windowStates() & Qt::WindowFullScreen)) {
+                    win->window->startSystemMove();
+                }
                 return true;
             }
         } else if (ev->type() == QEvent::MouseButtonDblClick) {
             auto* me = static_cast<QMouseEvent*>(ev);
             if (me->button() == Qt::LeftButton) {
-                if (win->window->windowState() & Qt::WindowMaximized) {
+                auto const& def = win->Def();
+                // Utility palettes, modal dialogs, fixed-size windows, and fullscreen
+                // windows must not toggle maximize when double-clicking their drag handle.
+                if (def.utility || def.dialog || def.resizable != 0 ||
+                    (win->window->windowStates() & Qt::WindowFullScreen)) {
+                    me->accept();
+                    return true;
+                }
+                me->accept();
+                if (win->window->windowStates() & Qt::WindowMaximized) {
                     win->window->showNormal();
                 } else {
                     win->window->showMaximized();

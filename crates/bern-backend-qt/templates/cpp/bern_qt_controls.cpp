@@ -2848,39 +2848,197 @@ void Pinch(Parent const& p, Ctx const& c, GestureProps props, Build children) {
 void Swipe(Parent const& p, Ctx const& c, GestureProps props, Build children) {
     auto* wrap = new BernBoxItem(BoxMode::Layers);
     wrap->setAcceptedMouseButtons(Qt::LeftButton);
-    auto startPos = std::make_shared<QPointF>();
-    auto dragging = std::make_shared<bool>(false);
-    auto startVal = std::make_shared<double>(0.0);
-    bool vert = props.axis && std::string_view(props.axis) == "vertical";
+
+    double low = props.min;
+    double high = props.max;
+    bool vert = !props.axis || std::string_view(props.axis) == "vertical";
+    double reach = std::max(1.0, props.distance.value_or(300.0));
+    bool track = props.track;
+
+    struct SwipeState {
+        bool down = false;
+        bool moving = false;
+        bool denied = false;
+        QPointF startPos;
+        double startVal = 0.0;
+        double lastVal = 0.0;
+    };
+    auto state = std::make_shared<SwipeState>();
+    auto live = std::make_shared<bool>(true);
+    QPointer<BernBoxItem> weakWrap(wrap);
+
+    auto setActive = [c, field = props.active](bool on) {
+        if (field) c.Write(*field, Value::Bool(on));
+    };
+    auto setVal = [c, field = props.field, low, high](double v) {
+        if (field) c.Write(*field, Value::Float(std::clamp(v, low, high)));
+    };
+    auto trackValue = [vert, low, high](double px, double py, double w, double h) -> double {
+        double span = vert ? h : w;
+        double frac = 0.0;
+        if (span > 0.0) {
+            frac = vert ? (1.0 - py / span) : (px / span);
+            frac = std::clamp(frac, 0.0, 1.0);
+        }
+        return std::clamp(low + frac * (high - low), low, high);
+    };
+
+    auto cancel = [state, setActive] {
+        bool wasActive = state->moving;
+        state->down = false;
+        state->moving = false;
+        state->denied = false;
+        if (wasActive) setActive(false);
+    };
+
+    // Keep `active = false` cleanly initialized and reset if disposed mid-drag.
+    setActive(false);
+    Reactive::OnCleanup([live, cancel] {
+        *live = false;
+        cancel();
+    });
+
+    auto finish = [c, props, state, live, setActive](bool commitMove) {
+        // End recognition before running callbacks so re-entrant ungrab/focus
+        // events cannot fire a duplicate commit; keep `active = false` in the
+        // destructor so synchronous Watches do not overwrite the draft first.
+        state->down = false;
+        state->moving = false;
+        state->denied = false;
+        struct Cleanup {
+            std::function<void(bool)> active;
+            ~Cleanup() noexcept(false) { active(false); }
+        } cleanup{setActive};
+
+        if (commitMove && *live) {
+            if (!props.continuous && props.action) props.action(c);
+            if (*live && props.onCommit) props.onCommit(c);
+        }
+    };
 
     auto* filter = new BernInteractionFilter(wrap);
-    filter->handler = [c, props, startPos, dragging, startVal, vert](QObject*, QEvent* ev) -> bool {
+    filter->handler = [c, props, state, live, weakWrap, vert, reach, track, low, high,
+                          setActive, setVal, trackValue, cancel, finish](QObject*, QEvent* ev) -> bool {
+        if (!*live || !weakWrap) return false;
         if (ev->type() == QEvent::MouseButtonPress) {
             auto* me = static_cast<QMouseEvent*>(ev);
-            if (me->button() == Qt::LeftButton) {
-                *startPos = me->position();
-                *dragging = true;
-                *startVal = props.field ? R::AsDouble(c.Peek(*props.field)) : 0.0;
-                if (props.active) c.Write(*props.active, Value::Bool(true));
+            if (me->button() != Qt::LeftButton) return false;
+            QPointF pos = me->position();
+            if (track) {
+                double v = trackValue(pos.x(), pos.y(), weakWrap->width(), weakWrap->height());
+                state->down = true;
+                state->moving = true;
+                state->denied = false;
+                state->startPos = pos;
+                state->startVal = v;
+                state->lastVal = v;
+                me->accept();
+                setActive(true);
+                if (*live) {
+                    setVal(v);
+                    if (props.continuous && *live && props.action) props.action(c);
+                }
+                return true;
             }
-        } else if (ev->type() == QEvent::MouseMove && *dragging) {
+            state->down = true;
+            state->moving = false;
+            state->denied = false;
+            state->startPos = pos;
+            state->startVal = props.field ? R::AsDouble(c.Peek(*props.field)) : low;
+            state->lastVal = state->startVal;
+            me->accept();
+            return true;
+        }
+        if (ev->type() == QEvent::MouseMove && state->down) {
             auto* me = static_cast<QMouseEvent*>(ev);
-            double delta = vert ? (me->position().y() - startPos->y()) : (me->position().x() - startPos->x());
-            double dist = std::max(1.0, props.distance.value_or(160.0));
-            double next = std::clamp(*startVal + (delta / dist) * (props.max - props.min), props.min, props.max);
-            if (props.field) c.Write(*props.field, Value::Float(next));
-            if (props.continuous && props.action) props.action(c);
-        } else if (ev->type() == QEvent::MouseButtonRelease && *dragging) {
-            *dragging = false;
-            if (props.active) c.Write(*props.active, Value::Bool(false));
-            if (props.onCommit) props.onCommit(c);
-            else if (props.action) props.action(c);
+            QPointF pos = me->position();
+            if (track) {
+                double v = trackValue(pos.x(), pos.y(), weakWrap->width(), weakWrap->height());
+                me->accept();
+                if (v != state->lastVal && *live) {
+                    state->lastVal = v;
+                    setVal(v);
+                    if (props.continuous && *live && props.action) props.action(c);
+                }
+                return true;
+            }
+            if (state->denied) return false;
+            double along = vert ? (state->startPos.y() - pos.y()) : (pos.x() - state->startPos.x());
+            double across = vert ? (pos.x() - state->startPos.x()) : (pos.y() - state->startPos.y());
+            constexpr double kThreshold = 4.0;
+            if (!state->moving) {
+                if (std::abs(across) > kThreshold && std::abs(across) > std::abs(along)) {
+                    state->denied = true;
+                    return false;
+                }
+                if (std::abs(along) <= kThreshold || std::abs(along) <= std::abs(across)) {
+                    return true;
+                }
+                state->moving = true;
+                setActive(true);
+            }
+            double v = std::clamp(state->startVal + (along / reach) * (high - low), low, high);
+            me->accept();
+            if (v != state->lastVal && *live) {
+                state->lastVal = v;
+                setVal(v);
+                if (props.continuous && *live && props.action) props.action(c);
+            }
+            return true;
+        }
+        if (ev->type() == QEvent::MouseButtonRelease && state->down) {
+            auto* me = static_cast<QMouseEvent*>(ev);
+            if (me->button() != Qt::LeftButton) return false;
+            QPointF pos = me->position();
+            if (state->moving) {
+                double v = state->lastVal;
+                if (track) {
+                    v = trackValue(pos.x(), pos.y(), weakWrap->width(), weakWrap->height());
+                } else {
+                    double along = vert ? (state->startPos.y() - pos.y()) : (pos.x() - state->startPos.x());
+                    v = std::clamp(state->startVal + (along / reach) * (high - low), low, high);
+                }
+                if (v != state->lastVal && *live) {
+                    state->lastVal = v;
+                    setVal(v);
+                    if (props.continuous && *live && props.action) props.action(c);
+                }
+            }
+            bool moved = state->moving;
+            me->accept();
+            finish(moved);
+            return true;
+        }
+        if (ev->type() == QEvent::UngrabMouse && state->down) {
+            cancel();
+            return false;
         }
         return false;
     };
     wrap->installEventFilter(filter);
     p.Add(wrap);
     if (children) children(Parent::Of(wrap), c);
+
+    if (props.id && *props.id && props.field) {
+        Field field = *props.field;
+        Actions act;
+        act.setNumber = [c, props, low, high, setActive, setVal](double v) {
+            struct Cleanup {
+                std::function<void(bool)> active;
+                ~Cleanup() noexcept(false) { active(false); }
+            } cleanup{setActive};
+            setActive(true);
+            setVal(std::clamp(v, low, high));
+            if (props.action) props.action(c);
+            if (props.onCommit) props.onCommit(c);
+        };
+        act.value = [c, field]() -> std::optional<std::string> {
+            return R::Number(R::AsDouble(c.Peek(field)));
+        };
+        Controls::Register(c, props.id, "swipe",
+            [c, lbl = props.label] { return lbl ? lbl(c) : QString(); },
+            [] { return true; }, std::move(act));
+    }
 }
 
 void ShortcutInput(Parent const& p, Ctx const& c, ShortcutInputProps props) {
@@ -2974,7 +3132,10 @@ void ShortcutInput(Parent const& p, Ctx const& c, ShortcutInputProps props) {
 
 void PointerEvents(Parent const& p, Ctx const& c, PointerEventsProps props, Build children) {
     auto* wrap = new BernBoxItem(BoxMode::Layers);
-    wrap->setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+    Qt::MouseButtons btns = Qt::NoButton;
+    if (props.doubleTap) btns |= Qt::LeftButton;
+    if (!props.menu.empty()) btns |= Qt::RightButton;
+    if (btns != Qt::NoButton) wrap->setAcceptedMouseButtons(btns);
     if (props.hover) wrap->setAcceptHoverEvents(true);
 
     QPointer<QTimer> hoverTimer = nullptr;
@@ -2988,12 +3149,18 @@ void PointerEvents(Parent const& p, Ctx const& c, PointerEventsProps props, Buil
     auto* filter = new BernInteractionFilter(wrap);
     filter->handler = [c, props, hoverTimer](QObject*, QEvent* ev) -> bool {
         if (ev->type() == QEvent::MouseButtonDblClick && props.doubleTap) {
+            auto* me = static_cast<QMouseEvent*>(ev);
             props.doubleTap(c);
-            return !props.own;
+            if (!props.own) {
+                me->accept();
+                return true;
+            }
+            return false;
         }
         if (ev->type() == QEvent::MouseButtonPress && !props.menu.empty()) {
             auto* me = static_cast<QMouseEvent*>(ev);
             if (me->button() == Qt::RightButton) {
+                me->accept();
                 QMenu nativeMenu;
                 PopulateMenu(&nativeMenu, c, props.menu);
                 nativeMenu.exec(QCursor::pos());
@@ -3004,11 +3171,19 @@ void PointerEvents(Parent const& p, Ctx const& c, PointerEventsProps props, Buil
             auto* we = static_cast<QWheelEvent*>(ev);
             if (we->angleDelta().y() > 0 && props.wheelUp) {
                 props.wheelUp(c);
-                return !props.own;
+                if (!props.own) {
+                    we->accept();
+                    return true;
+                }
+                return false;
             }
             if (we->angleDelta().y() < 0 && props.wheelDown) {
                 props.wheelDown(c);
-                return !props.own;
+                if (!props.own) {
+                    we->accept();
+                    return true;
+                }
+                return false;
             }
         }
         if (ev->type() == QEvent::HoverEnter && props.hover) {
