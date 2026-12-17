@@ -424,7 +424,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     (
         "NativeView",
         &[
-            "id", "label", "swiftui", "winui3", "compose", "gtk", "gpui", "web",
+            "id", "label", "swiftui", "winui3", "compose", "gtk", "qt", "gpui", "web",
         ],
     ),
     ("NativeValue", &["name", "value"]),
@@ -6468,6 +6468,12 @@ mod tests {
                 path: "src/native/canvas.gpui.rs".into(),
             },
         );
+        native_el.props.insert(
+            "qt".into(),
+            Prop::NativeFile {
+                path: "src/native/canvas.qt.cpp".into(),
+            },
+        );
         app.components.push(bern_ir::ComponentDef {
             name: "Main".into(),
             module: Vec::new(),
@@ -6486,6 +6492,11 @@ mod tests {
         let gen_single = Generator::new(&app, "macos");
         assert!(gen_single.native_view_fallback_files().is_empty());
         let split_single = gen_single.generate_split(0, "descriptor");
+        assert!(
+            gen_single.diagnostics.borrow().is_empty(),
+            "{:?}",
+            gen_single.diagnostics.borrow()
+        );
         let native_mod_single = &split_single
             .iter()
             .find(|(p, _)| p == "native/mod.rs")
