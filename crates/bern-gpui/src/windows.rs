@@ -160,12 +160,10 @@ fn dark(win: &Rc<Win>, system: WindowAppearance) -> bool {
     match chosen {
         Some(Appearance::Light) => false,
         Some(Appearance::Dark) => true,
-        _ => env_appearance_override().unwrap_or_else(|| {
-            matches!(
-                system,
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            )
-        }),
+        _ => env_appearance_override().unwrap_or(matches!(
+            system,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        )),
     }
 }
 
@@ -1774,23 +1772,24 @@ fn known_control_bounds(window_id: &str, target: &str) -> Option<gpui::Bounds<gp
         .or_else(|| crate::extra::split_bounds(&keyed))
 }
 
-fn build_window_layout_snapshot(
-    window_id: &str,
-    def_id: &str,
+struct WindowLayoutSnapshotInput<'a> {
+    window_id: &'a str,
+    def_id: &'a str,
     dark: bool,
-    viewport_width: f32,
-    viewport_height: f32,
-    content_width: f32,
-    content_height: f32,
+    viewport: (f32, f32),
+    content: (f32, f32),
     title_bar: f32,
     inset: f32,
     frame_seq: u64,
-    controls: &[Control],
-) -> serde_json::Value {
-    let entries: Vec<serde_json::Value> = controls
+    controls: &'a [Control],
+}
+
+fn build_window_layout_snapshot(input: WindowLayoutSnapshotInput<'_>) -> serde_json::Value {
+    let entries: Vec<serde_json::Value> = input
+        .controls
         .iter()
         .map(|ctrl| {
-            let bounds = known_control_bounds(window_id, &ctrl.target).map(bounds_to_json);
+            let bounds = known_control_bounds(input.window_id, &ctrl.target).map(bounds_to_json);
             serde_json::json!({
                 "target": ctrl.target,
                 "window": ctrl.window.as_ref(),
@@ -1804,20 +1803,20 @@ fn build_window_layout_snapshot(
         .collect();
     serde_json::json!({
         "kit_id": crate::kit::active().descriptor().id,
-        "window_id": window_id,
-        "def_id": def_id,
-        "dark": dark,
-        "frame_seq": frame_seq,
+        "window_id": input.window_id,
+        "def_id": input.def_id,
+        "dark": input.dark,
+        "frame_seq": input.frame_seq,
         "viewport": {
-            "width": viewport_width,
-            "height": viewport_height,
+            "width": input.viewport.0,
+            "height": input.viewport.1,
         },
         "content": {
-            "width": content_width,
-            "height": content_height,
+            "width": input.content.0,
+            "height": input.content.1,
         },
-        "title_bar": title_bar,
-        "inset": inset,
+        "title_bar": input.title_bar,
+        "inset": input.inset,
         "control_count": entries.len(),
         "controls": entries,
     })
@@ -1836,19 +1835,17 @@ fn dump_window_layout(
     let listing_ctx = view.ctx(system, Some(Rc::clone(&listed)));
     drop((view.def.content)(&listing_ctx.grown(crate::Grow::ALL)));
     let controls = listed.take();
-    let snapshot = build_window_layout_snapshot(
-        &view.win.id,
-        view.def.id,
+    let snapshot = build_window_layout_snapshot(WindowLayoutSnapshotInput {
+        window_id: &view.win.id,
+        def_id: view.def.id,
         dark,
-        f32::from(viewport.width),
-        f32::from(viewport.height),
-        view.win.width.get(),
-        view.win.height.get(),
+        viewport: (f32::from(viewport.width), f32::from(viewport.height)),
+        content: (view.win.width.get(), view.win.height.get()),
         title_bar,
         inset,
-        view.win.frame_seq.get(),
-        &controls,
-    );
+        frame_seq: view.win.frame_seq.get(),
+        controls: &controls,
+    });
     let payload = LAYOUT_DUMPS.with(|dumps| {
         let mut map = dumps.borrow_mut();
         map.insert(view.win.id.to_string(), snapshot.clone());
@@ -1897,9 +1894,17 @@ mod runtime_probe_tests {
             enabled: true,
             actions: crate::session::Actions::default(),
         }];
-        let snapshot = build_window_layout_snapshot(
-            "main#1", "main", true, 1280.0, 800.0, 1280.0, 772.0, 28.0, 0.0, 3, &controls,
-        );
+        let snapshot = build_window_layout_snapshot(WindowLayoutSnapshotInput {
+            window_id: "main#1",
+            def_id: "main",
+            dark: true,
+            viewport: (1280.0, 800.0),
+            content: (1280.0, 772.0),
+            title_bar: 28.0,
+            inset: 0.0,
+            frame_seq: 3,
+            controls: &controls,
+        });
         assert_eq!(snapshot["kit_id"], "default");
         assert_eq!(snapshot["dark"], true);
         assert_eq!(snapshot["viewport"]["width"], 1280.0);

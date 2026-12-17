@@ -1091,10 +1091,7 @@ pub(crate) fn should_prefer_gl_renderer(
             return false;
         }
     }
-    if software_gl_forced || !hardware_gpu_present {
-        return false;
-    }
-    true
+    !software_gl_forced && hardware_gpu_present
 }
 
 /// Checks whether environment overrides force software OpenGL rendering.
