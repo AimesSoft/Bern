@@ -408,10 +408,9 @@ fn winui3_cursor_hidden_templates_and_codegen() {
         "BernHiddenCursorHandle must never use global ShowCursor"
     );
 
-    assert!(
-        motion_inl
-            .contains("inline void ApplyHiddenCursor(xaml::UIElement const& element, bool hidden)")
-    );
+    assert!(motion_inl.contains(
+        "inline void ApplyHiddenCursor(xaml::UIElement const& element, bool hidden, bool installHoverTracker = false)"
+    ));
     assert!(motion_inl.contains("Get cursorHidden;"));
     assert!(motion_inl.contains("if (props.cursorHidden)"));
 
