@@ -113,7 +113,7 @@ ui/src/
 - **Windows（`winui3`）**：`app_ui.inl` 会在 `bern::winui`（`BERN_WINUI == 1`）和 `bern::islands`（`BERN_WINUI == 0`）中各编译一次。请使用共享的 `xaml::` / `controls::` / `media::` 别名，并用 `#if BERN_WINUI` 隔离仅 WinUI 3 存在的控件（如 `controls::NumberBox`）。`Reactive::Run([=]() mutable { ... })` 中请按值捕获 WinRT 对象句柄。
 - **Android（`compose`）**：可直接写 Material 3 Compose 组件，也可用 `androidx.compose.ui.viewinterop.AndroidView` 嵌入传统 Android `View`。`*.compose.kt` 中无需写 `package` 行，生成器会自动将你的 `import` 提升到独立子包声明下方。
 - **Linux（`gtk`）**：`bern-gtk` 已重导出 `gtk`、`adw`、`gio` 与 `glib`。在 `bern_gtk::reactive::effect(...)` 中读取 `props` 并刷新控件，并用同步标记避免信号回调重入。
-- **Linux（`qt`）**：`.qt.cpp` 会直接 `#include` 进 `namespace native_<sym>`，请勿在文件内编写顶层 `#include` 或 `Q_OBJECT` 宏（可继承 `QQuickPaintedItem` / `QQuickItem` 或经 `B::CreateQmlItem` 挂载 QML）；`.qt.qml` 经 `B::QmlNativeHost` 挂载并自动注入响应式 `bernProps`、`bernActions` 与 `bernTheme`。
+- **Linux（`qt`）**：`.qt.cpp` 会直接 `#include` 进 `namespace native_<sym>`，请勿在文件内编写顶层 `#include` 或 `Q_OBJECT` 宏（可继承 `QQuickItem` 并使用 Qt 6 Scene Graph `QSG*` / `QSGRendererInterface` 接口实现 GPU 加速渲染，或继承 `QQuickPaintedItem` / 经 `B::CreateQmlItem` 挂载 QML）；`.qt.qml` 经 `B::QmlNativeHost` 挂载并自动注入响应式 `bernProps`、`bernActions` 与 `bernTheme`。
 - **桌面 GPU（`gpui` / `gpui-md3e`）**：使用 `ui = "gpui-md3e"` 的目标直接复用 `gpui: "<file>.gpui.rs"` 文件与相同的 `render(props, actions, theme)` 入口签名，并通过 `Theme` 获取当前生效的 Material 3 Expressive 语义色。
 - **Web（`web`）**：请使用传入 `mount(...)` 的 `effect` 与 `onCleanup`，不要在原生模块中重新导入无版本号的 `./bern.js`。浏览器原生 HTTPS ESM 导入无需打包器即可直接使用。
 
