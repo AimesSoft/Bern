@@ -412,6 +412,13 @@ pub(crate) struct Lights {
     pub(crate) width: f32,
 }
 
+/// Whether `window` is a standard (non-fullscreen, non-utility/panel) window
+/// eligible for macOS title bar double-click actions.
+#[cfg(target_os = "macos")]
+pub(crate) fn allows_titlebar_double_click(window: &gpui::Window) -> bool {
+    mac::allows_titlebar_double_click(window)
+}
+
 /// Start a native window drag for the current primary mouse-down event.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn start_window_drag(window: &gpui::Window) {
@@ -891,6 +898,18 @@ mod mac {
             super::WindowCommand::Zoom => window.performZoom(None),
             super::WindowCommand::BringAllToFront => {}
         }
+    }
+
+    pub(super) fn allows_titlebar_double_click(window: &gpui::Window) -> bool {
+        let Some(ns_window) = ns_window(window) else {
+            return true;
+        };
+        let mask = ns_window.styleMask();
+        !mask.intersects(
+            NSWindowStyleMask::FullScreen
+                | NSWindowStyleMask::UtilityWindow
+                | NSWindowStyleMask::NonactivatingPanel,
+        )
     }
 
     pub(super) fn start_window_drag(window: &gpui::Window) {

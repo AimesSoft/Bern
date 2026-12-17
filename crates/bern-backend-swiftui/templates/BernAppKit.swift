@@ -234,6 +234,44 @@ final class BernWindowPlatform {
         }
     }
 
+    /// Performs the system-configured macOS title bar double-click action
+    /// (`NSGlobalDomain.AppleActionOnDoubleClick`: Maximize, Fill, Minimize, or None).
+    static func performTitlebarDoubleClick(on window: NSWindow) {
+        let mask = window.styleMask
+        let isAuxiliary = BernHost.shared.windows.values
+            .first(where: { $0.platform.nsWindow === window })
+            .flatMap { ctx in BernHost.shared.kinds.first(where: { $0.id == ctx.kindID }) }
+            .map { $0.isUtility || $0.isDialog } ?? false
+        guard !mask.contains(.fullScreen),
+              !mask.contains(.utilityWindow),
+              !mask.contains(.nonactivatingPanel),
+              !isAuxiliary
+        else { return }
+        let action = (UserDefaults.standard.persistentDomain(
+            forName: UserDefaults.globalDomain
+        )?["AppleActionOnDoubleClick"] as? String) ?? ""
+        switch action {
+        case "None":
+            return
+        case "Minimize":
+            if mask.contains(.miniaturizable) {
+                window.miniaturize(nil)
+            }
+        case "Fill":
+            guard mask.contains(.resizable) else { return }
+            let fillSelector = Selector(("_zoomFill:"))
+            if window.responds(to: fillSelector) {
+                _ = window.perform(fillSelector, with: nil)
+            } else {
+                window.zoom(nil)
+            }
+        default:
+            if mask.contains(.resizable) {
+                window.zoom(nil)
+            }
+        }
+    }
+
     static func frameDefaultsKey(windowID: String, bundleID: String? = Bundle.main.bundleIdentifier) -> String {
         let bundle = (bundleID?.isEmpty == false ? bundleID! : "app")
         return "BernWindowFrame.\(bundle).\(windowID)"
@@ -3983,6 +4021,10 @@ struct BernWindowDragAreaView: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             guard let window else {
                 super.mouseDown(with: event)
+                return
+            }
+            if event.clickCount == 2 {
+                BernWindowPlatform.performTitlebarDoubleClick(on: window)
                 return
             }
             window.performDrag(with: event)
