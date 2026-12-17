@@ -430,11 +430,12 @@ pub fn tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El
     let detail = props.detail.filter(|d| !d.trim().is_empty());
     let has_detail = detail.is_some();
     if props.placement.is_none() && !has_detail {
+        let grow = c.grow();
         let c = c.clone();
         let text = props.content;
         let keys = formatted_keys;
-        return div()
-            .id(c.element_id(key))
+        return grow
+            .apply(div().id(c.element_id(key)))
             .tooltip(move |_window, cx: &mut App| {
                 let c = c.clone();
                 let text = text.clone();
@@ -465,9 +466,8 @@ pub fn tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El
     let target_bounds = target.clone();
     let above = props.placement != Some("below");
     let bounds = TOOLTIP_BOUNDS.with(|map| map.borrow().get(&target).copied());
-    div()
-        .id(c.element_id(key))
-        .relative()
+    c.grow()
+        .apply(div().id(c.element_id(key)).relative())
         .on_hover(move |inside, _window, cx| {
             let token = TOOLTIP_GENERATIONS.with(|gens| {
                 let mut map = gens.borrow_mut();

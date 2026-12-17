@@ -181,6 +181,7 @@ pub(crate) fn caption_room(
                 let inset = (frame.top - lights.height) / 2.0;
                 (inset + lights.width + 12.0, 0.0)
             }
+            Some(lights) if frame.top > 0.0 => (lights.x + lights.width + 12.0, 0.0),
             _ => (0.0, 0.0),
         }
     }

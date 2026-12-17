@@ -2800,3 +2800,170 @@ fn gpui_md3e_reuses_gpui_native_views() {
         "expected NativeView render call in ui.rs"
     );
 }
+
+#[test]
+fn gpui_generate_split_populates_custom_svg_and_view_icons() {
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!(
+        "bern-gpui-split-custom-icons-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[protocol(namespace = "demo", version = 1)]
+pub mod demo {
+    #[state]
+    pub struct State {
+        pub count: i64,
+    }
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn tool_rail(app: demo::Client) -> impl View {
+    ui! {
+        Row {
+            IconButton(
+                id: tool_btn,
+                icon: "assets/icons/custom_tool.svg",
+                label: tr! { "en" => "Tool" }
+            ) => app.ping()
+            Divider
+            IconButton(
+                id: add_btn,
+                icon: "plus.circle",
+                label: tr! { "en" => "Add" }
+            ) => app.ping()
+        }
+    }
+}
+
+#[component]
+pub fn app(app: demo::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Demo" }, initial: open) {
+                tool_rail(app: app)
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("demo-protocol", protocol),
+        ("demo-ui", ui),
+        ("demo-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("assets/icons")).unwrap();
+    std::fs::write(
+        dir.join("assets/icons/custom_tool.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M4 20L20 4" stroke="currentColor" stroke-width="2" fill="none"/></svg>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "split_icon_demo"
+bundle_id = "dev.bern.spliticondemo"
+version = "0.1.0"
+name = { "en" = "SplitIconDemo" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[resources]
+paths = ["assets"]
+
+[protocol]
+package = "demo-protocol"
+source = "demo-protocol/src/lib.rs"
+
+[engine]
+package = "demo-core"
+type = "demo_core::Engine"
+
+[ui]
+package = "demo-ui"
+sources = ["demo-ui/src/lib.rs"]
+root = "app"
+
+[targets.linux_md3e]
+platform = "linux"
+ui = "gpui-md3e"
+"#,
+    )
+    .unwrap();
+
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(|e| e.message.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let cfg = config.targets.first().unwrap().clone();
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: dir.join("ejected"),
+        target: cfg,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let ejected = Gpui::MD3E_LINUX
+        .eject(
+            &compiled.app,
+            &context,
+            &bern_target_api::EjectOptions {
+                engine: bern_target_api::EjectEngine::Source,
+                with_cli: false,
+                release: false,
+                staging_dir: dir.join("staging"),
+            },
+        )
+        .unwrap();
+    let styles = ejected
+        .files
+        .iter()
+        .find(|f| f.path == Path::new("src/ui/styles.rs"))
+        .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+        .expect("src/ui/styles.rs generated");
+
+    assert!(
+        styles.contains(r#"("assets/icons/custom_tool.svg", "#),
+        "expected custom SVG icon in ejected styles.rs ICONS table, got:\n{styles}"
+    );
+    assert!(
+        styles.contains(r#"("plus.circle", "#),
+        "expected view-referenced built-in icon in ejected styles.rs ICONS table, got:\n{styles}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

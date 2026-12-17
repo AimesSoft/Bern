@@ -7,7 +7,7 @@
 //! guaranteeing zero missing icons.
 
 use crate::units::px;
-use gpui::{AnyElement, IntoElement, Rgba, SharedString, Styled, svg};
+use gpui::{AnyElement, InteractiveElement, IntoElement, Rgba, SharedString, Styled, svg};
 use gpui_kit_material::icons::{Icon as MaterialIcon, Style, Symbol};
 
 /// `(bern_icon_name, material_symbol_name, filled)`
@@ -305,11 +305,19 @@ pub(crate) fn render_icon(name: &str, size: f32, color: Rgba) -> AnyElement {
         .into_any_element()
 }
 
-/// Render a Bern icon name at `size` points without setting an explicit
-/// `text_color`, so the glyph inherits the parent container's rest/hover/active
-/// `text_color` (for example window caption close buttons on danger hover).
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub(crate) fn render_icon_inheriting(name: &str, size: f32) -> AnyElement {
+/// Render a Bern icon name at `size` points in `color`, optionally switching to
+/// `hover_color` when the named GPUI `group` is hovered or active.
+///
+/// GPUI's `Svg::paint` only draws when `style.text.color` is explicitly set on
+/// the `Svg` element itself (it does not inherit a parent `div`'s `text_color`),
+/// so callers must always supply an explicit color rather than omitting it.
+#[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
+pub(crate) fn render_icon_grouped(
+    name: &str,
+    size: f32,
+    color: Rgba,
+    hover_group: Option<(&'static str, Rgba)>,
+) -> AnyElement {
     let path: SharedString = match resolve_symbol(name) {
         Some((symbol, filled)) => symbol
             .icon()
@@ -319,11 +327,11 @@ pub(crate) fn render_icon_inheriting(name: &str, size: f32) -> AnyElement {
             .into(),
         None => format!("icons/{name}.svg").into(),
     };
-    svg()
-        .path(path)
-        .size(px(size))
-        .flex_none()
-        .into_any_element()
+    let mut glyph = svg().path(path).size(px(size)).flex_none().text_color(color);
+    if let Some((group, hover_color)) = hover_group {
+        glyph = glyph.group_hover(group, move |s| s.text_color(hover_color));
+    }
+    glyph.into_any_element()
 }
 
 #[cfg(test)]

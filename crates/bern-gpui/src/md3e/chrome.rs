@@ -155,6 +155,7 @@ pub(crate) fn platform_bar_md3e(
                                 WindowButton::Maximize => "bern-maximize",
                                 WindowButton::Close => "bern-close",
                             })
+                            .when(is_close, |el| el.group("bern-close"))
                             .size(px(24.0))
                             .rounded_full()
                             .flex()
@@ -172,7 +173,12 @@ pub(crate) fn platform_bar_md3e(
                                 el.hover(move |s| s.bg(hover))
                                     .active(move |s| s.bg(pressed))
                             })
-                            .child(crate::md3e::icons::render_icon_inheriting(icon_name, 12.0))
+                            .child(crate::md3e::icons::render_icon_grouped(
+                                icon_name,
+                                12.0,
+                                glyph,
+                                is_close.then_some(("bern-close", danger_fg)),
+                            ))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();

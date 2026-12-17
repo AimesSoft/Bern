@@ -1087,23 +1087,6 @@ impl<'a> Generator<'a> {
         let mut files: Vec<(String, String)> = Vec::new();
         let allow_line = "#![allow(unused_imports, unused_variables, unused_mut, unused_parens, unused_braces, dead_code, clippy::all)]";
 
-        // styles.rs
-        {
-            let mut out = String::new();
-            out.push_str(
-                "// Styles, motion tokens, and icon table.\n// Ejected from Bern — edit freely.\n",
-            );
-            out.push_str(allow_line);
-            out.push_str("\n\nuse bern_gpui as b;\n\n");
-            out.push_str(&self.motion_tables());
-            out.push('\n');
-            out.push_str(&self.styles());
-            out.push('\n');
-            out.push_str(&self.icon_table());
-            out.push('\n');
-            files.push(("styles.rs".into(), out));
-        }
-
         // strings.rs
         {
             let mut out = String::new();
@@ -1195,6 +1178,24 @@ impl<'a> Generator<'a> {
             out.push_str(&self.app_def(fingerprint, descriptor));
             self.window_catalog();
             files.push(("mod.rs".into(), out));
+        }
+
+        // styles.rs — emitted after views, windows, and menus so `self.icons`
+        // contains every built-in and custom `.svg` icon referenced anywhere.
+        {
+            let mut out = String::new();
+            out.push_str(
+                "// Styles, motion tokens, and icon table.\n// Ejected from Bern — edit freely.\n",
+            );
+            out.push_str(allow_line);
+            out.push_str("\n\nuse bern_gpui as b;\n\n");
+            out.push_str(&self.motion_tables());
+            out.push('\n');
+            out.push_str(&self.styles());
+            out.push('\n');
+            out.push_str(&self.icon_table());
+            out.push('\n');
+            files.push(("styles.rs".into(), out));
         }
 
         files

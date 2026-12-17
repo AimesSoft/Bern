@@ -125,8 +125,9 @@ pub(crate) fn tooltip_md3e(c: &Ctx, key: &'static str, props: TooltipProps, chil
     if props.placement.is_none() && !has_detail {
         let text = props.content;
         let keys = formatted_keys;
-        return div()
-            .id(c.element_id(key))
+        return c
+            .grow()
+            .apply(div().id(c.element_id(key)))
             .tooltip(move |_window, cx: &mut App| {
                 let text = text.clone();
                 let keys = keys.clone();
@@ -154,9 +155,8 @@ pub(crate) fn tooltip_md3e(c: &Ctx, key: &'static str, props: TooltipProps, chil
     let target_bounds = target.clone();
     let above = props.placement != Some("below");
     let bounds = extra::tooltip_bounds(&target);
-    div()
-        .id(c.element_id(key))
-        .relative()
+    c.grow()
+        .apply(div().id(c.element_id(key)).relative())
         .on_hover(move |inside, _window, cx| {
             extra::tooltip_handle_hover(&target_hover, *inside, has_detail, delay_ms, cx);
         })
