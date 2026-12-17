@@ -7,7 +7,7 @@
 ## 前置准备
 
 - **Rust 1.100**（目录下有 `rust-toolchain.toml` 时，`rustup` 会自动安装）。
-- 你要构建的目标平台对应的原生工具链（Apple 平台需 Xcode、Windows 需 Visual Studio C++ 生成工具、Linux 需 GTK 4 + libadwaita 开发包、Android 需 Android Studio SDK/NDK + Gradle、可选 GPUI / `gpui-md3e` 桌面目标需对应系统的图形与窗口头文件、Web 需 `wasm32-unknown-unknown`）。具体安装命令见[平台操作手册](../Platforms/macOS.md)与 [GPUI 手册](../Platforms/GPUI.md)。
+- 你要构建的目标平台对应的原生工具链（Apple 平台需 Xcode、Windows 需 Visual Studio C++ 生成工具、Linux 默认需 GTK 4 + libadwaita 开发包，可选 `ui = "qt"` 目标需 CMake 3.16+ / C++20 / Qt 6.4+ 开发包、Android 需 Android Studio SDK/NDK + Gradle、可选 GPUI / `gpui-md3e` 桌面目标需对应系统的图形与窗口头文件、Web 需 `wasm32-unknown-unknown`）。具体安装命令见[平台操作手册](../Platforms/macOS.md)、[Linux 手册](../Platforms/Linux.md)与 [GPUI 手册](../Platforms/GPUI.md)。
 
 ## 1. 安装 `bern-cli`
 
@@ -77,6 +77,7 @@ bern run
 bern run --target web_app           # 在浏览器中打开（可用 --port 8080 固定端口保留本地存储）
 bern run --target ios               # 安装并启动到正在运行的 iOS 模拟器
 bern run --target android           # 安装并启动到 USB 真机或 Android 模拟器
+bern run --target linux_qt          # 使用可选的 Qt 6 Quick / QML Linux 后端运行（ui = "qt"）
 bern run --target gpui_macos        # 使用可选 GPUI 桌面渲染后端运行（ui = "gpui"）
 bern run --target gpui_md3e_macos   # 使用基于 GPUI 的 Material 3 Expressive 后端运行（ui = "gpui-md3e"）
 ```
@@ -111,7 +112,8 @@ bern package --target macos         # 只打包单个目标
 | macOS | `<App>-<version>-macos-<arch>.dmg` |
 | iOS / watchOS / tvOS | `<App>-<version>-<platform>.ipa` |
 | Windows | `<App>-<version>-windows-<arch>.msi`（设置 `installer = "exe"` 时为 `-setup.exe`）与免安装 `.zip` |
-| Linux | `<app>_<version>_<arch>.deb` 与 `.tar.gz` |
+| Linux（GTK 4，默认） | `<app>_<version>_<arch>.deb` 与 `.tar.gz` |
+| Linux（Qt 6，`ui = "qt"`） | `<Product>-<version>-linux-<arch>-qt.deb` 与 `<Product>-<version>-linux-<arch>-qt.tar.gz`（零 GTK 依赖） |
 | Android / Wear OS | `.apk` 与上架用 `.aab` |
 | 桌面端 GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`） | macOS `.dmg`、Windows 免安装 `.zip`、Linux `.deb` 与 `.tar.gz` |
 | Web（`app` / `ui`） | 静态站点 `.zip` / `.tar.gz`（`web_ui` 另含引擎宿主与 CLI） |

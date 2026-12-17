@@ -2,14 +2,14 @@
 
 # Co-located native views (`NativeView`)
 
-Updated: 2026-12-13. When an application needs a platform-specific control or surface that Bern's standard component set does not expose (such as AppKit `NSLevelIndicator` / `NSDatePicker`, WinUI 3 `NumberBox` / `CalendarView`, Android `AndroidView(RatingBar / CalendarView)`, GTK 4 `LevelBar` / `Calendar`, or a custom GPUI / Web canvas), `NativeView` embeds co-located native source files right beside the `.rs` UI file that declares it.
+Updated: 2026-12-13. When an application needs a platform-specific control or surface that Bern's standard component set does not expose (such as AppKit `NSLevelIndicator` / `NSDatePicker`, WinUI 3 `NumberBox` / `CalendarView`, Android `AndroidView(RatingBar / CalendarView)`, GTK 4 `LevelBar` / `Calendar`, Qt 6 `QQuickItem` / QML views, or a custom GPUI / Web canvas), `NativeView` embeds co-located native source files right beside the `.rs` UI file that declares it.
 
 Unlike runtime bridge escape hatches, `NativeView` keeps all semantics, localized strings, CLI entries and fallback behavior in the Rust declaration:
 
 - **Co-located files**: Backend paths (`swiftui`, `winui3`, `compose`, `gtk`, `qt`, `gpui`, `web`) resolve relative to the declaring `.rs` file. `gpui` serves both `ui = "gpui"` and `ui = "gpui-md3e"`. Directory scanning (`sources = "pkg/src"`) skips `*.gtk.rs`, `*.gpui.rs`, `*.native.rs`, companion directories (`*.gtk/`, `*.gpui/`, `*.native/`), and dedicated native directories containing `mod`/`entry`/`index` `.gtk.rs` or `.gpui.rs` automatically.
 - **No runtime internals exposed**: Each backend generates narrow, strongly typed `Props`, `Actions` and `Theme` structs for the view instead of exposing `BernRuntime` internals.
-- **Mandatory CLI entries**: Every `NativeView` must declare at least one `NativeAction`, `NativeNumber`, `NativeBool` or `NativeInput` child. All six backends register those entries automatically under `<component>.<view>.<entry>` so `ui inspect`, `ui activate`, `ui set-number`, `ui set-bool`, `ui edit` and `ui submit` work without piercing native widget trees.
-- **Default full-width layout**: Without an explicit `width:` prop, `NativeView` fills the container's available width across all six backends so native panels align cleanly inside `Column` layouts. Pass `width:` for a fixed width.
+- **Mandatory CLI entries**: Every `NativeView` must declare at least one `NativeAction`, `NativeNumber`, `NativeBool` or `NativeInput` child. All seven backends register those entries automatically under `<component>.<view>.<entry>` so `ui inspect`, `ui activate`, `ui set-number`, `ui set-bool`, `ui edit` and `ui submit` work without piercing native widget trees.
+- **Default full-width layout**: Without an explicit `width:` prop, `NativeView` fills the container's available width across all seven backends so native panels align cleanly inside `Column` layouts. Pass `width:` for a fixed width.
 - **Localization and linting**: Pass user-visible text via `NativeText(name:, content: tr! { ... })` or entry `label:`s. The compiler also runs a lightweight lint over co-located native files and warns on obvious hardcoded display strings (suppress individual lines with `// bern-ignore-l10n`).
 - **Progressive cross-platform coverage**: Provide `Fallback { ... }` for targets without a native file. Targets that have neither a matching backend file nor a `Fallback` fail at `bern check` / `bern build`.
 
@@ -20,9 +20,9 @@ Unlike runtime bridge escape hatches, `NativeView` keeps all semantics, localize
 | Situation | Preferred path | Examples |
 | --- | --- | --- |
 | Direct control over a native surface, rendering pipeline, or platform SDK | `NativeView` | Video playback surface, Metal / WGPU / OpenGL / Vulkan canvas, map or WebView, third-party native SDK widget, platform-unique control with no cross-app abstraction |
-| Reusable UI semantics, typography, motion, chrome, or standard control behavior | Extend Bern across all six backends | Streaming text transitions, translucent or blur chrome, scroll and focus behavior, layout modifiers, standard component options |
+| Reusable UI semantics, typography, motion, chrome, or standard control behavior | Extend Bern across all seven backends | Streaming text transitions, translucent or blur chrome, scroll and focus behavior, layout modifiers, standard component options |
 
-Before introducing a `NativeView`, check whether the feature truly needs application-level control over native handles (like a rendering canvas) or whether it is a general primitive that Bern itself should provide. If it belongs in the second group, add it to Bern's IR and implement it natively across all six backends (`swiftui`, `winui3`, `gtk`, `compose`, `gpui`, `web`) instead of working around it per app.
+Before introducing a `NativeView`, check whether the feature truly needs application-level control over native handles (like a rendering canvas) or whether it is a general primitive that Bern itself should provide. If it belongs in the second group, add it to Bern's IR and implement it natively across all seven backends (`swiftui`, `winui3`, `gtk`, `qt`, `compose`, `gpui`, `web`) instead of working around it per app.
 
 ## Declaration structure
 
@@ -34,6 +34,7 @@ NativeView(
     winui3: "meter.winui3.cpp",
     compose: "meter.compose.kt",
     gtk: "meter.gtk.rs",
+    qt: "meter.qt.cpp",
     gpui: "meter.gpui.rs",
     web: "meter.web.js",
 ) {
@@ -69,13 +70,13 @@ For each `NativeView`, the backend exposes:
 
 ### Scalar & draft type mapping
 
-| Rust type | SwiftUI | WinUI 3 / Islands | Compose | GTK 4 / GPUI | Web |
-| --- | --- | --- | --- | --- | --- |
-| `bool` | `Bool` | `bool` | `Boolean` | `bool` | `boolean` |
-| `i64` | `Int64` | `int64_t` | `Long` | `i64` | `number` |
-| `f64` | `Double` | `double` | `Double` | `f64` | `number` |
-| `String` | `String` | `winrt::hstring` | `String` | `String` | `string` |
-| `Option<f64>` | `Double?` | `std::optional<double>` | `Double?` | `Option<f64>` | `number \| null` |
+| Rust type | SwiftUI | WinUI 3 / Islands | Compose | GTK 4 / GPUI | Qt 6 | Web |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bool` | `Bool` | `bool` | `Boolean` | `bool` | `bool` | `boolean` |
+| `i64` | `Int64` | `int64_t` | `Long` | `i64` | `int64_t` | `number` |
+| `f64` | `Double` | `double` | `Double` | `f64` | `double` | `number` |
+| `String` | `String` | `winrt::hstring` | `String` | `String` | `QString` | `string` |
+| `Option<f64>` | `Double?` | `std::optional<double>` | `Double?` | `Option<f64>` | `std::optional<double>` | `number \| null` |
 
 ## Multi-file native views
 
@@ -118,7 +119,7 @@ Companion files must stay inside the project root and go through the same hardco
 
 ## Verification (`examples/native-controls`)
 
-Complete six-backend showcase in [examples/native-controls](../../examples/native-controls/) (`meter` and `calendar` views). Verified on 2026-11-19 / 2026-11-20:
+Multi-backend showcase in [examples/native-controls](../../examples/native-controls/) (`meter` and `calendar` views). Verified on 2026-11-19 / 2026-11-20:
 
 - **macOS (SwiftUI + AppKit)**: Built and run on real macOS (`NSLevelIndicator` + `Gauge` + `Stepper` + `NSDatePicker`); full CLI end-to-end verification (`ui inspect`, `set-number`, `set-bool`, `edit`, `set-language`, `activate`) passed.
 - **Windows 11 (WinUI 3)**: Built and run on real Windows 11 (`ProgressBar` + `NumberBox` + `ToggleSwitch` + `CalendarView`); full-width layout and full CLI end-to-end verification passed.

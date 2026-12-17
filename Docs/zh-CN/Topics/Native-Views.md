@@ -2,14 +2,14 @@
 
 # 紧邻原生视图（`NativeView`）
 
-更新：2026-12-13。当应用需要 Bern 标准组件集未直接暴露的平台原生控件或表面（例如 AppKit 的 `NSLevelIndicator` / `NSDatePicker`、WinUI 3 的 `NumberBox` / `CalendarView`、Android 的 `AndroidView(RatingBar / CalendarView)`、GTK 4 的 `LevelBar` / `Calendar`，或自定义 GPUI / Web 画布）时，`NativeView` 可直接嵌入放在声明 `.rs` 文件同目录下的原生源码文件。
+更新：2026-12-13。当应用需要 Bern 标准组件集未直接暴露的平台原生控件或表面（例如 AppKit 的 `NSLevelIndicator` / `NSDatePicker`、WinUI 3 的 `NumberBox` / `CalendarView`、Android 的 `AndroidView(RatingBar / CalendarView)`、GTK 4 的 `LevelBar` / `Calendar`、Qt 6 的 `QQuickItem` / QML 视图，或自定义 GPUI / Web 画布）时，`NativeView` 可直接嵌入放在声明 `.rs` 文件同目录下的原生源码文件。
 
 与运行时桥接逃生舱不同，`NativeView` 将所有业务语义、多语言文案、CLI 功能入口与回退行为收口在 Rust 声明处：
 
 - **紧邻文件放置**：各后端文件路径（`swiftui`、`winui3`、`compose`、`gtk`、`qt`、`gpui`、`web`）相对声明所在的 `.rs` 文件解析，其中 `gpui` 同时服务于 `ui = "gpui"` 与 `ui = "gpui-md3e"`。目录扫描（`sources = "pkg/src"`）会自动忽略 `*.gtk.rs`、`*.gpui.rs`、`*.native.rs`、配套子目录（`*.gtk/`、`*.gpui/`、`*.native/`），以及包含 `mod`/`entry`/`index` `.gtk.rs` 或 `.gpui.rs` 的专属目录。
 - **不暴露运行时内部**：各后端为每个视图生成窄且强类型的 `Props`、`Actions` 和 `Theme` 结构体，不将 `BernRuntime` 内部实现暴露给原生代码。
-- **强制规范化 CLI 入口**：每个 `NativeView` 必须至少声明一个 `NativeAction`、`NativeNumber`、`NativeBool` 或 `NativeInput` 子节点。六个后端都会自动以 `<component>.<view>.<entry>` 将它们注册到控件表，`ui inspect`、`ui activate`、`ui set-number`、`ui set-bool`、`ui edit` 与 `ui submit` 无需穿透原生视图树即可直接工作。
-- **默认左右铺满**：未显式传入 `width:` 属性时，`NativeView` 在全部六个后端默认占满容器可用宽度，确保原生面板在 `Column` 布局中对齐整齐；需要固定宽度时传入 `width:` 即可。
+- **强制规范化 CLI 入口**：每个 `NativeView` 必须至少声明一个 `NativeAction`、`NativeNumber`、`NativeBool` 或 `NativeInput` 子节点。七个后端都会自动以 `<component>.<view>.<entry>` 将它们注册到控件表，`ui inspect`、`ui activate`、`ui set-number`、`ui set-bool`、`ui edit` 与 `ui submit` 无需穿透原生视图树即可直接工作。
+- **默认左右铺满**：未显式传入 `width:` 属性时，`NativeView` 在全部七个后端默认占满容器可用宽度，确保原生面板在 `Column` 布局中对齐整齐；需要固定宽度时传入 `width:` 即可。
 - **多语言与静态检查**：所有展示文案经由 `NativeText(name:, content: tr! { ... })` 或入口的 `label:` 传入。编译器还会对紧邻原生文件做轻量静态检查，遇到明显的硬编码展示字面量时发出警告（可用 `// bern-ignore-l10n` 按行豁免）。
 - **跨平台渐进实现**：为尚未提供原生文件的目标平台编写 `Fallback { ... }`；若某目标既没有对应后端文件也没有 `Fallback`，将在 `bern check` / `bern build` 阶段报错。
 
@@ -20,9 +20,9 @@
 | 场景类型 | 推荐路径 | 典型示例 |
 | --- | --- | --- |
 | 需要直接掌控底层原生表面、渲染管线或平台 SDK | 使用 `NativeView` | 视频播放表面、Metal / WGPU / OpenGL / Vulkan 画布、地图或 WebView、第三方原生 SDK 视图、无跨应用抽象价值的平台专属控件 |
-| 可跨应用复用的通用 UI 语义、排版、动效、材质或标准控件行为 | 反哺 Bern 全部六个后端 | 流式文本渐显过渡、半透明或模糊顶栏、滚动与焦点行为、布局修饰能力、标准组件属性选项 |
+| 可跨应用复用的通用 UI 语义、排版、动效、材质或标准控件行为 | 反哺 Bern 全部七个后端 | 流式文本渐显过渡、半透明或模糊顶栏、滚动与焦点行为、布局修饰能力、标准组件属性选项 |
 
-新增任何 `NativeView` 前，应先判断该功能是否真的像渲染画布一样需要业务层直接操作底层原生句柄，还是属于 Bern 本身就应该提供的通用原语。只要属于后者，优先将其提炼进 Bern IR 并在全部六个后端（`swiftui`、`winui3`、`gtk`、`compose`、`gpui`、`web`）用各自原生机制实现，而不要在业务侧绕开框架。
+新增任何 `NativeView` 前，应先判断该功能是否真的像渲染画布一样需要业务层直接操作底层原生句柄，还是属于 Bern 本身就应该提供的通用原语。只要属于后者，优先将其提炼进 Bern IR 并在全部七个后端（`swiftui`、`winui3`、`gtk`、`qt`、`compose`、`gpui`、`web`）用各自原生机制实现，而不要在业务侧绕开框架。
 
 ## 声明结构
 
@@ -34,6 +34,7 @@ NativeView(
     winui3: "meter.winui3.cpp",
     compose: "meter.compose.kt",
     gtk: "meter.gtk.rs",
+    qt: "meter.qt.cpp",
     gpui: "meter.gpui.rs",
     web: "meter.web.js",
 ) {
@@ -69,13 +70,13 @@ NativeView(
 
 ### 标量与草稿类型映射
 
-| Rust 类型 | SwiftUI | WinUI 3 / Islands | Compose | GTK 4 / GPUI | Web |
-| --- | --- | --- | --- | --- | --- |
-| `bool` | `Bool` | `bool` | `Boolean` | `bool` | `boolean` |
-| `i64` | `Int64` | `int64_t` | `Long` | `i64` | `number` |
-| `f64` | `Double` | `double` | `Double` | `f64` | `number` |
-| `String` | `String` | `winrt::hstring` | `String` | `String` | `string` |
-| `Option<f64>` | `Double?` | `std::optional<double>` | `Double?` | `Option<f64>` | `number \| null` |
+| Rust 类型 | SwiftUI | WinUI 3 / Islands | Compose | GTK 4 / GPUI | Qt 6 | Web |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bool` | `Bool` | `bool` | `Boolean` | `bool` | `bool` | `boolean` |
+| `i64` | `Int64` | `int64_t` | `Long` | `i64` | `int64_t` | `number` |
+| `f64` | `Double` | `double` | `Double` | `f64` | `double` | `number` |
+| `String` | `String` | `winrt::hstring` | `String` | `String` | `QString` | `string` |
+| `Option<f64>` | `Double?` | `std::optional<double>` | `Double?` | `Option<f64>` | `std::optional<double>` | `number \| null` |
 
 ## 多文件原生视图
 
@@ -118,7 +119,7 @@ ui/src/
 
 ## 实测验证（`examples/native-controls`）
 
-完整六后端示例见 [examples/native-controls](../../../examples/native-controls/)（含 `meter` 与 `calendar` 两个原生视图）。验证日期 2026-11-19 / 2026-11-20：
+多后端原生控件示例见 [examples/native-controls](../../../examples/native-controls/)（含 `meter` 与 `calendar` 两个原生视图）。验证日期 2026-11-19 / 2026-11-20：
 
 - **macOS（SwiftUI + AppKit）**：真机构建并运行（`NSLevelIndicator` + `Gauge` + `Stepper` + `NSDatePicker`），全套 CLI 端到端验证（`ui inspect`、`set-number`、`set-bool`、`edit`、`set-language`、`activate`）通过。
 - **Windows 11（WinUI 3）**：真机构建并运行（`ProgressBar` + `NumberBox` + `ToggleSwitch` + `CalendarView`），默认左右铺满与全套 CLI 端到端验证通过。

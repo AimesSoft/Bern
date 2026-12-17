@@ -16,7 +16,7 @@ This skill prevents framework-level regressions where fixing one UI scenario sil
 3. **Treat Default Visual & Layout Contracts as Public API**
    Minor releases must not silently alter default margins, padding, item spacing, surface fills, tint/luminosity opacities, or base styles of existing controls. Any intentional default change requires explicit justification and review of breaking impact.
 4. **Verify Desktop High-Risk Interaction Zones**
-   Any change touching WinUI 3, SwiftUI, GTK, or GPUI fullscreen transitions, title-bar drag regions, immersive mode, scroll-wheel pass-through, layout-time write-backs, keyboard focus/shortcuts, or light/dark overlay surfaces must be checked item by item against Section 4.
+   Any change touching WinUI 3, SwiftUI, GTK, Qt 6, or GPUI fullscreen transitions, title-bar drag regions, immersive mode, scroll-wheel pass-through, layout-time write-backs, keyboard focus/shortcuts, or light/dark overlay surfaces must be checked item by item against Section 4.
 5. **Pass the Post-Task Watchdog Gate Before Finishing**
    The editing agent must never self-approve without evidence. Run `node scripts/bern-watchdog.mjs audit` and complete an independent 6-dimension cold-start blind audit (`Bern Watchdog Auditor`) yielding `PASS`, `WARN`, or `FAIL` before finishing, committing, or merging.
 
@@ -58,7 +58,7 @@ Before modifying shared code:
 
 ## 4. Desktop High-Risk Interaction Checklist
 
-When touching WinUI 3, SwiftUI, GTK, or GPUI backends, verify every applicable item:
+When touching WinUI 3, SwiftUI, GTK, Qt 6, or GPUI backends, verify every applicable item:
 
 - [ ] **Fullscreen & window restore**: entering/exiting fullscreen, maximize/restore, and DPI scale changes restore content bounds, title-bar height, and safe-area insets cleanly.
 - [ ] **Title-bar drag regions & caption insets**: non-interactive title-bar space remains draggable and double-click maximizable; interactive buttons do not fight drag rects; caption insets avoid overlap or crowding in both light and dark themes across scale factors.
@@ -97,7 +97,7 @@ Required 6 audit dimensions:
 1. **Shared class / global default style / margin pollution**: verify no unisolated mutations to shared backdrops, presenters, themes, `Header`/`Layers` default margins/spacing, or shared template defaults.
 2. **Full caller trace & non-target regression analysis**: enumerate all callers of modified symbols and trace visual/behavioral impact on non-target controls (`PopoverButton`, light/dark `Menu`, standard overlay headers, dialogs, etc.).
 3. **Desktop high-risk interactions**: check window/fullscreen transitions, title-bar drag regions, immersive mode, focus/shortcuts, scroll pass-through, layout write-back guards, and light/dark overlay legibility.
-4. **Six-backend parity & bilingual doc sync**: verify parity across affected backends (`swiftui`, `winui3`, `gtk`, `gpui`, `compose`, `web`) and confirm paired English and Simplified Chinese docs are updated (`cargo test -p bern --test docs`).
+4. **Seven-backend parity & bilingual doc sync**: verify parity across affected backends (`swiftui`, `winui3`, `gtk`, `qt`, `gpui`, `compose`, `web`) and confirm paired English and Simplified Chinese docs are updated (`cargo test -p bern --test docs`).
 5. **Native control boundary & repo hygiene**: confirm `bern-keep-native` compliance (no custom-drawn replacements for native system controls) and zero leaked application names or machine-specific local paths in code, comments, tests, docs, or commit messages.
 6. **Final verdict & evidence**: issue one explicit verdict—`PASS`, `WARN`, or `FAIL`—backed by concrete `file:line` references (and actionable remediation steps for any `WARN`/`FAIL`).
 

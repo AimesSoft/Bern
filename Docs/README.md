@@ -43,14 +43,14 @@ Operational manuals covering prerequisites, `Bern.toml` configuration, building/
 - [watchOS](Platforms/watchOS.md) — Watch-Only SwiftUI, `Layout(size: watch)` (`B401`), `.ipa`
 - [tvOS](Platforms/tvOS.md) — Apple TV SwiftUI, Siri Remote focus, Top Shelf icons, `.ipa`
 - [Windows](Platforms/Windows.md) — C++/WinRT dual frontends (WinUI 3 + XAML Islands), `.msi` / Direct2D installer & `.zip`
-- [Linux](Platforms/Linux.md) — GTK 4 + libadwaita, StatusNotifierItem, `.deb` & `.tar.gz`
+- [Linux](Platforms/Linux.md) — GTK 4 + libadwaita (default), Qt 6 Quick / QML (`ui = "qt"`), StatusNotifierItem / `QSystemTrayIcon`, `.deb` & `.tar.gz`
 - [Android & Wear OS](Platforms/Android.md) — Jetpack Compose Material 3 & Wear Compose, SAF, `.apk` & `.aab`
 - [GPUI](Platforms/GPUI.md) — Optional unified GPU-rendered desktop backends (`ui = "gpui"` and Material 3 Expressive `ui = "gpui-md3e"`)
 - [Web](Platforms/Web.md) — Standalone WASM App (`web_mode = "app"`), native-backed WebUI (`web_mode = "ui"`), and embedded `web_ui`
 
 ## Topics
 
-- [Ejecting to standalone native projects](Topics/Eject.md) — `bern eject` emits standalone `.xcodeproj`, Gradle, Visual Studio `.sln`/`.vcxproj`, Cargo, and zero-bundler ES module projects (`--engine source` or `--engine prebuilt`).
+- [Ejecting to standalone native projects](Topics/Eject.md) — `bern eject` emits standalone `.xcodeproj`, Gradle, Visual Studio `.sln`/`.vcxproj`, Qt 6 CMake, Cargo, and zero-bundler ES module projects (`--engine source` or `--engine prebuilt`).
 - [Native views](Topics/Native-Views.md) — Co-located per-platform native views (`NativeView`) with typed props, `tr!` checks, CLI entries, and `Fallback`.
 - [JavaScript and `bern.cli`](Topics/JavaScript.md) — Opt-in in-process JavaScript (`bern::script`), `bern.cli(...)`, and host-side `CliPolicy` rules.
 - [Animated SVG](Topics/Animated-SVG.md) — Build-time `BSVG` bytecode compilation and pure-Rust animation playback across all targets.

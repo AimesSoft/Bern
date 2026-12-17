@@ -2,7 +2,7 @@
 
 # Animated SVG
 
-Bern ships a pure-Rust animated SVG compiler and player (`bern-svg`) behind the `Svg` component. Neither `Svg` nor `bern-svg` uses a WebView or JavaScript engine on any target: static SVGs lower to build-time PNG `Image`s, while animated and interactive SVGs compile at build time into compact binary `BSVG` scenes (`__bern_anim_svg/<source>.bsvg`) and play in-process through `tiny-skia` SIMD rasterization across SwiftUI (macOS, iOS, tvOS, watchOS), Compose (Android, Wear OS), WinUI 3 and XAML Islands, GTK 4, GPUI, and WebAssembly (`<canvas>`).
+Bern ships a pure-Rust animated SVG compiler and player (`bern-svg`) behind the `Svg` component. Neither `Svg` nor `bern-svg` uses a WebView or JavaScript engine on any target: static SVGs lower to build-time PNG `Image`s, while animated and interactive SVGs compile at build time into compact binary `BSVG` scenes (`__bern_anim_svg/<source>.bsvg`) and play in-process through `tiny-skia` SIMD rasterization across SwiftUI (macOS, iOS, tvOS, watchOS), Compose (Android, Wear OS), WinUI 3 and XAML Islands, GTK 4, Qt 6, GPUI, and WebAssembly (`<canvas>`).
 
 ## Quick start
 
@@ -109,7 +109,7 @@ Not supported in `bern-svg` (use static SVGs lowered via `resvg` or native Bern 
 2. **In-process shared cache and idle sleep (`bern-ffi::svg`)**:
    - Decoded `Scene`s (with pre-built `tiny_skia::Path` geometry) are cached once per resource key in an `Arc<Scene>` across the process; opening a page again reuses the cached scene immediately.
    - Each `bern_svg_render` call returns two bits: `changed` (skip texture upload when pixel state is identical) and `active` (whether any CSS animation, CSS transition, SMIL track, or timed interaction is still in flight).
-   - As soon as finite entrance or click animations settle (`active == false`), every frontend pauses its frame clock (`TimelineView` on Apple platforms, `withFrameNanos` on Android/Wear OS, `CompositionTarget::Rendering` on Windows, `add_tick_callback` on GTK 4, `request_animation_frame` on GPUI, `requestAnimationFrame` on Web), dropping idle CPU usage to **0%** until an interaction or state binding wakes it.
+   - As soon as finite entrance or click animations settle (`active == false`), every frontend pauses its frame clock (`TimelineView` on Apple platforms, `withFrameNanos` on Android/Wear OS, `CompositionTarget::Rendering` on Windows, `add_tick_callback` on GTK 4, 16 ms `QTimer` driving `BernSvgItem::Tick` on Qt 6, `request_animation_frame` on GPUI, `requestAnimationFrame` on Web), dropping idle CPU usage to **0%** until an interaction or state binding wakes it.
 
 ## Presentation across targets
 
@@ -119,6 +119,7 @@ Not supported in `bern-svg` (use static SVGs lowered via `resvg` or native Bern 
 | Android / Wear OS | Compose `Canvas` + JNI `DirectByteBuffer` → `Bitmap` | In-process `libbern_app.so`, zero `android.webkit.WebView` |
 | Windows (WinUI 3 and XAML Islands) | XAML `Image` + `WriteableBitmap` (`BgraPremul`) | In-process `bern-ffi`, zero `WebView2` or child HWND airspace issues |
 | Linux / GTK 4 | `GtkPicture` + `gdk::MemoryTexture` (`R8g8b8a8Premultiplied`) | In-process `bern-gtk`, zero `libwebkitgtk-6.0-4` or AppArmor `userns` profile |
+| Linux / Qt 6 | `BernSvgItem` (`QQuickPaintedItem`) + `QImage` (`Format_RGBA8888_Premultiplied`) | In-process `bern-ffi` (`bern-svg`), zero `QtWebEngine` |
 | GPUI (`ui = "gpui"` / `ui = "gpui-md3e"`, macOS / Windows / Linux) | GPUI `canvas` + `RenderImage` (`BgraStraight`) | In-process `bern-gpui` |
 | Web (`web_app` and `web_ui`) | `<canvas class="bern-svg">` + `ImageData` (`RgbaStraight`) | `app.wasm` exports, zero `<iframe>` |
 

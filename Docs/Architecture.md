@@ -10,7 +10,7 @@ Bern is a cross-platform native UI framework for Rust. Developers write their pr
 
 - **Apple (SwiftUI)**: macOS, iOS / iPadOS, watchOS, tvOS
 - **Windows (C++/WinRT)**: WinUI 3 with automatic system XAML (`xaml-islands`) fallback
-- **Linux**: GTK 4 + libadwaita
+- **Linux**: GTK 4 + libadwaita (default, `ui = "gtk"`) and Qt 6 Quick / QML (`ui = "qt"`, C++20 + CMake)
 - **Android & Wear OS**: Kotlin + Jetpack Compose (Material 3 / Wear Compose)
 - **Desktop GPU (optional)**: GPUI (macOS, Windows, Linux — `ui = "gpui"` with `bern-surface` and Material 3 Expressive `ui = "gpui-md3e"` with `gpui-kit-material`)
 - **Web**: DOM + WebAssembly (`web_mode = "app"` or `"ui"`)
@@ -37,7 +37,7 @@ UI controls, the generated app CLI, the local JSON/IPC control channel, WebUI se
 
 ## 4. Platform fidelity & native-first theming
 
-- **Native controls by default**: on system targets (SwiftUI, WinUI 3, GTK 4, Compose), generated code uses standard platform containers, controls, typography, IME, accessibility, and system light/dark colors. Self-drawn UI is reserved for backends without a system design language (Web, GPUI) or explicit `Canvas` / `style!` declarations.
+- **Native controls by default**: on system targets (SwiftUI, WinUI 3, GTK 4, Qt 6, Compose), generated code uses standard platform containers, controls, typography, IME, accessibility, and system light/dark colors. Self-drawn UI is reserved for backends without a system design language (Web, GPUI) or explicit `Canvas` / `style!` declarations.
 - **Shared self-drawn IR (`bern-surface`) & Material 3 Expressive (`ui = "gpui-md3e"`)**: Web and `ui = "gpui"` (as well as future canvas/GPU renderers) share a platform-independent box-model and paint IR (`bern-surface`) layered over `bern-theme` snapshots, lowering every self-drawn control once into canonical layout, spacing, translucent surface tints, borders, shadows, typography, and interaction states. Opting into `ui = "gpui-md3e"` swaps the GPUI visual layer to `gpui-kit-material` (Material 3 Expressive controls with Material HCT dynamic color) while reusing the same GPUI runtime, system integration, media/WebPage hosts, and `NativeView(gpui: "...")` pipeline — while native OS targets stay exclusively on platform controls.
 - **Explicit target selection**: omitting `ui` selects the platform default. If the default backend is unavailable or missing a required capability, builds fail loudly rather than silently falling back to another UI stack.
 - **Zero-setup light and dark mode**: every control and theme token adapts to system appearance automatically. Native targets consume OS semantic colors; Web and `ui = "gpui"` consume `bern-surface` palettes derived from `bern-theme` snapshots with checked contrast ratios; `ui = "gpui-md3e"` derives Material HCT light/dark color roles with `WindowSet(palette:)` runtime override support.

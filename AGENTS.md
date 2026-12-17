@@ -7,9 +7,9 @@
 ## Hard Rules
 
 ### 1. Keep Native Controls (`bern-keep-native`)
-- Always use each platform's native containers, window chrome, and system controls (`NavigationSplitView`, `NSToolbar`, `.sidebarToggle`, WinUI 3 controls, GTK 4 / libadwaita, Jetpack Compose, GPUI, and native Web primitives).
+- Always use each platform's native containers, window chrome, and system controls (`NavigationSplitView`, `NSToolbar`, `.sidebarToggle`, WinUI 3 controls, GTK 4 / libadwaita, Qt 6 Quick / QML & KDE Breeze, Jetpack Compose, GPUI, and native Web primitives).
 - Never replace system controls, navigation containers, or title bars with custom-drawn views to work around styling differences or platform quirks.
-- **Do not abuse `NativeView` for general UI capabilities**: reserve `NativeView` for low-level rendering/media surfaces, native SDK views, or platform-unique controls that require direct native handle control. Promote reusable UI semantics, motion, chrome, and standard control options into Bern IR and all six backends instead (see [`Docs/Topics/Native-Views.md`](Docs/Topics/Native-Views.md#when-to-use-nativeview)).
+- **Do not abuse `NativeView` for general UI capabilities**: reserve `NativeView` for low-level rendering/media surfaces, native SDK views, or platform-unique controls that require direct native handle control. Promote reusable UI semantics, motion, chrome, and standard control options into Bern IR and all seven backends instead (see [`Docs/Topics/Native-Views.md`](Docs/Topics/Native-Views.md#when-to-use-nativeview)).
 
 ### 2. Never Modify Shared Defaults for a Single Scene
 - Never alter shared multi-control defaults to fit a single control or local visual case, including:
@@ -20,7 +20,7 @@
 - **Blast Radius Check first**: before editing any shared helper, style, layout container, or template, enumerate every caller across the repository. Isolate scene-specific needs behind explicit options, named presets, or scoped parameters so non-target controls and pages keep their existing contract unchanged.
 
 ### 3. Cross-Backend Parity, Bilingual Docs & Repo Hygiene
-- **Six-backend parity**: changes to IR, compiler lowering, runtime behavior, or shared widget semantics must be checked across all six backends (`swiftui`, `winui3`, `gtk`, `gpui`, `compose`, `web`).
+- **Seven-backend parity**: changes to IR, compiler lowering, runtime behavior, or shared widget semantics must be checked across all seven backends (`swiftui`, `winui3`, `gtk`, `qt`, `gpui`, `compose`, `web`).
 - **Bilingual documentation**: update English and Simplified Chinese documentation in the same commit (`Docs/` & `Docs/zh-CN/`, `README.md` & `README.zh-CN.md`, `CONTRIBUTING.md` & `CONTRIBUTING.zh-CN.md`) and verify with `cargo test -p bern --test docs`.
 - **Zero application names or local paths**: never write any specific external or internal application name or machine-specific local path in code, comments, tests, docs, commit messages, or PR descriptions. Use generic UI terms (e.g., "search suggestion dropdown", "overlay navigation bar", "volume popover", "playback speed menu").
 
@@ -41,7 +41,7 @@ node scripts/bern-watchdog.mjs audit --range origin/master...HEAD
   1. **Shared default pollution**: no unisolated changes to shared backdrops, presenters, themes, or `Header`/`Layers` default margins/spacing.
   2. **Caller & non-target regression trace**: enumerate all callers and verify non-target controls (`PopoverButton`, light/dark `Menu`, standard overlay headers, dialogs).
   3. **Desktop high-risk interactions**: verify fullscreen/immersive transitions, title-bar drag regions, nested scroll-wheel dispatch, layout-time write-back guards, focus/shortcuts, and light/dark overlay legibility.
-  4. **Six-backend parity & bilingual docs**: verify affected backends (`swiftui`, `winui3`, `gtk`, `gpui`, `compose`, `web`) and paired English/Chinese docs.
+  4. **Seven-backend parity & bilingual docs**: verify affected backends (`swiftui`, `winui3`, `gtk`, `qt`, `gpui`, `compose`, `web`) and paired English/Chinese docs.
   5. **Native boundary & repo hygiene**: verify `bern-keep-native` compliance and zero application-name or local-path leaks.
   6. **Final verdict**: emit `PASS`, `WARN`, or `FAIL` with `file:line` evidence (and required fixes for any `WARN`/`FAIL`).
 

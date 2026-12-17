@@ -16,7 +16,7 @@ node --test scripts/bern-watchdog.test.mjs
 node scripts/bern-watchdog.mjs audit
 ```
 
-For assistant learning changes, use a scripted model and in-memory storage. Check the number of model requests as well as approvals and saved procedures. For discovery changes, exercise the in-process CLI with a large catalog, a restricted policy, a read-only child and no IPC. Check that all six generators embed each developer guide once per enabled engine and omit generated CLI Markdown.
+For assistant learning changes, use a scripted model and in-memory storage. Check the number of model requests as well as approvals and saved procedures. For discovery changes, exercise the in-process CLI with a large catalog, a restricted policy, a read-only child and no IPC. Check that all seven generators (including `bern-backend-qt`) embed each developer guide once per enabled engine and omit generated CLI Markdown.
 
 The GTK runtime `crates/bern-gtk` is not a workspace member and is checked separately. It needs the development packages for GTK 4.14, libadwaita 1.5, libsoup 3 and WebKitGTK 6 (on Debian and Ubuntu, `libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libwebkitgtk-6.0-dev`):
 
@@ -72,7 +72,7 @@ Follow the style already used in the repository:
 <body: why the change was made, what behavior changed, and, where needed, what did not change>
 ```
 
-- `type` is `feat`, `fix`, `refactor`, `test`, `docs`, `ci` or `style`; `scope` is the part the change is in, for example `swiftui`, `gtk`, `compiler`, `targets`, and may be omitted when the change spans a lot.
+- `type` is `feat`, `fix`, `refactor`, `test`, `docs`, `ci` or `style`; `scope` is the part the change is in, for example `swiftui`, `gtk`, `qt`, `compiler`, `targets`, and may be omitted when the change spans a lot.
 - The summary says what the commit does, so that a reader understands it without opening the diff. Messages like `1` or `macos适配` say nothing about what changed.
 - One commit does one thing; formatting, refactoring and behavior changes go in separate commits.
 
