@@ -4,11 +4,10 @@
 
 <h1>Bern</h1>
 
-<p><b>用 Rust 编写跨平台原生应用的 UI 框架。</b></p>
+<p><b>真正的 Rust 原生跨平台 UI 框架——编译为系统第一方原生控件，而非自绘引擎或 WebView。</b></p>
 
-<p>业务逻辑和声明式 <code>ui!</code> 界面全用 Rust 编写——不捆绑浏览器内核，也无需按平台手写胶水代码。<br>
-构建时直接编译成各平台自己的原生界面（SwiftUI、WinUI 3 / 系统 XAML、GTK 4、Qt 6 Quick、Jetpack Compose，以及可选 GPUI 与 Web），<br>
-覆盖桌面、手机、平板、手表、电视与网页。<br>
+<p>业务逻辑和声明式 <code>ui!</code> 界面全用 Rust 编写——不捆绑浏览器内核，不用 GPU / Skia / Canvas 自绘仿制系统外观，也无需按平台手写胶水代码。<br>
+构建时直接编译成各操作系统真正的第一方原生界面：SwiftUI、WinUI 3 / 系统 XAML、GTK 4、Qt 6 Quick 与 Jetpack Compose，覆盖桌面、手机、平板、手表与电视（需要时也可按需开启 Web DOM/WASM 或可选 GPUI 后端）。<br>
 基于类型化协议与命令架构：逻辑留在纯 Rust，写漏在编译期报错，自动生成应用 CLI 与 <code>SKILL.md</code>，且随时可用 <code>bern eject</code> 导出配好 Rust FFI 的独立原生工程（无框架锁定）。</p>
 
 <p>
@@ -27,7 +26,7 @@
 
 <p>
 <a href="https://bern.aimes-soft.com"><img alt="官网" src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-bern.aimes--soft.com-111827?style=flat-square"></a>
-<img alt="原生界面：无 WebView" src="https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-%E5%8E%9F%E7%94%9F%20%C2%B7%20%E6%97%A0%20WebView-111827?style=flat-square">
+<img alt="真系统原生界面：非自绘 · 无 WebView" src="https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-%E7%9C%9F%E7%B3%BB%E7%BB%9F%E5%8E%9F%E7%94%9F%20%C2%B7%20%E9%9D%9E%E8%87%AA%E7%BB%98%20%C2%B7%20%E6%97%A0%20WebView-111827?style=flat-square">
 <a href="#导出独立原生工程无锁定与-rust-ffi-模板"><img alt="无锁定：bern eject" src="https://img.shields.io/badge/%E9%94%81%E5%AE%9A-%E6%97%A0%20%C2%B7%20bern%20eject-10B981?style=flat-square"></a>
 <img alt="内存约 40 MB" src="https://img.shields.io/badge/%E5%86%85%E5%AD%98-%E7%BA%A6%2040%20MB-0EA5E9?style=flat-square">
 <img alt="Skills + CLI" src="https://img.shields.io/badge/AI-Skills%20%2B%20CLI-8B5CF6?style=flat-square">
@@ -103,9 +102,11 @@
 
 </details>
 
-<p align="center"><sub>同一份 Rust 代码覆盖桌面、手机、平板、电视、手表与网页。在系统原生目标上 Bern 不自己画任何一个像素；<br>需要统一 GPU 渲染时，切换到 <code>ui = "gpui"</code> 或 Material 3 Expressive <code>ui = "gpui-md3e"</code> 即可直接把 Bern 当作 GPUI 的声明式 UI 框架。</sub></p>
+<p align="center"><sub>同一份 Rust 代码覆盖桌面、手机、平板、电视、手表与网页。在系统原生目标上 Bern 直接生成操作系统原生控件，不自己画任何一个像素，绝非自绘仿制；<br>当你明确需要统一 GPU 渲染时，也可显式开启 <code>ui = "gpui"</code>、Material 3 Expressive <code>ui = "gpui-md3e"</code> 或第三方 GPUI 视觉套件，无需重写应用。</sub></p>
 
 ## 核心特色
+
+> **“编译成原生二进制”不等于“原生 UI”。** 如今不少跨平台框架虽然编译为机器码并主打“原生”，实质上却是在 GPU、Skia 或 Canvas 画布上自己绘制按钮、滚动条与输入框来模拟系统外观。在系统原生目标上，Bern 完全不做自绘模拟，而是直接编译为各平台第一方原生工具链——**SwiftUI**、**WinUI 3 / 系统 XAML**、**GTK 4**、**Qt 6 Quick** 与 **Jetpack Compose**，让惯性滚动、中文输入法组合态、无障碍读屏、系统材质与未来系统改版全部由操作系统原生提供。`bern eject` 就是最直接的证明：随时可以导出标准的 Xcode、Visual Studio、Gradle 或 Qt 6 CMake 工程，后续维护不再依赖 Bern CLI、编译器或任何自绘渲染器。（若业务确实需要跨桌面统一 GPU 渲染，GPUI 始终作为显式可选后端提供。）
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/why-dark.svg">
@@ -534,7 +535,7 @@ iOS 两个前端都留着时，写 `packages = "separate"` 可以打成两个 `.
 <img alt="四条技术路线：构建时生成原生界面代码（Bern）、运行时协调原生视图（React Native、uni-app x、NSH、Exact）、自带渲染引擎（Flutter、GPUI、Avalonia、Qt）、网页技术（Electron、Tauri、Dioxus、uni-app）" src="Docs/Assets/compare/routes-light.svg" width="100%">
 </picture>
 
-前两条路线得到的是系统控件：外观、无障碍、输入法、深浅色都由系统负责，代价是各平台控件不完全相同。后两条路线在每个平台上画出一样的界面，代价是要自己追随各平台的设计与行为，或者携带一个浏览器。
+前两条路线得到的是**真正的操作系统原生控件**：外观、无障碍、中文输入法、字形渲染、滚动手感和深浅色全部由系统直接负责，代价是各平台控件遵循各自系统规范而不完全一致。后两条路线则是在 GPU / Skia / Canvas 上自己绘制控件（即便产物是原生机器码，界面本身依然属于自绘而非系统原生）或随应用携带浏览器内核——为了多端像素一致，必须自行追赶各平台的交互细节与系统改版。详见[跨平台框架对比](Docs/zh-CN/Compare.md#什么是真原生系统原生控件-vs-自绘渲染引擎)。
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/compare/landscape-dark.svg">
