@@ -748,3 +748,296 @@ platform = "macos"
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn conditional_toolbar_and_cover_stack_suppress_split_view() {
+    let dir = std::env::temp_dir().join(format!(
+        "bern-swiftui-conditional-toolbar-cover-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "probe", version = 1)]
+pub mod probe {
+    use bern::prelude::*;
+    #[state]
+    pub struct State {
+        pub cover_open: bool,
+        pub toolbar_ready: bool,
+        #[content]
+        pub alt_label: Option<String>,
+    }
+    #[commands]
+    pub trait Commands {
+        fn close(&mut self) -> Result<(), CommandError>;
+        fn act(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use probe_protocol::probe;
+
+#[bern::value]
+pub enum Section {
+    #[label(tr! { "en" => "Home" })]
+    Home,
+    #[label(tr! { "en" => "Library" })]
+    Library,
+}
+
+#[bern::session]
+pub struct Nav {
+    #[initial(Section::Home)]
+    pub section: Section,
+}
+
+#[component]
+pub fn shell_toolbar(app: probe::Client) -> impl View {
+    ui! {
+        Toolbar {
+            Spacer
+            IconButton(id: add, icon: "plus", label: tr! { "en" => "Add" }) => app.act()
+        }
+    }
+}
+
+#[component]
+pub fn cover_toolbar(app: probe::Client) -> impl View {
+    ui! {
+        Toolbar {
+            IconButton(id: back, icon: "chevron.left", label: tr! { "en" => "Back" }) => app.close()
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn cover_backdrop() -> impl View {
+    ui! {
+        Canvas(width: 100, height: 100)
+    }
+}
+
+#[component]
+pub fn cover_body(app: probe::Client) -> impl View {
+    ui! {
+        Stack(align: top_leading) {
+            Stack(under_bars: true, align: top_leading) {
+                cover_backdrop()
+            }
+            Column {
+                Button(id: play, label: tr! { "en" => "Play" }) => app.act()
+            }
+        }
+    }
+}
+
+#[component]
+pub fn inline_conditional_toolbar_page(app: probe::Client) -> impl View {
+    ui! {
+        Stack {
+            if let Some(label) = app.alt_label {
+                Toolbar {
+                    Button(id: opt_act, label: label) => app.act()
+                }
+            }
+            Text(content: tr! { "en" => "Body" })
+        }
+    }
+}
+
+#[component]
+pub fn app(app: probe::Client, windows: AppWindows, #[session] nav: Nav) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "CoverDemo" }, initial: open) {
+                Stack {
+                    SplitView {
+                        Sidebar(id: nav, selection: nav.section) {
+                            SidebarItem(value: Section::Home, label: tr! { "en" => "Home" }, icon: "house")
+                            SidebarItem(value: Section::Library, label: tr! { "en" => "Library" }, icon: "books.vertical")
+                        }
+                        Detail {
+                            Stack {
+                                shell_toolbar(app: app)
+                                Text(content: tr! { "en" => "Main" })
+                            }
+                        }
+                    }
+                    if app.cover_open {
+                        Stack(align: top_leading) {
+                            if app.toolbar_ready {
+                                cover_toolbar(app: app)
+                            }
+                            cover_body(app: app)
+                        }
+                    }
+                    if false {
+                        inline_conditional_toolbar_page(app: app)
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("probe-protocol", protocol),
+        ("probe-ui", ui),
+        ("probe-core", ""),
+    ] {
+        fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "conditional_toolbar_cover"
+bundle_id = "dev.bern.conditional-toolbar-cover"
+version = "0.1.0"
+name = { en = "CoverDemo" }
+[languages]
+supported = ["en"]
+default = "en"
+[protocol]
+package = "probe-protocol"
+source = "probe-protocol/src/lib.rs"
+[engine]
+package = "probe-core"
+type = "probe_core::Engine"
+[ui]
+package = "probe-ui"
+sources = ["probe-ui/src/lib.rs"]
+root = "app"
+[targets.macos]
+platform = "macos"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let body = |swift: &str, name: &str| {
+        let marker = format!("/// Generated from the `{name}` component.");
+        let rest = swift.split_once(&marker).unwrap().1;
+        rest.split("/// Generated from")
+            .next()
+            .unwrap()
+            .split("// MARK: - Windows")
+            .next()
+            .unwrap()
+            .to_string()
+    };
+
+    for platform in [Platform::Macos, Platform::Ios] {
+        let swift = Generator::new(&compiled.app, platform).generate(0);
+        let windows = swift
+            .split_once("// MARK: - Windows")
+            .expect("Windows section missing")
+            .1;
+        assert!(
+            windows.contains("if bernEngine.toolbarReady {")
+                && windows.contains(".modifier(AppView_cover_toolbar())"),
+            "conditional toolbar component inside Stack must attach modifier on {platform:?}:\n{windows}"
+        );
+        assert!(
+            !windows.contains(
+                "if bernEngine.toolbarReady {\n                        SwiftUI.EmptyView()"
+            ),
+            "pure-toolbar conditional must not emit dead EmptyView inside ZStack on {platform:?}:\n{windows}"
+        );
+        assert_eq!(
+            windows.matches(".bernSidebarToggleHidden()").count(),
+            1,
+            "only the full-window cover Stack (not the SplitView wrapper Stack) must emit .bernSidebarToggleHidden() on {platform:?}:\n{windows}"
+        );
+        let inline_page = body(&swift, "inline_conditional_toolbar_page");
+        assert!(
+            inline_page.contains("if let label = bernEngine.altLabel {")
+                && inline_page.contains("BernActiveToolbarGate {")
+                && inline_page.contains(".toolbar {"),
+            "inline conditional Toolbar inside if-let must mount via BernActiveToolbarGate on {platform:?}:\n{inline_page}"
+        );
+    }
+
+    let style = include_str!("../templates/BernStyle.swift");
+    assert!(
+        style.contains("struct BernActiveToolbarGate<Content: View>: View"),
+        "BernStyle.swift must define BernActiveToolbarGate"
+    );
+    assert!(
+        style.contains(".environment(\\.bernInert, covered)"),
+        "BernSplitView must propagate covered state into bernInert for its columns"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        let out_dir = dir.join("out-macos");
+        let target = config.targets.first().unwrap().clone();
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let context = bern_target_api::BuildContext {
+            project_dir: config.dir.clone(),
+            workspace_dir: workspace.clone(),
+            output_dir: out_dir.clone(),
+            target,
+            protocol_package: config.protocol_package.name.clone(),
+            protocol_path: config.protocol_package.dir.clone(),
+            protocol_module: compiled.protocol_module.clone(),
+            engine_package: config.engine_package.name.clone(),
+            engine_path: config.engine_package.dir.clone(),
+            engine_type: config.engine_type.clone(),
+            modules: Vec::new(),
+            framework: bern_target_api::Framework::Path(workspace.join("crates")),
+            release: false,
+        };
+        let files = bern_target_api::Target::generate(
+            &bern_backend_swiftui::SwiftUiMacos,
+            &compiled.app,
+            &context,
+        )
+        .unwrap();
+        for file in &files {
+            let path = out_dir.join(&file.path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &file.contents).unwrap();
+        }
+        let sources = out_dir.join("Sources");
+        let result = std::process::Command::new("xcrun")
+            .args([
+                "swiftc",
+                "-typecheck",
+                "-swift-version",
+                "6",
+                "-parse-as-library",
+                "-target",
+                &format!("arm64-apple-macos{}", bern_backend_swiftui::MINIMUM_MACOS),
+            ])
+            .arg("-import-objc-header")
+            .arg(sources.join("bern.h"))
+            .arg(sources.join("BernRuntime.swift"))
+            .arg(sources.join("BernMedia.swift"))
+            .arg(sources.join("BernStyle.swift"))
+            .arg(sources.join("BernAppKit.swift"))
+            .arg(sources.join("BernGenerated.swift"))
+            .output()
+            .expect("swiftc typecheck");
+        assert!(
+            result.status.success(),
+            "swiftc -typecheck failed:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

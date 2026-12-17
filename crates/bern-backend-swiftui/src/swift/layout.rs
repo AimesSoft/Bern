@@ -147,6 +147,115 @@ impl Generator<'_> {
         self.toolbar(out, &element.children, ctx);
     }
 
+    /// Inspects a `Stack`'s subtree for interactive controls, toolbars,
+    /// `under_bars: true` layers, and navigation shells, descending through
+    /// control flow and referenced sub-components (guarded against cycles).
+    /// Detached overlays (`Modal`, `BottomSheet`, `Alert`, `ContextMenu`,
+    /// `TableMenu`) and popup/menu bodies (`PopoverButton`, `SplitButton`,
+    /// `Menu`, `Search`) render in separate surfaces, so their children are
+    /// not attributed to the enclosing `Stack`.
+    fn inspect_cover_subtree(
+        &self,
+        node: &Node,
+        visited: &mut std::collections::HashSet<String>,
+        has_controls: &mut bool,
+        has_toolbar: &mut bool,
+        has_under_bars: &mut bool,
+        has_shell: &mut bool,
+    ) {
+        match node {
+            Node::Element(el) => {
+                match el.kind.as_str() {
+                    "Modal" | "BottomSheet" | "Alert" | "ContextMenu" | "TableMenu" => return,
+                    "PopoverButton" | "SplitButton" | "Menu" | "Search" => {
+                        *has_controls = true;
+                        return;
+                    }
+                    "Toolbar" => {
+                        *has_toolbar = true;
+                        *has_controls = true;
+                    }
+                    "SplitView" | "Tabs" => {
+                        *has_shell = true;
+                    }
+                    _ => {
+                        if el.kind == "Stack" && el.keyword("under_bars") == Some("true") {
+                            *has_under_bars = true;
+                        }
+                        if bern_ir::spec::component(&el.kind).is_some_and(|spec| spec.interactive) {
+                            *has_controls = true;
+                        }
+                    }
+                }
+                for child in el.children.iter().chain(el.skeleton.iter().flatten()) {
+                    self.inspect_cover_subtree(
+                        child,
+                        visited,
+                        has_controls,
+                        has_toolbar,
+                        has_under_bars,
+                        has_shell,
+                    );
+                }
+            }
+            Node::Component(call) => {
+                if visited.insert(call.component.clone())
+                    && let Some(component) = self.app.component(&call.component)
+                {
+                    self.inspect_cover_subtree(
+                        &component.body,
+                        visited,
+                        has_controls,
+                        has_toolbar,
+                        has_under_bars,
+                        has_shell,
+                    );
+                }
+            }
+            Node::If(branch) => {
+                for child in branch
+                    .branches
+                    .iter()
+                    .flat_map(|(_, body)| body.iter())
+                    .chain(branch.otherwise.iter())
+                {
+                    self.inspect_cover_subtree(
+                        child,
+                        visited,
+                        has_controls,
+                        has_toolbar,
+                        has_under_bars,
+                        has_shell,
+                    );
+                }
+            }
+            Node::IfLet(branch) => {
+                for child in branch.then.iter().chain(branch.otherwise.iter()) {
+                    self.inspect_cover_subtree(
+                        child,
+                        visited,
+                        has_controls,
+                        has_toolbar,
+                        has_under_bars,
+                        has_shell,
+                    );
+                }
+            }
+            Node::Match(branch) => {
+                for child in branch.arms.iter().flat_map(|arm| arm.body.iter()) {
+                    self.inspect_cover_subtree(
+                        child,
+                        visited,
+                        has_controls,
+                        has_toolbar,
+                        has_under_bars,
+                        has_shell,
+                    );
+                }
+            }
+        }
+    }
+
     pub(super) fn stack(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
         let alignment = stack_alignment(element.keyword("align"));
         // A rail or a canvas without a size among the layers takes the size
@@ -209,7 +318,36 @@ impl Generator<'_> {
         });
         // The whole window to its edges, under its bars: the title bar and
         // toolbar of a Mac window, a phone's status bar and home indicator.
-        if element.keyword("under_bars") == Some("true") {
+        let under_bars = element.keyword("under_bars") == Some("true");
+        let unconstrained = element.prop("width").is_none() && element.prop("height").is_none();
+        let mut covers_window = false;
+        if matches!(self.platform, Platform::Macos | Platform::Ios) && (under_bars || unconstrained)
+        {
+            let mut visited = std::collections::HashSet::new();
+            let (mut has_controls, mut has_toolbar, mut has_under_bars, mut has_shell) =
+                (false, false, false, false);
+            for child in &element.children {
+                self.inspect_cover_subtree(
+                    child,
+                    &mut visited,
+                    &mut has_controls,
+                    &mut has_toolbar,
+                    &mut has_under_bars,
+                    &mut has_shell,
+                );
+            }
+            // A layer under the bars with controls of its own is a page over
+            // the window, which hides the sidebar: the split view's button to
+            // show or hide it goes while the layer shows. A full-window overlay
+            // page (outside any SplitView/Tabs) that carries both a Toolbar and
+            // an under-bars backdrop also covers the window.
+            covers_window = if under_bars {
+                has_controls
+            } else {
+                !has_shell && has_toolbar && has_under_bars
+            };
+        }
+        if under_bars {
             out.line(format!(
                 ".frame(maxWidth: .infinity, maxHeight: .infinity, alignment: {alignment})"
             ));
@@ -227,26 +365,14 @@ impl Generator<'_> {
             out.line(".bernScrollEdgeEffectHidden()");
             if self.platform == Platform::Macos {
                 out.line(".bernToolbarTitleHidden()");
-                // A layer with controls of its own is a page over the window,
-                // which hides the sidebar: the split view's button to show or
-                // hide it goes while the layer shows. A backdrop leaves it.
-                let mut controls = false;
-                for child in &element.children {
-                    child.walk(&mut |node| {
-                        if let Node::Element(inner) = node {
-                            controls |= bern_ir::spec::component(&inner.kind)
-                                .is_some_and(|spec| spec.interactive);
-                        }
-                    });
-                }
-                if controls {
-                    out.line(".bernSidebarToggleHidden()");
-                }
             }
         } else if has_under_bars_backdrop {
             // Sibling scroll views over a full-bleed backdrop share the
             // window's bar area without drawing an opaque bar edge over it.
             out.line(".bernScrollEdgeEffectHidden()");
+        }
+        if covers_window {
+            out.line(".bernSidebarToggleHidden()");
         }
         // A toolbar among the layers belongs to the window, as a column's
         // does.
