@@ -411,6 +411,7 @@ fn install_menus(def: &'static AppDef, cx: &mut App) {
         cx.on_action(|_: &OpenSettings, cx| windows::open_settings(cx));
     }
     if !cfg!(target_os = "macos") {
+        crate::bar::install(cx);
         let name = text::tr(def.name);
         let mut bindings = vec![KeyBinding::new("ctrl-q", Quit, None)];
         let mut items = Vec::new();

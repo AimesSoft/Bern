@@ -34,6 +34,27 @@ fn srgb_to_kit((r, g, b): SeedRgb) -> Color {
     Color::hex(srgb_to_hex((r, g, b)))
 }
 
+fn is_neutral_rgb((r, g, b): SeedRgb) -> bool {
+    r.max(g).max(b) - r.min(g).min(b) <= 6
+}
+
+fn variant_for_seed(rgb: SeedRgb) -> Variant {
+    if is_neutral_rgb(rgb) {
+        Variant::Monochrome
+    } else {
+        Variant::TonalSpot
+    }
+}
+
+fn seed_scheme(dark: bool, rgb: SeedRgb) -> Scheme {
+    SeedScheme::new(srgb_to_hex(rgb))
+        .variant(variant_for_seed(rgb))
+        .spec(SpecVersion::Spec2025)
+        .dark(dark)
+        .contrast(0.0)
+        .scheme()
+}
+
 fn with_alpha(mut color: Rgba, alpha: f32) -> Rgba {
     color.a = alpha;
     color
@@ -61,12 +82,7 @@ pub(crate) fn scheme_for(dark: bool, seed: Option<SeedRgb>) -> Scheme {
             return *existing;
         }
         let mut scheme = match seed {
-            Some(rgb) => SeedScheme::new(srgb_to_hex(rgb))
-                .variant(Variant::TonalSpot)
-                .spec(SpecVersion::Spec2025)
-                .dark(dark)
-                .contrast(0.0)
-                .scheme(),
+            Some(rgb) => seed_scheme(dark, rgb),
             None => {
                 let mode = if dark {
                     ThemeMode::Dark
@@ -87,77 +103,265 @@ pub(crate) fn scheme_for(dark: bool, seed: Option<SeedRgb>) -> Scheme {
 }
 
 /// Overlay Bern `WindowSet(palette:)` JSON entries onto the derived MD3E
-/// [`Scheme`] via [`Scheme::with_role`].
+/// [`Scheme`] via [`Scheme::with_role`], automatically deriving harmonized
+/// accent container roles and the 5-step surface container ladder for roles
+/// not explicitly overridden.
 fn apply_palette_overrides(mut scheme: Scheme, dark: bool) -> Scheme {
+    let mut explicit = HashSet::<ColorRole>::new();
+    let mut accent_override: Option<SeedRgb> = None;
+
+    let mut set = |scheme: &mut Scheme, role: ColorRole, color: Color| {
+        *scheme = scheme.with_role(role, color);
+        explicit.insert(role);
+    };
+
     crate::theme::for_each_palette_override(|role, (light_rgb, dark_rgb)| {
-        let color = srgb_to_kit(if dark { dark_rgb } else { light_rgb });
+        let rgb = if dark { dark_rgb } else { light_rgb };
+        let color = srgb_to_kit(rgb);
         match role {
-            "accent" | "accent.text" | "primary" => {
-                scheme = scheme.with_role(ColorRole::PRIMARY, color);
+            "accent" | "primary" => {
+                set(&mut scheme, ColorRole::PRIMARY, color);
+                accent_override = Some(rgb);
+            }
+            "accent.text" => {
+                set(&mut scheme, ColorRole::PRIMARY, color);
+                accent_override.get_or_insert(rgb);
             }
             "on_accent" | "on_primary" => {
-                scheme = scheme.with_role(ColorRole::ON_PRIMARY, color);
+                set(&mut scheme, ColorRole::ON_PRIMARY, color);
             }
             "primary_container" => {
-                scheme = scheme.with_role(ColorRole::PRIMARY_CONTAINER, color);
+                set(&mut scheme, ColorRole::PRIMARY_CONTAINER, color);
             }
             "on_primary_container" => {
-                scheme = scheme.with_role(ColorRole::ON_PRIMARY_CONTAINER, color);
+                set(&mut scheme, ColorRole::ON_PRIMARY_CONTAINER, color);
             }
             "secondary" => {
-                scheme = scheme.with_role(ColorRole::SECONDARY, color);
+                set(&mut scheme, ColorRole::SECONDARY, color);
+            }
+            "on_secondary" => {
+                set(&mut scheme, ColorRole::ON_SECONDARY, color);
             }
             "secondary_container" => {
-                scheme = scheme.with_role(ColorRole::SECONDARY_CONTAINER, color);
+                set(&mut scheme, ColorRole::SECONDARY_CONTAINER, color);
+            }
+            "on_secondary_container" => {
+                set(&mut scheme, ColorRole::ON_SECONDARY_CONTAINER, color);
             }
             "tertiary" => {
-                scheme = scheme.with_role(ColorRole::TERTIARY, color);
+                set(&mut scheme, ColorRole::TERTIARY, color);
+            }
+            "on_tertiary" => {
+                set(&mut scheme, ColorRole::ON_TERTIARY, color);
+            }
+            "tertiary_container" => {
+                set(&mut scheme, ColorRole::TERTIARY_CONTAINER, color);
+            }
+            "on_tertiary_container" => {
+                set(&mut scheme, ColorRole::ON_TERTIARY_CONTAINER, color);
             }
             "surface.canvas" | "background" | "canvas" | "surface" => {
-                scheme = scheme.with_role(ColorRole::SURFACE, color);
+                set(&mut scheme, ColorRole::SURFACE, color);
             }
-            "surface.host" => {
-                scheme = scheme.with_role(ColorRole::SURFACE_CONTAINER_LOWEST, color);
+            "surface.host" | "surface_container_lowest" => {
+                set(&mut scheme, ColorRole::SURFACE_CONTAINER_LOWEST, color);
+            }
+            "surface_container_low" => {
+                set(&mut scheme, ColorRole::SURFACE_CONTAINER_LOW, color);
             }
             "surface.panel" | "surface.card" | "card.surface" => {
-                scheme = scheme.with_role(ColorRole::SURFACE_CONTAINER, color);
+                set(&mut scheme, ColorRole::SURFACE_CONTAINER, color);
             }
             "surface.raised" | "popup.surface" => {
-                scheme = scheme.with_role(ColorRole::SURFACE_CONTAINER_HIGH, color);
+                set(&mut scheme, ColorRole::SURFACE_CONTAINER_HIGH, color);
             }
-            "field.surface" => {
-                scheme = scheme.with_role(ColorRole::SURFACE_CONTAINER_HIGHEST, color);
+            "field.surface" | "surface_container_highest" => {
+                set(&mut scheme, ColorRole::SURFACE_CONTAINER_HIGHEST, color);
+            }
+            "surface_dim" => {
+                set(&mut scheme, ColorRole::SURFACE_DIM, color);
+            }
+            "surface_bright" => {
+                set(&mut scheme, ColorRole::SURFACE_BRIGHT, color);
             }
             "text.primary" | "icon.primary" | "on_surface" => {
-                scheme = scheme.with_role(ColorRole::ON_SURFACE, color);
+                set(&mut scheme, ColorRole::ON_SURFACE, color);
             }
             "text.secondary" | "icon.secondary" | "text.placeholder" | "on_surface_variant" => {
-                scheme = scheme.with_role(ColorRole::ON_SURFACE_VARIANT, color);
+                set(&mut scheme, ColorRole::ON_SURFACE_VARIANT, color);
             }
             "border" | "control.border" | "outline" => {
-                scheme = scheme.with_role(ColorRole::OUTLINE, color);
+                set(&mut scheme, ColorRole::OUTLINE, color);
             }
             "separator" | "popup.border" | "control.surface.border" | "outline_variant" => {
-                scheme = scheme.with_role(ColorRole::OUTLINE_VARIANT, color);
+                set(&mut scheme, ColorRole::OUTLINE_VARIANT, color);
             }
             "status.danger" | "status.error" | "status.error.surface" | "error" => {
-                scheme = scheme.with_role(ColorRole::ERROR, color);
+                set(&mut scheme, ColorRole::ERROR, color);
             }
             "on_error" => {
-                scheme = scheme.with_role(ColorRole::ON_ERROR, color);
+                set(&mut scheme, ColorRole::ON_ERROR, color);
             }
             "status.success" | "success" => {
-                scheme = scheme.with_role(ColorRole::SUCCESS, color);
+                set(&mut scheme, ColorRole::SUCCESS, color);
             }
             "status.warning" | "warning" => {
-                scheme = scheme.with_role(ColorRole::WARNING, color);
+                set(&mut scheme, ColorRole::WARNING, color);
             }
             "scrim" => {
-                scheme = scheme.with_role(ColorRole::SCRIM, color);
+                set(&mut scheme, ColorRole::SCRIM, color);
             }
             _ => {}
         }
     });
+
+    if let Some(accent_rgb) = accent_override
+        && (!explicit.contains(&ColorRole::PRIMARY_CONTAINER)
+            || !explicit.contains(&ColorRole::SECONDARY_CONTAINER))
+    {
+        let derived = seed_scheme(dark, accent_rgb);
+        if !explicit.contains(&ColorRole::ON_PRIMARY) {
+            let primary = scheme.get(ColorRole::PRIMARY);
+            let candidate = derived.get(ColorRole::ON_PRIMARY);
+            let on_primary = if primary.contrast(candidate) >= 3.0 {
+                candidate
+            } else {
+                let light_ink = Color::hex(0xffffff);
+                let dark_ink = Color::hex(0x111111);
+                if primary.contrast(light_ink) >= primary.contrast(dark_ink) {
+                    light_ink
+                } else {
+                    dark_ink
+                }
+            };
+            scheme = scheme.with_role(ColorRole::ON_PRIMARY, on_primary);
+        }
+        for role in [
+            ColorRole::PRIMARY_CONTAINER,
+            ColorRole::ON_PRIMARY_CONTAINER,
+            ColorRole::SECONDARY,
+            ColorRole::ON_SECONDARY,
+            ColorRole::SECONDARY_CONTAINER,
+            ColorRole::ON_SECONDARY_CONTAINER,
+            ColorRole::TERTIARY,
+            ColorRole::ON_TERTIARY,
+            ColorRole::TERTIARY_CONTAINER,
+            ColorRole::ON_TERTIARY_CONTAINER,
+        ] {
+            if !explicit.contains(&role) {
+                scheme = scheme.with_role(role, derived.get(role));
+            }
+        }
+        if !explicit.contains(&ColorRole::PRIMARY_CONTAINER) {
+            scheme = scheme.with_role(
+                ColorRole::SELECTION,
+                scheme.get(ColorRole::PRIMARY_CONTAINER),
+            );
+        }
+    }
+
+    let surface_overridden = explicit.contains(&ColorRole::SURFACE)
+        || explicit.contains(&ColorRole::SURFACE_CONTAINER)
+        || explicit.contains(&ColorRole::SURFACE_CONTAINER_HIGH);
+    if surface_overridden {
+        let ink = if explicit.contains(&ColorRole::ON_SURFACE) {
+            scheme.get(ColorRole::ON_SURFACE)
+        } else if dark {
+            Color::hex(0xe6e6e6)
+        } else {
+            Color::hex(0x1b1b1b)
+        };
+        let surface = if explicit.contains(&ColorRole::SURFACE) {
+            scheme.get(ColorRole::SURFACE)
+        } else if explicit.contains(&ColorRole::SURFACE_CONTAINER) {
+            let base = scheme.get(ColorRole::SURFACE_CONTAINER);
+            let target = if dark {
+                Color::hex(0x000000)
+            } else {
+                Color::hex(0xffffff)
+            };
+            base.blend(target, if dark { 0.22 } else { 0.45 })
+        } else {
+            let high = scheme.get(ColorRole::SURFACE_CONTAINER_HIGH);
+            let target = if dark {
+                Color::hex(0x000000)
+            } else {
+                Color::hex(0xffffff)
+            };
+            high.blend(target, if dark { 0.36 } else { 0.60 })
+        };
+        if !explicit.contains(&ColorRole::SURFACE) {
+            scheme = scheme.with_role(ColorRole::SURFACE, surface);
+        }
+
+        let container = if explicit.contains(&ColorRole::SURFACE_CONTAINER) {
+            scheme.get(ColorRole::SURFACE_CONTAINER)
+        } else if explicit.contains(&ColorRole::SURFACE_CONTAINER_HIGH) {
+            surface.blend(scheme.get(ColorRole::SURFACE_CONTAINER_HIGH), 0.5)
+        } else {
+            surface.blend(ink, if dark { 0.045 } else { 0.035 })
+        };
+        if !explicit.contains(&ColorRole::SURFACE_CONTAINER) {
+            scheme = scheme.with_role(ColorRole::SURFACE_CONTAINER, container);
+        }
+
+        let high = if explicit.contains(&ColorRole::SURFACE_CONTAINER_HIGH) {
+            scheme.get(ColorRole::SURFACE_CONTAINER_HIGH)
+        } else {
+            container.blend(ink, if dark { 0.05 } else { 0.035 })
+        };
+        if !explicit.contains(&ColorRole::SURFACE_CONTAINER_HIGH) {
+            scheme = scheme.with_role(ColorRole::SURFACE_CONTAINER_HIGH, high);
+        }
+
+        let lowest = if dark {
+            surface.blend(Color::hex(0x000000), 0.30)
+        } else {
+            surface.blend(Color::hex(0xffffff), 0.65)
+        };
+        let low = surface.blend(container, 0.5);
+        let highest = high.blend(ink, if dark { 0.06 } else { 0.04 });
+        let dim = if dark {
+            surface.blend(Color::hex(0x000000), 0.12)
+        } else {
+            high.blend(ink, 0.06)
+        };
+        let bright = if dark {
+            high.blend(ink, 0.10)
+        } else {
+            surface.blend(Color::hex(0xffffff), 0.35)
+        };
+
+        for (role, value) in [
+            (ColorRole::SURFACE_CONTAINER_LOWEST, lowest),
+            (ColorRole::SURFACE_CONTAINER_LOW, low),
+            (ColorRole::SURFACE_CONTAINER_HIGHEST, highest),
+            (ColorRole::SURFACE_DIM, dim),
+            (ColorRole::SURFACE_BRIGHT, bright),
+            (ColorRole::SURFACE_VARIANT, highest),
+        ] {
+            if !explicit.contains(&role) {
+                scheme = scheme.with_role(role, value);
+            }
+        }
+        if !explicit.contains(&ColorRole::SURFACE_CONTAINER_LOWEST) {
+            scheme = scheme.with_role(
+                ColorRole::INSET,
+                scheme.get(ColorRole::SURFACE_CONTAINER_LOWEST),
+            );
+        }
+        if !explicit.contains(&ColorRole::OUTLINE_VARIANT) {
+            let outline_variant = container.blend(ink, if dark { 0.16 } else { 0.14 });
+            scheme = scheme
+                .with_role(ColorRole::OUTLINE_VARIANT, outline_variant)
+                .with_role(ColorRole::CARD_LINE, outline_variant);
+        }
+        if !explicit.contains(&ColorRole::OUTLINE) {
+            let outline = container.blend(ink, if dark { 0.34 } else { 0.32 });
+            scheme = scheme.with_role(ColorRole::OUTLINE, outline);
+        }
+    }
+
     scheme
 }
 
@@ -336,6 +540,131 @@ mod tests {
         assert_eq!(light.get(ColorRole::SURFACE), Color::hex(0xfefefe));
         assert_eq!(dark.get(ColorRole::SURFACE), Color::hex(0x101112));
         // Clean up global TLS state for sibling tests.
+        crate::theme::set_palette("");
+    }
+
+    fn channel_spread(color: Color) -> f32 {
+        color.r.max(color.g).max(color.b) - color.r.min(color.g).min(color.b)
+    }
+
+    #[test]
+    fn neutral_seed_uses_monochrome_without_color_cast() {
+        crate::theme::set_palette("");
+        for dark in [false, true] {
+            let scheme = scheme_for(dark, Some((0xea, 0xea, 0xea)));
+            for role in [
+                ColorRole::PRIMARY,
+                ColorRole::PRIMARY_CONTAINER,
+                ColorRole::SECONDARY,
+                ColorRole::SECONDARY_CONTAINER,
+                ColorRole::TERTIARY,
+                ColorRole::TERTIARY_CONTAINER,
+                ColorRole::SURFACE,
+                ColorRole::SURFACE_CONTAINER,
+                ColorRole::SURFACE_CONTAINER_LOW,
+                ColorRole::SURFACE_CONTAINER_HIGH,
+                ColorRole::SURFACE_CONTAINER_HIGHEST,
+                ColorRole::OUTLINE_VARIANT,
+            ] {
+                let spread = channel_spread(scheme.get(role));
+                assert!(
+                    spread <= 0.02,
+                    "dark={dark} role={role:?} should stay neutral, got spread={spread} color={:?}",
+                    scheme.get(role)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn colored_seed_keeps_tonal_spot_derivation() {
+        crate::theme::set_palette("");
+        let rgb = (0x3b, 0x82, 0xf6);
+        for dark in [false, true] {
+            let actual = scheme_for(dark, Some(rgb));
+            let expected = SeedScheme::new(srgb_to_hex(rgb))
+                .variant(Variant::TonalSpot)
+                .spec(SpecVersion::Spec2025)
+                .dark(dark)
+                .contrast(0.0)
+                .scheme();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn partial_palette_override_harmonizes_accent_and_surface_ladder() {
+        crate::theme::set_palette(
+            r##"{
+                "accent": { "light": "#222222", "dark": "#EAEAEA" },
+                "surface.canvas": { "light": "#F8F8F8", "dark": "#141414" },
+                "surface.panel": { "light": "#F0F0F0", "dark": "#1C1C1C" },
+                "surface.raised": { "light": "#E8E8E8", "dark": "#262626" },
+                "text.primary": { "light": "#1A1A1A", "dark": "#ECECEC" }
+            }"##,
+        );
+        for dark in [false, true] {
+            let scheme = scheme_for(dark, None);
+            for role in [
+                ColorRole::PRIMARY_CONTAINER,
+                ColorRole::ON_PRIMARY_CONTAINER,
+                ColorRole::SECONDARY,
+                ColorRole::SECONDARY_CONTAINER,
+                ColorRole::TERTIARY,
+                ColorRole::TERTIARY_CONTAINER,
+                ColorRole::SURFACE_CONTAINER_LOWEST,
+                ColorRole::SURFACE_CONTAINER_LOW,
+                ColorRole::SURFACE_CONTAINER_HIGHEST,
+                ColorRole::SURFACE_DIM,
+                ColorRole::SURFACE_BRIGHT,
+                ColorRole::OUTLINE_VARIANT,
+            ] {
+                let spread = channel_spread(scheme.get(role));
+                assert!(
+                    spread <= 0.02,
+                    "dark={dark} derived {role:?} should stay neutral without baseline tint, got {:?}",
+                    scheme.get(role)
+                );
+            }
+            let lowest = scheme.get(ColorRole::SURFACE_CONTAINER_LOWEST).luminance();
+            let surface = scheme.get(ColorRole::SURFACE).luminance();
+            let low = scheme.get(ColorRole::SURFACE_CONTAINER_LOW).luminance();
+            let container = scheme.get(ColorRole::SURFACE_CONTAINER).luminance();
+            let high = scheme.get(ColorRole::SURFACE_CONTAINER_HIGH).luminance();
+            let highest = scheme.get(ColorRole::SURFACE_CONTAINER_HIGHEST).luminance();
+            if dark {
+                assert!(
+                    lowest < surface
+                        && surface < low
+                        && low < container
+                        && container < high
+                        && high < highest
+                );
+            } else {
+                assert!(
+                    lowest > surface
+                        && surface > low
+                        && low > container
+                        && container > high
+                        && high > highest
+                );
+            }
+        }
+        // Explicit overrides for container/outline must be respected untouched.
+        crate::theme::set_palette(
+            r##"{
+                "accent": { "light": "#222222", "dark": "#EAEAEA" },
+                "primary_container": { "light": "#336699", "dark": "#224466" },
+                "surface.canvas": { "light": "#F8F8F8", "dark": "#141414" },
+                "outline_variant": { "light": "#AA5500", "dark": "#552200" }
+            }"##,
+        );
+        let light = scheme_for(false, None);
+        assert_eq!(
+            light.get(ColorRole::PRIMARY_CONTAINER),
+            Color::hex(0x336699)
+        );
+        assert_eq!(light.get(ColorRole::OUTLINE_VARIANT), Color::hex(0xaa5500));
         crate::theme::set_palette("");
     }
 }
