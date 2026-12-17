@@ -7,7 +7,7 @@
 <p><b>用 Rust 編寫跨平台原生應用程式的 UI 框架。</b></p>
 
 <p>商業邏輯與宣告式 <code>ui!</code> 介面全用 Rust 撰寫——不捆綁瀏覽器核心，也不必為各平台手寫膠水程式碼。<br>
-建置時直接編譯成各平台自己的原生介面（SwiftUI、WinUI 3、GTK 4、Jetpack Compose，以及可選 GPUI 與 Web），<br>
+建置時直接編譯成各平台自己的原生介面（SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Jetpack Compose，以及可選 GPUI 與 Web），<br>
 涵蓋桌面、手機、平板、手錶、電視與網頁。<br>
 基於型別化協定與命令架構：邏輯留在純 Rust，漏寫在編譯期報錯，自動產生應用程式 CLI 與 <code>SKILL.md</code>，且隨時可用 <code>bern eject</code> 匯出配好 Rust FFI 的獨立原生專案（無框架鎖定）。</p>
 
@@ -18,6 +18,7 @@
 <img alt="tvOS · SwiftUI" src="https://img.shields.io/badge/tvOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
 <img alt="Windows · WinUI 3" src="https://img.shields.io/badge/Windows-WinUI%203-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
 <img alt="Linux · GTK 4" src="https://img.shields.io/badge/Linux-GTK%204-4A86CF?style=for-the-badge&logo=gtk&logoColor=white">
+<img alt="Linux · Qt 6" src="https://img.shields.io/badge/Linux-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white">
 <img alt="Android · Jetpack Compose" src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?style=for-the-badge&logo=android&logoColor=white">
 <img alt="Wear OS · Compose" src="https://img.shields.io/badge/Wear%20OS-Compose-3DDC84?style=for-the-badge&logo=wearos&logoColor=white">
 <img alt="Desktop · GPUI" src="https://img.shields.io/badge/Desktop-GPUI-084CCF?style=for-the-badge&logo=zedindustries&logoColor=white">
@@ -108,7 +109,7 @@
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/why-zh-Hant-dark.svg">
-<img alt="核心特色：編譯成真正的原生介面，用 Rust 產生 SwiftUI、WinUI 3、GTK 4、Compose、GPUI 與 Web 程式碼，預設無 WebView，且隨時可用 bern eject 匯出配好 Rust FFI 的獨立原生專案；全 Rust 開發、邏輯與介面分離，協定定義狀態與命令、引擎純 Rust 可獨立單測、漏翻譯與漏入口編譯期報錯並自動產生 CLI 與 SKILL.md；輕到不像跨平台，macOS 記憶體 39 MB、0.4 秒出現視窗、應用程式套件 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB" src="Docs/Assets/tables/why-zh-Hant-light.svg" width="100%">
+<img alt="核心特色：編譯成真正的原生介面，用 Rust 產生 SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Compose、GPUI 與 Web 程式碼，預設無 WebView，且隨時可用 bern eject 匯出配好 Rust FFI 的獨立原生專案；全 Rust 開發、邏輯與介面分離，協定定義狀態與命令、引擎純 Rust 可獨立單測、漏翻譯與漏入口編譯期報錯並自動產生 CLI 與 SKILL.md；輕到不像跨平台，macOS 記憶體 39 MB、0.4 秒出現視窗、應用程式套件 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB" src="Docs/Assets/tables/why-zh-Hant-light.svg" width="100%">
 </picture>
 
 ## 用 Rust 怎麼撰寫軟體
@@ -127,6 +128,7 @@ flowchart LR
     C --> S["SwiftUI<br/>macOS · iOS · watchOS · tvOS"]
     C --> W["WinUI 3 / Islands<br/>Windows"]
     C --> G["GTK 4<br/>Linux"]
+    C --> Q["Qt 6 Quick<br/>Linux"]
     C --> A["Jetpack Compose<br/>Android · Wear OS"]
     C --> P2["GPUI / GPUI MD3E<br/>macOS · Windows · Linux"]
     C --> B["DOM + WASM<br/>Web"]
@@ -291,8 +293,8 @@ pub fn tasks_view(app: tasks::Client, #[session] draft: Draft) -> impl View {
 
 ```sh
 bern check                          # 編譯期校驗型別、翻譯完整性與版面入口涵蓋
-bern run                            # 直接執行本機原生介面（SwiftUI / WinUI 3 / GTK 4）
-bern run --target web_app           # 或同一份程式碼切到 Android、iOS、GPUI / GPUI MD3E、Web
+bern run                            # 直接執行本機原生介面（SwiftUI / WinUI 3 / Linux 預設 GTK 4）
+bern run --target web_app           # 或同一份程式碼切到 Android、iOS、Qt 6（ui = "qt"）、GPUI / GPUI MD3E、Web
 bern package                        # 打包各端 release 套件（.dmg / 安裝程式 / .deb / .apk / .ipa / Web）
 bern eject --target macos           # 隨時匯出已配好 Rust FFI 的獨立原生 IDE 專案
 
@@ -428,13 +430,13 @@ $ showcase window confirm-close --window settings#1 --confirmation settings#1:c1
 
 因為 Bern 在建置期產生的本來就是各平台自己的原生 UI 程式碼，你永遠不會被框架鎖定。隨時執行 `bern eject`，即可在不改動原 Bern 專案的前提下，匯出依元件與視窗拆好檔案、清除 `Do not edit` 標記的獨立標準 IDE 專案，直接交由原生流程繼續演進。
 
-它同時也是一款**開箱即用的「原生介面呼叫 Rust」專案範本產生器**：即便你從第一天起就打算手寫 SwiftUI、Kotlin Compose、WinUI 3 C++、GTK 或 Web 介面，用 `bern new` + `bern eject` 也能立刻拿到已搭好 Rust 核心、C ABI / FFI 橋接、狀態快照綁定與原生 IDE 建置腳本的全平台起步範本——省去手配 Xcode Run Script、Android NDK/JNI、Visual Studio MSBuild 或 WASM 橋接的繁瑣工作。
+它同時也是一款**開箱即用的「原生介面呼叫 Rust」專案範本產生器**：即便你從第一天起就打算手寫 SwiftUI、Kotlin Compose、WinUI 3 C++、GTK、Qt 6 QML 或 Web 介面，用 `bern new` + `bern eject` 也能立刻拿到已搭好 Rust 核心、C ABI / FFI 橋接、狀態快照綁定與原生 IDE 建置腳本的全平台起步範本——省去手配 Xcode Run Script、Android NDK/JNI、Visual Studio MSBuild、CMake 或 WASM 橋接的繁瑣工作。
 
 ```sh
 bern eject --target macos --out ./native-macos                   # 離線 Rust 後端原始碼 + Xcode 專案
 bern eject --target ios --engine prebuilt --release --out ./ios  # 預編譯 XCFramework，無需安裝 Rust
 
-# 匯出的 macOS 專案範例（Android Gradle / Visual Studio .sln / Cargo / Web ES 模組結構類似）：
+# 匯出的 macOS 專案範例（Android Gradle / Visual Studio .sln / CMake / Cargo / Web ES 模組結構類似）：
 # native-macos/
 # ├── MyApp.xcodeproj/           # 已聯動 Build Rust Engine 階段（或直接嵌入 XCFramework）
 # ├── Sources/{App,Models,Styles,Views,Windows,Native,Runtime}/
@@ -447,6 +449,7 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # 預編譯 XCF
 | **Android / Wear OS** | Gradle 專案（`app/build.gradle.kts`） | `rust/` + Gradle NDK 任務 / `jniLibs/<abi>/libbern_app.so` |
 | **Windows（WinUI 3 / Islands）** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux（GTK 4）** | 獨立 Cargo 工作區 | 自包含 `Cargo.toml`（`--engine source`） |
+| **Linux（Qt 6）** | 獨立 CMake + Qt 6 Quick / QML 專案（`CMakeLists.txt` + `qml/`） | `rust/` + CMake `scripts/build-rust.sh` / `lib/<arch>/libbern_app.a` |
 | **桌面（GPUI / `ui = "gpui-md3e"`）** | 獨立 Cargo 工作區 | 自包含 `Cargo.toml`（`--engine source`） |
 | **Web（DOM + WASM）** | 零打包器 `index.html` + ES 模組 | `rust/` + `build-wasm.{sh,cmd}` / 預編譯 `app.wasm` |
 
@@ -471,7 +474,7 @@ js.eval(r#"await bern.cli("media seek --player-id main --position-ms 90000")"#).
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/platforms-zh-Hant-dark.svg">
-<img alt="支援的平台：macOS、iOS / iPadOS、watchOS、tvOS、Windows、Linux、Android（手機、平板、電視）、Wear OS、GPUI、Web 應用程式與 WebUI 均已可用；下一步是 flutter + macos 與 HarmonyOS" src="Docs/Assets/tables/platforms-zh-Hant-light.svg" width="100%">
+<img alt="支援的平台：macOS、iOS / iPadOS、watchOS、tvOS、Windows、Linux（GTK 4 與 Qt 6）、Android（手機、平板、電視）、Wear OS、GPUI、Web 應用程式與 WebUI 均已可用；下一步是 flutter + macos 與 HarmonyOS" src="Docs/Assets/tables/platforms-zh-Hant-light.svg" width="100%">
 </picture>
 
 平台操作手冊：[macOS](Docs/zh-CN/Platforms/macOS.md) · [iOS](Docs/zh-CN/Platforms/iOS.md) · [watchOS](Docs/zh-CN/Platforms/watchOS.md) · [tvOS](Docs/zh-CN/Platforms/tvOS.md) · [Windows](Docs/zh-CN/Platforms/Windows.md) · [Linux](Docs/zh-CN/Platforms/Linux.md) · [Android 與 Wear OS](Docs/zh-CN/Platforms/Android.md) · [GPUI](Docs/zh-CN/Platforms/GPUI.md) · [Web 與 WebUI](Docs/zh-CN/Platforms/Web.md)。
@@ -601,7 +604,7 @@ cd my_app
 bern run
 ```
 
-新的應用程式是一個帶計數的視窗，協定、引擎與介面各一個 crate，六個目標都已在 `Bern.toml` 中宣告。`bern run` 建置本機的目標並啟動它：macOS 上是 SwiftUI，Windows 上是 WinUI 3，Linux 上是 GTK；`bern run --target web_app` 在瀏覽器中開啟，`bern run --target ios` 安裝到正在執行的 iOS 模擬器，`bern run --target android` 安裝到以 USB 偵錯連接的 Android 手機（或模擬器）並啟動。目標宣告 `channels = ["ipc"]` 時，可在 `target/bern/<目標>/bin/` 找到應用程式 CLI，並在同層的 `skills/` 目錄找到 `SKILL.md`。
+新的應用程式是一個帶計數的視窗，協定、引擎與介面各一個 crate，六個目標都已在 `Bern.toml` 中宣告。`bern run` 建置本機的目標並啟動它：macOS 上是 SwiftUI，Windows 上是 WinUI 3，Linux 上預設是 GTK 4（也可選 `ui = "qt"` 使用 Qt 6）；`bern run --target web_app` 在瀏覽器中開啟，`bern run --target ios` 安裝到正在執行的 iOS 模擬器，`bern run --target android` 安裝到以 USB 偵錯連接的 Android 手機（或模擬器）並啟動。目標宣告 `channels = ["ipc"]` 時，可在 `target/bern/<目標>/bin/` 找到應用程式 CLI，並在同層的 `skills/` 目錄找到 `SKILL.md`。
 
 `bern doctor` 列出本機建置每個目標還缺什麼、怎麼安裝：
 
@@ -614,6 +617,7 @@ bern 0.2.2 on macOS (aarch64)
 [✓] iOS · SwiftUI: iOS simulator SDK 26.5, the aarch64-apple-ios-sim target
 [-] Windows · WinUI 3: builds on Windows
 [-] Linux · GTK 4: builds on Linux
+[-] Linux · Qt 6: builds on Linux
 [✓] Android · Compose: Android SDK, NDK 29.0.14206865, gradle-9.5.1, the aarch64-linux-android target
 [✓] Web · WebAssembly: the wasm32-unknown-unknown target
 ```
@@ -625,7 +629,7 @@ bern 0.2.2 on macOS (aarch64)
 - **macOS**：Xcode 26 或更新版本。從 App Store 安裝後執行 `sudo xcode-select --switch /Applications/Xcode.app`。
 - **iOS / iPadOS / tvOS / watchOS**：Xcode 對應的 Apple 平台 SDK 與 Rust 目標（`aarch64-apple-ios` / `aarch64-apple-ios-sim`、`aarch64-apple-tvos` / `aarch64-apple-tvos-sim`、`aarch64-apple-watchos` / `aarch64-apple-watchos-sim`）。`bern run` 可在模擬器除錯，`bern package` 產生可供實機安裝執行的 `.ipa`。
 - **Windows**：Visual Studio 2022 或更新版本的「使用 C++ 的桌面開發」（只裝建置工具也可以），含 Windows 11 SDK；Rust 使用 MSVC 工具鏈。首次建置時以 Windows SDK 的 `cppwinrt` 產生 C++/WinRT 標頭檔，並把它們與執行階段預先編譯（每個設定約 2.4 GB，放在 `target` 中）；之後的建置只編譯應用程式自己的程式碼，新專案約 5 秒，展示應用程式約 9 秒。應用程式目錄只有執行檔、400 KB 的啟動程式 DLL 與資源，不需要 .NET，也不隨附 Windows App SDK。
-- **Linux**：GTK 4.14 與 libadwaita 1.5 的開發套件，例如 `sudo apt install libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev gstreamer1.0-libav`。
+- **Linux**：預設 GTK 後端（`ui = "gtk"`）需要 GTK 4.14 與 libadwaita 1.5 的開發套件，例如 `sudo apt install libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev gstreamer1.0-libav`。僅在選用 Qt 6 後端（`ui = "qt"`）時，需要 CMake、Ninja、C++20 編譯器與 Qt 6.4+ Quick / QML 開發套件，例如 `sudo apt install cmake ninja-build g++ qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-wayland-dev qt6-multimedia-dev qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-effects`。
 - **Android**：Android Studio（帶 SDK 與 NDK，在 SDK Manager 的 SDK Tools 中勾選 NDK）、Gradle 9.4 或更新版本，以及 `rustup target add aarch64-linux-android`。第一次建置時 Gradle 會下載 Android 外掛與 Compose 程式庫。
 - **桌面端 GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`）**：分別在對應系統原生建置：macOS 需 Xcode Command Line Tools（著色器於執行期編譯），Windows 需 Visual Studio C++ 建置工具 + Windows 11 SDK + `stable-msvc`，Linux 需 X11/Wayland、字型與圖形開發標頭檔（如 `libxkbcommon-dev libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev`）。詳見 [GPUI 平台手冊](Docs/zh-CN/Platforms/GPUI.md)。
 - **Web**：`rustup target add wasm32-unknown-unknown`。`web_app` 建置把引擎編譯為 WebAssembly 在頁面內執行；`web_ui` 建置讓頁面作為獨立引擎宿主的介面，`bern run` 啟動宿主並開啟它的位址。
@@ -692,7 +696,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-測試包含必須編譯失敗的宣告，並在安裝了相應工具包的環境中對產生的應用程式做型別檢查：以 Xcode 檢查 Swift 6，以開發套件檢查 GTK，在 Windows 上以 MSVC 編譯產生的兩套前端。Android 的 Kotlin 由 `bern build --target android` 經 Gradle 編譯。
+測試包含必須編譯失敗的宣告、各後端（含 `bern-backend-qt`）的程式碼產生校驗，並在安裝了相應工具包的環境中對產生的應用程式做型別檢查：以 Xcode 檢查 Swift 6，以開發套件檢查 GTK，以 CMake 與 Qt 6 開發套件檢查 Qt 6 Quick，在 Windows 上以 MSVC 編譯產生的兩套前端。Android 的 Kotlin 由 `bern build --target android` 經 Gradle 編譯。
 
 ## 文件
 

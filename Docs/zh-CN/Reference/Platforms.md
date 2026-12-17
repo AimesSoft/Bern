@@ -6,7 +6,7 @@
 
 可选的 GPUI 桌面目标（`ui = "gpui"` 以及基于 `gpui-kit-material` 的 Material 3 Expressive 变体 `ui = "gpui-md3e"`，覆盖 macOS、Windows、Linux）现已与 macOS、Windows、Linux 三端原生后端完成桌面能力对齐——包括 `StatusItem`、`Switch(login_item:)`、三端原生 `WebPage`、内置媒体执行器与 `Video(controls:)`、`WindowSet(palette:)`、`NativeView(gpui:)`、全部 UI 会话命令及 `bern package` 打包，详见 [GPUI 平台手册](../Platforms/GPUI.md)。
 
-Linux 还额外提供独立的原生 **Qt 6 Quick / QML** 后端（`platform = "linux"`、`ui = "qt"`），与 GTK 4（`ui = "gtk"`）保持完整桌面能力对齐，原生支持 KDE Breeze（`org.kde.desktop`）/ `Fusion` 控件、`NativeView(qt:)`（`.qt.cpp` 与 `.qt.qml`）、`bern eject` 与 `-qt` 独立打包，详见 [Linux 平台手册](../Platforms/Linux.md)。
+Linux 还额外提供独立的原生 **Qt 6 Quick / QML** 后端（`platform = "linux"`、`ui = "qt"`），与默认 GTK 4（`ui = "gtk"`）保持完全一致的编译期 `FEATURES` 能力集，原生支持 KDE Breeze（`org.kde.desktop`）/ `Fusion` 控件、`NativeView(qt:)`（`.qt.cpp` 与 `.qt.qml`）、`bern eject`（同时支持 `--engine source` 与 `--engine prebuilt`）与 `-qt` 独立打包（零 GTK 运行时依赖）；下表 `Linux` 列同时适用于 `ui = "gtk"` 与 `ui = "qt"`（在 Qt 6 上，`Tooltip` 支持 `content` 与 `keys`，暂不展开两段式 `detail:`；`WebPage` 与 `Video` 按需使用 `Qt6WebEngineQuick` / `Qt6::Multimedia`，无 WebEngine 时自动退化为浏览器打开占位页）。详见 [Linux 平台手册](../Platforms/Linux.md)。
 
 ## 编译期功能支持
 
@@ -101,23 +101,23 @@ Linux 还额外提供独立的原生 **Qt 6 Quick / QML** 后端（`platform = "
 
 | 能力 | 当前范围 |
 | --- | --- |
-| `Window(idle_enabled:)` | 六个目标都消费启停状态（能力 `idle_control`）：为假时 `window.idle` 保持为假且不计时，变真时重新计时 |
-| 静置区（`idle_area`） | 全部目标（含 GPUI）的动效能力都声明它。macOS、Web、Android、Linux、Windows 与 GPUI 上，页面有静置区时，鼠标在静置区停满该区域时长后窗口静置，停在窗口内其他区域时保持醒着，指针移出窗口后回落到窗口自身的 `idle_after` 计时；触摸、遥控器与键盘仍按 `idle_after`；iOS 与 tvOS 上静置区不改变计时（接上鼠标的 iPad 也是） |
-| 隐藏指针光标（`cursor_hidden`） | 全部六个后端（SwiftUI、WinUI 3 / XAML Islands、Compose、GTK 4、GPUI 与 Web）的动效能力均已声明。为真时在桌面端、外接指针的 iOS / iPadOS（通过 `UIPointerInteraction`）、Android API 24+（通过 `pointerHoverIcon` 搭配 `TYPE_NULL`）与 Web（通过 CSS `cursor: none`）隐藏元素及其子树范围内的指针光标；纯触控设备与 tvOS / watchOS 上自动平滑忽略 |
+| `Window(idle_enabled:)` | 全部七个后端（SwiftUI、WinUI 3、GTK 4、Qt 6、Compose、GPUI 与 Web）均消费启停状态（能力 `idle_control`）：为假时 `window.idle` 保持为假且不计时，变真时重新计时 |
+| 静置区（`idle_area`） | 全部七个后端（含 Qt 6 与 GPUI）的动效能力均已声明。macOS、Web、Android、Linux（GTK 4 与 Qt 6）、Windows 与 GPUI 上，页面有静置区时，鼠标在静置区停满该区域时长后窗口静置，停在窗口内其他区域时保持醒着，指针移出窗口后回落到窗口自身的 `idle_after` 计时；触摸、遥控器与键盘仍按 `idle_after`；iOS 与 tvOS 上静置区不改变计时（接上鼠标的 iPad 也是） |
+| 隐藏指针光标（`cursor_hidden`） | 全部七个后端（SwiftUI、WinUI 3 / XAML Islands、Compose、GTK 4、Qt 6、GPUI 与 Web）的动效能力均已声明。为真时在桌面端、外接指针的 iOS / iPadOS（通过 `UIPointerInteraction`）、Android API 24+（通过 `pointerHoverIcon` 搭配 `TYPE_NULL`）与 Web（通过 CSS `cursor: none`）隐藏元素及其子树范围内的指针光标；纯触控设备与 tvOS / watchOS 上自动平滑忽略 |
 | `Window(landscape:)` 在网页上 | 用屏幕方向接口锁成横屏：浏览器只在手机与平板上锁定，多数还要求页面全屏或作为已安装的应用运行，iOS 的 Safari 不提供锁定；被拒绝时保持设备方向，进入全屏时再请求。运行时测试覆盖，未在手机浏览器上实测 |
 | 图片跨分栏 Hero | macOS 使用窗口级覆盖层，Web 使用视口级副本；iOS 与 macOS 其他视图沿用匹配几何。Video 连续画面传递另行验证 |
 | 本地持久化 | 原生 FFI 宿主提供文件存储，Web app 使用同源 localStorage；未安装存储宿主时不持久化 |
-| 可选 Svg | 全部目标（macOS、iOS、tvOS、watchOS、Android、Wear OS、Windows、Linux、GPUI、Web）将动画 SVG 编译为 `BSVG` 字节码并由纯 Rust `bern-svg` 在进程内原生渲染，零 WebView 依赖；静止的 SVG 在构建期降级为 PNG `Image`。见[动画 SVG](../Topics/Animated-SVG.md) |
-| 平台各自的应用图标（`[app.icon]`） | 七个目标都接受方形 PNG 与各自的原生格式：macOS `.icns`、iOS `.appiconset`（两者也接受 Icon Composer 的 `.icon`，即 26 起的液态玻璃图标）、tvOS `.brandassets`（未声明时由默认图标生成分层图标与顶部货架图）、Windows `.ico`、Linux hicolor 图标主题、Android `res`、Web 页面图标文件夹或 SVG；配置阶段检查，生成时原样使用。规则见[窗口、资源与文件](../Guides/Windows-Resources-and-Files.md) |
-| `SidebarHeader(role: title)` | WinUI 3 与系统 XAML 不显示（标题栏已显示应用图标与标题）；GTK 不显示（侧栏的标题栏已显示应用名称，KDE 按它的按钮布局还在前缘显示应用图标）；其他目标照常显示 |
+| 可选 Svg | 全部目标（macOS、iOS、tvOS、watchOS、Android、Wear OS、Windows、Linux GTK 4 与 Qt 6、GPUI、Web）将动画 SVG 编译为 `BSVG` 字节码并由纯 Rust `bern-svg` 在进程内原生渲染，零 WebView 依赖；静止的 SVG 在构建期降级为 PNG `Image`。见[动画 SVG](../Topics/Animated-SVG.md) |
+| 平台各自的应用图标（`[app.icon]`） | 全部目标平台均接受方形 PNG 与各自的原生格式：macOS `.icns`、iOS `.appiconset`（两者也接受 Icon Composer 的 `.icon`，即 26 起的液态玻璃图标）、tvOS `.brandassets`（未声明时由默认图标生成分层图标与顶部货架图）、Windows `.ico`、Linux（GTK 4 与 Qt 6）hicolor 图标主题、Android `res`、Web 页面图标文件夹或 SVG；配置阶段检查，生成时原样使用。规则见[窗口、资源与文件](../Guides/Windows-Resources-and-Files.md) |
+| `SidebarHeader(role: title)` | WinUI 3 与系统 XAML 不显示（标题栏已显示应用图标与标题）；Linux GTK 4 与 Qt 6 均不显示（GTK 4 上侧栏标题栏已显示应用名称，KDE 按其按钮布局还在前缘显示应用图标；Qt 6 上窗口标题栏同样已显示应用图标与名称）；其他目标照常显示 |
 | 电视布局（`Layout(size: tv)`、`window.tv`） | tvOS 永远是电视：构建时只保留 `tv` 布局并按已知的窗口条件裁剪（实测）。Android 按系统的电视模式或 leanback 特性、Web 按电视浏览器的用户代理判断，未在电视设备上验证。macOS、iOS、Windows、Linux 永远为假，`tv` 布局不生成 |
-| `Shortcut` | 没有控件的快捷键，六个目标生成：macOS、iOS、Web、Android、Linux、Windows 为键盘快捷键；tvOS 与 Android TV 为遥控按键（`escape` 返回、`space` 播放/暂停、方向键为焦点无处可移时的方向）。停用的快捷键把键让给之前显示的（Web 运行时测试覆盖）。tvOS 模拟器实测方向键；返回与播放/暂停、Android TV、其他目标的按键未实测 |
+| `Shortcut` | 没有控件的快捷键，全部七个后端均已生成：macOS、iOS、Web、Android、Linux（GTK 4 与 Qt 6）、Windows 与 GPUI 为键盘快捷键；tvOS 与 Android TV 为遥控按键（`escape` 返回、`space` 播放/暂停、方向键为焦点无处可移时的方向）。停用的快捷键把键让给之前显示的（Web 运行时测试覆盖）。tvOS 模拟器实测方向键；返回与播放/暂停、Android TV、其他目标的按键未实测 |
 | 电视字号（`text` 块的 `font(tv:)`） | tvOS 构建时取电视字号（模拟器实测）；Android 与 Web 运行时判断为电视时取（Web 由 `bern-television` 类切换，未在电视设备上验证）；macOS、iOS、Windows、Linux 不受影响。各后端生成器测试覆盖 |
-| 文字会话动作（`push_str`、`pop`） | 六个目标生成；tvOS 模拟器上经屏幕键盘实测输入与删除；SwiftUI 在 tvOS 与 macOS 上类型检查，Compose 随 Android 构建编译，GTK 在 Ubuntu 虚拟机上编译，WinUI 3 在 Windows PC 上编译 |
-| `Search(suggest: true)` | 未输入时就列出结果：SwiftUI 与 Web 获得焦点时、电视上一直列出（tvOS 模拟器实测）；Compose 的工具栏搜索页本来打开就列出；GTK 与 WinUI 3 获得焦点时弹出。tvOS 以外未实测交互 |
+| 文字会话动作（`push_str`、`pop`） | 全部七个后端均已生成（含 Qt 6 与 GPUI）；tvOS 模拟器上经屏幕键盘实测输入与删除；SwiftUI 在 tvOS 与 macOS 上类型检查，Compose 随 Android 构建编译，GTK 在 Ubuntu 虚拟机上编译，WinUI 3 在 Windows PC 上编译 |
+| `Search(suggest: true)` | 未输入时就列出结果：SwiftUI 与 Web 获得焦点时、电视上一直列出（tvOS 模拟器实测）；Compose 的工具栏搜索页本来打开就列出；GTK、Qt 6 与 WinUI 3 获得焦点时弹出。tvOS 以外未实测交互 |
 | 性能追踪（`BERN_TRACE`、`trace.*`、`bern run --trace`） | 共用的 Rust 一侧对所有目标相同：规则与过滤、记录与汇总、时间线、会话命令，以及引擎（排队、执行、快照、比较、模块调用、`span!`）与桥接（解码、按字段编码、回调触发）的分段。各前端界面线程的打点尚未接入，交互链路与长帧暂不出现。见[性能追踪](Tracing.md) |
-| `default_focus` | `Button` / `IconButton` 出现时取得焦点，六个目标生成：tvOS 是焦点区域的首选焦点（模拟器实测），macOS / iOS 用 `FocusState`，Web 调用 `focus()`，Compose 用 `FocusRequester`，GTK 与 WinUI 3 在控件显示后请求焦点；tvOS 以外未实测；GTK 在 Ubuntu 24.04 虚拟机上编译并通过 Clippy 与生成应用的类型检查，WinUI 3 在 Windows PC 上用 MSVC 编译生成的 gallery |
-| 默认骨架图 | `Query`（省略 `loading:` 时默认启用）、`skeleton: <bool>` 容器与显式 `Skeleton` 原语在全部六个后端于编译期直接从真实界面树投影骨架图，自带 120 ms 防闪烁、轻柔呼吸脉冲、减少动态效果适配与统一无障碍播报。见[默认骨架图](UI.md#默认骨架图) |
+| `default_focus` | `Button` / `IconButton` 出现时取得焦点，全部七个后端均已生成：tvOS 是焦点区域的首选焦点（模拟器实测），macOS / iOS 用 `FocusState`，Web 调用 `focus()`，Compose 用 `FocusRequester`，Qt 6 调用 `forceActiveFocus()`，GTK 与 WinUI 3 在控件显示后请求焦点；tvOS 以外未实测；GTK 在 Ubuntu 24.04 虚拟机上编译并通过 Clippy 与生成应用的类型检查，WinUI 3 在 Windows PC 上用 MSVC 编译生成的 gallery |
+| 默认骨架图 | `Query`（省略 `loading:` 时默认启用）、`skeleton: <bool>` 容器与显式 `Skeleton` 原语在全部七个后端于编译期直接从真实界面树投影骨架图，自带 120 ms 防闪烁、轻柔呼吸脉冲、减少动态效果适配与统一无障碍播报。见[默认骨架图](UI.md#默认骨架图) |
 | 内置窗口截图（`window.screenshot`） | 内置会话命令 `window screenshot --output <路径>`，在桌面、移动、手表与 Web 后端经应用 CLI 直接截取当前窗口 PNG，不依赖外部录屏权限 |
 | 进程内 JavaScript 与 `bern.cli` | 按目标配置 `javascript = true` 启用：全部原生目标（含 GPUI `ui = "gpui"` / `ui = "gpui-md3e"`、手表端与独立 `web_mode = "ui"` `<app>-host`）统一在进程内运行 QuickJS-NG，不拉起隐藏 WebView；`web_mode = "app"` 使用浏览器 Worker。每个上下文注入 `globalThis.bern.cli(...)` 直通命令目录，并由 Rust 侧 `CliPolicy` 黑白名单控制权限（默认全开）。见[JavaScript 与 `bern.cli`](../Topics/JavaScript.md) |
 | GPUI 视觉变体（`ui = "gpui"` / `ui = "gpui-md3e"`） | 两个可选桌面变体分别注册按平台区分的目标描述（`gpui-{macos,windows,linux}` 与 `gpui-md3e-{macos,windows,linux}`），并在 macOS、Windows 与 Linux 上共享同一套 GPUI 运行时、系统集成、原生 `WebPage`、内置媒体执行器、`NativeView(gpui:)`、`bern eject` 与 `bern package`：`ui = "gpui"` 在不启用 `bern-gpui` 的 `md3e` 特性下基于 `BernTheme` 经 `bern-surface` 渲染，`ui = "gpui-md3e"` 启用 `md3e`（`gpui-kit-material` + `gpui-component`）渲染 Material 3 Expressive 控件，支持 Material HCT 动态取色（`Spec2025`、`TonalSpot`）与 `WindowSet(palette:)` 覆写、`MotionScheme::Expressive` 及经 `CompositeAssets` 提供的 Rounded Material Symbols。详见 [GPUI 平台手册](../Platforms/GPUI.md) |
@@ -176,7 +176,7 @@ Firefox 与 Safari 手机布局尚未实测。用于验收的应用在 macOS 上
 
 - 功能定义及拒绝规则：[bern-target-api 的功能定义](../../../crates/bern-target-api/src/lib.rs)与[功能检查](../../../crates/bern-target-api/src/check/features.rs)。
 - [SwiftUI 清单](../../../crates/bern-backend-swiftui/src/lib.rs)及 [iOS 描述](../../../crates/bern-backend-swiftui/src/ios.rs)、[tvOS 描述](../../../crates/bern-backend-swiftui/src/tvos.rs)、[watchOS 描述](../../../crates/bern-backend-swiftui/src/watchos.rs)。
-- [Web](../../../crates/bern-backend-web/src/lib.rs)、[Compose](../../../crates/bern-backend-compose/src/lib.rs)、[GTK](../../../crates/bern-backend-gtk/src/lib.rs)、[WinUI 3](../../../crates/bern-backend-winui3/src/lib.rs)、[GPUI / GPUI MD3E](../../../crates/bern-backend-gpui/src/lib.rs) 清单。
+- [Web](../../../crates/bern-backend-web/src/lib.rs)、[Compose](../../../crates/bern-backend-compose/src/lib.rs)、[GTK](../../../crates/bern-backend-gtk/src/lib.rs)、[Qt 6](../../../crates/bern-backend-qt/src/lib.rs)、[WinUI 3](../../../crates/bern-backend-winui3/src/lib.rs)、[GPUI / GPUI MD3E](../../../crates/bern-backend-gpui/src/lib.rs) 清单。
 - 平台手册：[macOS](../Platforms/macOS.md)、[iOS](../Platforms/iOS.md)、[tvOS](../Platforms/tvOS.md)、[watchOS](../Platforms/watchOS.md)、[Android](../Platforms/Android.md)、[Web](../Platforms/Web.md)、[Linux](../Platforms/Linux.md)、[Windows](../Platforms/Windows.md)、[GPUI](../Platforms/GPUI.md)。
 
 新增后端特性时同时更新此表和对应实现记录，并保留对尚未验收场景的说明。

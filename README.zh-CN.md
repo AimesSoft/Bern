@@ -109,7 +109,7 @@
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/why-dark.svg">
-<img alt="核心特色：编译成真正的原生界面，用 Rust 生成 SwiftUI、WinUI 3、GTK 4、Compose、GPUI 与 Web 代码，默认无 WebView，且随时可用 bern eject 导出配好 Rust FFI 的独立原生工程；全 Rust 开发、逻辑与界面分离，协议定义状态与命令、引擎纯 Rust 可独立单测、漏翻译与漏入口编译期报错并自动生成 CLI 与 SKILL.md；轻到不像跨平台，macOS 内存 39 MB、0.4 秒出窗口、应用包 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB" src="Docs/Assets/tables/why-light.svg" width="100%">
+<img alt="核心特色：编译成真正的原生界面，用 Rust 生成 SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Compose、GPUI 与 Web 代码，默认无 WebView，且随时可用 bern eject 导出配好 Rust FFI 的独立原生工程；全 Rust 开发、逻辑与界面分离，协议定义状态与命令、引擎纯 Rust 可独立单测、漏翻译与漏入口编译期报错并自动生成 CLI 与 SKILL.md；轻到不像跨平台，macOS 内存 39 MB、0.4 秒出窗口、应用包 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB" src="Docs/Assets/tables/why-light.svg" width="100%">
 </picture>
 
 ## 用 Rust 怎么编写软件
@@ -128,6 +128,7 @@ flowchart LR
     C --> S["SwiftUI<br/>macOS · iOS · watchOS · tvOS"]
     C --> W["WinUI 3 / Islands<br/>Windows"]
     C --> G["GTK 4<br/>Linux"]
+    C --> Q["Qt 6 Quick<br/>Linux"]
     C --> A["Jetpack Compose<br/>Android · Wear OS"]
     C --> P2["GPUI / GPUI MD3E<br/>macOS · Windows · Linux"]
     C --> B["DOM + WASM<br/>Web"]
@@ -292,8 +293,8 @@ pub fn tasks_view(app: tasks::Client, #[session] draft: Draft) -> impl View {
 
 ```sh
 bern check                          # 编译期校验类型、翻译完整性与布局入口覆盖
-bern run                            # 直接运行本机原生界面（SwiftUI / WinUI 3 / GTK 4）
-bern run --target web_app           # 或同一份代码切到 Android、iOS、GPUI / GPUI MD3E、Web
+bern run                            # 直接运行本机原生界面（SwiftUI / WinUI 3 / Linux 默认 GTK 4）
+bern run --target web_app           # 或同一份代码切到 Android、iOS、Qt 6（ui = "qt"）、GPUI / GPUI MD3E、Web
 bern package                        # 打出各端 release 包（.dmg / 安装器 / .deb / .apk / .ipa / Web）
 bern eject --target macos           # 随时导出已配好 Rust FFI 的独立原生 IDE 工程
 
@@ -429,13 +430,13 @@ $ showcase window confirm-close --window settings#1 --confirmation settings#1:c1
 
 因为 Bern 在构建期生成的本来就是各平台自己的原生 UI 代码，你永远不会被框架锁定。随时运行 `bern eject`，即可在不改动原 Bern 项目的前提下，导出按组件与窗口拆好文件、清除 `Do not edit` 标记的独立标准 IDE 工程，直接交由原生流程继续演进。
 
-它同时也是一款**开箱即用的“原生界面调用 Rust”工程模板生成器**：即便你从第一天起就打算手写 SwiftUI、Kotlin Compose、WinUI 3 C++、GTK 或 Web 界面，用 `bern new` + `bern eject` 也能立刻拿到已搭好 Rust 核心、C ABI / FFI 桥接、状态快照绑定与原生 IDE 构建脚本的全平台起步模板——省去手配 Xcode Run Script、Android NDK/JNI、Visual Studio MSBuild 或 WASM 桥接的繁琐工作。
+它同时也是一款**开箱即用的“原生界面调用 Rust”工程模板生成器**：即便你从第一天起就打算手写 SwiftUI、Kotlin Compose、WinUI 3 C++、GTK、Qt 6 QML 或 Web 界面，用 `bern new` + `bern eject` 也能立刻拿到已搭好 Rust 核心、C ABI / FFI 桥接、状态快照绑定与原生 IDE 构建脚本的全平台起步模板——省去手配 Xcode Run Script、Android NDK/JNI、Visual Studio MSBuild、CMake 或 WASM 桥接的繁琐工作。
 
 ```sh
 bern eject --target macos --out ./native-macos                   # 离线 Rust 后端源码 + Xcode 工程
 bern eject --target ios --engine prebuilt --release --out ./ios  # 预编译 XCFramework，无需安装 Rust
 
-# 导出的 macOS 工程示例（Android Gradle / Visual Studio .sln / Cargo / Web ES 模块结构类似）：
+# 导出的 macOS 工程示例（Android Gradle / Visual Studio .sln / CMake / Cargo / Web ES 模块结构类似）：
 # native-macos/
 # ├── MyApp.xcodeproj/           # 已联动 Build Rust Engine 阶段（或直接嵌入 XCFramework）
 # ├── Sources/{App,Models,Styles,Views,Windows,Native,Runtime}/
@@ -448,6 +449,7 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # 预编译 XCF
 | **Android / Wear OS** | Gradle 工程（`app/build.gradle.kts`） | `rust/` + Gradle NDK 任务 / `jniLibs/<abi>/libbern_app.so` |
 | **Windows（WinUI 3 / Islands）** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux（GTK 4）** | 独立 Cargo 工作区 | 自包含 `Cargo.toml`（`--engine source`） |
+| **Linux（Qt 6）** | 独立 CMake + Qt 6 Quick / QML 工程（`CMakeLists.txt` + `qml/`） | `rust/` + CMake `scripts/build-rust.sh` / `lib/<arch>/libbern_app.a` |
 | **桌面（GPUI / `ui = "gpui-md3e"`）** | 独立 Cargo 工作区 | 自包含 `Cargo.toml`（`--engine source`） |
 | **Web（DOM + WASM）** | 零打包器 `index.html` + ES 模块 | `rust/` + `build-wasm.{sh,cmd}` / 预编译 `app.wasm` |
 
@@ -474,7 +476,7 @@ js.eval(r#"await bern.cli("media seek --player-id main --position-ms 90000")"#).
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/platforms-dark.svg">
-<img alt="支持的平台：macOS、Windows、Linux、Web 应用、WebUI、Android、Wear OS、watchOS、tvOS、iOS 与桌面端 GPUI" src="Docs/Assets/tables/platforms-light.svg" width="100%">
+<img alt="支持的平台：macOS、Windows、Linux（GTK 4 与 Qt 6）、Web 应用、WebUI、Android、Wear OS、watchOS、tvOS、iOS 与桌面端 GPUI" src="Docs/Assets/tables/platforms-light.svg" width="100%">
 </picture>
 
 平台操作手册：[macOS](Docs/zh-CN/Platforms/macOS.md) · [iOS](Docs/zh-CN/Platforms/iOS.md) · [watchOS](Docs/zh-CN/Platforms/watchOS.md) · [tvOS](Docs/zh-CN/Platforms/tvOS.md) · [Windows](Docs/zh-CN/Platforms/Windows.md) · [Linux](Docs/zh-CN/Platforms/Linux.md) · [Android 与 Wear OS](Docs/zh-CN/Platforms/Android.md) · [GPUI](Docs/zh-CN/Platforms/GPUI.md) · [Web 与 WebUI](Docs/zh-CN/Platforms/Web.md)。
@@ -604,7 +606,7 @@ cd my_app
 bern run
 ```
 
-新应用是一个带计数的窗口，协议、引擎与界面各一个 crate，六个目标都已在 `Bern.toml` 中声明。`bern run` 构建本机的目标并启动它：macOS 上是 SwiftUI，Windows 上是 WinUI 3，Linux 上是 GTK；`bern run --target web_app` 在浏览器中打开，`bern run --target ios` 装进正在运行的 iOS 模拟器，`bern run --target android` 装到用 USB 调试连接的 Android 手机（或模拟器）上并启动。目标声明 `channels = ["ipc"]` 时，可在 `target/bern/<目标>/bin/` 找到应用 CLI，在同级的 `skills/` 目录找到 `SKILL.md`。
+新应用是一个带计数的窗口，协议、引擎与界面各一个 crate，六个目标都已在 `Bern.toml` 中声明。`bern run` 构建本机的目标并启动它：macOS 上是 SwiftUI，Windows 上是 WinUI 3，Linux 上默认是 GTK 4（也可选 `ui = "qt"` 使用 Qt 6）；`bern run --target web_app` 在浏览器中打开，`bern run --target ios` 装进正在运行的 iOS 模拟器，`bern run --target android` 装到用 USB 调试连接的 Android 手机（或模拟器）上并启动。目标声明 `channels = ["ipc"]` 时，可在 `target/bern/<目标>/bin/` 找到应用 CLI，在同级的 `skills/` 目录找到 `SKILL.md`。
 
 `bern doctor` 列出本机构建每个目标还缺什么、怎么装：
 
@@ -617,6 +619,7 @@ bern 0.2.2 on macOS (aarch64)
 [✓] iOS · SwiftUI: iOS simulator SDK 26.5, the aarch64-apple-ios-sim target
 [-] Windows · WinUI 3: builds on Windows
 [-] Linux · GTK 4: builds on Linux
+[-] Linux · Qt 6: builds on Linux
 [✓] Android · Compose: Android SDK, NDK 29.0.14206865, gradle-9.5.1, the aarch64-linux-android target
 [✓] Web · WebAssembly: the wasm32-unknown-unknown target
 ```
@@ -628,7 +631,7 @@ bern 0.2.2 on macOS (aarch64)
 - **macOS**：Xcode 26 或更新版本。从 App Store 安装后运行 `sudo xcode-select --switch /Applications/Xcode.app`。
 - **iOS / iPadOS / tvOS / watchOS**：Xcode 对应的 Apple 平台 SDK 与 Rust 目标（`aarch64-apple-ios` / `aarch64-apple-ios-sim`、`aarch64-apple-tvos` / `aarch64-apple-tvos-sim`、`aarch64-apple-watchos` / `aarch64-apple-watchos-sim`）。`bern run` 可在模拟器调试，`bern package` 生成可供真机安装运行的 `.ipa`。
 - **Windows**：Visual Studio 2022 或更新版本的“使用 C++ 的桌面开发”（只装生成工具也可以），含 Windows 11 SDK；Rust 使用 MSVC 工具链。首次构建时用 Windows SDK 的 `cppwinrt` 生成 C++/WinRT 头文件，并把它们与运行时预编译（每个配置约 2.4 GB，放在 `target` 中）；之后的构建只编译应用自己的代码，新项目约 5 秒，展示应用约 9 秒。应用目录只有可执行文件、400 KB 的引导 DLL 和资源，不需要 .NET，也不随附 Windows App SDK。
-- **Linux**：GTK 4.14 与 libadwaita 1.5 的开发包，例如 `sudo apt install libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev gstreamer1.0-libav`。
+- **Linux**：默认 GTK 后端（`ui = "gtk"`）需要 GTK 4.14 与 libadwaita 1.5 的开发包，例如 `sudo apt install libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev gstreamer1.0-libav`。仅在选用 Qt 6 后端（`ui = "qt"`）时，需要 CMake、Ninja、C++20 编译器与 Qt 6.4+ Quick / QML 开发包，例如 `sudo apt install cmake ninja-build g++ qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-wayland-dev qt6-multimedia-dev qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-effects`。
 - **Android**：Android Studio（带 SDK 与 NDK，在 SDK Manager 的 SDK Tools 里勾选 NDK）、Gradle 9.4 或更新版本，以及 `rustup target add aarch64-linux-android`。第一次构建时 Gradle 下载 Android 插件与 Compose 库。
 - **桌面端 GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`）**：分别在对应系统原生构建：macOS 需 Xcode Command Line Tools（着色器运行时编译），Windows 需 Visual Studio C++ 生成工具 + Windows 11 SDK + `stable-msvc`，Linux 需 X11/Wayland、字体与图形开发头文件（如 `libxkbcommon-dev libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev`）。详见 [GPUI 平台手册](Docs/zh-CN/Platforms/GPUI.md)。
 - **Web**：`rustup target add wasm32-unknown-unknown`。`web_app` 构建把引擎编译为 WebAssembly 在页面内运行；`web_ui` 构建让页面作为独立引擎宿主的界面，`bern run` 启动宿主并打开它的地址。
@@ -695,7 +698,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-测试中包含必须编译失败的声明，并在装有相应工具包的环境中对生成的应用做类型检查：用 Xcode 检查 Swift 6，用开发包检查 GTK，在 Windows 上用 MSVC 编译生成的两套前端。Android 的 Kotlin 由 `bern build --target android` 经 Gradle 编译。
+测试中包含必须编译失败的声明、各后端（含 `bern-backend-qt`）的代码生成校验，并在装有相应工具包的环境中对生成的应用做类型检查：用 Xcode 检查 Swift 6，用开发包检查 GTK，用 CMake 与 Qt 6 开发包检查 Qt 6 Quick，在 Windows 上用 MSVC 编译生成的两套前端。Android 的 Kotlin 由 `bern build --target android` 经 Gradle 编译。
 
 ## 文档
 

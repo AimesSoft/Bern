@@ -109,7 +109,7 @@ A typed protocol and command architecture keeps business logic in plain Rust, ca
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/why-en-dark.svg">
-<img alt="Why Bern: compiled into native UI, generating SwiftUI, WinUI 3, GTK 4, Compose, GPUI and Web code from Rust with zero WebView by default and zero lock-in via bern eject; all Rust with logic separated from UI, plain Rust engine, compile-time checks for omissions and automatic app CLI plus SKILL.md; too light to feel cross-platform, 39 MB, 0.4 s and 2.7 MB on macOS, 35 MB, 0.3 s and 4.2 MB on Windows, 189 KB on the web" src="Docs/Assets/tables/why-en-light.svg" width="100%">
+<img alt="Why Bern: compiled into native UI, generating SwiftUI, WinUI 3, GTK 4, Qt 6 Quick, Compose, GPUI and Web code from Rust with zero WebView by default and zero lock-in via bern eject; all Rust with logic separated from UI, plain Rust engine, compile-time checks for omissions and automatic app CLI plus SKILL.md; too light to feel cross-platform, 39 MB, 0.4 s and 2.7 MB on macOS, 35 MB, 0.3 s and 4.2 MB on Windows, 189 KB on the web" src="Docs/Assets/tables/why-en-light.svg" width="100%">
 </picture>
 
 ## How to build software in Rust
@@ -128,6 +128,7 @@ flowchart LR
     C --> S["SwiftUI<br/>macOS · iOS · watchOS · tvOS"]
     C --> W["WinUI 3 / Islands<br/>Windows"]
     C --> G["GTK 4<br/>Linux"]
+    C --> Q["Qt 6 Quick<br/>Linux"]
     C --> A["Jetpack Compose<br/>Android · Wear OS"]
     C --> P2["GPUI / GPUI MD3E<br/>macOS · Windows · Linux"]
     C --> B["DOM + WASM<br/>Web"]
@@ -292,8 +293,8 @@ One `bern` tool drives the entire lifecycle — compile-time verification, nativ
 
 ```sh
 bern check                          # verify types, translations and layout coverage
-bern run                            # run native UI on this OS (SwiftUI / WinUI 3 / GTK 4)
-bern run --target web_app           # or Android, iOS, GPUI / GPUI MD3E, Web from the same Rust code
+bern run                            # run native UI on this OS (SwiftUI / WinUI 3 / GTK 4 by default on Linux)
+bern run --target web_app           # or Android, iOS, Qt 6 (ui = "qt"), GPUI / GPUI MD3E, Web from the same Rust code
 bern package                        # build release .dmg / installer / .deb / .apk / .ipa / Web
 bern eject --target macos           # export standalone native IDE project with Rust FFI wired up
 
@@ -429,13 +430,13 @@ You can run the same commands yourself, including app-specific ones such as `sho
 
 Because Bern compiles your `ui!` declarations into each platform's own UI code, you are never locked into the framework. Run `bern eject` at any time to export standard, self-contained native IDE projects with UI sources split cleanly per component and window (`Do not edit` banners removed), leaving the original Bern project untouched.
 
-It also works as an **instant native-to-Rust FFI project generator**: even if you plan to hand-write SwiftUI, Kotlin Compose, WinUI 3 C++, GTK, or Web UI from day one, `bern new` + `bern eject` gives you a ready-to-build project across every platform with the Rust engine, C ABI / FFI bridge, state snapshot bindings, and native IDE build hooks already wired up — no manual Xcode Run Script, NDK/JNI, MSBuild, or WASM plumbing.
+It also works as an **instant native-to-Rust FFI project generator**: even if you plan to hand-write SwiftUI, Kotlin Compose, WinUI 3 C++, GTK, Qt 6 QML, or Web UI from day one, `bern new` + `bern eject` gives you a ready-to-build project across every platform with the Rust engine, C ABI / FFI bridge, state snapshot bindings, and native IDE build hooks already wired up — no manual Xcode Run Script, NDK/JNI, MSBuild, CMake, or WASM plumbing.
 
 ```sh
 bern eject --target macos --out ./native-macos                   # offline Rust source + Xcode project
 bern eject --target ios --engine prebuilt --release --out ./ios  # prebuilt XCFramework, no Rust required
 
-# Example ejected macOS layout (similarly Gradle / Visual Studio .sln / Cargo / Web ES modules):
+# Example ejected macOS layout (similarly Gradle / Visual Studio .sln / CMake / Cargo / Web ES modules):
 # native-macos/
 # ├── MyApp.xcodeproj/           # wired with Build Rust Engine phase (or XCFramework)
 # ├── Sources/{App,Models,Styles,Views,Windows,Native,Runtime}/
@@ -448,6 +449,7 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # prebuilt XCFr
 | **Android / Wear OS** | Gradle project (`app/build.gradle.kts`) | `rust/` + Gradle NDK task / `jniLibs/<abi>/libbern_app.so` |
 | **Windows (WinUI 3 / Islands)** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux (GTK 4)** | Standalone Cargo workspace | Self-contained `Cargo.toml` (`--engine source`) |
+| **Linux (Qt 6)** | Standalone CMake + Qt 6 Quick / QML project (`CMakeLists.txt` + `qml/`) | `rust/` + CMake `scripts/build-rust.sh` / `lib/<arch>/libbern_app.a` |
 | **Desktop (GPUI / `ui = "gpui-md3e"`)** | Standalone Cargo workspace | Self-contained `Cargo.toml` (`--engine source`) |
 | **Web (DOM + WASM)** | Zero-bundler `index.html` + ES modules | `rust/` + `build-wasm.{sh,cmd}` / prebuilt `app.wasm` |
 
@@ -474,7 +476,7 @@ See [JavaScript and target capabilities](Docs/Topics/JavaScript.md) for the full
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/platforms-en-dark.svg">
-<img alt="Platforms: macOS, Windows, Linux, the web app, WebUI, Android, Wear OS, watchOS, tvOS, iOS and desktop GPUI" src="Docs/Assets/tables/platforms-en-light.svg" width="100%">
+<img alt="Platforms: macOS, Windows, Linux (GTK 4 & Qt 6), the web app, WebUI, Android, Wear OS, watchOS, tvOS, iOS and desktop GPUI" src="Docs/Assets/tables/platforms-en-light.svg" width="100%">
 </picture>
 
 Platform guides: [macOS](Docs/Platforms/macOS.md) · [iOS](Docs/Platforms/iOS.md) · [watchOS](Docs/Platforms/watchOS.md) · [tvOS](Docs/Platforms/tvOS.md) · [Windows](Docs/Platforms/Windows.md) · [Linux](Docs/Platforms/Linux.md) · [Android & Wear OS](Docs/Platforms/Android.md) · [GPUI](Docs/Platforms/GPUI.md) · [Web & WebUI](Docs/Platforms/Web.md).
@@ -604,7 +606,7 @@ cd my_app
 bern run
 ```
 
-The new app is a window with a counter, with one crate each for the protocol, the engine and the interface, and all six targets declared in `Bern.toml`. `bern run` builds the target for this computer and starts it: SwiftUI on macOS, WinUI 3 on Windows, GTK on Linux; `bern run --target web_app` opens it in the browser, `bern run --target ios` installs it in the running iOS simulator, and `bern run --target android` installs it on the Android phone connected with USB debugging (or an emulator) and starts it. For a target with `channels = ["ipc"]`, look for the app CLI in `target/bern/<target>/bin/` and its `SKILL.md` under the adjacent `skills/` directory.
+The new app is a window with a counter, with one crate each for the protocol, the engine and the interface, and all six targets declared in `Bern.toml`. `bern run` builds the target for this computer and starts it: SwiftUI on macOS, WinUI 3 on Windows, GTK 4 by default on Linux (or Qt 6 with `ui = "qt"`); `bern run --target web_app` opens it in the browser, `bern run --target ios` installs it in the running iOS simulator, and `bern run --target android` installs it on the Android phone connected with USB debugging (or an emulator) and starts it. For a target with `channels = ["ipc"]`, look for the app CLI in `target/bern/<target>/bin/` and its `SKILL.md` under the adjacent `skills/` directory.
 
 `bern doctor` lists what this computer still needs for each target, and how to install it:
 
@@ -617,6 +619,7 @@ bern 0.2.2 on macOS (aarch64)
 [✓] iOS · SwiftUI: iOS simulator SDK 26.5, the aarch64-apple-ios-sim target
 [-] Windows · WinUI 3: builds on Windows
 [-] Linux · GTK 4: builds on Linux
+[-] Linux · Qt 6: builds on Linux
 [✓] Android · Compose: Android SDK, NDK 29.0.14206865, gradle-9.5.1, the aarch64-linux-android target
 [✓] Web · WebAssembly: the wasm32-unknown-unknown target
 ```
@@ -628,7 +631,7 @@ bern 0.2.2 on macOS (aarch64)
 - **macOS**: Xcode 26 or later. After installing it from the App Store, run `sudo xcode-select --switch /Applications/Xcode.app`.
 - **iOS / iPadOS / tvOS / watchOS**: Xcode's Apple platform SDKs, plus the corresponding Rust targets (`aarch64-apple-ios` / `aarch64-apple-ios-sim`, `aarch64-apple-tvos` / `aarch64-apple-tvos-sim`, `aarch64-apple-watchos` / `aarch64-apple-watchos-sim`). `bern run` launches in the simulator and `bern package` builds `.ipa` bundles for real devices.
 - **Windows**: Visual Studio 2022 or later with “Desktop development with C++” (the Build Tools are enough) and a Windows 11 SDK; Rust on the MSVC toolchain. The first build generates the C++/WinRT headers with the Windows SDK's `cppwinrt` and precompiles them with the runtime (about 2.4 GB per profile, under `target`); later builds compile only the app's own code, about 5 s for a new app and 9 s for the showcase. The app folder holds only the executable, a 400 KB bootstrapper DLL and the resources: no .NET, no bundled Windows App SDK.
-- **Linux**: GTK 4.14 and libadwaita 1.5 development packages, for example `sudo apt install libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev gstreamer1.0-libav`.
+- **Linux**: GTK 4.14 and libadwaita 1.5 development packages for the default `ui = "gtk"` backend, for example `sudo apt install libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev gstreamer1.0-libav`. Only when opting into Qt 6 (`ui = "qt"`), install CMake, Ninja, a C++20 compiler, and Qt 6.4+ Quick/QML development packages, for example `sudo apt install cmake ninja-build g++ qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-wayland-dev qt6-multimedia-dev qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-effects`.
 - **Android**: Android Studio with the SDK and the NDK (SDK Manager → SDK Tools → NDK), Gradle 9.4 or newer, and `rustup target add aarch64-linux-android`. The first build has Gradle download the Android plugin and the Compose libraries.
 - **Desktop GPUI (`ui = "gpui"` / `ui = "gpui-md3e"`)**: Built natively on macOS (Xcode Command Line Tools; Metal shaders compile at runtime), Windows (Visual Studio C++ Build Tools + Windows 11 SDK + `stable-msvc`), or Linux (X11/Wayland, font, and GPU dev headers such as `libxkbcommon-dev libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev`). See the [GPUI platform guide](Docs/Platforms/GPUI.md).
 - **Web**: `rustup target add wasm32-unknown-unknown`. A `web_app` build compiles the engine to WebAssembly and runs it in the page; a `web_ui` build makes the page the UI of a separate engine host, which `bern run` starts before opening its address.
@@ -695,7 +698,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Tests include declarations that must fail to compile, and type-check the generated apps where the toolkit is installed: Swift 6 with Xcode, GTK with its development packages, both generated front ends with MSVC on Windows. Android's Kotlin is compiled by Gradle in `bern build --target android`.
+Tests include declarations that must fail to compile, verify code generation across every backend (including `bern-backend-qt`), and type-check the generated apps where the toolkit is installed: Swift 6 with Xcode, GTK with its development packages, Qt 6 Quick with CMake and Qt 6 development packages, both generated front ends with MSVC on Windows. Android's Kotlin is compiled by Gradle in `bern build --target android`.
 
 ## Documentation
 

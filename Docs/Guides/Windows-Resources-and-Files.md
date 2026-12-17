@@ -53,7 +53,7 @@ pub fn app(
 Inside `WindowSet`, you can also declare desktop system surfaces:
 
 - **`StatusItem`** — system tray / menu bar status icon (monochrome SVG icon + `CommandItem` menu + optional `Switch(login_item: true)` for launch at login on desktop targets).
-- **`MenuBar`** — macOS top menu bar integration (merging `CommandMenu(role: file | edit | view | window | help | app | about)` into standard system menus alongside custom menus).
+- **`MenuBar`** — macOS top menu bar integration and Linux Qt 6 window menu bar (blending with `chrome: unified`), merging `CommandMenu(role: file | edit | view | window | help | app | about)` into standard system menus alongside custom menus.
 - **Floating utility windows** — anchor overlay windows or configure custom tool window behavior (`chrome: unified` / `borderless`, `always_on_top:`, `hide_on_deactivate:`, `no_activate: true`, `WindowDragArea`, `idle_after:`, `immersive:`).
 
 ## 3. Bundled resources (`[resources]`)
@@ -98,7 +98,7 @@ linux = "assets/hicolor-dark"        # Optional: PNG or hicolor icon theme dir
 # titlebar = "assets/titlebar-dark.ico"  # Optional: overrides dark title-bar icon (SVGs auto-tint)
 ```
 
-Runtime alternate icons can be declared under `[app.alternate_icons]` and switched via `WindowSet(icon:)`. When `[app.icon.dark]` (or `[app.icon].dark`) is declared and no alternate icon is active, Windows title bars/frames/status icons, Linux GTK window/status icons, GPUI window icons, PNG Web favicons, and PNG iOS asset catalogs switch automatically between the light and dark icons according to the active appearance. When `[app.icon].titlebar` is declared, platforms that render a window title-bar logo (Windows) display it in the top-left of the title bar while keeping the main application icon for the executable, taskbar, and switcher; a monochrome SVG is automatically rendered in black on light title bars and white on dark title bars (preserving SVG opacity).
+Runtime alternate icons can be declared under `[app.alternate_icons]` and switched via `WindowSet(icon:)`. When `[app.icon.dark]` (or `[app.icon].dark`) is declared and no alternate icon is active, Windows title bars/frames/status icons, Linux GTK and Qt 6 window/status icons, GPUI window icons, PNG Web favicons, and PNG iOS asset catalogs switch automatically between the light and dark icons according to the active appearance. When `[app.icon].titlebar` is declared, platforms that render a window title-bar logo (Windows) display it in the top-left of the title bar while keeping the main application icon for the executable, taskbar, and switcher; a monochrome SVG is automatically rendered in black on light title bars and white on dark title bars (preserving SVG opacity).
 
 ## 5. Picking, saving, dropping & opening files
 

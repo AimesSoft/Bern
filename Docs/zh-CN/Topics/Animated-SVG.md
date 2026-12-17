@@ -2,7 +2,7 @@
 
 # 动画 SVG
 
-Bern 在 `Svg` 组件背后内置纯 Rust 动画 SVG 编译器与播放器（`bern-svg`）。`Svg` 与 `bern-svg` 在任何目标平台都不使用 WebView 或 JavaScript 引擎：静止的 SVG 在构建期降级为 PNG `Image`，带动画或交互的 SVG 在构建期编译为紧凑二进制 `BSVG` 场景（`__bern_anim_svg/<source>.bsvg`），运行时通过进程内 `tiny-skia` SIMD 栅格化在 SwiftUI（macOS、iOS、tvOS、watchOS）、Compose（Android、Wear OS）、WinUI 3 与 XAML Islands、GTK 4、GPUI 以及 WebAssembly（`<canvas>`）上原生播放。
+Bern 在 `Svg` 组件背后内置纯 Rust 动画 SVG 编译器与播放器（`bern-svg`）。`Svg` 与 `bern-svg` 在任何目标平台都不使用 WebView 或 JavaScript 引擎：静止的 SVG 在构建期降级为 PNG `Image`，带动画或交互的 SVG 在构建期编译为紧凑二进制 `BSVG` 场景（`__bern_anim_svg/<source>.bsvg`），运行时通过进程内 `tiny-skia` SIMD 栅格化在 SwiftUI（macOS、iOS、tvOS、watchOS）、Compose（Android、Wear OS）、WinUI 3 与 XAML Islands、GTK 4、Qt 6、GPUI 以及 WebAssembly（`<canvas>`）上原生播放。
 
 ## 快速上手
 
@@ -109,7 +109,7 @@ Svg(
 2. **进程内场景缓存与静默休眠（`bern-ffi::svg`）**：
    - 解码后的 `Scene`（含预构建的 `tiny_skia::Path`）在进程内按资源路径缓存为共享的 `Arc<Scene>`，重复进入页面时零解析直接复用。
    - 每次 `bern_svg_render` 返回 `changed`（画面未变时跳过纹理解码上传）与 `active`（当前是否仍有未结束的 CSS 动画、CSS 过渡、SMIL 轨道或定时交互）两个状态位。
-   - 一旦有限时长的入场动画或双击动作播放结束（`active == false`），所有前端立即暂停帧时钟（Apple 端 `TimelineView`、Android/Wear OS 端 `withFrameNanos`、Windows 端 `CompositionTarget::Rendering`、GTK 4 端 `add_tick_callback`、GPUI 端 `request_animation_frame`、Web 端 `requestAnimationFrame`），静止期间 CPU 占用降至 **0%**，直至下一次交互或状态变化将其唤醒。
+   - 一旦有限时长的入场动画或双击动作播放结束（`active == false`），所有前端立即暂停帧时钟（Apple 端 `TimelineView`、Android/Wear OS 端 `withFrameNanos`、Windows 端 `CompositionTarget::Rendering`、GTK 4 端 `add_tick_callback`、Qt 6 端 16 ms `QTimer` 驱动 `BernSvgItem::Tick`、GPUI 端 `request_animation_frame`、Web 端 `requestAnimationFrame`），静止期间 CPU 占用降至 **0%**，直至下一次交互或状态变化将其唤醒。
 
 ## 各目标平台呈现层
 
@@ -119,6 +119,7 @@ Svg(
 | Android / Wear OS | Compose `Canvas` + JNI `DirectByteBuffer` → `Bitmap` | 进程内 `libbern_app.so`，零 `android.webkit.WebView` 依赖 |
 | Windows（WinUI 3 与 XAML Islands） | XAML `Image` + `WriteableBitmap`（`BgraPremul`） | 进程内 `bern-ffi`，零 `WebView2` 依赖，无子 HWND 遮挡问题 |
 | Linux / GTK 4 | `GtkPicture` + `gdk::MemoryTexture`（`R8g8b8a8Premultiplied`） | 进程内 `bern-gtk`，零 `libwebkitgtk-6.0-4` 依赖，无需 AppArmor `userns` 配置 |
+| Linux / Qt 6 | `BernSvgItem`（`QQuickPaintedItem`）+ `QImage`（`Format_RGBA8888_Premultiplied`） | 进程内 `bern-ffi`（`bern-svg`），零 `QtWebEngine` 依赖 |
 | GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`，macOS / Windows / Linux） | GPUI `canvas` + `RenderImage`（`BgraStraight`） | 进程内 `bern-gpui` |
 | Web（`web_app` 与 `web_ui`） | `<canvas class="bern-svg">` + `ImageData`（`RgbaStraight`） | `app.wasm` 导出函数，零 `<iframe>` |
 

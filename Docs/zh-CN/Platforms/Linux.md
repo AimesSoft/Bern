@@ -2,12 +2,13 @@
 
 # Linux
 
-Bern 在 `platform = "linux"` 下提供两套独立的原生 Linux UI 后端，均在进程内链接 Rust 引擎，且需在 Linux 环境下构建：
+Bern 在 `platform = "linux"` 下提供三套一等 UI 后端，均在进程内链接 Rust 引擎，且需在 Linux 环境下构建：
 
 - **GTK 4 + libadwaita（`ui = "gtk"`，默认）**：面向提供 **GTK 4.14+** 与 **libadwaita 1.5+** 的发行版（如 Ubuntu 24.04+、Fedora 40+、Arch、SteamOS 等）。
-- **Qt 6 Quick / QML（`ui = "qt"`）**：面向提供 **Qt 6.4+**（`Qt6Quick`、`Qt6QuickControls2`、`Qt6Widgets`、`Qt6Svg`）的发行版，在 KDE Plasma 下自动启用原生 Breeze 样式（`org.kde.desktop`），在其他桌面环境下使用 `Fusion` 并继承系统 `QPalette`。
+- **Qt 6 Quick / QML（`ui = "qt"`，一等可选，仅支持 Linux）**：生成原生 C++20 / Qt 6 Quick / QML 的 CMake 工程（**CMake 3.16+**，建议 **3.21+**，**Qt 6.4+**：`Qt6Quick`、`Qt6QuickControls2`、`Qt6Widgets`、`Qt6Svg`），在 KDE Plasma 下自动启用原生 Breeze 样式（`org.kde.desktop`），在其他桌面环境下回退 `Fusion` 并继承系统 `QPalette`。
+- **GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`，一等可选）**：跨桌面统一的 GPU 渲染后端（含 Material 3 Expressive 变体），详见 [GPUI 平台手册](GPUI.md)。
 
-需要同时面向两套桌面生态分发的应用可在 `Bern.toml` 中分别声明 `[targets.linux]`（`ui = "gtk"`）与 `[targets.linux_qt]`（`ui = "qt"`），打包产出独立的分发包。
+需要同时面向多套 Linux 桌面生态分发的应用可在 `Bern.toml` 中分别声明独立目标（例如 `[targets.linux]` 配置 `ui = "gtk"`、`[targets.linux_qt]` 配置 `ui = "qt"`），打包产出各自独立的分发包。
 
 ## 环境准备
 
@@ -24,7 +25,7 @@ sudo dnf install pkgconf-pkg-config gtk4-devel libadwaita-devel
 
 如果 GTK 目标开启了 `webview = true`，还需安装 WebKitGTK 6 开发包（例如 Ubuntu/Debian 上的 `libwebkitgtk-6.0-dev` 或 Fedora 上的 `webkitgtk6.0-devel`）。
 
-- **Qt 6 后端（`ui = "qt"`）**：**CMake 3.21+**、**C++20 编译器**（`g++` / `clang++`）与 **Qt 6.4+** 开发包：
+- **Qt 6 后端（`ui = "qt"`）**：**CMake 3.16+**（建议 **3.21+**）、**C++20 编译器**（`g++` / `clang++`）与 **Qt 6.4+** 开发包：
 
 ```bash
 # Debian / Ubuntu 24.04+
@@ -115,14 +116,43 @@ target/bern/linux/Tasks/bin/tasks window screenshot --output linux.png
 
 ## 平台行为与适配要点
 
-- **顶栏与侧边栏**：由于 libadwaita 的侧边栏顶栏已展示应用名称（KDE 环境下也会在左端显示应用图标），`SidebarHeader(role: title)` 在 Linux 上会自动省略。未指定固定 `width:` 的 `Sidebar` 会在原生 `adw::NavigationSplitView` / `adw::OverlaySplitView` 外层以 `gtk::Overlay` 叠加透明边缘拖拽条，支持直接拖拽调整侧栏宽度（`180–480px`）并完整保留窄窗自动折叠行为；启用 `Sidebar(persist_width: true)` 后会将拖拽宽度防抖持久化到 `$XDG_STATE_HOME/bern/<bundle_id>/sidebar-widths.json`。
-- **系统托盘与开机自启**：`StatusItem` 通过 **StatusNotifierItem** 与 **dbusmenu** 注册托盘图标与菜单（兼容带 AppIndicator 的 GNOME、KDE Plasma 与 Wayland 顶栏），关闭全部窗口后进程保持常驻。`Switch(login_item: true)` 管理 XDG autostart `.desktop` 条目。
-- **自定义媒体内核**：当引擎安装自定义 `MediaKernel` 时，`Video` 会提供 `FrameSink` 与 GTK 帧时钟。
-- **WebPage 与 Ubuntu 24.04+ AppArmor**：开启 `webview = true` 时，`WebPage` 使用 WebKitGTK 6。在 Ubuntu 24.04+ 上，AppArmor 默认限制未配置 profile 的程序创建非特权用户命名空间。`bern package` 生成的 `.deb` 会自动安装所需的 AppArmor profile；若本地运行开发构建或解压 `.tar.gz`，请手动安装对应 profile，或在本地开发测试时临时设置 `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`。
-- **文件关联与图标**：`[[app.opens]]` 会向 `.desktop` 写入 `MimeType=` 条目；`[app.icon].linux` 支持 PNG 或完整的 `hicolor` 图标主题目录。
-- **原生视图**：可通过 `NativeView(gtk: "...")` 挂载同仓 GTK 4 控件，通过 `NativeView(qt: "...")` 挂载同仓 Qt 6 Quick 视图（同时支持 `.qt.cpp` C++20 `QQuickItem*` 工厂与 `.qt.qml` QML 组件）。详见 [原生视图](../Topics/Native-Views.md)。
+### GTK 4 与 Qt 6 行为对比
+
+| 维度 | GTK 4（`ui = "gtk"`，默认） | Qt 6 Quick / QML（`ui = "qt"`） |
+| --- | --- | --- |
+| 控件与主题 | GTK 4.14+ + libadwaita 1.5+ | Qt 6.4+ Quick / QML（KDE Plasma 下用 `org.kde.desktop` / Breeze，其余桌面回退 `Fusion` + 系统 `QPalette`） |
+| `chrome: unified` 与 `MenuBar` | 将原生 `PopoverMenuBar` 放入 `adw::HeaderBar`（页面无自身标题时隐藏重复标题） | 启用 `Qt::FramelessWindowHint`、四边四角 `startSystemResize` 与窗口化 `1px` `control.border` 描边；有 `MenuBar` 时融合成单行 `32px` 菜单/拖拽/三大键顶栏，无 `MenuBar` 时由 `36px` `Header` 承担拖拽与三大键（`immersive` 时自动隐藏） |
+| `Sidebar` 与 `SidebarHeader(role: title)` | 自动省略 `role: title`；外层叠加透明边缘拖拽条（`180–480px`）并将 `persist_width: true` 持久化到 `$XDG_STATE_HOME/bern/<bundle_id>/sidebar-widths.json` | 自动省略 `role: title`；默认 `240px`（或显式 `width:`）侧栏面板，支持 `collapsed` 折叠切换 |
+| `StatusItem` 与自启 | StatusNotifierItem + dbusmenu；XDG autostart `.desktop` 条目 | `QSystemTrayIcon` + `QMenu`；XDG autostart `.desktop` 条目 |
+| `Video` 与媒体 | 自定义 `MediaKernel`（`FrameSink` + GTK 帧时钟）/ GStreamer | 自定义 `MediaKernel`（`FrameSink`）/ 可选 `Qt6::Multimedia`（`QMediaPlayer`） |
+| `WebPage` | WebKitGTK 6（Ubuntu 24.04+ 需配套 AppArmor profile） | 可选 `Qt6WebEngineQuick`；未启用 WebEngine 时自动退化为带“在浏览器中打开”按钮的 `EmptyState` 占位页 |
+| `Tooltip` | 支持 `content`、`keys` 与两段式 `detail:` 展开 | 支持 `content` 与 `keys`（暂不展开两段式 `detail:`） |
+| `NativeView` | `gtk: "native/foo.gtk.rs"`（`impl IsA<gtk::Widget>`） | `qt: "native/foo.qt.cpp"`（`QQuickItem* build(...)`）与 `qt: "native/foo.qt.qml"`（通过 `B::QmlNativeHost` 注入 `bernProps` / `bernActions` / `bernTheme`） |
+
+- **窗口框架（`unified` 与 `borderless`）**：在 Qt 6 后端上，标准窗口启用 `chrome: unified` 时会设置 `Qt::FramelessWindowHint`、挂载四边四角 `startSystemResize` 拖拽缩放句柄，并在窗口化状态下绘制 `1px` `control.border` 细描边（确保无服务端阴影的 Wayland 合成器下边缘清晰）。当应用声明了 `MenuBar` 时，菜单栏与 `WindowDragArea`、`WindowButtons` 融合成单行 `32px` 顶栏；未声明 `MenuBar` 时，则由 `36px` `Header` 承担窗口拖拽与三大键；二者在 `immersive` 为真时自动隐藏。`chrome: borderless` 完全隐藏标题栏与边框，交由 `WindowDragArea` 控制拖动。
+- **顶栏与侧边栏**：由于 libadwaita 的侧边栏顶栏已展示应用名称（Qt 6 窗口标题栏同样已展示应用图标与名称），`SidebarHeader(role: title)` 在 Linux GTK 4 与 Qt 6 上均会自动省略。在 GTK 4 上，未指定固定 `width:` 的 `Sidebar` 会在原生 `adw::NavigationSplitView` / `adw::OverlaySplitView` 外层以 `gtk::Overlay` 叠加透明边缘拖拽条，支持直接拖拽调整侧栏宽度（`180–480px`）并完整保留窄窗自动折叠行为；启用 `Sidebar(persist_width: true)` 后会将拖拽宽度防抖持久化到 `$XDG_STATE_HOME/bern/<bundle_id>/sidebar-widths.json`。
+- **系统托盘与开机自启**：GTK 4 上 `StatusItem` 通过 **StatusNotifierItem** 与 **dbusmenu** 注册托盘图标与菜单（兼容带 AppIndicator 的 GNOME、KDE Plasma 与 Wayland 顶栏）；Qt 6 上通过 `QSystemTrayIcon` 与原生 `QMenu` 实现。二者在关闭全部窗口后均保持进程常驻，且 `Switch(login_item: true)` 统一管理 XDG autostart `.desktop` 条目。
+- **自定义媒体内核**：GTK 4 上当引擎安装自定义 `MediaKernel` 时，`Video` 提供 `FrameSink` 与 GTK 帧时钟；Qt 6 上同样支持自定义 `MediaKernel`（`FrameSink`）以及可选的 `Qt6::Multimedia`（`QMediaPlayer`）。
+- **WebPage**：GTK 4 开启 `webview = true` 时使用 WebKitGTK 6。在 Ubuntu 24.04+ 上，AppArmor 默认限制未配置 profile 的程序创建非特权用户命名空间。`bern package` 生成的 `.deb` 会自动安装所需的 AppArmor profile；若本地运行开发构建或解压 `.tar.gz`，请手动安装对应 profile，或在本地开发测试时临时设置 `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`。Qt 6 在构建环境提供 `Qt6WebEngineQuick` 时启用内嵌网页视图；未安装或未启用时，自动退化为带外部浏览器跳转按钮（`QDesktopServices::openUrl`）的 `EmptyState` 占位页。
+- **文件对话框、文件关联与图标**：两套后端均支持系统原生打开/保存文件对话框（GTK 文件选择门户 / `QFileDialog`）、`Drop`、快捷键与 `ShortcutInput` 录制、`runtime_palette`、`animated_svg`、`app_icons` 与 `vertical_sliders`。`[[app.opens]]` 会向 `.desktop` 写入 `MimeType=` 条目；`[app.icon].linux` 支持 PNG 或完整的 `hicolor` 图标主题目录。
+- **原生视图**：可通过 `NativeView(gtk: "...")` 挂载同仓 GTK 4 控件，通过 `NativeView(qt: "...")` 挂载同仓 Qt 6 Quick 视图——同时支持 `.qt.cpp`（`QQuickItem* build(Props const&, Actions const&, Theme const&)`）与 `.qt.qml`（经 `B::QmlNativeHost` 注入 `bernProps` / `bernActions` / `bernTheme`）。详见 [原生视图](../Topics/Native-Views.md)。
 - **优先使用 OpenGL 渲染器（`prefer_gl_renderer = true`）**：`[targets.<name>]` 下的可选配置，适用于嵌入 OpenGL 绘制表面（例如在 `NativeView` 中使用 `gtk::GLArea`）的 Linux GTK 目标。开启后，Bern 会在 GTK 初始化之前的纯单线程启动阶段设置 `GSK_RENDERER=gl`，且仅在 Wayland + 硬件 GPU + GTK >= 4.16 环境下生效；显式设置的 `GSK_RENDERER` 环境变量始终优先。
 - **Qt 6 样式与图标**：在 KDE Plasma 下若安装了 `org.kde.desktop`（Breeze）会自动启用；在 GNOME 等桌面下自动回落到 `Fusion` 并继承系统 `QPalette`。系统符号图标通过 `QIcon::fromTheme` 加载，并内置 `breeze` / `Adwaita` 回落与 SVG 路径兜底。
+
+## 导出为独立原生工程
+
+两套 Linux 后端均支持 `bern eject`：GTK 4 导出独立的 Cargo 工程；Qt 6 导出独立的 CMake 工程，并**同时支持 `--engine source` 与 `--engine prebuilt`**（prebuilt 模式下自带静态库 `lib/<arch>/libbern_app.a`）：
+
+```bash
+# 导出包含完整 Rust 源码或预编译静态引擎的独立 Qt 6 CMake 工程
+bern eject --target linux_qt --engine source --out ./ejected-qt
+bern eject --target linux_qt --engine prebuilt --out ./ejected-qt-prebuilt
+
+# 直接使用 CMake 构建（不再依赖 bern CLI）
+cmake -S ./ejected-qt -B ./ejected-qt/build && cmake --build ./ejected-qt/build
+```
+
+完整说明见[导出为独立纯原生项目](../Topics/Eject.md)。
 
 ## 打包与签名
 
@@ -134,4 +164,4 @@ bern package --target linux_qt
 `bern package` 会构建 Release 程序，并在 `target/bern/dist/` 下生成两份分发包：
 
 - **GTK 目标（`ui = "gtk"`）**：`<Product>-<version>-linux-<arch>.deb` 与 `<Product>-<version>-linux-<arch>.tar.gz`。
-- **Qt 目标（`ui = "qt"`）**：`<Product>-<version>-linux-<arch>-qt.deb` 与 `<Product>-<version>-linux-<arch>-qt.tar.gz`，在 `DEBIAN/control` 中自动声明 Qt 6 运行时依赖（`libqt6core6t64 | libqt6core6`、`libqt6gui6t64 | libqt6gui6`、`libqt6widgets6t64 | libqt6widgets6`、`libqt6qml6`、`libqt6quick6`、`libqt6quickcontrols2-6`、`libqt6svg6`，按需附加 Qt Multimedia / Qt WebEngine）。
+- **Qt 目标（`ui = "qt"`）**：`<Product>-<version>-linux-<arch>-qt.deb` 与 `<Product>-<version>-linux-<arch>-qt.tar.gz`，**零 GTK 运行时依赖**，在 `DEBIAN/control` 中自动声明 Qt 6 运行时依赖（`libqt6core6t64 | libqt6core6`、`libqt6gui6t64 | libqt6gui6`、`libqt6widgets6t64 | libqt6widgets6`、`libqt6qml6`、`libqt6quick6`、`libqt6quickcontrols2-6`、`libqt6svg6`，按需附加 Qt Multimedia / Qt WebEngine）。

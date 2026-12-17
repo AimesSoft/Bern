@@ -266,10 +266,18 @@ describe('bern-watchdog audit mode', () => {
       const report = JSON.parse(res.stdout);
       assert.equal(report.riskLevel, 'MEDIUM');
       assert.ok(report.findings.backendCoverage.touchedCoreCrates.includes('bern-ir'));
-      assert.equal(report.findings.backendCoverage.untouchedBackends.length, 6);
+      assert.equal(report.findings.backendCoverage.untouchedBackends.length, 7);
+      assert.ok(report.findings.backendCoverage.untouchedBackends.some((b) => b.id === 'qt'));
       assert.deepEqual(report.findings.backendCoverage.docsOutOfSync, [
         { present: 'Docs/Reference/UI.md', missing: 'Docs/zh-CN/Reference/UI.md' },
       ]);
+
+      const mdRes = runWatchdog(['audit', '--repo', tmp, '--no-record']);
+      assert.equal(mdRes.status, 0);
+      assert.match(mdRes.stdout, /Seven-Backend Coverage Matrix/);
+      assert.match(mdRes.stdout, /\(0\/7\)/);
+      assert.match(mdRes.stdout, /\(7\/7\)/);
+      assert.match(mdRes.stdout, /all 7 backends/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

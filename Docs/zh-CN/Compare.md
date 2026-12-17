@@ -41,7 +41,7 @@
 
 同样是“Rust 核心搭配原生平台视图”，不同框架在编译期与运行时的职责划分仍有明显差别：
 
-- **Bern（编译期生成原生界面代码）**：在构建期把 `ui!` 声明降级为共享 IR，直接生成各平台自己的原生 UI 代码（SwiftUI、WinUI 3 / 系统 XAML、GTK 4 + libadwaita、Jetpack Compose，以及可选 GPUI `ui = "gpui"` / Material 3 Expressive `ui = "gpui-md3e"` 与 Web DOM/WASM）。在系统原生目标上，布局、主题、无障碍与标准控件全部交由系统框架负责，默认不携带布局引擎或 JS 运行时，且随时可通过 `bern eject` 导出独立原生 IDE 工程。
+- **Bern（编译期生成原生界面代码）**：在构建期把 `ui!` 声明降级为共享 IR，直接生成各平台自己的原生 UI 代码（SwiftUI、WinUI 3 / 系统 XAML、GTK 4 + libadwaita、Qt 6 Quick、Jetpack Compose，以及可选 GPUI `ui = "gpui"` / Material 3 Expressive `ui = "gpui-md3e"` 与 Web DOM/WASM）。在系统原生目标上，布局、主题、无障碍与标准控件全部交由系统框架负责，默认不携带布局引擎或 JS 运行时，且随时可通过 `bern eject` 导出独立原生 IDE 工程。
 - **NSH（运行时 Taffy 布局 + 原生/自绘混合）**：跨平台保留 Rust 引擎与 Taffy 统一布局计算；在 macOS、iOS、Android 与 Linux 上挂载原生视图容器与少量原生控件（文本输入、滚动、WebView、移动端底栏等），常用控件由 `nsh/base` 提供无样式层交由应用或 Tailwind 自定样式；Windows 端采用 Win32 + Direct2D/DirectWrite 全自绘。默认 TSX 模式在原生端内嵌 QuickJS-NG（纯 Rust 与 Web 模式不含 QuickJS），并支持 `.nshpkg` 动态沙箱插件。
 - **Exact（Contract DSL → 静态 Plan 字节码 + Rust 虚拟机）**：将 `.contract` 声明编译为静态 Plan 字节码，原生端由 Rust `runner` VM 与补丁版 Taffy 执行布局（使用 TypeScript 逻辑时附带首帧后延迟加载的 Hermes；纯 Rust 或声明式 HTTP 源零 JS 引擎；Web 端约 20 KB DOM 运行时）。Apple 端（AppKit/UIKit，不用 SwiftUI）与 Web 映射原生控件，Android 主体通过 HWUI Canvas 自绘 Material 3 并混搭原生输入框/弹窗，Linux（Wayland/DRM-KMS + Vello/tiny-skia）与 Windows（早期 DX11/CPU）完全自绘。
 

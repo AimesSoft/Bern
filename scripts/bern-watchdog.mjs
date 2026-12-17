@@ -1667,7 +1667,7 @@ function runAudit(repoRoot, opts = {}) {
   }
   findings.sharedSurface.sort((a, b) => b.uniqueCallers.length - a.uniqueCallers.length);
 
-  // --- Detector 5: Six-Backend Coverage Matrix & Bilingual Docs Sync ---
+  // --- Detector 5: Seven-Backend Coverage Matrix & Bilingual Docs Sync ---
   const backendCounts = new Map();
   for (const b of BACKEND_DEFS) backendCounts.set(b.id, 0);
   const touchedCoreSet = new Set();
@@ -1890,21 +1890,22 @@ function renderMarkdownReport(report) {
   lines.push('');
 
   // Section 5: Backend coverage & docs sync
-  lines.push('## 5. Six-Backend Coverage Matrix & Bilingual Docs Sync / 六后端覆盖矩阵与双语文档同步');
+  const totalBackends = BACKEND_DEFS.length;
+  lines.push('## 5. Seven-Backend Coverage Matrix & Bilingual Docs Sync / 七后端覆盖矩阵与双语文档同步');
   lines.push('');
   const bc = f.backendCoverage;
   lines.push(
-    `- **Touched Backends / 已改动后端 (${bc.touchedBackends.length}/6)**: ${
+    `- **Touched Backends / 已改动后端 (${bc.touchedBackends.length}/${totalBackends})**: ${
       bc.touchedBackends.length > 0
         ? bc.touchedBackends.map((b) => `\`${b.id}\` (${b.fileCount} files)`).join(', ')
         : 'none / 无'
     }`,
   );
   lines.push(
-    `- **Untouched Backends / 未改动后端 (${bc.untouchedBackends.length}/6)**: ${
+    `- **Untouched Backends / 未改动后端 (${bc.untouchedBackends.length}/${totalBackends})**: ${
       bc.untouchedBackends.length > 0
         ? bc.untouchedBackends.map((b) => `\`${b.id}\``).join(', ')
-        : 'none (all 6 covered) / 无（六后端全覆盖）'
+        : `none (all ${totalBackends} covered) / 无（七后端全覆盖）`
     }`,
   );
   if (bc.touchedCoreCrates.length > 0) {
@@ -1937,7 +1938,7 @@ function renderMarkdownReport(report) {
   lines.push('2. **Header / Overlay Page / Zeroed Spacing / 标题栏与覆盖页间距回归**: If `inTitleBar` / `overlayPage` / `PlaceHeader` / `FitTitleBarInsets` or zeroed `Margin`/`Spacing` changed, verify normal pages, overlay pages, non-titlebar layouts, and `chrome: unified` alignment.');
   lines.push('3. **Window / Fullscreen / Immersive / Input / 窗口全屏与输入回归**: Check fullscreen enter/exit, immersive drag region restoration, titlebar restoration, wheel pass-through, focus, and shortcuts.');
   lines.push('4. **Native Control Boundary / 原生控件边界**: Confirm system controls (`NSToolbar`, `NavigationSplitView`, WinUI `TitleBar`, etc.) were not replaced with custom-drawn fakes or single-app hacks.');
-  lines.push('5. **Cross-Backend & Bilingual Docs Sync / 跨端覆盖与双语文档同步**: If shared IR/Compiler/TargetAPI changed, confirm all 6 backends handle or degrade safely and `Docs/` stays in sync with `Docs/zh-CN/`.');
+  lines.push(`5. **Cross-Backend & Bilingual Docs Sync / 跨端覆盖与双语文档同步**: If shared IR/Compiler/TargetAPI changed, confirm all ${totalBackends} backends handle or degrade safely and \`Docs/\` stays in sync with \`Docs/zh-CN/\`.`);
   lines.push('6. **No Leaks & Root-Cause Cleanliness / 零路径与项目名泄露**: Confirm no machine-specific paths, private application names, debug leftovers, or silent workarounds were introduced.');
   lines.push('');
 

@@ -39,7 +39,7 @@ mode = "system"        # "system" (default), "light", or "dark"
 brand_seed = "#2F6FE4" # optional brand accent color
 ```
 
-- On **SwiftUI, WinUI 3, GTK 4, and Compose**, colors come from the OS theme; `brand_seed` maps to the platform accent.
+- On **SwiftUI, WinUI 3, GTK 4, Qt 6, and Compose**, colors come from the OS theme (Qt 6 inherits the system `QPalette` and KDE Breeze style on KDE Plasma); `brand_seed` maps to the platform accent.
 - On **Web and `ui = "gpui"`**, `bern-theme` derives a complete light/dark/high-contrast palette from `brand_seed` with verified contrast ratios (rendered via `bern-surface`).
 - On **`ui = "gpui-md3e"`**, `gpui-kit-material` derives Material 3 Expressive light/dark color roles from `brand_seed` via Material HCT dynamic color (`Spec2025`, `TonalSpot`, or Material Baseline when omitted), with runtime `WindowSet(palette:)` JSON overrides layered on top.
 - Override appearance for a specific region (such as a dark video theater frame inside a light window) using `Stack(appearance: dark) { ... }`, or let users pick theme, accent, or full semantic palettes at runtime via `WindowSet(appearance:, accent:, palette:)`.
@@ -80,5 +80,5 @@ Apply named variants via `variant: hero` on components, and structural transitio
 Bern projects loading skeletons directly from your real `ui!` tree at compile time — no duplicate skeleton layouts to maintain:
 
 - Attach `skeleton: <bool>` (and optional `skeleton_count: <n>`) to containers such as `Grid`, `Column`, or `Row`, or let `Query` render skeletons automatically while loading.
-- Built-in **120 ms anti-flicker delay** prevents flashes on fast queries, with staggered fade-in once real data arrives and full reduced-motion + accessibility support across all six backends.
+- Built-in **120 ms anti-flicker delay** prevents flashes on fast queries, with staggered fade-in once real data arrives and full reduced-motion + accessibility support across all seven backends.
 - For bespoke placeholders, use the explicit `Skeleton(width:, height:, shape:, tone:)` component.

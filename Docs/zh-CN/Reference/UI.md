@@ -49,7 +49,7 @@ pub fn heading(#[content] title: String) -> impl View {
 - 枚举标签的占位符就是该变体的字段，不写 `; 名: 值`。文本字段须 `#[content]`；枚举字段的类型须每个变体都有标签。
 - 月名与星期名是框架文本，内置简体中文、繁体中文、英文、日文，其他语言用英文。
 - `CalendarDate { year, month, day }` 在 `bern::prelude` 中，只表示日期，不含时刻与时区。`Text(content: date)` 会被拒绝，须用 `tr!` 写出格式。
-- 这些格式与显示字段的标签由 SwiftUI、Web、GTK、Compose 与 WinUI 3 实现（目标功能 `text_formats`）：各后端的运行时按同一格式解析翻译文本，复数分支、日期与时长在当前语言下写出。
+- 这些格式与显示字段的标签在全部七个后端（SwiftUI、Web、GTK 4、Qt 6、Compose、WinUI 3 与 GPUI；目标功能 `text_formats`）均已实现：各后端的运行时按同一格式解析翻译文本，复数分支、日期与时长在当前语言下写出。
 
 数据里的说明文字（插件的介绍、更新日志）常带行内 Markdown。`Text(markdown: true)` 把 `**粗体**`、`*斜体*`、`` `代码` ``、`~~删除线~~` 与 `[链接](地址)` 按平台的样式显示，反斜杠让下一个标记照字面显示；它只认行内标记，标题、列表、引用、代码块与表格由应用拆成块，每块用合适的组件显示。代码块用 `style: code`，即平台的等宽字体：
 
@@ -85,7 +85,7 @@ ScaleBox(width: 1280, height: 720) {
 
 `Marquee` 的 `duration` 是一轮从右向左经过内容区的秒数，当前运行时至少使用 1 秒；`phase` 是起始周期比例，建议 0–1，默认 0。`paused` 默认 false，`opacity` 默认 1 并限制到 0–1。时钟由呈现层管理，暂停后可以继续，减少动态效果时静态呈现。它只表达循环滚动内容，不提供逐帧回调、视频时钟同步或弹幕调度引擎。
 
-这三个组件由 `scaled_scene` 能力提供，SwiftUI、Web、Compose、GTK、WinUI 3 与 GPUI 均已支持（验证范围见[平台能力表](Platforms.md)）。SwiftUI 使用一次整体缩放；Web 通过 ResizeObserver 更新缩放并在卸载时解除观察。
+这三个组件由 `scaled_scene` 能力提供，SwiftUI、Web、Compose、GTK、Qt 6、WinUI 3 与 GPUI 均已支持（验证范围见[平台能力表](Platforms.md)）。SwiftUI 使用一次整体缩放；Web 通过 ResizeObserver 更新缩放并在卸载时解除观察。
 
 ## 控件容器与尺寸
 
@@ -131,7 +131,7 @@ TextInput(id: rename, label: tr! { "zh-Hans" => "名称", "en" => "Name" }, curr
 
 受控 Slider 默认拖动中显示本地预览，拖动结束提交；`current:` 搭配 `continuous: true` 可在拖动中提交（适用于音量、透明度、字号等即时设置），Apple 平台合并到每秒最多 30 次，松手立即提交最后值；引擎快照不会在编辑中抢回滑块位置。`PickerOption(value:, label:)` 可显式声明选项并把实时计数插入 label。受控值由 SwiftUI 与 Web 的 `controlled_values` 支持，显式选项另由 `modal_flow_timer` 检查。
 
-`Picker(style: chips)` 每个选项一枚标签（chip），选中的一枚突出：Apple 平台是系统玻璃胶囊按钮（设计的 30 点 chip，选中项为主题色，26 之前是材质胶囊），Compose 是 Material `FilterChip`，WinUI 3 是 `ToggleButton`，GTK 是同组的 `GtkToggleButton`，Web 是描边药丸按钮（选中项反色）。没有可见标签（`label_hidden: true`）而直接放在 `Flow` 里时，每枚标签都是这个 Flow 的子项，窄的时候逐枚换行；其他位置它们在自己的一行里换行。下面是一条工具栏：分段控件靠左，标签靠右，放不下的标签换到下一行。
+`Picker(style: chips)` 每个选项一枚标签（chip），选中的一枚突出：Apple 平台是系统玻璃胶囊按钮（设计的 30 点 chip，选中项为主题色，26 之前是材质胶囊），Compose 是 Material `FilterChip`，WinUI 3 是 `ToggleButton`，GTK 是同组的 `GtkToggleButton`，Qt 6 是 Qt Quick Controls `Button` 标签按钮，Web 是描边药丸按钮（选中项反色）。没有可见标签（`label_hidden: true`）而直接放在 `Flow` 里时，每枚标签都是这个 Flow 的子项，窄的时候逐枚换行；其他位置它们在自己的一行里换行。下面是一条工具栏：分段控件靠左，标签靠右，放不下的标签换到下一行。
 
 ```rust
 Flow(gap: 10) {
@@ -150,7 +150,7 @@ Flow(gap: 10) {
 | `Image(rendering: template)` | 按当前前景色渲染模板图片；原始彩色图片使用 original |
 | `Image(...) { placeholder }` | 可选单个占位子节点，在图片异步加载期间显示，就绪后平滑淡入；包含多个占位视图时请用 `Stack`、`Column` 或 `Row` 包裹 |
 | `Grid(row_gap:)` | 独立设置行距；省略时沿用 gap |
-| `Grid(min_width: 300, gap: 12, masonry: true)` | 瀑布流：高度不一的卡片各按自己的高度，放进目前最短的一列；GTK 与 Windows 按普通网格逐行排 |
+| `Grid(min_width: 300, gap: 12, masonry: true)` | 瀑布流：高度不一的卡片各按自己的高度，放进目前最短的一列；GTK、Qt 6 与 Windows 按普通网格逐行排 |
 | `Row { Text(…) Spacer Switch(…) }` | 领头的文字占去 `Spacer` 的位置，在剩下的宽度里换行，开关保持自己的宽度，如系统设置的一行；SwiftUI 与 Compose 这样排 |
 | `Text(font_size:, lines:)` | 字号可绑定长度，lines 指定行数上限；动态字号要求 scaled_scene |
 | `Text(align:)` | 设置文本的水平行对齐方式（`leading`、`center` 或 `trailing`）；省略时保持默认行为 |
@@ -175,7 +175,7 @@ SwiftUI 目标可在 `style!` 中用 `Sidebar { background: color(light: "#FAFAF
 | `Watch(value:) => command()` | 挂载时运行一次动作，之后值每变一次运行一次，相等的新值不算变化。用来把只在界面里的草稿告诉引擎：表格选中的行、侧栏选中的页面、搜索框的文字。值是布尔、数值、文本、枚举，或它们的可选值与列表。写在 `if` 里时，条件成立的那一刻运行一次 |
 | `Text(color:)` | 用强调色或状态色画文字：`accent`、`status.success`、`status.warning`、`status.error`，各平台用自己的文字颜色；与 `emphasis` 二选一。`mark` 是文字下的底纹，不改变文字颜色 |
 | `Accordion(count:, selected:, collapsed_width:, height:, gap:, corner:)` | 一列展开，其余列固定折叠宽度；selected 从 0 开始，animate 驱动列宽及位置；height 可省略，此时填满父布局剩余高度，应放在有高度约束的容器中（如窗口内的 Column） |
-| `Sidebar(width:, persist_width:)` | `width` 固定列宽；省略 `width` 时，桌面端（macOS、Windows、Linux GTK）与 Web 均支持拖拽侧栏边缘调整宽度。`persist_width: true` 在未固定 `width` 时跨重启记住用户拖拽的侧栏宽度（macOS 写入 `UserDefaults`，Windows 写入注册表 `HKCU\Software\<bundle_id>\SidebarWidths\<window_id>`，Linux 写入 `$XDG_STATE_HOME/bern/<bundle_id>/sidebar-widths.json`，Web 写入 `localStorage`），指定固定 `width` 或在移动端及不可拖拽目标上自动忽略。`SidebarHeader` 固定在列表上方，`SidebarFooter` 固定在下方。`SidebarHeader(role: title)` 表示头部只用应用的图标与名称给窗口命名：标题栏本身就显示应用名称的平台（Windows 的两种前端与 Linux GTK）不显示它，其他平台照常显示。iOS 与 tvOS 的标题头部会替代自动生成的侧栏导航标题；普通内容头部仍保留该标题 |
+| `Sidebar(width:, persist_width:)` | `width` 固定列宽；省略 `width` 时，桌面端（macOS、Windows、Linux GTK）与 Web 均支持拖拽侧栏边缘调整宽度。`persist_width: true` 在未固定 `width` 时跨重启记住用户拖拽的侧栏宽度（macOS 写入 `UserDefaults`，Windows 写入注册表 `HKCU\Software\<bundle_id>\SidebarWidths\<window_id>`，Linux GTK 写入 `$XDG_STATE_HOME/bern/<bundle_id>/sidebar-widths.json`，Web 写入 `localStorage`），指定固定 `width` 或在移动端及不可拖拽目标上自动忽略。`SidebarHeader` 固定在列表上方，`SidebarFooter` 固定在下方。`SidebarHeader(role: title)` 表示头部只用应用的图标与名称给窗口命名：标题栏本身就显示应用名称的平台（Windows 的两种前端、Linux GTK 4 与 Linux Qt 6）不显示它，其他平台照常显示。iOS 与 tvOS 的标题头部会替代自动生成的侧栏导航标题；普通内容头部仍保留该标题 |
 | `DetailFooter` | 直接位于 `Detail` 内，最多一个；将内容（例如状态栏或播放栏）固定在详情列底部，即使详情列里的 `Navigation` 推入子页面也保持可见。若仅在部分状态下显示，将条件写在 `DetailFooter` 内部 |
 | `SidebarItem(badge:)` | 显示正数计数；模块页面清单的 badge 可绑定模块状态字段 |
 | `Search(style: palette)` | 从工具栏入口打开命令面板；`panel_prompt`、`width`、`height` 设置提示与面板尺寸 |
@@ -231,7 +231,7 @@ style! {
 
   元素没有这项长度时报错，例如 `Button.x { gap: 4 }`；长度不小于 0，`font_size` 大于 0。
 - 屏幕键盘一类的按键用文字会话动作：`=> draft.query.push_str("A")`、`=> draft.query.pop()`；搜索页想在输入前就列出结果时写 `Search(suggest: true)`。
-- `Tabs` 中的 `Pages(slot:, all: true)` 也显示声明了 `tab = false` 的页面，用于电视这样没有其他入口的场合。`Tab(display: icon)` 让页签只显示图标，例如电视标签栏里只是放大镜的搜索页；必须写 `icon`，`label` 仍是读屏读出的名称（桌面上也是悬停提示）。关键词与 `Label(display:)` 相同，默认 `title_and_icon`。它不限于电视，六个目标都生成。
+- `Tabs` 中的 `Pages(slot:, all: true)` 也显示声明了 `tab = false` 的页面，用于电视这样没有其他入口的场合。`Tab(display: icon)` 让页签只显示图标，例如电视标签栏里只是放大镜的搜索页；必须写 `icon`，`label` 仍是读屏读出的名称（桌面上也是悬停提示）。关键词与 `Label(display:)` 相同，默认 `title_and_icon`。它不限于电视，全部七个后端均已生成。
 
 ```rust
 Adaptive(id: shell) {
@@ -260,8 +260,8 @@ Tabs(id: tv_tabs, selection: draft.page) {
 - `shortcut:` 与 `Shortcut(key:)` 可以绑定文本，快捷键跟随它：`shortcut: app.keys.open`。文本按快捷键的写法读取（`cmd+shift+o`），空文本或读不成快捷键时没有快捷键。引擎用 `bern::shortcut::parse_shortcut` 规范化用户选的键，用 `bern::shortcut::same_keys` 判断两段键是不是同一组按键。
 - `ShortcutInput(id:, label:, current: app.keys.x) => app.set_key(app.keys.x)` 是改键的按钮：显示当前快捷键（没有时显示 `empty`），按下后等待新的组合键（显示 `prompt`），Esc 保持原样，单独按 Delete 清空；等待时按键不触发其他快捷键。冲突、保存与恢复默认由应用的引擎处理。
 - `WindowSet` 里的 `MenuBar` 是应用的菜单：`CommandMenu(label:)` 是自己的菜单，`CommandMenu(role: file)` 等把项加进系统的同名菜单，嵌套的 `CommandMenu` 是子菜单，`Divider` 分组；`CommandItem` 有动作、`shortcut`、`enabled`（变灰）、`checked`（打勾）与 `pick`。菜单项读写的草稿属于主窗口，根组件用 `#[session]` 参数声明。
-- macOS、iPadOS（原生 SwiftUI `.commands` 顶部菜单栏与外接键盘快捷键 HUD）、Windows（WinUI 3 / XAML Islands 原生 `MenuBar`）、Linux（GTK 4 原生 `PopoverMenuBar` 与 `gio::Menu`）和桌面宽屏网页浏览器（顶部 `<nav role="menubar">`，支持多级子菜单与全局快捷键）均显示菜单栏；iPhone、窄屏网页视口、tvOS、watchOS 与 Android 接受声明但不显示（不警告）。`window.menu_bar` 在 macOS、Windows 与 Linux 上于构建期折叠为 `true`，在 tvOS、watchOS 与 Android 上折叠为 `false`，在 iOS（iPad 多窗口/窗口化模式下为 `true`，单窗口全屏模式与 iPhone 下为 `false`）与网页（声明了 `MenuBar` 且处于桌面宽屏视口时为 `true`，窄屏时为 `false`）上保留至运行时求值。
-- 在 Windows 与 Linux 上，窗口内嵌的 `MenuBar` 仅挂载到主标准窗口（不会挂载到次级、对话框、工具或设置窗口）。当主 `Window` 同时声明 `chrome: unified` 与 `MenuBar` 时，Windows（WinUI 3）将原生 `MenuBar` 融合进 `TitleBar` 单层显示，与窗口图标、页面工具栏、拖拽区及原生最小化/最大化/关闭按钮并排（省略重复标题文字，同时保留系统窗口标题）；Linux（GTK 4）将原生 `PopoverMenuBar` 放入 `adw::HeaderBar` 起始侧，在页面未声明自身标题时隐藏重复的居中窗口标题（若 `SplitView` 隐藏外层顶栏则回落到内容区顶部）。XAML Islands 仍在系统标题栏下方独立显示原生 `MenuBar`，macOS 保持系统屏幕顶部菜单栏不变。
+- macOS、iPadOS（原生 SwiftUI `.commands` 顶部菜单栏与外接键盘快捷键 HUD）、Windows（WinUI 3 / XAML Islands 原生 `MenuBar`）、Linux（GTK 4 原生 `PopoverMenuBar` + `gio::Menu`，以及 Qt 6 `QMenuBar` / 弹出菜单）和桌面宽屏网页浏览器（顶部 `<nav role="menubar">`，支持多级子菜单与全局快捷键）均显示菜单栏；iPhone、窄屏网页视口、tvOS、watchOS 与 Android 接受声明但不显示（不警告）。`window.menu_bar` 在 macOS、Windows 与 Linux 上于构建期折叠为 `true`，在 tvOS、watchOS 与 Android 上折叠为 `false`，在 iOS（iPad 多窗口/窗口化模式下为 `true`，单窗口全屏模式与 iPhone 下为 `false`）与网页（声明了 `MenuBar` 且处于桌面宽屏视口时为 `true`，窄屏时为 `false`）上保留至运行时求值。
+- 在 Windows 与 Linux 上，窗口内嵌的 `MenuBar` 仅挂载到主标准窗口（不会挂载到次级、对话框、工具或设置窗口）。当主 `Window` 同时声明 `chrome: unified` 与 `MenuBar` 时，Windows（WinUI 3）将原生 `MenuBar` 融合进 `TitleBar` 单层显示，与窗口图标、页面工具栏、拖拽区及原生最小化/最大化/关闭按钮并排（省略重复标题文字，同时保留系统窗口标题）；Linux GTK 4 将原生 `PopoverMenuBar` 放入 `adw::HeaderBar` 起始侧，在页面未声明自身标题时隐藏重复的居中窗口标题（若 `SplitView` 隐藏外层顶栏则回落到内容区顶部）；Linux Qt 6 启用 `Qt::FramelessWindowHint`、四边四角 `startSystemResize` 与窗口化 `1px` `control.border` 描边，将 `MenuBar` 与 `WindowDragArea`、`WindowButtons` 融合成单行 `32px` 顶栏（无 `MenuBar` 时由 `36px` `Header` 承担拖拽与三大键，`immersive` 时自动隐藏）。XAML Islands 仍在系统标题栏下方独立显示原生 `MenuBar`，macOS 保持系统屏幕顶部菜单栏不变。
 
 ```rust
 WindowSet(handle: AppWindows, primary: main) {
@@ -335,7 +335,7 @@ Table(id: servers, label: tr! { "zh-Hans" => "服务器", "en" => "Servers" }, i
 } => app.use_chosen(draft.selected)
 ```
 
-macOS 与 iOS 是 SwiftUI 的 `Table`，GTK 是 `GtkColumnView`，WinUI 3 是表头加 `ListView`（Windows 没有系统表格），网页是 `<table>`，Android 是 Material 数据表的样子；tvOS 没有表格，是一列行按钮。
+macOS 与 iOS 是 SwiftUI 的 `Table`，GTK 是 `GtkColumnView`，Qt 6 是可排序表头行加可滚动行列表，WinUI 3 是表头加 `ListView`（Windows 没有系统表格），网页是 `<table>`，Android 是 Material 数据表的样子；tvOS 没有表格，是一列行按钮。
 
 ## 剪贴板
 
@@ -353,9 +353,9 @@ Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Impo
 ## 系统字体、外部链接与文件定位
 
 - `bern::platform::system_fonts()` 枚举系统已安装字体家族并返回按家族名排序去重后的 `Vec<SystemFont>`（含 `family: String` 与可选本地路径 `path: Option<String>`；macOS/iOS 使用 CoreText，Windows 使用 DirectWrite，Linux 使用 Fontconfig / 系统字体目录，Android 使用 `SystemFonts`，浏览器返回 `platform_unavailable`）。
-- `bern::platform::register_font(path)` 将本地 `.ttf`、`.otf` 或 `.ttc` 字体文件注册到当前进程，供界面文本与桌面浮层使用，并返回按首选族名在前的去重字体族名列表 `Vec<String>` 供 `font_family` 直接使用（macOS/iOS 使用 CoreText，Windows 使用 WinUI 3 / DirectWrite 本地字体路径加载，Linux GTK 使用 Fontconfig `FcConfigAppFontAddFile` 并刷新 Pango 字体映射，Android 使用 `Typeface.createFromFile` 与 Compose `FontFamily` 注册表，GPUI 使用 `TextSystem::add_fonts`；浏览器返回 `platform_unavailable`）。
-- `bern::platform::unregister_font(path)` 注销此前通过 `register_font` 注册到当前进程的本地字体文件，确保宿主字体缓存在文件删除或替换前释放失效路径（macOS/iOS 使用 CoreText `CTFontManagerUnregisterFontsForURL`，Windows 移除 WinUI 3 自定义字体映射并失效 DirectWrite 浮层字体集合，Linux GTK 通过 Fontconfig `FcConfigAppFontClear` 重建在册应用字体并刷新 Pango 字体映射，Android 从 Compose `BernFontRegistry` 移除对应文件条目并触发重绘，GPUI 在 macOS 同步注销 CoreText 并触发重绘；浏览器返回 `platform_unavailable`）。
-- **自定义字体族（`WindowSet(font_family:)`、`Text(font_family:)` 与 `bern::overlay::TextStyle.font_family`）**：全部六个后端统一遵循同一优先级规则——非空 `Text(font_family:)` > 非空 `WindowSet(font_family:)` > 平台默认；空串（`""`）或 `None` 还原平台默认且不改变既有布局与图标。`Text(style: code)` 默认不继承 `WindowSet(font_family:)`，保持等宽字体，仅在局部 `Text(font_family:)` 非空时覆写。桌面与系统浮层可通过 `bern::overlay::TextStyle { font_family: Some(...), ..Default::default() }` 使用相同字体族名。
+- `bern::platform::register_font(path)` 将本地 `.ttf`、`.otf` 或 `.ttc` 字体文件注册到当前进程，供界面文本与桌面浮层使用，并返回按首选族名在前的去重字体族名列表 `Vec<String>` 供 `font_family` 直接使用（macOS/iOS 使用 CoreText，Windows 使用 WinUI 3 / DirectWrite 本地字体路径加载，Linux GTK 使用 Fontconfig `FcConfigAppFontAddFile` 并刷新 Pango 字体映射，Linux Qt 6 使用 `QFontDatabase::addApplicationFont`，Android 使用 `Typeface.createFromFile` 与 Compose `FontFamily` 注册表，GPUI 使用 `TextSystem::add_fonts`；浏览器返回 `platform_unavailable`）。
+- `bern::platform::unregister_font(path)` 注销此前通过 `register_font` 注册到当前进程的本地字体文件，确保宿主字体缓存在文件删除或替换前释放失效路径（macOS/iOS 使用 CoreText `CTFontManagerUnregisterFontsForURL`，Windows 移除 WinUI 3 自定义字体映射并失效 DirectWrite 浮层字体集合，Linux GTK 通过 Fontconfig `FcConfigAppFontClear` 重建在册应用字体并刷新 Pango 字体映射，Linux Qt 6 使用 `QFontDatabase::removeApplicationFont`，Android 从 Compose `BernFontRegistry` 移除对应文件条目并触发重绘，GPUI 在 macOS 同步注销 CoreText 并触发重绘；浏览器返回 `platform_unavailable`）。
+- **自定义字体族（`WindowSet(font_family:)`、`Text(font_family:)` 与 `bern::overlay::TextStyle.font_family`）**：全部七个后端统一遵循同一优先级规则——非空 `Text(font_family:)` > 非空 `WindowSet(font_family:)` > 平台默认；空串（`""`）或 `None` 还原平台默认且不改变既有布局与图标。`Text(style: code)` 默认不继承 `WindowSet(font_family:)`，保持等宽字体，仅在局部 `Text(font_family:)` 非空时覆写。桌面与系统浮层可通过 `bern::overlay::TextStyle { font_family: Some(...), ..Default::default() }` 使用相同字体族名。
 - `bern::platform::reveal_path(path)`（以及 `bern::platform::reveal_in_file_manager(path)`）在桌面文件管理器中选中显示指定本地文件或目录（macOS Finder、Windows 资源管理器、Linux `org.freedesktop.FileManager1` / 文件管理器；移动端与浏览器返回 `platform_unavailable`）。
 - `bern::platform::open_https(url)` 与 `bern::platform::can_open_https(url)` 用于通过系统默认浏览器或链接处理器打开与探测绝对 `https://` 链接。
 - `bern::platform::open_local_http(url)` 与 `bern::platform::can_open_local_http(url)` 用于在系统浏览器中打开或探测本地回环 `http://` 链接，仅允许指向 `127.0.0.1`、`localhost` 或 `[::1]`（可带 `1`–`65535` 端口号），覆盖 macOS、iOS、Windows、Linux、Android 与 GPUI；非回环 HTTP 链接会返回 `invalid_url`，手表、电视与浏览器目标返回 `platform_unavailable`。
@@ -434,7 +434,7 @@ Text(content: tr! { "zh-Hans" => "{at, duration, m:ss} / {length, duration, m:ss
 
 ## 内嵌原生视图
 
-当应用需要 Bern 标准组件未覆盖的平台专属原生控件（例如 AppKit 的 `NSLevelIndicator` / `NSDatePicker`、WinUI 3 的 `NumberBox` / `CalendarView`、GTK 4 的 `LevelBar` / `Calendar` 或 Android 的 `AndroidView`）时，可用 `NativeView` 直接引用放在声明 `.rs` 文件同目录下的各平台原生实现文件：
+当应用需要 Bern 标准组件未覆盖的平台专属原生控件（例如 AppKit 的 `NSLevelIndicator` / `NSDatePicker`、WinUI 3 的 `NumberBox` / `CalendarView`、GTK 4 的 `LevelBar` / `Calendar`、Qt 6 Quick / QML 的自定义 `QQuickItem` 或 Android 的 `AndroidView`）时，可用 `NativeView` 直接引用放在声明 `.rs` 文件同目录下的各平台原生实现文件：
 
 ```rust
 NativeView(
@@ -444,6 +444,7 @@ NativeView(
     winui3: "meter.winui3.cpp",
     compose: "meter.compose.kt",
     gtk: "meter.gtk.rs",
+    qt: "meter.qt.cpp",
     gpui: "meter.gpui.rs",
     web: "meter.web.js",
 ) {
@@ -458,8 +459,8 @@ NativeView(
 }
 ```
 
-- **紧邻文件放置**：各后端文件属性（`swiftui`、`winui3`、`compose`、`gtk`、`gpui`、`web`）相对声明所在的 `.rs` 文件解析（其中 `gpui` 同时服务于 `ui = "gpui"` 与 `ui = "gpui-md3e"`）。配置目录扫描（`sources = "my-ui/src"`）时，编译器会自动跳过 `*.gtk.rs`、`*.gpui.rs`、`*.native.rs`、配套子目录（`*.gtk/`、`*.gpui/`、`*.native/`），以及包含 `mod`/`entry`/`index` `.gtk.rs` 或 `.gpui.rs` 的专属原生视图目录。多文件视图可将辅助源码放入同级 `<stem>/` 目录或 `mod`/`index`/`entry.<backend>.<ext>` 专属目录（详见[多文件原生视图](../Topics/Native-Views.md#多文件原生视图)）。
-- **默认尺寸**：未显式指定 `width:` 时，`NativeView` 在全部六个后端默认左右铺满容器可用宽度，避免在 `Column` 布局中缩成左侧小块；放在 `Stack` 内且未显式指定尺寸时同时铺满宽高；需要固定尺寸时显式传入 `width:` 或 `height:` 即可。
+- **紧邻文件放置**：各后端文件属性（`swiftui`、`winui3`、`compose`、`gtk`、`qt`、`gpui`、`web`）相对声明所在的 `.rs` 文件解析（其中 `gpui` 同时服务于 `ui = "gpui"` 与 `ui = "gpui-md3e"`）。配置目录扫描（`sources = "my-ui/src"`）时，编译器会自动跳过 `*.gtk.rs`、`*.gpui.rs`、`*.native.rs`、配套子目录（`*.gtk/`、`*.gpui/`、`*.native/`），以及包含 `mod`/`entry`/`index` `.gtk.rs` 或 `.gpui.rs` 的专属原生视图目录。多文件视图可将辅助源码放入同级 `<stem>/` 目录或 `mod`/`index`/`entry.<backend>.<ext>` 专属目录（详见[多文件原生视图](../Topics/Native-Views.md#多文件原生视图)）。
+- **默认尺寸**：未显式指定 `width:` 时，`NativeView` 在全部七个后端默认左右铺满容器可用宽度，避免在 `Column` 布局中缩成左侧小块；放在 `Stack` 内且未显式指定尺寸时同时铺满宽高；需要固定尺寸时显式传入 `width:` 或 `height:` 即可。
 - **强制规范化 CLI 入口**：每个 `NativeView` 必须至少声明一个 `NativeAction`、`NativeNumber`、`NativeBool` 或 `NativeInput`。各后端会自动以 `<component>.<view>.<entry>` 注册到控件表，`ui inspect`、`ui activate`、`ui set-number`、`ui set-bool`、`ui edit` 与 `ui submit` 无需穿透原生视图树即可直接发现和驱动。
 - **多语言与静态检查**：所有展示文本通过 `NativeText(name:, content: tr! { ... })` 或入口的 `label:` 传入。编译器还会扫描原生文件中明显的硬编码展示字面量并发出警告（需要豁免的纯技术行可用 `// bern-ignore-l10n`）。
 - **各后端入口签名**：
@@ -470,12 +471,13 @@ NativeView(
 | WinUI 3 | `.cpp` / `.inl` | `inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const& theme)` |
 | Compose | `.kt` | `@Composable fun NativeContent(props: Props, actions: Actions, theme: Theme)` |
 | GTK 4 | `.gtk.rs` | `pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widget>` |
+| Qt 6 | `.qt.cpp` / `.qt.qml` | `QQuickItem* build(Props const& props, Actions const& actions, Theme const& theme)`（C++20），或经 `B::QmlNativeHost` 接收 `bernProps` / `bernActions` / `bernTheme` 的 QML 组件 |
 | GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`） | `.gpui.rs` | `pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement` |
 | Web | `.js` | `export function mount({ host, props, actions, theme, effect, onCleanup })` |
 
-完整的六后端示例见 `examples/native-controls/`。
+完整的多后端示例见 `examples/native-controls/`。
 
-仅在应用需要直接掌控平台专属控件、渲染/媒体表面或原生 SDK 时使用 `NativeView`，不要将其当作绕开通用 UI 能力的捷径——可复用的通用 UI 原语应优先反哺 Bern 全部六个后端。完整边界说明见[何时使用 `NativeView`](../Topics/Native-Views.md#何时使用-nativeview)。
+仅在应用需要直接掌控平台专属控件、渲染/媒体表面或原生 SDK 时使用 `NativeView`，不要将其当作绕开通用 UI 能力的捷径——可复用的通用 UI 原语应优先反哺 Bern 全部七个后端。完整边界说明见[何时使用 `NativeView`](../Topics/Native-Views.md#何时使用-nativeview)。
 
 ## 其他接口
 
@@ -483,7 +485,7 @@ NativeView(
 
 ### 隐藏不可用的菜单项
 
-`Menu(hide_disabled: true)` 根据每个 `MenuItem` 的 `enabled` 条件隐藏不可用项，条件恢复时重新显示。省略此选项时仍显示灰色的禁用项。SwiftUI、Web、Compose、GTK 和 WinUI 3 都支持。
+`Menu(hide_disabled: true)` 根据每个 `MenuItem` 的 `enabled` 条件隐藏不可用项，条件恢复时重新显示。省略此选项时仍显示灰色的禁用项。全部七个后端（SwiftUI、Web、Compose、GTK、Qt 6、WinUI 3 与 GPUI）均支持。
 
 
 ### 输入区域
@@ -502,7 +504,7 @@ FocusRegion {
 ### 窗口拖动区域与多实例工具窗口
 
 - **`WindowDragArea`**：包裹 `chrome: borderless` 或自定义标题栏窗口内的单个内容视图，将该区域标记为可拖动窗口的句柄，且不拦截内部按钮等交互控件的点击。当窗口树中存在至少一个 `WindowDragArea` 时，桌面后端只允许从拖动区域拖动窗口，不再让整窗背景触发拖动；在 Web 浮动面板上会作为附加拖拽句柄生效；在移动端为透明直通包装容器。
-- **`Window(hide_on_deactivate: <bool>)`**：绑定响应式布尔表达式，在应用失活（切换到其他应用）时自动隐藏浮动工具窗口，待应用重新激活时恢复显示。可与 `chrome: borderless`、`role: utility`、`always_on_top` 及 `no_activate: true` 组合构建轻量浮动面板。支持 SwiftUI（macOS）、WinUI 3、GTK 4 以及 macOS/Windows 下的 GPUI（Linux GPUI 底层暂无不销毁窗口的隐藏/恢复接口，因此会保持窗口开启而不销毁）。
+- **`Window(hide_on_deactivate: <bool>)`**：绑定响应式布尔表达式，在应用失活（切换到其他应用）时自动隐藏浮动工具窗口，待应用重新激活时恢复显示。可与 `chrome: borderless`、`role: utility`、`always_on_top` 及 `no_activate: true` 组合构建轻量浮动面板。支持 SwiftUI（macOS）、WinUI 3、GTK 4、Qt 6 以及 macOS/Windows 下的 GPUI（Linux GPUI 底层暂无不销毁窗口的隐藏/恢复接口，因此会保持窗口开启而不销毁）。
 - **`Window(multi: true)`、`window.key` 与带键窗口动作**：在非主窗口上声明 `multi: true` 后，可同时打开同一窗口类型的多个并发实例，各实例通过字符串键 `window.key` 区分（单实例窗口中为 `""`），并拥有各自独立的会话草稿与生命周期状态。窗口动作支持传入可选键表达式：`windows.<id>.open(key)`、`windows.<id>.close(key)`、`windows.<id>.activate(key)` 与 `windows.<id>.toggle_fullscreen(key)`（Rust 引擎侧对应 `bern::window::open_keyed`、`close_keyed` 与 `is_open_keyed`）。对已打开的键再次调用 `open(key)` 会激活对应实例，不会重复创建。
 
 ```rust
@@ -532,11 +534,11 @@ Window(
 
 ### 运行时语义调色板
 
-`WindowSet(palette: app.palette)` 绑定一个文本字段，内容是从语义角色到浅色与深色 `#RRGGBB` 的 JSON 对象，例如 `{"accent":{"light":"#006A60","dark":"#4FDAC8"},"surface.canvas":{"light":"#F4FBF8","dark":"#101815"}}`。调色板可以在运行时更换，没写的角色保持平台默认。两种外观都要给出，前景与背景要成对可读。`accent` 这一对也给原生控件着色。SwiftUI（macOS、iOS、tvOS、watchOS）、Compose（Android、Wear OS）、GTK、WinUI 3 与 GPUI（`ui = "gpui"` 与 `ui = "gpui-md3e"`，后者会将覆写角色叠加到 Material 3 Expressive HCT 配色方案之上）支持 `runtime_palette`，其他目标用到这个属性时构建报错。不写调色板时，原有的 `accent:` 与 `appearance:` 照常有效。
+`WindowSet(palette: app.palette)` 绑定一个文本字段，内容是从语义角色到浅色与深色 `#RRGGBB` 的 JSON 对象，例如 `{"accent":{"light":"#006A60","dark":"#4FDAC8"},"surface.canvas":{"light":"#F4FBF8","dark":"#101815"}}`。调色板可以在运行时更换，没写的角色保持平台默认。两种外观都要给出，前景与背景要成对可读。`accent` 这一对也给原生控件着色。SwiftUI（macOS、iOS、tvOS、watchOS）、Compose（Android、Wear OS）、GTK、Qt 6、WinUI 3 与 GPUI（`ui = "gpui"` 与 `ui = "gpui-md3e"`，后者会将覆写角色叠加到 Material 3 Expressive HCT 配色方案之上）支持 `runtime_palette`，其他目标用到这个属性时构建报错。不写调色板时，原有的 `accent:` 与 `appearance:` 照常有效。
 
 ## 默认骨架图
 
-Bern 会在编译期直接把真实界面树投影为匹配的骨架图，覆盖全部六个后端，避免手写一套与真实布局脱节的占位界面：
+Bern 会在编译期直接把真实界面树投影为匹配的骨架图，覆盖全部七个后端，避免手写一套与真实布局脱节的占位界面：
 
 - **`Query` 默认启用**：未显式填写 `loading:` 文案的 `Query` 在首次结果返回前默认显示编译期投影骨架图；显式传入 `loading:` 时保留传统菊花与提示文案；也可以通过 `loading_style: skeleton` 或 `loading_style: spinner` 显式覆盖默认行为。
 - **状态驱动的 `skeleton: <bool>`**：任意布局或内容容器都可以直接绑定 `skeleton: app.loading`（以及可选的 `skeleton_count: 8` 指定列表占位条数），在骨架图与真实内容之间平滑切换：
@@ -558,30 +560,30 @@ Grid(min_width: 160, gap: 16, skeleton: app.loading, skeleton_count: 6) {
 
 ## 反馈提示、折叠面板、数字输入与动态选择器
 
-- **`Tooltip(content:)`**：为单个子控件附加悬停/聚焦提示，不改变布局。`keys: app.keys.play` 在文字后面用按键框写出这个快捷键（不注册快捷键），`placement: above` / `below` 让提示出现在子控件上方或下方；`Menu(placement:)`、`PopoverButton(placement:)` 也这样决定菜单和弹出层往哪边开，例如播放器底栏要往上弹。传入 `detail:` 时启用两段式渐进提示：指针移入立即显示 `content`（及同行右侧键帽），持续悬停 `detail_delay` 毫秒（默认 `500`）后在下方展开次要说明 `detail`，移出或点击时立即隐藏且不抢占焦点。全部六个后端均支持（不传 `detail` 时 SwiftUI 保持系统原生提示并附上格式化按键文本；传入 `detail` 时 macOS 使用无焦点原生悬浮提示面板，iOS/iPadOS 将 `content`、`keys` 与 `detail` 拼接进 `.help(...)`；`PopoverButton` 通过 `arrowEdge` 控制弹出方向，`Menu` 由系统管理位置）。
+- **`Tooltip(content:)`**：为单个子控件附加悬停/聚焦提示，不改变布局。`keys: app.keys.play` 在文字后面用按键框写出这个快捷键（不注册快捷键），`placement: above` / `below` 让提示出现在子控件上方或下方；`Menu(placement:)`、`PopoverButton(placement:)` 也这样决定菜单和弹出层往哪边开，例如播放器底栏要往上弹。传入 `detail:` 时启用两段式渐进提示：指针移入立即显示 `content`（及同行右侧键帽），持续悬停 `detail_delay` 毫秒（默认 `500`）后在下方展开次要说明 `detail`，移出或点击时立即隐藏且不抢占焦点。全部七个后端均支持（Qt 6 通过 `BernToolTip.qml` 支持基础 `content` 与 `keys`，暂不展开两段式 `detail:`；不传 `detail` 时 SwiftUI 保持系统原生提示并附上格式化按键文本；传入 `detail` 时 macOS 使用无焦点原生悬浮提示面板，iOS/iPadOS 将 `content`、`keys` 与 `detail` 拼接进 `.help(...)`；`PopoverButton` 通过 `arrowEdge` 控制弹出方向，`Menu` 由系统管理位置）。
   - 在 `Bern.toml` 的 SwiftUI macOS 目标下设置 `progressive_tooltips = true`，可让单行提示和默认图标提示也使用同一面板，只显示标题和已有快捷键。滚动视图和带偏移的分栏中，提示跟随控件的实际悬浮位置。
-- **应用自己的图标**：`icon:` 写一个声明了的 `.svg` 资源，例如 `icon: "icons/play.svg"`，代替 Bern 图标集里的名字。构建时把它的填充、描线和文字转成一个填充轮廓，像系统图标一样按控件的前景色画。全部六个后端均支持（功能 `app_icons`）。
-- **`Slider(axis: vertical)`** 让滑块竖着放，`min` 在下面，高度跟着容器，例如弹出层里的音量滑块。全部六个后端均支持（功能 `vertical_sliders`）。
-- **`Banner(severity:, title:, content:, icon:, dismiss_label:) { … } => dismiss`**：行内状态横幅（`info`、`success`、`warning`、`error`），使用各平台原生容器（WinUI 3 的 `InfoBar`，SwiftUI/GTK/Compose/Web/GPUI 的语义横幅），支持尾部操作按钮，绑定动作后自动显示关闭按钮。
-- **`Disclosure(id:, label:, icon:, expanded:, open:) { … }`**：可折叠展开区域，使用原生 `DisclosureGroup`（SwiftUI）、`Expander`（WinUI 3 / GTK）、Material 折叠区（Compose）与 `<details>`（Web）。支持草稿绑定（`expanded:`）、受控绑定（`open:` + `=> action`）以及省略绑定时的本地展开状态。
-- **`NumberInput(id:, label:, value:/current:, min:, max:, step:, precision:, enabled:)`**：带步进器与范围约束的数字输入控件（WinUI 3 `NumberBox`、GTK `SpinButton`、SwiftUI `TextField` + `Stepper`、Web `<input type="number">`）。
-- **`Alert(title:, message:) { AlertAction(id:, label:, role:) => … }`**：挂载即弹出原生确认对话框（SwiftUI `.alert`、WinUI 3 `ContentDialog`、GTK `AdwAlertDialog`、Compose Material 3 `AlertDialog`、Web `<dialog>`），通常放在 `if` 条件分支中控制显示。
+- **应用自己的图标**：`icon:` 写一个声明了的 `.svg` 资源，例如 `icon: "icons/play.svg"`，代替 Bern 图标集里的名字。构建时把它的填充、描线和文字转成一个填充轮廓，像系统图标一样按控件的前景色画。全部七个后端均支持（功能 `app_icons`）。
+- **`Slider(axis: vertical)`** 让滑块竖着放，`min` 在下面，高度跟着容器，例如弹出层里的音量滑块。全部七个后端均支持（功能 `vertical_sliders`）。
+- **`Banner(severity:, title:, content:, icon:, dismiss_label:) { … } => dismiss`**：行内状态横幅（`info`、`success`、`warning`、`error`），使用各平台原生容器（WinUI 3 的 `InfoBar`，SwiftUI/GTK/Qt 6/Compose/Web/GPUI 的语义横幅），支持尾部操作按钮，绑定动作后自动显示关闭按钮。
+- **`Disclosure(id:, label:, icon:, expanded:, open:) { … }`**：可折叠展开区域，使用原生 `DisclosureGroup`（SwiftUI）、`Expander`（WinUI 3 / GTK）、折叠切换区（Qt 6）、Material 折叠区（Compose）与 `<details>`（Web）。支持草稿绑定（`expanded:`）、受控绑定（`open:` + `=> action`）以及省略绑定时的本地展开状态。
+- **`NumberInput(id:, label:, value:/current:, min:, max:, step:, precision:, enabled:)`**：带步进器与范围约束的数字输入控件（WinUI 3 `NumberBox`、GTK `SpinButton`、Qt 6 `TextField` + `-`/`+` `Button` 步进器、SwiftUI `TextField` + `Stepper`、Web `<input type="number">`）。
+- **`Alert(title:, message:) { AlertAction(id:, label:, role:) => … }`**：挂载即弹出原生确认对话框（SwiftUI `.alert`、WinUI 3 `ContentDialog`、GTK `AdwAlertDialog`、Qt 6 模态 `Dialog`、Compose Material 3 `AlertDialog`、Web `<dialog>`），通常放在 `if` 条件分支中控制显示。
 - **动态 `Picker` 与 `style: combobox`**：`Picker(items: app.items, key: id, item_label: name, value: draft.selected, style: combobox, prompt: …)` 支持直接绑定动态记录列表（`i64`、`String` 或带标签枚举键），并在 `combobox` 样式下提供可实时过滤的下拉选择。
 
 ## 日期时间、文件对话框、可选文本与标识组件
 
-- **`DatePicker(id:, label:, value:/current:, min:, max:, enabled:)`**：编辑 `CalendarDate` 的原生日期选择器（SwiftUI `DatePicker`、WinUI 3 `CalendarDatePicker`、GTK `gtk::Calendar` 弹出层、Compose Material 3 `DatePickerDialog`、Web `<input type="date">`）。
-- **`TimePicker(id:, label:, value:/current:, min:, max:, step:, enabled:)`**：以自午夜起的分钟数（`0..=1439`）编辑一天中的时间（SwiftUI `DatePicker(.hourAndMinute)`、WinUI 3 `TimePicker`、GTK 时/分双 `SpinButton`、Compose Material 3 `TimePicker`、Web `<input type="time">`）。
+- **`DatePicker(id:, label:, value:/current:, min:, max:, enabled:)`**：编辑 `CalendarDate` 的原生日期选择器（SwiftUI `DatePicker`、WinUI 3 `CalendarDatePicker`、GTK `gtk::Calendar` 弹出层、Qt 6 带 ISO `YYYY-MM-DD` 校验的 `TextField`、Compose Material 3 `DatePickerDialog`、Web `<input type="date">`）。
+- **`TimePicker(id:, label:, value:/current:, min:, max:, step:, enabled:)`**：以自午夜起的分钟数（`0..=1439`）编辑一天中的时间（SwiftUI `DatePicker(.hourAndMinute)`、WinUI 3 `TimePicker`、GTK 时/分双 `SpinButton`、Qt 6 带 `HH:MM` 校验的 `TextField`、Compose Material 3 `TimePicker`、Web `<input type="time">`）。
 - **保存文件对话框（`save:` + `suggested_name:`）与多选 `pick:`**：将 `Button`、`IconButton`、`MenuItem` 或 `CommandItem` 的 `pick:` 绑定到 `Vec<MediaSource>` 草稿即自动开启多文件选择；绑定 `save:` 到 `MediaSource`、`Option<MediaSource>` 或 `String` 草稿会在动作执行前打开原生保存对话框（可用 `suggested_name:` 预填默认文件名）。
-- **`Text(selectable: true)`**：为只读文本开启原生选择与复制能力（SwiftUI `textSelection(.enabled)`、WinUI 3 `IsTextSelectionEnabled`、GTK `Label::set_selectable`、Compose `SelectionContainer`、Web `user-select: text`）。
-- **`EmptyState(title:, message:, icon:) { … }`**：居中空状态占位组件（Apple 平台使用 `ContentUnavailableView`，GTK 使用 `adw::StatusPage`，其余平台呈现图标、标题、说明与操作按钮）。
+- **`Text(selectable: true)`**：为只读文本开启原生选择与复制能力（SwiftUI `textSelection(.enabled)`、WinUI 3 `IsTextSelectionEnabled`、GTK `Label::set_selectable`、Qt 6 开启 `selectByMouse: true` 的只读 `TextEdit`、Compose `SelectionContainer`、Web `user-select: text`）。
+- **`EmptyState(title:, message:, icon:) { … }`**：居中空状态占位组件（Apple 平台使用 `ContentUnavailableView`，GTK 使用 `adw::StatusPage`，Qt 6 与其余平台呈现图标、标题、说明与操作按钮）。
 - **`Badge(content:, tone:, icon:)`**：紧凑的行内语义状态胶囊（`neutral`、`accent`、`success`、`warning`、`error`）。
-- **`Avatar(source:, label:, size:, shape:)`**：圆形（`circle`）或圆角（`rounded`）头像，支持随包或运行时图片并自动回退为首字母占位（GTK 使用 `adw::Avatar`，其余平台在原生裁切图片下叠放首字母回退）。
+- **`Avatar(source:, label:, size:, shape:)`**：圆形（`circle`）或圆角（`rounded`）头像，支持随包或运行时图片并自动回退为首字母占位（GTK 使用 `adw::Avatar`，Qt 6 与其余平台在原生裁切图片下叠放首字母回退）。
 
 ## 树形视图、可调分栏、拖拽排序、底部抽屉与下拉刷新
 
 - **`TreeView(id:, label:, items:, key:, parent:, selection:, expanded:) |item| { … } => action`**：以平铺的 `parent` 外键记录列表构建可折叠层级树，支持原生展开箭头、键盘导航，以及与会话草稿同步的选中项与展开状态。
-- **`SplitPane(id:, axis:, ratio:, min_first:, min_second:) { first second }`**：水平（`horizontal`）或垂直（`vertical`）双栏容器，带可拖动分隔条（GTK 使用 `gtk::Paned`，SwiftUI、WinUI 3、Compose、Web 与 GPUI 使用原生拖动分隔条）并双向绑定 `0..1` 比例草稿。
+- **`SplitPane(id:, axis:, ratio:, min_first:, min_second:) { first second }`**：水平（`horizontal`）或垂直（`vertical`）双栏容器，带可拖动分隔条（GTK 使用 `gtk::Paned`，Qt 6 使用 Qt Quick Controls `SplitView`，SwiftUI、WinUI 3、Compose、Web 与 GPUI 使用原生拖动分隔条）并双向绑定 `0..1` 比例草稿。
 - **`Reorderable(id:, label:, items:, key:, move_from:, move_to:, move_buttons:) |item| { … } => action`**：支持拖拽排序及无障碍上下移动按钮的列表（在支持拖拽的后端上设 `move_buttons: false` 可隐藏行尾上下按钮），重排时把零基 `move_from` 与 `move_to` 索引写入会话字段并触发引擎命令。
-- **`BottomSheet(detents:, drag_indicator:) { … } => dismiss`**：挂载即弹出原生底部抽屉（SwiftUI `.sheet` + `.presentationDetents`、GTK `adw::Dialog` 底部抽屉、Compose Material 3 `ModalBottomSheet`、WinUI 3 底部 Fluent 浮层、Web `<dialog>`、GPUI 底部浮层），通常放在 `if` 条件分支中控制显示。
+- **`BottomSheet(detents:, drag_indicator:) { … } => dismiss`**：挂载即弹出原生底部抽屉（SwiftUI `.sheet` + `.presentationDetents`、GTK `adw::Dialog` 底部抽屉、Qt 6 的 Qt Quick Controls `Drawer`、Compose Material 3 `ModalBottomSheet`、WinUI 3 底部 Fluent 浮层、Web `<dialog>`、GPUI 底部浮层），通常放在 `if` 条件分支中控制显示。
 - **`Refreshable(id:, refreshing:) { child } => refresh`**：为可滚动内容包裹原生下拉刷新与加载状态提示（SwiftUI `.refreshable`、Compose Material 3 `PullToRefreshBox`、Web 触控下拉与指示器，以及桌面端顶部刷新指示器与 CLI `activate`）。

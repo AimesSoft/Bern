@@ -16,7 +16,7 @@ node --test scripts/bern-watchdog.test.mjs
 node scripts/bern-watchdog.mjs audit
 ```
 
-修改助手的学习逻辑时，使用预设回复的模拟模型和内存存储，同时核对模型请求次数、审批事件和保存的流程。修改技能发现时，用进程内 CLI 测试大型目录、受限权限、只读子任务和关闭 IPC 的场景。检查六个生成器为每个启用助手的引擎只嵌入一份开发者手册，并且不嵌入自动生成的 CLI Markdown。
+修改助手的学习逻辑时，使用预设回复的模拟模型和内存存储，同时核对模型请求次数、审批事件和保存的流程。修改技能发现时，用进程内 CLI 测试大型目录、受限权限、只读子任务和关闭 IPC 的场景。检查七个生成器（包含 `bern-backend-qt`）为每个启用助手的引擎只嵌入一份开发者手册，并且不嵌入自动生成的 CLI Markdown。
 
 GTK 运行时 `crates/bern-gtk` 不是工作区成员，要单独检查。它需要 GTK 4.14、libadwaita 1.5、libsoup 3 和 WebKitGTK 6 的开发包（Debian 与 Ubuntu 上是 `libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libwebkitgtk-6.0-dev`）：
 
@@ -72,7 +72,7 @@ Compose 的图片重试和滚动测试共用 JVM 测试工程配置。在 GitHub
 <正文：为什么改、改了什么行为，必要时写清没有改什么>
 ```
 
-- `type` 用 `feat`、`fix`、`refactor`、`test`、`docs`、`ci` 或 `style`；`scope` 是改动所在的部分，例如 `swiftui`、`gtk`、`compiler`、`targets`，跨度大时可以省略。
+- `type` 用 `feat`、`fix`、`refactor`、`test`、`docs`、`ci` 或 `style`；`scope` 是改动所在的部分，例如 `swiftui`、`gtk`、`qt`、`compiler`、`targets`，跨度大时可以省略。
 - 摘要说明这次提交做了什么，读者不打开 diff 也能看懂。`1`、`macos适配` 这样的信息说明不了改了什么。
 - 一次提交只做一件事；格式化、重构和行为改动分开提交。
 

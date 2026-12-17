@@ -53,7 +53,7 @@ pub fn app(
 在 `WindowSet` 中还可以直接声明桌面系统入口：
 
 - **`StatusItem`** — 系统托盘 / 菜单栏图标（单色 SVG 图标 + `CommandItem` 菜单，支持桌面端 `Switch(login_item: true)` 开机自启开关）。
-- **`MenuBar`** — macOS 顶部菜单栏集成（支持 `CommandMenu(role: file | edit | view | window | help | app | about)` 并入系统标准菜单，也可添加自定义菜单）。
+- **`MenuBar`** — macOS 顶部菜单栏集成与 Linux Qt 6 窗口顶栏菜单（与 `chrome: unified` 融合），支持将 `CommandMenu(role: file | edit | view | window | help | app | about)` 并入系统标准菜单，也可添加自定义菜单。
 - **浮动工具窗口与沉浸窗口** — 挂载浮层停靠窗口或配置工具窗外观与行为（`chrome: unified` / `borderless`、`always_on_top:`、`hide_on_deactivate:`、`no_activate: true`、`WindowDragArea`、`idle_after:` 与 `immersive:`）。
 
 ## 3. 随包资源（`[resources]`）
@@ -97,7 +97,7 @@ linux = "assets/hicolor-dark"        # 可选：PNG 或 hicolor 图标主题目�
 # titlebar = "assets/titlebar-dark.ico"  # 可选：覆盖深色标题栏图标（单色 SVG 会自动反色着色）
 ```
 
-如需运行时动态切换备用图标，可在 `[app.alternate_icons]` 声明并绑定 `WindowSet(icon:)`。声明 `[app.icon.dark]`（或 `[app.icon].dark`）且未启用备用图标时，Windows 标题栏/窗口框/托盘图标、Linux GTK 窗口/托盘图标、GPUI 窗口图标、PNG 网页图标与 PNG iOS 图标集会自动随当前深浅色外观切换。声明 `[app.icon].titlebar` 后，在窗口标题栏左上角显示应用标志的平台（Windows）会单独使用该图标，同时保持可执行文件、任务栏与切换器仍显示主应用图标；传入单色 SVG 时，会自动按浅色标题栏渲染黑色、深色标题栏渲染白色并保留原有不透明度层次。
+如需运行时动态切换备用图标，可在 `[app.alternate_icons]` 声明并绑定 `WindowSet(icon:)`。声明 `[app.icon.dark]`（或 `[app.icon].dark`）且未启用备用图标时，Windows 标题栏/窗口框/托盘图标、Linux GTK 与 Qt 6 窗口/托盘图标、GPUI 窗口图标、PNG 网页图标与 PNG iOS 图标集会自动随当前深浅色外观切换。声明 `[app.icon].titlebar` 后，在窗口标题栏左上角显示应用标志的平台（Windows）会单独使用该图标，同时保持可执行文件、任务栏与切换器仍显示主应用图标；传入单色 SVG 时，会自动按浅色标题栏渲染黑色、深色标题栏渲染白色并保留原有不透明度层次。
 
 ## 5. 文件选择、保存、拖放与系统打开方式
 

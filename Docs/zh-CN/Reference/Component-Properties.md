@@ -68,7 +68,7 @@
 | 组件 | 属性（粗体必填） | 子内容、动作与位置 |
 | --- | --- | --- |
 | `WindowSet` | **`handle: TypeName`**<br>**`primary: WindowId`**<br>`accent: KeyValue`<br>`palette: KeyValue`<br>`appearance: KeyValue`<br>`icon: KeyValue`<br>`font_family: TextValue` | 仅含 ["Window", "MenuBar", "StatusItem"]；无动作；仅根节点；`font_family` 设置窗口级默认字体族（`""` 保持平台默认；`Text(style: code)` 默认保持等宽，除非局部显式覆写） |
-| `MenuBar` | 无 | 仅含 ["CommandMenu"]；无动作；直接位于 ["WindowSet"]，最多一个；在 macOS、iPadOS、Windows（WinUI 3 / XAML Islands 原生 `MenuBar`；配合 `Window(chrome: unified)` 时在 WinUI 3 中融合进 `TitleBar`）与 Linux（GTK 4 原生 `PopoverMenuBar`；配合 `Window(chrome: unified)` 时放入 `adw::HeaderBar`）上显示 |
+| `MenuBar` | 无 | 仅含 ["CommandMenu"]；无动作；直接位于 ["WindowSet"]，最多一个；在 macOS、iPadOS、Windows（WinUI 3 / XAML Islands 原生 `MenuBar`；配合 `Window(chrome: unified)` 时在 WinUI 3 中融合进 `TitleBar`）与 Linux（GTK 4 原生 `PopoverMenuBar`，配合 `Window(chrome: unified)` 时放入 `adw::HeaderBar`；Qt 6 `QMenuBar`，配合 `Window(chrome: unified)` 时与 `WindowDragArea`、`WindowButtons` 融合成单行 `32px` 顶栏）上显示 |
 | `StatusItem` | **`label: LocalizedText`**<br>`icon: Icon`<br>`image: SvgResource`<br>`login_item: Flag`<br>`shown: Bool` | 仅含 ["CommandItem", "CommandMenu", "Divider"]，可在 `if`、`match`、`ForEach` 中；无动作；直接位于 ["WindowSet"]，最多一个；菜单不读写草稿与窗口字段，菜单项不带 `pick`、`shortcut`；`icon` 与 `image` 二选一：`icon` 只在 macOS 显示，Windows 与 Linux 显示应用图标；`image` 是单色 SVG，三个桌面平台都按所在栏的明暗显示成白色或黑色；iOS、tvOS、Android 与网页不显示 |
 | `CommandMenu` | `label: LocalizedText`<br>`role: app / file / edit / view / window / help` | 仅含 ["CommandItem", "CommandMenu", "Divider"]，可在 `if`、`match`、`ForEach` 中；无动作；直接位于 ["MenuBar", "CommandMenu", "StatusItem"]；`label` 与 `role` 二选一，`role` 只用于菜单栏上的菜单 |
 | `CommandItem` | **`id: Id`**<br>**`label: DisplayText`**<br>`shortcut: Shortcut`<br>`enabled: Bool`<br>`checked: Bool`<br>`pick: FileField`<br>`save: SaveFileField`<br>`suggested_name: DisplayText`<br>`files: FileKinds`<br>`paste: TextField` | 不含子节点；必须绑定动作；直接位于 ["CommandMenu", "StatusItem"]；菜单栏的项的草稿属于主窗口；`pick`、`save` 与 `paste` 最多选一个 |
@@ -110,7 +110,7 @@
 | `Destination` | 无专有属性 | 可含子内容；无动作；直接位于 ["Navigation"] |
 | `NavLink` | **`id: Id`**<br>**`route: Route`** | 可含子内容；无动作 |
 | `ControlGroup` | `label: DisplayText`<br>`height: Length` | 可含子内容；无动作 |
-| `Tabs` | **`selection: SelectionField`**<br>`id: Id`<br>`fallback: SelectionValue`<br>`bar: standard / floating` | 仅含 ["Tab", "Pages", "TabAccessory"]；无动作。选中的标签取应用强调色；`bar: floating` 让手机上的标签栏成为离开屏幕边缘的胶囊：iOS 26 起本来如此，Compose 画成浮起的胶囊（选中的一项另有一块胶囊底），`TabAccessory` 也是胶囊；GTK、WinUI 3 与 Web 保持各自的标签栏 在 Android 上，窗口高度低于紧凑断点（`window.short`，如手机横屏）时，浮动标签栏改为页面旁的一列图标，配件是页面底部的胶囊。 |
+| `Tabs` | **`selection: SelectionField`**<br>`id: Id`<br>`fallback: SelectionValue`<br>`bar: standard / floating` | 仅含 ["Tab", "Pages", "TabAccessory"]；无动作。选中的标签取应用强调色；`bar: floating` 让手机上的标签栏成为离开屏幕边缘的胶囊：iOS 26 起本来如此，Compose 画成浮起的胶囊（选中的一项另有一块胶囊底），`TabAccessory` 也是胶囊；GTK、Qt 6、WinUI 3 与 Web 保持各自的标签栏。在 Android 上，窗口高度低于紧凑断点（`window.short`，如手机横屏）时，浮动标签栏改为页面旁的一列图标，配件是页面底部的胶囊。 |
 | `TabAccessory` | `shown: Bool` | 可含子内容；无动作；直接位于 ["Tabs"]，最多一个，不放在 `if` 或 `ForEach` 里。各页之上常驻的一条，例如正在播放的小播放器；`shown` 为假时收起 |
 | `Tab` | **`value: SelectionValue`**<br>**`label: DisplayText`**<br>`icon: Icon`<br>`display: title_and_icon / icon` | 可含子内容；无动作；直接位于 ["Tabs"]。`display: icon` 只显示图标（必须写 `icon`），`label` 仍是可访问名称 |
 | `SplitButton` | **`id: Id`**<br>**`label: DisplayText`**<br>`value: BoolField`<br>`checked: Bool`<br>`icon: Icon`<br>`shape: capsule`<br>`height: Length`<br>`more_label: DisplayText`<br>`shortcut: Shortcut` | 可含子内容；`value` 与 `checked` 二选一，`checked` 须有动作，切换时执行 |
@@ -162,7 +162,7 @@
 | `Query` | **`id: Id`**<br>**`query: Query`**<br>`presented: Bool`<br>`loading: DisplayText`<br>`loading_style: automatic / skeleton / spinner`<br>`empty: DisplayText`<br>`failed: DisplayText`<br>`icon: Icon` | 结果模板；开头可放一个 `QueryStatusHeader`；无动作；`automatic` 在未显式指定 `loading` 时默认投影编译期骨架图，显式指定 `loading` 时保持原生菊花与提示文案 |
 | `QueryStatusHeader` | — | 恰好一个子节点；必须是 `Query` 的第一个直接子节点，至多一次；无动作 |
 | `Picker` | **`id: Id`**<br>**`label: DisplayText`**<br>`value: PickerField`<br>`selected: KeyValue`<br>`items: Items`<br>`key: KeyField`<br>`item_label: KeyField`<br>`prompt: DisplayText`<br>`label_hidden: Flag`<br>`shape: capsule`<br>`height: Length`<br>`style: automatic / menu / segmented / radio / inline / chips / combobox` | 仅含 ["PickerOption"]（声明 `items` 时不可写 `PickerOption`）；动作可选；`items` 必须同时指定 `key` 与 `item_label`，且 `value` / `selected` 类型须与 `key` 字段一致；`style: combobox` 提供可搜索下拉选择器；`chips` 接受 `shape: capsule`，不接受 `height` |
-| `Tooltip` | **`content: DisplayText`**<br>`keys: Shortcut`<br>`placement: above / below`<br>`detail: DisplayText`<br>`detail_delay: Number` | 恰好一个子节点；无动作；在全部后端上为子控件提供悬停或聚焦提示（传入 `detail` 时启用两段式渐进提示，持续悬停 `detail_delay` 毫秒后展开，默认 `500`） |
+| `Tooltip` | **`content: DisplayText`**<br>`keys: Shortcut`<br>`placement: above / below`<br>`detail: DisplayText`<br>`detail_delay: Number` | 恰好一个子节点；无动作；在全部七个后端上为子控件提供悬停或聚焦提示（传入 `detail` 时启用两段式渐进提示，持续悬停 `detail_delay` 毫秒后展开，默认 `500`；Qt 6 当前支持基础 `content` 与 `keys`，暂不展开两段式 `detail`） |
 | `Banner` | `id: Id`<br>`severity: info / success / warning / error`<br>`title: DisplayText`<br>**`content: DisplayText`**<br>`icon: Icon`<br>`dismiss_label: DisplayText` | 可含尾部操作子节点（如 `Button`）；动作可选（绑定后显示关闭按钮） |
 | `Disclosure` | **`id: Id`**<br>**`label: DisplayText`**<br>`icon: Icon`<br>`expanded: BoolField`<br>`open: Bool` | 可含子内容；动作可选（`open` 必须绑定动作且与 `expanded` 互斥；二者都省略时使用控件本地展开状态） |
 | `NumberInput` | **`id: Id`**<br>**`label: DisplayText`**<br>`label_hidden: Flag`<br>`value: NumberField`<br>`current: NumberValue`<br>`min: Number`<br>`max: Number`<br>`step: Number`<br>`precision: Number`<br>`enabled: Bool` | 不含子节点；`value` 时动作可选，`current` 时必须绑定动作；带步进器与范围约束的原生数字输入框 |
@@ -178,7 +178,7 @@
 | `Reorderable` | **`id: Id`**<br>**`label: DisplayText`**<br>**`items: Items`**<br>**`key: KeyField`**<br>**`move_from: IntField`**<br>**`move_to: IntField`**<br>`move_buttons: Flag`<br>`feature: Feature` | 使用 `\|item\|` 行模板；必须绑定动作；可选 `move_buttons`（默认开启，设为 `false` 时在支持拖拽的后端隐藏行尾上下移动按钮）；拖拽或上下移动时先把零基源/目标索引写入 `move_from`、`move_to`，再触发动作 |
 | `BottomSheet` | `detents: medium / large / both`<br>`drag_indicator: Flag` | 可含子节点；动作可选（关闭时触发）；挂载即弹出原生底部抽屉（通常放在 `if` 条件内） |
 | `Refreshable` | **`id: Id`**<br>`refreshing: Bool`<br>`feature: Feature` | 恰好一个子节点；必须绑定动作；支持下拉刷新（及 CLI `activate`），并在 `refreshing` 为真时显示原生刷新指示器 |
-| `NativeView` | **`id: Id`**<br>**`label: DisplayText`**<br>`swiftui: NativeFile`<br>`winui3: NativeFile`<br>`compose: NativeFile`<br>`gtk: NativeFile`<br>`gpui: NativeFile`（同时用于 `ui = "gpui"` 与 `ui = "gpui-md3e"`）<br>`web: NativeFile` | 仅含 ["NativeValue", "NativeText", "NativeDraft", "NativeAction", "NativeNumber", "NativeBool", "NativeInput", "Fallback", "DoubleTap", "ContextMenu", "WheelUp", "WheelDown", "Hover"]；至少声明一个后端文件且至少声明一个 CLI 功能入口（`NativeAction` / `NativeNumber` / `NativeBool` / `NativeInput`），最多一个 `Fallback`；缺少当前后端文件时渲染 `Fallback`（若无则编译报错） |
+| `NativeView` | **`id: Id`**<br>**`label: DisplayText`**<br>`swiftui: NativeFile`<br>`winui3: NativeFile`<br>`compose: NativeFile`<br>`gtk: NativeFile`<br>`qt: NativeFile`（`.qt.cpp` / `.qt.qml`）<br>`gpui: NativeFile`（同时用于 `ui = "gpui"` 与 `ui = "gpui-md3e"`）<br>`web: NativeFile` | 仅含 ["NativeValue", "NativeText", "NativeDraft", "NativeAction", "NativeNumber", "NativeBool", "NativeInput", "Fallback", "DoubleTap", "ContextMenu", "WheelUp", "WheelDown", "Hover"]；至少声明一个后端文件且至少声明一个 CLI 功能入口（`NativeAction` / `NativeNumber` / `NativeBool` / `NativeInput`），最多一个 `Fallback`；缺少当前后端文件时渲染 `Fallback`（若无则编译报错） |
 | `NativeValue` | **`name: NativeName`**<br>**`value: NativeScalar`** | 不含子节点；无动作；直接位于 ["NativeView"]；在生成的 `Props` 中暴露强类型只读字段 |
 | `NativeText` | **`name: NativeName`**<br>**`content: DisplayText`** | 不含子节点；无动作；直接位于 ["NativeView"]；把经过 `tr!` 校验的多语言文本传入 `Props` |
 | `NativeDraft` | **`name: NativeName`**<br>**`value: NativeDraftField`** | 不含子节点；无动作；直接位于 ["NativeView"]；在 `Props` 中暴露当前草稿值并在 `Actions` 中生成 `set_<name>` 写回回调 |
@@ -191,23 +191,23 @@
 
 `Grid` 给出 `cell_ratio` 时每行一样高：列宽 ÷ `cell_ratio` + `cell_extra`（如海报 2 : 3 加两行字的高度：`cell_ratio: 0.6667, cell_extra: 54`），各项从格子顶部排，内容更高时伸进下方的行间距，与按最高一项定行高的默认方式不同。
 
-`Grid` 加 `masonry` 时成为瀑布流：各项按自己的高度排，每一项放进目前最短的那一列（一样短时取最左边的），适合高度不一的卡片。SwiftUI 与 Compose 用自定义布局，Web 用一像素高的网格行让各项跨过自己的高度；GTK 与 Windows 暂按普通网格逐行排。
+`Grid` 加 `masonry` 时成为瀑布流：各项按自己的高度排，每一项放进目前最短的那一列（一样短时取最左边的），适合高度不一的卡片。SwiftUI 与 Compose 用自定义布局，Web 用一像素高的网格行让各项跨过自己的高度；GTK、Qt 6 与 Windows 暂按普通网格逐行排。
 
-`Text(style: code)` 用平台自己的等宽字体，比正文略小，用于代码、命令和文件内容：SwiftUI 的 `.monospaced` 设计，Compose 的 `FontFamily.Monospace`，Web 的 `ui-monospace` 一族，GTK 的 `monospace` 样式类，Windows 的 Cascadia Mono（没有时 Consolas）。`style!` 的 `text` 块可以像其他样式一样给它定字号与字重。
+`Text(style: code)` 用平台自己的等宽字体，比正文略小，用于代码、命令和文件内容：SwiftUI 的 `.monospaced` 设计，Compose 的 `FontFamily.Monospace`，Web 的 `ui-monospace` 一族，GTK 的 `monospace` 样式类，Qt 6 的 `QFontDatabase::systemFont(QFontDatabase::FixedFont)`，Windows 的 Cascadia Mono（没有时 Consolas）。`style!` 的 `text` 块可以像其他样式一样给它定字号与字重。
 
 **指针事件。** `DoubleTap`、`ContextMenu`、`WheelUp`、`WheelDown` 与 `Hover` 写成所作用元素的直接子节点，由它作宿主：`Button`、`NavLink`、`Video`、`NativeView`、`Slider`、`Image`、`Svg`、`Text`、`Label`、`Progress`、`Column`、`Row`、`Grid`、`Stack`、`Flow`、`ScaleBox` 或 `Positioned`。它们不是视图，不算元素显示的内容，所以 `Text`、`Slider` 这样的叶子元素也能用花括号带上它们；它们不能放在 `if` 或 `ForEach` 里。每个元素每种最多一个。它们是捷径：所做的事还要能经按钮、菜单或快捷键完成，键盘、遥控器与辅助技术不会双击、右键、悬停或滚动滚轮。
 
 `Svg` 在构建期将带动画与交互的 `.svg` 资源预编译为紧凑的 `BSVG` 场景，在全部目标平台由纯 Rust 原生播放，无需 WebView；指针交互通过根 `<svg>` 上的 `data-bern-click` / `data-bern-dblclick` 与可选 `data-bern-ready` 声明，`static_source`、`data` 与 `external_links` 仍为兼容既有源码而保留。不含动画或交互的静态 SVG 自动降级为 `Image`。见[动画 SVG](../Topics/Animated-SVG.md)。
 
-`Text` 加 `lit` 时，前面这么多保持原色，其余淡显，用于逐字演唱：2.5 是两个字加第三个字的左半部分，能在字内绘制的目标会画出来；小于零时全部正常显示。按 Unicode 标量计数。SwiftUI、Compose、WinUI 和 GTK 会绘制这一效果，其他目标显示完整文字。
+`Text` 加 `lit` 时，前面这么多保持原色，其余淡显，用于逐字演唱：2.5 是两个字加第三个字的左半部分，能在字内绘制的目标会画出来；小于零时全部正常显示。按 Unicode 标量计数。SwiftUI、Compose、WinUI 和 GTK 会绘制这一效果，其他目标（含 Qt 6、GPUI 与 Web）显示完整文字。
 
 有 `lit_path` 时，只要 `lit` 不小于零，前端就自己每帧移动这个位置：`lit_path` 依次列出秒数和字符数，用空格隔开（`"10 0 11 2 12 2"`），位置在相邻两点之间匀速移动。`lit_clock` 是 `lit_since` 那一刻的秒数，`lit_since` 是 Unix 时间（秒），为零表示时钟停着。只有路线或时钟变了状态才变，不用逐步发送。Windows 由合成器移动它。
 
 `Text(ruby:)` 在原文的指定范围上方显示读音。动态字符串是 JSON 数组，例如 `[[0,2,"とうきょう"]]`：起止位置是原文 Unicode 标量的半开区间，不是 UTF-8 字节或 UTF-16 单元。空串或 `[]` 保持普通文字排版。注音为对应的换行预留上方空间，不增加 `lit` 或 `lit_path` 的字符数；浮动文字的 `overlay::Line::ruby` 使用相同格式。非法、重叠和越界范围会被忽略。注音字符串是元数据，不是待翻译的正文；支持字符串字面量和条件表达式。
 
-`Text` 加 `markdown` 时，内容是行内 Markdown：`**粗体**`、`*斜体*` 或 `_斜体_`、`` `代码` ``、`~~删除线~~` 和 `[链接](地址)`，反斜杠让下一个标记照字面显示。SwiftUI 交给系统的 `AttributedString(markdown:)`，Compose 写成带样式与 `LinkAnnotation` 的 `AnnotatedString`，Web 生成元素（不当作 HTML，链接只接受网页和邮件地址），GTK 转成 Pango 标记；Windows 暂时去掉标记只显示文字。整篇文档（标题、列表、表格等）由应用自己分块，每块用这样的文字显示。
+`Text` 加 `markdown` 时，内容是行内 Markdown：`**粗体**`、`*斜体*` 或 `_斜体_`、`` `代码` ``、`~~删除线~~` 和 `[链接](地址)`，反斜杠让下一个标记照字面显示。SwiftUI 交给系统的 `AttributedString(markdown:)`，Compose 写成带样式与 `LinkAnnotation` 的 `AnnotatedString`，Web 生成元素（不当作 HTML，链接只接受网页和邮件地址），GTK 转成 Pango 标记，Qt 6 在 Qt Quick `Label` 上启用 `Text.MarkdownText`；Windows 暂时去掉标记只显示文字。整篇文档（标题、列表、表格等）由应用自己分块，每块用这样的文字显示。
 
-`Text` 加 `streaming` 时，在布尔表达式为真期间，六大后端（SwiftUI、WinUI 3、GTK、Compose、GPUI 与 Web）会对新增字符施加自左向右的交错不透明度淡入过渡（`0 -> 1`，280 ms 缓出），同时保持原生排版与行内 Markdown 完整。初始挂载时 `streaming` 为假（如历史对话）或开启减少动态效果时，直接以完全不透明静态显示，不产生额外动画开销。
+`Text` 加 `streaming` 时，全部七个后端（SwiftUI、WinUI 3、GTK、Qt 6、Compose、GPUI 与 Web）均接受该属性：在布尔表达式为真期间，SwiftUI、WinUI 3、GTK、Compose、GPUI 与 Web 会对新增字符施加自左向右的交错不透明度淡入过渡（`0 -> 1`，280 ms 缓出，同时保持原生排版与行内 Markdown 完整），Qt 6 当前直接呈现追加文本。初始挂载时 `streaming` 为假（如历史对话）或开启减少动态效果时，直接以完全不透明静态显示，不产生额外动画开销。
 
 `Search` 放在 `Toolbar` 或 `Sidebar` 里由它们接管；放在页面里是平台自己的搜索框（iOS 的 `UISearchTextField`、macOS 的 `NSSearchField`、网页的 `input[type=search]`），子内容是在框获得焦点或有文字时列在框下的结果，`width` / `height` / `font_size` 是框本身的尺寸与字号（工具栏里的搜索面板则是面板尺寸）。
 
@@ -284,7 +284,7 @@ Query(id: results, query: app.search(draft.text, 20), presented: draft.show_resu
 | `spin_period` | `Number`：转一圈的秒数，默认 1，负数逆时针；需要 `spin` |
 | `glow` | `Number`：指针（鼠标悬停，或手指按住时）在元素范围内时跟着它的白光，半径为元素短边的这个倍数；上面叠着别的元素也亮 |
 | `glow_opacity` | `Number`：光中心的不透明度，大于 0、不超过 1，默认 0.4；需要 `glow` |
-| `blur` | `Length`：把元素的画面按这个半径（点）模糊，不越出元素的范围与圆角；可以跟随状态，配 `animate` 时按它的动效变化（`bound_blur`：六个目标都已实现） |
+| `blur` | `Length`：把元素的画面按这个半径（点）模糊，不越出元素的范围与圆角；可以跟随状态，配 `animate` 时按它的动效变化（`bound_blur`：全部七个后端均已声明；Qt 6 当前在编译期接受该属性，暂不执行运行时动态模糊渲染） |
 | `opacity` | `NumberValue`：元素不透明度（0 到 1）；可以跟随状态，配 `animate` 时按它的动效变化（自带 `opacity` 属性的 `Marquee`、`Skeleton`、`Shape`、`Series`、`Pattern` 仍由组件自身处理） |
 | `stagger` | `Number` |
 | `idle_area` | `Number`：鼠标在此停住多少秒后窗口静置；有静置区时，鼠标停在窗口里别处不静置（移出窗口后按窗口的 `idle_after` 静置） |

@@ -39,7 +39,7 @@ mode = "system"        # "system"（默认）、"light" 或 "dark"
 brand_seed = "#2F6FE4" # 可选品牌强调色
 ```
 
-- 在 **SwiftUI、WinUI 3、GTK 4 与 Compose** 上，颜色直接取自系统主题，`brand_seed` 映射为系统强调色。
+- 在 **SwiftUI、WinUI 3、GTK 4、Qt 6 与 Compose** 上，颜色直接取自系统主题（Qt 6 继承系统 `QPalette`，在 KDE Plasma 下采用 KDE Breeze 风格），`brand_seed` 映射为系统强调色。
 - 在 **Web 与 `ui = "gpui"`** 上，`bern-theme` 根据 `brand_seed` 推导整套通过对比度校验的浅色、深色与高对比度配色（经 `bern-surface` 渲染）。
 - 在 **`ui = "gpui-md3e"`** 上，`gpui-kit-material` 通过 Material HCT 动态取色（`Spec2025`、`TonalSpot`，未设置时回退 Material Baseline）从 `brand_seed` 生成 Material 3 Expressive 深浅色角色，并可在其上叠加 `WindowSet(palette:)` 运行时 JSON 色板覆写。
 - 需要局部固定外观（例如浅色窗口内的深色视频画框）时，使用 `Stack(appearance: dark) { ... }`；需要运行时切换主题、强调色或完整语义色板时，在 `WindowSet(appearance:, accent:, palette:)` 上绑定状态。
@@ -80,5 +80,5 @@ style! {
 Bern 在编译期直接从你的真实 `ui!` 树投影加载骨架图，不需要维护第二套占位界面：
 
 - 在 `Grid`、`Column`、`Row` 等容器上绑定 `skeleton: <bool>`（可选 `skeleton_count: <n>`），或让 `Query` 在加载期自动展示投影骨架图。
-- 内置 **120 ms 防闪烁延迟**（快速响应时不闪现骨架）、数据就绪后的轻浮错峰入场，并在全六端自动遵循无障碍播报与减少动态效果。
+- 内置 **120 ms 防闪烁延迟**（快速响应时不闪现骨架）、数据就绪后的轻浮错峰入场，并在全七端自动遵循无障碍播报与减少动态效果。
 - 需要精细手排占位块时，可直接使用 `Skeleton(width:, height:, shape:, tone:)` 组件。

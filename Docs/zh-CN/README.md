@@ -43,14 +43,14 @@
 - [watchOS](Platforms/watchOS.md) — 独立 Watch-Only SwiftUI、`Layout(size: watch)`（`B401`）与 `.ipa`
 - [tvOS](Platforms/tvOS.md) — Apple TV SwiftUI、Siri Remote 焦点控制、Top Shelf 图标与 `.ipa`
 - [Windows](Platforms/Windows.md) — C++/WinRT 双前端（WinUI 3 + XAML Islands）、`.msi` / Direct2D 安装包与 `.zip`
-- [Linux](Platforms/Linux.md) — GTK 4 + libadwaita、StatusNotifierItem、`.deb` 与 `.tar.gz`
+- [Linux](Platforms/Linux.md) — GTK 4 + libadwaita（默认）、Qt 6 Quick / QML（`ui = "qt"`）、StatusNotifierItem / `QSystemTrayIcon`、`.deb` 与 `.tar.gz`
 - [Android 与 Wear OS](Platforms/Android.md) — Jetpack Compose Material 3 与 Wear Compose、SAF、`.apk` 与 `.aab`
 - [GPUI](Platforms/GPUI.md) — 可选的跨桌面统一 GPU 渲染后端（`ui = "gpui"` 与 Material 3 Expressive `ui = "gpui-md3e"`）
 - [Web](Platforms/Web.md) — 纯前端 WASM 应用（`web_mode = "app"`）、原生引擎 WebUI（`web_mode = "ui"`）与内嵌 `web_ui`
 
 ## 专题扩展
 
-- [导出为独立纯原生项目](Topics/Eject.md) — `bern eject` 可随时导出标准 `.xcodeproj`、Gradle、Visual Studio `.sln`/`.vcxproj`、独立 Cargo 与零打包器 ES 模块工程（支持 `--engine source` 与 `--engine prebuilt`）。
+- [导出为独立纯原生项目](Topics/Eject.md) — `bern eject` 可随时导出标准 `.xcodeproj`、Gradle、Visual Studio `.sln`/`.vcxproj`、Qt 6 CMake、独立 Cargo 与零打包器 ES 模块工程（支持 `--engine source` 与 `--engine prebuilt`）。
 - [原生视图](Topics/Native-Views.md) — 与 Rust 源码同仓的跨平台原生视图（`NativeView`），含类型化 props、`tr!` 校验、CLI 入口与 `Fallback`。
 - [JavaScript 与 `bern.cli`](Topics/JavaScript.md) — 按目标开启的进程内 JavaScript（`bern::script`）、`bern.cli(...)` 与宿主 `CliPolicy` 策略。
 - [动画 SVG](Topics/Animated-SVG.md) — 编译期 `BSVG` 字节码与全平台纯 Rust 动画渲染。
