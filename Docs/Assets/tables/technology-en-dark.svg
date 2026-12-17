@@ -23,11 +23,11 @@
 <text x="148.0" y="58.0" font-size="13.5" fill="#F0F6FC">Rust (<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.4" fill="#79C0FF">ui!</tspan></text>
 <text x="148.0" y="78.0" font-size="13.5" fill="#F0F6FC">declarations)</text>
 <text x="290.0" y="58.0" font-size="13.5" fill="#F0F6FC">Rust</text>
-<text x="418.0" y="58.0" font-size="13.5" fill="#F0F6FC">Generates SwiftUI, WinUI 3, GTK</text>
-<text x="418.0" y="78.0" font-size="13.5" fill="#F0F6FC">4, Qt 6 Quick, Jetpack Compose,</text>
-<text x="418.0" y="98.0" font-size="13.5" fill="#F0F6FC">GPUI and Web code at build time;</text>
-<text x="418.0" y="118.0" font-size="13.5" fill="#F0F6FC">system targets use native</text>
-<text x="418.0" y="138.1" font-size="13.5" fill="#F0F6FC">controls</text>
+<text x="418.0" y="58.0" font-size="13.5" fill="#F0F6FC">Generates SwiftUI, WinUI 3 /</text>
+<text x="418.0" y="78.0" font-size="13.5" fill="#F0F6FC">system XAML, GTK 4, Qt 6 Quick,</text>
+<text x="418.0" y="98.0" font-size="13.5" fill="#F0F6FC">Jetpack Compose, GPUI and Web</text>
+<text x="418.0" y="118.0" font-size="13.5" fill="#F0F6FC">code at build time; system</text>
+<text x="418.0" y="138.1" font-size="13.5" fill="#F0F6FC">targets use native controls</text>
 <text x="672.0" y="58.0" font-size="13.5" fill="#F0F6FC">Nothing by default</text>
 <text x="672.0" y="78.0" font-size="13.5" fill="#F0F6FC">(WinUI 3 uses the</text>
 <text x="672.0" y="98.0" font-size="13.5" fill="#F0F6FC">system, falling back</text>

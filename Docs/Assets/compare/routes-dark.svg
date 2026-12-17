@@ -23,8 +23,8 @@
 <text x="48" y="302" font-size="13.5" fill="#9198A1">外观与无障碍由系统负责</text>
 <use href="#bern-logo" x="48.0" y="338.0" width="44.0" height="44.0"/>
 <text x="102" y="367" font-size="20" font-weight="700" fill="#F0F6FC">Bern</text>
-<text x="48" y="412" font-size="13" fill="#9198A1">SwiftUI · WinUI 3 · GTK 4</text>
-<text x="48" y="432" font-size="13" fill="#9198A1">Qt 6 · Compose · Web</text>
+<text x="48" y="412" font-size="13" fill="#9198A1">SwiftUI · WinUI 3 / XAML</text>
+<text x="48" y="432" font-size="13" fill="#9198A1">GTK 4 · Qt 6 · Compose · Web</text>
 <path d="M480 138 C 480 170, 374.0 160, 374.0 194" fill="none" stroke="#484F58" stroke-width="1.5" marker-end="url(#arrow)"/>
 <line x1="258.0" y1="204" x2="258.0" y2="496" stroke="#21262D"/>
 <text x="280" y="230" font-size="24" font-weight="700" fill="#484F58">2</text>

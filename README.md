@@ -7,7 +7,7 @@
 <p><b>A cross-platform native UI framework for Rust.</b></p>
 
 <p>Write both your app logic and declarative <code>ui!</code> views in Rust — no embedded browser, no hand-written platform glue.<br>
-At build time, Bern compiles one Rust codebase into SwiftUI, WinUI 3, GTK 4, Qt 6 Quick, Jetpack Compose, GPUI and Web DOM/WASM<br>
+At build time, Bern compiles one Rust codebase into SwiftUI, WinUI 3 / system XAML, GTK 4, Qt 6 Quick, Jetpack Compose, GPUI and Web DOM/WASM<br>
 across desktop, mobile, tablet, watch, TV and the Web.<br>
 A typed protocol and command architecture keeps business logic in plain Rust, catches omissions at compile time, ships an app CLI + <code>SKILL.md</code> out of the box, and lets you <code>bern eject</code> into standalone FFI-wired native IDE projects anytime.</p>
 
@@ -16,7 +16,7 @@ A typed protocol and command architecture keeps business logic in plain Rust, ca
 <img alt="iOS · SwiftUI" src="https://img.shields.io/badge/iOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
 <img alt="watchOS · SwiftUI" src="https://img.shields.io/badge/watchOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
 <img alt="tvOS · SwiftUI" src="https://img.shields.io/badge/tvOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
-<img alt="Windows · WinUI 3" src="https://img.shields.io/badge/Windows-WinUI%203-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
+<img alt="Windows · WinUI 3 / XAML" src="https://img.shields.io/badge/Windows-WinUI%203%20%2F%20XAML-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
 <img alt="Linux · GTK 4" src="https://img.shields.io/badge/Linux-GTK%204-4A86CF?style=for-the-badge&logo=gtk&logoColor=white">
 <img alt="Linux · Qt 6" src="https://img.shields.io/badge/Linux-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white">
 <img alt="Android · Jetpack Compose" src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?style=for-the-badge&logo=android&logoColor=white">
@@ -109,7 +109,7 @@ A typed protocol and command architecture keeps business logic in plain Rust, ca
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/why-en-dark.svg">
-<img alt="Why Bern: compiled into native UI, generating SwiftUI, WinUI 3, GTK 4, Qt 6 Quick, Compose, GPUI and Web code from Rust with zero WebView by default and zero lock-in via bern eject; all Rust with logic separated from UI, plain Rust engine, compile-time checks for omissions and automatic app CLI plus SKILL.md; too light to feel cross-platform, 39 MB, 0.4 s and 2.7 MB on macOS, 35 MB, 0.3 s and 4.2 MB on Windows, 189 KB on the web" src="Docs/Assets/tables/why-en-light.svg" width="100%">
+<img alt="Why Bern: compiled into native UI, generating SwiftUI, WinUI 3 / system XAML, GTK 4, Qt 6 Quick, Compose, GPUI and Web code from Rust with zero WebView by default and zero lock-in via bern eject; all Rust with logic separated from UI, plain Rust engine, compile-time checks for omissions and automatic app CLI plus SKILL.md; too light to feel cross-platform, 39 MB, 0.4 s and 2.7 MB on macOS, 35 MB, 0.3 s and 4.2 MB on Windows, 189 KB on the web" src="Docs/Assets/tables/why-en-light.svg" width="100%">
 </picture>
 
 ## How to build software in Rust
@@ -126,7 +126,7 @@ flowchart LR
     P --> C{{"bern build<br/>compiler + IR"}}
     U --> C
     C --> S["SwiftUI<br/>macOS · iOS · watchOS · tvOS"]
-    C --> W["WinUI 3 / Islands<br/>Windows"]
+    C --> W["WinUI 3 / XAML<br/>Windows"]
     C --> G["GTK 4<br/>Linux"]
     C --> Q["Qt 6 Quick<br/>Linux"]
     C --> A["Jetpack Compose<br/>Android · Wear OS"]
@@ -293,7 +293,7 @@ One `bern` tool drives the entire lifecycle — compile-time verification, nativ
 
 ```sh
 bern check                          # verify types, translations and layout coverage
-bern run                            # run native UI on this OS (SwiftUI / WinUI 3 / GTK 4 by default on Linux)
+bern run                            # run native UI on this OS (SwiftUI / WinUI 3 & XAML / GTK 4 by default on Linux)
 bern run --target web_app           # or Android, iOS, Qt 6 (ui = "qt"), GPUI / GPUI MD3E, Web from the same Rust code
 bern package                        # build release .dmg / installer / .deb / .apk / .ipa / Web
 bern eject --target macos           # export standalone native IDE project with Rust FFI wired up
@@ -430,7 +430,7 @@ You can run the same commands yourself, including app-specific ones such as `sho
 
 Because Bern compiles your `ui!` declarations into each platform's own UI code, you are never locked into the framework. Run `bern eject` at any time to export standard, self-contained native IDE projects with UI sources split cleanly per component and window (`Do not edit` banners removed), leaving the original Bern project untouched.
 
-It also works as an **instant native-to-Rust FFI project generator**: even if you plan to hand-write SwiftUI, Kotlin Compose, WinUI 3 C++, GTK, Qt 6 QML, or Web UI from day one, `bern new` + `bern eject` gives you a ready-to-build project across every platform with the Rust engine, C ABI / FFI bridge, state snapshot bindings, and native IDE build hooks already wired up — no manual Xcode Run Script, NDK/JNI, MSBuild, CMake, or WASM plumbing.
+It also works as an **instant native-to-Rust FFI project generator**: even if you plan to hand-write SwiftUI, Kotlin Compose, WinUI 3 / XAML C++, GTK, Qt 6 QML, or Web UI from day one, `bern new` + `bern eject` gives you a ready-to-build project across every platform with the Rust engine, C ABI / FFI bridge, state snapshot bindings, and native IDE build hooks already wired up — no manual Xcode Run Script, NDK/JNI, MSBuild, CMake, or WASM plumbing.
 
 ```sh
 bern eject --target macos --out ./native-macos                   # offline Rust source + Xcode project
@@ -447,7 +447,7 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # prebuilt XCFr
 | --- | --- | --- |
 | **macOS / iOS / tvOS / watchOS** | `<Product>.xcodeproj` + `.xcscheme` | `rust/` + Xcode `build-rust.sh` / `BernEngine.xcframework` |
 | **Android / Wear OS** | Gradle project (`app/build.gradle.kts`) | `rust/` + Gradle NDK task / `jniLibs/<abi>/libbern_app.so` |
-| **Windows (WinUI 3 / Islands)** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
+| **Windows (WinUI 3 / XAML Islands)** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux (GTK 4)** | Standalone Cargo workspace | Self-contained `Cargo.toml` (`--engine source`) |
 | **Linux (Qt 6)** | Standalone CMake + Qt 6 Quick / QML project (`CMakeLists.txt` + `qml/`) | `rust/` + CMake `scripts/build-rust.sh` / `lib/<arch>/libbern_app.a` |
 | **Desktop (GPUI / `ui = "gpui-md3e"`)** | Standalone Cargo workspace | Self-contained `Cargo.toml` (`--engine source`) |
@@ -606,7 +606,7 @@ cd my_app
 bern run
 ```
 
-The new app is a window with a counter, with one crate each for the protocol, the engine and the interface, and all six targets declared in `Bern.toml`. `bern run` builds the target for this computer and starts it: SwiftUI on macOS, WinUI 3 on Windows, GTK 4 by default on Linux (or Qt 6 with `ui = "qt"`); `bern run --target web_app` opens it in the browser, `bern run --target ios` installs it in the running iOS simulator, and `bern run --target android` installs it on the Android phone connected with USB debugging (or an emulator) and starts it. For a target with `channels = ["ipc"]`, look for the app CLI in `target/bern/<target>/bin/` and its `SKILL.md` under the adjacent `skills/` directory.
+The new app is a window with a counter, with one crate each for the protocol, the engine and the interface, and all six targets declared in `Bern.toml`. `bern run` builds the target for this computer and starts it: SwiftUI on macOS, WinUI 3 / system XAML on Windows, GTK 4 by default on Linux (or Qt 6 with `ui = "qt"`); `bern run --target web_app` opens it in the browser, `bern run --target ios` installs it in the running iOS simulator, and `bern run --target android` installs it on the Android phone connected with USB debugging (or an emulator) and starts it. For a target with `channels = ["ipc"]`, look for the app CLI in `target/bern/<target>/bin/` and its `SKILL.md` under the adjacent `skills/` directory.
 
 `bern doctor` lists what this computer still needs for each target, and how to install it:
 

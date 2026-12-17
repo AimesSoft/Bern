@@ -7,7 +7,7 @@
 <p><b>用 Rust 编写跨平台原生应用的 UI 框架。</b></p>
 
 <p>业务逻辑和声明式 <code>ui!</code> 界面全用 Rust 编写——不捆绑浏览器内核，也无需按平台手写胶水代码。<br>
-构建时直接编译成各平台自己的原生界面（SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Jetpack Compose，以及可选 GPUI 与 Web），<br>
+构建时直接编译成各平台自己的原生界面（SwiftUI、WinUI 3 / 系统 XAML、GTK 4、Qt 6 Quick、Jetpack Compose，以及可选 GPUI 与 Web），<br>
 覆盖桌面、手机、平板、手表、电视与网页。<br>
 基于类型化协议与命令架构：逻辑留在纯 Rust，写漏在编译期报错，自动生成应用 CLI 与 <code>SKILL.md</code>，且随时可用 <code>bern eject</code> 导出配好 Rust FFI 的独立原生工程（无框架锁定）。</p>
 
@@ -16,7 +16,7 @@
 <img alt="iOS · SwiftUI" src="https://img.shields.io/badge/iOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
 <img alt="watchOS · SwiftUI" src="https://img.shields.io/badge/watchOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
 <img alt="tvOS · SwiftUI" src="https://img.shields.io/badge/tvOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
-<img alt="Windows · WinUI 3" src="https://img.shields.io/badge/Windows-WinUI%203-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
+<img alt="Windows · WinUI 3 / XAML" src="https://img.shields.io/badge/Windows-WinUI%203%20%2F%20XAML-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
 <img alt="Linux · GTK 4" src="https://img.shields.io/badge/Linux-GTK%204-4A86CF?style=for-the-badge&logo=gtk&logoColor=white">
 <img alt="Linux · Qt 6" src="https://img.shields.io/badge/Linux-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white">
 <img alt="Android · Jetpack Compose" src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?style=for-the-badge&logo=android&logoColor=white">
@@ -109,7 +109,7 @@
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/why-dark.svg">
-<img alt="核心特色：编译成真正的原生界面，用 Rust 生成 SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Compose、GPUI 与 Web 代码，默认无 WebView，且随时可用 bern eject 导出配好 Rust FFI 的独立原生工程；全 Rust 开发、逻辑与界面分离，协议定义状态与命令、引擎纯 Rust 可独立单测、漏翻译与漏入口编译期报错并自动生成 CLI 与 SKILL.md；轻到不像跨平台，macOS 内存 39 MB、0.4 秒出窗口、应用包 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB" src="Docs/Assets/tables/why-light.svg" width="100%">
+<img alt="核心特色：编译成真正的原生界面，用 Rust 生成 SwiftUI、WinUI 3 / 系统 XAML、GTK 4、Qt 6 Quick、Compose、GPUI 与 Web 代码，默认无 WebView，且随时可用 bern eject 导出配好 Rust FFI 的独立原生工程；全 Rust 开发、逻辑与界面分离，协议定义状态与命令、引擎纯 Rust 可独立单测、漏翻译与漏入口编译期报错并自动生成 CLI 与 SKILL.md；轻到不像跨平台，macOS 内存 39 MB、0.4 秒出窗口、应用包 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB" src="Docs/Assets/tables/why-light.svg" width="100%">
 </picture>
 
 ## 用 Rust 怎么编写软件
@@ -126,7 +126,7 @@ flowchart LR
     P --> C{{"bern build<br/>编译器 + IR"}}
     U --> C
     C --> S["SwiftUI<br/>macOS · iOS · watchOS · tvOS"]
-    C --> W["WinUI 3 / Islands<br/>Windows"]
+    C --> W["WinUI 3 / XAML<br/>Windows"]
     C --> G["GTK 4<br/>Linux"]
     C --> Q["Qt 6 Quick<br/>Linux"]
     C --> A["Jetpack Compose<br/>Android · Wear OS"]
@@ -293,7 +293,7 @@ pub fn tasks_view(app: tasks::Client, #[session] draft: Draft) -> impl View {
 
 ```sh
 bern check                          # 编译期校验类型、翻译完整性与布局入口覆盖
-bern run                            # 直接运行本机原生界面（SwiftUI / WinUI 3 / Linux 默认 GTK 4）
+bern run                            # 直接运行本机原生界面（SwiftUI / WinUI 3 & XAML / Linux 默认 GTK 4）
 bern run --target web_app           # 或同一份代码切到 Android、iOS、Qt 6（ui = "qt"）、GPUI / GPUI MD3E、Web
 bern package                        # 打出各端 release 包（.dmg / 安装器 / .deb / .apk / .ipa / Web）
 bern eject --target macos           # 随时导出已配好 Rust FFI 的独立原生 IDE 工程
@@ -430,7 +430,7 @@ $ showcase window confirm-close --window settings#1 --confirmation settings#1:c1
 
 因为 Bern 在构建期生成的本来就是各平台自己的原生 UI 代码，你永远不会被框架锁定。随时运行 `bern eject`，即可在不改动原 Bern 项目的前提下，导出按组件与窗口拆好文件、清除 `Do not edit` 标记的独立标准 IDE 工程，直接交由原生流程继续演进。
 
-它同时也是一款**开箱即用的“原生界面调用 Rust”工程模板生成器**：即便你从第一天起就打算手写 SwiftUI、Kotlin Compose、WinUI 3 C++、GTK、Qt 6 QML 或 Web 界面，用 `bern new` + `bern eject` 也能立刻拿到已搭好 Rust 核心、C ABI / FFI 桥接、状态快照绑定与原生 IDE 构建脚本的全平台起步模板——省去手配 Xcode Run Script、Android NDK/JNI、Visual Studio MSBuild、CMake 或 WASM 桥接的繁琐工作。
+它同时也是一款**开箱即用的“原生界面调用 Rust”工程模板生成器**：即便你从第一天起就打算手写 SwiftUI、Kotlin Compose、WinUI 3 / XAML C++、GTK、Qt 6 QML 或 Web 界面，用 `bern new` + `bern eject` 也能立刻拿到已搭好 Rust 核心、C ABI / FFI 桥接、状态快照绑定与原生 IDE 构建脚本的全平台起步模板——省去手配 Xcode Run Script、Android NDK/JNI、Visual Studio MSBuild、CMake 或 WASM 桥接的繁琐工作。
 
 ```sh
 bern eject --target macos --out ./native-macos                   # 离线 Rust 后端源码 + Xcode 工程
@@ -447,7 +447,7 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # 预编译 XCF
 | --- | --- | --- |
 | **macOS / iOS / tvOS / watchOS** | `<Product>.xcodeproj` + `.xcscheme` | `rust/` + Xcode `build-rust.sh` / `BernEngine.xcframework` |
 | **Android / Wear OS** | Gradle 工程（`app/build.gradle.kts`） | `rust/` + Gradle NDK 任务 / `jniLibs/<abi>/libbern_app.so` |
-| **Windows（WinUI 3 / Islands）** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
+| **Windows（WinUI 3 / XAML Islands）** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux（GTK 4）** | 独立 Cargo 工作区 | 自包含 `Cargo.toml`（`--engine source`） |
 | **Linux（Qt 6）** | 独立 CMake + Qt 6 Quick / QML 工程（`CMakeLists.txt` + `qml/`） | `rust/` + CMake `scripts/build-rust.sh` / `lib/<arch>/libbern_app.a` |
 | **桌面（GPUI / `ui = "gpui-md3e"`）** | 独立 Cargo 工作区 | 自包含 `Cargo.toml`（`--engine source`） |
@@ -606,7 +606,7 @@ cd my_app
 bern run
 ```
 
-新应用是一个带计数的窗口，协议、引擎与界面各一个 crate，六个目标都已在 `Bern.toml` 中声明。`bern run` 构建本机的目标并启动它：macOS 上是 SwiftUI，Windows 上是 WinUI 3，Linux 上默认是 GTK 4（也可选 `ui = "qt"` 使用 Qt 6）；`bern run --target web_app` 在浏览器中打开，`bern run --target ios` 装进正在运行的 iOS 模拟器，`bern run --target android` 装到用 USB 调试连接的 Android 手机（或模拟器）上并启动。目标声明 `channels = ["ipc"]` 时，可在 `target/bern/<目标>/bin/` 找到应用 CLI，在同级的 `skills/` 目录找到 `SKILL.md`。
+新应用是一个带计数的窗口，协议、引擎与界面各一个 crate，六个目标都已在 `Bern.toml` 中声明。`bern run` 构建本机的目标并启动它：macOS 上是 SwiftUI，Windows 上是 WinUI 3 / 系统 XAML，Linux 上默认是 GTK 4（也可选 `ui = "qt"` 使用 Qt 6）；`bern run --target web_app` 在浏览器中打开，`bern run --target ios` 装进正在运行的 iOS 模拟器，`bern run --target android` 装到用 USB 调试连接的 Android 手机（或模拟器）上并启动。目标声明 `channels = ["ipc"]` 时，可在 `target/bern/<目标>/bin/` 找到应用 CLI，在同级的 `skills/` 目录找到 `SKILL.md`。
 
 `bern doctor` 列出本机构建每个目标还缺什么、怎么装：
 
