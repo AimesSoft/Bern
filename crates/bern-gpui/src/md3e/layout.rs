@@ -16,18 +16,29 @@ use gpui::{
     StatefulInteractiveElement, Styled, div,
 };
 use gpui_kit_material::color::ColorRole;
-use gpui_kit_material::components::{DividerVariant, MaterialDivider};
+use gpui_kit_material::components::{DividerOrientation, DividerVariant, MaterialDivider};
 use gpui_kit_material::theme::color as mat_color;
 use gpui_kit_material::tokens::shape::{RADIUS_FULL, RADIUS_MEDIUM};
 use gpui_kit_material::tokens::typography::{TypeRole, rem};
 use std::rc::Rc;
 
-/// M3E `Divider` backed by [`MaterialDivider`].
+/// M3E `Divider` backed by [`MaterialDivider`], matching `c.grow()` orientation
+/// (horizontal inside `Column`, vertical inside `Row`).
 pub(crate) fn divider(c: &Ctx) -> El {
     let id = ElementId::Name(format!("{}.divider", c.key("divider")).into());
-    MaterialDivider::new(id)
+    let vertical = c.grow().height && !c.grow().width;
+    let mut el = MaterialDivider::new(id)
+        .orientation(if vertical {
+            DividerOrientation::Vertical
+        } else {
+            DividerOrientation::Horizontal
+        })
         .variant(DividerVariant::FullWidth)
-        .into_any_element()
+        .flex_none();
+    if vertical {
+        el = el.self_stretch();
+    }
+    el.into_any_element()
 }
 
 /// M3E `List`: vertical stack with subtle 4dp item separation.

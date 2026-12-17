@@ -436,6 +436,16 @@ pub fn divider(c: &Ctx) -> El {
     #[cfg(feature = "md3e")]
     return crate::md3e::layout::divider(c);
 
+    if c.grow().height && !c.grow().width {
+        return div()
+            .flex_none()
+            .w(px(1.0))
+            .h_full()
+            .self_stretch()
+            .bg(c.color("separator"))
+            .into_any_element();
+    }
+
     let ir = bern_surface::controls::divider(bern_surface::controls::DividerSpec);
     crate::surface::GpuiRenderer::new(c).render(&ir)
 }
