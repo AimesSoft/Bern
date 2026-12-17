@@ -7,7 +7,7 @@
 <p><b>Rust でクロスプラットフォームのネイティブアプリを作る UI フレームワーク。</b></p>
 
 <p>ビジネスロジックも宣言的な <code>ui!</code> 画面もすべて Rust で記述——ブラウザーの同梱も、プラットフォームごとの糊付けコードも不要です。<br>
-ビルド時に SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Jetpack Compose、さらに選択式の GPUI と Web へ直接コンパイルし、<br>
+ビルド時に SwiftUI、WinUI 3 / システム XAML、GTK 4、Qt 6 Quick、Jetpack Compose、さらに選択式の GPUI と Web へ直接コンパイルし、<br>
 デスクトップ・モバイル・タブレット・ウォッチ・テレビ・Web をカバーします。<br>
 型付きプロトコルとコマンド設計により、ロジックは普通の Rust のまま保たれ、書き漏れはコンパイルエラーとなり、アプリ CLI と <code>SKILL.md</code> も自動で備わります。いつでも <code>bern eject</code> で Rust FFI 配線済みの独立ネイティブプロジェクトへ書き出せるため、ロックインもありません。</p>
 
@@ -16,7 +16,7 @@
 <img alt="iOS · SwiftUI" src="https://img.shields.io/badge/iOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
 <img alt="watchOS · SwiftUI" src="https://img.shields.io/badge/watchOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
 <img alt="tvOS · SwiftUI" src="https://img.shields.io/badge/tvOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
-<img alt="Windows · WinUI 3" src="https://img.shields.io/badge/Windows-WinUI%203-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
+<img alt="Windows · WinUI 3 / XAML" src="https://img.shields.io/badge/Windows-WinUI%203%20%2F%20XAML-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
 <img alt="Linux · GTK 4" src="https://img.shields.io/badge/Linux-GTK%204-4A86CF?style=for-the-badge&logo=gtk&logoColor=white">
 <img alt="Linux · Qt 6" src="https://img.shields.io/badge/Linux-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white">
 <img alt="Android · Jetpack Compose" src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?style=for-the-badge&logo=android&logoColor=white">
@@ -109,7 +109,7 @@
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/why-ja-dark.svg">
-<img alt="Bern の特長：本物のネイティブ UI へコンパイルし、Rust から SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Compose、GPUI、Web のコードを生成、既定で WebView なし、さらに bern eject でロックインなし。すべて Rust でロジックと UI を分離し、普通の Rust エンジン、コンパイル時の漏れ検査、アプリ CLI と SKILL.md が自動で付属。クロスプラットフォームとは思えない軽さで、macOS は 39 MB・0.4 秒・2.7 MB、Windows は 35 MB・0.3 秒・4.2 MB、Web は 189 KB" src="Docs/Assets/tables/why-ja-light.svg" width="100%">
+<img alt="Bern の特長：本物のネイティブ UI へコンパイルし、Rust から SwiftUI、WinUI 3 / システム XAML、GTK 4、Qt 6 Quick、Compose、GPUI、Web のコードを生成、既定で WebView なし、さらに bern eject でロックインなし。すべて Rust でロジックと UI を分離し、普通の Rust エンジン、コンパイル時の漏れ検査、アプリ CLI と SKILL.md が自動で付属。クロスプラットフォームとは思えない軽さで、macOS は 39 MB・0.4 秒・2.7 MB、Windows は 35 MB・0.3 秒・4.2 MB、Web は 189 KB" src="Docs/Assets/tables/why-ja-light.svg" width="100%">
 </picture>
 
 ## Rust でアプリを書く流れ
@@ -126,7 +126,7 @@ flowchart LR
     P --> C{{"bern build<br/>コンパイラー + IR"}}
     U --> C
     C --> S["SwiftUI<br/>macOS · iOS · watchOS · tvOS"]
-    C --> W["WinUI 3 / Islands<br/>Windows"]
+    C --> W["WinUI 3 / XAML<br/>Windows"]
     C --> G["GTK 4<br/>Linux"]
     C --> Q["Qt 6 Quick<br/>Linux"]
     C --> A["Jetpack Compose<br/>Android · Wear OS"]
@@ -293,7 +293,7 @@ pub fn tasks_view(app: tasks::Client, #[session] draft: Draft) -> impl View {
 
 ```sh
 bern check                          # 型・翻訳漏れ・レイアウト入口の網羅性を検査
-bern run                            # この OS のネイティブ UI を起動（SwiftUI / WinUI 3 / Linux 既定の GTK 4）
+bern run                            # この OS のネイティブ UI を起動（SwiftUI / WinUI 3 & XAML / Linux 既定の GTK 4）
 bern run --target web_app           # 同じ Rust コードで Android / iOS / Qt 6（ui = "qt"）/ GPUI / GPUI MD3E / Web へ
 bern package                        # 各ターゲットの配布パッケージ（.dmg / インストーラー / .deb / .apk / .ipa / Web）
 bern eject --target macos           # Rust FFI 配線済みの独立ネイティブ IDE プロジェクトへ書き出し
@@ -430,7 +430,7 @@ $ showcase window confirm-close --window settings#1 --confirmation settings#1:c1
 
 Bern はビルド時に各プラットフォーム本来の UI コードを生成するため、フレームワークに縛られることはありません。いつでも `bern eject` を実行するだけで、元の Bern プロジェクトに一切触れずに、コンポーネントやウィンドウごとに分割され `Do not edit` 警告を取り除いた標準の独立ネイティブ IDE プロジェクトを書き出せます。
 
-さらに**「ネイティブ UI から Rust を呼ぶ」ための即戦力 FFI 雛形ジェネレーター**としても使えます。最初から SwiftUI・Kotlin Compose・WinUI 3 C++・GTK・Qt 6 QML・Web の画面を手書きする予定でも、`bern new` + `bern eject` だけで Rust エンジン、C ABI / FFI ブリッジ、状態スナップショット連携、そして各 IDE のビルド連携（Xcode Run Script、Gradle NDK/JNI、Visual Studio MSBuild、CMake、WASM ビルドスクリプト）が配線済みのテンプレートを一瞬で用意できます。
+さらに**「ネイティブ UI から Rust を呼ぶ」ための即戦力 FFI 雛形ジェネレーター**としても使えます。最初から SwiftUI・Kotlin Compose・WinUI 3 / XAML C++・GTK・Qt 6 QML・Web の画面を手書きする予定でも、`bern new` + `bern eject` だけで Rust エンジン、C ABI / FFI ブリッジ、状態スナップショット連携、そして各 IDE のビルド連携（Xcode Run Script、Gradle NDK/JNI、Visual Studio MSBuild、CMake、WASM ビルドスクリプト）が配線済みのテンプレートを一瞬で用意できます。
 
 ```sh
 bern eject --target macos --out ./native-macos                   # オフライン Rust ソース + Xcode プロジェクト
@@ -447,7 +447,7 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # ビルド済�
 | --- | --- | --- |
 | **macOS / iOS / tvOS / watchOS** | `<Product>.xcodeproj` + `.xcscheme` | `rust/` + Xcode `build-rust.sh` / `BernEngine.xcframework` |
 | **Android / Wear OS** | Gradle プロジェクト（`app/build.gradle.kts`） | `rust/` + Gradle NDK タスク / `jniLibs/<abi>/libbern_app.so` |
-| **Windows（WinUI 3 / Islands）** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
+| **Windows（WinUI 3 / XAML Islands）** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux（GTK 4）** | 独立 Cargo ワークスペース | 自己完結 `Cargo.toml`（`--engine source`） |
 | **Linux（Qt 6）** | 独立 CMake + Qt 6 Quick / QML プロジェクト（`CMakeLists.txt` + `qml/`） | `rust/` + CMake `scripts/build-rust.sh` / `lib/<arch>/libbern_app.a` |
 | **デスクトップ（GPUI / `ui = "gpui-md3e"`）** | 独立 Cargo ワークスペース | 自己完結 `Cargo.toml`（`--engine source`） |
@@ -604,7 +604,7 @@ cd my_app
 bern run
 ```
 
-新しいアプリはカウンター付きのウィンドウで、プロトコル、エンジン、UI がそれぞれ一つの crate になり、6 つのターゲットすべてが `Bern.toml` に宣言されています。`bern run` はこのコンピューターのターゲットをビルドして起動します。macOS では SwiftUI、Windows では WinUI 3、Linux では既定で GTK 4（`ui = "qt"` で Qt 6 も選択可能）です。`bern run --target web_app` はブラウザーで開き、`bern run --target ios` は起動中の iOS シミュレータに、`bern run --target android` は USB デバッグで接続した Android スマートフォン（またはエミュレータ）にインストールして起動します。ターゲットに `channels = ["ipc"]` がある場合、アプリの CLI は `target/bern/<ターゲット>/bin/` に、`SKILL.md` は隣の `skills/` ディレクトリに生成されます。
+新しいアプリはカウンター付きのウィンドウで、プロトコル、エンジン、UI がそれぞれ一つの crate になり、6 つのターゲットすべてが `Bern.toml` に宣言されています。`bern run` はこのコンピューターのターゲットをビルドして起動します。macOS では SwiftUI、Windows では WinUI 3 / システム XAML、Linux では既定で GTK 4（`ui = "qt"` で Qt 6 も選択可能）です。`bern run --target web_app` はブラウザーで開き、`bern run --target ios` は起動中の iOS シミュレータに、`bern run --target android` は USB デバッグで接続した Android スマートフォン（またはエミュレータ）にインストールして起動します。ターゲットに `channels = ["ipc"]` がある場合、アプリの CLI は `target/bern/<ターゲット>/bin/` に、`SKILL.md` は隣の `skills/` ディレクトリに生成されます。
 
 `bern doctor` は、このコンピューターで各ターゲットをビルドするのに足りないものと、そのインストール方法を示します。
 

@@ -7,7 +7,7 @@
 <p><b>用 Rust 編寫跨平台原生應用程式的 UI 框架。</b></p>
 
 <p>商業邏輯與宣告式 <code>ui!</code> 介面全用 Rust 撰寫——不捆綁瀏覽器核心，也不必為各平台手寫膠水程式碼。<br>
-建置時直接編譯成各平台自己的原生介面（SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Jetpack Compose，以及可選 GPUI 與 Web），<br>
+建置時直接編譯成各平台自己的原生介面（SwiftUI、WinUI 3 / 系統 XAML、GTK 4、Qt 6 Quick、Jetpack Compose，以及可選 GPUI 與 Web），<br>
 涵蓋桌面、手機、平板、手錶、電視與網頁。<br>
 基於型別化協定與命令架構：邏輯留在純 Rust，漏寫在編譯期報錯，自動產生應用程式 CLI 與 <code>SKILL.md</code>，且隨時可用 <code>bern eject</code> 匯出配好 Rust FFI 的獨立原生專案（無框架鎖定）。</p>
 
@@ -16,7 +16,7 @@
 <img alt="iOS · SwiftUI" src="https://img.shields.io/badge/iOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
 <img alt="watchOS · SwiftUI" src="https://img.shields.io/badge/watchOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
 <img alt="tvOS · SwiftUI" src="https://img.shields.io/badge/tvOS-SwiftUI-0A84FF?style=for-the-badge&logo=apple&logoColor=white">
-<img alt="Windows · WinUI 3" src="https://img.shields.io/badge/Windows-WinUI%203-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
+<img alt="Windows · WinUI 3 / XAML" src="https://img.shields.io/badge/Windows-WinUI%203%20%2F%20XAML-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
 <img alt="Linux · GTK 4" src="https://img.shields.io/badge/Linux-GTK%204-4A86CF?style=for-the-badge&logo=gtk&logoColor=white">
 <img alt="Linux · Qt 6" src="https://img.shields.io/badge/Linux-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white">
 <img alt="Android · Jetpack Compose" src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?style=for-the-badge&logo=android&logoColor=white">
@@ -109,7 +109,7 @@
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/why-zh-Hant-dark.svg">
-<img alt="核心特色：編譯成真正的原生介面，用 Rust 產生 SwiftUI、WinUI 3、GTK 4、Qt 6 Quick、Compose、GPUI 與 Web 程式碼，預設無 WebView，且隨時可用 bern eject 匯出配好 Rust FFI 的獨立原生專案；全 Rust 開發、邏輯與介面分離，協定定義狀態與命令、引擎純 Rust 可獨立單測、漏翻譯與漏入口編譯期報錯並自動產生 CLI 與 SKILL.md；輕到不像跨平台，macOS 記憶體 39 MB、0.4 秒出現視窗、應用程式套件 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB" src="Docs/Assets/tables/why-zh-Hant-light.svg" width="100%">
+<img alt="核心特色：編譯成真正的原生介面，用 Rust 產生 SwiftUI、WinUI 3 / 系統 XAML、GTK 4、Qt 6 Quick、Compose、GPUI 與 Web 程式碼，預設無 WebView，且隨時可用 bern eject 匯出配好 Rust FFI 的獨立原生專案；全 Rust 開發、邏輯與介面分離，協定定義狀態與命令、引擎純 Rust 可獨立單測、漏翻譯與漏入口編譯期報錯並自動產生 CLI 與 SKILL.md；輕到不像跨平台，macOS 記憶體 39 MB、0.4 秒出現視窗、應用程式套件 2.7 MB，Windows 35 MB、0.3 秒、4.2 MB，Web 189 KB" src="Docs/Assets/tables/why-zh-Hant-light.svg" width="100%">
 </picture>
 
 ## 用 Rust 怎麼撰寫軟體
@@ -126,7 +126,7 @@ flowchart LR
     P --> C{{"bern build<br/>編譯器 + IR"}}
     U --> C
     C --> S["SwiftUI<br/>macOS · iOS · watchOS · tvOS"]
-    C --> W["WinUI 3 / Islands<br/>Windows"]
+    C --> W["WinUI 3 / XAML<br/>Windows"]
     C --> G["GTK 4<br/>Linux"]
     C --> Q["Qt 6 Quick<br/>Linux"]
     C --> A["Jetpack Compose<br/>Android · Wear OS"]
@@ -293,7 +293,7 @@ pub fn tasks_view(app: tasks::Client, #[session] draft: Draft) -> impl View {
 
 ```sh
 bern check                          # 編譯期校驗型別、翻譯完整性與版面入口涵蓋
-bern run                            # 直接執行本機原生介面（SwiftUI / WinUI 3 / Linux 預設 GTK 4）
+bern run                            # 直接執行本機原生介面（SwiftUI / WinUI 3 & XAML / Linux 預設 GTK 4）
 bern run --target web_app           # 或同一份程式碼切到 Android、iOS、Qt 6（ui = "qt"）、GPUI / GPUI MD3E、Web
 bern package                        # 打包各端 release 套件（.dmg / 安裝程式 / .deb / .apk / .ipa / Web）
 bern eject --target macos           # 隨時匯出已配好 Rust FFI 的獨立原生 IDE 專案
@@ -430,7 +430,7 @@ $ showcase window confirm-close --window settings#1 --confirmation settings#1:c1
 
 因為 Bern 在建置期產生的本來就是各平台自己的原生 UI 程式碼，你永遠不會被框架鎖定。隨時執行 `bern eject`，即可在不改動原 Bern 專案的前提下，匯出依元件與視窗拆好檔案、清除 `Do not edit` 標記的獨立標準 IDE 專案，直接交由原生流程繼續演進。
 
-它同時也是一款**開箱即用的「原生介面呼叫 Rust」專案範本產生器**：即便你從第一天起就打算手寫 SwiftUI、Kotlin Compose、WinUI 3 C++、GTK、Qt 6 QML 或 Web 介面，用 `bern new` + `bern eject` 也能立刻拿到已搭好 Rust 核心、C ABI / FFI 橋接、狀態快照綁定與原生 IDE 建置腳本的全平台起步範本——省去手配 Xcode Run Script、Android NDK/JNI、Visual Studio MSBuild、CMake 或 WASM 橋接的繁瑣工作。
+它同時也是一款**開箱即用的「原生介面呼叫 Rust」專案範本產生器**：即便你從第一天起就打算手寫 SwiftUI、Kotlin Compose、WinUI 3 / XAML C++、GTK、Qt 6 QML 或 Web 介面，用 `bern new` + `bern eject` 也能立刻拿到已搭好 Rust 核心、C ABI / FFI 橋接、狀態快照綁定與原生 IDE 建置腳本的全平台起步範本——省去手配 Xcode Run Script、Android NDK/JNI、Visual Studio MSBuild、CMake 或 WASM 橋接的繁瑣工作。
 
 ```sh
 bern eject --target macos --out ./native-macos                   # 離線 Rust 後端原始碼 + Xcode 專案
@@ -447,7 +447,7 @@ bern eject --target ios --engine prebuilt --release --out ./ios  # 預編譯 XCF
 | --- | --- | --- |
 | **macOS / iOS / tvOS / watchOS** | `<Product>.xcodeproj` + `.xcscheme` | `rust/` + Xcode `build-rust.sh` / `BernEngine.xcframework` |
 | **Android / Wear OS** | Gradle 專案（`app/build.gradle.kts`） | `rust/` + Gradle NDK 任務 / `jniLibs/<abi>/libbern_app.so` |
-| **Windows（WinUI 3 / Islands）** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
+| **Windows（WinUI 3 / XAML Islands）** | Visual Studio `.sln` + `.vcxproj` | `rust/` + MSBuild `build-rust.cmd` / `lib\<arch>\bern_app.lib` |
 | **Linux（GTK 4）** | 獨立 Cargo 工作區 | 自包含 `Cargo.toml`（`--engine source`） |
 | **Linux（Qt 6）** | 獨立 CMake + Qt 6 Quick / QML 專案（`CMakeLists.txt` + `qml/`） | `rust/` + CMake `scripts/build-rust.sh` / `lib/<arch>/libbern_app.a` |
 | **桌面（GPUI / `ui = "gpui-md3e"`）** | 獨立 Cargo 工作區 | 自包含 `Cargo.toml`（`--engine source`） |
@@ -604,7 +604,7 @@ cd my_app
 bern run
 ```
 
-新的應用程式是一個帶計數的視窗，協定、引擎與介面各一個 crate，六個目標都已在 `Bern.toml` 中宣告。`bern run` 建置本機的目標並啟動它：macOS 上是 SwiftUI，Windows 上是 WinUI 3，Linux 上預設是 GTK 4（也可選 `ui = "qt"` 使用 Qt 6）；`bern run --target web_app` 在瀏覽器中開啟，`bern run --target ios` 安裝到正在執行的 iOS 模擬器，`bern run --target android` 安裝到以 USB 偵錯連接的 Android 手機（或模擬器）並啟動。目標宣告 `channels = ["ipc"]` 時，可在 `target/bern/<目標>/bin/` 找到應用程式 CLI，並在同層的 `skills/` 目錄找到 `SKILL.md`。
+新的應用程式是一個帶計數的視窗，協定、引擎與介面各一個 crate，六個目標都已在 `Bern.toml` 中宣告。`bern run` 建置本機的目標並啟動它：macOS 上是 SwiftUI，Windows 上是 WinUI 3 / 系統 XAML，Linux 上預設是 GTK 4（也可選 `ui = "qt"` 使用 Qt 6）；`bern run --target web_app` 在瀏覽器中開啟，`bern run --target ios` 安裝到正在執行的 iOS 模擬器，`bern run --target android` 安裝到以 USB 偵錯連接的 Android 手機（或模擬器）並啟動。目標宣告 `channels = ["ipc"]` 時，可在 `target/bern/<目標>/bin/` 找到應用程式 CLI，並在同層的 `skills/` 目錄找到 `SKILL.md`。
 
 `bern doctor` 列出本機建置每個目標還缺什麼、怎麼安裝：
 
