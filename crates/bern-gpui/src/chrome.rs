@@ -16,7 +16,7 @@
 
 use crate::Ctx;
 use crate::units::px;
-#[cfg(all(not(target_os = "macos"), not(feature = "md3e")))]
+#[cfg(not(target_os = "macos"))]
 use gpui::StatefulInteractiveElement;
 #[cfg(not(target_os = "macos"))]
 use gpui::prelude::FluentBuilder;
@@ -26,25 +26,24 @@ use gpui::{InteractiveElement, ParentElement};
 
 /// What the frame takes from a window this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Frame {
+pub struct Frame {
     /// The title bar's height: content starts below it, or runs under it.
-    pub(crate) top: f32,
+    pub top: f32,
     /// The shadow around the content, where the edges resize (Linux).
-    pub(crate) inset: f32,
+    pub inset: f32,
     /// The corners of the content (Linux).
-    pub(crate) corner: f32,
+    pub corner: f32,
     /// The title bar is drawn here: its buttons, and the title of a
     /// standard window.
-    pub(crate) drawn: bool,
-    pub(crate) titled: bool,
+    pub drawn: bool,
+    pub titled: bool,
     /// A toolbar stands in the title bar's row: the bar is the row's
     /// height, and the toolbar's free room moves the window.
-    pub(crate) toolbar: bool,
+    pub toolbar: bool,
     /// A desktop horizontal menu bar stands inline in the unified title
     /// bar's row, whose free room moves the window while caption buttons
     /// stay on top at the leading/trailing edges.
-    #[cfg(not(target_os = "macos"))]
-    pub(crate) inline_menu: bool,
+    pub inline_menu: bool,
 }
 
 /// macOS's title bar, which a unified window's content runs under.
@@ -69,11 +68,11 @@ const CORNER: f32 = 12.0;
 /// puts them beside a toolbar; Windows' tall caption buttons, which
 /// Windows gives a title bar with controls in it; Adwaita's header bar.
 #[cfg(target_os = "macos")]
-pub(crate) const TOOLBAR_ROW: f32 = 52.0;
+pub const TOOLBAR_ROW: f32 = 52.0;
 #[cfg(target_os = "windows")]
-pub(crate) const TOOLBAR_ROW: f32 = 48.0;
+pub const TOOLBAR_ROW: f32 = 48.0;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-pub(crate) const TOOLBAR_ROW: f32 = 46.0;
+pub const TOOLBAR_ROW: f32 = 46.0;
 
 /// The decorations a window asks the system for: Linux draws a unified
 /// or borderless window's own (or none at all for borderless).
@@ -232,7 +231,7 @@ pub(crate) fn caption_room(
 /// hit-tests it as the caption; on Linux pressing it starts a move,
 /// double-clicking maximizes and restores, and the secondary button opens
 /// the window menu. macOS's title bar moves its window itself.
-pub(crate) fn drag(area: Div) -> Div {
+pub fn drag(area: Div) -> Div {
     #[cfg(target_os = "windows")]
     {
         area.window_control_area(gpui::WindowControlArea::Drag)
@@ -283,14 +282,16 @@ pub(crate) fn title_bar(
     // Over everything, also over dialogs and toasts, as the system's own
     // title bar buttons are.
     Some(
-        gpui::deferred(platform_bar(c, frame, bar, title, hidden, layout, window))
-            .with_priority(10)
-            .into_any_element(),
+        gpui::deferred(
+            crate::kit::active().platform_bar(c, frame, bar, title, hidden, layout, window),
+        )
+        .with_priority(10)
+        .into_any_element(),
     )
 }
 
 #[cfg(target_os = "macos")]
-fn platform_bar(
+pub(crate) fn default_platform_bar(
     _: &Ctx,
     _: Frame,
     bar: Div,
@@ -309,7 +310,7 @@ fn platform_bar(
 /// the row the toolbar's free room drags instead, so its items take
 /// their clicks.
 #[cfg(target_os = "windows")]
-fn platform_bar(
+pub(crate) fn default_platform_bar(
     c: &Ctx,
     frame: Frame,
     bar: Div,
@@ -318,83 +319,69 @@ fn platform_bar(
     layout: Option<WindowButtonLayout>,
     window: &Window,
 ) -> AnyElement {
-    #[cfg(feature = "md3e")]
-    {
-        crate::md3e::chrome::platform_bar_md3e(c, frame, bar, title, hidden, layout, window)
+    let _ = (title, layout);
+    use gpui::WindowControlArea;
+    let active = window.is_window_active();
+    let glyph = if active {
+        c.color("text.primary")
+    } else {
+        c.color("text.secondary")
+    };
+    let font = caption_font(window);
+    let hover = c.color("hover.overlay");
+    let pressed = c.color("pressed.overlay");
+    let button = |id: &'static str, symbol: char, area: WindowControlArea| {
+        div()
+            .id(id)
+            .w(px(CAPTION.0))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(font)
+            .text_size(px(10.0))
+            .text_color(glyph)
+            .window_control_area(area)
+            .when(area == WindowControlArea::Close, |close| {
+                let red = gpui::rgb(0xc42b1c);
+                close
+                    .hover(move |style| style.bg(red).text_color(gpui::white()))
+                    .active(move |style| {
+                        style
+                            .bg(gpui::Rgba { a: 0.9, ..red })
+                            .text_color(gpui::white())
+                    })
+            })
+            .when(area != WindowControlArea::Close, |other| {
+                other
+                    .hover(move |style| style.bg(hover))
+                    .active(move |style| style.bg(pressed))
+            })
+            .child(symbol.to_string())
+    };
+    let free = div().flex_1().h_full();
+    let bar = bar.child(if frame.toolbar || frame.inline_menu {
+        free
+    } else {
+        drag(free)
+    });
+    if hidden {
+        return bar.into_any_element();
     }
-
-    #[cfg(not(feature = "md3e"))]
-    {
-        let _ = (title, layout);
-        use gpui::WindowControlArea;
-        let active = window.is_window_active();
-        let glyph = if active {
-            c.color("text.primary")
-        } else {
-            c.color("text.secondary")
-        };
-        let font = caption_font(window);
-        let hover = c.color("hover.overlay");
-        let pressed = c.color("pressed.overlay");
-        let button = |id: &'static str, symbol: char, area: WindowControlArea| {
-            div()
-                .id(id)
-                .w(px(CAPTION.0))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(font)
-                .text_size(px(10.0))
-                .text_color(glyph)
-                .window_control_area(area)
-                .when(area == WindowControlArea::Close, |close| {
-                    let red = gpui::rgb(0xc42b1c);
-                    close
-                        .hover(move |style| style.bg(red).text_color(gpui::white()))
-                        .active(move |style| {
-                            style
-                                .bg(gpui::Rgba { a: 0.9, ..red })
-                                .text_color(gpui::white())
-                        })
-                })
-                .when(area != WindowControlArea::Close, |other| {
-                    other
-                        .hover(move |style| style.bg(hover))
-                        .active(move |style| style.bg(pressed))
-                })
-                .child(symbol.to_string())
-        };
-        let free = div().flex_1().h_full();
-        let bar = bar.child(if frame.toolbar || frame.inline_menu {
-            free
-        } else {
-            drag(free)
-        });
-        if hidden {
-            return bar.into_any_element();
-        }
-        let restore = window.is_maximized();
-        bar.child(button("bern-minimize", '\u{e921}', WindowControlArea::Min))
-            .child(button(
-                "bern-maximize",
-                if restore { '\u{e923}' } else { '\u{e922}' },
-                WindowControlArea::Max,
-            ))
-            .child(button("bern-close", '\u{e8bb}', WindowControlArea::Close))
-            .into_any_element()
-    }
-}
-
-/// The font of the caption glyphs this system has.
-#[cfg(all(target_os = "windows", feature = "md3e"))]
-pub(crate) fn caption_font_pub(window: &Window) -> &'static str {
-    caption_font(window)
+    let restore = window.is_maximized();
+    bar.child(button("bern-minimize", '\u{e921}', WindowControlArea::Min))
+        .child(button(
+            "bern-maximize",
+            if restore { '\u{e923}' } else { '\u{e922}' },
+            WindowControlArea::Max,
+        ))
+        .child(button("bern-close", '\u{e8bb}', WindowControlArea::Close))
+        .into_any_element()
 }
 
 /// The font of the caption glyphs this system has.
 #[cfg(target_os = "windows")]
-fn caption_font(window: &Window) -> &'static str {
+pub fn caption_font(window: &Window) -> &'static str {
     thread_local! {
         static FONT: std::cell::OnceCell<&'static str> = const { std::cell::OnceCell::new() };
     }
@@ -421,7 +408,7 @@ fn caption_font(window: &Window) -> &'static str {
 /// desktop's layout puts them, as Adwaita draws them: round, 24 points,
 /// tinted under the pointer.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn platform_bar(
+pub(crate) fn default_platform_bar(
     c: &Ctx,
     frame: Frame,
     bar: Div,
@@ -430,12 +417,6 @@ fn platform_bar(
     layout: Option<WindowButtonLayout>,
     window: &Window,
 ) -> AnyElement {
-    #[cfg(feature = "md3e")]
-    {
-        crate::md3e::chrome::platform_bar_md3e(c, frame, bar, title, hidden, layout, window)
-    }
-
-    #[cfg(not(feature = "md3e"))]
     {
         use gpui::{MouseButton, WindowButton};
         let layout = layout.unwrap_or_else(WindowButtonLayout::linux_default);
@@ -537,7 +518,7 @@ fn platform_bar(
     }
 }
 
-#[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(feature = "md3e")))]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[derive(Clone, Copy)]
 enum Symbol {
     Minimize,
@@ -548,7 +529,7 @@ enum Symbol {
 
 /// A window button's symbol, 16 points, drawn in `color` like Adwaita's
 /// symbolic icons.
-#[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(feature = "md3e")))]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn symbol_canvas(symbol: Symbol, color: gpui::Rgba) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| {},

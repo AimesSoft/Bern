@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports, unreachable_code))]
 //! What shows over the content: the panel of a popover button, the list of
 //! a menu button and modals.
 //!
@@ -46,7 +45,7 @@ fn current_popover_ancestors() -> Vec<String> {
     POPOVER_STACK.with(|stack| stack.borrow().clone())
 }
 
-fn has_open_descendant(target: &str) -> bool {
+pub fn has_open_descendant(target: &str) -> bool {
     OPEN_ANCESTORS.with(|map| {
         map.borrow()
             .values()
@@ -54,13 +53,17 @@ fn has_open_descendant(target: &str) -> bool {
     })
 }
 
-fn record_open_popover(target: &str, ancestors: Vec<String>) {
+fn record_open_popover_with(target: &str, ancestors: Vec<String>) {
     OPEN_ANCESTORS.with(|map| {
         map.borrow_mut().insert(target.to_string(), ancestors);
     });
 }
 
-fn clear_open_popover(target: &str) {
+pub fn record_open_popover(target: &str) {
+    record_open_popover_with(target, current_popover_ancestors());
+}
+
+pub fn clear_open_popover(target: &str) {
     OPEN_ANCESTORS.with(|map| {
         let mut map = map.borrow_mut();
         map.remove(target);
@@ -68,33 +71,15 @@ fn clear_open_popover(target: &str) {
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn opener_bounds(target: &str) -> Option<Bounds<Pixels>> {
+pub fn opener_bounds(target: &str) -> Option<Bounds<Pixels>> {
     OPENERS.with(|openers| openers.borrow().get(target).copied())
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn popover_stack_depth() -> usize {
+pub fn popover_stack_depth() -> usize {
     POPOVER_STACK.with(|stack| stack.borrow().len())
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn has_open_descendant_pub(target: &str) -> bool {
-    has_open_descendant(target)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn clear_open_popover_pub(target: &str) {
-    clear_open_popover(target);
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn record_open_popover_pub(target: &str) {
-    record_open_popover(target, current_popover_ancestors());
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn with_popover_scope<R>(target: &str, f: impl FnOnce() -> R) -> R {
+pub fn with_popover_scope<R>(target: &str, f: impl FnOnce() -> R) -> R {
     POPOVER_STACK.with(|stack| stack.borrow_mut().push(target.to_string()));
     let _guard = PopoverScopeGuard;
     f()
@@ -102,7 +87,7 @@ pub(crate) fn with_popover_scope<R>(target: &str, f: impl FnOnce() -> R) -> R {
 
 /// Notes where the button of the popover or menu `target` is, for its
 /// panel to stand by it; laid over the button, as large as it.
-pub(crate) fn opener_place(target: &str) -> impl IntoElement {
+pub fn opener_place(target: &str) -> impl IntoElement {
     let target = target.to_string();
     gpui::canvas(
         move |bounds, _, _| {
@@ -116,7 +101,7 @@ pub(crate) fn opener_place(target: &str) -> impl IntoElement {
 
 /// Open the menu `target` at `position` in the window, as a secondary
 /// click does; its panel stands there instead of under a button.
-pub(crate) fn open_at(target: &str, position: gpui::Point<gpui::Pixels>) {
+pub fn open_at(target: &str, position: gpui::Point<gpui::Pixels>) {
     OPENERS.with(|openers| {
         openers.borrow_mut().insert(
             target.to_string(),
@@ -127,7 +112,7 @@ pub(crate) fn open_at(target: &str, position: gpui::Point<gpui::Pixels>) {
     set_open(target, true);
 }
 
-pub(crate) fn is_open(target: &str) -> bool {
+pub fn is_open(target: &str) -> bool {
     OPEN.with(|open| open.borrow().contains(target))
 }
 
@@ -135,7 +120,7 @@ pub(crate) fn any_open() -> bool {
     OPEN.with(|open| !open.borrow().is_empty())
 }
 
-pub(crate) fn set_open(target: &str, open: bool) {
+pub fn set_open(target: &str, open: bool) {
     let changed = OPEN.with(|set| {
         let mut set = set.borrow_mut();
         if open {
@@ -177,27 +162,26 @@ pub(crate) fn close_all() {
 
 /// A panel below its button, over everything else, on the window's
 /// raised surface; a press outside it closes it.
-pub(crate) fn panel(c: &Ctx, target: &str, content: impl IntoElement) -> impl IntoElement {
+pub fn panel(c: &Ctx, target: &str, content: impl IntoElement) -> El {
     panel_with(c, target, content, None, None, None)
 }
 
 /// A panel placed above or below its button.
-pub(crate) fn panel_placed(
+pub fn panel_placed(
     c: &Ctx,
     target: &str,
     content: impl IntoElement,
     placement: Option<&'static str>,
-) -> impl IntoElement {
+) -> El {
     panel_with(c, target, content, None, None, placement)
 }
 
-pub(crate) const POPOVER_GAP: f32 = 6.0;
-pub(crate) const POPOVER_MARGIN: f32 = 8.0;
+pub const POPOVER_GAP: f32 = 6.0;
+pub const POPOVER_MARGIN: f32 = 8.0;
 const POPOVER_MIN_BELOW: f32 = 260.0;
-pub(crate) const POPOVER_MIN_MAX_HEIGHT: f32 = 120.0;
+pub const POPOVER_MIN_MAX_HEIGHT: f32 = 120.0;
 
-#[cfg(feature = "md3e")]
-pub(crate) fn compute_popover_placement(
+pub fn compute_popover_placement(
     placement: Option<&str>,
     button_top: f32,
     button_bottom: f32,
@@ -229,20 +213,32 @@ fn popover_placement(
 
 /// A panel that a press outside closes: by `dismiss` when its open state
 /// is a model's, else by forgetting it here.
-fn panel_with(
+pub fn panel_with(
     c: &Ctx,
     target: &str,
     content: impl IntoElement,
     dismiss: Option<crate::ctx::Press>,
     style: Option<&'static Style>,
     placement: Option<&'static str>,
-) -> impl IntoElement {
-    #[cfg(feature = "md3e")]
-    {
-        crate::md3e::overlay::panel_with(c, target, content, dismiss, style, placement)
-    }
+) -> El {
+    crate::kit::active().panel_with(
+        c,
+        target,
+        content.into_any_element(),
+        dismiss,
+        style,
+        placement,
+    )
+}
 
-    #[cfg(not(feature = "md3e"))]
+pub(crate) fn default_panel_with(
+    c: &Ctx,
+    target: &str,
+    content: El,
+    dismiss: Option<crate::ctx::Press>,
+    style: Option<&'static Style>,
+    placement: Option<&'static str>,
+) -> El {
     {
         let close = target.to_string();
         // Just above or below its button: from the button's trailing edge when the
@@ -363,6 +359,7 @@ fn panel_with(
                 .child(panel_box),
         )
         .with_priority(1 + depth)
+        .into_any_element()
     }
 }
 
@@ -475,9 +472,19 @@ pub fn popover_button(
     props: PopoverProps,
     content: impl FnOnce() -> Vec<El>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::overlay::popover_button(c, id, label, icon, props, content);
+    let mut content = Some(content);
+    let mut once = || content.take().expect("popover content called once")();
+    crate::kit::active().popover_button(c, id, label, icon, props, &mut once)
+}
 
+pub(crate) fn default_popover_button(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    icon: Option<&'static str>,
+    props: PopoverProps,
+    content: &mut dyn FnMut() -> Vec<El>,
+) -> El {
     let target = c.key(id);
     // Open while its draft or the engine says so, else while it was opened
     // here.
@@ -544,7 +551,7 @@ pub fn popover_button(
     };
     let close: Option<crate::ctx::Press> = props.presented.as_ref().map(|_| Rc::clone(&toggle));
     if open {
-        record_open_popover(&target, current_popover_ancestors());
+        record_open_popover(&target);
     } else {
         clear_open_popover(&target);
     }
@@ -603,11 +610,11 @@ pub struct PopoverProps {
 
 /// An item of a menu: its label, whether it is checked and what choosing
 /// it does.
-pub(crate) type Entry = (String, bool, Rc<dyn Fn()>);
+pub type Entry = (String, bool, Rc<dyn Fn()>);
 
 /// A menu button: the chosen item's label, which opens the list of items,
 /// each with its label, whether it is checked and what choosing it does.
-pub(crate) fn menu_button(
+pub fn menu_button(
     c: &Ctx,
     id: &'static str,
     label: String,
@@ -615,9 +622,17 @@ pub(crate) fn menu_button(
     height: Option<f32>,
     items: Vec<Entry>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::overlay::menu_button(c, id, label, shape, height, items);
+    crate::kit::active().menu_button(c, id, label, shape, height, items)
+}
 
+pub(crate) fn default_menu_button(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    shape: crate::look::Shape,
+    height: Option<f32>,
+    items: Vec<Entry>,
+) -> El {
     let target = c.key(id);
     let open = is_open(&target);
     let enabled = c.enabled();
@@ -680,25 +695,25 @@ pub(crate) fn menu_button(
         .into_any_element()
 }
 
-/// The outer radius of a `Modal`'s card.
-#[cfg(not(feature = "md3e"))]
-pub(crate) const MODAL_CORNER: f32 = bern_surface::controls::overlay::MODAL_CORNER;
-/// The outer radius of a `Modal`'s card under Material 3 Expressive (`RADIUS_EXTRA_LARGE`).
-#[cfg(feature = "md3e")]
-pub(crate) const MODAL_CORNER: f32 = 28.0;
+/// The outer radius of a `Modal`'s card for the active kit.
+pub fn modal_corner() -> f32 {
+    crate::kit::active().modal_corner()
+}
 
 /// The inner radius of a `Modal`'s card inside its 1pt border.
-pub(crate) const MODAL_INNER_CORNER: f32 = MODAL_CORNER - 1.0;
+pub fn modal_inner_corner() -> f32 {
+    modal_corner() - 1.0
+}
 
-/// The outer radius of a popover/menu panel.
-#[cfg(not(feature = "md3e"))]
-pub(crate) const POPUP_CORNER: f32 = bern_surface::controls::overlay::POPUP_CORNER;
-/// The outer radius of a popover/menu panel under Material 3 Expressive (`RADIUS_LARGE`).
-#[cfg(feature = "md3e")]
-pub(crate) const POPUP_CORNER: f32 = 16.0;
+/// The outer radius of a popover/menu panel for the active kit.
+pub fn popup_corner() -> f32 {
+    crate::kit::active().popup_corner()
+}
 
 /// The inner radius of a popover/menu panel inside its 1pt border.
-pub(crate) const POPUP_INNER_CORNER: f32 = POPUP_CORNER - 1.0;
+pub fn popup_inner_corner() -> f32 {
+    popup_corner() - 1.0
+}
 
 /// Size of a `Modal`'s card, and whether it covers a compact window.
 #[derive(Clone, Default)]
@@ -717,9 +732,10 @@ pub struct ModalProps {
 /// `Modal`: its content on a card over a scrim that covers the window,
 /// blocking what is under it.
 pub fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::overlay::modal(c, props, content);
+    crate::kit::active().modal(c, props, content)
+}
 
+pub(crate) fn default_modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
     let compact = crate::value::truthy(&c.window("compact"));
     let cover = props.cover_compact && compact;
     let dismiss: Option<crate::ctx::Press> = props.dismiss.map(|act| {
@@ -801,9 +817,19 @@ pub fn split_button(
     props: SplitProps,
     content: impl FnOnce() -> Vec<El>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::overlay::split_button(c, id, label, model, props, content);
+    let mut content = Some(content);
+    let mut once = || content.take().expect("split button content called once")();
+    crate::kit::active().split_button(c, id, label, model, props, &mut once)
+}
 
+pub(crate) fn default_split_button(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    model: crate::Model,
+    props: SplitProps,
+    content: &mut dyn FnMut() -> Vec<El>,
+) -> El {
     let toggle = crate::controls::switch(
         c,
         id,

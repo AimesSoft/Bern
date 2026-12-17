@@ -436,12 +436,12 @@ pub fn blur_scope(c: &Ctx, radius: f32, body: impl FnOnce(&Ctx) -> El) -> El {
 }
 
 /// The blur icons built now take.
-pub(crate) fn building_blur() -> f32 {
+pub fn building_blur() -> f32 {
     BUILDING.with(Cell::get)
 }
 
 /// An icon blurred with `radius` points: copies of it spread as text is.
-pub(crate) fn blurred_icon(name: &str, side: f32, color: gpui::Rgba, radius: f32) -> El {
+pub fn blurred_icon(name: &str, side: f32, color: gpui::Rgba, radius: f32) -> El {
     let offsets = taps(radius, 2.0);
     let alpha = tap_alpha(radius, side * 0.09, offsets.len()) * color.a;
     let path = gpui::SharedString::from(format!("icons/{name}.svg"));

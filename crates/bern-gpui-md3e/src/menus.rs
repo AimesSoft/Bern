@@ -7,13 +7,13 @@
 //! capsule framing, while preserving Bern's `overlay` state, `Esc` dismissal,
 //! keyboard shortcuts, and `session` control registration.
 
-use crate::El;
-use crate::ctx::Ctx;
-use crate::look::Shape;
-use crate::md3e::icons as md3_icons;
-use crate::menus::{MenuEntry, MenuProps};
-use crate::session::{Actions, Control};
-use crate::units::px;
+use crate::icons as md3_icons;
+use bern_gpui::El;
+use bern_gpui::host_kit::Ctx;
+use bern_gpui::host_kit::look::Shape;
+use bern_gpui::host_kit::px;
+use bern_gpui::host_kit::{Actions, Control};
+use bern_gpui::{MenuEntry, MenuProps};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -37,12 +37,15 @@ pub(crate) fn menu(
     entries: Vec<MenuEntry>,
 ) -> El {
     let target = c.key(id);
-    let open = crate::overlay::is_open(&target);
+    let open = bern_gpui::host_kit::overlay::is_open(&target);
     let enabled = c.enabled();
     let toggle: Rc<dyn Fn(&mut App)> = {
         let target = target.clone();
         Rc::new(move |_: &mut App| {
-            crate::overlay::set_open(&target, !crate::overlay::is_open(&target))
+            bern_gpui::host_kit::overlay::set_open(
+                &target,
+                !bern_gpui::host_kit::overlay::is_open(&target),
+            )
         })
     };
     c.list(Control {
@@ -228,9 +231,9 @@ pub(crate) fn menu(
                 el.flex_none().max_w(gpui::relative(1.0))
             })
             .child(trigger)
-            .child(crate::overlay::opener_place(&target))
+            .child(bern_gpui::host_kit::overlay::opener_place(&target))
             .when(open, |element| {
-                element.child(crate::overlay::panel_placed(
+                element.child(bern_gpui::host_kit::overlay::panel_placed(
                     c,
                     &target,
                     list,
@@ -249,13 +252,13 @@ pub(crate) fn context_menu(
 ) -> El {
     let target = format!("{}#context", c.key(id));
     let grow = c.grow();
-    let button = button(&c.grown(crate::Grow {
+    let button = button(&c.grown(bern_gpui::Grow {
         flex: false,
         width: grow.width || grow.flex,
         height: grow.height || grow.flex,
         keep: false,
     }));
-    let open = crate::overlay::is_open(&target);
+    let open = bern_gpui::host_kit::overlay::is_open(&target);
     let opener = target.clone();
     let wrapper = div()
         .flex()
@@ -263,7 +266,7 @@ pub(crate) fn context_menu(
         .flex_none()
         .on_mouse_down(MouseButton::Right, move |event, _, cx| {
             cx.stop_propagation();
-            crate::overlay::open_at(&opener, event.position);
+            bern_gpui::host_kit::overlay::open_at(&opener, event.position);
         })
         .child(button);
     let wrapper = c.grow().apply(wrapper);
@@ -272,7 +275,7 @@ pub(crate) fn context_menu(
     }
     let list = entry_list(c, &target, entries, false);
     wrapper
-        .child(crate::overlay::panel(c, &target, list))
+        .child(bern_gpui::host_kit::overlay::panel(c, &target, list))
         .into_any_element()
 }
 
@@ -389,7 +392,7 @@ pub(crate) fn entry_list(
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
-                                    crate::overlay::set_open(&close, false);
+                                    bern_gpui::host_kit::overlay::set_open(&close, false);
                                     press(cx);
                                 });
                         }

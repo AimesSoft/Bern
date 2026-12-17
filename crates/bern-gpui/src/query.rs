@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports))]
 //! The result of an asynchronous query. Each `Query` a window shows holds
 //! a subscription of that window instance; parameters go to the engine
 //! only when they change, only the current answer is shown, and a
@@ -360,68 +359,13 @@ impl OwnedQuery {
         let failed = props
             .failed
             .unwrap_or_else(|| text::tr("bern.query.failed"));
-        #[cfg(not(feature = "md3e"))]
-        let secondary = c.color("text.secondary");
-        #[cfg(not(feature = "md3e"))]
-        let retry_button = |c: &Ctx| {
-            let retry = Rc::clone(&retry);
-            let hover = c.slot("button.standard", "hover", "background");
-            div()
-                .id(c.element_id("retry"))
-                .flex_none()
-                .px(px(12.0))
-                .h(px(30.0))
-                .flex()
-                .items_center()
-                .rounded(px(8.0))
-                .bg(c.slot("button.standard", "rest", "background"))
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .hover(move |style| style.bg(hover))
-                .child(text::tr("bern.query.retry"))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    retry(cx)
-                })
-        };
-        #[cfg(not(feature = "md3e"))]
-        let line = |content: Vec<El>| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap(px(8.0))
-                .py(px(18.0))
-                .text_size(px(13.0))
-                .text_color(secondary)
-                .children(content)
-                .into_any_element()
-        };
-        let render_loading = |label: String| -> El {
-            #[cfg(feature = "md3e")]
-            return crate::md3e::misc::query_loading_md3e(c, self.id, label);
-            #[cfg(not(feature = "md3e"))]
-            line(vec![div().child(label).into_any_element()])
-        };
+        let render_loading =
+            |label: String| -> El { crate::kit::active().query_loading(c, self.id, label) };
         let render_failed = |label: String| -> El {
-            #[cfg(feature = "md3e")]
-            return crate::md3e::misc::query_failed_md3e(c, self.id, label, Rc::clone(&retry));
-            #[cfg(not(feature = "md3e"))]
-            line(vec![
-                icons::icon("exclamationmark.triangle", 16.0, c.color("status.warning")),
-                div().child(label).into_any_element(),
-                retry_button(c).into_any_element(),
-            ])
+            crate::kit::active().query_failed(c, self.id, label, Rc::clone(&retry))
         };
         let render_empty = |icon_name: &'static str, label: String| -> El {
-            #[cfg(feature = "md3e")]
-            return crate::md3e::misc::query_empty_md3e(icon_name, label);
-            #[cfg(not(feature = "md3e"))]
-            line(vec![
-                icons::icon(icon_name, 16.0, secondary),
-                div().child(label).into_any_element(),
-            ])
+            crate::kit::active().query_empty(c, icon_name, label)
         };
         let is_loading = state.phase == 1 || (state.phase == 0 && state.data.is_none());
         let skel_phase = skeleton.as_ref().map(|_| {
@@ -479,4 +423,67 @@ impl OwnedQuery {
             .apply(div().flex().flex_col().children(note).children(content))
             .into_any_element()
     }
+}
+
+fn default_query_line(c: &Ctx, content: Vec<El>) -> El {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(8.0))
+        .py(px(18.0))
+        .text_size(px(13.0))
+        .text_color(c.color("text.secondary"))
+        .children(content)
+        .into_any_element()
+}
+
+pub(crate) fn default_query_loading(c: &Ctx, _id: &str, label: String) -> El {
+    default_query_line(c, vec![div().child(label).into_any_element()])
+}
+
+pub(crate) fn default_query_failed(
+    c: &Ctx,
+    _id: &str,
+    label: String,
+    retry: crate::ctx::Press,
+) -> El {
+    let hover = c.slot("button.standard", "hover", "background");
+    let retry_button = div()
+        .id(c.element_id("retry"))
+        .flex_none()
+        .px(px(12.0))
+        .h(px(30.0))
+        .flex()
+        .items_center()
+        .rounded(px(8.0))
+        .bg(c.slot("button.standard", "rest", "background"))
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .hover(move |style| style.bg(hover))
+        .child(text::tr("bern.query.retry"))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            retry(cx)
+        });
+    default_query_line(
+        c,
+        vec![
+            icons::icon("exclamationmark.triangle", 16.0, c.color("status.warning")),
+            div().child(label).into_any_element(),
+            retry_button.into_any_element(),
+        ],
+    )
+}
+
+pub(crate) fn default_query_empty(c: &Ctx, icon_name: &'static str, label: String) -> El {
+    let secondary = c.color("text.secondary");
+    default_query_line(
+        c,
+        vec![
+            icons::icon(icon_name, 16.0, secondary),
+            div().child(label).into_any_element(),
+        ],
+    )
 }

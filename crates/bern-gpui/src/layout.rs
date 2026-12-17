@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(unreachable_code))]
 //! Containers: columns, rows, flows, layers, scrolling, adaptive layouts
 //! and tabs.
 //!
@@ -46,7 +45,7 @@ impl Grow {
         keep: false,
     };
 
-    pub(crate) fn apply<E: Styled>(self, element: E) -> E {
+    pub fn apply<E: Styled>(self, element: E) -> E {
         let element = match (self.flex, self.keep) {
             (true, true) => element.flex_auto().min_w(px(0.0)).min_h(px(0.0)),
             (true, false) => element.flex_1().min_w(px(0.0)).min_h(px(0.0)),
@@ -127,7 +126,7 @@ impl Style {
 }
 
 /// The color of `color` in the context's appearance.
-pub(crate) fn color(c: &Ctx, color: Color) -> gpui::Rgba {
+pub fn color(c: &Ctx, color: Color) -> gpui::Rgba {
     match color {
         Color::Role(role) => c.color(role),
         Color::Fixed { light, dark } => {
@@ -137,7 +136,7 @@ pub(crate) fn color(c: &Ctx, color: Color) -> gpui::Rgba {
     }
 }
 
-pub(crate) fn styled(c: &Ctx, element: Div, style: Option<&Style>) -> Div {
+pub fn styled(c: &Ctx, element: Div, style: Option<&Style>) -> Div {
     let Some(style) = style else {
         return element;
     };
@@ -269,7 +268,7 @@ fn padded(element: Div, pad: Pad) -> Div {
 
 /// The group of containers whose `reveal: hover` content shows while the
 /// pointer is over them.
-pub(crate) const REVEAL: &str = "bern-reveal";
+pub const REVEAL: &str = "bern-reveal";
 
 /// Content shown only while the pointer is over its container.
 pub fn reveal(c: &Ctx, content: El) -> El {
@@ -446,9 +445,10 @@ pub fn spacer(_c: &Ctx) -> El {
 
 /// `Divider`: a hairline across its container, lowered through `bern-surface`.
 pub fn divider(c: &Ctx) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::layout::divider(c);
+    crate::kit::active().divider(c)
+}
 
+pub(crate) fn default_divider(c: &Ctx) -> El {
     if c.grow().height && !c.grow().width {
         return div()
             .flex_none()
@@ -465,9 +465,10 @@ pub fn divider(c: &Ctx) -> El {
 
 /// `List`: a vertical list of static or keyed rows, lowered through `bern-surface`.
 pub fn list(c: &Ctx, children: Vec<El>) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::layout::list(c, children);
+    crate::kit::active().list(c, children)
+}
 
+pub(crate) fn default_list(c: &Ctx, children: Vec<El>) -> El {
     let ir = bern_surface::controls::list(bern_surface::controls::ListSpec { gap: 2.0 });
     let element = crate::surface::as_box(&ir)
         .map(|b| crate::surface::apply_box(c, div(), b))
@@ -484,9 +485,16 @@ pub fn inspector(
     body: El,
     panel: Vec<El>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::layout::inspector(c, presented, width, body, panel);
+    crate::kit::active().inspector(c, presented, width, body, panel)
+}
 
+pub(crate) fn default_inspector(
+    c: &Ctx,
+    presented: crate::Field,
+    width: Option<f32>,
+    body: El,
+    panel: Vec<El>,
+) -> El {
     let open = c.read(presented) == crate::protocol::Value::Bool(true);
     let ir = bern_surface::controls::inspector(bern_surface::controls::InspectorSpec {
         presented: open,
@@ -756,9 +764,18 @@ pub fn tabs(
     content: Vec<El>,
     accessory: Option<Vec<El>>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::layout::tabs(c, id, tabs, selected, model, content, accessory);
+    crate::kit::active().tabs(c, id, tabs, selected, model, content, accessory)
+}
 
+pub(crate) fn default_tabs(
+    c: &Ctx,
+    id: &'static str,
+    tabs: Vec<(crate::protocol::Value, String, Option<&'static str>, bool)>,
+    selected: crate::protocol::Value,
+    model: crate::Model,
+    content: Vec<El>,
+    accessory: Option<Vec<El>>,
+) -> El {
     let tab_items: Vec<El> = tabs
         .into_iter()
         .enumerate()
@@ -1401,13 +1418,11 @@ pub struct PreviewProps {
     pub more_height: f32,
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn preview_height(target: &str) -> Option<f32> {
+pub fn preview_height(target: &str) -> Option<f32> {
     PREVIEW_HEIGHTS.with(|heights| heights.borrow().get(target).copied())
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn record_preview_height(target: String, height: f32) -> bool {
+pub fn record_preview_height(target: String, height: f32) -> bool {
     PREVIEW_HEIGHTS.with(|heights| record_extent(&mut heights.borrow_mut(), target, height))
 }
 
@@ -1421,9 +1436,17 @@ pub fn preview_list(
     props: PreviewProps,
     row: &dyn Fn(&Ctx, crate::protocol::Value) -> Vec<El>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::layout::preview_list(c, id, items, key, props, row);
+    crate::kit::active().preview_list(c, id, items, key, props, row)
+}
 
+pub(crate) fn default_preview_list(
+    c: &Ctx,
+    id: &str,
+    items: Vec<crate::protocol::Value>,
+    key: usize,
+    props: PreviewProps,
+    row: &dyn Fn(&Ctx, crate::protocol::Value) -> Vec<El>,
+) -> El {
     let target = c.key(id);
     let height = PREVIEW_HEIGHTS.with(|heights| heights.borrow().get(&target).copied());
     let step = props.item_height + props.gap;
@@ -1503,9 +1526,10 @@ pub struct AccordionProps {
 /// `Accordion`: columns side by side, the chosen one taking the width the
 /// others, each `collapsed_width` wide, leave.
 pub fn accordion(c: &Ctx, props: AccordionProps, columns: Vec<El>) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::layout::accordion(c, props, columns);
+    crate::kit::active().accordion(c, props, columns)
+}
 
+pub(crate) fn default_accordion(c: &Ctx, props: AccordionProps, columns: Vec<El>) -> El {
     let columns = columns.into_iter().enumerate().map(|(index, column)| {
         let element = div()
             .flex()

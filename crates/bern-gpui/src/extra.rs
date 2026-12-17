@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(dead_code, unused_imports, unreachable_code))]
 //! High-frequency UI controls for the GPUI runtime:
 //! `Tooltip`, `Banner`, `Disclosure`, `NumberInput`, and `Alert`.
 
@@ -43,55 +42,35 @@ thread_local! {
     static REORDER_DRAG: RefCell<Option<(String, usize, usize)>> = const { RefCell::new(None) };
 }
 
-fn disclosure_open(key: &str) -> bool {
+pub fn disclosure_open(key: &str) -> bool {
     DISCLOSURE_OPEN.with(|map| map.borrow().get(key).copied().unwrap_or(false))
 }
 
-fn set_disclosure_open(key: &str, open: bool) {
+pub fn set_disclosure_open(key: &str, open: bool) {
     DISCLOSURE_OPEN.with(|map| {
         map.borrow_mut().insert(key.to_string(), open);
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn disclosure_open_pub(key: &str) -> bool {
-    disclosure_open(key)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn set_disclosure_open_pub(key: &str, open: bool) {
-    set_disclosure_open(key, open);
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn format_shortcut_keys_pub(spec: &str) -> String {
-    format_shortcut_keys(spec)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn tooltip_is_hovered(target: &str) -> bool {
+pub fn tooltip_is_hovered(target: &str) -> bool {
     TOOLTIP_HOVERED.with(|set| set.borrow().contains(target))
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn tooltip_is_expanded(target: &str) -> bool {
+pub fn tooltip_is_expanded(target: &str) -> bool {
     TOOLTIP_EXPANDED.with(|set| set.borrow().contains(target))
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn tooltip_bounds(target: &str) -> Option<Bounds<Pixels>> {
+pub fn tooltip_bounds(target: &str) -> Option<Bounds<Pixels>> {
     TOOLTIP_BOUNDS.with(|map| map.borrow().get(target).copied())
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn tooltip_record_bounds(target: String, bounds: Bounds<Pixels>) {
+pub fn tooltip_record_bounds(target: String, bounds: Bounds<Pixels>) {
     TOOLTIP_BOUNDS.with(|map| {
         map.borrow_mut().insert(target, bounds);
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn tooltip_handle_hover(
+pub fn tooltip_handle_hover(
     target_hover: &str,
     inside: bool,
     has_detail: bool,
@@ -142,8 +121,7 @@ pub(crate) fn tooltip_handle_hover(
     }
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn tooltip_handle_mouse_down(target_down: &str) {
+pub fn tooltip_handle_mouse_down(target_down: &str) {
     TOOLTIP_GENERATIONS.with(|gens| {
         let mut map = gens.borrow_mut();
         let entry = map.entry(target_down.to_string()).or_insert(0);
@@ -156,94 +134,41 @@ pub(crate) fn tooltip_handle_mouse_down(target_down: &str) {
     }
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn date_ymd_pub(value: &Value) -> (i64, i64, i64) {
-    date_ymd(value)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn date_value_pub(ymd: (i64, i64, i64)) -> Value {
-    date_value(ymd)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn format_iso_date_pub(ymd: (i64, i64, i64)) -> String {
-    format_iso_date(ymd)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn days_in_month_pub(y: i64, m: i64) -> i64 {
-    days_in_month(y, m)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn shift_date_pub(ymd: (i64, i64, i64), delta: i64) -> (i64, i64, i64) {
-    shift_date(ymd, delta)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn parse_iso_date_pub(raw: &str) -> Option<(i64, i64, i64)> {
-    parse_iso_date(raw)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn clamp_time_minutes_pub(raw: f64, lo: f64, hi: f64, step: f64) -> f64 {
-    clamp_time_minutes(raw, lo, hi, step)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn format_time_minutes_pub(mins: f64) -> String {
-    format_time_minutes(mins)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn parse_time_minutes_pub(raw: &str) -> Option<f64> {
-    parse_time_minutes(raw)
-}
-
-#[cfg(feature = "md3e")]
-pub(crate) fn tree_selection_get(key: &str) -> Option<Value> {
+pub fn tree_selection_get(key: &str) -> Option<Value> {
     TREE_SELECTION.with(|m| m.borrow().get(key).cloned())
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn tree_selection_set(key: &str, value: Value) {
+pub fn tree_selection_set(key: &str, value: Value) {
     TREE_SELECTION.with(|m| {
         m.borrow_mut().insert(key.to_string(), value);
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn tree_expanded_get(key: &str) -> Vec<Value> {
+pub fn tree_expanded_get(key: &str) -> Vec<Value> {
     TREE_EXPANDED.with(|m| m.borrow().get(key).cloned().unwrap_or_default())
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn tree_expanded_set(key: &str, values: Vec<Value>) {
+pub fn tree_expanded_set(key: &str, values: Vec<Value>) {
     TREE_EXPANDED.with(|m| {
         m.borrow_mut().insert(key.to_string(), values);
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn split_ratio_get(key: &str) -> f64 {
+pub fn split_ratio_get(key: &str) -> f64 {
     SPLIT_RATIO.with(|m| m.borrow().get(key).copied().unwrap_or(0.5))
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn split_ratio_set(key: &str, ratio: f64) {
+pub fn split_ratio_set(key: &str, ratio: f64) {
     SPLIT_RATIO.with(|m| {
         m.borrow_mut().insert(key.to_string(), ratio);
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn split_is_dragging(key: &str) -> bool {
+pub fn split_is_dragging(key: &str) -> bool {
     SPLIT_DRAGGING.with(|s| s.borrow().contains(key))
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn split_set_dragging(key: &str, dragging: bool) {
+pub fn split_set_dragging(key: &str, dragging: bool) {
     SPLIT_DRAGGING.with(|s| {
         let mut s = s.borrow_mut();
         if dragging {
@@ -254,20 +179,17 @@ pub(crate) fn split_set_dragging(key: &str, dragging: bool) {
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn split_record_bounds(key: String, bounds: Bounds<Pixels>) {
+pub fn split_record_bounds(key: String, bounds: Bounds<Pixels>) {
     SPLIT_BOUNDS.with(|m| {
         m.borrow_mut().insert(key, bounds);
     });
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn split_bounds(key: &str) -> Option<Bounds<Pixels>> {
+pub fn split_bounds(key: &str) -> Option<Bounds<Pixels>> {
     SPLIT_BOUNDS.with(|m| m.borrow().get(key).copied())
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn reorder_active_drag(list_key: &str) -> Option<(usize, usize)> {
+pub fn reorder_active_drag(list_key: &str) -> Option<(usize, usize)> {
     REORDER_DRAG.with(|drag| {
         drag.borrow()
             .as_ref()
@@ -276,16 +198,14 @@ pub(crate) fn reorder_active_drag(list_key: &str) -> Option<(usize, usize)> {
     })
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn reorder_start_drag(list_key: String, idx: usize) {
+pub fn reorder_start_drag(list_key: String, idx: usize) {
     REORDER_DRAG.with(|drag| {
         *drag.borrow_mut() = Some((list_key, idx, idx));
     });
     crate::host::redraw();
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn reorder_update_over(list_key: &str, idx: usize) {
+pub fn reorder_update_over(list_key: &str, idx: usize) {
     let changed = REORDER_DRAG.with(|drag| {
         let mut drag = drag.borrow_mut();
         if let Some((key, _, over)) = drag.as_mut()
@@ -302,8 +222,7 @@ pub(crate) fn reorder_update_over(list_key: &str, idx: usize) {
     }
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn reorder_finish_drag(list_key: &str) -> Option<(usize, usize)> {
+pub fn reorder_finish_drag(list_key: &str) -> Option<(usize, usize)> {
     REORDER_DRAG.with(|drag| {
         let mut drag = drag.borrow_mut();
         if drag.as_ref().is_some_and(|(key, _, _)| key == list_key) {
@@ -314,8 +233,7 @@ pub(crate) fn reorder_finish_drag(list_key: &str) -> Option<(usize, usize)> {
     })
 }
 
-#[cfg(feature = "md3e")]
-pub(crate) fn reorder_cancel_drag(list_key: &str) {
+pub fn reorder_cancel_drag(list_key: &str) {
     let cleared = REORDER_DRAG.with(|drag| {
         let mut drag = drag.borrow_mut();
         if drag.as_ref().is_some_and(|(key, _, _)| key == list_key) {
@@ -339,7 +257,7 @@ pub struct TooltipProps {
     pub detail_delay: Option<f64>,
 }
 
-fn format_shortcut_keys(spec: &str) -> String {
+pub fn format_shortcut_keys(spec: &str) -> String {
     let mut parts: Vec<&str> = spec
         .split('+')
         .map(str::trim)
@@ -419,9 +337,10 @@ impl Render for TooltipBubble {
 /// `Tooltip`: attaches a hover tooltip (with optional formatted shortcut keys,
 /// `above` / `below` placement, and progressive `detail`) to its single child.
 pub fn tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::tooltip_md3e(c, key, props, child);
+    crate::kit::active().tooltip(c, key, props, child)
+}
 
+pub(crate) fn default_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
     let formatted_keys = props
         .keys
         .as_deref()
@@ -589,9 +508,15 @@ pub struct BannerProps {
 
 /// `Banner`: inline semantic status banner with optional title, actions and dismiss.
 pub fn banner(c: &Ctx, props: BannerProps, dismiss: Option<Act>, actions: Vec<El>) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::banner_md3e(c, props, dismiss, actions);
+    crate::kit::active().banner(c, props, dismiss, actions)
+}
 
+pub(crate) fn default_banner(
+    c: &Ctx,
+    props: BannerProps,
+    dismiss: Option<Act>,
+    actions: Vec<El>,
+) -> El {
     let has_actions = !actions.is_empty();
     let dismissible = dismiss.is_some();
     let ir = ir_banner(BannerSpec {
@@ -664,9 +589,20 @@ pub fn disclosure(
     then: Option<Act>,
     children: impl FnOnce() -> Vec<El>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::disclosure_md3e(c, id, label, icon, model, then, children);
+    let mut children = Some(children);
+    let mut once = || children.take().expect("disclosure children called once")();
+    crate::kit::active().disclosure(c, id, label, icon, model, then, &mut once)
+}
 
+pub(crate) fn default_disclosure(
+    c: &Ctx,
+    id: &'static str,
+    label: String,
+    icon: Option<&'static str>,
+    model: Option<Model>,
+    then: Option<Act>,
+    children: &mut dyn FnMut() -> Vec<El>,
+) -> El {
     let key = c.key(id);
     let expanded = match &model {
         Some(m) => crate::value::truthy(&m.value(c)),
@@ -764,9 +700,15 @@ pub struct NumberInputProps {
 
 /// `NumberInput`: numeric field with `-` / `+` stepper buttons.
 pub fn number_input(c: &Ctx, id: &'static str, props: NumberInputProps, model: Model) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::number_input_md3e(c, id, props, model);
+    crate::kit::active().number_input(c, id, props, model)
+}
 
+pub(crate) fn default_number_input(
+    c: &Ctx,
+    id: &'static str,
+    props: NumberInputProps,
+    model: Model,
+) -> El {
     let enabled = props.enabled && c.enabled();
     let prec = props.precision.min(6);
     let factor = 10_f64.powi(prec as i32);
@@ -904,9 +846,16 @@ pub fn alert(
     actions: Vec<AlertActionSpec>,
     dismiss: Option<Act>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::alert_md3e(c, title, message, actions, dismiss);
+    crate::kit::active().alert(c, title, message, actions, dismiss)
+}
 
+pub(crate) fn default_alert(
+    c: &Ctx,
+    title: String,
+    message: Option<String>,
+    actions: Vec<AlertActionSpec>,
+    dismiss: Option<Act>,
+) -> El {
     let window_width = c.win().width.get();
     let window_height = c.win().height.get();
     let top = c.win().title_bar.get();
@@ -966,7 +915,7 @@ pub fn alert(
     .into_any_element()
 }
 
-fn date_ymd(value: &Value) -> (i64, i64, i64) {
+pub fn date_ymd(value: &Value) -> (i64, i64, i64) {
     if let Value::Record(fields) = value
         && fields.len() >= 3
         && let (Value::Int(y), Value::Int(m), Value::Int(d)) = (&fields[0], &fields[1], &fields[2])
@@ -979,15 +928,15 @@ fn date_ymd(value: &Value) -> (i64, i64, i64) {
     (2026, 1, 1)
 }
 
-fn date_value((y, m, d): (i64, i64, i64)) -> Value {
+pub fn date_value((y, m, d): (i64, i64, i64)) -> Value {
     Value::Record(vec![Value::Int(y), Value::Int(m), Value::Int(d)])
 }
 
-fn format_iso_date((y, m, d): (i64, i64, i64)) -> String {
+pub fn format_iso_date((y, m, d): (i64, i64, i64)) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn days_in_month(y: i64, m: i64) -> i64 {
+pub fn days_in_month(y: i64, m: i64) -> i64 {
     match m {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -999,7 +948,7 @@ fn days_in_month(y: i64, m: i64) -> i64 {
     }
 }
 
-fn shift_date((mut y, mut m, mut d): (i64, i64, i64), delta: i64) -> (i64, i64, i64) {
+pub fn shift_date((mut y, mut m, mut d): (i64, i64, i64), delta: i64) -> (i64, i64, i64) {
     d += delta;
     while d > days_in_month(y, m) {
         d -= days_in_month(y, m);
@@ -1020,7 +969,7 @@ fn shift_date((mut y, mut m, mut d): (i64, i64, i64), delta: i64) -> (i64, i64, 
     (y, m, d)
 }
 
-fn parse_iso_date(raw: &str) -> Option<(i64, i64, i64)> {
+pub fn parse_iso_date(raw: &str) -> Option<(i64, i64, i64)> {
     let mut parts = raw.trim().split('-');
     let y: i64 = parts.next()?.parse().ok()?;
     let m: i64 = parts.next()?.parse().ok()?;
@@ -1045,9 +994,15 @@ pub struct DatePickerProps {
 
 /// `DatePicker`: calendar date stepper and ISO date editor.
 pub fn date_picker(c: &Ctx, id: &'static str, props: DatePickerProps, model: Model) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::date_picker_md3e(c, id, props, model);
+    crate::kit::active().date_picker(c, id, props, model)
+}
 
+pub(crate) fn default_date_picker(
+    c: &Ctx,
+    id: &'static str,
+    props: DatePickerProps,
+    model: Model,
+) -> El {
     let enabled = props.enabled && c.enabled();
     let min_ymd = props.min.as_ref().map(date_ymd);
     let max_ymd = props.max.as_ref().map(date_ymd);
@@ -1152,7 +1107,7 @@ pub fn date_picker(c: &Ctx, id: &'static str, props: DatePickerProps, model: Mod
         .into_any_element()
 }
 
-fn clamp_time_minutes(raw: f64, lo: f64, hi: f64, step: f64) -> f64 {
+pub fn clamp_time_minutes(raw: f64, lo: f64, hi: f64, step: f64) -> f64 {
     if !raw.is_finite() {
         return lo;
     }
@@ -1162,7 +1117,7 @@ fn clamp_time_minutes(raw: f64, lo: f64, hi: f64, step: f64) -> f64 {
     snapped.round().clamp(lo, hi)
 }
 
-fn format_time_minutes(mins: f64) -> String {
+pub fn format_time_minutes(mins: f64) -> String {
     let total = if mins.is_finite() {
         mins.round().clamp(0.0, 1439.0) as i32
     } else {
@@ -1171,7 +1126,7 @@ fn format_time_minutes(mins: f64) -> String {
     format!("{:02}:{:02}", total / 60, total % 60)
 }
 
-fn parse_time_minutes(raw: &str) -> Option<f64> {
+pub fn parse_time_minutes(raw: &str) -> Option<f64> {
     let trimmed = raw.trim();
     if let Some((h, m)) = trimmed.split_once(':') {
         let hh: i32 = h.trim().parse().ok()?;
@@ -1194,9 +1149,15 @@ pub struct TimePickerProps {
 
 /// `TimePicker`: time-of-day stepper storing minutes since midnight (0..=1439).
 pub fn time_picker(c: &Ctx, id: &'static str, props: TimePickerProps, model: Model) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::time_picker_md3e(c, id, props, model);
+    crate::kit::active().time_picker(c, id, props, model)
+}
 
+pub(crate) fn default_time_picker(
+    c: &Ctx,
+    id: &'static str,
+    props: TimePickerProps,
+    model: Model,
+) -> El {
     let enabled = props.enabled && c.enabled();
     let lo = props.min.clamp(0.0, 1439.0);
     let hi = props.max.clamp(lo, 1439.0);
@@ -1310,12 +1271,16 @@ pub fn empty_state(
     icon: Option<&'static str>,
     actions: Vec<El>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    {
-        let _ = c;
-        return crate::md3e::extra::empty_state_md3e(title, message, icon, actions);
-    }
+    crate::kit::active().empty_state(c, title, message, icon, actions)
+}
 
+pub(crate) fn default_empty_state(
+    c: &Ctx,
+    title: String,
+    message: Option<String>,
+    icon: Option<&'static str>,
+    actions: Vec<El>,
+) -> El {
     let ir = ir_empty_state(EmptyStateSpec {
         title,
         message,
@@ -1327,9 +1292,15 @@ pub fn empty_state(
 
 /// `Badge`: compact semantic status capsule.
 pub fn badge(c: &Ctx, content: String, tone: &'static str, icon: Option<&'static str>) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::badge_md3e(c, content, tone, icon);
+    crate::kit::active().badge(c, content, tone, icon)
+}
 
+pub(crate) fn default_badge(
+    c: &Ctx,
+    content: String,
+    tone: &'static str,
+    icon: Option<&'static str>,
+) -> El {
     let ir = ir_badge(BadgeSpec {
         content,
         tone: BadgeTone::parse(tone),
@@ -1348,9 +1319,10 @@ pub struct AvatarProps {
 
 /// `Avatar`: circular or rounded avatar with optional image and initials fallback.
 pub fn avatar(c: &Ctx, props: AvatarProps) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::avatar_md3e(c, props);
+    crate::kit::active().avatar(c, props)
+}
 
+pub(crate) fn default_avatar(c: &Ctx, props: AvatarProps) -> El {
     let side = props.size.max(8.0);
     let radius = if props.rounded {
         (side * 0.22).max(4.0)
@@ -1432,9 +1404,17 @@ pub fn tree_view(
     row: &dyn Fn(&Ctx, Value) -> El,
     action: Option<Act>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::tree_view_md3e(c, id, props, items, row, action);
+    crate::kit::active().tree_view(c, id, props, items, row, action)
+}
 
+pub(crate) fn default_tree_view(
+    c: &Ctx,
+    id: &'static str,
+    props: TreeViewProps,
+    items: Vec<Value>,
+    row: &dyn Fn(&Ctx, Value) -> El,
+    action: Option<Act>,
+) -> El {
     let store_key = c.key(id);
     let key_of = |item: &Value| crate::value::at(item.clone(), &[props.key_field]);
     let parent_of =
@@ -1718,9 +1698,16 @@ pub struct SplitPaneProps {
 
 /// `SplitPane`: resizable two-pane split container with draggable divider.
 pub fn split_pane(c: &Ctx, key: &'static str, props: SplitPaneProps, first: El, second: El) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::split_pane_md3e(c, key, props, first, second);
+    crate::kit::active().split_pane(c, key, props, first, second)
+}
 
+pub(crate) fn default_split_pane(
+    c: &Ctx,
+    key: &'static str,
+    props: SplitPaneProps,
+    first: El,
+    second: El,
+) -> El {
     let store_key = c.key(props.id.unwrap_or(key));
     let clamp_ratio = |raw: f64, total: f64| -> f64 {
         let mut r = if raw.is_finite() { raw } else { 0.5 };
@@ -1953,9 +1940,17 @@ pub fn reorderable(
     row: &dyn Fn(&Ctx, Value) -> Vec<El>,
     on_move: Option<Act>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::reorderable_md3e(c, id, props, items, row, on_move);
+    crate::kit::active().reorderable(c, id, props, items, row, on_move)
+}
 
+pub(crate) fn default_reorderable(
+    c: &Ctx,
+    id: &'static str,
+    props: ReorderableProps,
+    items: Vec<Value>,
+    row: &dyn Fn(&Ctx, Value) -> Vec<El>,
+    on_move: Option<Act>,
+) -> El {
     let list_key = c.key(id);
     let count = items.len();
     let commit_move: Rc<dyn Fn(usize, usize)> = {
@@ -2170,9 +2165,15 @@ pub fn bottom_sheet(
     children: Vec<El>,
     dismiss: Option<Act>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::bottom_sheet_md3e(c, props, children, dismiss);
+    crate::kit::active().bottom_sheet(c, props, children, dismiss)
+}
 
+pub(crate) fn default_bottom_sheet(
+    c: &Ctx,
+    props: BottomSheetProps,
+    children: Vec<El>,
+    dismiss: Option<Act>,
+) -> El {
     let window_width = c.win().width.get();
     let window_height = c.win().height.get();
     let top = c.win().title_bar.get();
@@ -2227,9 +2228,16 @@ pub fn refreshable(
     child: El,
     on_refresh: Option<Act>,
 ) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::extra::refreshable_md3e(c, id, refreshing, child, on_refresh);
+    crate::kit::active().refreshable(c, id, refreshing, child, on_refresh)
+}
 
+pub(crate) fn default_refreshable(
+    c: &Ctx,
+    id: &'static str,
+    refreshing: bool,
+    child: El,
+    on_refresh: Option<Act>,
+) -> El {
     let cli_activate = on_refresh.map(|act| {
         let c = c.clone();
         Rc::new(move |_: &mut App| act(&c)) as Press

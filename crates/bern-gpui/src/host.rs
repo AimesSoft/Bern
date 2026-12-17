@@ -144,6 +144,12 @@ pub(crate) fn host() -> Rc<Host> {
     HOST.with(|host| Rc::clone(host.get().expect("the Bern host is running")))
 }
 
+/// Text style weight/size overrides declared by the active application, or
+/// empty when no host is running (for example in unit tests).
+pub fn text_weights() -> &'static [(&'static str, u16, Option<f32>)] {
+    HOST.with(|host| host.get().map_or(&[][..], |host| host.def.text_weights))
+}
+
 /// The engine state field `field` as the frontend last received it.
 pub fn state(field: usize) -> Value {
     HOST.with(|host| {
@@ -620,7 +626,7 @@ pub(crate) fn begin_openers(window_id: &str) {
     OPENERS.with(|openers| openers.borrow_mut().retain(|(w, _, _)| w != window_id));
 }
 
-pub(crate) fn register_opener(window_id: &str, kinds: &'static str, deliver: Rc<dyn Fn(String)>) {
+pub fn register_opener(window_id: &str, kinds: &'static str, deliver: Rc<dyn Fn(String)>) {
     OPENERS.with(|openers| {
         openers
             .borrow_mut()
@@ -705,17 +711,13 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
     let _ = EVENTS.set(Mutex::new(sender));
     let start = RefCell::new(Some(start));
     let app = gpui::Application::with_platform(platform());
-    #[cfg(not(feature = "md3e"))]
-    let app = app.with_assets(crate::icons::Assets(def.icons));
-    #[cfg(feature = "md3e")]
-    let app = app.with_assets(crate::md3e::CompositeAssets::new(def.icons));
+    let app = app.with_assets(crate::kit::BoxedAssetSource(
+        crate::kit::active().asset_source(def.icons),
+    ));
     let app = app.with_http_client(std::sync::Arc::new(crate::pictures::Patient));
     app.on_open_urls(|urls| send(Event::OpenUrls(urls)));
     app.run(move |cx: &mut App| {
-        #[cfg(not(feature = "md3e"))]
-        gpui_base::init(cx);
-        #[cfg(feature = "md3e")]
-        crate::md3e::init(def.brand_seed, cx);
+        crate::kit::active().init_app(def.brand_seed, cx);
         install_menus(def, cx);
         crate::native::show_icon(def.app_icon);
         // Buttons' shortcuts, wherever the keyboard is.

@@ -2,7 +2,9 @@
 //! configuration.
 
 use bern_ir::{LayoutConfig, ResourceDef, SourceLocation, Srgb, SvgPicture, ThemeMode};
-use bern_target_api::{Diagnostic, IOS_FRONTENDS, TargetConfig, WINDOWS_FRONTENDS};
+use bern_target_api::{
+    Diagnostic, IOS_FRONTENDS, KitConfig, KitSource, TargetConfig, WINDOWS_FRONTENDS,
+};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +23,8 @@ struct RawConfig {
     ui: RawUi,
     #[serde(default)]
     targets: BTreeMap<String, RawTarget>,
+    #[serde(default)]
+    kits: BTreeMap<String, RawKit>,
     #[serde(default)]
     libraries: Vec<RawLibraryRef>,
     #[serde(default)]
@@ -322,9 +326,33 @@ struct RawUi {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawKit {
+    /// Cargo package name; defaults to the `[kits.<name>]` key when omitted.
+    package: Option<String>,
+    /// Rust path to the type implementing `bern_gpui::kit::GpuiKit`.
+    entry: String,
+    /// Registry version requirement (`version = "0.1"`).
+    version: Option<String>,
+    /// Path to a local crate directory relative to `Bern.toml`.
+    path: Option<String>,
+    /// Git repository URL (`git = "https://..."`).
+    git: Option<String>,
+    branch: Option<String>,
+    tag: Option<String>,
+    rev: Option<String>,
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(rename = "default-features", alias = "default_features")]
+    default_features: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawTarget {
     platform: String,
     ui: Option<String>,
+    /// Optional GPUI UI kit name: built-in (`"default"`, `"md3e"`) or declared under `[kits.<name>]`.
+    kit: Option<String>,
     web_mode: Option<String>,
     web_extension: Option<bern_target_api::WebExtension>,
     application_transport: Option<String>,
@@ -431,6 +459,8 @@ pub struct Config {
     pub ui_sources: Vec<SourceFile>,
     pub root: String,
     pub targets: Vec<TargetConfig>,
+    /// GPUI UI kits declared under `[kits.<name>]`.
+    pub kits: BTreeMap<String, KitConfig>,
     /// Manifests of component libraries the UI uses.
     pub libraries: Vec<PathBuf>,
     /// The application's modules, in the order `Bern.toml` lists them.
@@ -1779,6 +1809,7 @@ pub struct BuildSettings {
     agents: BTreeMap<String, bern_protocol::agent::AgentConfig>,
     progressive_tooltips: BTreeSet<String>,
     prefer_gl_renderer: BTreeSet<String>,
+    kits: BTreeMap<String, KitConfig>,
 }
 
 impl BuildSettings {
@@ -1790,7 +1821,167 @@ impl BuildSettings {
         let mut request = context.with_agent(self.agents.get(name));
         request.progressive_tooltips = self.progressive_tooltips.contains(name);
         request.prefer_gl_renderer = self.prefer_gl_renderer.contains(name);
+        request.kit = self.kits.get(name);
         request
+    }
+}
+
+fn valid_rust_type_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let trimmed = trimmed.strip_prefix("::").unwrap_or(trimmed);
+    let segments: Vec<&str> = trimmed.split("::").collect();
+    !segments.is_empty()
+        && segments.iter().all(|seg| {
+            let mut chars = seg.chars();
+            let Some(first) = chars.next() else {
+                return false;
+            };
+            (first.is_ascii_alphabetic() || first == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+fn parse_kits(
+    dir: &Path,
+    raw_kits: BTreeMap<String, RawKit>,
+    errors: &mut Vec<Diagnostic>,
+) -> BTreeMap<String, KitConfig> {
+    let mut kits = BTreeMap::new();
+    for (name, raw) in raw_kits {
+        if matches!(name.as_str(), "default" | "md3e") {
+            errors.push(Diagnostic::error(format!(
+                "kit `{name}`: name is reserved for a built-in GPUI kit"
+            )));
+            continue;
+        }
+        let package = raw
+            .package
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&name)
+            .to_string();
+        let entry = raw.entry.trim().to_string();
+        if !valid_rust_type_path(&entry) {
+            errors.push(Diagnostic::error(format!(
+                "kit `{name}`: `entry` must be a valid Rust type path such as `my_kit::MyKit`"
+            )));
+            continue;
+        }
+
+        let source_count = usize::from(raw.version.is_some())
+            + usize::from(raw.path.is_some())
+            + usize::from(raw.git.is_some());
+        if source_count != 1 {
+            errors.push(Diagnostic::error(format!(
+                "kit `{name}`: specify exactly one of `version`, `path`, or `git`"
+            )));
+            continue;
+        }
+        if raw.git.is_none() && (raw.branch.is_some() || raw.tag.is_some() || raw.rev.is_some()) {
+            errors.push(Diagnostic::error(format!(
+                "kit `{name}`: `branch`, `tag`, and `rev` require `git`"
+            )));
+            continue;
+        }
+
+        let source = if let Some(version) = raw.version {
+            let version = version.trim().to_string();
+            if version.is_empty() {
+                errors.push(Diagnostic::error(format!(
+                    "kit `{name}`: `version` cannot be empty"
+                )));
+                continue;
+            }
+            KitSource::Registry { version }
+        } else if let Some(rel_path) = raw.path {
+            let resolved = canonical(dir.join(rel_path.trim()));
+            if !resolved.join("Cargo.toml").is_file() {
+                errors.push(Diagnostic::error(format!(
+                    "kit `{name}`: `{}` does not contain a `Cargo.toml`",
+                    resolved.display()
+                )));
+                continue;
+            }
+            KitSource::Path { path: resolved }
+        } else {
+            let git = raw.git.unwrap_or_default().trim().to_string();
+            if git.is_empty() {
+                errors.push(Diagnostic::error(format!(
+                    "kit `{name}`: `git` cannot be empty"
+                )));
+                continue;
+            }
+            KitSource::Git {
+                git,
+                branch: raw
+                    .branch
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                tag: raw
+                    .tag
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                rev: raw
+                    .rev
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            }
+        };
+
+        kits.insert(
+            name.clone(),
+            KitConfig {
+                name,
+                package,
+                entry,
+                features: raw.features,
+                default_features: raw.default_features,
+                source,
+            },
+        );
+    }
+    kits
+}
+
+fn resolve_target_kit(
+    target_name: &str,
+    platform: &str,
+    ui: Option<&str>,
+    kit_name: Option<&str>,
+    kits: &BTreeMap<String, KitConfig>,
+    errors: &mut Vec<Diagnostic>,
+) -> Option<KitConfig> {
+    let raw_kit = kit_name?;
+    let kit_name = raw_kit.trim();
+    if ui == Some("gpui-md3e") {
+        errors.push(Diagnostic::error(format!(
+            "target `{target_name}`: `kit` cannot be combined with `ui = \"gpui-md3e\"`; use `ui = \"gpui\"` with `kit = \"{kit_name}\"`"
+        )));
+        return None;
+    }
+    if ui != Some("gpui") || !matches!(platform, "macos" | "windows" | "linux") {
+        errors.push(Diagnostic::error(format!(
+            "target `{target_name}`: `kit` requires a desktop GPUI target (`ui = \"gpui\"` on macOS, Windows, or Linux)"
+        )));
+        return None;
+    }
+    match kit_name {
+        "default" => Some(KitConfig::builtin_default()),
+        "md3e" => Some(KitConfig::builtin_md3e()),
+        other => {
+            if let Some(kit) = kits.get(other) {
+                Some(kit.clone())
+            } else {
+                errors.push(Diagnostic::error(format!(
+                    "target `{target_name}`: unknown kit `{other}`; declare `[kits.{other}]` or use built-in `\"default\"` / `\"md3e\"`"
+                )));
+                None
+            }
+        }
     }
 }
 
@@ -1820,6 +2011,7 @@ pub fn load_build(
     let layouts = layout_config(raw.layouts.as_ref(), &mut errors);
     let brand_seed = brand_seed(&raw.theme, &mut errors);
     let sources = app_sources(&dir, &raw.protocol, &raw.ui, &raw.engine, &mut errors);
+    let kits = parse_kits(&dir, raw.kits, &mut errors);
     let mut settings = BuildSettings::default();
     let targets: Vec<TargetConfig> = raw
         .targets
@@ -1830,6 +2022,16 @@ pub fn load_build(
             }
             if target.prefer_gl_renderer {
                 settings.prefer_gl_renderer.insert(name.clone());
+            }
+            if let Some(kit) = resolve_target_kit(
+                &name,
+                &target.platform,
+                target.ui.as_deref(),
+                target.kit.as_deref(),
+                &kits,
+                &mut errors,
+            ) {
+                settings.kits.insert(name.clone(), kit);
             }
             let agent = target.agent;
             let mut t = target_config(name, target, &mut errors);
@@ -1982,6 +2184,7 @@ pub fn load_build(
         ui_sources: sources.ui_sources,
         root: raw.ui.root,
         targets,
+        kits,
         libraries,
         modules,
         build_modules,
@@ -2917,5 +3120,169 @@ mod tests {
             "{}",
             errors[0].message
         );
+    }
+
+    #[test]
+    fn kits_manifest_parsing_and_target_resolution_validate_constraints() {
+        let temp_root =
+            std::env::temp_dir().join(format!("bern-kits-config-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_root);
+        let kit_dir = temp_root.join("my-kit");
+        std::fs::create_dir_all(&kit_dir).unwrap();
+        std::fs::write(
+            kit_dir.join("Cargo.toml"),
+            "[package]\nname = \"my-kit\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+
+        let mut raw_kits = BTreeMap::new();
+        raw_kits.insert(
+            "atelier".into(),
+            RawKit {
+                package: Some("my-kit".into()),
+                entry: "my_kit::AtelierKit".into(),
+                version: None,
+                path: Some("my-kit".into()),
+                git: None,
+                branch: None,
+                tag: None,
+                rev: None,
+                features: vec!["dense".into()],
+                default_features: Some(false),
+            },
+        );
+        raw_kits.insert(
+            "default".into(),
+            RawKit {
+                package: None,
+                entry: "bad::DefaultKit".into(),
+                version: Some("0.1.0".into()),
+                path: None,
+                git: None,
+                branch: None,
+                tag: None,
+                rev: None,
+                features: Vec::new(),
+                default_features: None,
+            },
+        );
+        raw_kits.insert(
+            "bad_entry".into(),
+            RawKit {
+                package: None,
+                entry: "not a path!".into(),
+                version: Some("0.1.0".into()),
+                path: None,
+                git: None,
+                branch: None,
+                tag: None,
+                rev: None,
+                features: Vec::new(),
+                default_features: None,
+            },
+        );
+        raw_kits.insert(
+            "ambiguous".into(),
+            RawKit {
+                package: None,
+                entry: "ok::Kit".into(),
+                version: Some("0.1.0".into()),
+                path: Some("my-kit".into()),
+                git: None,
+                branch: None,
+                tag: None,
+                rev: None,
+                features: Vec::new(),
+                default_features: None,
+            },
+        );
+
+        let mut errors = Vec::new();
+        let parsed = parse_kits(&temp_root, raw_kits, &mut errors);
+        let _ = std::fs::remove_dir_all(&temp_root);
+        assert!(parsed.contains_key("atelier"));
+        assert!(!parsed.contains_key("default"));
+        assert!(!parsed.contains_key("bad_entry"));
+        assert!(!parsed.contains_key("ambiguous"));
+        assert_eq!(
+            errors.len(),
+            3,
+            "expected 3 kit validation errors: {errors:?}"
+        );
+
+        // Valid desktop GPUI target with third-party kit and built-ins.
+        errors.clear();
+        let resolved = resolve_target_kit(
+            "macos-atelier",
+            "macos",
+            Some("gpui"),
+            Some("atelier"),
+            &parsed,
+            &mut errors,
+        )
+        .expect("resolved third-party kit");
+        assert_eq!(resolved.package, "my-kit");
+        assert_eq!(resolved.entry, "my_kit::AtelierKit");
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let builtin = resolve_target_kit(
+            "linux-md3e",
+            "linux",
+            Some("gpui"),
+            Some("md3e"),
+            &parsed,
+            &mut errors,
+        )
+        .expect("resolved builtin md3e");
+        assert!(builtin.is_builtin_md3e());
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // Invalid: combining `ui = "gpui-md3e"` with `kit`.
+        errors.clear();
+        assert!(
+            resolve_target_kit(
+                "conflict",
+                "macos",
+                Some("gpui-md3e"),
+                Some("atelier"),
+                &parsed,
+                &mut errors,
+            )
+            .is_none()
+        );
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("cannot be combined"));
+
+        // Invalid: non-GPUI or non-desktop target with `kit`.
+        errors.clear();
+        assert!(
+            resolve_target_kit(
+                "android",
+                "android",
+                Some("compose"),
+                Some("atelier"),
+                &parsed,
+                &mut errors,
+            )
+            .is_none()
+        );
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("desktop GPUI target"));
+
+        // Invalid: unknown kit name.
+        errors.clear();
+        assert!(
+            resolve_target_kit(
+                "missing",
+                "windows",
+                Some("gpui"),
+                Some("nonexistent"),
+                &parsed,
+                &mut errors,
+            )
+            .is_none()
+        );
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("unknown kit `nonexistent`"));
     }
 }

@@ -47,14 +47,14 @@ pub enum Model {
 }
 
 impl Model {
-    pub(crate) fn value(&self, c: &Ctx) -> Value {
+    pub fn value(&self, c: &Ctx) -> Value {
         match self {
             Model::Field(field, _) => c.read(*field),
             Model::Controlled(value, _) => value.clone(),
         }
     }
 
-    pub(crate) fn set(&self, c: &Ctx, value: Value) {
+    pub fn set(&self, c: &Ctx, value: Value) {
         match self {
             Model::Field(field, then) => {
                 if c.write(*field, value)
@@ -69,35 +69,35 @@ impl Model {
 }
 
 /// A window instance as content sees it: its drafts and its size.
-pub(crate) struct Win {
+pub struct Win {
     pub(crate) kind: usize,
     pub(crate) generation: u64,
     /// `main#1`.
-    pub(crate) id: Rc<str>,
+    pub id: Rc<str>,
     /// Multi-instance key, or empty for single-instance windows.
-    pub(crate) key: Rc<str>,
+    pub key: Rc<str>,
     /// Draft values by session index; none for sessions the window does
     /// not host.
     drafts: RefCell<Vec<Option<Vec<Value>>>>,
     /// The content's size in points, as the window last drew.
-    pub(crate) width: Cell<f32>,
-    pub(crate) height: Cell<f32>,
+    pub width: Cell<f32>,
+    pub height: Cell<f32>,
     /// Content runs under a transparent title bar this tall, as the window
     /// last drew.
-    pub(crate) title_bar: Cell<f32>,
+    pub title_bar: Cell<f32>,
     /// The frame's shadow around the content (Linux): where the content
     /// starts in the window.
-    pub(crate) inset: Cell<f32>,
+    pub inset: Cell<f32>,
     /// The room the title bar's own buttons take at the leading and the
     /// trailing end, which a toolbar under the title bar leaves free.
-    pub(crate) caption: Cell<(f32, f32)>,
+    pub caption: Cell<(f32, f32)>,
     /// A toolbar stands in the title bar's row: as the window last drew,
     /// which sizes the title bar, and in the frame being built.
     pub(crate) bar_toolbar: Cell<bool>,
-    pub(crate) bar_toolbar_built: Cell<bool>,
+    pub bar_toolbar_built: Cell<bool>,
     /// A desktop horizontal menu bar occupies the unified title bar's row,
     /// so window content starts strictly below it instead of extending under it.
-    pub(crate) inline_menu: Cell<bool>,
+    pub inline_menu: Cell<bool>,
     /// macOS's window buttons where AppKit put them, before they were
     /// moved, and where they were put last.
     #[cfg(target_os = "macos")]
@@ -114,7 +114,7 @@ pub(crate) struct Win {
     /// `idle_enabled` is false: the window does not go idle.
     pub(crate) paused: Cell<bool>,
     /// `immersive` holds.
-    pub(crate) immersive: Cell<bool>,
+    pub immersive: Cell<bool>,
     /// `hide_on_deactivate` holds.
     pub(crate) hide_on_deactivate: Cell<bool>,
     /// Last `hide_on_deactivate` value applied to the native window.
@@ -134,7 +134,7 @@ pub(crate) struct Win {
 }
 
 impl Win {
-    pub(crate) fn new(
+    pub fn new(
         kind: usize,
         generation: u64,
         id: Rc<str>,
@@ -193,7 +193,7 @@ impl Win {
 
     /// Whether the window has gone without input for its `idle_after` (or the
     /// hovered `idle_area`'s timeout while the pointer is inside the window).
-    pub(crate) fn idle(&self) -> bool {
+    pub fn idle(&self) -> bool {
         if self.paused.get() {
             return false;
         }
@@ -397,7 +397,7 @@ impl Ctx {
         Self::root(theme, seeds, win, scope, None)
     }
 
-    pub(crate) fn root(
+    pub fn root(
         theme: Rc<Theme>,
         seeds: Seeds,
         win: Rc<Win>,
@@ -459,7 +459,7 @@ impl Ctx {
 
     /// `element`, the outermost box of a container, at the opacity its
     /// motion has it.
-    pub(crate) fn faded<E: gpui::Styled>(&self, element: E) -> E {
+    pub fn faded<E: gpui::Styled>(&self, element: E) -> E {
         // What a blurred container draws stays within its box.
         let element = if self.0.blur_own {
             element.overflow_hidden()
@@ -601,7 +601,7 @@ impl Ctx {
     }
 
     /// Whether this content reaches under the title bar.
-    pub(crate) fn is_under_bars(&self) -> bool {
+    pub fn is_under_bars(&self) -> bool {
         self.0.under_bars
     }
 
@@ -631,7 +631,7 @@ impl Ctx {
     }
 
     /// The context inside something whose foreground is `color`.
-    pub(crate) fn with_foreground(&self, color: gpui::Rgba) -> Self {
+    pub fn with_foreground(&self, color: gpui::Rgba) -> Self {
         self.with(|inner| inner.foreground = Some(color))
     }
 
@@ -650,7 +650,7 @@ impl Ctx {
     }
 
     /// The color of text and icons that name none.
-    pub(crate) fn foreground(&self) -> gpui::Rgba {
+    pub fn foreground(&self) -> gpui::Rgba {
         self.0
             .foreground
             .unwrap_or_else(|| self.color("text.primary"))
@@ -661,7 +661,7 @@ impl Ctx {
         self.with(|inner| inner.enabled = inner.enabled && enabled)
     }
 
-    pub(crate) fn enabled(&self) -> bool {
+    pub fn enabled(&self) -> bool {
         self.0.enabled
     }
 
@@ -670,7 +670,7 @@ impl Ctx {
         self.with(|inner| inner.form = form)
     }
 
-    pub(crate) fn form(&self) -> crate::form::FormProps {
+    pub fn form(&self) -> crate::form::FormProps {
         self.0.form
     }
 
@@ -679,7 +679,7 @@ impl Ctx {
         self.with(|inner| inner.section_row = inside)
     }
 
-    pub(crate) fn in_section_row(&self) -> bool {
+    pub fn in_section_row(&self) -> bool {
         self.0.section_row
     }
 
@@ -691,7 +691,7 @@ impl Ctx {
         })
     }
 
-    pub(crate) fn nav(&self) -> Option<Field> {
+    pub fn nav(&self) -> Option<Field> {
         self.0.nav
     }
 
@@ -700,7 +700,7 @@ impl Ctx {
         self.with(|inner| inner.sidebar = Some(selection))
     }
 
-    pub(crate) fn sidebar(&self) -> Option<Field> {
+    pub fn sidebar(&self) -> Option<Field> {
         self.0.sidebar
     }
 
@@ -708,7 +708,7 @@ impl Ctx {
         self.with(|inner| inner.toolbar = inside)
     }
 
-    pub(crate) fn toolbar(&self) -> bool {
+    pub fn toolbar(&self) -> bool {
         self.0.toolbar
     }
 
@@ -718,7 +718,7 @@ impl Ctx {
         self.with(|inner| inner.reveal = true)
     }
 
-    pub(crate) fn reveals(&self) -> bool {
+    pub fn reveals(&self) -> bool {
         self.0.reveal
     }
 
@@ -749,7 +749,7 @@ impl Ctx {
     /// path, so any corner flush against an enclosing rounded surface must
     /// stay at least as rounded as that enclosing corner to avoid bleeding
     /// past its border.
-    pub(crate) fn effective_corners(&self, own: Option<f32>) -> Corners {
+    pub fn effective_corners(&self, own: Option<f32>) -> Corners {
         match own {
             Some(radius) => self.0.round.map(|outer| outer.max(radius)),
             None => self.0.round,
@@ -785,7 +785,7 @@ impl Ctx {
             inner.inner = if covered {
                 [0.0; 4]
             } else {
-                [crate::overlay::MODAL_INNER_CORNER; 4]
+                [crate::overlay::modal_inner_corner(); 4]
             };
         })
     }
@@ -794,17 +794,17 @@ impl Ctx {
     /// which lies on the panel's inner corners.
     pub fn in_popover(&self) -> Self {
         self.with(|inner| {
-            inner.inner = [crate::overlay::POPUP_INNER_CORNER; 4];
+            inner.inner = [crate::overlay::popup_inner_corner(); 4];
         })
     }
 
     /// Whether the content is in a `Modal`.
-    pub(crate) fn in_modal_content(&self) -> bool {
+    pub fn in_modal_content(&self) -> bool {
         self.0.modal
     }
 
     /// The corners of the element's box that lie on rounded corners.
-    pub(crate) fn round(&self) -> Corners {
+    pub fn round(&self) -> Corners {
         self.0.round
     }
 
@@ -828,7 +828,7 @@ impl Ctx {
         })
     }
 
-    pub(crate) fn is_in_row(&self) -> bool {
+    pub fn is_in_row(&self) -> bool {
         self.0.in_row
     }
 
@@ -845,25 +845,25 @@ impl Ctx {
     }
 
     /// How blurred what is built here is, in points.
-    pub(crate) fn blur(&self) -> f32 {
+    pub fn blur(&self) -> f32 {
         self.0.blur
     }
 
-    pub(crate) fn grow(&self) -> Grow {
+    pub fn grow(&self) -> Grow {
         self.0.grow
     }
 
-    pub(crate) fn theme(&self) -> &Rc<Theme> {
+    pub fn theme(&self) -> &Rc<Theme> {
         &self.0.theme
     }
 
-    pub(crate) fn win(&self) -> &Rc<Win> {
+    pub fn win(&self) -> &Rc<Win> {
         &self.0.win
     }
 
     /// The control target of `id` here: `component.id`, with the row keys
     /// inside lists.
-    pub(crate) fn target(&self, id: &str) -> String {
+    pub fn target(&self, id: &str) -> String {
         let mut target = format!("{}.{id}", self.0.scope);
         for key in &self.0.keys {
             target.push_str(&format!("[{key}]"));
@@ -879,19 +879,19 @@ impl Ctx {
     }
 
     /// An element id unique in the window for the control `id`.
-    pub(crate) fn element_id(&self, id: &str) -> gpui::ElementId {
+    pub fn element_id(&self, id: &str) -> gpui::ElementId {
         gpui::ElementId::Name(self.key(id).into())
     }
 
-    pub(crate) fn read(&self, field: Field) -> Value {
+    pub fn read(&self, field: Field) -> Value {
         self.0.win.read(field)
     }
 
-    pub(crate) fn write(&self, field: Field, value: Value) -> bool {
+    pub fn write(&self, field: Field, value: Value) -> bool {
         self.0.win.write(field, value)
     }
 
-    pub(crate) fn color(&self, role: &str) -> Rgba {
+    pub fn color(&self, role: &str) -> Rgba {
         if let Some(tint) = self.0.tint {
             match role {
                 "accent" | "accent.text" | "focus.indicator" | "selection.background" => {
@@ -936,18 +936,18 @@ impl Ctx {
     /// The color of a recipe slot, such as the `background` of
     /// `button.prominent` at `hover`; the `rest` state's when the state
     /// does not name the slot.
-    pub(crate) fn slot(&self, recipe: &str, state: &str, slot: &str) -> Rgba {
+    pub fn slot(&self, recipe: &str, state: &str, slot: &str) -> Rgba {
         self.color(Theme::slot_role(recipe, state, slot))
     }
 
     /// List a control for external entries, while they look.
-    pub(crate) fn list(&self, control: Control) {
+    pub fn list(&self, control: Control) {
         if let Some(controls) = &self.0.controls {
             controls.borrow_mut().push(control);
         }
     }
 
-    pub(crate) fn listing(&self) -> bool {
+    pub fn listing(&self) -> bool {
         self.0.controls.is_some()
     }
 }
@@ -1039,20 +1039,32 @@ mod tests {
     #[test]
     fn effective_corners_clamps_smaller_child_radius_to_enclosing_modal_and_popover() {
         let win = Win::new(0, 1, Rc::from("main#1"), Vec::new(), (1200.0, 800.0), None);
-        let root = Ctx::root(crate::theme::of(false, None), (None, None), win, "main", None);
+        let root = Ctx::root(
+            crate::theme::of(false, None),
+            (None, None),
+            win,
+            "main",
+            None,
+        );
 
         // Flush child inside a Modal inherits MODAL_INNER_CORNER even if its
         // own style asks for a smaller corner (e.g. corner: 4).
         let modal_child = root.in_modal(false).corners(0b1111);
-        let expected_modal = crate::overlay::MODAL_INNER_CORNER;
+        let expected_modal = crate::overlay::modal_inner_corner();
         assert_eq!(modal_child.round(), [expected_modal; 4]);
-        assert_eq!(modal_child.effective_corners(Some(4.0)), [expected_modal; 4]);
+        assert_eq!(
+            modal_child.effective_corners(Some(4.0)),
+            [expected_modal; 4]
+        );
         // A child larger than the modal's inner radius keeps its own larger radius.
         assert_eq!(modal_child.effective_corners(Some(40.0)), [40.0; 4]);
 
         // Unpadded grandchild inside a Stack(corner: 4) keeps the modal's corner.
         let grandchild = modal_child.rounding(Some(4.0), 0).corners(0b0011);
-        assert_eq!(grandchild.round(), [expected_modal, expected_modal, 0.0, 0.0]);
+        assert_eq!(
+            grandchild.round(),
+            [expected_modal, expected_modal, 0.0, 0.0]
+        );
         assert_eq!(
             grandchild.effective_corners(Some(4.0)),
             [expected_modal, expected_modal, 4.0, 4.0]
@@ -1065,20 +1077,10 @@ mod tests {
 
         // Popover panel child inherits POPUP_INNER_CORNER on flush edges only.
         let popover_top = root.in_popover().corners(0b0011);
-        let expected_popup = crate::overlay::POPUP_INNER_CORNER;
+        let expected_popup = crate::overlay::popup_inner_corner();
         assert_eq!(
             popover_top.effective_corners(Some(2.0)),
             [expected_popup, expected_popup, 2.0, 2.0]
         );
-    }
-
-    #[cfg(feature = "md3e")]
-    #[test]
-    fn md3e_overlay_corner_constants_match_material_tokens() {
-        use gpui_kit_material::tokens::shape::{RADIUS_EXTRA_LARGE, RADIUS_LARGE};
-        assert_eq!(gpui::px(crate::overlay::MODAL_CORNER), RADIUS_EXTRA_LARGE);
-        assert_eq!(gpui::px(crate::overlay::POPUP_CORNER), RADIUS_LARGE);
-        assert_eq!(crate::overlay::MODAL_INNER_CORNER, 27.0);
-        assert_eq!(crate::overlay::POPUP_INNER_CORNER, 15.0);
     }
 }

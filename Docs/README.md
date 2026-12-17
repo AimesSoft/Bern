@@ -52,6 +52,8 @@ Operational manuals covering prerequisites, `Bern.toml` configuration, building/
 
 - [Ejecting to standalone native projects](Topics/Eject.md) — `bern eject` emits standalone `.xcodeproj`, Gradle, Visual Studio `.sln`/`.vcxproj`, Qt 6 CMake, Cargo, and zero-bundler ES module projects (`--engine source` or `--engine prebuilt`).
 - [Native views](Topics/Native-Views.md) — Co-located per-platform native views (`NativeView`) with typed props, `tr!` checks, CLI entries, and `Fallback`.
+- [GPUI UI kits](Topics/GPUI-Kits.md) — Pluggable third-party Rust GPUI visual kits (`[kits.<name>]`, 15-domain `GpuiKit` contract, explicit delegation, and `bern-gpui-md3e`).
+- [Backend & GPUI kit audit](Topics/Backend-Audit.md) — Full-surface L0–L3 conformance scanner (`bern audit` and `bern_audit::assert_kit_conformance`).
 - [JavaScript and `bern.cli`](Topics/JavaScript.md) — Opt-in in-process JavaScript (`bern::script`), `bern.cli(...)`, and host-side `CliPolicy` rules.
 - [Animated SVG](Topics/Animated-SVG.md) — Build-time `BSVG` bytecode compilation and pure-Rust animation playback across all targets.
 - [Module builds](Topics/Module-Builds.md) — Splitting features into independent modules (`bern new --module`, `--exclude-module`).

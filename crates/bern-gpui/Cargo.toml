@@ -20,33 +20,6 @@ futures = "0.3"
 # Behavior of text fields from GPUI Kit's unstyled layer, made for the same
 # `gpui-pre` release; Bern draws their look.
 gpui-base = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
-# Optional Material 3 Expressive stack, enabled only by the `md3e` feature
-# (`ui = "gpui-md3e"`). Default `ui = "gpui"` never activates these crates.
-# `gpui-kit` is intentionally not listed directly here: `gpui-pre-macros`
-# inspects direct dependencies via `proc-macro-crate` ignoring `optional`,
-# rewriting `gpui::` macro paths to `gpui_kit::` and breaking non-`md3e`
-# builds. `gpui-component` and `gpui-kit-material` expose the full Kit &
-# Material API while keeping non-`md3e` builds completely untouched.
-gpui-component = { version = "=0.13.0", optional = true, default-features = false, features = ["gpui-pre"] }
-gpui-kit-material = { version = "=0.6.0", optional = true, default-features = false, features = [
-    "buttons",
-    "progress",
-    "loading",
-    "feedback",
-    "selection",
-    "inputs",
-    "menus",
-    "pickers",
-    "dialogs",
-    "containment",
-    "navigation",
-    "adaptive",
-    "window-chrome",
-    "shapes",
-    "dynamic-color",
-    "embedded-symbols",
-    "serde",
-] }
 # Zed's GPUI as longbridge publishes it each week, pinned: an upgrade is a
 # change of its own and reruns this target's checks.
 gpui = { package = "gpui-pre", version = "=0.3.16" }
@@ -75,7 +48,6 @@ test-support = ["gpui/test-support"]
 macos = ["dep:gpui_macos"]
 linux = ["dep:gpui_linux"]
 windows = ["dep:gpui_windows"]
-md3e = ["dep:gpui-component", "dep:gpui-kit-material"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Shaders compile when the application starts, so building needs no Metal

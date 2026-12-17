@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "md3e", allow(unreachable_code))]
 //! Non-interactive theme-aware skeleton placeholders and anti-flicker host.
 
 use crate::El;
@@ -36,7 +35,7 @@ fn pulse_epoch() -> Instant {
     *START.get_or_init(Instant::now)
 }
 
-pub(crate) fn paint_skeleton_quad(
+pub fn paint_skeleton_quad(
     fg: Rgba,
     base_opacity: f32,
     pulse: bool,
@@ -72,9 +71,10 @@ pub(crate) fn paint_skeleton_quad(
 /// Non-interactive theme-aware skeleton placeholder shape, aligned with
 /// `bern-surface::controls::skeleton`.
 pub fn skeleton(c: &Ctx, props: SkeletonProps) -> El {
-    #[cfg(feature = "md3e")]
-    return crate::md3e::misc::skeleton_md3e(c, props);
+    crate::kit::active().skeleton(c, props)
+}
 
+pub(crate) fn default_skeleton(c: &Ctx, props: SkeletonProps) -> El {
     let surface_shape = match props.shape {
         SkeletonShape::Rect => bern_surface::controls::SkeletonShape::Rect,
         SkeletonShape::Capsule => bern_surface::controls::SkeletonShape::Capsule,

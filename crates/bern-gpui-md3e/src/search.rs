@@ -4,13 +4,14 @@
 //! `InputState`, `session` control registration, toolbar safe areas (`caption_room`),
 //! and window drag regions (`chrome::drag`).
 
-use crate::controls::{self, InputKind, InputProps};
-use crate::ctx::{Act, Ctx, Field};
-use crate::protocol::Value;
-use crate::search::{self, SearchItemProps, SearchProps};
-use crate::session::{Actions, Control};
-use crate::units::px;
-use crate::{El, icons};
+use bern_gpui::El;
+use bern_gpui::host_kit::controls::{self, InputKind, InputProps};
+use bern_gpui::host_kit::icons;
+use bern_gpui::host_kit::px;
+use bern_gpui::host_kit::search::{self, SearchItemProps, SearchProps};
+use bern_gpui::host_kit::{Act, Ctx, Field};
+use bern_gpui::host_kit::{Actions, Control};
+use bern_gpui::protocol::Value;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnchoredPositionMode, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -30,13 +31,13 @@ pub(crate) fn search_md3e(
     field: Field,
     props: SearchProps,
     submit: Option<Act>,
-    results: Option<crate::ctx::Content<'_>>,
+    results: Option<bern_gpui::host_kit::Content<'_>>,
 ) -> El {
     if props.palette {
         return palette_md3e(c, id, field, props, submit, results);
     }
     let key = c.key(id);
-    let value = crate::value::as_text(&c.read(field));
+    let value = bern_gpui::value::as_text(&c.read(field));
     let input = controls::text_input(
         c,
         id,
@@ -54,7 +55,7 @@ pub(crate) fn search_md3e(
     );
     if let Some(shortcut) = props.shortcut.as_deref() {
         let key = key.clone();
-        let focus: crate::ctx::Press = Rc::new(move |_| controls::request_focus(&key));
+        let focus: bern_gpui::host_kit::Press = Rc::new(move |_| controls::request_focus(&key));
         controls::register_shortcut(c, Some(shortcut), &focus);
     }
     let width = props.width.or(c.toolbar().then_some(240.0));
@@ -117,11 +118,11 @@ fn palette_md3e(
     field: Field,
     props: SearchProps,
     submit: Option<Act>,
-    results: Option<crate::ctx::Content<'_>>,
+    results: Option<bern_gpui::host_kit::Content<'_>>,
 ) -> El {
     let key = format!("{}/{}", c.win().id, c.key(id));
     let field_key = c.key(&format!("{id}.palette"));
-    let open: crate::ctx::Press = {
+    let open: bern_gpui::host_kit::Press = {
         let c = c.clone();
         let key = key.clone();
         let field_key = field_key.clone();
@@ -132,7 +133,7 @@ fn palette_md3e(
         })
     };
     let is_open = search::open_key().as_deref() == Some(&key);
-    let value = crate::value::as_text(&c.read(field));
+    let value = bern_gpui::value::as_text(&c.read(field));
     c.list(Control {
         target: c.target(id),
         window: c.win().id.clone(),
@@ -290,7 +291,7 @@ fn palette_md3e(
     let width = props.width.unwrap_or(640.0).min(window_width - 32.0);
     let height = props.height.unwrap_or(480.0).min(window_height - 48.0);
     let closing = search::palette_closing();
-    let grown = crate::motion::spring_from(
+    let grown = bern_gpui::host_kit::motion::spring_from(
         c,
         &format!("{key}#grown"),
         Some(0.0),
@@ -300,7 +301,7 @@ fn palette_md3e(
     );
     if closing && grown <= 0.001 {
         search::clear_palette();
-        crate::host::redraw();
+        bern_gpui::host_kit::host::redraw();
     }
 
     let close_btn = div()
@@ -425,7 +426,7 @@ pub(crate) fn search_item_md3e(
     content: Option<Vec<El>>,
 ) -> El {
     let run = controls::press(c, props.pick, action);
-    let choose: crate::ctx::Press = Rc::new(move |cx| {
+    let choose: bern_gpui::host_kit::Press = Rc::new(move |cx| {
         search::close();
         run(cx);
     });
@@ -562,7 +563,7 @@ pub(crate) fn toolbar_md3e(c: &Ctx, leading: Vec<El>, trailing: Vec<El>) -> El {
         if caption > 0.0 {
             room.w(px(caption - gap))
         } else {
-            crate::chrome::drag(room.w(px(12.0 - gap)))
+            bern_gpui::host_kit::chrome::drag(room.w(px(12.0 - gap)))
         }
     };
     div()
@@ -572,11 +573,11 @@ pub(crate) fn toolbar_md3e(c: &Ctx, leading: Vec<El>, trailing: Vec<El>) -> El {
         .items_center()
         .gap(px(gap))
         .w_full()
-        .h(px(crate::chrome::TOOLBAR_ROW))
+        .h(px(bern_gpui::host_kit::chrome::TOOLBAR_ROW))
         .text_color(on_surface)
         .child(end_room(start))
         .children(leading)
-        .child(crate::chrome::drag(div().flex_1().h_full()))
+        .child(bern_gpui::host_kit::chrome::drag(div().flex_1().h_full()))
         .children(trailing)
         .child(end_room(end))
         .into_any_element()

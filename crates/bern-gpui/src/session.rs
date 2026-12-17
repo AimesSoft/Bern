@@ -18,26 +18,26 @@ use gpui::App;
 use std::rc::Rc;
 
 /// Choose an option by its key; false when none has it.
-pub(crate) type Select = Rc<dyn Fn(&str) -> bool>;
+pub type Select = Rc<dyn Fn(&str) -> bool>;
 
 /// What a control does when an external entry asks.
 #[derive(Clone, Default)]
-pub(crate) struct Actions {
-    pub(crate) activate: Option<crate::ctx::Press>,
-    pub(crate) edit: Option<Rc<dyn Fn(String)>>,
-    pub(crate) submit: Option<Rc<dyn Fn()>>,
-    pub(crate) set_number: Option<Rc<dyn Fn(f64)>>,
-    pub(crate) set_bool: Option<Rc<dyn Fn(bool)>>,
+pub struct Actions {
+    pub activate: Option<crate::ctx::Press>,
+    pub edit: Option<Rc<dyn Fn(String)>>,
+    pub submit: Option<Rc<dyn Fn()>>,
+    pub set_number: Option<Rc<dyn Fn(f64)>>,
+    pub set_bool: Option<Rc<dyn Fn(bool)>>,
     /// Choose an option by its label or the name of its value.
-    pub(crate) select: Option<Select>,
+    pub select: Option<Select>,
     /// Pop one level of navigation; false when already at root.
-    pub(crate) back: Option<Rc<dyn Fn() -> bool>>,
+    pub back: Option<Rc<dyn Fn() -> bool>>,
     /// Give keyboard focus to this control.
-    pub(crate) focus: Option<crate::ctx::Press>,
+    pub focus: Option<crate::ctx::Press>,
     /// Deliver a validated `file://` or `http(s)://` URL to a file picker or drop area.
-    pub(crate) set_file: Option<Rc<dyn Fn(String)>>,
+    pub set_file: Option<Rc<dyn Fn(String)>>,
     /// Accepted file kinds for `set_file` (default `"any"`).
-    pub(crate) file_kinds: Option<&'static str>,
+    pub file_kinds: Option<&'static str>,
 }
 
 /// Public entry point for generated `NativeView` wrappers to register a
@@ -84,16 +84,16 @@ pub fn register_native(
 }
 
 /// A control as external entries see it.
-pub(crate) struct Control {
+pub struct Control {
     /// `component.id`, with row keys inside lists.
-    pub(crate) target: String,
+    pub target: String,
     /// The window instance, `main#1`.
-    pub(crate) window: Rc<str>,
-    pub(crate) role: &'static str,
-    pub(crate) label: String,
-    pub(crate) value: Option<String>,
-    pub(crate) enabled: bool,
-    pub(crate) actions: Actions,
+    pub window: Rc<str>,
+    pub role: &'static str,
+    pub label: String,
+    pub value: Option<String>,
+    pub enabled: bool,
+    pub actions: Actions,
 }
 
 fn send(request: u64, bytes: &[u8]) {

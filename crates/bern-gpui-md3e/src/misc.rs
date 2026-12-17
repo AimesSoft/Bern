@@ -1,10 +1,8 @@
 //! Material 3 Expressive styling for skeleton placeholders, window close confirmation
 //! dialog, async query status cards, and the built-in media control bar.
 
-use crate::ctx::Ctx;
-use crate::skeleton::{SkeletonProps, SkeletonShape};
-use crate::units::px;
-use crate::{El, icons, text};
+use bern_gpui::host_kit::{Ctx, icons, px};
+use bern_gpui::{El, SkeletonProps, SkeletonShape, text};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
@@ -26,13 +24,13 @@ pub(crate) fn skeleton_md3e(c: &Ctx, props: SkeletonProps) -> El {
     } else {
         0.9
     };
-    let reduced = crate::motion::reduced(c);
+    let reduced = bern_gpui::host_kit::motion::reduced(c);
     let corner = if props.corner > 0.0 {
         props.corner
     } else {
         f32::from(shape::RADIUS_SMALL)
     };
-    let paint = crate::skeleton::paint_skeleton_quad(
+    let paint = bern_gpui::host_kit::skeleton::paint_skeleton_quad(
         fg,
         base_opacity,
         props.pulse,
@@ -77,7 +75,7 @@ pub(crate) fn skeleton_md3e(c: &Ctx, props: SkeletonProps) -> El {
     frame.child(paint).into_any_element()
 }
 
-pub(crate) type CloseDecisionFn = Rc<dyn Fn(u32, &mut Window, &mut App)>;
+pub(crate) type CloseDecisionFn = bern_gpui::kit::CloseDecisionFn;
 
 /// Material 3 Expressive window close-confirmation dialog (28dp rounded `SURFACE_CONTAINER_HIGH`
 /// with `MaterialButton` actions).
@@ -215,7 +213,12 @@ pub(crate) fn query_loading_md3e(c: &Ctx, id: &str, label: String) -> El {
 }
 
 /// Material 3 Expressive error/retry card for `Query` (`ERROR_CONTAINER` + `MaterialButton`).
-pub(crate) fn query_failed_md3e(c: &Ctx, id: &str, label: String, retry: crate::ctx::Press) -> El {
+pub(crate) fn query_failed_md3e(
+    c: &Ctx,
+    id: &str,
+    label: String,
+    retry: bern_gpui::host_kit::Press,
+) -> El {
     let container = mat_color(ColorRole::ERROR_CONTAINER);
     let on_container = mat_color(ColorRole::ON_ERROR_CONTAINER);
     let retry_btn = div()
@@ -280,14 +283,14 @@ pub(crate) fn query_empty_md3e(icon: &'static str, label: String) -> El {
 /// click-to-seek coordinate mapping verbatim while presenting an M3E floating dark pill bar
 /// with expressive primary track fill and circular state-layer buttons.
 pub(crate) fn media_control_bar_md3e(c: &Ctx, id: &'static str, player: &str) -> El {
-    use crate::media::{MediaOp, format_media_time_pub, media, player_field};
-    use crate::protocol::Value;
+    use bern_gpui::host_kit::media::{MediaOp, format_media_time, media, player_field};
+    use bern_gpui::protocol::Value;
 
-    let playing = crate::value::truthy(&player_field(player, "playing"));
-    let muted = crate::value::truthy(&player_field(player, "muted"));
-    let seekable = crate::value::truthy(&player_field(player, "seekable"));
-    let position = crate::value::as_f64(&player_field(player, "position"));
-    let duration = crate::value::as_f64(&player_field(player, "duration"));
+    let playing = bern_gpui::value::truthy(&player_field(player, "playing"));
+    let muted = bern_gpui::value::truthy(&player_field(player, "muted"));
+    let seekable = bern_gpui::value::truthy(&player_field(player, "seekable"));
+    let position = bern_gpui::value::as_f64(&player_field(player, "position"));
+    let duration = bern_gpui::value::as_f64(&player_field(player, "duration"));
     let progress = if duration > 0.0 {
         (position / duration).clamp(0.0, 1.0)
     } else {
@@ -296,7 +299,7 @@ pub(crate) fn media_control_bar_md3e(c: &Ctx, id: &'static str, player: &str) ->
     let hidden = playing && c.win().idle();
 
     let player_toggle = player.to_string();
-    let toggle_play: crate::ctx::Press = {
+    let toggle_play: bern_gpui::host_kit::Press = {
         let c = c.clone();
         Rc::new(move |_| {
             let op = if playing {
@@ -308,7 +311,7 @@ pub(crate) fn media_control_bar_md3e(c: &Ctx, id: &'static str, player: &str) ->
         })
     };
     let player_mute = player.to_string();
-    let toggle_mute: crate::ctx::Press = {
+    let toggle_mute: bern_gpui::host_kit::Press = {
         let c = c.clone();
         Rc::new(move |_| {
             media(
@@ -328,40 +331,40 @@ pub(crate) fn media_control_bar_md3e(c: &Ctx, id: &'static str, player: &str) ->
         })
     };
 
-    c.list(crate::session::Control {
+    c.list(bern_gpui::host_kit::Control {
         target: c.target(&format!("{id}.play_pause")),
         window: c.win().id.clone(),
         role: "button",
         label: if playing { "Pause" } else { "Play" }.to_string(),
         value: Some(if playing { "playing" } else { "paused" }.to_string()),
         enabled: c.enabled(),
-        actions: crate::session::Actions {
+        actions: bern_gpui::host_kit::Actions {
             activate: Some(Rc::clone(&toggle_play)),
-            ..crate::session::Actions::default()
+            ..bern_gpui::host_kit::Actions::default()
         },
     });
-    c.list(crate::session::Control {
+    c.list(bern_gpui::host_kit::Control {
         target: c.target(&format!("{id}.seek")),
         window: c.win().id.clone(),
         role: "slider",
         label: "Seek".to_string(),
         value: Some(format!("{}", (position * 1000.0).round() as i64)),
         enabled: c.enabled() && seekable,
-        actions: crate::session::Actions {
+        actions: bern_gpui::host_kit::Actions {
             set_number: Some(Rc::clone(&do_seek)),
-            ..crate::session::Actions::default()
+            ..bern_gpui::host_kit::Actions::default()
         },
     });
-    c.list(crate::session::Control {
+    c.list(bern_gpui::host_kit::Control {
         target: c.target(&format!("{id}.mute")),
         window: c.win().id.clone(),
         role: "button",
         label: if muted { "Unmute" } else { "Mute" }.to_string(),
         value: Some(muted.to_string()),
         enabled: c.enabled(),
-        actions: crate::session::Actions {
+        actions: bern_gpui::host_kit::Actions {
             activate: Some(Rc::clone(&toggle_mute)),
-            ..crate::session::Actions::default()
+            ..bern_gpui::host_kit::Actions::default()
         },
     });
 
@@ -400,7 +403,7 @@ pub(crate) fn media_control_bar_md3e(c: &Ctx, id: &'static str, player: &str) ->
         .child(
             gpui::canvas(
                 move |bounds, _, _| {
-                    crate::media::record_seek_bounds_pub(seek_key_probe.clone(), bounds);
+                    bern_gpui::host_kit::media::record_seek_bounds(seek_key_probe.clone(), bounds);
                 },
                 |_, _, _, _| {},
             )
@@ -427,7 +430,7 @@ pub(crate) fn media_control_bar_md3e(c: &Ctx, id: &'static str, player: &str) ->
             if !seekable || duration_ms <= 0.0 {
                 return;
             }
-            if let Some(bounds) = crate::media::seek_bounds_pub(&seek_key_down) {
+            if let Some(bounds) = bern_gpui::host_kit::media::seek_bounds(&seek_key_down) {
                 let w = f32::from(bounds.size.width).max(1.0);
                 let frac = ((f32::from(event.position.x) - f32::from(bounds.origin.x)) / w)
                     .clamp(0.0, 1.0);
@@ -489,7 +492,7 @@ pub(crate) fn media_control_bar_md3e(c: &Ctx, id: &'static str, player: &str) ->
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(muted_fg)
-                .child(format_media_time_pub(position)),
+                .child(format_media_time(position)),
         )
         .child(seek_track)
         .child(
@@ -498,7 +501,7 @@ pub(crate) fn media_control_bar_md3e(c: &Ctx, id: &'static str, player: &str) ->
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(muted_fg)
-                .child(format_media_time_pub(duration)),
+                .child(format_media_time(duration)),
         )
         .child(mute_btn)
         .into_any_element()

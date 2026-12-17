@@ -287,6 +287,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "bern-audit"
+version = "0.6.2"
+dependencies = [
+ "base64",
+ "bern-adapter-json",
+ "bern-image",
+ "bern-ir",
+ "bern-protocol",
+ "bern-target-api",
+ "bern-transport-ipc",
+ "png 0.18.1",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "bern-backend-compose"
 version = "0.6.2"
 dependencies = [
@@ -379,6 +399,7 @@ dependencies = [
 name = "bern-cli"
 version = "0.6.2"
 dependencies = [
+ "bern-audit",
  "bern-backend-compose",
  "bern-backend-gpui",
  "bern-backend-gtk",

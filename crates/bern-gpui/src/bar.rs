@@ -321,70 +321,41 @@ thread_local! {
 }
 
 #[cfg(not(target_os = "macos"))]
-#[derive(Clone, Copy)]
-struct BarPalette {
-    bar_bg: gpui::Rgba,
-    fg: gpui::Rgba,
-    fg_muted: gpui::Rgba,
-    fg_disabled: gpui::Rgba,
-    bar_border: gpui::Rgba,
-    menu_bg: gpui::Rgba,
-    menu_border: gpui::Rgba,
-    divider: gpui::Rgba,
-    bar_hover: gpui::Rgba,
-    bar_active: gpui::Rgba,
-    item_hover: gpui::Rgba,
-    check: gpui::Rgba,
+fn bar_palette(c: &Ctx) -> crate::kit::MenuBarPalette {
+    let theme = c.theme();
+    crate::kit::active().menu_bar_palette(theme.dark, theme.seed)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn bar_palette(c: &Ctx) -> BarPalette {
-    #[cfg(feature = "md3e")]
-    {
-        use gpui_kit_material::color::ColorRole;
-        use gpui_kit_material::theme as mat_theme;
-        let _ = c;
-        let bar_bg = mat_theme::color(ColorRole::SURFACE_CONTAINER);
-        let fg = mat_theme::color(ColorRole::ON_SURFACE);
-        let fg_muted = mat_theme::color(ColorRole::ON_SURFACE_VARIANT);
-        let mut fg_disabled = fg;
-        fg_disabled.a = 0.38;
-        let outline = mat_theme::color(ColorRole::OUTLINE_VARIANT);
-        let mut divider = outline;
-        divider.a = 0.55;
-        let menu_bg = mat_theme::color(ColorRole::SURFACE_CONTAINER_HIGH);
-        BarPalette {
-            bar_bg,
-            fg,
-            fg_muted,
-            fg_disabled,
-            bar_border: outline,
-            menu_bg,
-            menu_border: outline,
-            divider,
-            bar_hover: mat_theme::blend(bar_bg, fg, 0.08),
-            bar_active: mat_theme::blend(bar_bg, fg, 0.12),
-            item_hover: mat_theme::blend(menu_bg, fg, 0.08),
-            check: mat_theme::color(ColorRole::PRIMARY),
-        }
-    }
-    #[cfg(not(feature = "md3e"))]
-    {
-        BarPalette {
-            bar_bg: c.color("surface.panel"),
-            fg: c.color("text.primary"),
-            fg_muted: c.color("text.secondary"),
-            fg_disabled: c.color("disabled.foreground"),
-            bar_border: c.color("separator"),
-            menu_bg: c.color("popup.surface"),
-            menu_border: c.color("popup.border"),
-            divider: c.color("separator"),
-            bar_hover: c.color("hover.overlay"),
-            bar_active: c.color("pressed.overlay"),
-            item_hover: c.color("hover.overlay"),
-            check: c.color("accent"),
-        }
-    }
+pub(crate) fn default_menu_bar_panel(
+    palette: &crate::kit::MenuBarPalette,
+    list: crate::El,
+) -> crate::El {
+    use crate::units::px;
+    use gpui::{InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div, point};
+
+    div()
+        .occlude()
+        .flex()
+        .flex_col()
+        .min_w(px(208.0))
+        .max_w(px(340.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(palette.menu_border)
+        .bg(palette.menu_bg)
+        .text_color(palette.fg)
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::rgba(0x0000_0048).into(),
+            offset: point(px(0.0), px(6.0)),
+            blur_radius: px(18.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(list)
+        .into_any_element()
 }
 
 /// Close any expanded dropdown in the desktop menu bar; returns whether one was open.
@@ -458,7 +429,7 @@ fn render_menu_panel(
     path: &[usize],
     anchor: Option<Bounds<Pixels>>,
     is_submenu: bool,
-    palette: BarPalette,
+    palette: crate::kit::MenuBarPalette,
     open_submenus: &[usize],
     max_height: f32,
 ) -> gpui::AnyElement {
@@ -701,39 +672,7 @@ fn render_menu_panel(
         None => anchored().anchor(Anchor::TopLeft),
     };
 
-    #[cfg(feature = "md3e")]
-    let (panel_radius, panel_shadow) = (
-        px(10.0),
-        gpui_kit_material::tokens::elevation::level3(),
-    );
-    #[cfg(not(feature = "md3e"))]
-    let (panel_radius, panel_shadow) = (
-        px(8.0),
-        vec![gpui::BoxShadow {
-            color: gpui::rgba(0x0000_0048).into(),
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(18.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }],
-    );
-
-    let panel_shell = div()
-        .occlude()
-        .flex()
-        .flex_col()
-        .min_w(px(208.0))
-        .max_w(px(340.0))
-        .rounded(panel_radius)
-        .border_1()
-        .border_color(palette.menu_border)
-        .bg(palette.menu_bg)
-        .text_color(palette.fg)
-        .shadow(panel_shadow)
-        .overflow_hidden()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(list);
+    let panel_shell = crate::kit::active().render_menu_bar_panel(&palette, list.into_any_element());
 
     let priority = 11 + depth;
     let panel = deferred(
@@ -785,10 +724,7 @@ pub(crate) fn has_visible_menus() -> bool {
 /// window caption buttons, with the remaining free space acting as the window
 /// drag region.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn bar_strip(
-    c: &Ctx,
-    inline_in_titlebar: Option<(f32, f32, f32)>,
-) -> Option<crate::El> {
+pub(crate) fn bar_strip(c: &Ctx, inline_in_titlebar: Option<(f32, f32, f32)>) -> Option<crate::El> {
     let visible: Vec<(String, Vec<BarEntry>)> = MENUS.with(|menus| {
         menus
             .borrow()
@@ -959,9 +895,7 @@ pub(crate) fn bar_strip(
     }
 
     if is_inline {
-        track = track.child(crate::chrome::drag(
-            div().flex_1().min_w(px(0.0)).h_full(),
-        ));
+        track = track.child(crate::chrome::drag(div().flex_1().min_w(px(0.0)).h_full()));
     }
 
     if is_inline && lead_room > 0.0 {

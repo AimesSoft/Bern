@@ -220,7 +220,10 @@ fn gpui_md3e_generated_crates_optimize_releases() {
                     .as_array()
                     .unwrap();
                 assert!(features.iter().any(|f| f.as_str() == Some(base)), "{raw}");
-                assert!(features.iter().any(|f| f.as_str() == Some("md3e")), "{raw}");
+                assert!(
+                    manifest["dependencies"].get("bern-gpui-md3e").is_some(),
+                    "{raw}"
+                );
             }
             if is_windows {
                 assert_eq!(release["strip"].as_str(), Some("none"), "{name}");

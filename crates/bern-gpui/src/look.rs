@@ -94,7 +94,7 @@ pub enum Shape {
 
 /// Height, horizontal padding and text size of a button, lowered from
 /// `bern-surface::controls::button_metrics` so Web and GPUI share one table.
-pub(crate) fn metrics(size: Option<ControlSize>, shape: Shape) -> (f32, f32, f32) {
+pub fn metrics(size: Option<ControlSize>, shape: Shape) -> (f32, f32, f32) {
     let surface_size = size.map(|s| match s {
         ControlSize::Small => bern_surface::controls::ButtonSize::Small,
         ControlSize::Regular => bern_surface::controls::ButtonSize::Regular,
@@ -132,7 +132,7 @@ impl Colors {
         }
     }
 
-    pub(crate) fn with(self, c: &Ctx, look: Option<&Look>) -> Colors {
+    pub fn with(self, c: &Ctx, look: Option<&Look>) -> Colors {
         let Some(look) = look else {
             return self;
         };
@@ -175,7 +175,7 @@ fn cast(colors: &Colors) -> Option<(f32, f32, f32)> {
 }
 
 /// Paint `colors` on an element at rest.
-pub(crate) fn paint<E: Styled>(element: E, colors: Colors) -> E {
+pub fn paint<E: Styled>(element: E, colors: Colors) -> E {
     let element = element
         .bg(colors.background)
         .text_color(colors.foreground)

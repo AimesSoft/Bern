@@ -5,13 +5,14 @@
 //! `OUTLINE_VARIANT` borders, and full multi-select / Shift-range / double-click / Enter /
 //! context-menu / `session` parity.
 
-use crate::ctx::{Act, Ctx};
-use crate::menus::entry_list;
-use crate::protocol::Value;
-use crate::session::{Actions, Control};
-use crate::table::{self, TableColumnDef, TableMenuFn, TableProps, TableRowData};
-use crate::units::px;
-use crate::{El, icons};
+use bern_gpui::El;
+use bern_gpui::entry_list;
+use bern_gpui::host_kit::icons;
+use bern_gpui::host_kit::px;
+use bern_gpui::host_kit::table::{self, TableColumnDef, TableMenuFn, TableProps, TableRowData};
+use bern_gpui::host_kit::{Act, Ctx};
+use bern_gpui::host_kit::{Actions, Control};
+use bern_gpui::protocol::Value;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
@@ -38,11 +39,11 @@ pub(crate) fn table_md3e(
     let selected = table::read_selection(c, props.selection);
     let selected_summary = selected
         .iter()
-        .map(crate::value::key_text)
+        .map(bern_gpui::value::key_text)
         .collect::<Vec<_>>()
         .join(",");
 
-    let select_cli: Option<crate::session::Select> = props.selection.map(|field| {
+    let select_cli: Option<bern_gpui::host_kit::Select> = props.selection.map(|field| {
         let c = c.clone();
         let row_keys: Vec<(String, Value)> = rows
             .iter()
@@ -54,12 +55,12 @@ pub(crate) fn table_md3e(
             };
             c.write(field, Value::List(vec![key_val.clone()]));
             true
-        }) as crate::session::Select
+        }) as bern_gpui::host_kit::Select
     });
-    let activate_cli: Option<crate::ctx::Press> = primary.as_ref().map(|action| {
+    let activate_cli: Option<bern_gpui::host_kit::Press> = primary.as_ref().map(|action| {
         let c = c.clone();
         let action = Rc::clone(action);
-        Rc::new(move |_: &mut gpui::App| action(&c)) as crate::ctx::Press
+        Rc::new(move |_: &mut gpui::App| action(&c)) as bern_gpui::host_kit::Press
     });
 
     c.list(Control {
@@ -147,7 +148,7 @@ pub(crate) fn table_md3e(
     }
 
     let menu_target = format!("{table_key}#table-menu");
-    let menu_open = crate::overlay::is_open(&menu_target);
+    let menu_open = bern_gpui::host_kit::overlay::is_open(&menu_target);
 
     // Body rows.
     let all_keys: Rc<Vec<Value>> = Rc::new(rows.iter().map(|r| r.key_value.clone()).collect());
@@ -254,7 +255,7 @@ pub(crate) fn table_md3e(
                             c_menu.write(field, Value::List(vec![key_value.clone()]));
                         }
                     }
-                    crate::overlay::open_at(&menu_target_open, event.position);
+                    bern_gpui::host_kit::overlay::open_at(&menu_target_open, event.position);
                 });
             }
         }
@@ -263,7 +264,7 @@ pub(crate) fn table_md3e(
 
     let menu_panel = if menu_open && let Some(build_menu) = &menu {
         let entries = build_menu(c);
-        Some(crate::overlay::panel(
+        Some(bern_gpui::host_kit::overlay::panel(
             c,
             &menu_target,
             entry_list(c, &menu_target, entries, false),

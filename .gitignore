@@ -6,6 +6,8 @@
 /crates/bern-gtk/Cargo.lock
 /crates/bern-gpui/target
 /crates/bern-gpui/Cargo.lock
+/crates/bern-gpui-md3e/target
+/crates/bern-gpui-md3e/Cargo.lock
 __pycache__/
 *.py[cod]
 /target-erika

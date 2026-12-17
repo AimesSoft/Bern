@@ -6595,4 +6595,21 @@ mod tests {
         assert!(multi_code.contains(".corners(3)"), "{multi_code}");
         assert!(multi_code.contains(".corners(12)"), "{multi_code}");
     }
+
+    #[test]
+    fn component_names_exist_in_ir_spec_and_are_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for &name in super::COMPONENT_NAMES {
+            assert!(
+                seen.insert(name),
+                "duplicate entry `{name}` in COMPONENT_NAMES"
+            );
+            assert!(
+                bern_ir::spec::COMPONENTS
+                    .iter()
+                    .any(|spec| spec.name == name),
+                "COMPONENT_NAMES entry `{name}` is not present in bern_ir::spec::COMPONENTS"
+            );
+        }
+    }
 }

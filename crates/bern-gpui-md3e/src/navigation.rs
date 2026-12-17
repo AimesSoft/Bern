@@ -8,15 +8,15 @@
 //! `SplitView`, unified title-bar under-bars flow, `style!` overrides, and
 //! `session` registry contracts.
 
-use crate::El;
-use crate::controls::States;
-use crate::ctx::{Ctx, Field, Model};
-use crate::layout::{Style, color};
-use crate::look::{Colors, ControlStyle, Look};
-use crate::md3e::icons as md3_icons;
-use crate::protocol::Value;
-use crate::session::{Actions, Control};
-use crate::units::px;
+use crate::icons as md3_icons;
+use bern_gpui::El;
+use bern_gpui::host_kit::controls::States;
+use bern_gpui::host_kit::layout::{Style, color};
+use bern_gpui::host_kit::look::{Colors, ControlStyle, Look};
+use bern_gpui::host_kit::px;
+use bern_gpui::host_kit::{Actions, Control};
+use bern_gpui::host_kit::{Ctx, Field, Model};
+use bern_gpui::protocol::Value;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -43,7 +43,7 @@ pub(crate) fn navigation(
     let back_fn: Rc<dyn Fn() -> bool> = {
         let c = c.clone();
         Rc::new(move || {
-            let mut routes = crate::value::as_list(c.read(path));
+            let mut routes = bern_gpui::value::as_list(c.read(path));
             if routes.pop().is_some() {
                 c.write(path, Value::List(routes));
                 true
@@ -74,13 +74,13 @@ pub(crate) fn navigation(
     if depth == 0 {
         return c.grow().apply(element.child(body)).into_any_element();
     }
-    let back: crate::ctx::Press = {
+    let back: bern_gpui::host_kit::Press = {
         let back_fn = Rc::clone(&back_fn);
         Rc::new(move |_| {
             back_fn();
         })
     };
-    let done_label = crate::text::tr("bern.window.done");
+    let done_label = bern_gpui::text::tr("bern.window.done");
     c.list(Control {
         target: c.target("back"),
         window: c.win().id.clone(),
@@ -161,10 +161,10 @@ pub(crate) fn nav_link(
             .children(children)
             .into_any_element();
     };
-    let push: crate::ctx::Press = {
+    let push: bern_gpui::host_kit::Press = {
         let c = c.clone();
         Rc::new(move |_| {
-            let mut routes = crate::value::as_list(c.read(path));
+            let mut routes = bern_gpui::value::as_list(c.read(path));
             routes.push(route.clone());
             c.write(path, Value::List(routes));
         })
@@ -303,8 +303,8 @@ pub(crate) fn sidebar_item(
         None => Model::Controlled(Value::Unit, Rc::new(|_, _| {})),
     };
     let selected = model.value(c) == value;
-    let target = format!("item.{}", crate::value::key_text(&value));
-    let choose: crate::ctx::Press = {
+    let target = format!("item.{}", bern_gpui::value::key_text(&value));
+    let choose: bern_gpui::host_kit::Press = {
         let c = c.clone();
         let value = value.clone();
         Rc::new(move |_| model.set(&c, value.clone()))
@@ -456,7 +456,7 @@ pub(crate) fn sidebar_item(
     };
 
     if !c.enabled() {
-        return crate::look::paint(build().id(c.element_id(&target)), rest)
+        return bern_gpui::host_kit::look::paint(build().id(c.element_id(&target)), rest)
             .opacity(0.38)
             .flex_shrink_0()
             .into_any_element();
@@ -466,7 +466,7 @@ pub(crate) fn sidebar_item(
         hover,
         pressed,
     };
-    crate::controls::painted(c, &target, build, states, style, choose)
+    bern_gpui::host_kit::controls::painted(c, &target, build, states, style, choose)
         .cursor_pointer()
         .flex_shrink_0()
         .into_any_element()
@@ -482,12 +482,12 @@ pub(crate) fn detail(
 ) -> El {
     let toggle = collapsed.map(|field| {
         let folded = c.read(field) == Value::Bool(true);
-        let label = crate::text::tr(if folded {
+        let label = bern_gpui::text::tr(if folded {
             "bern.navigation.show_sidebar"
         } else {
             "bern.navigation.hide_sidebar"
         });
-        let flip: crate::ctx::Press = {
+        let flip: bern_gpui::host_kit::Press = {
             let c = c.clone();
             Rc::new(move |_| {
                 let now = c.read(field) == Value::Bool(true);

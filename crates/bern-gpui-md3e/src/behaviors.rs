@@ -3,15 +3,15 @@
 //!
 //! Non-visual behaviors (`timer`, `watch`, `shortcut`, `focus_on_appear`,
 //! `focus_region`, `window_drag_area`, `pinch`, `screen_brightness`) remain
-//! untouched in `crate::behaviors`.
+//! untouched in `bern_gpui::behaviors`.
 
-use crate::El;
-use crate::behaviors::{ColorPickerProps, ShortcutInputProps, SliderProps};
-use crate::ctx::{Ctx, Model};
-use crate::md3e::icons as md3_icons;
-use crate::protocol::Value;
-use crate::session::{Actions, Control};
-use crate::units::px;
+use crate::icons as md3_icons;
+use bern_gpui::El;
+use bern_gpui::host_kit::px;
+use bern_gpui::host_kit::{Actions, Control};
+use bern_gpui::host_kit::{Ctx, Model};
+use bern_gpui::protocol::Value;
+use bern_gpui::{ColorPickerProps, ShortcutInputProps, SliderProps};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, DispatchPhase, ElementId, Entity, FocusHandle, FontWeight,
@@ -525,7 +525,14 @@ impl RenderOnce for Md3SliderElement {
                         && !m.alt
                         && matches!(
                             event.keystroke.key.as_str(),
-                            "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+                            "left"
+                                | "right"
+                                | "up"
+                                | "down"
+                                | "home"
+                                | "end"
+                                | "pageup"
+                                | "pagedown"
                         )
                     {
                         cancel_key.set(false);
@@ -604,7 +611,7 @@ pub(crate) fn slider(
     props: SliderProps,
 ) -> El {
     let enabled = c.enabled();
-    let value = crate::value::as_f64(&model.value(c));
+    let value = bern_gpui::value::as_f64(&model.value(c));
     let int = match &model {
         Model::Field(field, _) => matches!(c.read(*field), Value::Int(_)),
         Model::Controlled(Value::Int(_), _) => true,
@@ -649,7 +656,7 @@ pub(crate) fn slider(
         window: c.win().id.clone(),
         role: "slider",
         label: label.clone(),
-        value: Some(crate::value::number(value)),
+        value: Some(bern_gpui::value::number(value)),
         enabled,
         actions: Actions {
             set_number: Some(Rc::clone(&set)),
@@ -789,7 +796,7 @@ impl RenderOnce for Md3Toast {
         if state.read(cx).key != self.shown_key {
             let hide = cx.spawn(async move |cx| {
                 cx.background_executor().timer(duration).await;
-                cx.update(|_| crate::host::redraw());
+                cx.update(|_| bern_gpui::host_kit::host::redraw());
             });
             state.update(cx, |shown, _| {
                 shown.key = self.shown_key.clone();
@@ -808,7 +815,7 @@ impl RenderOnce for Md3Toast {
             .open(open)
             .on_dismiss(move |_, cx| {
                 dismiss_state.update(cx, |shown, _| shown.dismissed = true);
-                crate::host::redraw();
+                bern_gpui::host_kit::host::redraw();
             });
         div().absolute().child(
             gpui::deferred(
@@ -853,7 +860,7 @@ pub(crate) fn color_picker(
     let enabled = c.enabled();
     let current = match model.value(c) {
         Value::Int(n) => n.clamp(0, 0xff_ffff) as u32,
-        other => (crate::value::as_f64(&other).round() as i64).clamp(0, 0xff_ffff) as u32,
+        other => (bern_gpui::value::as_f64(&other).round() as i64).clamp(0, 0xff_ffff) as u32,
     };
     let int = match &model {
         Model::Field(field, _) => matches!(c.read(*field), Value::Int(_)),
@@ -912,7 +919,7 @@ pub(crate) fn color_picker(
     });
 
     let target = c.key(id);
-    let open = crate::overlay::is_open(&target);
+    let open = bern_gpui::host_kit::overlay::is_open(&target);
     let swatch_w = props.width.unwrap_or(44.0);
     let swatch_h = props.height.unwrap_or(28.0);
     let swatch_corner = props.corner.unwrap_or(swatch_h / 2.0);
@@ -935,7 +942,10 @@ pub(crate) fn color_picker(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    crate::overlay::set_open(&toggle, !crate::overlay::is_open(&toggle));
+                    bern_gpui::host_kit::overlay::set_open(
+                        &toggle,
+                        !bern_gpui::host_kit::overlay::is_open(&toggle),
+                    );
                 })
         });
 
@@ -943,7 +953,7 @@ pub(crate) fn color_picker(
         .relative()
         .flex_none()
         .child(swatch)
-        .child(crate::overlay::opener_place(&target))
+        .child(bern_gpui::host_kit::overlay::opener_place(&target))
         .when(open, |element| {
             let swatches: [u32; 8] = [
                 0xFFFFFF, 0xFFE066, 0xFF6B8B, 0x7ED6DF, 0xA3CB38, 0xD980FA, 0xFFA502, 0x70A1FF,
@@ -1030,7 +1040,7 @@ pub(crate) fn color_picker(
                 .child(channel("R", r, 16))
                 .child(channel("G", g, 8))
                 .child(channel("B", b, 0));
-            element.child(crate::overlay::panel(c, &target, body))
+            element.child(bern_gpui::host_kit::overlay::panel(c, &target, body))
         });
 
     if props.label_hidden {
@@ -1137,7 +1147,7 @@ impl RenderOnce for Md3Recorder {
                         window.blur(cx);
                     }
                     _ => {
-                        if let Some(keys) = crate::behaviors::written(event) {
+                        if let Some(keys) = bern_gpui::host_kit::behaviors::written(event) {
                             choose(keys);
                             window.blur(cx);
                         }
@@ -1152,7 +1162,7 @@ pub(crate) fn shortcut_input(
     id: &'static str,
     current: String,
     props: ShortcutInputProps,
-    choose: crate::ctx::Commit,
+    choose: bern_gpui::host_kit::Commit,
 ) -> El {
     let enabled = props.enabled && c.enabled();
     let chosen: Rc<dyn Fn(String)> = {
@@ -1204,9 +1214,9 @@ pub(crate) fn shortcut_input(
 #[cfg(test)]
 mod tests {
     use super::resolved_slider_step;
-    use crate::behaviors::SliderProps;
-    use crate::ctx::{Ctx, Model, Win};
-    use crate::protocol::Value;
+    use bern_gpui::SliderProps;
+    use bern_gpui::host_kit::{Ctx, Model, Win};
+    use bern_gpui::protocol::Value;
     use gpui::{
         AppContext, Context, InputEvent, IntoElement, KeyDownEvent, Keystroke, Modifiers,
         MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled,
@@ -1225,10 +1235,10 @@ mod tests {
 
     impl Render for SliderHarness {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            crate::md3e::theme::sync_window_theme(false, Some((0x3B, 0x6A, 0xA8)), window, cx);
+            crate::theme::sync_window_theme(false, Some((0x3B, 0x6A, 0xA8)), window, cx);
             let commits = Rc::clone(&self.commits);
             let val = self.external.get();
-            let base = self.ctx.grown(crate::Grow {
+            let base = self.ctx.grown(bern_gpui::Grow {
                 flex: false,
                 width: true,
                 height: false,
@@ -1242,7 +1252,7 @@ mod tests {
                 Model::Controlled(
                     Value::Float(val),
                     Rc::new(move |_, v| {
-                        commits.borrow_mut().push(crate::value::as_f64(&v));
+                        commits.borrow_mut().push(bern_gpui::value::as_f64(&v));
                     }),
                 ),
                 SliderProps {
@@ -1258,7 +1268,12 @@ mod tests {
                     vertical: false,
                 },
             );
-            div().w(px(400.0)).h(px(60.0)).flex().items_center().child(s)
+            div()
+                .w(px(400.0))
+                .h(px(60.0))
+                .flex()
+                .items_center()
+                .child(s)
         }
     }
 
@@ -1275,7 +1290,7 @@ mod tests {
         step: Option<f64>,
     ) -> MountedSlider {
         cx.update(|cx| {
-            crate::md3e::init(Some((0x3B, 0x6A, 0xA8)), cx);
+            crate::init(Some((0x3B, 0x6A, 0xA8)), cx);
         });
         let win = Win::new(
             0,
@@ -1286,7 +1301,7 @@ mod tests {
             None,
         );
         let root_ctx = Ctx::root(
-            crate::theme::of(false, Some((0x3B, 0x6A, 0xA8))),
+            bern_gpui::host_kit::theme::of(false, Some((0x3B, 0x6A, 0xA8))),
             (Some((0x3B, 0x6A, 0xA8)), Some((0x3B, 0x6A, 0xA8))),
             win,
             "main",

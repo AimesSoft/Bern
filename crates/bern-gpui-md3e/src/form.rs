@@ -3,11 +3,11 @@
 //! Uses M3E `SURFACE_CONTAINER_LOW` 16dp grouped cards, `TitleSmall` headers,
 //! `BodySmall` footers, `HeadlineSmall` form titles, and `MaterialDivider` between rows.
 
-use crate::El;
-use crate::ctx::Ctx;
-use crate::form::{FormProps, SectionProps};
-use crate::layout::styled;
-use crate::units::px;
+use bern_gpui::El;
+use bern_gpui::host_kit::Ctx;
+use bern_gpui::host_kit::layout::styled;
+use bern_gpui::host_kit::px;
+use bern_gpui::{FormProps, SectionProps};
 use bern_surface::controls::form::{
     SECTION_ROW_MIN_HEIGHT, SECTION_ROW_PADDING_X, SECTION_ROW_PADDING_Y,
 };

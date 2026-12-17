@@ -8,16 +8,20 @@
 //! `POPOVER_STACK` nested-popover light-dismiss, `Esc` dismissal, and `session`
 //! contracts.
 
-use crate::El;
-use crate::ctx::Ctx;
-use crate::layout::{Style, color};
-use crate::md3e::icons as md3_icons;
-use crate::overlay::{
-    self, Entry, ModalProps, POPOVER_GAP, POPOVER_MARGIN, POPOVER_MIN_MAX_HEIGHT, PopoverProps,
-    SplitProps,
+use crate::icons as md3_icons;
+use bern_gpui::host_kit::Ctx;
+use bern_gpui::host_kit::layout::color;
+use bern_gpui::host_kit::overlay::{
+    self, Entry, POPOVER_GAP, POPOVER_MARGIN, POPOVER_MIN_MAX_HEIGHT,
 };
-use crate::session::{Actions, Control};
-use crate::units::px;
+use bern_gpui::host_kit::px;
+use bern_gpui::host_kit::{Actions, Control};
+use bern_gpui::{El, ModalProps, PopoverProps, SplitProps, Style};
+
+/// Material 3 Expressive dialog outer corner radius (`RADIUS_EXTRA_LARGE`).
+pub(crate) const MODAL_CORNER: f32 = 28.0;
+/// Material 3 Expressive popover/menu outer corner radius (`RADIUS_LARGE`).
+pub(crate) const POPUP_CORNER: f32 = 16.0;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Anchor, AnchoredPositionMode, ElementId, FontWeight, InteractiveElement, IntoElement,
@@ -37,11 +41,11 @@ use std::rc::Rc;
 pub(crate) fn panel_with(
     c: &Ctx,
     target: &str,
-    content: impl IntoElement,
-    dismiss: Option<crate::ctx::Press>,
+    content: El,
+    dismiss: Option<bern_gpui::host_kit::Press>,
     style: Option<&'static Style>,
     placement: Option<&'static str>,
-) -> impl IntoElement {
+) -> El {
     let close = target.to_string();
     let window_width = c.win().width.get();
     let window_height = c.win().height.get();
@@ -113,7 +117,7 @@ pub(crate) fn panel_with(
         }
     };
 
-    let panel_scheme = crate::md3e::theme::scheme_for(c.theme().dark, c.theme().seed);
+    let panel_scheme = crate::theme::scheme_for(c.theme().dark, c.theme().seed);
     let scheme_role = |role: ColorRole| gpui_kit_material::theme::rgba(panel_scheme.get(role));
     let bg = style
         .and_then(|s| s.background)
@@ -131,7 +135,7 @@ pub(crate) fn panel_with(
         .occlude()
         .flex()
         .flex_col()
-        .rounded(px(overlay::POPUP_CORNER))
+        .rounded(px(POPUP_CORNER))
         .bg(bg)
         .text_color(fg)
         .border_1()
@@ -141,10 +145,10 @@ pub(crate) fn panel_with(
         .max_h(px(max_height))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down_out(move |_, _, cx| {
-            if overlay::has_open_descendant_pub(&close) {
+            if overlay::has_open_descendant(&close) {
                 return;
             }
-            overlay::clear_open_popover_pub(&close);
+            overlay::clear_open_popover(&close);
             match &dismiss {
                 Some(dismiss) => dismiss(cx),
                 None => overlay::set_open(&close, false),
@@ -167,6 +171,7 @@ pub(crate) fn panel_with(
             .child(scoped_panel),
     )
     .with_priority(1 + depth)
+    .into_any_element()
 }
 
 pub(crate) fn popover_button(
@@ -175,19 +180,19 @@ pub(crate) fn popover_button(
     label: String,
     icon: Option<&'static str>,
     props: PopoverProps,
-    content: impl FnOnce() -> Vec<El>,
+    content: &mut dyn FnMut() -> Vec<El>,
 ) -> El {
     let target = c.key(id);
     let open = match &props.presented {
-        Some(model) => model.value(c) == crate::protocol::Value::Bool(true),
+        Some(model) => model.value(c) == bern_gpui::protocol::Value::Bool(true),
         None => overlay::is_open(&target),
     };
     let enabled = c.enabled();
-    let toggle: crate::ctx::Press = match &props.presented {
+    let toggle: bern_gpui::host_kit::Press = match &props.presented {
         Some(model) => {
             let c = c.clone();
             let model = model.clone();
-            Rc::new(move |_| model.set(&c, crate::protocol::Value::Bool(!open)))
+            Rc::new(move |_| model.set(&c, bern_gpui::protocol::Value::Bool(!open)))
         }
         None => {
             let target = target.clone();
@@ -207,7 +212,7 @@ pub(crate) fn popover_button(
         },
     });
     if enabled {
-        crate::controls::register_shortcut(c, props.shortcut.as_deref(), &toggle);
+        bern_gpui::host_kit::controls::register_shortcut(c, props.shortcut.as_deref(), &toggle);
     }
 
     let grow = c.grow();
@@ -309,11 +314,12 @@ pub(crate) fn popover_button(
         Some(dark) => c.with_appearance(dark),
         None => c.clone(),
     };
-    let close: Option<crate::ctx::Press> = props.presented.as_ref().map(|_| Rc::clone(&toggle));
+    let close: Option<bern_gpui::host_kit::Press> =
+        props.presented.as_ref().map(|_| Rc::clone(&toggle));
     if open {
-        overlay::record_open_popover_pub(&target);
+        overlay::record_open_popover(&target);
     } else {
-        overlay::clear_open_popover_pub(&target);
+        overlay::clear_open_popover(&target);
     }
 
     grow.apply(
@@ -336,7 +342,7 @@ pub(crate) fn popover_button(
                 element.child(panel_with(
                     &panel_ctx,
                     &target,
-                    body,
+                    body.into_any_element(),
                     close,
                     props.style,
                     props.placement,
@@ -350,7 +356,7 @@ pub(crate) fn menu_button(
     c: &Ctx,
     id: &'static str,
     label: String,
-    _shape: crate::look::Shape,
+    _shape: bern_gpui::host_kit::look::Shape,
     height: Option<f32>,
     items: Vec<Entry>,
 ) -> El {
@@ -476,7 +482,14 @@ pub(crate) fn menu_button(
             .child(trigger)
             .child(overlay::opener_place(&target))
             .when(open, |element| {
-                element.child(panel_with(c, &target, list, None, None, None))
+                element.child(panel_with(
+                    c,
+                    &target,
+                    list.into_any_element(),
+                    None,
+                    None,
+                    None,
+                ))
             }),
     )
     .into_any_element()
@@ -485,14 +498,14 @@ pub(crate) fn menu_button(
 /// M3E `Modal`: 28dp `RADIUS_EXTRA_LARGE` dialog surface on
 /// `SURFACE_CONTAINER_HIGH` with `elevation::level3()` over a 32% `SCRIM`.
 pub(crate) fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
-    let compact = crate::value::truthy(&c.window("compact"));
+    let compact = bern_gpui::value::truthy(&c.window("compact"));
     let cover = props.cover_compact && compact;
-    let dismiss: Option<crate::ctx::Press> = props.dismiss.map(|act| {
+    let dismiss: Option<bern_gpui::host_kit::Press> = props.dismiss.map(|act| {
         let c = c.clone();
-        Rc::new(move |_: &mut gpui::App| act(&c)) as crate::ctx::Press
+        Rc::new(move |_: &mut gpui::App| act(&c)) as bern_gpui::host_kit::Press
     });
     if let Some(dismiss) = &dismiss {
-        crate::controls::register_shortcut(c, Some("escape"), dismiss);
+        bern_gpui::host_kit::controls::register_shortcut(c, Some("escape"), dismiss);
     }
     let pose = props.pose;
     let scale = pose.scale.max(0.001);
@@ -520,7 +533,7 @@ pub(crate) fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
         card = card
             .w(px(clamped_w))
             .max_h(px(window_height - 32.0))
-            .rounded(px(overlay::MODAL_CORNER))
+            .rounded(px(MODAL_CORNER))
             .border_1()
             .border_color(mat_color(ColorRole::OUTLINE_VARIANT))
             .shadow(elevation::level3());
@@ -565,18 +578,18 @@ pub(crate) fn split_button(
     c: &Ctx,
     id: &'static str,
     label: String,
-    model: crate::Model,
+    model: bern_gpui::Model,
     props: SplitProps,
-    content: impl FnOnce() -> Vec<El>,
+    content: &mut dyn FnMut() -> Vec<El>,
 ) -> El {
     let enabled = c.enabled();
-    let on = model.value(c) == crate::protocol::Value::Bool(true);
+    let on = model.value(c) == bern_gpui::protocol::Value::Bool(true);
     let toggle_main: Rc<dyn Fn(bool)> = {
         let c = c.clone();
         let model = model.clone();
-        Rc::new(move |next| model.set(&c, crate::protocol::Value::Bool(next)))
+        Rc::new(move |next| model.set(&c, bern_gpui::protocol::Value::Bool(next)))
     };
-    let activate_main: crate::ctx::Press = {
+    let activate_main: bern_gpui::host_kit::Press = {
         let toggle_main = Rc::clone(&toggle_main);
         Rc::new(move |_| toggle_main(!on))
     };
@@ -594,13 +607,13 @@ pub(crate) fn split_button(
         },
     });
     if enabled && let Some(shortcut) = props.shortcut.as_deref() {
-        crate::controls::register_shortcut(c, Some(shortcut), &activate_main);
+        bern_gpui::host_kit::controls::register_shortcut(c, Some(shortcut), &activate_main);
     }
 
     let more = format!("{id}.more");
     let target = c.key(&more);
     let open = overlay::is_open(&target);
-    let flip_more: crate::ctx::Press = {
+    let flip_more: bern_gpui::host_kit::Press = {
         let target = target.clone();
         Rc::new(move |_| overlay::set_open(&target, !overlay::is_open(&target)))
     };
@@ -663,7 +676,14 @@ pub(crate) fn split_button(
                 .min_h(px(0.0))
                 .flex_shrink(1.0)
                 .children(content());
-            element.child(panel_with(c, &target, body, None, None, None))
+            element.child(panel_with(
+                c,
+                &target,
+                body.into_any_element(),
+                None,
+                None,
+                None,
+            ))
         })
         .into_any_element()
 }
