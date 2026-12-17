@@ -212,6 +212,8 @@ pub(crate) fn popover_button(
         crate::controls::register_shortcut(c, props.shortcut.as_deref(), &toggle);
     }
 
+    let grow = c.grow();
+    let compact_h = props.height.filter(|&h| h <= 30.0);
     let btn_size = match props.height {
         Some(h) if h <= 34.0 => ButtonSize::ExtraSmall,
         Some(h) if h >= 52.0 => ButtonSize::Medium,
@@ -234,7 +236,10 @@ pub(crate) fn popover_button(
             .shape(ButtonShape::Round)
             .toggle(true)
             .selected(open)
-            .disabled(!enabled);
+            .disabled(!enabled)
+            .when_some(compact_h, |el, h| {
+                el.size(px(h)).min_w(px(0.0)).overflow_hidden()
+            });
             if enabled {
                 let pressed = Rc::clone(&toggle);
                 btn = btn.on_click(move |_, _, cx| {
@@ -243,7 +248,8 @@ pub(crate) fn popover_button(
                 });
             }
             div()
-                .flex_none()
+                .min_w(px(0.0))
+                .when(!grow.width && !grow.flex, |el| el.flex_none())
                 .when(enabled, |el| {
                     el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 })
@@ -263,7 +269,23 @@ pub(crate) fn popover_button(
                 .selected(open)
                 .disabled(!enabled)
                 .accessibility_label(label.clone())
-                .child(label);
+                .when_some(compact_h, |el, h| {
+                    el.h(px(h)).min_w(px(0.0)).overflow_hidden().px(px(6.0))
+                })
+                .when(compact_h.is_some_and(|h| h <= 26.0), |el| {
+                    el.text_size(px(12.0)).line_height(px(16.0))
+                })
+                .when(grow.width || grow.flex, |el| el.w_full().min_w(px(0.0)))
+                .when(!grow.width && !grow.flex, |el| {
+                    el.max_w(gpui::relative(1.0))
+                })
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .max_w(gpui::relative(1.0))
+                        .truncate()
+                        .child(label),
+                );
             if enabled {
                 let pressed = Rc::clone(&toggle);
                 btn = btn.on_click(move |_, _, cx| {
@@ -272,7 +294,11 @@ pub(crate) fn popover_button(
                 });
             }
             div()
-                .flex_none()
+                .min_w(px(0.0))
+                .when(grow.width || grow.flex, |el| el.w_full())
+                .when(!grow.width && !grow.flex, |el| {
+                    el.flex_none().max_w(gpui::relative(1.0))
+                })
                 .when(enabled, |el| {
                     el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 })
@@ -292,29 +318,34 @@ pub(crate) fn popover_button(
         overlay::clear_open_popover_pub(&target);
     }
 
-    div()
-        .relative()
-        .flex_none()
-        .child(trigger)
-        .child(overlay::opener_place(&target))
-        .when(open, |element| {
-            let children = overlay::with_popover_scope(&target, content);
-            let body = div()
-                .flex()
-                .flex_col()
-                .min_h(px(0.0))
-                .flex_shrink(1.0)
-                .children(children);
-            element.child(panel_with(
-                &panel_ctx,
-                &target,
-                body,
-                close,
-                props.style,
-                props.placement,
-            ))
-        })
-        .into_any_element()
+    grow.apply(
+        div()
+            .relative()
+            .min_w(px(0.0))
+            .when(!grow.width && !grow.flex, |el| {
+                el.flex_none().max_w(gpui::relative(1.0))
+            })
+            .child(trigger)
+            .child(overlay::opener_place(&target))
+            .when(open, |element| {
+                let children = overlay::with_popover_scope(&target, content);
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .min_h(px(0.0))
+                    .flex_shrink(1.0)
+                    .children(children);
+                element.child(panel_with(
+                    &panel_ctx,
+                    &target,
+                    body,
+                    close,
+                    props.style,
+                    props.placement,
+                ))
+            }),
+    )
+    .into_any_element()
 }
 
 pub(crate) fn menu_button(
@@ -328,10 +359,17 @@ pub(crate) fn menu_button(
     let target = c.key(id);
     let open = overlay::is_open(&target);
     let enabled = c.enabled();
+    let grow = c.grow();
+    let compact_h = height.filter(|&h| h <= 30.0);
     let btn_size = match height {
         Some(h) if h <= 34.0 => ButtonSize::ExtraSmall,
         _ => ButtonSize::Small,
     };
+    let chevron_el = div().flex_none().child(md3_icons::render_icon(
+        if open { "chevron.up" } else { "chevron.down" },
+        if compact_h.is_some() { 14.0 } else { 16.0 },
+        mat_color(ColorRole::ON_SURFACE_VARIANT),
+    ));
     let mut btn = MaterialButton::new(c.element_id(id))
         .variant(ButtonVariant::Outlined)
         .button_size(btn_size)
@@ -340,18 +378,26 @@ pub(crate) fn menu_button(
         .selected(open)
         .disabled(!enabled)
         .accessibility_label(label.clone())
+        .when_some(compact_h, |el, h| {
+            el.h(px(h)).min_w(px(0.0)).overflow_hidden().px(px(6.0))
+        })
+        .when(compact_h.is_some_and(|h| h <= 26.0), |el| {
+            el.text_size(px(12.0)).line_height(px(16.0))
+        })
+        .when(grow.width || grow.flex, |el| el.w_full().min_w(px(0.0)))
+        .when(!grow.width && !grow.flex, |el| {
+            el.max_w(gpui::relative(1.0)).min_w(px(0.0))
+        })
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(rem(6.0))
-                .child(label)
-                .child(md3_icons::render_icon(
-                    if open { "chevron.up" } else { "chevron.down" },
-                    16.0,
-                    mat_color(ColorRole::ON_SURFACE_VARIANT),
-                )),
+                .w_full()
+                .min_w(px(0.0))
+                .gap(px(4.0))
+                .child(div().flex_auto().min_w(px(0.0)).truncate().child(label))
+                .child(chevron_el),
         );
     if enabled {
         let target = target.clone();
@@ -361,7 +407,11 @@ pub(crate) fn menu_button(
         });
     }
     let trigger = div()
-        .flex_none()
+        .min_w(px(0.0))
+        .when(grow.width || grow.flex, |el| el.w_full())
+        .when(!grow.width && !grow.flex, |el| {
+            el.flex_none().max_w(gpui::relative(1.0))
+        })
         .when(enabled, |el| {
             el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         })
@@ -418,15 +468,20 @@ pub(crate) fn menu_button(
                 }),
         );
 
-    div()
-        .relative()
-        .flex_none()
-        .child(trigger)
-        .child(overlay::opener_place(&target))
-        .when(open, |element| {
-            element.child(panel_with(c, &target, list, None, None, None))
-        })
-        .into_any_element()
+    grow.apply(
+        div()
+            .relative()
+            .min_w(px(0.0))
+            .when(!grow.width && !grow.flex, |el| {
+                el.flex_none().max_w(gpui::relative(1.0))
+            })
+            .child(trigger)
+            .child(overlay::opener_place(&target))
+            .when(open, |element| {
+                element.child(panel_with(c, &target, list, None, None, None))
+            }),
+    )
+    .into_any_element()
 }
 
 /// M3E `Modal`: 28dp `RADIUS_EXTRA_LARGE` dialog surface on

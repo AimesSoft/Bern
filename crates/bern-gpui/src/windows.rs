@@ -727,6 +727,7 @@ impl Render for WindowView {
         let ctx = self.ctx(window.appearance(), None);
         #[cfg(feature = "md3e")]
         {
+            window.set_rem_size(gpui::px(14.0));
             let theme = ctx.theme();
             crate::md3e::theme::sync_window_theme(theme.dark, theme.seed, window, cx);
         }
@@ -824,6 +825,10 @@ impl Render for WindowView {
             .map(|f| f(&ctx))
             .map(|f| f.trim().to_string())
             .filter(|f| !f.is_empty());
+        #[cfg(not(target_os = "macos"))]
+        let menu_strip = (self.def.id == def.primary)
+            .then(|| crate::bar::bar_strip(&ctx))
+            .flatten();
         let root = div()
             .id("bern-window")
             .relative()
@@ -845,6 +850,10 @@ impl Render for WindowView {
                         woke(&win);
                     }
                     if event.keystroke.key == "escape" {
+                        #[cfg(not(target_os = "macos"))]
+                        if crate::bar::close_menu() {
+                            return;
+                        }
                         if crate::overlay::any_open() {
                             crate::overlay::close_all();
                         } else if def.settings || def.dialog {
@@ -876,10 +885,24 @@ impl Render for WindowView {
                     win.pointer_inside.set(true);
                     woke(&win)
                 }
-            })
-            .child(content)
-            .children(title_bar)
-            .children(close_overlay);
+            });
+        #[cfg(not(target_os = "macos"))]
+        let root = if let Some(strip) = menu_strip {
+            root.child(strip).child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .child(content),
+            )
+        } else {
+            root.child(content)
+        };
+        #[cfg(target_os = "macos")]
+        let root = root.child(content);
+        let root = root.children(title_bar).children(close_overlay);
         if let Some(t0) = frame_t0 {
             crate::trace::frame(&self.win.id, t0, crate::trace::now());
         }

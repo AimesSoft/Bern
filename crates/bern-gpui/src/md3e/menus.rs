@@ -58,6 +58,8 @@ pub(crate) fn menu(
         },
     });
 
+    let grow = c.grow();
+    let compact_h = props.height.filter(|&h| h <= 30.0);
     let btn_size = match props.height {
         Some(h) if h <= 34.0 => ButtonSize::ExtraSmall,
         Some(h) if h >= 52.0 => ButtonSize::Medium,
@@ -86,7 +88,10 @@ pub(crate) fn menu(
         .shape(btn_shape)
         .toggle(true)
         .selected(open)
-        .disabled(!enabled);
+        .disabled(!enabled)
+        .when_some(compact_h, |el, h| {
+            el.size(px(h)).min_w(px(0.0)).overflow_hidden()
+        });
         if enabled {
             let toggle = Rc::clone(&toggle);
             btn = btn.on_click(move |_, _, cx| {
@@ -95,7 +100,8 @@ pub(crate) fn menu(
             });
         }
         div()
-            .flex_none()
+            .min_w(px(0.0))
+            .when(!grow.width && !grow.flex, |el| el.flex_none())
             .when(enabled, |el| {
                 el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
@@ -108,8 +114,21 @@ pub(crate) fn menu(
             .shape(btn_shape)
             .disabled(!enabled)
             .accessibility_label(label.clone())
+            .when_some(compact_h, |el, h| {
+                el.h(px(h)).min_w(px(0.0)).overflow_hidden().px(px(6.0))
+            })
+            .when(compact_h.is_some_and(|h| h <= 26.0), |el| {
+                el.text_size(px(12.0)).line_height(px(16.0))
+            })
+            .when(grow.width || grow.flex, |el| el.w_full().min_w(px(0.0)))
+            .when(!grow.width && !grow.flex, |el| {
+                el.max_w(gpui::relative(1.0))
+            })
             .child(
                 div()
+                    .min_w(px(0.0))
+                    .max_w(gpui::relative(1.0))
+                    .truncate()
                     .when(props.bold, |el| el.font_weight(FontWeight::BOLD))
                     .child(label),
             );
@@ -121,13 +140,26 @@ pub(crate) fn menu(
             });
         }
         div()
-            .flex_none()
+            .min_w(px(0.0))
+            .when(grow.width || grow.flex, |el| el.w_full())
+            .when(!grow.width && !grow.flex, |el| {
+                el.flex_none().max_w(gpui::relative(1.0))
+            })
             .when(enabled, |el| {
                 el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
             .child(btn)
             .into_any_element()
     } else {
+        let chevron_el = div().flex_none().child(md3_icons::render_icon(
+            if open { "chevron.up" } else { "chevron.down" },
+            if compact_h.is_some() { 14.0 } else { 16.0 },
+            if open {
+                mat_color(ColorRole::ON_SECONDARY_CONTAINER)
+            } else {
+                mat_color(ColorRole::ON_SURFACE_VARIANT)
+            },
+        ));
         let mut btn = MaterialButton::new(c.element_id(id))
             .variant(ButtonVariant::Tonal)
             .button_size(btn_size)
@@ -135,7 +167,17 @@ pub(crate) fn menu(
             .toggle(true)
             .selected(open)
             .disabled(!enabled)
-            .accessibility_label(label.clone());
+            .accessibility_label(label.clone())
+            .when_some(compact_h, |el, h| {
+                el.h(px(h)).min_w(px(0.0)).overflow_hidden().px(px(6.0))
+            })
+            .when(compact_h.is_some_and(|h| h <= 26.0), |el| {
+                el.text_size(px(12.0)).line_height(px(16.0))
+            })
+            .when(grow.width || grow.flex, |el| el.w_full().min_w(px(0.0)))
+            .when(!grow.width && !grow.flex, |el| {
+                el.max_w(gpui::relative(1.0))
+            });
         if let Some(icon_name) = props.icon {
             btn = btn.icon(md3_icons::icon_or_fallback(icon_name, None));
         }
@@ -144,21 +186,18 @@ pub(crate) fn menu(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(rem(6.0))
+                .w_full()
+                .min_w(px(0.0))
+                .gap(px(4.0))
                 .child(
                     div()
+                        .flex_auto()
+                        .min_w(px(0.0))
+                        .truncate()
                         .when(props.bold, |el| el.font_weight(FontWeight::BOLD))
                         .child(label),
                 )
-                .child(md3_icons::render_icon(
-                    if open { "chevron.up" } else { "chevron.down" },
-                    16.0,
-                    if open {
-                        mat_color(ColorRole::ON_SECONDARY_CONTAINER)
-                    } else {
-                        mat_color(ColorRole::ON_SURFACE_VARIANT)
-                    },
-                )),
+                .child(chevron_el),
         );
         if enabled {
             let toggle = Rc::clone(&toggle);
@@ -168,7 +207,11 @@ pub(crate) fn menu(
             });
         }
         div()
-            .flex_none()
+            .min_w(px(0.0))
+            .when(grow.width || grow.flex, |el| el.w_full())
+            .when(!grow.width && !grow.flex, |el| {
+                el.flex_none().max_w(gpui::relative(1.0))
+            })
             .when(enabled, |el| {
                 el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
@@ -177,20 +220,25 @@ pub(crate) fn menu(
     };
 
     let list = entry_list(c, &target, entries, props.hide_disabled);
-    div()
-        .relative()
-        .flex_none()
-        .child(trigger)
-        .child(crate::overlay::opener_place(&target))
-        .when(open, |element| {
-            element.child(crate::overlay::panel_placed(
-                c,
-                &target,
-                list,
-                props.placement,
-            ))
-        })
-        .into_any_element()
+    grow.apply(
+        div()
+            .relative()
+            .min_w(px(0.0))
+            .when(!grow.width && !grow.flex, |el| {
+                el.flex_none().max_w(gpui::relative(1.0))
+            })
+            .child(trigger)
+            .child(crate::overlay::opener_place(&target))
+            .when(open, |element| {
+                element.child(crate::overlay::panel_placed(
+                    c,
+                    &target,
+                    list,
+                    props.placement,
+                ))
+            }),
+    )
+    .into_any_element()
 }
 
 pub(crate) fn context_menu(

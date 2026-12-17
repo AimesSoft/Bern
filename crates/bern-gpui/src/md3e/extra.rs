@@ -526,7 +526,8 @@ pub(crate) fn number_input_md3e(
     let inc_commit = Rc::clone(&commit);
     let dec_btn = div()
         .id(c.element_id(&format!("{id}.dec")))
-        .size(px(30.0))
+        .size(px(24.0))
+        .flex_none()
         .rounded_full()
         .flex()
         .items_center()
@@ -542,11 +543,12 @@ pub(crate) fn number_input_md3e(
                 })
         })
         .when(!can_dec, |el| el.opacity(state::DISABLED_CONTENT))
-        .child(icons::icon("minus", 14.0, on_surface));
+        .child(icons::icon("minus", 13.0, on_surface));
 
     let inc_btn = div()
         .id(c.element_id(&format!("{id}.inc")))
-        .size(px(30.0))
+        .size(px(24.0))
+        .flex_none()
         .rounded_full()
         .flex()
         .items_center()
@@ -562,15 +564,16 @@ pub(crate) fn number_input_md3e(
                 })
         })
         .when(!can_inc, |el| el.opacity(state::DISABLED_CONTENT))
-        .child(icons::icon("plus", 14.0, on_surface));
+        .child(icons::icon("plus", 13.0, on_surface));
 
     let controls_row = div()
         .flex()
         .flex_row()
-        .flex_none()
+        .flex_shrink_1()
+        .min_w(px(0.0))
         .items_center()
-        .gap(px(4.0))
-        .px(px(4.0))
+        .gap(px(2.0))
+        .px(px(2.0))
         .py(px(2.0))
         .rounded_full()
         .bg(surface_high)
@@ -580,12 +583,11 @@ pub(crate) fn number_input_md3e(
         .child(dec_btn)
         .child(
             div()
-                .min_w(px(44.0))
-                .px(px(6.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(14.0))
+                .min_w(px(34.0))
+                .px(px(4.0))
+                .text_center()
+                .truncate()
+                .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(on_surface)
                 .child(formatted),
@@ -593,22 +595,29 @@ pub(crate) fn number_input_md3e(
         .child(inc_btn);
 
     if props.label_hidden {
-        return controls_row.into_any_element();
+        return c.grow().apply(controls_row).into_any_element();
     }
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .w_full()
-        .gap(px(12.0))
-        .child(
+    c.grow()
+        .apply(
             div()
-                .text_size(px(14.0))
-                .text_color(on_surface)
-                .child(props.label),
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .min_w(px(0.0))
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(14.0))
+                        .text_color(on_surface)
+                        .child(props.label),
+                )
+                .child(controls_row),
         )
-        .child(controls_row)
         .into_any_element()
 }
 
@@ -1046,20 +1055,27 @@ pub(crate) fn date_picker_md3e(
     if props.label_hidden {
         return controls_row.into_any_element();
     }
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .w_full()
-        .gap(px(12.0))
-        .child(
+    c.grow()
+        .apply(
             div()
-                .text_size(px(14.0))
-                .text_color(on_surface)
-                .child(props.label),
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .min_w(px(0.0))
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(14.0))
+                        .text_color(on_surface)
+                        .child(props.label),
+                )
+                .child(controls_row),
         )
-        .child(controls_row)
         .into_any_element()
 }
 
@@ -1330,20 +1346,27 @@ pub(crate) fn time_picker_md3e(
     if props.label_hidden {
         return controls_row.into_any_element();
     }
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .w_full()
-        .gap(px(12.0))
-        .child(
+    c.grow()
+        .apply(
             div()
-                .text_size(px(14.0))
-                .text_color(on_surface)
-                .child(props.label),
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .min_w(px(0.0))
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(14.0))
+                        .text_color(on_surface)
+                        .child(props.label),
+                )
+                .child(controls_row),
         )
-        .child(controls_row)
         .into_any_element()
 }
 

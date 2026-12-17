@@ -30,10 +30,10 @@ use gpui_kit_material::components::{
     ButtonShape, ButtonSize, ButtonTone, ButtonVariant, CheckboxState, ConnectedButtonGroup,
     ExposedDropdown, FilterChip, GroupSelection, IconButton, IconButtonVariant, LabelPosition,
     MaterialButton, MaterialCheckbox, MaterialSwitch, SwitchIcons, TextField as MaterialTextField,
-    TextFieldDensity, TextFieldShape, TextFieldVariant, drop_target,
+    TextFieldDensity, TextFieldShape, TextFieldVariant,
 };
 use gpui_kit_material::theme::color as mat_color;
-use gpui_kit_material::tokens::shape::{RADIUS_LARGE, RADIUS_MEDIUM, RADIUS_SMALL};
+use gpui_kit_material::tokens::shape::{RADIUS_EXTRA_SMALL, RADIUS_MEDIUM};
 use gpui_kit_material::tokens::typography::{TypeRole, rem};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -283,7 +283,32 @@ fn button_of(
         });
     }
 
-    let btn = c.grow().apply(btn);
+    if let Some(h) = props.height {
+        btn = btn.h(px(h)).overflow_hidden();
+        if h <= 26.0 {
+            btn = btn.text_size(px(12.0)).line_height(px(16.0));
+        }
+    }
+    let compact_height = props.height.is_some_and(|h| h <= 30.0);
+    let explicit_padding = style.and_then(|s| s.padding);
+    if compact_height || explicit_padding.is_some() {
+        let pad_x = match explicit_padding {
+            Some(p) => p.max(4.0),
+            None => match props.height {
+                Some(h) if h <= 26.0 => 6.0,
+                _ => 8.0,
+            },
+        };
+        btn = btn.min_w(px(0.0)).px(px(pad_x));
+    }
+    if let Some(r) = style.and_then(|s| s.corner)
+        && r <= 6.0
+    {
+        btn = btn.rounded(px(r));
+    }
+
+    let grow = c.grow();
+    let btn = grow.apply(btn);
     let btn = match (enabled, props.cursor) {
         (true, Some("pointer")) => btn.cursor_pointer(),
         (_, Some("default")) => btn.cursor_default(),
@@ -294,11 +319,14 @@ fn button_of(
         && enabled
     {
         let context = c.clone();
-        let wrapper = div()
-            .id(c.element_id(&format!("{id}#gesture")))
-            .flex_none()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(btn);
+        let wrapper = grow.apply(
+            div()
+                .id(c.element_id(&format!("{id}#gesture")))
+                .min_w(px(0.0))
+                .when(!grow.width && !grow.flex, |el| el.flex_none())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(btn),
+        );
         return crate::gestures::ButtonGesture {
             key: ElementId::Name(format!("{}#tap", c.key(id)).into()),
             element: wrapper,
@@ -309,12 +337,13 @@ fn button_of(
     }
 
     let wrap = div()
-        .flex_none()
+        .min_w(px(0.0))
+        .when(!grow.width && !grow.flex, |el| el.flex_none())
         .when(enabled, |el| {
             el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         })
         .child(btn);
-    c.grow().apply(wrap).into_any_element()
+    grow.apply(wrap).into_any_element()
 }
 
 pub(crate) fn icon_button(
@@ -373,23 +402,93 @@ pub(crate) fn icon_button(
     let has_decoration =
         props.icon_progress.is_some() || (props.badge_visible && props.badge_icon.is_some());
 
-    let mut btn = IconButton::new(
-        c.element_id(id),
-        md3_icons::icon_or_fallback(icon, None),
-        props.label,
-    )
-    .variant(variant)
-    .tone(tone)
-    .button_size(size)
-    .shape(shape)
-    .disabled(!enabled);
+    let btn: gpui::AnyElement = if let Some(h) = props.height.filter(|&h| h <= 30.0) {
+        if props.size.is_some() || h <= 26.0 {
+            let icon_px = props.size.unwrap_or_else(|| (h - 8.0).clamp(12.0, 18.0));
+            let btn_variant = match variant {
+                IconButtonVariant::Standard => ButtonVariant::Text,
+                IconButtonVariant::Filled => ButtonVariant::Filled,
+                IconButtonVariant::Tonal => ButtonVariant::Tonal,
+                IconButtonVariant::Outlined => ButtonVariant::Outlined,
+            };
+            let icon_fg = if !enabled {
+                mat_color(ColorRole::ON_SURFACE).opacity(0.38)
+            } else {
+                match (variant, tone) {
+                    (IconButtonVariant::Filled, ButtonTone::Danger) => {
+                        mat_color(ColorRole::ON_ERROR)
+                    }
+                    (IconButtonVariant::Filled, _) => mat_color(ColorRole::ON_PRIMARY),
+                    (IconButtonVariant::Tonal, ButtonTone::Danger) => {
+                        mat_color(ColorRole::ON_ERROR_CONTAINER)
+                    }
+                    (IconButtonVariant::Tonal, _) => mat_color(ColorRole::ON_SECONDARY_CONTAINER),
+                    (_, ButtonTone::Danger) => mat_color(ColorRole::ERROR),
+                    (_, ButtonTone::Accent) => mat_color(ColorRole::PRIMARY),
+                    _ => mat_color(ColorRole::ON_SURFACE_VARIANT),
+                }
+            };
+            let mut btn = MaterialButton::new(c.element_id(id))
+                .variant(btn_variant)
+                .tone(tone)
+                .button_size(size)
+                .shape(shape)
+                .disabled(!enabled)
+                .accessibility_label(props.label)
+                .size(px(h))
+                .min_w(px(0.0))
+                .px(px(0.0))
+                .overflow_hidden()
+                .child(md3_icons::render_icon(icon, icon_px, icon_fg));
+            if enabled {
+                btn = btn.on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    press(cx);
+                });
+            }
+            btn.into_any_element()
+        } else {
+            let mut btn = IconButton::new(
+                c.element_id(id),
+                md3_icons::icon_or_fallback(icon, None),
+                props.label,
+            )
+            .variant(variant)
+            .tone(tone)
+            .button_size(size)
+            .shape(shape)
+            .disabled(!enabled)
+            .size(px(h))
+            .min_w(px(0.0))
+            .overflow_hidden();
+            if enabled {
+                btn = btn.on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    press(cx);
+                });
+            }
+            btn.into_any_element()
+        }
+    } else {
+        let mut btn = IconButton::new(
+            c.element_id(id),
+            md3_icons::icon_or_fallback(icon, None),
+            props.label,
+        )
+        .variant(variant)
+        .tone(tone)
+        .button_size(size)
+        .shape(shape)
+        .disabled(!enabled);
 
-    if enabled {
-        btn = btn.on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            press(cx);
-        });
-    }
+        if enabled {
+            btn = btn.on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                press(cx);
+            });
+        }
+        btn.into_any_element()
+    };
 
     if !has_decoration {
         let wrap = div()
@@ -656,6 +755,9 @@ pub(crate) fn picker(
                 })
                 .options(indexed_options)
                 .disabled(!enabled);
+            if field_grow.width || field_grow.flex {
+                group = group.full_width();
+            }
             if let Some(idx) = chosen_index {
                 group = group.selected(idx.to_string());
             }
@@ -672,7 +774,8 @@ pub(crate) fn picker(
             field_grow
                 .apply(
                     div()
-                        .flex_none()
+                        .min_w(px(0.0))
+                        .when(!field_grow.width && !field_grow.flex, |el| el.flex_none())
                         .when(enabled, |el| {
                             el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         })
@@ -707,13 +810,16 @@ pub(crate) fn picker(
                         .flex_row()
                         .flex_wrap()
                         .items_center()
+                        .min_w(px(0.0))
+                        .when(label_hidden, |el| el.w_full())
+                        .when(!label_hidden, |el| el.flex_1())
                         .gap(rem(8.0))
                         .children(chips),
                 )
                 .into_any_element()
         }
         PickerStyle::Menu => {
-            if capsule || height.is_some() {
+            if capsule || height.is_some() || label_hidden {
                 crate::md3e::overlay::menu_button(
                     &c.grown(field_grow),
                     id,
@@ -750,10 +856,8 @@ pub(crate) fn picker(
                     .options(labels)
                     .selected(chosen_index)
                     .open(open)
+                    .full_width()
                     .disabled(!enabled);
-                if field_grow.width || field_grow.flex {
-                    dropdown = dropdown.full_width();
-                }
                 if enabled {
                     dropdown = dropdown
                         .on_open_change(move |next, _, _| {
@@ -766,17 +870,14 @@ pub(crate) fn picker(
                             }
                         });
                 }
-                field_grow
-                    .apply(
-                        div()
-                            .flex_none()
-                            .when(enabled, |el| {
-                                el.on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation()
-                                })
-                            })
-                            .child(dropdown),
-                    )
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .max_w(px(260.0))
+                    .when(enabled, |el| {
+                        el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    })
+                    .child(dropdown)
                     .into_any_element()
             }
         }
@@ -799,6 +900,7 @@ pub(crate) fn picker(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
+                        .truncate()
                         .text_size(scale.font_size)
                         .line_height(scale.line_height)
                         .text_color(mat_color(ColorRole::ON_SURFACE))
@@ -921,11 +1023,12 @@ impl RenderOnce for Md3TextFieldElement {
                 .items_center()
                 .gap(rem(8.0))
                 .w_full()
+                .min_w(px(0.0))
                 .text_size(px(font_size))
                 .text_color(mat_color(ColorRole::ON_SURFACE))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().flex_1().child(inner_editor));
+                .child(div().flex_1().min_w(px(0.0)).child(inner_editor));
             if let Some(h) = props.height {
                 bare = bare.min_h(px(h));
             }
@@ -933,6 +1036,109 @@ impl RenderOnce for Md3TextFieldElement {
         }
 
         let search = props.kind == InputKind::Search;
+        let has_outlined_label = !props.label_hidden && !props.label.is_empty();
+
+        // Single-line compact inputs (< 44dp) cannot shrink `MaterialTextField`'s
+        // fixed 48dp internal container without clipping text or the outline;
+        // render a compact M3E outlined field directly over the underlying editor.
+        if let Some(h) = props.height.filter(|&h| h < 44.0)
+            && let Md3Editor::Line(input_state) = &editor
+        {
+            let is_focused = controls::focused(&self.key);
+            let font_size = props
+                .font_size
+                .unwrap_or(if h <= 30.0 { 12.5 } else { 13.5 });
+            let border_color = if is_focused {
+                mat_color(ColorRole::PRIMARY)
+            } else {
+                mat_color(ColorRole::OUTLINE)
+            };
+            let mut compact = div()
+                .id(self.id.clone())
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .w_full()
+                .min_w(px(0.0))
+                .h(px(h))
+                .px(px(if search { 8.0 } else { 10.0 }))
+                .py(px(2.0))
+                .overflow_hidden()
+                .rounded(if search {
+                    RADIUS_MEDIUM
+                } else {
+                    RADIUS_EXTRA_SMALL
+                })
+                .border_1()
+                .border_color(border_color)
+                .text_size(px(font_size))
+                .text_color(mat_color(ColorRole::ON_SURFACE))
+                .when(!self.enabled, |el| el.opacity(0.38))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            if search {
+                compact = compact.child(md3_icons::render_icon(
+                    "magnifyingglass",
+                    (h * 0.5).clamp(13.0, 16.0),
+                    mat_color(ColorRole::ON_SURFACE_VARIANT),
+                ));
+            }
+            compact = compact.child(div().flex_1().min_w(px(0.0)).child(Input::new(input_state)));
+            if search && has_text && self.enabled {
+                let key = self.key.clone();
+                let clear_side = (h - 8.0).clamp(16.0, 24.0);
+                compact = compact.child(
+                    div()
+                        .id(ElementId::Name(format!("{}.clear", self.key).into()))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(clear_side))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .child(md3_icons::render_icon(
+                            "xmark",
+                            13.0,
+                            mat_color(ColorRole::ON_SURFACE_VARIANT),
+                        ))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(clear) = &clear {
+                                clear(String::new());
+                            }
+                            controls::request_focus(&key);
+                        }),
+                );
+            }
+            if !has_outlined_label {
+                return compact.into_any_element();
+            }
+            return div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w(px(0.0))
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(12.0))
+                        .line_height(px(16.0))
+                        .text_color(if is_focused {
+                            mat_color(ColorRole::PRIMARY)
+                        } else {
+                            mat_color(ColorRole::ON_SURFACE_VARIANT)
+                        })
+                        .child(props.label),
+                )
+                .child(compact)
+                .into_any_element();
+        }
+
         let density = match props.height {
             Some(h) if h >= 52.0 => TextFieldDensity::Default,
             _ => TextFieldDensity::Compact,
@@ -950,7 +1156,7 @@ impl RenderOnce for Md3TextFieldElement {
         })
         .disabled(!self.enabled);
 
-        if !props.label_hidden && !props.label.is_empty() {
+        if has_outlined_label {
             field = field.label(props.label);
         }
         if !props.prompt.is_empty() {
@@ -983,6 +1189,8 @@ impl RenderOnce for Md3TextFieldElement {
 
         div()
             .w_full()
+            .min_w(px(0.0))
+            .when(has_outlined_label, |el| el.pt(px(8.0)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(field.w_full())
@@ -1066,7 +1274,7 @@ pub(crate) fn text_input(
         },
     };
     c.grow()
-        .apply(div().flex().flex_col().child(element))
+        .apply(div().flex().flex_col().min_w(px(0.0)).child(element))
         .into_any_element()
 }
 
@@ -1116,7 +1324,7 @@ pub(crate) fn text_input_controlled(c: &Ctx, id: &str, props: InputProps, model:
         },
     };
     c.grow()
-        .apply(div().flex().flex_col().child(element))
+        .apply(div().flex().flex_col().min_w(px(0.0)).child(element))
         .into_any_element()
 }
 
@@ -1150,7 +1358,7 @@ pub(crate) fn drop_area(
         target: c.target(id),
         window: c.win().id.clone(),
         role: "drop",
-        label: label.clone(),
+        label,
         value: None,
         enabled,
         actions: Actions {
@@ -1163,14 +1371,19 @@ pub(crate) fn drop_area(
     let active = over.is_some_and(|over_field| crate::value::truthy(&c.read(over_field)));
     let ctx = c.clone();
     let moved = c.clone();
-    let target = drop_target(c.element_id(id), label, active)
-        .rounded(if active { RADIUS_LARGE } else { RADIUS_MEDIUM })
-        .bg(if active {
-            mat_color(ColorRole::PRIMARY_CONTAINER).opacity(0.24)
-        } else {
-            mat_color(ColorRole::SURFACE_CONTAINER_LOW)
-        })
+    let over_fill = mat_color(ColorRole::PRIMARY_CONTAINER).opacity(0.18);
+    let over_border = mat_color(ColorRole::PRIMARY);
+    let target = div()
+        .id(c.element_id(id))
+        .relative()
+        .flex()
+        .flex_col()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
         .when(!enabled, |el| el.opacity(0.38))
+        .when(!active, |el| {
+            el.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(over_fill))
+        })
         .when_some(over, |element, over_field| {
             element.on_drag_move::<ExternalPaths>(move |event, _, _| {
                 let inside = event.bounds.contains(&event.event.position);
@@ -1193,7 +1406,18 @@ pub(crate) fn drop_area(
                 action(&ctx);
             }
         })
-        .children(children);
-    let _ = RADIUS_SMALL;
+        .children(children)
+        .when(active, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(RADIUS_MEDIUM)
+                    .border_2()
+                    .border_dashed()
+                    .border_color(over_border)
+                    .bg(over_fill),
+            )
+        });
     c.grow().apply(target).into_any_element()
 }

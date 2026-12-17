@@ -1399,37 +1399,149 @@ fn framed(
     }
 }
 
+const IMAGE_CACHE_LIMIT: usize = 128;
+
 thread_local! {
-    /// Template pictures recolored, by path and color.
-    static TINTED: std::cell::RefCell<std::collections::HashMap<(std::path::PathBuf, u32), std::sync::Arc<gpui::RenderImage>>> =
+    /// Template pictures recolored, by cache key and color.
+    static TINTED: std::cell::RefCell<std::collections::HashMap<(String, u32), std::sync::Arc<gpui::RenderImage>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// In-memory decoded pictures (e.g. `bern::files::serve`), by cache key.
+    static DECODED: std::cell::RefCell<std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// A picture's alpha in one color, as a template image draws.
-fn tinted(path: &std::path::Path, color: gpui::Rgba) -> Option<std::sync::Arc<gpui::RenderImage>> {
-    let key = (
-        path.to_path_buf(),
-        u32::from_be_bytes([
-            (color.r * 255.0) as u8,
-            (color.g * 255.0) as u8,
-            (color.b * 255.0) as u8,
-            (color.a * 255.0) as u8,
-        ]),
-    );
+fn rgba_key(color: gpui::Rgba) -> u32 {
+    u32::from_be_bytes([
+        (color.r.clamp(0.0, 1.0) * 255.0) as u8,
+        (color.g.clamp(0.0, 1.0) * 255.0) as u8,
+        (color.b.clamp(0.0, 1.0) * 255.0) as u8,
+        (color.a.clamp(0.0, 1.0) * 255.0) as u8,
+    ])
+}
+
+fn tinted_cached(cache_key: &str, color: gpui::Rgba) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let key = (cache_key.to_string(), rgba_key(color));
+    TINTED.with(|tinted| tinted.borrow().get(&key).cloned())
+}
+
+fn decoded_cached(cache_key: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    DECODED.with(|decoded| decoded.borrow().get(cache_key).cloned())
+}
+
+/// Decode encoded image `bytes` and tint its alpha mask to `color`, caching
+/// under `(cache_key, color)` with a bounded capacity.
+fn tinted_bytes(
+    cache_key: &str,
+    bytes: &[u8],
+    color: gpui::Rgba,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let key = (cache_key.to_string(), rgba_key(color));
     if let Some(found) = TINTED.with(|tinted| tinted.borrow().get(&key).cloned()) {
         return Some(found);
     }
-    let mut picture = image::open(path).ok()?.into_rgba8();
-    let [r, g, b] = [color.r, color.g, color.b].map(|channel| (channel * 255.0) as u8);
+    let mut picture = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let [r, g, b] =
+        [color.r, color.g, color.b].map(|channel| (channel.clamp(0.0, 1.0) * 255.0) as u8);
+    let a = color.a.clamp(0.0, 1.0);
     for pixel in picture.pixels_mut() {
         // BGRA, as GPUI keeps pictures.
-        let alpha = (f32::from(pixel[3]) * color.a) as u8;
+        let alpha = (f32::from(pixel[3]) * a) as u8;
         *pixel = image::Rgba([b, g, r, alpha]);
     }
     let frame = image::Frame::new(picture);
     let rendered = std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![frame]));
-    TINTED.with(|tinted| tinted.borrow_mut().insert(key, rendered.clone()));
+    TINTED.with(|tinted| {
+        let mut cache = tinted.borrow_mut();
+        if cache.len() >= IMAGE_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, rendered.clone());
+    });
     Some(rendered)
+}
+
+/// Decode encoded image `bytes` directly into a GPUI BGRA [`gpui::RenderImage`],
+/// caching under `cache_key` with a bounded capacity.
+fn decoded_bytes(cache_key: &str, bytes: &[u8]) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    if let Some(found) = DECODED.with(|decoded| decoded.borrow().get(cache_key).cloned()) {
+        return Some(found);
+    }
+    let mut picture = image::load_from_memory(bytes).ok()?.into_rgba8();
+    for pixel in picture.pixels_mut() {
+        // BGRA, as GPUI keeps pictures.
+        pixel.0.swap(0, 2);
+    }
+    let frame = image::Frame::new(picture);
+    let rendered = std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![frame]));
+    DECODED.with(|decoded| {
+        let mut cache = decoded.borrow_mut();
+        if cache.len() >= IMAGE_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(cache_key.to_string(), rendered.clone());
+    });
+    Some(rendered)
+}
+
+/// Tint an already-decoded GPUI BGRA [`gpui::RenderImage`] by its alpha channel
+/// for remote or local HTTP `Image(rendering: template)` pictures.
+fn tint_bgra_image(
+    cache_key: &str,
+    source: &gpui::RenderImage,
+    color: gpui::Rgba,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let key = (cache_key.to_string(), rgba_key(color));
+    if let Some(found) = TINTED.with(|tinted| tinted.borrow().get(&key).cloned()) {
+        return Some(found);
+    }
+    let raw = source.as_bytes(0)?;
+    let size = source.size(0);
+    let width = u32::try_from(i32::from(size.width)).ok()?;
+    let height = u32::try_from(i32::from(size.height)).ok()?;
+    let expected = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)?;
+    if width == 0 || height == 0 || raw.len() < expected {
+        return None;
+    }
+    let [r, g, b] =
+        [color.r, color.g, color.b].map(|channel| (channel.clamp(0.0, 1.0) * 255.0) as u8);
+    let a = color.a.clamp(0.0, 1.0);
+    let mut out = vec![0u8; expected];
+    for (src, dst) in raw[..expected]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<4>().0.iter_mut())
+    {
+        let alpha = (f32::from(src[3]) * a) as u8;
+        dst[0] = b;
+        dst[1] = g;
+        dst[2] = r;
+        dst[3] = alpha;
+    }
+    let buffer = image::RgbaImage::from_raw(width, height, out)?;
+    let frame = image::Frame::new(buffer);
+    let rendered = std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![frame]));
+    TINTED.with(|tinted| {
+        let mut cache = tinted.borrow_mut();
+        if cache.len() >= IMAGE_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, rendered.clone());
+    });
+    Some(rendered)
+}
+
+/// A picture's alpha in one color, as a template image draws.
+fn tinted(path: &std::path::Path, color: gpui::Rgba) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let cache_key = path.to_string_lossy();
+    if let Some(found) = tinted_cached(&cache_key, color) {
+        return Some(found);
+    }
+    let bytes = std::fs::read(path).ok()?;
+    tinted_bytes(&cache_key, &bytes, color)
 }
 
 #[derive(Default)]
@@ -1437,6 +1549,7 @@ struct ImageSlotState {
     current_url: String,
     shown: Option<std::sync::Arc<gpui::RenderImage>>,
     shown_url: String,
+    shown_tint: Option<u32>,
     pending_fade: bool,
     fade_since: Option<std::time::Instant>,
     watch: Option<crate::pictures::Watch>,
@@ -1455,6 +1568,7 @@ impl gpui::RenderOnce for ClearImageSlot {
             s.current_url.clear();
             s.shown = None;
             s.shown_url.clear();
+            s.shown_tint = None;
             s.pending_fade = false;
             s.fade_since = None;
             s.watch = None;
@@ -1470,6 +1584,7 @@ struct ImageSlot {
     is_remote: bool,
     resource: Option<gpui::Resource>,
     tinted: Option<std::sync::Arc<gpui::RenderImage>>,
+    template_color: Option<gpui::Rgba>,
     reduced: bool,
     build: Box<dyn FnOnce(gpui::ImageSource, crate::filters::Picture, Option<f32>) -> El>,
 }
@@ -1495,22 +1610,36 @@ impl gpui::RenderOnce for ImageSlot {
         });
         let loaded = match (self.tinted, &self.resource) {
             (Some(rendered), _) => Some(Ok(rendered)),
-            (None, Some(resource)) => window.use_asset::<gpui::ImgResourceLoader>(resource, cx),
+            (None, Some(resource)) => window
+                .use_asset::<gpui::ImgResourceLoader>(resource, cx)
+                .map(|result| {
+                    result.map(|image| match self.template_color {
+                        Some(color) => {
+                            let key = format!("{}#id:{}", self.url, image.id.0);
+                            tint_bgra_image(&key, &image, color).unwrap_or(image)
+                        }
+                        None => image,
+                    })
+                }),
             (None, None) => None,
         };
+        let tint_key = self.template_color.map(rgba_key);
         let (source, picture, opacity) = match loaded {
             Some(Ok(image)) => {
                 let mut elapsed = None;
                 state.update(cx, |s, _| {
-                    if s.shown_url != self.url {
-                        if s.shown.is_none() && s.pending_fade && !self.reduced {
-                            s.fade_since = Some(std::time::Instant::now());
-                        } else {
-                            s.fade_since = None;
+                    if s.shown_url != self.url || s.shown_tint != tint_key {
+                        if s.shown_url != self.url {
+                            if s.shown.is_none() && s.pending_fade && !self.reduced {
+                                s.fade_since = Some(std::time::Instant::now());
+                            } else {
+                                s.fade_since = None;
+                            }
+                            s.pending_fade = false;
                         }
-                        s.pending_fade = false;
                         s.shown = Some(image.clone());
                         s.shown_url = self.url.clone();
+                        s.shown_tint = tint_key;
                     }
                     if let Some(since) = s.fade_since {
                         let secs = since.elapsed().as_secs_f32();
@@ -1561,6 +1690,7 @@ impl gpui::RenderOnce for ImageSlot {
                 state.update(cx, |s, _| {
                     s.shown = None;
                     s.shown_url.clear();
+                    s.shown_tint = None;
                     s.pending_fade = false;
                     s.fade_since = None;
                 });
@@ -1646,7 +1776,24 @@ pub fn image_url(
         .ok()
         .filter(|parsed| parsed.scheme() == "file")
         .and_then(|parsed| parsed.to_file_path().ok());
-    let is_remote = file.is_none();
+    let fg = c.color("text.primary");
+    let is_served = file.is_none() && bern_ffi::files::served(&url);
+    let served_image = if is_served {
+        if template {
+            tinted_cached(&url, fg).or_else(|| {
+                let bytes = bern_ffi::files::read_served(&url)?;
+                tinted_bytes(&url, &bytes, fg)
+            })
+        } else {
+            decoded_cached(&url).or_else(|| {
+                let bytes = bern_ffi::files::read_served(&url)?;
+                decoded_bytes(&url, &bytes)
+            })
+        }
+    } else {
+        None
+    };
+    let is_remote = file.is_none() && !is_served;
     if is_remote {
         let priority = if covers || width.is_some_and(|w| w >= 180.0) {
             crate::pictures::Priority::High
@@ -1655,11 +1802,12 @@ pub fn image_url(
         };
         crate::pictures::set_priority(&url, priority);
     }
-    let tinted = file
-        .as_ref()
-        .filter(|_| template)
-        .and_then(|path| tinted(path, c.color("text.primary")));
-    let resource = if tinted.is_some() {
+    let tinted = served_image.or_else(|| {
+        file.as_ref()
+            .filter(|_| template)
+            .and_then(|path| tinted(path, fg))
+    });
+    let resource = if tinted.is_some() || is_served {
         None
     } else if let Some(path) = file {
         Some(gpui::Resource::Path(path.into()))
@@ -1668,7 +1816,7 @@ pub fn image_url(
     };
     let c_owned = c.clone();
     let reduced = crate::motion::reduced(c);
-    let fg = c.color("text.primary");
+    let template_color = (template && tinted.is_none()).then_some(fg);
     let saturation = saturation.unwrap_or(1.0).clamp(0.0, 1.0);
     let filter_key = element_id.to_string();
     ImageSlot {
@@ -1677,6 +1825,7 @@ pub fn image_url(
         is_remote: is_remote && tinted.is_none(),
         resource,
         tinted,
+        template_color,
         reduced,
         build: Box::new(move |source, picture, opacity| {
             let element = img(source).object_fit(match fit {
@@ -1972,5 +2121,39 @@ mod ruby_tests {
         let seg_code = merged.iter().find(|(r, _)| *r == (9..11)).unwrap();
         assert!((seg_code.1.background_color.unwrap().a - 0.25).abs() < 0.01);
         assert!((seg_code.1.color.unwrap().a - 0.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn served_and_remote_bytes_decode_and_tint_to_bgra() {
+        use super::{decoded_bytes, tint_bgra_image, tinted_bytes};
+        use image::{ImageEncoder, codecs::png::PngEncoder};
+
+        // 2x1 PNG: pixel 0 is opaque red (#FF0000, a=255), pixel 1 is half-alpha green (#00FF00, a=128).
+        let raw_rgba: [u8; 8] = [255, 0, 0, 255, 0, 255, 0, 128];
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&raw_rgba, 2, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+
+        let decoded = decoded_bytes("mem:unit-decoded", &png).expect("decoded PNG");
+        let bytes = decoded.as_bytes(0).unwrap();
+        // GPUI stores BGRA.
+        assert_eq!(&bytes[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&bytes[4..8], &[0, 255, 0, 128]);
+
+        let tint = gpui::Rgba {
+            r: 0x10 as f32 / 255.0,
+            g: 0x20 as f32 / 255.0,
+            b: 0x30 as f32 / 255.0,
+            a: 1.0,
+        };
+        let tinted = tinted_bytes("mem:unit-tinted", &png, tint).expect("tinted PNG");
+        let tbytes = tinted.as_bytes(0).unwrap();
+        assert_eq!(&tbytes[0..4], &[0x30, 0x20, 0x10, 255]);
+        assert_eq!(&tbytes[4..8], &[0x30, 0x20, 0x10, 128]);
+
+        let retinted =
+            tint_bgra_image("http://127.0.0.1/icon.png#id:1", &decoded, tint).expect("bgra tint");
+        assert_eq!(retinted.as_bytes(0).unwrap(), tbytes);
     }
 }
