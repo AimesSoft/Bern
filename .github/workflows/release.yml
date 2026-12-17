@@ -26,14 +26,20 @@ env:
 jobs:
   bern:
     name: bern (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{
+        matrix.os == 'warp-macos-26-arm64-6x' &&
+        (github.repository != 'AimesSoft/Bern' ||
+         (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
+        && 'macos-15' || matrix.os
+      }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, target: aarch64-apple-darwin, runs: true }
-          - { os: macos-15, target: x86_64-apple-darwin, runs: false }
+          - { os: warp-macos-26-arm64-6x, target: aarch64-apple-darwin, runs: true }
+          - { os: warp-macos-26-arm64-6x, target: x86_64-apple-darwin, runs: false }
           # The oldest glibc the runners have, so `bern` runs on the
           # distributions after it. bern-command's keyring links the
           # system's libdbus, which a static musl build cannot.
@@ -47,8 +53,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install rustup
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' || runner.os == 'macOS'
         run: |
+          if [ -d "$HOME/.cargo/bin" ]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
           if ! command -v rustup >/dev/null; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
