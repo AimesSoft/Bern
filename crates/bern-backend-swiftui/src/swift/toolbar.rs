@@ -1,7 +1,7 @@
 //! Toolbars, side panels, menus and search.
 
-use super::{Ctx, Generator, Out, Platform};
-use crate::names::{double, string};
+use super::{Ctx, Generator, Out, Platform, case_pattern};
+use crate::names::{double, member, string};
 use bern_ir::{Element, Node};
 
 impl Generator<'_> {
@@ -25,12 +25,140 @@ impl Generator<'_> {
         false
     }
 
+    /// Whether `node` is a `Toolbar` attachment (direct, via component alias,
+    /// or inside control flow without entering a nested view container).
+    pub(super) fn contains_conditional_toolbar(&self, node: &Node) -> bool {
+        match node {
+            Node::Element(element) => element.kind == "Toolbar",
+            Node::Component(_) => self.is_toolbar(node),
+            Node::If(branch) => branch
+                .branches
+                .iter()
+                .flat_map(|(_, body)| body.iter())
+                .chain(branch.otherwise.iter())
+                .any(|child| self.contains_conditional_toolbar(child)),
+            Node::IfLet(branch) => branch
+                .then
+                .iter()
+                .chain(branch.otherwise.iter())
+                .any(|child| self.contains_conditional_toolbar(child)),
+            Node::Match(branch) => branch
+                .arms
+                .iter()
+                .flat_map(|arm| arm.body.iter())
+                .any(|child| self.contains_conditional_toolbar(child)),
+        }
+    }
+
+    /// Whether `node` produces only toolbar attachments and no visible views
+    /// of its own, so the enclosing container's body can skip emitting an
+    /// empty conditional shell.
+    pub(super) fn is_toolbar_only(&self, node: &Node) -> bool {
+        match node {
+            Node::Element(element) => element.kind == "Toolbar",
+            Node::Component(_) => self.is_toolbar(node),
+            Node::If(branch) => {
+                self.contains_conditional_toolbar(node)
+                    && branch
+                        .branches
+                        .iter()
+                        .flat_map(|(_, body)| body.iter())
+                        .chain(branch.otherwise.iter())
+                        .all(|child| self.is_toolbar_only(child))
+            }
+            Node::IfLet(branch) => {
+                self.contains_conditional_toolbar(node)
+                    && branch
+                        .then
+                        .iter()
+                        .chain(branch.otherwise.iter())
+                        .all(|child| self.is_toolbar_only(child))
+            }
+            Node::Match(branch) => {
+                self.contains_conditional_toolbar(node)
+                    && branch
+                        .arms
+                        .iter()
+                        .flat_map(|arm| arm.body.iter())
+                        .all(|child| self.is_toolbar_only(child))
+            }
+        }
+    }
+
+    fn conditional_toolbar_branch(&self, out: &mut Out, nodes: &[Node], ctx: &Ctx) {
+        if nodes
+            .iter()
+            .any(|child| self.contains_conditional_toolbar(child))
+        {
+            out.line("SwiftUI.Color.clear");
+            self.toolbar(out, nodes, ctx);
+        } else {
+            out.line("SwiftUI.EmptyView()");
+        }
+    }
+
+    fn conditional_toolbar_node(&self, out: &mut Out, node: &Node, ctx: &Ctx) {
+        match node {
+            Node::If(branch) => {
+                for (index, (condition, body)) in branch.branches.iter().enumerate() {
+                    let keyword = if index == 0 { "if" } else { "} else if" };
+                    if index == 0 {
+                        out.open(format!("{keyword} {} {{", self.expr(condition)));
+                    } else {
+                        out.indent -= 1;
+                        out.open(format!("{keyword} {} {{", self.expr(condition)));
+                    }
+                    self.conditional_toolbar_branch(out, body, ctx);
+                }
+                if !branch.otherwise.is_empty() {
+                    out.indent -= 1;
+                    out.open("} else {");
+                    self.conditional_toolbar_branch(out, &branch.otherwise, ctx);
+                }
+                out.close("}");
+            }
+            Node::IfLet(branch) => {
+                out.open(format!(
+                    "if let {} = {} {{",
+                    member(&branch.var),
+                    self.expr(&branch.value)
+                ));
+                self.conditional_toolbar_branch(out, &branch.then, ctx);
+                if !branch.otherwise.is_empty() {
+                    out.indent -= 1;
+                    out.open("} else {");
+                    self.conditional_toolbar_branch(out, &branch.otherwise, ctx);
+                }
+                out.close("}");
+            }
+            Node::Match(branch) => {
+                let def = self.types().enum_def(&branch.enum_name).expect("enum");
+                out.open(format!("switch {} {{", self.expr(&branch.value)));
+                for arm in &branch.arms {
+                    out.open(format!("{}:", case_pattern(def, arm)));
+                    self.conditional_toolbar_branch(out, &arm.body, ctx);
+                    out.indent -= 1;
+                }
+                out.close("}");
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn toolbar(&self, out: &mut Out, children: &[Node], ctx: &Ctx) {
         for child in children {
-            if let Node::Component(reference) = child
-                && self.is_toolbar(child)
-            {
-                out.line(format!(".modifier({})", self.component_call(reference)));
+            match child {
+                Node::Component(reference) if self.is_toolbar(child) => {
+                    out.line(format!(".modifier({})", self.component_call(reference)));
+                }
+                Node::If(_) | Node::IfLet(_) | Node::Match(_)
+                    if self.contains_conditional_toolbar(child) =>
+                {
+                    out.open(".background {");
+                    self.conditional_toolbar_node(out, child, ctx);
+                    out.close("}");
+                }
+                _ => {}
             }
         }
         let has_palette = children.iter().any(|n| {
@@ -69,6 +197,7 @@ impl Generator<'_> {
         // window's toolbar and palette frame without unmounting its own body.
         if has_palette || has_active_toolbar {
             out.open(".background {");
+            out.open("BernActiveToolbarGate {");
             out.open("if !bernInert {");
             out.line("SwiftUI.Color.clear");
             if has_palette {
@@ -90,6 +219,7 @@ impl Generator<'_> {
             if has_active_toolbar {
                 out.line(".preference(key: BernHasActiveToolbar.self, value: true)");
             }
+            out.close("}");
             out.close("}");
             out.close("}");
         }

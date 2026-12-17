@@ -214,7 +214,7 @@ impl<'a> Generator<'a> {
                 continue;
             }
             // Toolbars and side panels attach to their container.
-            if self.is_toolbar(node)
+            if self.is_toolbar_only(node)
                 || matches!(node, Node::Element(element) if element.kind == "Inspector")
             {
                 continue;

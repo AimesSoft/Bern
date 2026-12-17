@@ -6050,6 +6050,20 @@ private struct BernColumnFollowsInert: ViewModifier {
     }
 }
 
+/// Evaluates `bernInert` at the toolbar's exact position in the view
+/// hierarchy so inline toolbars inside a covered `SplitView` detail
+/// column yield just like toolbar modifier components.
+struct BernActiveToolbarGate<Content: View>: View {
+    @Environment(\.bernInert) private var inert
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if !inert {
+            content()
+        }
+    }
+}
+
 #if os(macOS)
 /// Shared geometry between a macOS `SplitView`'s persistent `DetailFooter`
 /// and the detail column (including pushed `NavigationStack` destinations).
@@ -6161,14 +6175,14 @@ struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
     @ViewBuilder let detail: () -> Detail
     @ViewBuilder let footer: () -> Footer
     @State private var visibility: NavigationSplitViewVisibility
-    #if os(macOS)
     @Environment(\.bernWindowCovered) private var windowCovered
     @Environment(\.bernInert) private var inert
+    private var covered: Bool { windowCovered || inert }
+    #if os(macOS)
     @State private var savedVisibility: NavigationSplitViewVisibility
     @State private var holding = false
     @State private var sidebarWidth: CGFloat = 0
     @State private var detailFooter = BernDetailFooterState()
-    private var covered: Bool { windowCovered || inert }
     #elseif os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -6234,12 +6248,16 @@ struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
                                         sidebarWidth = width
                                     }
                                 }
+                                .environment(\.bernInert, covered)
                         } else {
                             sidebar()
+                                .environment(\.bernInert, covered)
                         }
                     },
                     detail: {
-                        detail().toolbar(removing: covered ? .sidebarToggle : nil)
+                        detail()
+                            .toolbar(removing: covered ? .sidebarToggle : nil)
+                            .environment(\.bernInert, covered)
                     }
                 )
                 .environment(\.bernDetailFooter, hasFooter ? detailFooter : nil)
@@ -6261,6 +6279,7 @@ struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
                             }
                         }
                         .bernColumnFollowsInert()
+                        .environment(\.bernInert, covered)
                         .padding(.leading, visibility == .detailOnly ? 0 : sidebarWidth)
                         .padding(.trailing, detailFooter.trailing)
                 }
@@ -6304,7 +6323,9 @@ struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
             .ignoresSafeArea(.container)
         }
         #else
-        NavigationSplitView(columnVisibility: $visibility, sidebar: sidebar) {
+        NavigationSplitView(columnVisibility: $visibility, sidebar: {
+            sidebar().environment(\.bernInert, covered)
+        }) {
             if hasFooter {
                 VStack(alignment: .leading, spacing: 0) {
                     detail()
@@ -6312,8 +6333,10 @@ struct BernSplitView<Sidebar: View, Detail: View, Footer: View>: View {
                     footer()
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .environment(\.bernInert, covered)
             } else {
                 detail()
+                    .environment(\.bernInert, covered)
             }
         }
             .onChange(of: collapsed?.wrappedValue) { _, want in
