@@ -45,6 +45,7 @@
 #include <QKeySequence>
 #include <QLinearGradient>
 #include <QLocale>
+#include <QMatrix4x4>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -72,6 +73,17 @@
 #include <QQuickPaintedItem>
 #include <QQuickWindow>
 #include <QRectF>
+#include <QSGClipNode>
+#include <QSGFlatColorMaterial>
+#include <QSGGeometry>
+#include <QSGGeometryNode>
+#include <QSGNode>
+#include <QSGRendererInterface>
+#include <QSGSimpleRectNode>
+#include <QSGSimpleTextureNode>
+#include <QSGTexture>
+#include <QSGTransformNode>
+#include <QSGVertexColorMaterial>
 #include <QScreen>
 #include <QShortcut>
 #include <QSizeF>
@@ -87,9 +99,11 @@
 #include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QVector2D>
 #include <QWheelEvent>
 #include <QWindow>
 
+#include <atomic>
 #include <functional>
 #include <list>
 #include <map>
