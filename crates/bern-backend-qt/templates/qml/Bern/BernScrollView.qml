@@ -8,10 +8,14 @@ ScrollView {
 
     property int horizontalBarPolicy: ScrollBar.AsNeeded
     property int verticalBarPolicy: ScrollBar.AsNeeded
-    property bool wheelEnabled: true
+    property bool wheelScrollEnabled: true
     property bool dragScroll: false
     property real contentWidthOverride: -1
     property real contentHeightOverride: -1
+
+    // Let the explicit WheelHandler below own wheel scrolling and boundary
+    // pass-through cleanly instead of colliding with Control's FINAL property.
+    wheelEnabled: false
 
     readonly property alias contentHost: innerContent
     readonly property alias flickable: flick
@@ -42,12 +46,11 @@ ScrollView {
 
     Flickable {
         id: flick
-        anchors.fill: parent
         interactive: root.dragScroll
         boundsBehavior: Flickable.StopAtBounds
         clip: true
-        contentWidth: root.contentWidthOverride >= 0 ? root.contentWidthOverride : Math.max(width, innerContent.width, innerContent.childrenRect.width)
-        contentHeight: root.contentHeightOverride >= 0 ? root.contentHeightOverride : Math.max(height, innerContent.height, innerContent.childrenRect.height)
+        contentWidth: root.contentWidthOverride >= 0 ? root.contentWidthOverride : Math.max(0, innerContent.childrenRect.width)
+        contentHeight: root.contentHeightOverride >= 0 ? root.contentHeightOverride : Math.max(0, innerContent.childrenRect.height)
 
         onContentXChanged: root._emitScroll()
         onContentYChanged: root._emitScroll()
@@ -58,12 +61,12 @@ ScrollView {
 
         Item {
             id: innerContent
-            width: Math.max(flick.width, childrenRect.width)
-            height: Math.max(flick.height, childrenRect.height)
+            width: childrenRect.width
+            height: childrenRect.height
         }
 
         WheelHandler {
-            enabled: root.wheelEnabled
+            enabled: root.wheelScrollEnabled
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: function(event) {
                 var dx = 0

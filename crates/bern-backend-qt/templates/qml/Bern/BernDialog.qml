@@ -9,6 +9,7 @@ Dialog {
     property bool cover: false
     property bool closeOnEscape: true
     property bool closeOnOutsideClick: false
+    property real contentPadding: 12
     property real preferredWidth: 0
     property real preferredHeight: 0
     property bool hasCustomBg: false
@@ -29,7 +30,7 @@ Dialog {
     dim: true
     focus: true
     anchors.centerIn: Overlay.overlay
-    padding: cover ? 0 : 12
+    padding: cover ? 0 : contentPadding
 
     width: cover
         ? (Overlay.overlay ? Overlay.overlay.width : 640)
@@ -96,6 +97,7 @@ Dialog {
 
     contentItem: Item {
         id: dialogContent
+        clip: true
         implicitWidth: childrenRect.width
         implicitHeight: childrenRect.height
     }

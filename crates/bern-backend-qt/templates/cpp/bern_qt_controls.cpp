@@ -1072,6 +1072,24 @@ void SearchPalette(Parent const& p, Ctx const& c, SearchProps props, Build resul
             col->fillWidth = true;
             col->fillHeight = true;
             col->gap = 8.0;
+            QPointer<QQuickItem> wh(contentHost);
+            QPointer<BernBoxItem> wc(col);
+            auto syncPalette = [wh, wc] {
+                if (wh && wc) {
+                    wc->setWidth(wh->width());
+                    wc->setHeight(wh->height());
+                }
+            };
+            auto syncPaletteImplicit = [wh, wc] {
+                if (wh && wc) {
+                    wh->setImplicitWidth(wc->implicitWidth());
+                    wh->setImplicitHeight(wc->implicitHeight());
+                }
+            };
+            QObject::connect(contentHost, &QQuickItem::widthChanged, contentHost, syncPalette);
+            QObject::connect(contentHost, &QQuickItem::heightChanged, contentHost, syncPalette);
+            QObject::connect(col, &QQuickItem::implicitWidthChanged, contentHost, syncPaletteImplicit);
+            QObject::connect(col, &QQuickItem::implicitHeightChanged, contentHost, syncPaletteImplicit);
             QQuickItem* input = CreateQmlItem("qrc:/Bern/BernTextField.qml",
                 "import QtQuick; import QtQuick.Controls; TextField { }");
             if (input) {
@@ -1105,6 +1123,8 @@ void SearchPalette(Parent const& p, Ctx const& c, SearchProps props, Build resul
                     results(rp, sc);
                 });
             }
+            syncPaletteImplicit();
+            syncPalette();
         }
     }
 
@@ -1962,6 +1982,24 @@ void Alert(Parent const& p, Ctx const& c, AlertProps props) {
         col->gap = 12.0;
         col->padLeft = col->padRight = 16.0;
         col->padTop = col->padBottom = 14.0;
+        QPointer<QQuickItem> wh(contentHost);
+        QPointer<BernBoxItem> wc(col);
+        auto syncAlert = [wh, wc] {
+            if (wh && wc) {
+                wc->setWidth(wh->width());
+                wc->setHeight(std::max(wh->height(), wc->implicitHeight()));
+            }
+        };
+        auto syncAlertImplicit = [wh, wc] {
+            if (wh && wc) {
+                wh->setImplicitWidth(wc->implicitWidth());
+                wh->setImplicitHeight(wc->implicitHeight());
+            }
+        };
+        QObject::connect(contentHost, &QQuickItem::widthChanged, contentHost, syncAlert);
+        QObject::connect(contentHost, &QQuickItem::heightChanged, contentHost, syncAlert);
+        QObject::connect(col, &QQuickItem::implicitWidthChanged, contentHost, syncAlertImplicit);
+        QObject::connect(col, &QQuickItem::implicitHeightChanged, contentHost, syncAlertImplicit);
         if (props.title) {
             TextProps tp;
             tp.content = props.title;
@@ -1992,6 +2030,8 @@ void Alert(Parent const& p, Ctx const& c, AlertProps props) {
             Button(Parent::Of(btnRow), c, std::move(bp));
         }
         Parent::Of(col).Add(btnRow);
+        syncAlertImplicit();
+        syncAlert();
     }
 
     if (props.dismiss && dlg->metaObject()->indexOfSignal("closedByUser()") >= 0) {
@@ -2470,6 +2510,9 @@ void Modal(Parent const& p, Ctx const& c, ModalProps props, Build children) {
     }
     dlg->setProperty("closeOnEscape", true);
     dlg->setProperty("closeOnOutsideClick", static_cast<bool>(props.dismiss));
+    // `Modal` content manages its own surface and padding; outer dialog chrome
+    // must not subtract 24px from declared `width`/`height` and cause overflow.
+    dlg->setProperty("contentPadding", 0.0);
 
     QPointer<QObject> weakDlg(dlg);
     Reactive::Run([weakDlg, c, props] {
@@ -2891,11 +2934,12 @@ void Swipe(Parent const& p, Ctx const& c, GestureProps props, Build children) {
         return std::clamp(low + frac * (high - low), low, high);
     };
 
-    auto cancel = [state, setActive] {
+    auto cancel = [state, setActive, weakWrap] {
         bool wasActive = state->moving;
         state->down = false;
         state->moving = false;
         state->denied = false;
+        if (weakWrap) weakWrap->setKeepMouseGrab(false);
         if (wasActive) setActive(false);
     };
 
@@ -2906,13 +2950,14 @@ void Swipe(Parent const& p, Ctx const& c, GestureProps props, Build children) {
         cancel();
     });
 
-    auto finish = [c, props, state, live, setActive](bool commitMove) {
+    auto finish = [c, props, state, live, setActive, weakWrap](bool commitMove) {
         // End recognition before running callbacks so re-entrant ungrab/focus
         // events cannot fire a duplicate commit; keep `active = false` in the
         // destructor so synchronous Watches do not overwrite the draft first.
         state->down = false;
         state->moving = false;
         state->denied = false;
+        if (weakWrap) weakWrap->setKeepMouseGrab(false);
         struct Cleanup {
             std::function<void(bool)> active;
             ~Cleanup() noexcept(false) { active(false); }
@@ -2940,6 +2985,7 @@ void Swipe(Parent const& p, Ctx const& c, GestureProps props, Build children) {
                 state->startPos = pos;
                 state->startVal = v;
                 state->lastVal = v;
+                weakWrap->setKeepMouseGrab(true);
                 me->accept();
                 setActive(true);
                 if (*live) {
@@ -2983,6 +3029,7 @@ void Swipe(Parent const& p, Ctx const& c, GestureProps props, Build children) {
                     return true;
                 }
                 state->moving = true;
+                weakWrap->setKeepMouseGrab(true);
                 setActive(true);
             }
             double v = std::clamp(state->startVal + (along / reach) * (high - low), low, high);
