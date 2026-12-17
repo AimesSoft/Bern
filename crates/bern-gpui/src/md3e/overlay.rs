@@ -30,9 +30,7 @@ use gpui_kit_material::components::{
 };
 use gpui_kit_material::theme::color as mat_color;
 use gpui_kit_material::tokens::elevation;
-use gpui_kit_material::tokens::shape::{
-    RADIUS_EXTRA_LARGE, RADIUS_LARGE, RADIUS_MEDIUM, RADIUS_SMALL,
-};
+use gpui_kit_material::tokens::shape::{RADIUS_MEDIUM, RADIUS_SMALL};
 use gpui_kit_material::tokens::typography::{TypeRole, rem};
 use std::rc::Rc;
 
@@ -133,7 +131,7 @@ pub(crate) fn panel_with(
         .occlude()
         .flex()
         .flex_col()
-        .rounded(RADIUS_LARGE)
+        .rounded(px(overlay::POPUP_CORNER))
         .bg(bg)
         .text_color(fg)
         .border_1()
@@ -522,7 +520,7 @@ pub(crate) fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
         card = card
             .w(px(clamped_w))
             .max_h(px(window_height - 32.0))
-            .rounded(RADIUS_EXTRA_LARGE)
+            .rounded(px(overlay::MODAL_CORNER))
             .border_1()
             .border_color(mat_color(ColorRole::OUTLINE_VARIANT))
             .shadow(elevation::level3());

@@ -1280,10 +1280,7 @@ pub fn image(
         Some(height) => element.h(px(height)),
         None => element,
     };
-    let element = match corner {
-        Some(corner) => element.rounded(px(corner)),
-        None => crate::look::round_corners(element, c.round()),
-    };
+    let element = crate::look::round_corners(element, c.effective_corners(corner));
     // With one side given, the other follows the shape; with neither, it
     // is as wide as its container.
     let element = match aspect {
@@ -1333,10 +1330,7 @@ fn framed(
 ) -> El {
     let blur = c.blur();
     if blur > 0.05 || filtered.saturation < 0.999 {
-        let corners = match filtered.corner {
-            Some(corner) => [corner; 4],
-            None => c.round(),
-        };
+        let corners = c.effective_corners(filtered.corner);
         let key = format!("{}/{}", c.key(filtered.key), filtered.key);
         let painted = crate::filters::filtered_picture(
             key,
@@ -1742,9 +1736,11 @@ pub fn image_url(
             Some(height) => element.h(px(height)),
             None => element,
         };
-        let element = match corner {
-            Some(corner) => element.rounded(px(corner)).overflow_hidden(),
-            None => crate::look::round_corners(element, c.round()),
+        let element = crate::look::round_corners(element, c.effective_corners(corner));
+        let element = if corner.is_some() {
+            element.overflow_hidden()
+        } else {
+            element
         };
         match aspect {
             Some(aspect) if width.is_none() && height.is_none() => {
@@ -1849,10 +1845,7 @@ pub fn image_url(
                 Some(height) => element.h(px(height)),
                 None => element,
             };
-            let element = match corner {
-                Some(corner) => element.rounded(px(corner)),
-                None => crate::look::round_corners(element, c_owned.round()),
-            };
+            let element = crate::look::round_corners(element, c_owned.effective_corners(corner));
             let element = match aspect {
                 Some(aspect) if width.is_none() && height.is_none() => {
                     element.aspect_ratio(aspect).w_full().min_w(px(0.0))

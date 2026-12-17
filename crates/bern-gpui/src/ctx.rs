@@ -742,11 +742,26 @@ impl Ctx {
         })
     }
 
-    /// The context of a container's content: its own corner radius, or the
-    /// corners it lies on; none on the sides in `padded` (bits for top,
-    /// right, bottom and left), which its padding keeps clear.
+    /// Effective corner radii for an element with own radius `own` that lies
+    /// on its container's rounded corners (`self.round()`).
+    ///
+    /// GPUI's `overflow_hidden` clips to a rectangle rather than a rounded
+    /// path, so any corner flush against an enclosing rounded surface must
+    /// stay at least as rounded as that enclosing corner to avoid bleeding
+    /// past its border.
+    pub(crate) fn effective_corners(&self, own: Option<f32>) -> Corners {
+        match own {
+            Some(radius) => self.0.round.map(|outer| outer.max(radius)),
+            None => self.0.round,
+        }
+    }
+
+    /// The context of a container's content: its own corner radius (clamped
+    /// to any larger enclosing corners it lies on), or the corners it lies
+    /// on; none on the sides in `padded` (bits for top, right, bottom and
+    /// left), which its padding keeps clear.
     pub fn rounding(&self, own: Option<f32>, padded: u8) -> Self {
-        let mut corners = own.map_or(self.0.round, |radius| [radius; 4]);
+        let mut corners = self.effective_corners(own);
         // Each corner lies between two sides: top-left between left and
         // top, and so on clockwise.
         for (corner, sides) in [(0, 0b1001), (1, 0b0011), (2, 0b0110), (3, 0b1100)] {
@@ -760,8 +775,8 @@ impl Ctx {
         self.with(|inner| inner.inner = corners)
     }
 
-    /// The context of a `Modal`'s content, which lies on its card's corners
-    /// unless the card covers a compact window.
+    /// The context of a `Modal`'s content, which lies on its card's inner
+    /// corners unless the card covers a compact window.
     pub fn in_modal(&self, cover_compact: bool) -> Self {
         let covered = cover_compact && crate::value::truthy(&self.window("compact"));
         self.with(|inner| {
@@ -770,8 +785,16 @@ impl Ctx {
             inner.inner = if covered {
                 [0.0; 4]
             } else {
-                [crate::overlay::MODAL_CORNER; 4]
+                [crate::overlay::MODAL_INNER_CORNER; 4]
             };
+        })
+    }
+
+    /// The context of a `PopoverButton` or `SplitButton` panel's content,
+    /// which lies on the panel's inner corners.
+    pub fn in_popover(&self) -> Self {
+        self.with(|inner| {
+            inner.inner = [crate::overlay::POPUP_INNER_CORNER; 4];
         })
     }
 
@@ -1011,5 +1034,51 @@ mod tests {
             ctx_keyed.window("key"),
             Value::Text("inspector".to_string())
         );
+    }
+
+    #[test]
+    fn effective_corners_clamps_smaller_child_radius_to_enclosing_modal_and_popover() {
+        let win = Win::new(0, 1, Rc::from("main#1"), Vec::new(), (1200.0, 800.0), None);
+        let root = Ctx::root(crate::theme::of(false, None), (None, None), win, "main", None);
+
+        // Flush child inside a Modal inherits MODAL_INNER_CORNER even if its
+        // own style asks for a smaller corner (e.g. corner: 4).
+        let modal_child = root.in_modal(false).corners(0b1111);
+        let expected_modal = crate::overlay::MODAL_INNER_CORNER;
+        assert_eq!(modal_child.round(), [expected_modal; 4]);
+        assert_eq!(modal_child.effective_corners(Some(4.0)), [expected_modal; 4]);
+        // A child larger than the modal's inner radius keeps its own larger radius.
+        assert_eq!(modal_child.effective_corners(Some(40.0)), [40.0; 4]);
+
+        // Unpadded grandchild inside a Stack(corner: 4) keeps the modal's corner.
+        let grandchild = modal_child.rounding(Some(4.0), 0).corners(0b0011);
+        assert_eq!(grandchild.round(), [expected_modal, expected_modal, 0.0, 0.0]);
+        assert_eq!(
+            grandchild.effective_corners(Some(4.0)),
+            [expected_modal, expected_modal, 4.0, 4.0]
+        );
+
+        // Padded child clears all corners.
+        let padded_grandchild = modal_child.rounding(Some(4.0), 0b1111).corners(0b1111);
+        assert_eq!(padded_grandchild.round(), [0.0; 4]);
+        assert_eq!(padded_grandchild.effective_corners(Some(4.0)), [4.0; 4]);
+
+        // Popover panel child inherits POPUP_INNER_CORNER on flush edges only.
+        let popover_top = root.in_popover().corners(0b0011);
+        let expected_popup = crate::overlay::POPUP_INNER_CORNER;
+        assert_eq!(
+            popover_top.effective_corners(Some(2.0)),
+            [expected_popup, expected_popup, 2.0, 2.0]
+        );
+    }
+
+    #[cfg(feature = "md3e")]
+    #[test]
+    fn md3e_overlay_corner_constants_match_material_tokens() {
+        use gpui_kit_material::tokens::shape::{RADIUS_EXTRA_LARGE, RADIUS_LARGE};
+        assert_eq!(gpui::px(crate::overlay::MODAL_CORNER), RADIUS_EXTRA_LARGE);
+        assert_eq!(gpui::px(crate::overlay::POPUP_CORNER), RADIUS_LARGE);
+        assert_eq!(crate::overlay::MODAL_INNER_CORNER, 27.0);
+        assert_eq!(crate::overlay::POPUP_INNER_CORNER, 15.0);
     }
 }
