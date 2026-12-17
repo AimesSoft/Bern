@@ -893,13 +893,15 @@ pub(crate) fn picker(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(rem(12.0))
+                .justify_between()
+                .gap(rem(8.0))
                 .min_h(rem(40.0))
                 .min_w(px(0.0))
                 .child(
                     div()
-                        .flex_1()
+                        .flex_shrink_1()
                         .min_w(px(0.0))
+                        .max_w(gpui::relative(0.5))
                         .truncate()
                         .text_size(scale.font_size)
                         .line_height(scale.line_height)
@@ -939,13 +941,21 @@ impl RenderOnce for Md3TextFieldElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let props = self.props;
         let key = self.key.clone();
+        let uses_material_field = !props.bare
+            && !(props.kind != InputKind::Multiline && props.height.is_some_and(|h| h < 44.0));
         let state = window.use_keyed_state(self.key.clone(), cx, |window, cx| {
             let hooks = Rc::new(RefCell::new(Hooks::default()));
             let events = Rc::clone(&hooks);
             match props.kind {
                 InputKind::Multiline => {
-                    let editor = cx
-                        .new(|cx| TextareaState::new(window, cx).placeholder(props.prompt.clone()));
+                    let editor = cx.new(|cx| {
+                        let s = TextareaState::new(window, cx);
+                        if uses_material_field {
+                            s
+                        } else {
+                            s.placeholder(props.prompt.clone())
+                        }
+                    });
                     let key = key.clone();
                     let events =
                         cx.subscribe_in(&editor, window, move |_, editor, event, _, cx| {
@@ -960,9 +970,13 @@ impl RenderOnce for Md3TextFieldElement {
                 }
                 kind => {
                     let editor = cx.new(|cx| {
-                        InputState::new(window, cx)
-                            .placeholder(props.prompt.clone())
-                            .masked(kind == InputKind::Secure)
+                        let s =
+                            InputState::new(window, cx).masked(kind == InputKind::Secure);
+                        if uses_material_field {
+                            s
+                        } else {
+                            s.placeholder(props.prompt.clone())
+                        }
                     });
                     let key = key.clone();
                     let events =
