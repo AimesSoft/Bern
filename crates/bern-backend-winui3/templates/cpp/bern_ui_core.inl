@@ -1903,6 +1903,27 @@ struct BoundedScrollOffsets {
     }
 };
 
+/// One mounted `Modal` or `Alert` content dialog queued on a window's XAML root.
+struct ModalEntry {
+    winrt::weak_ref<controls::ContentDialog> dialog{nullptr};
+    controls::Grid root{nullptr};
+    std::function<void()> size;
+    std::shared_ptr<bool> closing;
+    std::shared_ptr<bool> suspended;
+    bool active = false;
+    bool removed = false;
+};
+
+/// Coordinates `ContentDialog` instances on one XAML root so stacked modals
+/// and alerts respect the platform's single-open-dialog limit: mounting a
+/// newer dialog suspends and hides the active one without firing its dismiss
+/// callback, and restores it automatically once the newer dialog closes.
+struct ModalHost {
+    std::vector<std::shared_ptr<ModalEntry>> stack;
+    std::shared_ptr<ModalEntry> showing;
+    bool syncQueued = false;
+};
+
 struct Win {
     int kind = 0;
     uint64_t generation = 0;
@@ -2187,6 +2208,8 @@ struct Win {
     /// A dialog window's content dialog, and the window it shows over.
     controls::ContentDialog sheet{nullptr};
     Win* owner = nullptr;
+    /// Coordinates stacked `Modal` and `Alert` content dialogs on this window's XAML root.
+    std::shared_ptr<ModalHost> modalHost = std::make_shared<ModalHost>();
     /// Keyboard shortcuts of mounted controls, newest last.
     std::vector<std::pair<int64_t, xaml::Input::KeyboardAccelerator>> shortcuts;
 
