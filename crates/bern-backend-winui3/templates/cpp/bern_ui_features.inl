@@ -3260,6 +3260,7 @@ struct Popover {
     xaml::Style cachedStyle{nullptr};
     std::optional<bool> cachedDark;
     int64_t cachedTick = -1;
+    double cachedMaxWidth = 0.0;
 
     void Mount(Build const& build, Ctx const& ctx) {
         Unmount();
@@ -3290,6 +3291,33 @@ inline media::Brush InAppAcrylic(bool dark) {
     return nullptr;
 }
 
+/// Maximum width in DIPs for a popover's `FlyoutPresenter`. WinUI 3's
+/// `DefaultFlyoutPresenterStyle` caps `MaxWidth` at `FlyoutThemeMaxWidth`
+/// (456 DIP) and leaves horizontal scrolling enabled, which clips wider
+/// popovers on the right and displays a bottom horizontal scrollbar. Lift
+/// that cap to the available monitor work area (or window width when
+/// constrained to root bounds), matching the desktop screen-bounded popover
+/// sizing on other backends.
+inline double PopoverMaxWidth(Win* win, bool constrainToRoot) {
+    if (!win) return 960.0;
+    if (!constrainToRoot && win->hwnd) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (HMONITOR mon = MonitorFromWindow(win->hwnd, MONITOR_DEFAULTTONEAREST); mon && GetMonitorInfoW(mon, &mi)) {
+            double scale = win->Scale();
+            if (scale > 0.0 && std::isfinite(scale)) {
+                double workW = static_cast<double>(mi.rcWork.right - mi.rcWork.left) / scale;
+                if (workW > 0.0 && std::isfinite(workW)) return (std::max)(240.0, workW - 44.0);
+            }
+        }
+    }
+    if (win->root) {
+        double rootW = win->root.ActualWidth();
+        if (rootW > 0.0 && std::isfinite(rootW)) return (std::max)(240.0, rootW - 32.0);
+    }
+    return 960.0;
+}
+
 inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool windowTheme = false, StyleDef const* style = nullptr) {
     auto popover = std::make_shared<Popover>();
     auto inner = ctx.WithoutTooltip();
@@ -3305,34 +3333,31 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
     // system XAML. Backdrop and presenter style are created lazily on first open
     // so closed popovers incur zero `XamlReader::Load` or acrylic allocation.
     bool material = !(style && style->base.background);
+    bool constrainToRoot = true;
 #if BERN_WINUI
     bool useAcrylic = material && DesktopAcrylicAvailable();
     auto backdrop = std::make_shared<winrt::com_ptr<ThemedAcrylicBackdrop>>();
     if (useAcrylic) {
+        constrainToRoot = false;
         popover->flyout.ShouldConstrainToRootBounds(false);
     } else if (material) {
+        constrainToRoot = true;
         popover->flyout.ShouldConstrainToRootBounds(true);
     }
 #else
-    if (material) popover->flyout.ShouldConstrainToRootBounds(true);
+    if (material) {
+        constrainToRoot = true;
+        popover->flyout.ShouldConstrainToRootBounds(true);
+    }
 #endif
     std::weak_ptr<Popover> weak = popover;
-    auto apply = [weak, ctx, inner, windowTheme, style, material
+    auto apply = [weak, ctx, inner, style, material, constrainToRoot
 #if BERN_WINUI
         , backdrop, useAcrylic
 #endif
     ](bool force = false) {
         auto popover = weak.lock();
         if (!popover) return;
-        if (!windowTheme && !style && !material) {
-            if (!popover->cachedStyle) {
-                if (auto inherited = PresenterTheme(L"FlyoutPresenter", inner.appearance)) {
-                    popover->cachedStyle = inherited;
-                    popover->flyout.FlyoutPresenterStyle(inherited);
-                }
-            }
-            return;
-        }
         bool dark = inner.appearance.empty() ? (ctx.win && ctx.win->root && IsDark(ctx.win->root)) : inner.appearance == "dark";
 #if BERN_WINUI
         if (useAcrylic) {
@@ -3346,16 +3371,24 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
 #endif
         auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
         int64_t tick = themeTick.Peek();
-        bool needStyle = force || !popover->cachedStyle || !popover->cachedDark || *popover->cachedDark != dark || popover->cachedTick != tick;
+        double maxW = PopoverMaxWidth(ctx.win, constrainToRoot);
+        bool needStyle = force || !popover->cachedStyle || !popover->cachedDark || *popover->cachedDark != dark || popover->cachedTick != tick
+            || std::abs(popover->cachedMaxWidth - maxW) > 1.0;
         if (needStyle) {
             auto look = xaml::Markup::XamlReader::Load(LR"(<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="FlyoutPresenter" />)").as<xaml::Style>();
             // The platform's material (acrylic) in the bubble's own appearance:
             // the default style would take it from the window's.
             if (auto themed = PresenterTheme(L"FlyoutPresenter", dark ? "dark" : "light")) look.BasedOn(themed);
             look.Setters().Append(xaml::Setter(xaml::FrameworkElement::RequestedThemeProperty(), winrt::box_value(theme)));
+            // Override DefaultFlyoutPresenterStyle's 456 DIP MaxWidth cap and
+            // auto horizontal scrollbar on this popover presenter only (leaving
+            // PresenterTheme and default padding untouched for all other controls).
+            look.Setters().Append(xaml::Setter(xaml::FrameworkElement::MaxWidthProperty(), winrt::box_value(maxW)));
+            look.Setters().Append(xaml::Setter(controls::ScrollViewer::HorizontalScrollModeProperty(), winrt::box_value(controls::ScrollMode::Disabled)));
+            look.Setters().Append(xaml::Setter(controls::ScrollViewer::HorizontalScrollBarVisibilityProperty(), winrt::box_value(controls::ScrollBarVisibility::Disabled)));
             if (style && style->base.background) {
                 look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.background))));
-            } else {
+            } else if (material) {
 #if BERN_WINUI
                 if (useAcrylic) {
                     look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
@@ -3378,6 +3411,7 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
             popover->cachedStyle = look;
             popover->cachedDark = dark;
             popover->cachedTick = tick;
+            popover->cachedMaxWidth = maxW;
             popover->flyout.FlyoutPresenterStyle(look);
         }
         if (popover->content) {

@@ -766,18 +766,93 @@ inline void ApplySystemDialogChrome(controls::ContentDialog const& dialog, bool 
 }
 #endif
 
-/// Show a modal's dialog in the window's XAML root.
-inline winrt::fire_and_forget ShowModal(winrt::weak_ref<controls::ContentDialog> weak, controls::Grid root, std::function<void()> size,
-    std::shared_ptr<bool> closing) {
-    auto dialog = weak.get();
-    if (!dialog || *closing || !root.XamlRoot()) co_return;
-    dialog.XamlRoot(root.XamlRoot());
-    size();
+/// Resolve the root window's `ModalHost` so all `Modal` and `Alert` dialogs
+/// sharing one `XamlRoot` serialize their `ContentDialog::ShowAsync()` calls.
+inline std::shared_ptr<ModalHost> ModalHostOf(Win* win) {
+    if (!win) return nullptr;
+    while (win->owner) win = win->owner;
+    return win->modalHost;
+}
+
+inline void ScheduleModalSync(std::shared_ptr<ModalHost> const& host);
+
+/// Show the top queued modal's dialog in the window's XAML root, keeping it on
+/// the stack when temporarily suspended for a newer modal and advancing to the
+/// next queued modal once `ShowAsync()` completes.
+inline winrt::fire_and_forget RunModalEntry(std::shared_ptr<ModalHost> host, std::shared_ptr<ModalEntry> entry) {
+    auto finish = [&](bool keepIfSuspended) {
+        entry->active = false;
+        if (host->showing == entry) host->showing.reset();
+        bool keep = keepIfSuspended && entry->suspended && *entry->suspended && !entry->removed && !(entry->closing && *entry->closing);
+        if (!keep) std::erase(host->stack, entry);
+        ScheduleModalSync(host);
+    };
+    auto dialog = entry->dialog.get();
+    if (!dialog || entry->removed || (entry->closing && *entry->closing) || !entry->root || !entry->root.XamlRoot()) {
+        finish(false);
+        co_return;
+    }
+    if (dialog.XamlRoot() != entry->root.XamlRoot()) dialog.XamlRoot(entry->root.XamlRoot());
+    if (entry->size) entry->size();
+    bool ok = true;
     try {
         co_await dialog.ShowAsync();
     } catch (winrt::hresult_error const& error) {
+        ok = false;
         Report("modal: " + Utf8(error.message()));
     }
+    finish(ok);
+}
+
+inline void SyncModalHost(std::shared_ptr<ModalHost> const& host) {
+    if (!host) return;
+    std::erase_if(host->stack, [](std::shared_ptr<ModalEntry> const& item) {
+        return !item || item->removed || (item->closing && *item->closing) || !item->dialog.get();
+    });
+    if (host->showing) {
+        auto active = host->showing;
+        bool wantHide = host->stack.empty() || host->stack.back() != active || active->removed || (active->closing && *active->closing);
+        if (wantHide && !(active->suspended && *active->suspended)) {
+            if (!active->removed && !(active->closing && *active->closing) && active->suspended) *active->suspended = true;
+            if (auto dialog = active->dialog.get()) dialog.Hide();
+        }
+        return;
+    }
+    if (host->stack.empty()) return;
+    auto top = host->stack.back();
+    if (!top->root || !top->root.XamlRoot()) return;
+    if (top->suspended) *top->suspended = false;
+    top->active = true;
+    host->showing = top;
+    RunModalEntry(host, top);
+}
+
+inline void ScheduleModalSync(std::shared_ptr<ModalHost> const& host) {
+    if (!host || host->syncQueued) return;
+    host->syncQueued = true;
+    Host::Post([host] {
+        host->syncQueued = false;
+        SyncModalHost(host);
+    });
+}
+
+inline void PushModalEntry(std::shared_ptr<ModalHost> const& host, std::shared_ptr<ModalEntry> const& entry) {
+    if (!host || !entry || entry->removed || (entry->closing && *entry->closing)) return;
+    if (std::find(host->stack.begin(), host->stack.end(), entry) == host->stack.end()) {
+        host->stack.push_back(entry);
+    }
+    ScheduleModalSync(host);
+}
+
+inline void RemoveModalEntry(std::shared_ptr<ModalHost> const& host, std::shared_ptr<ModalEntry> const& entry) {
+    if (!entry) return;
+    entry->removed = true;
+    if (entry->closing) *entry->closing = true;
+    if (host) std::erase(host->stack, entry);
+    if (entry->active) {
+        if (auto dialog = entry->dialog.get()) dialog.Hide();
+    }
+    if (host) ScheduleModalSync(host);
 }
 
 /// `Modal`: its content in the system's content dialog over the window,
@@ -882,9 +957,10 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
     });
     auto themeToken = root.ActualThemeChanged([applyAppearance](auto&&, auto&&) { applyAppearance(); });
     auto closing = std::make_shared<bool>(false);
+    auto suspended = std::make_shared<bool>(false);
     auto dismiss = Run(ctx, props.dismiss);
-    dialog.Closing([closing, dismiss](controls::ContentDialog const&, controls::ContentDialogClosingEventArgs const& args) {
-        if (*closing) return;
+    dialog.Closing([closing, suspended, dismiss](controls::ContentDialog const&, controls::ContentDialogClosingEventArgs const& args) {
+        if (*closing || *suspended) return;
         args.Cancel(true);
         if (dismiss) dismiss();
     });
@@ -905,9 +981,9 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
     if (dismiss) {
         // Clicking the dimmed backdrop outside the card dismisses the modal.
         auto pressed = xaml::Input::PointerEventHandler(
-            [weakDialog = winrt::make_weak(dialog), weakContent = winrt::make_weak(content), closing, dismiss](
+            [weakDialog = winrt::make_weak(dialog), weakContent = winrt::make_weak(content), closing, suspended, dismiss](
                 IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
-                if (*closing) return;
+                if (*closing || *suspended) return;
                 auto dialog = weakDialog.get();
                 auto content = weakContent.get();
                 if (!dialog || !content) return;
@@ -938,8 +1014,8 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
         // Also capture Escape directly on the dialog root in case a focused
         // child control (such as a ScrollViewer or segmented control) receives
         // it before ContentDialog::Closing.
-        outsideToken = dialog.PreviewKeyDown([closing, dismiss](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
-            if (*closing || args.Key() != winrt::Windows::System::VirtualKey::Escape) return;
+        outsideToken = dialog.PreviewKeyDown([closing, suspended, dismiss](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
+            if (*closing || *suspended || args.Key() != winrt::Windows::System::VirtualKey::Escape) return;
             args.Handled(true);
             dismiss();
         });
@@ -955,8 +1031,16 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
             Snapshot::Schedule();
         });
     }
-    // Shown once the window is in its XAML root.
-    auto show = [weak = winrt::make_weak(dialog), root, size, closing] { ShowModal(weak, root, size, closing); };
+    // Shown once the window is in its XAML root, serialized through the root
+    // window's ModalHost so stacked modals never collide on ContentDialog::ShowAsync().
+    auto host = ModalHostOf(win);
+    auto entry = std::make_shared<ModalEntry>();
+    entry->dialog = winrt::make_weak(dialog);
+    entry->root = root;
+    entry->size = size;
+    entry->closing = closing;
+    entry->suspended = suspended;
+    auto show = [host, entry] { PushModalEntry(host, entry); };
     winrt::event_token loadedToken{};
     if (root.XamlRoot() && root.IsLoaded()) show();
     else {
@@ -967,13 +1051,13 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
         });
         loadedToken = *token;
     }
-    Reactive::OnImmediateCleanup([dialog, closing, root, sizeToken, themeToken, loadedToken, outsideToken] {
+    Reactive::OnImmediateCleanup([dialog, host, entry, closing, root, sizeToken, themeToken, loadedToken, outsideToken] {
         *closing = true;
         root.SizeChanged(sizeToken);
         root.ActualThemeChanged(themeToken);
         if (loadedToken.value) root.Loaded(loadedToken);
         if (outsideToken.value) dialog.PreviewKeyDown(outsideToken);
-        dialog.Hide();
+        RemoveModalEntry(host, entry);
     });
 }
 
@@ -1006,6 +1090,7 @@ inline void Alert(Parent const&, Ctx const& ctx, AlertProps props) {
     if (title) Reactive::Run([dialog, title] { dialog.Title(winrt::box_value(title())); });
     auto didAct = std::make_shared<bool>(false);
     auto closing = std::make_shared<bool>(false);
+    auto suspended = std::make_shared<bool>(false);
     auto dismiss = Run(ctx, props.dismiss);
 
     int cancelIdx = -1;
@@ -1065,8 +1150,9 @@ inline void Alert(Parent const&, Ctx const& ctx, AlertProps props) {
             auto en = act.enabled;
             Reactive::Run([dialog, ctx, en] { dialog.IsPrimaryButtonEnabled(R::Truthy(en(ctx))); });
         }
-        dialog.PrimaryButtonClick([didAct, run](auto&&, auto&&) {
+        dialog.PrimaryButtonClick([didAct, closing, run](auto&&, auto&&) {
             *didAct = true;
+            *closing = true;
             if (run) run();
         });
         std::string role = act.role ? act.role : "default";
@@ -1081,8 +1167,9 @@ inline void Alert(Parent const&, Ctx const& ctx, AlertProps props) {
             auto en = act.enabled;
             Reactive::Run([dialog, ctx, en] { dialog.IsSecondaryButtonEnabled(R::Truthy(en(ctx))); });
         }
-        dialog.SecondaryButtonClick([didAct, run](auto&&, auto&&) {
+        dialog.SecondaryButtonClick([didAct, closing, run](auto&&, auto&&) {
             *didAct = true;
+            *closing = true;
             if (run) run();
         });
     }
@@ -1091,8 +1178,9 @@ inline void Alert(Parent const&, Ctx const& ctx, AlertProps props) {
         auto actLabel = Bound(ctx, act.label);
         auto run = Run(ctx, act.action);
         if (actLabel) Reactive::Run([dialog, actLabel] { dialog.CloseButtonText(actLabel()); });
-        dialog.CloseButtonClick([didAct, run](auto&&, auto&&) {
+        dialog.CloseButtonClick([didAct, closing, run](auto&&, auto&&) {
             *didAct = true;
+            *closing = true;
             if (run) run();
         });
     }
@@ -1146,13 +1234,20 @@ inline void Alert(Parent const&, Ctx const& ctx, AlertProps props) {
     });
 #endif
     auto cancelRun = cancelIdx >= 0 ? Run(ctx, props.actions[cancelIdx].action) : std::function<void()>();
-    dialog.Closing([closing, didAct, dismiss, cancelRun](controls::ContentDialog const&, controls::ContentDialogClosingEventArgs const&) {
-        if (*closing || *didAct) return;
+    dialog.Closing([closing, suspended, didAct, dismiss, cancelRun](controls::ContentDialog const&, controls::ContentDialogClosingEventArgs const&) {
+        if (*closing || *suspended || *didAct) return;
         *didAct = true;
+        *closing = true;
         if (dismiss) dismiss();
         else if (cancelRun) cancelRun();
     });
-    auto show = [weak = winrt::make_weak(dialog), root, closing] { ShowModal(weak, root, [] {}, closing); };
+    auto host = ModalHostOf(ctx.win);
+    auto entry = std::make_shared<ModalEntry>();
+    entry->dialog = winrt::make_weak(dialog);
+    entry->root = root;
+    entry->closing = closing;
+    entry->suspended = suspended;
+    auto show = [host, entry] { PushModalEntry(host, entry); };
     winrt::event_token loadedToken{};
     if (root.XamlRoot() && root.IsLoaded()) show();
     else {
@@ -1163,11 +1258,11 @@ inline void Alert(Parent const&, Ctx const& ctx, AlertProps props) {
         });
         loadedToken = *token;
     }
-    Reactive::OnImmediateCleanup([dialog, closing, root, themeToken, loadedToken] {
+    Reactive::OnImmediateCleanup([dialog, host, entry, closing, root, themeToken, loadedToken] {
         *closing = true;
         root.ActualThemeChanged(themeToken);
         if (loadedToken.value) root.Loaded(loadedToken);
-        dialog.Hide();
+        RemoveModalEntry(host, entry);
     });
 }
 

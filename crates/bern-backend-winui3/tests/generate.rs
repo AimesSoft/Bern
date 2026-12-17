@@ -8288,3 +8288,80 @@ fn winui3_sub4ms_and_low_memory_runtime_optimizations_are_wired() {
         );
     }
 }
+
+#[test]
+fn stacked_modals_serialize_content_dialogs_and_popovers_lift_flyout_max_width() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let scene = include_str!("../templates/cpp/bern_ui_scene.inl");
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+
+    // 1. Stacked Modal/Alert dialogs share a per-root-window ModalHost so the
+    // active ContentDialog hides cleanly (without firing dismiss) before the
+    // newer ContentDialog calls ShowAsync(), and restores after it closes.
+    for part in [
+        "struct ModalEntry {",
+        "struct ModalHost {",
+        "std::shared_ptr<ModalHost> modalHost = std::make_shared<ModalHost>();",
+    ] {
+        assert!(core.contains(part), "bern_ui_core.inl missing `{part}`");
+    }
+    for part in [
+        "inline std::shared_ptr<ModalHost> ModalHostOf(Win* win)",
+        "inline winrt::fire_and_forget RunModalEntry(",
+        "inline void SyncModalHost(std::shared_ptr<ModalHost> const& host)",
+        "inline void ScheduleModalSync(std::shared_ptr<ModalHost> const& host)",
+        "inline void PushModalEntry(",
+        "inline void RemoveModalEntry(",
+        "if (*closing || *suspended) return;",
+        "if (*closing || *suspended || *didAct) return;",
+    ] {
+        assert!(scene.contains(part), "bern_ui_scene.inl missing `{part}`");
+    }
+    assert!(
+        !scene.contains("ShowModal("),
+        "Modal and Alert must route through ModalHost rather than uncoordinated ShowModal()"
+    );
+
+    // 2. MakePopover lifts DefaultFlyoutPresenterStyle's 456 DIP MaxWidth cap
+    // and disables horizontal scrolling on its own FlyoutPresenter style
+    // without mutating PresenterTheme or default popover padding.
+    let popover_start = features
+        .find("inline double PopoverMaxWidth(")
+        .expect("PopoverMaxWidth definition");
+    let popover_end = features[popover_start..]
+        .find("struct PopoverButtonProps")
+        .map(|o| popover_start + o)
+        .expect("end of MakePopover");
+    let popover = &features[popover_start..popover_end];
+    for part in [
+        "MonitorFromWindow(win->hwnd, MONITOR_DEFAULTTONEAREST)",
+        "xaml::FrameworkElement::MaxWidthProperty()",
+        "controls::ScrollViewer::HorizontalScrollModeProperty()",
+        "controls::ScrollMode::Disabled",
+        "controls::ScrollViewer::HorizontalScrollBarVisibilityProperty()",
+        "controls::ScrollBarVisibility::Disabled",
+        "popover->cachedMaxWidth = maxW;",
+    ] {
+        assert!(
+            popover.contains(part),
+            "PopoverMaxWidth/MakePopover missing `{part}`"
+        );
+    }
+    assert!(
+        !popover.contains("controls::Control::PaddingProperty()"),
+        "MakePopover must preserve DefaultFlyoutPresenterStyle padding for existing popovers"
+    );
+    let presenter_start = widgets
+        .find("inline xaml::Style PresenterTheme(")
+        .expect("PresenterTheme definition");
+    let presenter_end = widgets[presenter_start..]
+        .find("struct ThemedAcrylicBackdrop")
+        .map(|o| presenter_start + o)
+        .expect("end of PresenterTheme");
+    let presenter = &widgets[presenter_start..presenter_end];
+    assert!(
+        !presenter.contains("MaxWidthProperty()"),
+        "PresenterTheme must remain shared and unmodified"
+    );
+}
