@@ -75,7 +75,12 @@ version = "0.6.2"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100"
+homepage = "https://bern.aimes-soft.com"
+documentation = "https://bern.aimes-soft.com/docs"
 repository = "https://github.com/AimesSoft/Bern"
+readme = "README.md"
+categories = ["gui"]
+keywords = ["gui", "ui", "native-ui", "cross-platform", "swiftui"]
 
 [workspace.dependencies]
 # The Bern crates are released together, each requiring the others at

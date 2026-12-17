@@ -1,11 +1,16 @@
 [package]
 name = "bern"
-description = "Application-facing interface of the Bern framework"
+description = "Bern UI — cross-platform native UI framework for Rust (SwiftUI, WinUI 3, GTK 4, Qt 6, Jetpack Compose, GPUI & Web)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 repository.workspace = true
+readme.workspace = true
+categories.workspace = true
+keywords.workspace = true
 
 [features]
 agent = ["dep:bern-agent"]

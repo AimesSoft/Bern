@@ -1,11 +1,16 @@
 [package]
 name = "bern-cli"
-description = "`bern`: builds Bern applications for their configured targets"
+description = "Bern UI CLI (`bern`): builds and ejects cross-platform native Rust UI apps for macOS, iOS, Windows, Linux, Android & Web"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 repository.workspace = true
+readme.workspace = true
+categories = ["gui", "command-line-utilities", "development-tools::build-utils"]
+keywords = ["gui", "ui", "native-ui", "cross-platform", "cli"]
 
 [[bin]]
 name = "bern"
