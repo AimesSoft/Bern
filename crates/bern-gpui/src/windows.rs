@@ -920,6 +920,35 @@ impl Render for WindowView {
                     woke(&win)
                 }
             });
+        // On macOS, a unified window runs under a transparent title bar and
+        // GPUI's `NSView` consumes `mouseDown:` without forwarding to
+        // `NSThemeFrame`, so double-clicking blank top-bar space (above a
+        // sidebar, in the 28pt/52pt title bar strip, or in toolbar gaps) would
+        // otherwise never trigger zoom/fill/minimize. Using `on_click` ensures
+        // child controls and `DoubleTap` handlers stop propagation first.
+        #[cfg(target_os = "macos")]
+        let root = root.on_click({
+            let win = Rc::clone(&self.win);
+            let def = self.def;
+            move |event: &gpui::ClickEvent, window, cx| {
+                if let gpui::ClickEvent::Mouse(mouse) = event
+                    && mouse.down.button == MouseButton::Left
+                    && mouse.down.click_count == 2
+                    && top > 0.0
+                    && !def.utility
+                    && !def.dialog
+                    && !window.is_fullscreen()
+                    && f32::from(mouse.down.position.y) >= 0.0
+                    && f32::from(mouse.down.position.y) < top
+                    && f32::from(mouse.up.position.y) >= 0.0
+                    && f32::from(mouse.up.position.y) < top
+                    && win.pending_close.borrow().is_none()
+                {
+                    cx.stop_propagation();
+                    crate::chrome::titlebar_double_click(window);
+                }
+            }
+        });
         #[cfg(not(target_os = "macos"))]
         let root = if let Some(strip) = menu_strip {
             root.child(strip).child(
@@ -1612,6 +1641,7 @@ fn open(
             gpui::WindowKind::Normal
         },
         is_resizable: resizable(def),
+        is_minimizable: !def.utility && !def.dialog,
         app_id: Some(host.def.bundle_id.to_string()),
         window_decorations: crate::chrome::decorations(def.unified, def.borderless),
         // A frame drawn on Linux has a shadow around the window.

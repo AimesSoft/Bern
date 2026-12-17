@@ -1108,12 +1108,18 @@ pub fn focus_region(c: &Ctx, id: &str, content: Vec<El>) -> El {
 /// `WindowDragArea`: marks a region that drags the window without blocking
 /// clicks on interactive controls inside it.
 pub fn window_drag_area(c: &Ctx, content: Vec<El>) -> El {
+    #[cfg(not(target_os = "macos"))]
     let area = crate::chrome::drag(div().flex().flex_col());
     #[cfg(target_os = "macos")]
-    let area = area
+    let area = div()
+        .flex()
+        .flex_col()
         .window_control_area(gpui::WindowControlArea::Drag)
-        .on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
-            if event.click_count == 1 {
+        .on_mouse_down(gpui::MouseButton::Left, |event, window, cx| {
+            if event.click_count == 2 {
+                cx.stop_propagation();
+                crate::chrome::titlebar_double_click(window);
+            } else if event.click_count == 1 {
                 crate::native::start_window_drag(window);
             }
         });

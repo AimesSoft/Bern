@@ -17,12 +17,15 @@
 use crate::Ctx;
 use crate::units::px;
 #[cfg(not(target_os = "macos"))]
+use gpui::ParentElement;
+#[cfg(not(target_os = "macos"))]
 use gpui::StatefulInteractiveElement;
 #[cfg(not(target_os = "macos"))]
 use gpui::prelude::FluentBuilder;
-use gpui::{AnyElement, Div, IntoElement, Stateful, Styled, Window, WindowButtonLayout, div};
-#[cfg(not(target_os = "macos"))]
-use gpui::{InteractiveElement, ParentElement};
+use gpui::{
+    AnyElement, Div, InteractiveElement, IntoElement, Stateful, Styled, Window, WindowButtonLayout,
+    div,
+};
 
 /// What the frame takes from a window this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -227,10 +230,26 @@ pub(crate) fn caption_room(
     }
 }
 
+/// macOS: perform the system-configured title bar double-click action
+/// (`AppleActionOnDoubleClick`: zoom/fill/minimize/none), ignoring double
+/// clicks while in full screen or while an overlay / search palette is open.
+#[cfg(target_os = "macos")]
+pub(crate) fn titlebar_double_click(window: &Window) {
+    if window.is_fullscreen()
+        || !crate::native::allows_titlebar_double_click(window)
+        || crate::overlay::any_open()
+        || crate::search::is_open()
+    {
+        return;
+    }
+    window.titlebar_double_click();
+}
+
 /// Free room in the title bar's row, which moves the window: Windows
 /// hit-tests it as the caption; on Linux pressing it starts a move,
 /// double-clicking maximizes and restores, and the secondary button opens
-/// the window menu. macOS's title bar moves its window itself.
+/// the window menu; on macOS AppKit drags the transparent title bar while
+/// GPUI forwards double-clicks to the system title bar double-click action.
 pub fn drag(area: Div) -> Div {
     #[cfg(target_os = "windows")]
     {
@@ -252,7 +271,13 @@ pub fn drag(area: Div) -> Div {
     }
     #[cfg(target_os = "macos")]
     {
-        area
+        use gpui::MouseButton;
+        area.on_mouse_down(MouseButton::Left, |event, window, cx| {
+            if event.click_count == 2 {
+                cx.stop_propagation();
+                titlebar_double_click(window);
+            }
+        })
     }
 }
 

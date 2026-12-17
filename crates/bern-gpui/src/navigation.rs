@@ -155,6 +155,7 @@ pub(crate) fn default_navigation(
         .rounded(px(8.0))
         .hover(move |style| style.bg(hover))
         .child(icons::icon("chevron.left", 18.0, c.color("accent.text")))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             back(cx)
@@ -551,6 +552,7 @@ pub(crate) fn default_detail(
             .rounded(px(8.0))
             .hover(move |style| style.bg(hover))
             .child(icons::icon("sidebar.left", 18.0, c.color("icon.primary")))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 flip(cx);

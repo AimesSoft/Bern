@@ -822,6 +822,7 @@ pub(crate) fn default_tabs(
                 .when(!(icon_only && icon.is_some()), |tab| {
                     tab.child(label.clone())
                 })
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     choose()
