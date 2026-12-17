@@ -405,6 +405,14 @@ You can run the same commands yourself, including app-specific ones such as `sho
 <p>A cross-platform 2D cel-art and illustration studio with native GPU canvases, tablet pressure, layers and PSD/SAI2 support.</p>
 </td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://github.com/MCDFsteve/evihcra-bern"><img src="Docs/Assets/projects/evihcra.png" width="56" height="56" alt="Evihcra (Bern)"></a>
+<h3><a href="https://github.com/MCDFsteve/evihcra-bern">Evihcra</a></h3>
+<p>A cross-platform native port of Evihcra that inflates files into standard extractable archives across macOS, Windows, Linux, Android and iOS, reusing the upstream C/C++17 engine untouched.</p>
+</td>
+<td width="50%" valign="top"></td>
+</tr>
 </table>
 
 ## More capabilities & extensions

@@ -405,6 +405,14 @@ $ showcase window confirm-close --window settings#1 --confirmation settings#1:c1
 <p>クロスプラットフォーム対応の 2D セル画・イラスト制作スタジオ。ネイティブ GPU キャンバス、ペンタブ筆圧、レイヤー合成、PSD/SAI2 に対応。</p>
 </td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://github.com/MCDFsteve/evihcra-bern"><img src="Docs/Assets/projects/evihcra.png" width="56" height="56" alt="Evihcra"></a>
+<h3><a href="https://github.com/MCDFsteve/evihcra-bern">Evihcra</a></h3>
+<p>標準ツールで展開可能なままファイルを大きく“逆圧縮”する Evihcra の 5 プラットフォーム対応ネイティブ移植版（macOS / Windows / Linux / Android / iOS）。上流の C/C++17 コアを無改変で再利用しています。</p>
+</td>
+<td width="50%" valign="top"></td>
+</tr>
 </table>
 
 ## その他の機能と拡張性
