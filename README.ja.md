@@ -4,11 +4,10 @@
 
 <h1>Bern</h1>
 
-<p><b>Rust でクロスプラットフォームのネイティブアプリを作る UI フレームワーク。</b></p>
+<p><b>本物の OS ネイティブ UI を生成する Rust クロスプラットフォームフレームワーク——自前描画でも WebView でもありません。</b></p>
 
-<p>ビジネスロジックも宣言的な <code>ui!</code> 画面もすべて Rust で記述——ブラウザーの同梱も、プラットフォームごとの糊付けコードも不要です。<br>
-ビルド時に SwiftUI、WinUI 3 / システム XAML、GTK 4、Qt 6 Quick、Jetpack Compose、さらに選択式の GPUI と Web へ直接コンパイルし、<br>
-デスクトップ・モバイル・タブレット・ウォッチ・テレビ・Web をカバーします。<br>
+<p>ビジネスロジックも宣言的な <code>ui!</code> 画面もすべて Rust で記述——ブラウザーの同梱も、GPU / Skia / Canvas による自前描画の擬似ネイティブも、プラットフォームごとの糊付けコードも不要です。<br>
+ビルド時に各 OS の純正ファーストパーティ UI ツールキット（SwiftUI、WinUI 3 / システム XAML、GTK 4、Qt 6 Quick、Jetpack Compose）へ直接コンパイルし、デスクトップ・モバイル・タブレット・ウォッチ・テレビをカバーします（必要に応じて Web DOM/WASM やオプトインの GPUI バックエンドも選べます）。<br>
 型付きプロトコルとコマンド設計により、ロジックは普通の Rust のまま保たれ、書き漏れはコンパイルエラーとなり、アプリ CLI と <code>SKILL.md</code> も自動で備わります。いつでも <code>bern eject</code> で Rust FFI 配線済みの独立ネイティブプロジェクトへ書き出せるため、ロックインもありません。</p>
 
 <p>
@@ -27,7 +26,7 @@
 
 <p>
 <a href="https://bern.aimes-soft.com"><img alt="公式サイト" src="https://img.shields.io/badge/%E5%85%AC%E5%BC%8F%E3%82%B5%E3%82%A4%E3%83%88-bern.aimes--soft.com-111827?style=flat-square"></a>
-<img alt="ネイティブ UI：WebView なし" src="https://img.shields.io/badge/UI-%E3%83%8D%E3%82%A4%E3%83%86%E3%82%A3%E3%83%96%20%C2%B7%20WebView%20%E3%81%AA%E3%81%97-111827?style=flat-square">
+<img alt="本物の OS ネイティブ UI：非自前描画 · WebView なし" src="https://img.shields.io/badge/UI-%E7%9C%9F%20OS%20%E3%83%8D%E3%82%A4%E3%83%86%E3%82%A3%E3%83%96%20%C2%B7%20%E9%9D%9E%E8%87%AA%E5%89%8D%E6%8F%8F%E7%94%BB%20%C2%B7%20WebView%20%E3%81%AA%E3%81%97-111827?style=flat-square">
 <a href="#独立ネイティブプロジェクト書き出しロックインなしrust-ffi-雛形"><img alt="ロックインなし：bern eject" src="https://img.shields.io/badge/%E3%83%AD%E3%83%83%E3%82%AF%E3%82%A4%E3%83%B3-%E3%81%AA%E3%81%97%20%C2%B7%20bern%20eject-10B981?style=flat-square"></a>
 <img alt="メモリ約 40 MB" src="https://img.shields.io/badge/%E3%83%A1%E3%83%A2%E3%83%AA-%E7%B4%84%2040%20MB-0EA5E9?style=flat-square">
 <img alt="Skills + CLI" src="https://img.shields.io/badge/AI-Skills%20%2B%20CLI-8B5CF6?style=flat-square">
@@ -103,9 +102,11 @@
 
 </details>
 
-<p align="center"><sub>ひとつの Rust コードベースでデスクトップ・モバイル・タブレット・テレビ・ウォッチ・Web へ。システム目標では自前のピクセルを一切描かず、<br>統一された GPU 描画が必要なときは <code>ui = "gpui"</code> または Material 3 Expressive の <code>ui = "gpui-md3e"</code> で GPUI の宣言的 UI フレームワークとしてそのまま使えます。</sub></p>
+<p align="center"><sub>ひとつの Rust コードベースでデスクトップ・モバイル・タブレット・テレビ・ウォッチ・Web へ。システム目標では本物の OS コントロールを生成し、自前のピクセルを一切描きません。<br>統一された GPU 描画を明示的に選びたいときだけ、<code>ui = "gpui"</code>、Material 3 Expressive の <code>ui = "gpui-md3e"</code>、または差し替え可能な GPUI UI キットへ書き換えなしで切り替えられます。</sub></p>
 
 ## Bern の特長
+
+> **「ネイティブバイナリにコンパイルされること」と「ネイティブ UI」は別物です。** 近年「ネイティブ」を謳うクロスプラットフォームフレームワークの多くは、実態としては GPU・Skia・Canvas 上にボタンやスクロールバーを自前描画してシステム外観を模倣しています。システム目標において Bern は自前描画を一切行わず、各 OS 純正の **SwiftUI**、**WinUI 3 / システム XAML**、**GTK 4**、**Qt 6 Quick**、**Jetpack Compose** へ直接コンパイルします。慣性スクロール、IME 変換、スクリーンリーダー、システムマテリアル、将来の OS デザイン刷新まで OS からそのまま受け取れます。その最大の証明が `bern eject` です——いつでも標準の Xcode、Visual Studio、Gradle、Qt 6 CMake プロジェクトを書き出し、Bern CLI・コンパイラ・独自描画エンジンなしでそのまま保守できます（統一 GPU 描画が本当に必要な場合のために、GPUI も明示的なオプトインバックエンドとして用意しています）。
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/why-ja-dark.svg">
@@ -532,7 +533,7 @@ iOS で両方を残したまま `packages = "separate"` と書くと、`.ipa` �
 <img alt="四つの技術ルート：ビルド時にネイティブ UI コードを生成（Bern）、実行時にネイティブビューを駆動（React Native、uni-app x、NSH、Exact）、独自の描画エンジン（Flutter、GPUI、Avalonia、Qt）、Web 技術（Electron、Tauri、Dioxus、uni-app）" src="Docs/Assets/compare/routes-ja-light.svg" width="100%">
 </picture>
 
-前の二つのルートではシステムのコントロールが手に入ります。外観、アクセシビリティ、入力メソッド、ダークモードはシステムが受け持ち、代わりにコントロールはプラットフォームごとに少しずつ違います。後の二つはどこでも同じ UI を描き、代わりに各プラットフォームのデザインと振る舞いを自分で追いかけるか、ブラウザーを同梱します。
+前の二つのルートでは**本物のシステムコントロール**が手に入ります。外観、アクセシビリティ、IME 変換、テキスト描画、スクロール挙動、ダークモードは OS が直接受け持ち、代わりにコントロールは各プラットフォームの流儀に従います。後の二つは GPU / Skia / Canvas 上に独自のウィジェットを描画する（ネイティブバイナリであっても UI 自体は自前描画です）か、ブラウザーを同梱するアプローチであり、見た目を揃える代わりに OS のデザインと挙動を自力で追い続ける必要があります。詳しくは [Framework comparison](Docs/Compare.md#what-true-native-means-os-controls-vs-self-drawn-renderers) を参照してください。
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/compare/landscape-ja-dark.svg">

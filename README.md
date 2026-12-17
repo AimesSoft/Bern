@@ -4,11 +4,10 @@
 
 <h1>Bern</h1>
 
-<p><b>A cross-platform native UI framework for Rust.</b></p>
+<p><b>A truly native cross-platform UI framework for Rust — real OS controls, not a self-drawn canvas or WebView.</b></p>
 
-<p>Write both your app logic and declarative <code>ui!</code> views in Rust — no embedded browser, no hand-written platform glue.<br>
-At build time, Bern compiles one Rust codebase into SwiftUI, WinUI 3 / system XAML, GTK 4, Qt 6 Quick, Jetpack Compose, GPUI and Web DOM/WASM<br>
-across desktop, mobile, tablet, watch, TV and the Web.<br>
+<p>Write both your app logic and declarative <code>ui!</code> views in Rust — no embedded browser, no GPU/Skia/Canvas widget emulation, and no hand-written platform glue.<br>
+At build time, Bern compiles one Rust codebase into each operating system's genuine first-party UI toolkit: SwiftUI, WinUI 3 / system XAML, GTK 4, Qt 6 Quick, and Jetpack Compose across desktop, mobile, tablet, watch and TV (with Web DOM/WASM and opt-in GPUI backends available whenever you want them).<br>
 A typed protocol and command architecture keeps business logic in plain Rust, catches omissions at compile time, ships an app CLI + <code>SKILL.md</code> out of the box, and lets you <code>bern eject</code> into standalone FFI-wired native IDE projects anytime.</p>
 
 <p>
@@ -27,7 +26,7 @@ A typed protocol and command architecture keeps business logic in plain Rust, ca
 
 <p>
 <a href="https://bern.aimes-soft.com"><img alt="Website" src="https://img.shields.io/badge/website-bern.aimes--soft.com-111827?style=flat-square"></a>
-<img alt="Native UI: no WebView" src="https://img.shields.io/badge/UI-native%20%C2%B7%20no%20WebView-111827?style=flat-square">
+<img alt="True OS-native UI: no WebView, no self-drawn canvas" src="https://img.shields.io/badge/UI-true%20OS%20native%20%C2%B7%20no%20WebView%20%C2%B7%20no%20canvas-111827?style=flat-square">
 <a href="#eject-to-standalone-native-projects-no-lock-in-and-rust-ffi-starter"><img alt="No lock-in: bern eject" src="https://img.shields.io/badge/lock--in-none%20%C2%B7%20bern%20eject-10B981?style=flat-square"></a>
 <img alt="Memory about 40 MB" src="https://img.shields.io/badge/memory-about%2040%20MB-0EA5E9?style=flat-square">
 <img alt="Skills + CLI" src="https://img.shields.io/badge/AI-Skills%20%2B%20CLI-8B5CF6?style=flat-square">
@@ -103,9 +102,11 @@ A typed protocol and command architecture keeps business logic in plain Rust, ca
 
 </details>
 
-<p align="center"><sub>One Rust codebase across desktop, mobile, tablet, TV, watch and Web. On system targets Bern draws no pixels of its own;<br>when you want unified GPU rendering, switch to <code>ui = "gpui"</code> or Material 3 Expressive <code>ui = "gpui-md3e"</code> without rewriting your app.</sub></p>
+<p align="center"><sub>One Rust codebase across desktop, mobile, tablet, TV, watch and Web. On system targets Bern emits real OS controls and draws zero pixels of its own — not a self-drawn lookalike.<br>When you explicitly want unified GPU rendering, opt into <code>ui = "gpui"</code>, Material 3 Expressive <code>ui = "gpui-md3e"</code>, or a pluggable GPUI UI kit without rewriting your app.</sub></p>
 
 ## Why Bern
+
+> **A native binary is not the same as native UI.** Many cross-platform frameworks compile to native machine code and paint custom widgets on a GPU, Skia, or Canvas surface, yet still market themselves as "native". On system targets, Bern does not draw or emulate controls at all: it compiles directly into genuine **SwiftUI**, **WinUI 3 / system XAML**, **GTK 4**, **Qt 6 Quick**, and **Jetpack Compose**—so scrolling physics, CJK IME composition, screen readers, system materials, and future OS redesigns come straight from the operating system. And `bern eject` proves it: export a real Xcode, Visual Studio, Gradle, or Qt 6 CMake project anytime and maintain it without Bern's CLI, compiler, or any custom UI renderer. (GPUI remains an explicit opt-in backend when you actually want unified GPU rendering.)
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/tables/why-en-dark.svg">
@@ -534,7 +535,7 @@ Every framework answers the same question: how does one codebase become the inte
 <img alt="Four routes: native UI code generated at build time (Bern), native views driven at runtime (React Native, uni-app x, NSH, Exact), an own rendering engine (Flutter, GPUI, Avalonia, Qt), web technology (Electron, Tauri, Dioxus, uni-app)" src="Docs/Assets/compare/routes-en-light.svg" width="100%">
 </picture>
 
-The first two routes give you system controls: look, accessibility, input methods and dark mode come from the system, at the cost of controls that differ a little between platforms. The other two draw the same interface everywhere, at the cost of keeping up with each platform's design and behavior yourself, or of shipping a browser.
+The first two routes give you **real OS controls**: look, accessibility, CJK input methods, text rendering, scrolling physics and dark mode come directly from the operating system, at the cost of controls that follow each platform's own conventions. The other two routes either paint their own widgets on a GPU/Skia/Canvas surface (even when compiled to a native binary, the UI itself is still self-drawn) or ship a web engine—trading away automatic OS fidelity to draw the same pixels everywhere. See [Framework comparison](Docs/Compare.md#what-true-native-means-os-controls-vs-self-drawn-renderers) for the full breakdown.
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/compare/landscape-en-dark.svg">

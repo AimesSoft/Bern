@@ -19,6 +19,18 @@
 
 Every cross-platform UI framework answers the same question: how does one codebase become the interface on each platform? The answers differ, and so do the trade-offs. What follows is based on each project's official documentation and focuses on architectural structure; Bern's own showcase measurements are in the [README](../README.md#measured), and its internal compiler design is covered in [Architecture overview](Architecture.md).
 
+## What "true native" means: OS controls vs. self-drawn renderers
+
+The word "native" is frequently overloaded in cross-platform UI discussions. Compiling Rust, C++, or Dart to a native machine-code binary does **not** make the user interface native if the framework opens a blank GPU, Skia, or Canvas window and paints its own buttons, text inputs, scrollbars, and menus.
+
+| Dimension | True OS-native UI (Bern default) | Self-drawn GPU / Skia / Canvas | WebView / embedded browser |
+| --- | --- | --- | --- |
+| **Where widgets come from** | Generated first-party OS toolkit code (SwiftUI, WinUI 3 / system XAML, GTK 4, Qt 6 Quick, Jetpack Compose) | Framework draws every pixel itself on a GPU / Skia / Canvas surface | HTML / CSS / JS rendered inside a browser engine |
+| **Text, CJK IME & accessibility** | Handled natively by the OS (VoiceOver, Narrator, TalkBack, Orca, system spell-check and IME composition) | Re-implemented per platform by the framework; edge cases lag behind the OS | Provided by the browser engine, following web rather than OS widget conventions |
+| **OS redesigns & system materials** | Automatic when the OS updates (Liquid Glass, Mica / Acrylic, libadwaita, Material You, Dynamic Type) | Requires the framework or app author to manually re-theme and imitate each OS update | Requires custom CSS themes trying to mimic each OS |
+| **Verifiable zero lock-in** | `bern eject` exports standard `.xcodeproj`, Visual Studio `.sln`, Gradle, and Qt 6 CMake projects you can maintain without Bern's CLI, compiler, or any custom UI renderer | Locked into the framework's custom renderer and widget tree | Tied to the embedded WebView bridge and web frontend stack |
+| **Unified GPU rendering option** | Explicit opt-in (`ui = "gpui"`, `ui = "gpui-md3e"`, or custom GPUI UI kits) — never disguised as OS-native | Always self-drawn; cannot switch to real OS toolkits | Web rendering only |
+
 ## Four technical routes
 
 <picture>
@@ -26,7 +38,7 @@ Every cross-platform UI framework answers the same question: how does one codeba
 <img alt="Four routes: native UI code generated at build time (Bern), native views driven at runtime (React Native, uni-app x, NSH, Exact), an own rendering engine (Flutter, GPUI, Avalonia, Qt), web technology (Electron, Tauri, Dioxus, uni-app)" src="Assets/compare/routes-en-light.svg" width="100%">
 </picture>
 
-The first two routes give you system controls: look, accessibility, input methods and dark mode come from the system, at the cost of controls that differ a little between platforms. The other two draw the same interface everywhere, at the cost of keeping up with each platform's design and behavior yourself, or of shipping a browser.
+The first two routes give you **real system controls**: look, accessibility, CJK input methods, text rendering, scrolling physics and dark mode come directly from the operating system, at the cost of controls that follow each platform's own conventions. The other two paint their own interface everywhere (even when compiled to a native binary, a GPU/Skia/Canvas widget renderer is still self-drawn UI) or ship a browser—at the cost of re-implementing and chasing each platform's design and behavior yourself.
 
 ## UI source and shipped runtime
 
