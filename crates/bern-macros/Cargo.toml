@@ -1,11 +1,15 @@
 [package]
 name = "bern-macros"
-description = "Procedural macros for Bern declarations"
+description = "Procedural macros (`ui!`, protocol & engine declarations) for the Bern UI native Rust framework"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 repository.workspace = true
+categories = ["gui", "development-tools::procedural-macro-helpers"]
+keywords = ["gui", "ui", "native-ui", "macros", "declarative-ui"]
 
 [lib]
 proc-macro = true

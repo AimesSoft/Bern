@@ -5,7 +5,11 @@ version = "0.6.2"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100"
+homepage = "https://bern.aimes-soft.com"
+documentation = "https://bern.aimes-soft.com/docs"
 repository = "https://github.com/AimesSoft/Bern"
+categories = ["gui"]
+keywords = ["gui", "native-ui", "gtk4", "libadwaita", "linux"]
 
 # Built only for Linux applications, by the crates `bern build` generates.
 # It is not a member of the Bern workspace, so GTK is never a requirement
