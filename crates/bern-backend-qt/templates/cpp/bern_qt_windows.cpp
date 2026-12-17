@@ -612,6 +612,9 @@ static void FinishClose(std::shared_ptr<Win> const& win) {
     }
 }
 
+void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& confirmation, uint32_t decision,
+    std::function<void(std::optional<CloseResult> const&, std::optional<Failure> const&)> done);
+
 CloseResult RequestClose(std::shared_ptr<Win> const& win, bool fromCommand) {
     if (!win || win->closed) return CloseResult{CloseResult::Closed, win ? win->id : std::string()};
     auto const& def = win->Def();
@@ -630,62 +633,54 @@ CloseResult RequestClose(std::shared_ptr<Win> const& win, bool fromCommand) {
         }
     }
 
-    auto reply = Host::handle
+    bool canSave = static_cast<bool>(check.save);
+    auto reply = (Host::handle && !win->attachedHost)
                      ? Host::Take(bern_window_request_close(Host::handle, static_cast<uint32_t>(win->kind),
-                           win->generation, check.needsConfirmation ? 1 : 0, check.save ? 1 : 0))
+                           win->generation, check.needsConfirmation ? 1 : 0, canSave ? 1 : 0))
                      : Bytes{};
 
     if (!reply.empty()) {
         Reader r(reply);
-        if (!Host::Status(reply, r)) {
-            uint32_t outcome = r.U32();
-            CloseResult res;
-            res.outcome = outcome;
-            res.window = win->id;
-            if (outcome == CloseResult::Closed) {
-                FinishClose(win);
-                return res;
-            }
-            if (outcome == CloseResult::ConfirmationRequired) {
-                res.confirmation = r.Text();
-                res.draftRevision = r.U64();
-                uint32_t n = r.U32();
-                for (uint32_t i = 0; i < n; ++i) res.decisions.push_back(r.U32());
-                res.message = Utf8(check.message);
-                win->pending.Set(PendingClose{*res.confirmation, check.message, static_cast<bool>(check.save), res.draftRevision});
-                if (!fromCommand) {
-                    // Show native Qt confirmation dialog.
-                    QMessageBox box;
-                    box.setIcon(QMessageBox::Warning);
-                    box.setWindowTitle(Text::Tr(def.title));
-                    box.setText(check.message.isEmpty() ? Text::Tr("bern.close.save_detail") : check.message);
-                    auto* saveBtn = check.save ? box.addButton(QMessageBox::Save) : nullptr;
-                    auto* discardBtn = box.addButton(QMessageBox::Discard);
-                    box.addButton(QMessageBox::Cancel);
-                    box.exec();
-                    uint32_t decision = 2;  // Cancel
-                    if (box.clickedButton() == saveBtn) decision = 0;
-                    else if (box.clickedButton() == discardBtn) decision = 1;
-                    // Confirm decision synchronously.
-                    if (decision == 0 && check.save) {
-                        Ctx ctx;
-                        ctx.win = win.get();
-                        ctx.comp = def.id;
-                        check.save(ctx, [win](std::optional<Failure> const& fail) {
-                            win->pending.Set(std::nullopt);
-                            if (!fail) FinishClose(win);
-                        });
-                    } else if (decision == 1) {
-                        win->pending.Set(std::nullopt);
-                        FinishClose(win);
-                    } else {
-                        win->pending.Set(std::nullopt);
-                    }
-                }
-                return res;
-            }
-            return res;
+        if (auto fail = Host::Status(reply, r)) {
+            if (fromCommand) throw Fault{fail->code, fail->message};
+            win->Fail(*fail);
+            return CloseResult{CloseResult::Rejected, win->id, std::nullopt, 0, {}, std::nullopt, fail->message};
         }
+        // Wire format from `bern_window_request_close`:
+        // `0` -> close immediately; `1, text(confirmation), u64(draft_revision)` -> confirmation required.
+        uint8_t step = r.U8();
+        if (step == 0) {
+            FinishClose(win);
+            return CloseResult{CloseResult::Closed, win->id};
+        }
+        CloseResult res;
+        res.outcome = CloseResult::ConfirmationRequired;
+        res.window = win->id;
+        res.confirmation = r.Text();
+        res.draftRevision = r.U64();
+        res.decisions = canSave ? std::vector<uint32_t>{0, 1, 2} : std::vector<uint32_t>{1, 2};
+        res.message = Utf8(check.message);
+        win->pending.Set(PendingClose{*res.confirmation, check.message, canSave, res.draftRevision});
+        Snapshot::Schedule();
+        if (!fromCommand) {
+            // Show native Qt confirmation dialog and report the chosen decision back through `ConfirmClose`.
+            QMessageBox box;
+            box.setIcon(QMessageBox::Warning);
+            box.setWindowTitle(Text::Tr(def.title));
+            box.setText(check.message.isEmpty() ? Text::Tr("bern.close.save_detail") : check.message);
+            auto* saveBtn = canSave ? box.addButton(QMessageBox::Save) : nullptr;
+            auto* discardBtn = box.addButton(QMessageBox::Discard);
+            box.addButton(QMessageBox::Cancel);
+            box.exec();
+            uint32_t decision = 2;  // Cancel
+            if (saveBtn && box.clickedButton() == saveBtn) decision = 0;
+            else if (discardBtn && box.clickedButton() == discardBtn) decision = 1;
+            ConfirmClose(win, *res.confirmation, decision,
+                [win](std::optional<CloseResult> const&, std::optional<Failure> const& fail) {
+                    if (fail && win && !win->closed) win->Fail(*fail);
+                });
+        }
+        return res;
     }
 
     FinishClose(win);
@@ -698,38 +693,68 @@ void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& confirmati
         done(std::nullopt, Failure{"stale_window", "window already closed"});
         return;
     }
-    auto pending = win->pending.Peek();
-    if (!pending || pending->id != confirmation) {
+    auto current = win->pending.Peek();
+    uint64_t revision = current ? current->draftRevision : 0;
+
+    uint8_t step = (decision == 0) ? 1 : (decision == 1 ? 0 : 2);
+    if (Host::handle && !win->attachedHost) {
+        Writer writer;
+        writer.Text(confirmation);
+        writer.U32(decision);
+        auto reply = Host::Take(bern_window_confirm_close(Host::handle, static_cast<uint32_t>(win->kind),
+            win->generation, writer.bytes.data(), writer.bytes.size()));
+        Reader r(reply);
+        if (auto fail = Host::Status(reply, r)) {
+            if (fail->code == "stale_confirmation" && current && current->id == confirmation) {
+                win->pending.Set(std::nullopt);
+            }
+            done(std::nullopt, *fail);
+            return;
+        }
+        step = r.U8();
+    } else if (!current || current->id != confirmation) {
         done(std::nullopt, Failure{"stale_confirmation", "confirmation token mismatch"});
         return;
     }
-    if (decision == 0) {
-        // Save then close
+
+    win->pending.Set(std::nullopt);
+    Snapshot::Schedule();
+    CloseResult res;
+    res.window = win->id;
+    res.draftRevision = revision;
+
+    if (step == 0) {
+        FinishClose(win);
+        res.outcome = CloseResult::Closed;
+        done(res, std::nullopt);
+        return;
+    }
+    if (step == 1) {
         auto const& def = win->Def();
         Ctx ctx;
         ctx.win = win.get();
         ctx.comp = def.id;
-        auto check = def.close ? def.close(ctx) : CloseCheck{};
-        if (check.save) {
-            check.save(ctx, [win, done](std::optional<Failure> const& fail) {
-                win->pending.Set(std::nullopt);
-                if (fail) {
-                    done(CloseResult{CloseResult::Rejected, win->id, std::nullopt, 0, {}, std::nullopt, fail->message}, std::nullopt);
-                } else {
-                    FinishClose(win);
-                    done(CloseResult{CloseResult::Closed, win->id}, std::nullopt);
-                }
-            });
+        auto check = def.close ? Reactive::Untrack([&] { return def.close(ctx); }) : CloseCheck{};
+        if (!check.save) {
+            done(std::nullopt, Failure{"invalid_params", "no save command"});
             return;
         }
+        check.save(ctx, [win, res, done](std::optional<Failure> const& fail) mutable {
+            if (fail) {
+                res.outcome = CloseResult::Rejected;
+                res.reason = "save_failed: " + fail->code + ": " + fail->message;
+                done(res, std::nullopt);
+            } else {
+                FinishClose(win);
+                res.outcome = CloseResult::Closed;
+                done(res, std::nullopt);
+            }
+        });
+        return;
     }
-    win->pending.Set(std::nullopt);
-    if (decision == 1 || decision == 0) {
-        FinishClose(win);
-        done(CloseResult{CloseResult::Closed, win->id}, std::nullopt);
-    } else {
-        done(CloseResult{CloseResult::Rejected, win->id}, std::nullopt);
-    }
+    res.outcome = CloseResult::Rejected;
+    res.reason = "cancelled";
+    done(res, std::nullopt);
 }
 
 std::string Open(std::string const& kindId, std::string const& key, Win* attachedTo = nullptr) {
@@ -820,14 +845,33 @@ Window {
     }
     win->window = qwin;
 
+    bool isWayland = QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
     Qt::WindowFlags flags = qwin->flags();
     if (def->borderless) flags |= Qt::FramelessWindowHint;
     if (def->dialog) flags |= Qt::Dialog;
-    if (def->utility) flags |= Qt::Tool | Qt::WindowStaysOnTopHint;
-    if (def->noActivate) flags |= Qt::WindowDoesNotAcceptFocus;
+    if (def->utility) {
+        // On Wayland, `Qt::Tool` and `Qt::WindowDoesNotAcceptFocus` interfere
+        // with compositor-driven `xdg_toplevel.move`; keep a standard
+        // frameless toplevel and anchor stacking via `transientParent` instead.
+        if (!isWayland) flags |= Qt::Tool;
+        if (!def->alwaysOnTop && !isWayland) flags |= Qt::WindowStaysOnTopHint;
+    }
+    if (def->noActivate && !(isWayland && def->utility)) flags |= Qt::WindowDoesNotAcceptFocus;
     if (def->passThrough) flags |= Qt::WindowTransparentForInput;
-    if (def->skipTaskbar) flags |= Qt::Tool;
+    if (def->skipTaskbar && !isWayland) flags |= Qt::Tool;
     qwin->setFlags(flags);
+    win->alwaysOnTopActive = (flags & Qt::WindowStaysOnTopHint) != 0;
+
+    // Anchor modal dialogs and static utility windows above the primary window.
+    if ((def->dialog || (def->utility && !def->alwaysOnTop)) && !attachedTo && app) {
+        for (auto const& cand : all) {
+            if (cand && !cand->closed && cand->window && cand->Def().id == app->catalog.primary) {
+                qwin->setTransientParent(cand->window);
+                if (def->dialog) qwin->setModality(Qt::WindowModal);
+                break;
+            }
+        }
+    }
 
     qwin->setProperty("frameless", def->borderless);
     qwin->setProperty("resizable", def->resizable != 3);
@@ -930,7 +974,13 @@ Window {
         if (ev->type() == QEvent::Close) {
             if (w->allowClose || w->attachedHost) return false;
             ev->ignore();
-            RequestClose(w, false);
+            try {
+                RequestClose(w, false);
+            } catch (Fault const& f) {
+                w->Fail(Failure{f.code, f.message});
+            } catch (DecodeError const& e) {
+                w->Fail(Failure{"protocol_error", e.what()});
+            }
             return true;
         }
         if (ev->type() == QEvent::Enter) {
@@ -1123,7 +1173,22 @@ Window {
                 bool onTop = R::Truthy(d.alwaysOnTop(rootCtx));
                 if (onTop != w->alwaysOnTopActive) {
                     w->alwaysOnTopActive = onTop;
-                    w->window->setFlag(Qt::WindowStaysOnTopHint, onTop);
+                    bool onWayland = QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
+                    if (!onWayland) {
+                        w->window->setFlag(Qt::WindowStaysOnTopHint, onTop);
+                    } else if (d.utility && app) {
+                        QWindow* primaryWin = nullptr;
+                        if (onTop) {
+                            for (auto const& cand : all) {
+                                if (cand && cand.get() != w.get() && !cand->closed && cand->window &&
+                                    cand->Def().id == app->catalog.primary) {
+                                    primaryWin = cand->window;
+                                    break;
+                                }
+                            }
+                        }
+                        w->window->setTransientParent(primaryWin);
+                    }
                 }
             }
             if (d.hideOnDeactivate) {
@@ -1293,6 +1358,7 @@ void Activate(Ctx const& ctx, std::string const& kind, std::string const& key) {
 void Close(Ctx const& ctx, std::string const& kind, std::string const& key) {
     try { WindowManager::Close(kind, key); }
     catch (Fault const& f) { if (ctx.win) ctx.win->Fail(Failure{f.code, f.message}); }
+    catch (DecodeError const& e) { if (ctx.win) ctx.win->Fail(Failure{"protocol_error", e.what()}); }
 }
 }  // namespace WindowOps
 

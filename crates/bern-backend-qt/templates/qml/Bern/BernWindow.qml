@@ -11,7 +11,8 @@ Window {
 
     property bool frameless: false
     property bool resizable: true
-    property int resizeBorderWidth: 6
+    property int resizeBorderWidth: 4
+    property int resizeCornerSize: 6
 
     readonly property alias contentHost: contentLayer
     readonly property alias overlayHost: overlayLayer
@@ -56,8 +57,8 @@ Window {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.leftMargin: root.resizeBorderWidth
-            anchors.rightMargin: root.resizeBorderWidth
+            anchors.leftMargin: root.resizeCornerSize
+            anchors.rightMargin: root.resizeCornerSize
             height: root.resizeBorderWidth
             cursorShape: Qt.SizeVerCursor
             acceptedButtons: Qt.LeftButton
@@ -68,8 +69,8 @@ Window {
             anchors.bottom: parent.bottom
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.leftMargin: root.resizeBorderWidth
-            anchors.rightMargin: root.resizeBorderWidth
+            anchors.leftMargin: root.resizeCornerSize
+            anchors.rightMargin: root.resizeCornerSize
             height: root.resizeBorderWidth
             cursorShape: Qt.SizeVerCursor
             acceptedButtons: Qt.LeftButton
@@ -80,8 +81,8 @@ Window {
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            anchors.topMargin: root.resizeBorderWidth
-            anchors.bottomMargin: root.resizeBorderWidth
+            anchors.topMargin: root.resizeCornerSize
+            anchors.bottomMargin: root.resizeCornerSize
             width: root.resizeBorderWidth
             cursorShape: Qt.SizeHorCursor
             acceptedButtons: Qt.LeftButton
@@ -92,8 +93,8 @@ Window {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            anchors.topMargin: root.resizeBorderWidth
-            anchors.bottomMargin: root.resizeBorderWidth
+            anchors.topMargin: root.resizeCornerSize
+            anchors.bottomMargin: root.resizeCornerSize
             width: root.resizeBorderWidth
             cursorShape: Qt.SizeHorCursor
             acceptedButtons: Qt.LeftButton
@@ -103,8 +104,8 @@ Window {
         MouseArea {
             anchors.top: parent.top
             anchors.left: parent.left
-            width: root.resizeBorderWidth
-            height: root.resizeBorderWidth
+            width: root.resizeCornerSize
+            height: root.resizeCornerSize
             cursorShape: Qt.SizeFDiagCursor
             acceptedButtons: Qt.LeftButton
             onPressed: root.startSystemResize(Qt.TopEdge | Qt.LeftEdge)
@@ -113,8 +114,8 @@ Window {
         MouseArea {
             anchors.top: parent.top
             anchors.right: parent.right
-            width: root.resizeBorderWidth
-            height: root.resizeBorderWidth
+            width: root.resizeCornerSize
+            height: root.resizeCornerSize
             cursorShape: Qt.SizeBDiagCursor
             acceptedButtons: Qt.LeftButton
             onPressed: root.startSystemResize(Qt.TopEdge | Qt.RightEdge)
@@ -123,8 +124,8 @@ Window {
         MouseArea {
             anchors.bottom: parent.bottom
             anchors.left: parent.left
-            width: root.resizeBorderWidth
-            height: root.resizeBorderWidth
+            width: root.resizeCornerSize
+            height: root.resizeCornerSize
             cursorShape: Qt.SizeBDiagCursor
             acceptedButtons: Qt.LeftButton
             onPressed: root.startSystemResize(Qt.BottomEdge | Qt.LeftEdge)
@@ -133,8 +134,8 @@ Window {
         MouseArea {
             anchors.bottom: parent.bottom
             anchors.right: parent.right
-            width: root.resizeBorderWidth
-            height: root.resizeBorderWidth
+            width: root.resizeCornerSize
+            height: root.resizeCornerSize
             cursorShape: Qt.SizeFDiagCursor
             acceptedButtons: Qt.LeftButton
             onPressed: root.startSystemResize(Qt.BottomEdge | Qt.RightEdge)
