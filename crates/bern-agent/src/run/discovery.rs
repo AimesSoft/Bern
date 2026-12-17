@@ -126,6 +126,22 @@ pub(super) struct Discovery {
 fn invalid(message: &str) -> Error {
     Error::new("invalid_arguments", message)
 }
+fn canonical_key(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut sep = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if sep && !out.is_empty() {
+                out.push('.');
+            }
+            out.push(ch.to_ascii_lowercase());
+            sep = false;
+        } else if matches!(ch, '.' | '_' | '-' | ' ' | '\t' | '/') {
+            sep = true;
+        }
+    }
+    out
+}
 fn string<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     match args.get(key) {
         None => Ok(""),
@@ -298,6 +314,84 @@ impl Discovery {
             .copied()
             .filter(move |e| !child || e.category == "queries")
     }
+    fn find_meta(&self, child: bool, target: &str) -> Option<(&'static str, &'static str)> {
+        if target.is_empty() {
+            return None;
+        }
+        self.metadata(child).find(|m| m.0 == target).or_else(|| {
+            self.metadata(child)
+                .find(|m| m.0.eq_ignore_ascii_case(target))
+        })
+    }
+    fn find_entry(&self, child: bool, target: &str) -> Option<Entry> {
+        if target.is_empty() {
+            return None;
+        }
+        if let Some(exact) = self
+            .entries(child)
+            .find(|e| e.spec.id == target || e.spec.external.cli.join(" ") == target)
+        {
+            return Some(exact);
+        }
+        let key = canonical_key(target);
+        if key.is_empty() {
+            return None;
+        }
+        let mut canonical = self.entries(child).filter(|e| {
+            canonical_key(&e.spec.id) == key || canonical_key(&e.spec.external.cli.join(" ")) == key
+        });
+        if let Some(first) = canonical.next()
+            && canonical.next().is_none()
+        {
+            return Some(first);
+        }
+        if !target.contains(['.', ' ', '\t', '/']) {
+            let mut bare = self
+                .entries(child)
+                .filter(|e| canonical_key(&e.spec.name) == key);
+            if let Some(first) = bare.next()
+                && bare.next().is_none()
+            {
+                return Some(first);
+            }
+        }
+        None
+    }
+    fn suggest_targets(&self, child: bool, target: &str) -> Vec<&'static str> {
+        let tokens: Vec<String> = target
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| t.len() >= 2)
+            .map(str::to_ascii_lowercase)
+            .collect();
+        if tokens.is_empty() {
+            return Vec::new();
+        }
+        let mut scored: Vec<(usize, &'static str)> = self
+            .entries(child)
+            .map(|e| {
+                let id_lower = e.spec.id.to_ascii_lowercase();
+                let cli_lower = e.spec.external.cli.join(" ").to_ascii_lowercase();
+                let mut score = 0usize;
+                for token in &tokens {
+                    if id_lower.contains(token.as_str()) || cli_lower.contains(token.as_str()) {
+                        score += if e.namespace().eq_ignore_ascii_case(token) {
+                            1
+                        } else {
+                            3
+                        };
+                    }
+                }
+                (score, e.spec.id.as_str())
+            })
+            .chain(self.metadata(child).map(|(id, _)| {
+                let score = tokens.iter().filter(|t| id.contains(t.as_str())).count() * 3;
+                (score, id)
+            }))
+            .filter(|(score, _)| *score > 0)
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        scored.into_iter().take(5).map(|(_, id)| id).collect()
+    }
     fn types(&self, child: bool) -> Types<'static> {
         let mut types = Types::default();
         if let Some(catalog) = self.catalog {
@@ -424,7 +518,7 @@ impl Discovery {
             );
         }
         if self.available(agent, child, "javascript") {
-            out.push_str("\nFor multi-command automation use exec_js with await bern.cli(...), and return JSON.");
+            out.push_str("\nFor multi-command automation use exec_js with await bern.cli(line) or await bern.cli(target, params) (no setTimeout/fetch/filesystem), and return JSON.");
         }
         let mut list = self.list(agent, child, 0, 4096)?;
         // Model-authored memories stay out of the system instruction.
@@ -490,22 +584,29 @@ impl Discovery {
                 rows("commands", commands.chain(meta), cursor, budget)
             }
             "describe_command" => {
-                let target = string(args, "target")?.trim();
+                let raw = string(args, "target")?;
+                let target = raw.trim().trim_matches('`').trim();
                 let mut page = Page::new(cursor, budget);
-                if let Some((_, doc)) = self.metadata(child).find(|m| m.0 == target) {
+                if let Some((meta_id, doc)) = self.find_meta(child, target) {
                     page.push(&format!(
-                        "### `{target}`\n{doc}\nexec_cli({{\"command\":\"{target}\"}})"
+                        "### `{meta_id}`\n{doc}\nexec_cli({{\"command\":\"{meta_id}\"}})"
                     ));
-                } else {
-                    let entry = self
-                        .entries(child)
-                        .find(|e| e.spec.id == target || e.spec.external.cli.join(" ") == target)
-                        .ok_or_else(|| {
-                            Error::new("unknown_command", "Unknown or unavailable command")
-                        })?;
-                    self.describe(agent, child, entry, &mut page);
+                    return page.finish(meta_id);
                 }
-                page.finish(target)
+                let entry = self.find_entry(child, target).ok_or_else(|| {
+                    let suggestions = self.suggest_targets(child, target);
+                    let message = if suggestions.is_empty() {
+                        "Unknown or unavailable command".to_owned()
+                    } else {
+                        format!(
+                            "Unknown or unavailable command. Available matches: {}",
+                            suggestions.join(", ")
+                        )
+                    };
+                    Error::new("unknown_command", message)
+                })?;
+                self.describe(agent, child, entry, &mut page);
+                page.finish(&entry.spec.id)
             }
             "read_skill" => {
                 let id = string(args, "id")?;

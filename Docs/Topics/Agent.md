@@ -56,7 +56,7 @@ Each conversation receives a compact skill index and the available command IDs o
 | `list_skills` | Browse IDs, sources and summaries. |
 | `read_skill` | Pass an `id` such as `builtin:queries` or `developer:scan` to read Markdown. Learned procedures keep their saved IDs and fields. |
 | `search_commands` | Filter by `query`, `namespace` or `category` to find command IDs and CLI paths. |
-| `describe_command` | Pass a canonical `target` or CLI path to read parameters, results, errors, related types and a call template. |
+| `describe_command` | Pass a canonical `target`, CLI path, or unique command name to read parameters, results, errors, related types and a call template. |
 
 When a response contains a non-null `next_cursor`, repeat the same request with that value as `cursor`. Keep the other arguments unchanged. For long learned procedures, concatenate each page’s `procedure` in order. Each page repeats `id` and `when_to_use`. These tools let the model browse catalogs larger than a single `help` or `catalog` result. Reading documentation alone does not trigger learning.
 
@@ -98,7 +98,7 @@ The model can call `set_plan` and `complete_step`. A host can supply its own seq
 
 A delegated task starts with its own prompt and history. It can read authorized application state and search an enabled online source. The parent receives its final findings. Tasks run sequentially. Each child uses up to four of the shared `max_steps` turns and reserves one for the parent's response. Children cannot delegate, run scripts or write to the application. `SubtaskStarted` and `SubtaskFinished` bracket the child's events. Cancelling the main handle stops the child as well.
 
-When conversation history exceeds 64 KiB, the agent asks the configured model for a factual summary, keeps recent complete tool exchanges within budget, and preserves the current user request and plan. Use `with_history_budget(bytes)?` to choose 8 KiB–1 MiB. The threshold counts serialized history bytes. The current user request, command catalog and tool schemas are additional model input. A `ContextCompacted` event reports how many earlier messages were processed. Summary and skill-extraction requests each have a step timeout and are additional to the reasoning turn budget.
+When conversation history exceeds 64 KiB, the agent asks the configured model for a factual summary, keeps recent complete tool exchanges within budget, and preserves the current user request and plan. If background summarization fails with a non-cancellation error, the agent falls back to local bounded trimming so the active turn can continue. Use `with_history_budget(bytes)?` to choose 8 KiB–1 MiB. The threshold counts serialized history bytes. The current user request, command catalog and tool schemas are additional model input. A `ContextCompacted` event reports how many earlier messages were processed. Streaming model turns use `step_timeout_ms` as an idle deadline that extends while deltas arrive; summary and skill-extraction requests are additional to the reasoning turn budget.
 
 ## Online sources and learned skills
 

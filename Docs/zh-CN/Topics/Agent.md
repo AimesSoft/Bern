@@ -56,7 +56,7 @@ let run = agent.start("Read the current application state", on_event);
 | `list_skills` | 浏览技能 ID、来源和摘要。 |
 | `read_skill` | 以 `builtin:queries` 或 `developer:scan` 等 `id` 读取 Markdown。学习流程沿用保存时的 ID 和字段。 |
 | `search_commands` | 通过关键词 `query`、命名空间 `namespace` 或类别 `category` 筛选命令 ID 和 CLI 路径。 |
-| `describe_command` | 用规范 ID 或 CLI 路径作为 `target`，查看参数、返回值、错误码、关联类型和调用模板。 |
+| `describe_command` | 用规范 ID、CLI 路径或唯一的命令名作为 `target`，查看参数、返回值、错误码、关联类型和调用模板。 |
 
 返回的 `next_cursor` 非空时，将它作为 `cursor` 传给同一工具，其他参数保持不变。较长的学习流程按页拼接 `procedure`，每页都保留 `id` 和 `when_to_use`。这样可以查阅超过单次 `help` 或 `catalog` 输出上限的目录。单独查阅文档不会触发学习。
 
@@ -100,7 +100,7 @@ export async function run(args) {
 
 子任务独立接收目标并维护自己的历史，可以查询授权的应用状态和已启用的联网来源。主任务收到子任务的最终结论。子任务顺序执行，每项最多使用共享 `max_steps` 中的四轮，并为主任务保留一轮回复。子任务只能查询，不能继续委派、运行脚本或写入应用。`SubtaskStarted` 和 `SubtaskFinished` 标记子任务的事件范围。取消主任务也会中断子任务。
 
-历史超过 64 KiB 时，Agent 请当前模型概括之前的事实，在预算内保留最近的完整工具调用，并保留当前用户请求与计划。可用 `with_history_budget(bytes)?` 在 8 KiB 至 1 MiB 范围内指定阈值。阈值按序列化历史的字节数计算，当前用户请求、命令目录和工具说明另占模型输入。`ContextCompacted` 报告本次处理的历史消息数量。生成摘要和提炼技能各自受单步超时约束，会额外产生模型请求。
+历史超过 64 KiB 时，Agent 请当前模型概括之前的事实，在预算内保留最近的完整工具调用，并保留当前用户请求与计划；若后台摘要请求因非取消错误失败，则自动回退为本地有界裁剪而不中断当前对话。可用 `with_history_budget(bytes)?` 在 8 KiB 至 1 MiB 范围内指定阈值。阈值按序列化历史的字节数计算，当前用户请求、命令目录和工具说明另占模型输入。`ContextCompacted` 报告本次处理的历史消息数量。流式模型轮次将 `step_timeout_ms` 用作空闲超时，在持续收到增量时自动顺延；生成摘要和提炼技能会额外产生模型请求。
 
 ## 联网来源与技能记忆
 

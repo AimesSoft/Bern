@@ -78,6 +78,47 @@ pub(crate) async fn bounded<T>(
         Either::Right((Either::Right(_), _)) => Err(Error::new("step_timeout", "Step timed out")),
     }
 }
+/// Enforce an idle timeout that resets whenever `activity` advances, capped by
+/// `max_ms` so active streaming completions are not cut off mid-response.
+pub(crate) async fn bounded_idle<T>(
+    work: impl Future<Output = Result<T>>,
+    cancel: &Cancel,
+    idle_ms: u32,
+    max_ms: u32,
+    activity: Arc<AtomicU64>,
+) -> Result<T> {
+    cancel.check()?;
+    let max_ms = max_ms.max(idle_ms);
+    let mut work = Box::pin(work);
+    let mut elapsed: u32 = 0;
+    loop {
+        let seen = activity.load(Ordering::Acquire);
+        let slice = idle_ms.min(max_ms.saturating_sub(elapsed));
+        if slice == 0 {
+            return Err(Error::new("step_timeout", "Step timed out"));
+        }
+        match select(
+            work.as_mut(),
+            Box::pin(select(cancel.signal.clone(), Box::pin(delay(slice)))),
+        )
+        .await
+        {
+            Either::Left((result, _)) => {
+                cancel.check()?;
+                return result;
+            }
+            Either::Right((Either::Left(_), _)) => {
+                return Err(Error::new("cancelled", "Run cancelled"));
+            }
+            Either::Right((Either::Right(_), _)) => {
+                elapsed = elapsed.saturating_add(slice);
+                if activity.load(Ordering::Acquire) == seen || elapsed >= max_ms {
+                    return Err(Error::new("step_timeout", "Step timed out"));
+                }
+            }
+        }
+    }
+}
 pub trait CommandDispatcher: Send + Sync {
     /// Custom dispatchers without a typed catalog keep their authorized help text.
     fn catalog(&self) -> Result<Option<AgentCatalog>> {
@@ -538,6 +579,11 @@ impl Agent {
         .await;
         context.scope.cancel();
         let discovery = discovery?;
+        // Ensure any restored interrupted session is closed before appending the
+        // next user turn, and drop old turns' reasoning traces so history budget
+        // is spent on facts and tool results rather than stale chain-of-thought.
+        state.close_interrupted_calls();
+        state.strip_prior_reasoning();
         state.messages.push(json!({"role":"user","content":input}));
         let env = Dialogue {
             agent: self,

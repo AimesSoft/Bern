@@ -108,9 +108,56 @@
       return { kind: "args", args: parsed };
     }
 
+    if (first && typeof first === "object") {
+      const second = args.length > 1 ? args[1] : undefined;
+      if (second !== undefined && second !== null) {
+        throw makeCliError(
+          "invalid_params",
+          "object form of bern.cli does not take a second argument"
+        );
+      }
+      const spec =
+        first.target === undefined && first.command !== undefined
+          ? first.command
+          : first;
+      if (typeof spec === "string") {
+        return { kind: "line", line: spec };
+      }
+      if (spec && typeof spec === "object" && !Array.isArray(spec) && typeof spec.target === "string") {
+        let params = {};
+        if (spec.params !== undefined && spec.params !== null) {
+          if (typeof spec.params !== "object" || Array.isArray(spec.params)) {
+            throw makeCliError(
+              "invalid_params",
+              "command.params must be a parameter object"
+            );
+          }
+          try {
+            params = JSON.parse(JSON.stringify(spec.params));
+          } catch (e) {
+            throw makeCliError("invalid_params", String(e));
+          }
+          if (!params || typeof params !== "object" || Array.isArray(params)) {
+            throw makeCliError(
+              "invalid_params",
+              "command.params must be a plain JSON object"
+            );
+          }
+        }
+        let session = null;
+        if (spec.session !== undefined && spec.session !== null) {
+          if (typeof spec.session !== "string") {
+            throw makeCliError("invalid_params", "command.session must be a string");
+          }
+          session = spec.session.length > 0 ? spec.session : null;
+        }
+        return { kind: "command", target: spec.target, params, session };
+      }
+    }
+
     throw makeCliError(
       "invalid_params",
-      "bern.cli expects a command string or an argument array"
+      "bern.cli expects a command string, argument array, or {target, params} object"
     );
   }
 

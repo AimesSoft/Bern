@@ -431,7 +431,7 @@ pub(crate) fn schemas() -> Vec<Value> {
     vec![
         schema(
             "exec_js",
-            "Execute an async JavaScript function body. Use await bern.cli(...) and return a JSON value.",
+            "Execute an async JavaScript function body in a pure sandbox (no setTimeout/timers, no fetch/network, no filesystem). Call await bern.cli(line) or await bern.cli(target, params) and return a JSON value.",
             json!({"source":id}),
             &["source"],
         ),

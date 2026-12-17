@@ -13,7 +13,7 @@ use objc2_foundation::{
     NSURLSessionDataDelegate, NSURLSessionDataTask, NSURLSessionDelegate,
     NSURLSessionResponseDisposition, NSURLSessionTask, NSURLSessionTaskDelegate,
 };
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 enum Frame {
     Headers(String),
@@ -22,6 +22,8 @@ enum Frame {
 }
 struct Stream {
     kind: HttpKind,
+    expect_stream: bool,
+    is_stream: AtomicBool,
     events: mpsc::UnboundedSender<Result<Frame>>,
     received: AtomicUsize,
 }
@@ -73,6 +75,9 @@ define_class!(
                         .MIMEType()
                         .map(|value| value.to_string())
                         .unwrap_or_default();
+                    if self.ivars().expect_stream && is_event_stream(&mime) {
+                        self.ivars().is_stream.store(true, Ordering::Release);
+                    }
                     Ok(Frame::Headers(mime))
                 });
             let accept = headers.is_ok() && !self.ivars().events.is_closed();
@@ -87,12 +92,20 @@ define_class!(
         fn chunk(&self, _: &NSURLSession, task: &NSURLSessionDataTask, data: &NSData) {
             let state = self.ivars();
             let len = data.length();
+            let streaming = state.is_stream.load(Ordering::Acquire);
+            let limit = if streaming {
+                MAX_STREAM_WIRE
+            } else {
+                MAX_REPLY
+            };
             let previous = state.received.fetch_add(len, Ordering::Relaxed);
-            if previous.saturating_add(len) > MAX_REPLY {
-                let _ = state.events.unbounded_send(Err(Error::new(
-                    "response_limit",
-                    "Provider response exceeds 1 MiB",
-                )));
+            if previous.saturating_add(len) > limit {
+                let err = if streaming {
+                    stream_limit()
+                } else {
+                    response_limit()
+                };
+                let _ = state.events.unbounded_send(Err(err));
                 task.cancel();
             } else if state
                 .events
@@ -134,6 +147,8 @@ pub(super) async fn transport(
     let (events, mut incoming) = mpsc::unbounded();
     let ivars = Stream {
         kind: request.kind,
+        expect_stream: sink.is_some(),
+        is_stream: AtomicBool::new(false),
         events,
         received: AtomicUsize::new(0),
     };
@@ -142,9 +157,9 @@ pub(super) async fn transport(
     let delegate: Retained<Delegate> = unsafe { msg_send![super(object), init] };
     let config = NSURLSessionConfiguration::ephemeralSessionConfiguration();
     config.setHTTPShouldSetCookies(false);
-    if request.kind == HttpKind::PeerRpc {
-        config.setTimeoutIntervalForRequest(300.0);
-    }
+    // Keep the native socket idle timeout above the agent's step timeout so
+    // bounded / bounded_idle remains the single authoritative deadline.
+    config.setTimeoutIntervalForRequest(300.0);
     // NSURLSession retains the delegate and provides its own serial callback queue.
     let session = Session(unsafe {
         NSURLSession::sessionWithConfiguration_delegate_delegateQueue(

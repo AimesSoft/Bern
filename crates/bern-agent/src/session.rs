@@ -39,25 +39,79 @@ pub struct SessionSnapshot {
 impl SessionSnapshot {
     /// Close an interrupted tool exchange before handing it back to a future model turn.
     pub(crate) fn close_interrupted_calls(&mut self) {
-        let Some(last) = self.messages.iter().rposition(|m| m["role"] != "tool") else {
-            return;
-        };
-        let Some(calls) = self.messages[last]["tool_calls"].as_array() else {
-            return;
-        };
-        let missing: Vec<_> = calls
-            .iter()
-            .filter_map(|c| c["id"].as_str())
-            .filter(|id| {
-                !self.messages[last + 1..]
-                    .iter()
-                    .any(|r| r["tool_call_id"].as_str() == Some(*id))
-            })
-            .map(str::to_owned)
-            .collect();
-        for id in missing {
-            self.messages.push(json!({"role":"tool","tool_call_id":id,"content":"Interrupted. Outcome unknown; inspect current state before retrying."}));
+        if let Some(last) = self.messages.iter().rposition(|m| m["role"] != "tool")
+            && let Some(calls) = self.messages[last]["tool_calls"].as_array()
+        {
+            let missing: Vec<_> = calls
+                .iter()
+                .filter_map(|c| c["id"].as_str())
+                .filter(|id| {
+                    !self.messages[last + 1..]
+                        .iter()
+                        .any(|r| r["tool_call_id"].as_str() == Some(*id))
+                })
+                .map(str::to_owned)
+                .collect();
+            for id in missing {
+                self.messages.push(json!({"role":"tool","tool_call_id":id,"content":"Interrupted. Outcome unknown; inspect current state before retrying."}));
+            }
         }
+        // Keep message role alternation valid for follow-up user messages even
+        // when a previous turn aborted right after tool execution.
+        if self
+            .messages
+            .last()
+            .is_some_and(|m| m["role"].as_str() == Some("tool"))
+        {
+            self.messages.push(json!({
+                "role": "assistant",
+                "content": "[Previous turn was interrupted before a final reply.]"
+            }));
+        }
+    }
+
+    /// Remove `reasoning_content` from already-completed turns before starting a
+    /// new user message. Providers only require replaying reasoning within the
+    /// active tool-calling turn, never across prior completed user turns.
+    pub(crate) fn strip_prior_reasoning(&mut self) {
+        for message in &mut self.messages {
+            if let Some(fields) = message.as_object_mut() {
+                fields.remove("reasoning_content");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_interrupted_tool_turn_restores_valid_role_tail() {
+        let mut snap = SessionSnapshot {
+            messages: vec![
+                json!({"role": "user", "content": "check state"}),
+                json!({
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": "thinking",
+                    "tool_calls": [
+                        {"id": "call_1", "type": "function", "function": {"name": "exec_cli", "arguments": "{}"}},
+                        {"id": "call_2", "type": "function", "function": {"name": "exec_cli", "arguments": "{}"}}
+                    ]
+                }),
+                json!({"role": "tool", "tool_call_id": "call_1", "content": "{}"}),
+            ],
+            ..Default::default()
+        };
+        snap.close_interrupted_calls();
+        assert_eq!(snap.messages.len(), 5);
+        assert_eq!(snap.messages[3]["role"], "tool");
+        assert_eq!(snap.messages[3]["tool_call_id"], "call_2");
+        assert_eq!(snap.messages[4]["role"], "assistant");
+
+        snap.strip_prior_reasoning();
+        assert!(snap.messages[1].get("reasoning_content").is_none());
     }
 }
 

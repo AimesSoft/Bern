@@ -80,11 +80,7 @@ fn exchange(
         env.call_method(conn, name, "(Z)V", &[JValue::Bool(flag.into())])
             .map_err(network)?;
     }
-    let timeout_ms: i32 = if request.kind == HttpKind::PeerRpc {
-        300_000
-    } else {
-        120_000
-    };
+    let timeout_ms: i32 = 300_000;
     for method in ["setConnectTimeout", "setReadTimeout"] {
         env.call_method(conn, method, "(I)V", &[timeout_ms.into()])
             .map_err(network)?;

@@ -187,7 +187,7 @@ impl Discovery {
                 }
             }
             "javascript" => {
-                page.push("exec_js takes an asynchronous function body in source. Call await bern.cli(line) or await bern.cli(target, params) and return a JSON value. Use describe_command to check the field types. Every call requires the same permission as exec_cli. No shell or filesystem is available.\n");
+                page.push("exec_js takes an asynchronous function body in source. Call await bern.cli(line) or await bern.cli(target, params) and return a JSON value. Use describe_command to check the field types. Every call requires the same permission as exec_cli. No timers (setTimeout/setInterval), network (fetch), shell or filesystem are available.\n");
                 if self.has_meta("state") {
                     page.push("Example: `return await bern.cli('state')`\n");
                 }
