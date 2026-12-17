@@ -102,7 +102,7 @@ fn send(event: Event) {
 }
 
 /// Have every window render again once the current event is handled.
-pub(crate) fn redraw() {
+pub fn redraw() {
     send(Event::Redraw);
 }
 

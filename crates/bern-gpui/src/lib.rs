@@ -103,7 +103,9 @@ pub use extra::{
 pub use filters::{blur_scope, glow};
 pub use form::{FormProps, SectionProps, form, section};
 pub use gpui;
-pub use host::{Done, WindowOp, dispatch, dispatch_with, window_command, window_command_keyed};
+pub use host::{
+    Done, WindowOp, dispatch, dispatch_with, redraw, window_command, window_command_keyed,
+};
 pub use layout::{
     AccordionProps, Align, Flex, GridProps, Grow, Layers, Len, Pad, PreviewProps, Size, Style,
     accordion, adaptive, column, cover, cursor_hidden, divider, flow, grid, idle_area, inspector,
@@ -302,10 +304,72 @@ pub struct WindowDef {
 /// appearance, as red, green and blue.
 pub type Accent = fn(&Ctx) -> Option<((u8, u8, u8), (u8, u8, u8))>;
 
+/// Build a [`gpui::RenderImage`] from raw straight-alpha BGRA8 pixels (`width * height * 4`).
+///
+/// Useful for GPUI `NativeView` surfaces that render into a CPU framebuffer and
+/// present via `window.paint_image(...)` without adding direct `image` or
+/// `smallvec` dependencies to the generated application crate.
+pub fn bgra_render_image(
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let buf = image::RgbaImage::from_raw(width, height, bgra)?;
+    Some(std::sync::Arc::new(gpui::RenderImage::new(
+        smallvec::smallvec![image::Frame::new(buf)],
+    )))
+}
+
+/// Build a [`gpui::RenderImage`] from raw straight-alpha RGBA8 pixels (`width * height * 4`).
+///
+/// Converts `RGBA` channel order to GPUI's native `BGRA` layout in place.
+pub fn rgba_render_image(
+    width: u32,
+    height: u32,
+    mut rgba: Vec<u8>,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if rgba.len() != expected {
+        return None;
+    }
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    bgra_render_image(width, height, rgba)
+}
+
 /// Run the application: start the engine, open the initial windows and
 /// keep running until the last window closes.
 pub fn run(def: AppDef, start: StartEngine) {
     // The definition lives as long as the process.
     let def: &'static AppDef = Box::leak(Box::new(def));
     host::run(def, start);
+}
+
+#[cfg(test)]
+mod render_image_helper_tests {
+    use super::*;
+
+    #[test]
+    fn bgra_render_image_validates_dimensions_and_preserves_bytes() {
+        assert!(bgra_render_image(0, 1, vec![]).is_none());
+        assert!(bgra_render_image(2, 2, vec![0; 12]).is_none());
+        let img = bgra_render_image(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 128])
+            .expect("valid 2x1 bgra image");
+        assert_eq!(img.as_bytes(0), Some(&[10, 20, 30, 255, 40, 50, 60, 128][..]));
+    }
+
+    #[test]
+    fn rgba_render_image_swaps_r_and_b_channels() {
+        assert!(rgba_render_image(1, 0, vec![]).is_none());
+        assert!(rgba_render_image(1, 1, vec![1, 2, 3]).is_none());
+        let img = rgba_render_image(1, 1, vec![200, 100, 50, 255]).expect("valid 1x1 rgba image");
+        assert_eq!(img.as_bytes(0), Some(&[50, 100, 200, 255][..]));
+    }
 }
