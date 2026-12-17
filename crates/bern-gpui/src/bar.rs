@@ -476,21 +476,12 @@ fn render_menu_panel(
         .id(gpui::ElementId::Name(
             format!("bern-menu-bar-panel-{path_tag}").into(),
         ))
-        .occlude()
         .flex()
         .flex_col()
-        .min_w(px(200.0))
-        .max_w(px(340.0))
+        .w_full()
         .max_h(px(max_height.max(120.0)))
         .overflow_y_scroll()
-        .p(px(4.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(palette.menu_border)
-        .bg(palette.menu_bg)
-        .text_color(palette.fg)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        .p(px(5.0));
 
     let mut open_child: Option<(Vec<usize>, Vec<BarEntry>)> = None;
 
@@ -710,10 +701,48 @@ fn render_menu_panel(
         None => anchored().anchor(Anchor::TopLeft),
     };
 
+    #[cfg(feature = "md3e")]
+    let (panel_radius, panel_shadow) = (
+        px(10.0),
+        gpui_kit_material::tokens::elevation::level3(),
+    );
+    #[cfg(not(feature = "md3e"))]
+    let (panel_radius, panel_shadow) = (
+        px(8.0),
+        vec![gpui::BoxShadow {
+            color: gpui::rgba(0x0000_0048).into(),
+            offset: point(px(0.0), px(6.0)),
+            blur_radius: px(18.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }],
+    );
+
+    let panel_shell = div()
+        .occlude()
+        .flex()
+        .flex_col()
+        .min_w(px(208.0))
+        .max_w(px(340.0))
+        .rounded(panel_radius)
+        .border_1()
+        .border_color(palette.menu_border)
+        .bg(palette.menu_bg)
+        .text_color(palette.fg)
+        .shadow(panel_shadow)
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(list);
+
     let priority = 11 + depth;
-    let panel = deferred(placed.snap_to_window_with_margin(px(6.0)).child(list))
-        .with_priority(priority)
-        .into_any_element();
+    let panel = deferred(
+        placed
+            .snap_to_window_with_margin(px(6.0))
+            .child(panel_shell),
+    )
+    .with_priority(priority)
+    .into_any_element();
 
     if let Some((child_path, child_entries)) = open_child {
         let sub_anchor = SUBMENU_BOUNDS.with(|slot| slot.borrow().get(&child_path).copied());

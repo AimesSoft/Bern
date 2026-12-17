@@ -56,13 +56,15 @@ impl Md3TooltipBubble {
         let bg = mat_color(ColorRole::INVERSE_SURFACE);
         let fg = mat_color(ColorRole::INVERSE_ON_SURFACE);
         let key_bg = fg.opacity(0.14);
+        let has_detail = self.detail.is_some();
         div()
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .max_w(px(280.0))
-            .px(px(10.0))
-            .py(px(6.0))
+            .when(has_detail, |el| el.w(px(268.0)).px(px(12.0)).py(px(8.0)))
+            .when(!has_detail, |el| {
+                el.max_w(px(280.0)).px(px(10.0)).py(px(6.0))
+            })
             .rounded(shape::RADIUS_SMALL)
             .bg(bg)
             .text_color(fg)
@@ -75,6 +77,7 @@ impl Md3TooltipBubble {
                     .gap(px(8.0))
                     .child(
                         div()
+                            .min_w(px(0.0))
                             .text_size(px(12.0))
                             .line_height(px(16.0))
                             .font_weight(FontWeight::MEDIUM)
@@ -98,6 +101,8 @@ impl Md3TooltipBubble {
             .when_some(self.detail.clone(), |el, detail| {
                 el.child(
                     div()
+                        .w_full()
+                        .min_w(px(0.0))
                         .text_size(px(11.5))
                         .line_height(px(16.0))
                         .text_color(fg.opacity(0.84))
