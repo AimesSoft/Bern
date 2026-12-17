@@ -532,10 +532,7 @@ pub fn glow(
         height: grow.height || grow.flex,
         keep: false,
     }));
-    let corners = match corner {
-        Some(corner) => [corner; 4],
-        None => c.round(),
-    };
+    let corners = c.effective_corners(corner);
     let light = gpui::canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {

@@ -142,14 +142,28 @@ pub(crate) fn styled(c: &Ctx, element: Div, style: Option<&Style>) -> Div {
         return element;
     };
     let mut element = element;
+    let effective_corners = match style.corner {
+        Some(corner) => Some(c.effective_corners(Some(corner))),
+        None if style.background.is_some()
+            || style.border.is_some()
+            || style.hover_background.is_some() =>
+        {
+            Some(c.round())
+        }
+        None => None,
+    };
     if let Some(background) = style.background {
         // Under a video the surface paints nothing, so the video shows.
         let window = c.win().id.clone();
+        let backdrop_corner = effective_corners
+            .unwrap_or([0.0; 4])
+            .into_iter()
+            .fold(0.0_f32, f32::max);
         element = if crate::media::has_video(&window) {
             element.child(crate::media::backdrop(
                 &window,
                 color(c, background),
-                style.corner.unwrap_or(0.0) * crate::units::scale(),
+                backdrop_corner * crate::units::scale(),
             ))
         } else {
             element.bg(color(c, background))
@@ -167,12 +181,11 @@ pub(crate) fn styled(c: &Ctx, element: Div, style: Option<&Style>) -> Div {
         let hover_bg = color(c, hover_bg);
         element = element.hover(move |s| s.bg(hover_bg));
     }
-    match style.corner {
-        Some(corner) => element = element.rounded(px(corner)).overflow_hidden(),
-        None if style.background.is_some() => {
-            element = crate::look::round_corners(element, c.round());
+    if let Some(corners) = effective_corners {
+        element = crate::look::round_corners(element, corners);
+        if style.corner.is_some() {
+            element = element.overflow_hidden();
         }
-        None => {}
     }
     // GPUI draws a shadow of the box, not of what is in it: a surface
     // without a background, whose content alone would cast it, casts none.

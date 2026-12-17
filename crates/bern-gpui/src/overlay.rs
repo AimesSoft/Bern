@@ -680,8 +680,25 @@ pub(crate) fn menu_button(
         .into_any_element()
 }
 
-/// The radius of a `Modal`'s card, shared with Web via `bern-surface`.
+/// The outer radius of a `Modal`'s card.
+#[cfg(not(feature = "md3e"))]
 pub(crate) const MODAL_CORNER: f32 = bern_surface::controls::overlay::MODAL_CORNER;
+/// The outer radius of a `Modal`'s card under Material 3 Expressive (`RADIUS_EXTRA_LARGE`).
+#[cfg(feature = "md3e")]
+pub(crate) const MODAL_CORNER: f32 = 28.0;
+
+/// The inner radius of a `Modal`'s card inside its 1pt border.
+pub(crate) const MODAL_INNER_CORNER: f32 = MODAL_CORNER - 1.0;
+
+/// The outer radius of a popover/menu panel.
+#[cfg(not(feature = "md3e"))]
+pub(crate) const POPUP_CORNER: f32 = bern_surface::controls::overlay::POPUP_CORNER;
+/// The outer radius of a popover/menu panel under Material 3 Expressive (`RADIUS_LARGE`).
+#[cfg(feature = "md3e")]
+pub(crate) const POPUP_CORNER: f32 = 16.0;
+
+/// The inner radius of a popover/menu panel inside its 1pt border.
+pub(crate) const POPUP_INNER_CORNER: f32 = POPUP_CORNER - 1.0;
 
 /// Size of a `Modal`'s card, and whether it covers a compact window.
 #[derive(Clone, Default)]

@@ -2560,6 +2560,7 @@ pub fn app() -> b::AppDef {{
                 ".in_modal({})",
                 element.keyword("cover") == Some("compact")
             )),
+            "PopoverButton" | "SplitButton" => Some(".in_popover()".into()),
             _ => None,
         }
     }
@@ -3500,7 +3501,7 @@ pub fn app() -> b::AppDef {{
                     self.optional_length(element, "height"),
                     text("more_label"),
                     self.shortcut(element),
-                    column(&element.children)
+                    self.children_along(&element.children, Axis::Column, Along::Column)
                 )
             }
             "PreviewList" => {
@@ -4598,7 +4599,7 @@ pub fn app() -> b::AppDef {{
                         None => "None".into(),
                     },
                     self.shortcut(element),
-                    column(&element.children)
+                    self.children_along(&element.children, Axis::Column, Along::Column)
                 )
             }
             "Modal" => format!(
@@ -6552,5 +6553,35 @@ mod tests {
                 .iter()
                 .any(|(p, _)| p == "native/main_canvas/canvas.gpui/tile.rs")
         );
+    }
+
+    #[test]
+    fn popover_and_split_button_propagate_panel_corners_to_children() {
+        let app = test_app();
+        let generator = Generator::new(&app, "macos");
+
+        let mut single_pop = test_element("PopoverButton");
+        single_pop.id = Some("pop_one".into());
+        single_pop.props.insert("label".into(), text_prop("Open"));
+        single_pop
+            .children
+            .push(super::Node::Element(test_element("Stack")));
+        let single_code = generator.element(&single_pop, "c").unwrap();
+        assert!(single_code.contains(".in_popover()"), "{single_code}");
+        assert!(single_code.contains(".corners(15)"), "{single_code}");
+
+        let mut multi_pop = test_element("PopoverButton");
+        multi_pop.id = Some("pop_two".into());
+        multi_pop.props.insert("label".into(), text_prop("Open"));
+        multi_pop
+            .children
+            .push(super::Node::Element(test_element("Stack")));
+        multi_pop
+            .children
+            .push(super::Node::Element(test_element("Stack")));
+        let multi_code = generator.element(&multi_pop, "c").unwrap();
+        assert!(multi_code.contains(".in_popover()"), "{multi_code}");
+        assert!(multi_code.contains(".corners(3)"), "{multi_code}");
+        assert!(multi_code.contains(".corners(12)"), "{multi_code}");
     }
 }
