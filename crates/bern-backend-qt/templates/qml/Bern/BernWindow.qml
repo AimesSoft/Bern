@@ -11,6 +11,8 @@ Window {
 
     property bool frameless: false
     property bool resizable: true
+    property bool showFramelessBorder: false
+    property color framelessBorderColor: palette.mid
     property int resizeBorderWidth: 4
     property int resizeCornerSize: 6
 
@@ -43,6 +45,19 @@ Window {
         id: toastLayer
         anchors.fill: parent
         z: 300
+    }
+
+    // Subtle 1px hairline border for unified frameless windows in normal state
+    // so window edges remain legible on Wayland compositors without SSD shadows.
+    Rectangle {
+        id: framelessBorder
+        anchors.fill: parent
+        z: 350
+        visible: root.frameless && root.showFramelessBorder && root.visibility === Window.Windowed
+        color: "transparent"
+        border.width: 1
+        border.color: root.framelessBorderColor
+        enabled: false
     }
 
     // Frameless edge and corner system resize handles.

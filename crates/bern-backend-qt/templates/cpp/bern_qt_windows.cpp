@@ -402,14 +402,17 @@ void Builder::Menu(char const* role, QString const& label, std::function<void(Me
     bar->addMenu(probe);
 }
 
-void Mount(Win& win) {
+void Mount(Win& win, bool unifiedChrome) {
     if (!app || !app->menuBar || !app->menuBar->build || !win.host) return;
+    double barH = unifiedChrome ? 32.0 : 28.0;
     auto* strip = new BernBoxItem(BoxMode::Row);
     strip->fillWidth = true;
-    strip->fixedHeight = 28.0;
+    strip->fixedHeight = barH;
     strip->gap = 2.0;
-    strip->padLeft = strip->padRight = 8.0;
-    strip->padTop = strip->padBottom = 2.0;
+    strip->padLeft = 8.0;
+    strip->padRight = unifiedChrome ? 4.0 : 8.0;
+    strip->padTop = 2.0;
+    strip->padBottom = 2.0;
     strip->crossV = Align::Center;
     win.menuBarProxy = strip;
 
@@ -420,21 +423,40 @@ void Mount(Win& win) {
         stripBg->setParentItem(strip);
     }
 
+    auto* menuRow = new BernBoxItem(BoxMode::Row);
+    menuRow->gap = 2.0;
+    menuRow->crossV = Align::Center;
+    Parent::Of(strip).Add(menuRow);
+
+    if (unifiedChrome) {
+        Ctx chromeCtx;
+        chromeCtx.win = &win;
+        chromeCtx.comp = win.Def().id;
+        B::WindowDragArea(Parent::Of(strip), chromeCtx, [barH](Parent const& dp, Ctx const&) {
+            auto* fill = new BernBoxItem(BoxMode::Free);
+            fill->fillWidth = true;
+            fill->fixedHeight = barH - 4.0;
+            dp.Add(fill);
+        });
+        B::WindowButtons(Parent::Of(strip), chromeCtx);
+    }
+
     auto* bar = new QMenuBar();
     win.menuBar = bar;
 
     QPointer<BernBoxItem> weakStrip(strip);
+    QPointer<BernBoxItem> weakMenuRow(menuRow);
     QPointer<QQuickItem> weakBg(stripBg);
     QPointer<QMenuBar> weakBar(bar);
     Win* winPtr = &win;
 
-    auto rebuild = [weakStrip, weakBg, weakBar, winPtr] {
-        if (!weakStrip || !weakBar || !winPtr || winPtr->closed || !app || !app->menuBar) return;
+    auto rebuild = [weakStrip, weakMenuRow, weakBg, weakBar, winPtr] {
+        if (!weakStrip || !weakMenuRow || !weakBar || !winPtr || winPtr->closed || !app || !app->menuBar) return;
         bool dark = B::IsDark(winPtr);
         if (weakBg) weakBg->setProperty("color", B::ColorOf(winPtr, dark, B::Paint("surface.panel")));
         QColor fg = B::ColorOf(winPtr, dark, B::Paint("text.primary"));
         weakBar->clear();
-        Parent::Of(weakStrip.data()).Clear(true);
+        Parent::Of(weakMenuRow.data()).Clear(true);
 
         Ctx ctx;
         ctx.win = winPtr;
@@ -466,8 +488,9 @@ void Mount(Win& win) {
                 }
                 weakMenu->exec(pos);
             });
-            Parent::Of(weakStrip.data()).Add(btn);
+            Parent::Of(weakMenuRow.data()).Add(btn);
         }
+        weakMenuRow->MarkDirty();
         weakStrip->MarkDirty();
     };
 
@@ -475,6 +498,10 @@ void Mount(Win& win) {
         Text::Language();
         B::themeTick.Get();
         rebuild();
+    });
+    Reactive::Run([weakStrip, winPtr] {
+        if (!weakStrip || !winPtr || winPtr->closed) return;
+        weakStrip->setVisible(!winPtr->immersive.Get());
     });
     Parent::Of(win.host).Add(strip);
 }
@@ -846,8 +873,9 @@ Window {
     win->window = qwin;
 
     bool isWayland = QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
+    bool usesUnifiedChrome = !attachedTo && !def->borderless && def->unified && !def->dialog && !def->utility;
     Qt::WindowFlags flags = qwin->flags();
-    if (def->borderless) flags |= Qt::FramelessWindowHint;
+    if (def->borderless || usesUnifiedChrome) flags |= Qt::FramelessWindowHint;
     if (def->dialog) flags |= Qt::Dialog;
     if (def->utility) {
         // On Wayland, `Qt::Tool` and `Qt::WindowDoesNotAcceptFocus` interfere
@@ -873,7 +901,8 @@ Window {
         }
     }
 
-    qwin->setProperty("frameless", def->borderless);
+    qwin->setProperty("frameless", def->borderless || usesUnifiedChrome);
+    qwin->setProperty("showFramelessBorder", usesUnifiedChrome);
     qwin->setProperty("resizable", def->resizable != 3);
     qwin->setIcon(LoadAppIcon());
 
@@ -1155,6 +1184,7 @@ Window {
             w->window->setProperty("bernDark", dark);
             B::SyncApplicationPalette(w.get(), dark);
             w->window->setColor(B::ColorOf(w.get(), dark, B::Paint("surface.canvas")));
+            w->window->setProperty("framelessBorderColor", B::ColorOf(w.get(), dark, B::Paint("control.border")));
 
             if (d.fontFamily) {
                 QString ff = d.fontFamily(rootCtx);
@@ -1206,14 +1236,18 @@ Window {
             }
         });
 
-        // Native menu bar if declared on WindowSet.
-        if (app && app->menuBar && !def->dialog && !def->utility && !attachedTo) {
-            MenuBarArea::Mount(*win);
+        // Native menu bar if declared on WindowSet (primary standard window only).
+        bool hasMenuBar = app && app->menuBar && def->id == app->catalog.primary &&
+            !def->dialog && !def->settings && !def->utility && !def->borderless && !attachedTo;
+        if (hasMenuBar) {
+            MenuBarArea::Mount(*win, usesUnifiedChrome);
         }
 
-        // Standard page header when not borderless.
+        // Standard page header when not borderless. If `chrome: unified` has no
+        // MenuBar, the header hosts the frameless drag region and caption buttons.
         if (!def->borderless && !attachedTo) {
-            QQuickItem* hdr = B::Header(page, [titleKey = def->title] { return Text::Tr(titleKey); }, true, win.get());
+            QQuickItem* hdr = B::Header(page, [titleKey = def->title] { return Text::Tr(titleKey); },
+                true, win.get(), usesUnifiedChrome && !hasMenuBar);
             win->header = hdr;
             if (hdr) Parent::Of(hostCol).Add(hdr);
         }

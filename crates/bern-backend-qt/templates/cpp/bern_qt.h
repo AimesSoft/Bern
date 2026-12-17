@@ -225,7 +225,7 @@ struct Builder {
     void Menu(char const* role, QString const& label, std::function<void(MenuBarArea::Menu&)> build);
 };
 
-void Mount(Win& win);
+void Mount(Win& win, bool unifiedChrome = false);
 }  // namespace MenuBarArea
 
 /// A declared window kind.
@@ -2035,7 +2035,8 @@ void Video(Parent const& p, Ctx const& c, VideoProps props);
 void WebPage(Parent const& p, Ctx const& c, WebPageProps props);
 
 // --- Internal helpers shared across runtime translation units ---
-QQuickItem* Header(std::shared_ptr<Page> page, TextFn fallback, bool showTitle, Win* win);
+QQuickItem* Header(std::shared_ptr<Page> page, TextFn fallback, bool showTitle, Win* win,
+    bool unifiedChrome = false);
 void PopulateMenu(QMenu* menu, Ctx const& ctx, std::vector<std::optional<MenuItemDef>> const& items,
     bool hideDisabled = false);
 void PickFileForField(Ctx const& ctx, std::optional<Field> pick, std::optional<Field> save,

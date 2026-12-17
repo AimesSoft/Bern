@@ -693,6 +693,24 @@ QImage RenderIconImage(std::string_view name, QColor const& color, int sizePx) {
     char const* themeName = bern::IconThemeName(nameUtf8);
     char const* svgPath = bern::IconPath(nameUtf8);
 
+    // Native freedesktop window-caption icons for frameless/unified title bars,
+    // with crisp 20x20 vector fallbacks for minimal icon themes.
+    if ((!themeName || !*themeName) && (!svgPath || !*svgPath)) {
+        if (nameUtf8 == "window.minimize") {
+            themeName = "window-minimize-symbolic";
+            svgPath = "M4 10.75H16V9.25H4V10.75Z";
+        } else if (nameUtf8 == "window.maximize") {
+            themeName = "window-maximize-symbolic";
+            svgPath = "M4.5 4.5H15.5V15.5H4.5V4.5ZM6 6V14H14V6H6Z";
+        } else if (nameUtf8 == "window.restore") {
+            themeName = "window-restore-symbolic";
+            svgPath = "M6.5 4H16V13.5H14.5V5.5H6.5V4ZM4 6.5H13.5V16H4V6.5ZM5.5 8V14.5H12V8H5.5Z";
+        } else if (nameUtf8 == "window.close") {
+            themeName = "window-close-symbolic";
+            svgPath = "M5.03 4.03L10 9L14.97 4.03L15.97 5.03L11 10L15.97 14.97L14.97 15.97L10 11L5.03 15.97L4.03 14.97L9 10L4.03 5.03L5.03 4.03Z";
+        }
+    }
+
     QImage iconImg;
     // Application-bundled .svg icons (no freedesktop mapping) render directly via SVG path.
     if ((!themeName || !*themeName) && svgPath && *svgPath) {

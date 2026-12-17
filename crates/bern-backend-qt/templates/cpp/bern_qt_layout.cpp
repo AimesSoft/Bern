@@ -2269,38 +2269,57 @@ void WindowButtons(Parent const& p, Ctx const& c) {
     row->gap = 2.0;
     row->crossV = Align::Center;
     Win* win = c.win;
+    bool canMaximize = !win || (!win->Def().utility && !win->Def().dialog && win->Def().resizable == 0);
+    bool canMinimize = !win || !win->Def().dialog;
 
-    auto makeCapBtn = [&](char const* iconName, std::function<void()> onClick) {
+    auto makeCapBtn = [&](std::function<char const*()> iconFn, std::function<void()> onClick) {
         static constexpr char const* kCapQml = R"QML(
 import QtQuick
 import QtQuick.Controls
 ToolButton {
     implicitWidth: 32
-    implicitHeight: 28
+    implicitHeight: 26
 }
 )QML";
-        QQuickItem* btn = CreateQmlItem("qrc:/Bern/BernIconButton.qml", kCapQml);
+        QQuickItem* btn = CreateQmlItem("qrc:/Bern/BernButton.qml", kCapQml);
         if (!btn) return;
+        btn->setProperty("bernFixedW", 32.0);
+        btn->setProperty("bernFixedH", 26.0);
+        btn->setProperty("prominence", QStringLiteral("quiet"));
+        btn->setProperty("cornerRadius", 4.0);
+        btn->setProperty("iconPx", 14);
         QPointer<QQuickItem> weak(btn);
-        Reactive::Run([weak, c, iconName] {
+        Reactive::Run([weak, c, iconFn = std::move(iconFn)] {
             if (!weak) return;
+            B::themeTick.Get();
             QColor fg = ColorOf(c.win, IsDark(c.win), Paint("icon.primary"));
-            SetQmlProp(weak, "icon.color", QColor(Qt::transparent));
-            SetQmlProp(weak, "icon.source", QUrl(IconUrl(iconName, fg, 14)));
+            char const* iconName = iconFn ? iconFn() : "window.close";
+            weak->setProperty("iconSource", QUrl(IconUrl(iconName, fg, 14)));
         });
         ConnectQml(btn, SIGNAL(clicked()), btn, [onClick = std::move(onClick)] { onClick(); });
         Parent::Of(row).Add(btn);
     };
 
-    makeCapBtn("minus", [win] {
-        if (win && win->window) win->window->showMinimized();
-    });
-    makeCapBtn("square", [win] {
-        if (!win || !win->window) return;
-        if (win->window->windowState() & Qt::WindowMaximized) win->window->showNormal();
-        else win->window->showMaximized();
-    });
-    makeCapBtn("xmark", [win] {
+    if (canMinimize) {
+        makeCapBtn([] { return "window.minimize"; }, [win] {
+            if (win && win->window) win->window->showMinimized();
+        });
+    }
+    if (canMaximize) {
+        makeCapBtn([win] {
+            bool maxOrFull = win && (win->maximized.Get() || win->fullscreen.Get());
+            return maxOrFull ? "window.restore" : "window.maximize";
+        }, [win] {
+            if (!win || !win->window) return;
+            Qt::WindowStates st = win->window->windowStates();
+            if (st & (Qt::WindowMaximized | Qt::WindowFullScreen)) {
+                win->window->showNormal();
+            } else {
+                win->window->showMaximized();
+            }
+        });
+    }
+    makeCapBtn([] { return "window.close"; }, [win] {
         if (win && win->window) win->window->close();
     });
 
@@ -2343,20 +2362,28 @@ void LeadingToolbar(Parent const& p, Ctx const& c, Build children) {
 }
 
 /// Standard page header preserving horizontal breathing room (16px) and tool group
-/// spacing (4px) per `bern-regression-guard`.
-QQuickItem* Header(std::shared_ptr<Page> page, TextFn fallback, bool showTitle, Win* win) {
+/// spacing (4px) per `bern-regression-guard`. When `unifiedChrome` is true (a
+/// `chrome: unified` window without a separate `MenuBar`), the header also hosts
+/// the window drag region and system caption buttons.
+QQuickItem* Header(std::shared_ptr<Page> page, TextFn fallback, bool showTitle, Win* win, bool unifiedChrome) {
     auto* bar = new BernBoxItem(BoxMode::Row);
     bar->fillWidth = true;
     bar->gap = 8.0;
-    bar->padLeft = 16.0;
-    bar->padRight = 16.0;
-    bar->padTop = 8.0;
-    bar->padBottom = 8.0;
+    bar->padLeft = unifiedChrome ? 12.0 : 16.0;
+    bar->padRight = unifiedChrome ? 6.0 : 16.0;
+    bar->padTop = unifiedChrome ? 2.0 : 8.0;
+    bar->padBottom = unifiedChrome ? 2.0 : 8.0;
+    if (unifiedChrome) bar->fixedHeight = 36.0;
     bar->crossV = Align::Center;
 
-    QQuickItem* backBtn = CreateQmlItem("qrc:/Bern/BernIconButton.qml",
+    QQuickItem* backBtn = CreateQmlItem("qrc:/Bern/BernButton.qml",
         "import QtQuick; import QtQuick.Controls; ToolButton { implicitWidth: 30; implicitHeight: 30; }");
     if (backBtn) {
+        backBtn->setProperty("bernFixedW", 30.0);
+        backBtn->setProperty("bernFixedH", 30.0);
+        backBtn->setProperty("prominence", QStringLiteral("quiet"));
+        backBtn->setProperty("cornerRadius", 4.0);
+        backBtn->setProperty("iconPx", 16);
         backBtn->setVisible(false);
         Parent::Of(bar).Add(backBtn);
         ConnectQml(backBtn, SIGNAL(clicked()), backBtn, [page] {
@@ -2370,29 +2397,45 @@ QQuickItem* Header(std::shared_ptr<Page> page, TextFn fallback, bool showTitle, 
         "import QtQuick; import QtQuick.Controls; Label { font.pixelSize: 16; font.weight: Font.DemiBold; elide: Text.ElideRight; }");
     if (titleLabel) {
         titleLabel->setProperty("bernYields", true);
+        if (unifiedChrome) SetQmlProp(titleLabel, "font.pixelSize", 13);
         Parent::Of(bar).Add(titleLabel);
     }
 
-    Spacer(Parent::Of(bar));
+    if (unifiedChrome && win) {
+        Ctx dragCtx;
+        dragCtx.win = win;
+        WindowDragArea(Parent::Of(bar), dragCtx, [](Parent const& dp, Ctx const&) {
+            auto* fill = new BernBoxItem(BoxMode::Free);
+            fill->fillWidth = true;
+            fill->fixedHeight = 32.0;
+            dp.Add(fill);
+        });
+    } else {
+        Spacer(Parent::Of(bar));
+    }
     if (page->tools) Parent::Of(bar).Add(page->tools);
+    if (unifiedChrome && win) {
+        Ctx btnCtx;
+        btnCtx.win = win;
+        WindowButtons(Parent::Of(bar), btnCtx);
+    }
 
     QPointer<BernBoxItem> weakBar(bar);
     QPointer<QQuickItem> weakBack(backBtn);
     QPointer<QQuickItem> weakTitle(titleLabel);
 
-    Reactive::Run([weakBar, weakBack, weakTitle, page, fallback, showTitle, win] {
+    Reactive::Run([weakBar, weakBack, weakTitle, page, fallback, showTitle, win, unifiedChrome] {
         if (!weakBar) return;
         page->version.Track();
         bool immersive = win && win->immersive.Get();
-        bool hidden = immersive || page->HeaderHidden() || page->HeaderEmpty();
+        bool hidden = unifiedChrome ? immersive : (immersive || page->HeaderHidden() || page->HeaderEmpty());
         weakBar->setVisible(!hidden);
         if (weakBack) {
             bool hasBack = static_cast<bool>(page->Back());
             weakBack->setVisible(hasBack);
             if (hasBack) {
                 QColor fg = ColorOf(win, IsDark(win), Paint("icon.primary"));
-                SetQmlProp(weakBack, "icon.color", QColor(Qt::transparent));
-                SetQmlProp(weakBack, "icon.source", QUrl(IconUrl("chevron.left", fg, 16)));
+                weakBack->setProperty("iconSource", QUrl(IconUrl("chevron.left", fg, 16)));
             }
         }
         if (weakTitle) {
