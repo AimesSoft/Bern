@@ -8199,6 +8199,8 @@ fn winui3_sub4ms_and_low_memory_runtime_optimizations_are_wired() {
     );
     for part in [
         "inline std::vector<xaml::UIElement> CollectUnderBarChildren(",
+        "auto underBarsKey = winrt::box_value(L\"bern.underBars\");",
+        "fe && fe.Resources().HasKey(underBarsKey)",
         "underChildren = CollectUnderBarChildren(grid, *raw);",
         "win->underBarLayers.emplace_back(token,",
         "inline void ApplyMeasuredDecodeBounds(PictureProps& props, controls::Grid const& frame)",
