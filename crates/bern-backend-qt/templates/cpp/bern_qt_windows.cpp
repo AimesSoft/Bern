@@ -1159,26 +1159,35 @@ Window {
             auto const& d = w->Def();
             w->window->setTitle(Text::Tr(d.title));
 
+            bool themeChanged = false;
             if (d.palette) {
                 std::string nextPal = d.palette(rootCtx);
                 if (w->paletteJson != nextPal) {
                     w->paletteJson = std::move(nextPal);
                     UpdatePaletteCache(w.get());
-                    B::themeTick.Set(B::themeTick.Peek() + 1);
+                    themeChanged = true;
                 }
             }
             if (d.accent) {
                 int nextAcc = d.accent(rootCtx);
                 if (w->accentIndex != nextAcc) {
                     w->accentIndex = nextAcc;
-                    B::themeTick.Set(B::themeTick.Peek() + 1);
+                    themeChanged = true;
                 }
             }
+            std::string nextAppearance;
             if (d.windowAppearance) {
-                w->appearanceMode = R::AsText(d.windowAppearance(rootCtx));
+                nextAppearance = R::AsText(d.windowAppearance(rootCtx));
             } else if (d.appearance) {
                 char const* mode = d.appearance(rootCtx);
-                w->appearanceMode = mode ? std::string(mode) : std::string();
+                nextAppearance = mode ? std::string(mode) : std::string();
+            }
+            if (w->appearanceMode != nextAppearance) {
+                w->appearanceMode = std::move(nextAppearance);
+                themeChanged = true;
+            }
+            if (themeChanged) {
+                B::themeTick.Set(B::themeTick.Peek() + 1);
             }
             bool dark = B::IsDark(w.get());
             w->window->setProperty("bernDark", dark);
