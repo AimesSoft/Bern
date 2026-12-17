@@ -9,6 +9,8 @@ homepage.workspace = true
 documentation.workspace = true
 repository.workspace = true
 readme.workspace = true
+categories = ["gui", "development-tools::testing"]
+keywords = ["gui", "ui", "audit", "conformance", "bern"]
 
 [dependencies]
 base64 = "0.22"

@@ -474,7 +474,15 @@ impl<'a> FileAuditCtx<'a> {
                     );
                 }
                 for field in &param.expected_fields {
-                    if analysis.discarded.contains_key(field) || analysis.consumed.contains(field) {
+                    if analysis.discarded.contains_key(field)
+                        || analysis.consumed.contains(field)
+                        || is_semantically_exempt_props_field(
+                            domain_id,
+                            &fn_name,
+                            &param.struct_name,
+                            field,
+                        )
+                    {
                         continue;
                     }
                     let reason = if analysis.rest_ignored {
@@ -1145,7 +1153,8 @@ impl<'ast> Visit<'ast> for PropsIdentVisitor<'_> {
     fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
         if let Some(target_struct) = node.path.segments.last().map(|s| s.ident.to_string()) {
             for field in &node.fields {
-                if is_var_chain(&field.expr, self.var_chain)
+                if (is_var_chain(&field.expr, self.var_chain)
+                    || struct_update_rest_uses_chain(&field.expr, self.var_chain))
                     && let syn::Member::Named(field_id) = &field.member
                 {
                     self.stored_in_structs
@@ -1154,6 +1163,11 @@ impl<'ast> Visit<'ast> for PropsIdentVisitor<'_> {
             }
         }
         syn::visit::visit_expr_struct(self, node);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        scan_macro_tokens_for_chain_fields(mac.tokens.clone(), self.var_chain, self.consumed);
+        syn::visit::visit_macro(self, mac);
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
@@ -1270,6 +1284,88 @@ fn extract_field_on_chain(expr: &syn::Expr, var_chain: &[&str]) -> Option<(Strin
         }
         _ => None,
     }
+}
+
+/// Returns true when an expression is a struct update literal (`FooProps { a, ..props }`)
+/// whose `rest` expression spreads `var_chain`.
+fn struct_update_rest_uses_chain(expr: &syn::Expr, var_chain: &[&str]) -> bool {
+    match expr {
+        syn::Expr::Reference(r) => struct_update_rest_uses_chain(&r.expr, var_chain),
+        syn::Expr::Paren(p) => struct_update_rest_uses_chain(&p.expr, var_chain),
+        syn::Expr::Struct(st) => st
+            .rest
+            .as_deref()
+            .is_some_and(|rest| is_var_chain(rest, var_chain)),
+        _ => false,
+    }
+}
+
+/// Scan macro token streams (such as `format!("{}#open", c.key(props.id))`) for
+/// `<var_chain>.<field>` field accesses that `syn::visit::Visit` does not expand.
+fn scan_macro_tokens_for_chain_fields(
+    stream: TokenStream,
+    var_chain: &[&str],
+    consumed: &mut BTreeSet<String>,
+) {
+    if var_chain.is_empty() {
+        return;
+    }
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    for tt in &tokens {
+        if let TokenTree::Group(group) = tt {
+            scan_macro_tokens_for_chain_fields(group.stream(), var_chain, consumed);
+        }
+    }
+    // Look for exact sequence: var_chain[0] '.' var_chain[1] ... '.' <field_ident>
+    let needed = var_chain.len() * 2 + 1;
+    if tokens.len() < needed {
+        return;
+    }
+    for start in 0..=(tokens.len() - needed) {
+        let mut matched = true;
+        for (idx, seg) in var_chain.iter().enumerate() {
+            let ident_pos = start + idx * 2;
+            let dot_pos = ident_pos + 1;
+            let ok_ident = matches!(&tokens[ident_pos], TokenTree::Ident(id) if id == seg);
+            let ok_dot = matches!(&tokens[dot_pos], TokenTree::Punct(p) if p.as_char() == '.');
+            if !ok_ident || !ok_dot {
+                matched = false;
+                break;
+            }
+        }
+        if matched && let TokenTree::Ident(field_id) = &tokens[start + var_chain.len() * 2] {
+            consumed.insert(field_id.to_string());
+        }
+    }
+}
+
+/// Props fields intentionally unused by a specific trait method because of IR
+/// semantics or cross-method context propagation.
+fn is_semantically_exempt_props_field(
+    domain_id: Option<&str>,
+    fn_name: &str,
+    struct_name: &str,
+    field: &str,
+) -> bool {
+    // Controlled text inputs (`TextInput(current:)`) forbid `submit: clear` and
+    // `clear_key` at IR validation time (`bern-ir/src/spec.rs`).
+    if matches!(domain_id, Some("controls") | None)
+        && fn_name == "text_input_controlled"
+        && struct_name == "InputProps"
+        && matches!(field, "clear_on_submit" | "clear_key")
+    {
+        return true;
+    }
+    // `FormProps.{row_height, padding_x, padding_y}` are propagated to child
+    // sections via `c.in_form(form)` and consumed by `FormKit::section`.
+    if matches!(domain_id, Some("form") | None)
+        && fn_name == "form"
+        && struct_name == "FormProps"
+        && matches!(field, "row_height" | "padding_x" | "padding_y")
+    {
+        return true;
+    }
+    false
 }
 
 fn is_var_chain(expr: &syn::Expr, var_chain: &[&str]) -> bool {

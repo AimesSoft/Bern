@@ -848,6 +848,8 @@ pub const COMPONENT_NAMES: &[&str] = &[
     "PreviewList",
     "Accordion",
     "Slot",
+    "Pages",
+    "PageContent",
     "Canvas",
     "Shape",
     "Series",

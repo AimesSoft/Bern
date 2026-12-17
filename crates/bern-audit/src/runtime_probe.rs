@@ -256,7 +256,9 @@ fn walk_layout_json(
                 }
             }
 
-            for list_key in ["children", "nodes", "controls", "elements", "windows"] {
+            for list_key in [
+                "children", "nodes", "controls", "elements", "windows", "viewport", "content",
+            ] {
                 if let Some(sub) = map.get(list_key) {
                     walk_layout_json(sub, &format!("{id}.{list_key}"), visited, findings);
                 }
@@ -536,7 +538,10 @@ pub fn generate_probe_project(
             .replace('\\', "/")
     );
 
-    let kit_section = if kit.is_builtin_default() {
+    let kit_section = if kit.is_builtin_default()
+        || kit.is_builtin_md3e()
+        || matches!(kit.name.as_str(), "default" | "md3e")
+    {
         String::new()
     } else {
         let mut lines = Vec::new();
@@ -593,14 +598,27 @@ pub fn generate_probe_project(
 
     let bern_toml = format!(
         r#"[app]
-id = "audit-probe"
-name = "Audit Probe"
+id = "audit_probe"
+name = {{ en = "Audit Probe" }}
 bundle_id = "{bundle_id}"
 version = "0.1.0"
 
 [languages]
 default = "en"
 supported = ["en"]
+
+[protocol]
+package = "probe-protocol"
+source = "probe-protocol/src/lib.rs"
+
+[engine]
+package = "probe-core"
+type = "probe_core::ProbeEngine"
+
+[ui]
+package = "probe-ui"
+sources = ["probe-ui/src/lib.rs"]
+root = "app"
 
 [targets.desktop]
 platform = "{os}"
@@ -617,6 +635,10 @@ ui = "gpui"
     std::fs::create_dir_all(dir.join("probe-ui/src"))?;
 
     std::fs::write(dir.join("Bern.toml"), bern_toml)?;
+    let toolchain_src = bern_root.join("rust-toolchain.toml");
+    if toolchain_src.is_file() {
+        let _ = std::fs::copy(&toolchain_src, dir.join("rust-toolchain.toml"));
+    }
     std::fs::write(
         dir.join("Cargo.toml"),
         format!(
@@ -643,25 +665,18 @@ bern.workspace = true
     )?;
     std::fs::write(
         dir.join("probe-protocol/src/lib.rs"),
-        r#"#[bern::protocol(namespace = "probe")]
+        r#"#[bern::protocol(namespace = "probe", version = 1)]
 pub mod probe {
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bern::Enum)]
-    pub enum Mode {
-        #[default]
-        #[label(en = "Standard")]
-        Standard,
-        #[label(en = "Compact")]
-        Compact,
-    }
+    use bern::prelude::*;
 
-    #[derive(Clone, Debug, Default, PartialEq, bern::State)]
+    #[state]
     pub struct State {
         pub clicks: i64,
     }
 
-    #[bern::commands]
+    #[commands]
     pub trait Commands {
-        fn click(&mut self);
+        fn click(&mut self) -> Result<(), CommandError>;
     }
 }
 "#,
@@ -681,23 +696,31 @@ probe-protocol = { path = "../probe-protocol" }
     )?;
     std::fs::write(
         dir.join("probe-core/src/lib.rs"),
-        r#"use probe_protocol::probe::{Commands, State};
+        r#"use bern::CommandError;
+use probe_protocol::probe::{self, State};
 
-#[derive(Default)]
 pub struct ProbeEngine {
     state: State,
 }
 
-impl bern::Engine for ProbeEngine {
-    type State = State;
-    fn state(&self) -> &State {
-        &self.state
+impl Default for ProbeEngine {
+    fn default() -> Self {
+        Self {
+            state: State { clicks: 0 },
+        }
     }
 }
 
-impl Commands for ProbeEngine {
-    fn click(&mut self) {
+impl probe::Commands for ProbeEngine {
+    fn click(&mut self) -> Result<(), CommandError> {
         self.state.clicks += 1;
+        Ok(())
+    }
+}
+
+impl probe::Engine for ProbeEngine {
+    fn state(&self) -> &State {
+        &self.state
     }
 }
 "#,
@@ -718,29 +741,38 @@ probe-protocol = { path = "../probe-protocol" }
     std::fs::write(
         dir.join("probe-ui/src/lib.rs"),
         r#"use bern::prelude::*;
-use probe_protocol::probe::{Client, Mode};
+use probe_protocol::probe;
+
+#[bern::value]
+pub enum Mode {
+    #[label(tr! { "en" => "Standard" })]
+    Standard,
+    #[label(tr! { "en" => "Compact" })]
+    Compact,
+}
 
 #[bern::session]
 pub struct ProbeDraft {
     pub enabled: bool,
     pub note: String,
+    #[initial(50.0)]
     pub level: f64,
     pub mode: Mode,
 }
 
-#[bern::ui]
-pub fn app(app: Client, draft: ProbeDraft) -> View {
-    WindowSet(handle: ProbeWindows, primary: main) {
-        Window(id: main, title: tr!(en: "Audit Probe"), width: 800, height: 600) {
-            Column(padding: 16, gap: 12) {
-                Text(content: tr!(en: "GPUI Kit Runtime Probe"), style: title)
-                Button(id: probe_button, label: tr!(en: "Increment"), prominence: primary) {
-                    app.click()
+#[component]
+pub fn app(app: probe::Client, windows: ProbeWindows, #[session] draft: ProbeDraft) -> impl View {
+    ui! {
+        WindowSet(handle: ProbeWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Audit Probe" }, initial: open, width: 800, height: 600) {
+                Column(padding: 16, gap: 12) {
+                    Text(content: tr! { "en" => "GPUI Kit Runtime Probe" }, style: title)
+                    Button(id: probe_button, label: tr! { "en" => "Increment" }, prominence: prominent) => app.click()
+                    Switch(id: probe_switch, label: tr! { "en" => "Toggle" }, value: draft.enabled)
+                    TextInput(id: probe_input, label: tr! { "en" => "Note" }, value: draft.note)
+                    Slider(id: probe_slider, label: tr! { "en" => "Level" }, value: draft.level, min: 0, max: 100)
+                    Picker(id: probe_picker, label: tr! { "en" => "Mode" }, value: draft.mode)
                 }
-                Switch(id: probe_switch, label: tr!(en: "Toggle"), value: draft.enabled)
-                TextInput(id: probe_input, label: tr!(en: "Note"), value: draft.note)
-                Slider(id: probe_slider, label: tr!(en: "Level"), value: draft.level, min: 0, max: 100)
-                Picker(id: probe_picker, label: tr!(en: "Mode"), value: draft.mode)
             }
         }
     }
@@ -764,8 +796,15 @@ pub fn run_gpui_runtime_probe(config: &RuntimeProbeConfig) -> RuntimeProbeResult
             bern_cli_binary,
             cargo_target_dir,
         } => {
-            let stage = make_temp_dir("bern-audit-probe-proj");
-            cleanup_root = Some(stage.clone());
+            let stage = if let Some(target_dir) = cargo_target_dir {
+                let dir = target_dir.join("bern-audit-probe").join(kit.cache_slug());
+                let _ = std::fs::create_dir_all(&dir);
+                dir
+            } else {
+                let dir = make_temp_dir("bern-audit-probe-proj");
+                cleanup_root = Some(dir.clone());
+                dir
+            };
             let bundle_id = match generate_probe_project(&stage, bern_root, kit) {
                 Ok(id) => id,
                 Err(err) => {
@@ -776,7 +815,9 @@ pub fn run_gpui_runtime_probe(config: &RuntimeProbeConfig) -> RuntimeProbeResult
                         "probe_project",
                         format!("failed to generate GPUI probe project: {err}"),
                     ));
-                    let _ = std::fs::remove_dir_all(&stage);
+                    if let Some(root) = cleanup_root {
+                        let _ = std::fs::remove_dir_all(root);
+                    }
                     return RuntimeProbeResult {
                         light_window_count: 0,
                         dark_window_count: 0,
@@ -801,7 +842,13 @@ pub fn run_gpui_runtime_probe(config: &RuntimeProbeConfig) -> RuntimeProbeResult
             }
             match build.output() {
                 Ok(output) if output.status.success() => {
-                    let candidate = find_built_executable(&stage.join("target/bern/desktop"));
+                    let candidate = find_built_executable(&stage.join("target/bern/desktop"))
+                        .or_else(|| {
+                            cargo_target_dir
+                                .as_deref()
+                                .and_then(|td| find_named_executable(&td.join("debug")))
+                        })
+                        .or_else(|| find_built_executable(&stage.join("target")));
                     match candidate {
                         Some(exe) => (exe, bundle_id),
                         None => {
@@ -812,7 +859,9 @@ pub fn run_gpui_runtime_probe(config: &RuntimeProbeConfig) -> RuntimeProbeResult
                                 "probe_build",
                                 "probe build succeeded but no executable was found under `target/bern/desktop`",
                             ));
-                            let _ = std::fs::remove_dir_all(&stage);
+                            if let Some(root) = cleanup_root {
+                                let _ = std::fs::remove_dir_all(root);
+                            }
                             return RuntimeProbeResult {
                                 light_window_count: 0,
                                 dark_window_count: 0,
@@ -826,7 +875,9 @@ pub fn run_gpui_runtime_probe(config: &RuntimeProbeConfig) -> RuntimeProbeResult
                 }
                 Ok(output) => {
                     let stderr = String::from_utf8_lossy(&output.stderr);
-                    let snippet: String = stderr.lines().take(12).collect::<Vec<_>>().join("\n");
+                    let all_lines: Vec<&str> = stderr.lines().collect();
+                    let start = all_lines.len().saturating_sub(30);
+                    let snippet = all_lines[start..].join("\n");
                     findings.push(AuditFinding::new(
                         "RT002",
                         AuditSeverity::Defect,
@@ -834,7 +885,9 @@ pub fn run_gpui_runtime_probe(config: &RuntimeProbeConfig) -> RuntimeProbeResult
                         "probe_build",
                         format!("failed to build GPUI probe project:\n{snippet}"),
                     ));
-                    let _ = std::fs::remove_dir_all(&stage);
+                    if let Some(root) = cleanup_root {
+                        let _ = std::fs::remove_dir_all(root);
+                    }
                     return RuntimeProbeResult {
                         light_window_count: 0,
                         dark_window_count: 0,
@@ -855,7 +908,9 @@ pub fn run_gpui_runtime_probe(config: &RuntimeProbeConfig) -> RuntimeProbeResult
                             cli_bin.display()
                         ),
                     ));
-                    let _ = std::fs::remove_dir_all(&stage);
+                    if let Some(root) = cleanup_root {
+                        let _ = std::fs::remove_dir_all(root);
+                    }
                     return RuntimeProbeResult {
                         light_window_count: 0,
                         dark_window_count: 0,
@@ -924,7 +979,7 @@ fn run_single_appearance_probe(
     run_interactions: bool,
 ) -> SingleRunOutcome {
     let mut findings = Vec::new();
-    let ipc_dir = make_temp_dir(&format!("bern-audit-ipc-{appearance}"));
+    let ipc_dir = make_short_ipc_dir(appearance);
     let dump_path = ipc_dir.join("layout-dump.json");
 
     let child = match Command::new(exe_path)
@@ -974,7 +1029,7 @@ fn run_single_appearance_probe(
                 AuditSeverity::Defect,
                 AuditCategory::Runtime,
                 format!("ipc:{appearance}"),
-                err,
+                format!("{} (exe={})", err, exe_path.display()),
             ));
             return SingleRunOutcome {
                 window_count: 0,
@@ -1271,31 +1326,77 @@ fn send_session_command(
     }
 }
 
+fn make_short_ipc_dir(tag: &str) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let short_tag: String = tag.chars().take(1).collect();
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        // macOS limits Unix domain socket paths (`sun_path`) to 104 bytes; keep
+        // the IPC base directory short under `/tmp` rather than long `$TMPDIR`.
+        let dir =
+            PathBuf::from("/tmp").join(format!("ba-{short_tag}-{}-{seq}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+    #[cfg(not(unix))]
+    {
+        make_temp_dir(&format!("ba-{tag}"))
+    }
+}
+
+fn find_named_executable(dir: &Path) -> Option<PathBuf> {
+    for name in [
+        "audit-probe",
+        "audit-probe.exe",
+        "audit_probe-ui",
+        "audit_probe-ui.exe",
+        "audit-probe-ui",
+        "audit-probe-ui.exe",
+    ] {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn find_built_executable(dir: &Path) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        if path.is_file() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(meta) = path.metadata()
-                    && (meta.permissions().mode() & 0o111) != 0
-                {
-                    return Some(path);
+    // Prefer macOS `.app/Contents/MacOS/<bin>` bundles over CLI helpers in `bin/`.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut dirs: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        for path in &dirs {
+            if path.extension().and_then(|e| e.to_str()) == Some("app") {
+                let macos_dir = path.join("Contents/MacOS");
+                if let Some(found) = find_named_executable(&macos_dir) {
+                    return Some(found);
                 }
             }
-            #[cfg(windows)]
-            {
-                if path.extension().is_some_and(|e| e == "exe") {
-                    return Some(path);
-                }
-            }
-        } else if path.is_dir()
-            && let Some(found) = find_built_executable(&path)
-        {
+        }
+        if let Some(found) = find_named_executable(dir) {
             return Some(found);
         }
+        for path in dirs {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if matches!(
+                name,
+                "build" | "deps" | "incremental" | ".fingerprint" | "bin" | "Helpers" | "tools"
+            ) {
+                continue;
+            }
+            if let Some(found) = find_built_executable(&path) {
+                return Some(found);
+            }
+        }
+    } else if let Some(found) = find_named_executable(dir) {
+        return Some(found);
     }
     None
 }

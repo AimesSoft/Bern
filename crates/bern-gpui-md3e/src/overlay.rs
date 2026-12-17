@@ -217,46 +217,103 @@ pub(crate) fn popover_button(
 
     let grow = c.grow();
     let compact_h = props.height.filter(|&h| h <= 30.0);
+    // Keep MD3E's native Material 3 Expressive round shape for `Shape::Default`
+    // (matching `controls::button`, `controls::icon_button`, and `menus`) so
+    // non-target callers without an explicit `shape:` keep their existing look.
+    let btn_shape = match props.shape {
+        bern_gpui::host_kit::look::Shape::Default
+        | bern_gpui::host_kit::look::Shape::Capsule
+        | bern_gpui::host_kit::look::Shape::Chip => ButtonShape::Round,
+    };
     let btn_size = match props.height {
         Some(h) if h <= 34.0 => ButtonSize::ExtraSmall,
         Some(h) if h >= 52.0 => ButtonSize::Medium,
-        _ => ButtonSize::Small,
+        Some(_) => ButtonSize::Small,
+        None if matches!(props.shape, bern_gpui::host_kit::look::Shape::Chip) => {
+            ButtonSize::ExtraSmall
+        }
+        None => ButtonSize::Small,
     };
 
     let trigger: El = match icon {
         Some(icon_name) => {
-            let mut btn = IconButton::new(
-                c.element_id(id),
-                md3_icons::icon_or_fallback(icon_name, Some(open)),
-                label,
-            )
-            .variant(if props.plain {
-                IconButtonVariant::Standard
+            let inner_btn: El = if let Some(icon_px) = props.size {
+                let icon_fg = if !enabled {
+                    mat_color(ColorRole::ON_SURFACE).opacity(0.38)
+                } else if props.plain {
+                    mat_color(if open {
+                        ColorRole::PRIMARY
+                    } else {
+                        ColorRole::ON_SURFACE_VARIANT
+                    })
+                } else if open {
+                    // `ButtonVariant::Tonal` with `selected(true)` paints a
+                    // `ColorRole::SECONDARY` container; pair with `ON_SECONDARY`.
+                    mat_color(ColorRole::ON_SECONDARY)
+                } else {
+                    mat_color(ColorRole::ON_SECONDARY_CONTAINER)
+                };
+                let mut btn = MaterialButton::new(c.element_id(id))
+                    .variant(if props.plain {
+                        ButtonVariant::Text
+                    } else {
+                        ButtonVariant::Tonal
+                    })
+                    .button_size(btn_size)
+                    .shape(btn_shape)
+                    .toggle(true)
+                    .selected(open)
+                    .disabled(!enabled)
+                    .accessibility_label(label)
+                    .min_w(px(0.0))
+                    .px(px(6.0))
+                    .when_some(compact_h, |el, h| {
+                        el.size(px(h)).px(px(0.0)).overflow_hidden()
+                    })
+                    .child(md3_icons::render_icon(icon_name, icon_px, icon_fg));
+                if enabled {
+                    let pressed = Rc::clone(&toggle);
+                    btn = btn.on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        pressed(cx);
+                    });
+                }
+                btn.into_any_element()
             } else {
-                IconButtonVariant::Tonal
-            })
-            .button_size(btn_size)
-            .shape(ButtonShape::Round)
-            .toggle(true)
-            .selected(open)
-            .disabled(!enabled)
-            .when_some(compact_h, |el, h| {
-                el.size(px(h)).min_w(px(0.0)).overflow_hidden()
-            });
-            if enabled {
-                let pressed = Rc::clone(&toggle);
-                btn = btn.on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    pressed(cx);
+                let mut btn = IconButton::new(
+                    c.element_id(id),
+                    md3_icons::icon_or_fallback(icon_name, Some(open)),
+                    label,
+                )
+                .variant(if props.plain {
+                    IconButtonVariant::Standard
+                } else {
+                    IconButtonVariant::Tonal
+                })
+                .button_size(btn_size)
+                .shape(btn_shape)
+                .toggle(true)
+                .selected(open)
+                .disabled(!enabled)
+                .when_some(compact_h, |el, h| {
+                    el.size(px(h)).min_w(px(0.0)).overflow_hidden()
                 });
-            }
+                if enabled {
+                    let pressed = Rc::clone(&toggle);
+                    btn = btn.on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        pressed(cx);
+                    });
+                }
+                btn.into_any_element()
+            };
             div()
                 .min_w(px(0.0))
                 .when(!grow.width && !grow.flex, |el| el.flex_none())
                 .when(enabled, |el| {
                     el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 })
-                .child(btn)
+                .child(inner_btn)
                 .into_any_element()
         }
         None => {
@@ -267,7 +324,7 @@ pub(crate) fn popover_button(
                     ButtonVariant::Tonal
                 })
                 .button_size(btn_size)
-                .shape(ButtonShape::Round)
+                .shape(btn_shape)
                 .toggle(true)
                 .selected(open)
                 .disabled(!enabled)
@@ -633,7 +690,11 @@ pub(crate) fn split_button(
     let btn_size = match props.height {
         Some(h) if h <= 34.0 => ButtonSize::ExtraSmall,
         Some(h) if h >= 52.0 => ButtonSize::Medium,
-        _ => ButtonSize::Small,
+        Some(_) => ButtonSize::Small,
+        None if matches!(props.shape, bern_gpui::host_kit::look::Shape::Chip) => {
+            ButtonSize::ExtraSmall
+        }
+        None => ButtonSize::Small,
     };
     let mut split = SplitButton::new(c.element_id(id), label, props.more_label)
         .variant(if on {

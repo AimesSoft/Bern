@@ -343,7 +343,7 @@ fn collect_source_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with('.') || name == "target" || name == "node_modules" {
+        if name.starts_with('.') || name == "target" || name == "node_modules" || name == "vendor" {
             continue;
         }
         if path.is_dir() {

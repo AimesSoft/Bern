@@ -456,6 +456,45 @@ pub(crate) fn bern_role_color(scheme: &Scheme, role: &str) -> Option<Rgba> {
     Some(color)
 }
 
+/// Colors for the dark floating media control overlay mounted over video
+/// frames. Always derives the played-track accent from the dark MD3E scheme
+/// (Tone 80) so light-mode windows retain high contrast on the dark pill bar.
+pub(crate) struct MediaOverlayPalette {
+    pub(crate) primary: Rgba,
+    pub(crate) fg: Rgba,
+    pub(crate) muted_fg: Rgba,
+    pub(crate) bar_bg: Rgba,
+    pub(crate) track_inactive: Rgba,
+    pub(crate) hover_bg: Rgba,
+}
+
+pub(crate) fn media_overlay_palette(seed: Option<SeedRgb>) -> MediaOverlayPalette {
+    let dark_scheme = scheme_for(true, seed);
+    MediaOverlayPalette {
+        primary: mat_theme::rgba(dark_scheme.get(ColorRole::PRIMARY)),
+        fg: gpui::rgba(0xffffffff),
+        muted_fg: gpui::rgba(0xffffffc4),
+        bar_bg: gpui::rgba(0x141418d9),
+        track_inactive: gpui::rgba(0xffffff3d),
+        hover_bg: gpui::rgba(0xffffff24),
+    }
+}
+
+/// Return the derived MD3E [`Scheme`] with one semantic [`ColorRole`]
+/// overridden by a Bern `Rgba` value (used by scoped per-control style
+/// overrides such as `Switch(look:)`).
+pub(crate) fn scheme_with_role_rgba(
+    dark: bool,
+    seed: Option<SeedRgb>,
+    role: ColorRole,
+    color: Rgba,
+) -> Scheme {
+    let r = (color.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (color.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (color.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    scheme_for(dark, seed).with_role(role, srgb_to_kit((r, g, b)))
+}
+
 /// Synchronize `gpui-kit-material`'s TLS paint scheme and schedule a safe,
 /// non-reentrant `window.on_next_frame` callback to advance the global
 /// `gpui-component` theme projection smoothly.
