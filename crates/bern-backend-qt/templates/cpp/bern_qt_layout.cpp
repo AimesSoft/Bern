@@ -1013,6 +1013,7 @@ import QtQuick.Controls
 Flickable {
     id: root
     clip: true
+    interactive: false
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar { policy: root.bernHideBars ? ScrollBar.AlwaysOff : (root.bernVertical ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff) }
     ScrollBar.horizontal: ScrollBar { policy: root.bernHideBars ? ScrollBar.AlwaysOff : (root.bernHorizontal ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff) }
@@ -1020,6 +1021,22 @@ Flickable {
     property bool bernHorizontal: false
     property bool bernHideBars: false
     property bool bernCrossWheel: false
+    WheelHandler {
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: function(event) {
+            var dx = (event.pixelDelta.x !== 0 || event.pixelDelta.y !== 0) ? -event.pixelDelta.x : -(event.angleDelta.x / 120.0) * 48.0
+            var dy = (event.pixelDelta.x !== 0 || event.pixelDelta.y !== 0) ? -event.pixelDelta.y : -(event.angleDelta.y / 120.0) * 48.0
+            var maxX = Math.max(0, root.contentWidth - root.width)
+            var maxY = Math.max(0, root.contentHeight - root.height)
+            var nextX = maxX > 0 ? Math.max(0, Math.min(maxX, root.contentX + dx)) : root.contentX
+            var nextY = maxY > 0 ? Math.max(0, Math.min(maxY, root.contentY + dy)) : root.contentY
+            var movedX = Math.abs(nextX - root.contentX) > 0.01
+            var movedY = Math.abs(nextY - root.contentY) > 0.01
+            if (movedX) root.contentX = nextX
+            if (movedY) root.contentY = nextY
+            event.accepted = movedX || movedY
+        }
+    }
 }
 )QML";
 
@@ -1027,9 +1044,9 @@ Flickable {
     if (!sv) return;
     sv->setProperty("bernFillW", true);
     sv->setProperty("bernFillH", true);
-    // ScrollBar.AlwaysOff = 0, ScrollBar.AsNeeded = 1
-    int offPolicy = 0;
-    int asNeeded = 1;
+    // `ScrollBar.AsNeeded` == `Qt::ScrollBarAsNeeded` (0), `ScrollBar.AlwaysOff` == `Qt::ScrollBarAlwaysOff` (1).
+    int offPolicy = static_cast<int>(Qt::ScrollBarAlwaysOff);
+    int asNeeded = static_cast<int>(Qt::ScrollBarAsNeeded);
     sv->setProperty("verticalBarPolicy", props.hideIndicators ? offPolicy : ((!horizontal || both) ? asNeeded : offPolicy));
     sv->setProperty("horizontalBarPolicy", props.hideIndicators ? offPolicy : ((horizontal || both) ? asNeeded : offPolicy));
     if (props.dragScroll) {
