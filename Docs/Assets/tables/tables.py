@@ -172,6 +172,7 @@ PLATFORMS = {
     "apple": dict(icon="apple"),
     "windows": dict(color=("#0078D4", "#3A96DD")),
     "linux": dict(icon="linux"),
+    "qt": dict(icon="qt", color=("#2DA866", "#41CD52")),
     "android": dict(icon="android", color=("#2DA866", "#3DDC84")),
     "gpui": dict(glyph="bolt", color=("#084CCF", "#4A8BEF")),
     "wasm": dict(icon="webassembly", color=("#654FF0", "#8F7FF7")),
