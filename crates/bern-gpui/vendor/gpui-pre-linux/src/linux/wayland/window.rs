@@ -2214,6 +2214,7 @@ impl PlatformWindow for WaylandWindow {
 
     fn request_decorations(&self, decorations: WindowDecorations) {
         let mut state = self.borrow_mut();
+        let surface = state.surface.clone();
         match state.surface_state.decoration().as_ref() {
             Some(decoration) => {
                 decoration.set_mode(decorations.to_xdg());
@@ -2230,6 +2231,7 @@ impl PlatformWindow for WaylandWindow {
                 update_window(state);
             }
         }
+        surface.commit();
         self.0.request_redraw();
     }
 

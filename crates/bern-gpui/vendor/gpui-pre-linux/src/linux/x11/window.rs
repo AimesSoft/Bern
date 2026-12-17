@@ -1880,15 +1880,10 @@ impl PlatformWindow for X11Window {
     fn window_decorations(&self) -> gpui::Decorations {
         let state = self.0.state.borrow();
 
-        // Client window decorations require compositor support
-        if !state.client_side_decorations_supported {
-            return Decorations::Server;
-        }
-
         match state.decorations {
             WindowDecorations::Server => Decorations::Server,
             WindowDecorations::Client => {
-                let tiling = if state.fullscreen {
+                let tiling = if !state.client_side_decorations_supported || state.fullscreen {
                     Tiling::tiled()
                 } else if let Some(edge_constraints) = &state.edge_constraints {
                     edge_constraints.to_tiling()
@@ -1908,6 +1903,9 @@ impl PlatformWindow for X11Window {
 
     fn set_client_inset(&self, inset: Pixels) {
         let mut state = self.0.state.borrow_mut();
+        if !state.client_side_decorations_supported {
+            return;
+        }
 
         let dp = (f32::from(inset) * state.scale_factor) as u32;
 
@@ -1953,17 +1951,8 @@ impl PlatformWindow for X11Window {
         }
     }
 
-    fn request_decorations(&self, mut decorations: gpui::WindowDecorations) {
+    fn request_decorations(&self, decorations: gpui::WindowDecorations) {
         let mut state = self.0.state.borrow_mut();
-
-        if matches!(decorations, gpui::WindowDecorations::Client)
-            && !state.client_side_decorations_supported
-        {
-            log::info!(
-                "x11: no compositor present, falling back to server-side window decorations"
-            );
-            decorations = gpui::WindowDecorations::Server;
-        }
 
         // https://github.com/rust-windowing/winit/blob/master/src/platform_impl/linux/x11/util/hint.rs#L53-L87
         let hints_data: [u32; 5] = match decorations {

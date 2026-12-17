@@ -255,7 +255,11 @@ pub fn sidebar(
     #[cfg(feature = "md3e")]
     return crate::md3e::navigation::sidebar(c, width, header, items, footer, style);
 
-    let top = c.win().title_bar.get();
+    let top = if c.win().inline_menu.get() {
+        0.0
+    } else {
+        c.win().title_bar.get()
+    };
     let under_bar = top > 0.0 && !c.in_modal_content();
     let ir = ir_sidebar(SidebarSpec {
         width,

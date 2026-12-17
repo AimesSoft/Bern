@@ -77,7 +77,11 @@ pub(crate) fn platform_bar_md3e(
     };
 
     let free = div().flex_1().h_full();
-    let bar = bar.child(if frame.toolbar { free } else { drag(free) });
+    let bar = bar.child(if frame.toolbar || frame.inline_menu {
+        free
+    } else {
+        drag(free)
+    });
     if hidden {
         return bar.into_any_element();
     }
@@ -192,7 +196,11 @@ pub(crate) fn platform_bar_md3e(
             )
     };
 
-    let bar = if frame.toolbar { bar } else { drag(bar) };
+    let bar = if frame.toolbar || frame.inline_menu {
+        bar
+    } else {
+        drag(bar)
+    };
     bar.child(side(&layout.left))
         .child(
             div()
