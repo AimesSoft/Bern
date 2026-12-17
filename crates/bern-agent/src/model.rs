@@ -213,8 +213,19 @@ pub(crate) async fn peer_json(
     .await
 }
 const MAX_REPLY: usize = 1024 * 1024;
+/// Raw SSE streams wrap every token in ~200–300 bytes of JSON framing, so their
+/// wire byte budget must be separated from the decoded message payload budget.
+const MAX_STREAM_CONTENT: usize = 4 * 1024 * 1024;
+const MAX_STREAM_WIRE: usize = 64 * 1024 * 1024;
 fn response_limit() -> Error {
     Error::new("response_limit", "Provider response exceeds 1 MiB")
+}
+fn stream_limit() -> Error {
+    Error::new("response_limit", "Provider stream exceeds size limit")
+}
+fn is_event_stream(content_type: &str) -> bool {
+    let mime = content_type.split(';').next().unwrap_or("").trim();
+    mime.eq_ignore_ascii_case("text/event-stream")
 }
 fn protocol() -> Error {
     Error::new("invalid_response", "Invalid or incomplete chat completion")
@@ -283,7 +294,7 @@ struct Decoder {
 impl Decoder {
     fn new(content_type: &str, sink: Option<ModelDeltaSink>) -> Self {
         Self {
-            stream: sink.is_some() && content_type.starts_with("text/event-stream"),
+            stream: sink.is_some() && is_event_stream(content_type),
             bytes: Vec::new(),
             event: String::new(),
             size: 0,
@@ -299,19 +310,38 @@ impl Decoder {
             sink,
         }
     }
+    fn decoded_bytes(&self) -> usize {
+        let mut total = self.content.len();
+        if let Some(reasoning) = &self.reasoning_content {
+            total = total.saturating_add(reasoning.len());
+        }
+        for call in self.calls.values() {
+            total = total
+                .saturating_add(call.id.len())
+                .saturating_add(call.name.len())
+                .saturating_add(call.args.len());
+        }
+        total
+    }
     fn feed(&mut self, chunk: &[u8]) -> Result<()> {
         self.size = self.size.saturating_add(chunk.len());
-        if self.size > MAX_REPLY {
-            return Err(response_limit());
-        }
         if !self.stream {
+            if self.size > MAX_REPLY {
+                return Err(response_limit());
+            }
             self.bytes.extend_from_slice(chunk);
             return Ok(());
+        }
+        if self.size > MAX_STREAM_WIRE {
+            return Err(stream_limit());
         }
         for &b in chunk {
             if b == b'\n' {
                 self.line()?
             } else {
+                if self.bytes.len() >= MAX_REPLY {
+                    return Err(stream_limit());
+                }
                 self.bytes.push(b)
             }
         }
@@ -326,7 +356,17 @@ impl Decoder {
             return self.event();
         }
         if let Some(data) = line.strip_prefix("data:") {
-            self.event.push_str(data.strip_prefix(' ').unwrap_or(data));
+            let part = data.strip_prefix(' ').unwrap_or(data);
+            if self
+                .event
+                .len()
+                .saturating_add(part.len())
+                .saturating_add(1)
+                > MAX_REPLY
+            {
+                return Err(stream_limit());
+            }
+            self.event.push_str(part);
             self.event.push('\n')
         }
         Ok(())
@@ -370,11 +410,15 @@ impl Decoder {
             return Ok(());
         }
         let v: Value = serde_json::from_str(data).map_err(|_| protocol())?;
-        if v.get("error").is_some() {
-            return Err(Error::new(
-                "provider_error",
-                "Provider interrupted the stream",
-            ));
+        if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+            let detail = err["message"]
+                .as_str()
+                .or_else(|| err.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| &s[..s.floor_char_boundary(256)])
+                .unwrap_or("Provider interrupted the stream");
+            return Err(Error::new("provider_error", detail));
         }
         let Some(c) = v["choices"].get(0) else {
             return Ok(());
@@ -446,8 +490,11 @@ impl Decoder {
                 }
             }
         }
-        if let Some(reason) = c["finish_reason"].as_str() {
-            if !matches!(reason, "stop" | "tool_calls") {
+        if self.decoded_bytes() > MAX_STREAM_CONTENT {
+            return Err(stream_limit());
+        }
+        if let Some(reason) = c["finish_reason"].as_str().filter(|s| !s.is_empty()) {
+            if !matches!(reason, "stop" | "tool_calls" | "function_call") {
                 return Err(Error::new("incomplete_completion", reason));
             }
             self.finished = true
@@ -463,7 +510,7 @@ impl Decoder {
             let choice = &v["choices"][0];
             if !matches!(
                 choice["finish_reason"].as_str(),
-                Some("stop" | "tool_calls")
+                Some("stop" | "tool_calls" | "function_call")
             ) {
                 return Err(protocol());
             }
@@ -559,7 +606,11 @@ async fn transport(
         follow_redirects: false,
         use_cookies: false,
         caching_behavior: CachingBehavior::Disabled,
-        max_response_buffer_size: Some(MAX_REPLY as u64),
+        max_response_buffer_size: Some(if sink.is_some() {
+            MAX_STREAM_WIRE
+        } else {
+            MAX_REPLY
+        } as u64),
         ..Default::default()
     };
     let client = AsyncBackend::create_async_client(&backend, options)
@@ -832,5 +883,42 @@ mod tests {
         let mut d = Decoder::new("text/event-stream", Some(Arc::new(|_| {})));
         d.feed(format!("data: {a}\n\n").as_bytes()).unwrap();
         assert!(d.finish().is_err());
+    }
+
+    #[test]
+    fn sse_stream_exceeding_one_mib_wire_bytes_decodes_cleanly() {
+        let mut d = Decoder::new("text/event-stream; charset=utf-8", Some(Arc::new(|_| {})));
+        // ~200 bytes per frame × 6000 frames > 1 MiB raw SSE wire bytes, while
+        // the decoded payload is only 6 KiB.
+        let frame = format!(
+            "data: {}\n\n",
+            json!({
+                "id": "chatcmpl-0123456789abcdef0123456789abcdef",
+                "object": "chat.completion.chunk",
+                "model": "reasoning-model",
+                "error": null,
+                "choices": [{"index": 0, "delta": {"reasoning_content": "a"}, "finish_reason": ""}]
+            })
+        );
+        assert!(frame.len() * 6000 > MAX_REPLY);
+        for _ in 0..6000 {
+            d.feed(frame.as_bytes()).unwrap();
+        }
+        d.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            .unwrap();
+        let m = d.finish().unwrap();
+        assert_eq!(m["content"], "ok");
+        assert_eq!(m["reasoning_content"].as_str().unwrap().len(), 6000);
+    }
+
+    #[test]
+    fn non_streaming_response_still_enforces_one_mib_limit() {
+        let mut d = Decoder::new("application/json", None);
+        let chunk = vec![b' '; 64 * 1024];
+        for _ in 0..16 {
+            d.feed(&chunk).unwrap();
+        }
+        let err = d.feed(b" ").unwrap_err();
+        assert_eq!(err.code, "response_limit");
     }
 }

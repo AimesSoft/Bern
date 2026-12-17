@@ -267,7 +267,49 @@ fn pages_are_complete_and_bad_cursors_do_not_disclose_other_entries() {
     assert!(!first["markdown"].as_str().unwrap().contains("items.append"));
     assert_eq!(last_output(&req[3])["error"]["code"], "invalid_arguments");
     assert_eq!(last_output(&req[4])["error"]["code"], "unknown_command");
+    assert!(
+        !last_output(&req[4])
+            .to_string()
+            .contains("items.restricted")
+    );
     assert_eq!(last_output(&req[5])["error"]["code"], "permission_denied");
+}
+
+#[test]
+fn describe_command_normalizes_separators_and_suggests_visible_matches() {
+    let (agent, m) = live(vec![
+        tool(
+            "describe_command",
+            json!({"target": "`items.current-count`"}),
+        ),
+        tool("describe_command", json!({"target": "items current_count"})),
+        tool("describe_command", json!({"target": "current_count"})),
+        tool(
+            "describe_command",
+            json!({"target": "items.current_missing"}),
+        ),
+        final_text(),
+    ]);
+    drive(
+        &agent.with_permissions(CliPolicy::allow_all().deny("items.restricted"), authorize),
+        false,
+    );
+    let req = m.requests.lock().unwrap();
+    for step in 1..=3 {
+        let out = last_output(&req[step]);
+        assert_eq!(out["id"], "items.current_count", "step {step}: {out}");
+        assert!(
+            out["markdown"]
+                .as_str()
+                .unwrap()
+                .contains("items.current_count")
+        );
+    }
+    let missing = last_output(&req[4]);
+    assert_eq!(missing["error"]["code"], "unknown_command");
+    let msg = missing["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("items.current_count"), "{msg}");
+    assert!(!msg.contains("items.restricted"), "{msg}");
 }
 
 #[test]

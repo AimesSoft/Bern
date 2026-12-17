@@ -8,16 +8,26 @@ use curl::{
 use futures_channel::oneshot;
 use std::time::Duration;
 
-#[derive(Default)]
 struct Incoming {
     bytes: Vec<u8>,
+    limit: usize,
     overflow: bool,
+}
+
+impl Incoming {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+            overflow: false,
+        }
+    }
 }
 
 impl Handler for Incoming {
     fn write(&mut self, data: &[u8]) -> std::result::Result<usize, WriteError> {
         // A single perform() can deliver several chunks before control returns.
-        if data.len() > MAX_REPLY - self.bytes.len() {
+        if data.len() > self.limit.saturating_sub(self.bytes.len()) {
             self.overflow = true;
             return Ok(0);
         }
@@ -66,7 +76,12 @@ fn exchange(
             "Expected an HTTP(S) endpoint",
         ));
     }
-    let mut easy = Easy2::new(Incoming::default());
+    let limit = if sink.is_some() {
+        MAX_STREAM_WIRE
+    } else {
+        MAX_REPLY
+    };
+    let mut easy = Easy2::new(Incoming::new(limit));
     easy.url(&request.url).map_err(network)?;
     #[cfg(test)]
     easy.noproxy("127.0.0.1").map_err(network)?;
