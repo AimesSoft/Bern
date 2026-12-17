@@ -2004,8 +2004,16 @@ export function Text(p, ctx, { content, ruby, style, emphasis, color, fontSize, 
   }
   length(node, "lineHeight", lineHeight);
   if (lines !== undefined) {
-    node.classList.add("bern-text-clamp");
-    effect(() => node.style.setProperty("--bern-text-lines", String(Math.max(1, Number(readValue(lines))))));
+    effect(() => {
+      const n = Number(readValue(lines));
+      if (Number.isFinite(n) && n > 0) {
+        node.classList.add("bern-text-clamp");
+        node.style.setProperty("--bern-text-lines", String(Math.max(1, Math.trunc(n))));
+      } else {
+        node.classList.remove("bern-text-clamp");
+        node.style.removeProperty("--bern-text-lines");
+      }
+    });
   }
   p.append(node);
 }

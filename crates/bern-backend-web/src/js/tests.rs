@@ -2576,3 +2576,20 @@ fn native_view_emits_single_and_multi_file_modules_and_imports() {
         "ejected Rule B import must point to subdir entry:\n{home_view}"
     );
 }
+
+#[test]
+fn web_runtime_treats_non_positive_text_lines_as_unlimited() {
+    let runtime = include_str!("../../templates/bern.js");
+    assert!(
+        runtime.contains("if (Number.isFinite(n) && n > 0)"),
+        "bern.js must guard line clamping on positive finite lines"
+    );
+    assert!(
+        runtime.contains("node.classList.remove(\"bern-text-clamp\")"),
+        "bern.js must clear bern-text-clamp when lines <= 0"
+    );
+    assert!(
+        runtime.contains("node.style.removeProperty(\"--bern-text-lines\")"),
+        "bern.js must clear --bern-text-lines when lines <= 0"
+    );
+}

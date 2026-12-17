@@ -723,6 +723,17 @@ fn progressive_tooltip_detail_wraps_within_padded_bubble_without_line_cap() {
         .expect("missing detail text node");
     assert_eq!(detail_text.lines, None);
     assert!(!detail_text.truncate);
+
+    let zero_node = crate::controls::text(crate::controls::TextSpec {
+        content: "Unlimited".into(),
+        lines: Some(0),
+        ..Default::default()
+    });
+    let SurfaceNode::Text(zero_text) = zero_node else {
+        panic!("expected text node");
+    };
+    assert_eq!(zero_text.lines, None);
+    assert!(!zero_text.truncate);
 }
 
 #[test]

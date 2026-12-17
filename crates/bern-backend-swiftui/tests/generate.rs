@@ -5783,3 +5783,110 @@ pub fn root(app: sample::Client) -> impl View {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn text_lines_zero_is_unlimited_while_positive_lines_keep_limit() {
+    let (_, mut compiled) = showcase();
+    let component = compiled
+        .app
+        .components
+        .iter_mut()
+        .find(|c| matches!(&c.body, bern_ir::Node::Element(e) if e.kind == "Form"))
+        .expect("showcase has a Form component");
+    let bern_ir::Node::Element(form) = &mut component.body else {
+        unreachable!()
+    };
+    let loc = SourceLocation {
+        file: "test.rs".into(),
+        line: 1,
+        column: 1,
+    };
+    let make_text = |id: &str, text: &str, lines: Option<f64>, ruby: bool| {
+        let mut props = std::collections::BTreeMap::new();
+        props.insert(
+            "content".into(),
+            bern_ir::Prop::Text {
+                text: bern_ir::Text::Dynamic {
+                    expr: bern_ir::Expr {
+                        ty: bern_protocol::Type::Text,
+                        kind: bern_ir::ExprKind::Literal {
+                            value: bern_protocol::Value::Text(text.into()),
+                        },
+                    },
+                },
+            },
+        );
+        if let Some(value) = lines {
+            props.insert("lines".into(), bern_ir::Prop::Number { value });
+        }
+        if ruby {
+            props.insert(
+                "ruby".into(),
+                bern_ir::Prop::Expr {
+                    expr: bern_ir::Expr {
+                        ty: bern_protocol::Type::Text,
+                        kind: bern_ir::ExprKind::Literal {
+                            value: bern_protocol::Value::Text("[]".into()),
+                        },
+                    },
+                },
+            );
+        }
+        bern_ir::Node::Element(bern_ir::Element {
+            kind: "Text".into(),
+            id: Some(id.into()),
+            path: id.into(),
+            props,
+            template: None,
+            children: Vec::new(),
+            action: None,
+            source: loc.clone(),
+            skeleton: None,
+        })
+    };
+    form.children.clear();
+    form.children
+        .push(make_text("text_zero", "UnlimitedZero", Some(0.0), false));
+    form.children
+        .push(make_text("text_neg", "UnlimitedNeg", Some(-2.0), false));
+    form.children
+        .push(make_text("text_two", "ClampedTwo", Some(2.0), false));
+    form.children
+        .push(make_text("ruby_zero", "RubyZero", Some(0.0), true));
+
+    let swift =
+        bern_backend_swiftui::Generator::new(&compiled.app, bern_backend_swiftui::Platform::Macos)
+            .generate(0);
+    let zero_slice = swift
+        .split("\"UnlimitedZero\"")
+        .nth(1)
+        .and_then(|s| s.split("\"UnlimitedNeg\"").next())
+        .expect("UnlimitedZero block");
+    assert!(
+        !zero_slice.contains(".lineLimit("),
+        "lines: 0 must not emit .lineLimit:\n{zero_slice}"
+    );
+    let neg_slice = swift
+        .split("\"UnlimitedNeg\"")
+        .nth(1)
+        .and_then(|s| s.split("\"ClampedTwo\"").next())
+        .expect("UnlimitedNeg block");
+    assert!(
+        !neg_slice.contains(".lineLimit("),
+        "negative lines must not emit .lineLimit:\n{neg_slice}"
+    );
+    let two_slice = swift
+        .split("\"ClampedTwo\"")
+        .nth(1)
+        .and_then(|s| s.split("\"RubyZero\"").next())
+        .expect("ClampedTwo block");
+    assert!(
+        two_slice.contains(".lineLimit(2)"),
+        "positive lines must keep .lineLimit(2):\n{two_slice}"
+    );
+    let ruby_slice = swift.split("\"RubyZero\"").nth(1).expect("RubyZero block");
+    assert!(
+        ruby_slice.contains("lines: nil"),
+        "BernRubyText with lines: 0 must pass lines: nil:\n{ruby_slice}"
+    );
+}

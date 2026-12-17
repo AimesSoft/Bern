@@ -378,7 +378,9 @@ impl Agent {
         self
     }
     pub(crate) fn has_enabled_peers(&self) -> bool {
-        self.peers.as_ref().is_some_and(|peers| peers.has_enabled())
+        self.peers
+            .as_ref()
+            .is_some_and(|peers| peers.has_peers_available())
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn cli_dispatcher(&self) -> &Arc<dyn CommandDispatcher> {

@@ -407,7 +407,7 @@ impl Generator<'_> {
             return false;
         }
         match element.kind.as_str() {
-            "Text" => element.number("lines").is_some(),
+            "Text" => element.number("lines").is_some_and(|lines| lines > 0.0),
             "Column" | "Row" | "Stack" | "ForEach" => {
                 self.ellipsizes_width(&element.children, seen)
             }

@@ -4383,3 +4383,53 @@ platform = "android"
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn text_lines_zero_is_unlimited_and_does_not_clamp_or_ellipsize() {
+    let (_, mut compiled) = compile("showcase");
+    let component = compiled
+        .app
+        .components
+        .iter_mut()
+        .find(|component| {
+            matches!(&component.body, bern_ir::Node::Element(body) if body.kind == "Form")
+        })
+        .unwrap();
+    let bern_ir::Node::Element(body) = &mut component.body else {
+        unreachable!()
+    };
+    body.children.clear();
+    body.children.push(node(
+        "Row",
+        vec![],
+        vec![
+            node(
+                "Text",
+                vec![("content", words("ZeroLines")), ("lines", number(0.0))],
+                vec![],
+            ),
+            node("Spacer", vec![], vec![]),
+            node(
+                "Text",
+                vec![("content", words("TwoLines")), ("lines", number(2.0))],
+                vec![],
+            ),
+        ],
+    ));
+    let kotlin =
+        bern_backend_compose::Generator::new(&compiled.app).generate("dev.bern.showcase", 0);
+    assert!(
+        kotlin.contains(
+            "BernText(BernText.text(\"ZeroLines\"), bernTextStyle(\"body\"), Color.Unspecified)"
+        ),
+        "lines: 0 must omit lines parameter:\n{kotlin}"
+    );
+    assert!(
+        !kotlin.contains("ZeroLines\"), bernTextStyle(\"body\"), Color.Unspecified, lines ="),
+        "lines: 0 must not clamp to 1:\n{kotlin}"
+    );
+    assert!(
+        kotlin.contains("BernText(BernText.text(\"TwoLines\"), bernTextStyle(\"body\"), Color.Unspecified, lines = 2)"),
+        "positive lines must remain intact:\n{kotlin}"
+    );
+}

@@ -516,7 +516,7 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
         Some("status.error") => label.add_css_class("error"),
         _ => {}
     }
-    if let Some(lines) = props.lines {
+    if let Some(lines) = props.lines.filter(|lines| *lines > 0.0) {
         label.set_lines(lines.max(1.0) as i32);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     }
