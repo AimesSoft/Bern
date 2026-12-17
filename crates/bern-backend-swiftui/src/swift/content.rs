@@ -57,6 +57,7 @@ impl Generator<'_> {
                 .unwrap_or_else(|| "nil".into());
             let lines = element
                 .number("lines")
+                .filter(|lines| *lines > 0.0)
                 .map(|lines| (lines.max(1.0) as i64).to_string())
                 .unwrap_or_else(|| "nil".into());
             let mark = element
@@ -126,7 +127,7 @@ impl Generator<'_> {
         if let Some(align) = align {
             out.line(format!(".multilineTextAlignment({align})"));
         }
-        if let Some(lines) = element.number("lines") {
+        if let Some(lines) = element.number("lines").filter(|lines| *lines > 0.0) {
             out.line(format!(".lineLimit({})", lines.max(1.0) as i64));
             out.line(".truncationMode(.tail)");
             if lines > 1.0 {

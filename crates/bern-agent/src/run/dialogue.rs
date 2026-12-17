@@ -231,9 +231,9 @@ impl Dialogue<'_> {
         }
         if self.agent.has_enabled_peers() {
             if child {
-                prompt.push_str("\nUse list_remote_peers to inspect configured LAN peer assistants on other devices.");
+                prompt.push_str("\nUse list_remote_peers to inspect configured or auto-discovered LAN peer assistants on other devices.");
             } else {
-                prompt.push_str("\nOther LAN peer assistants are available: use list_remote_peers to inspect devices, ask_remote_agent to delegate a task (and pass session_id for follow-up turns), or exec_remote_cli to run a permitted command on a remote device.");
+                prompt.push_str("\nOther LAN peer assistants are available: use list_remote_peers to inspect configured or auto-discovered devices, ask_remote_agent to delegate a task (and pass session_id for follow-up turns), or exec_remote_cli to run a permitted command on a remote device.");
             }
         }
         if self.agent.provider_web_tools == ProviderWeb::Direct && official_deepseek(&self.account)
@@ -659,6 +659,32 @@ impl Dialogue<'_> {
         });
         Ok(json!(state.plan))
     }
+    async fn refresh_discovered_peers(&self, registry: &PeerRegistry, scope: &Cancel) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !registry.auto_discover_enabled() {
+                return;
+            }
+            let port = registry.discovery_port();
+            let (tx, rx) = oneshot::channel();
+            let spawned = std::thread::Builder::new()
+                .name("bern-peer-discover".into())
+                .spawn(move || {
+                    let found = crate::peer::discover_lan_peers_on_port(port, 800);
+                    let _ = tx.send(found);
+                });
+            if spawned.is_ok()
+                && let Ok(found) =
+                    bounded(async { Ok(rx.await.unwrap_or_default()) }, scope, 2000).await
+            {
+                registry.sync_discovered(found);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (registry, scope);
+        }
+    }
     async fn list_remote_peers(&self, tool: &ToolContext, args: &Value) -> Result<Value> {
         let Some(registry) = &self.agent.peers else {
             return Err(Error::new("unknown_tool", "list_remote_peers"));
@@ -675,10 +701,23 @@ impl Dialogue<'_> {
             read_only: true,
         })
         .await?;
-        let configured = registry.list();
-        let mut infos = Vec::with_capacity(configured.len());
-        for peer in configured {
+        if registry.auto_discover_enabled() {
+            self.refresh_discovered_peers(registry, &tool.scope).await;
+        }
+        let effective = registry.all_effective();
+        let mut infos = Vec::with_capacity(effective.len());
+        for (peer, is_discovered, requires_token) in effective {
             let mut info = peer.public_info();
+            info.source = if is_discovered {
+                "discovered".into()
+            } else {
+                "manual".into()
+            };
+            info.requires_token = requires_token;
+            if is_discovered {
+                info.capabilities = registry.discovered_capabilities(&peer.id);
+                info.device_name = Some(peer.name.clone());
+            }
             if probe && peer.enabled {
                 let probe_cancel = Cancel::new();
                 let probed = bounded(
@@ -693,6 +732,7 @@ impl Dialogue<'_> {
                         info.online = Some(true);
                         info.capabilities = device.capabilities;
                         info.device_name = Some(device.device_name);
+                        info.requires_token = device.requires_token;
                     }
                     Err(_) => {
                         info.online = Some(false);
@@ -703,17 +743,42 @@ impl Dialogue<'_> {
         }
         Ok(json!({ "peers": infos }))
     }
+    async fn resolve_peer_for_call(
+        &self,
+        registry: &PeerRegistry,
+        peer_ref: &str,
+        scope: &Cancel,
+    ) -> Result<PeerConfig> {
+        let mut resolved = registry.resolve_effective_with_meta(peer_ref);
+        if resolved.is_none() && registry.auto_discover_enabled() {
+            self.refresh_discovered_peers(registry, scope).await;
+            resolved = registry.resolve_effective_with_meta(peer_ref);
+        }
+        let Some((peer, is_discovered, requires_token)) = resolved else {
+            return Err(Error::new(
+                "unknown_peer",
+                format!("Unknown or disabled peer: {peer_ref}"),
+            ));
+        };
+        if is_discovered && requires_token && peer.token.trim().is_empty() {
+            return Err(Error::new(
+                "peer_auth_required",
+                format!(
+                    "Peer '{}' ({}) requires a Bearer token; please configure this device with its token in settings first",
+                    peer.name, peer.id
+                ),
+            ));
+        }
+        Ok(peer)
+    }
     async fn ask_remote_agent(&self, tool: &ToolContext, args: &Value) -> Result<Value> {
         let Some(registry) = &self.agent.peers else {
             return Err(Error::new("unknown_tool", "ask_remote_agent"));
         };
         let peer_ref = field(args, "peer", 256)?;
-        let peer = registry.get(peer_ref).ok_or_else(|| {
-            Error::new(
-                "unknown_peer",
-                format!("Unknown or disabled peer: {peer_ref}"),
-            )
-        })?;
+        let peer = self
+            .resolve_peer_for_call(registry, peer_ref, &tool.scope)
+            .await?;
         if !peer.allow_delegate {
             return Err(Error::new(
                 "permission_denied",
@@ -750,12 +815,9 @@ impl Dialogue<'_> {
             return Err(Error::new("unknown_tool", "exec_remote_cli"));
         };
         let peer_ref = field(args, "peer", 256)?;
-        let peer = registry.get(peer_ref).ok_or_else(|| {
-            Error::new(
-                "unknown_peer",
-                format!("Unknown or disabled peer: {peer_ref}"),
-            )
-        })?;
+        let peer = self
+            .resolve_peer_for_call(registry, peer_ref, &tool.scope)
+            .await?;
         if !peer.allow_cli {
             return Err(Error::new(
                 "permission_denied",

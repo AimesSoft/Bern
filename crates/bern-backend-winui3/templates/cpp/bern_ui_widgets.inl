@@ -1314,7 +1314,7 @@ inline xaml::FrameworkElement WithTextEffect(xaml::FrameworkElement const& shown
             clone.HorizontalAlignment(main.HorizontalAlignment());
             clone.VerticalAlignment(main.VerticalAlignment());
         }
-        if (lines) {
+        if (lines && *lines > 0.0) {
             clone.MaxLines(static_cast<int32_t>((std::max)(1.0, *lines)));
             clone.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
         }
@@ -1386,7 +1386,7 @@ inline void Text(Parent const& p, Ctx const& ctx, TextProps props) {
         else if (align == "leading") block.TextAlignment(xaml::TextAlignment::Left);
     }
     if (props.selectable) block.IsTextSelectionEnabled(true);
-    if (props.lines) {
+    if (props.lines && *props.lines > 0.0) {
         block.MaxLines(static_cast<int32_t>((std::max)(1.0, *props.lines)));
         block.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
     }

@@ -1,7 +1,8 @@
 //! Cross-platform LAN peer agent interoperability.
 //!
-//! Peers communicate over HTTP/1.1 (`/bern/agent/v1/...`) authenticated with a
-//! shared Bearer token, reusing `bern-agent`'s native/browser HTTP transports.
+//! Peers communicate over HTTP/1.1 (`/bern/agent/v1/...`), supporting direct
+//! token-free LAN access ([`PeerAuthMode::Open`]) as well as shared Bearer
+//! token authentication, reusing `bern-agent`'s native/browser HTTP transports.
 //! On non-WASM targets, this module also provides [`PeerServer`] and UDP LAN
 //! discovery ([`PeerBeacon`] / [`discover_lan_peers`]).
 
@@ -9,8 +10,12 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fmt,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, AtomicU16, Ordering},
+    },
 };
 
 /// Default TCP port for the LAN peer HTTP server.
@@ -82,11 +87,13 @@ impl PeerConfig {
             online: None,
             capabilities: Vec::new(),
             device_name: None,
+            source: "manual".into(),
+            requires_token: false,
         }
     }
 }
 
-/// Credential-free summary of a configured LAN peer.
+/// Credential-free summary of a configured or discovered LAN peer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerInfo {
     pub id: String,
@@ -101,19 +108,67 @@ pub struct PeerInfo {
     pub capabilities: Vec<String>,
     #[serde(default)]
     pub device_name: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub requires_token: bool,
 }
 
-/// Thread-safe registry of configured LAN peers shared with an [`Agent`].
-#[derive(Clone, Default)]
+#[derive(Clone, Debug)]
+struct DiscoveredEntry {
+    config: PeerConfig,
+    requires_token: bool,
+    capabilities: Vec<String>,
+    is_loopback: bool,
+}
+
+fn normalize_base_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    trimmed == "127.0.0.1"
+        || trimmed == "::1"
+        || trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed.starts_with("127.")
+}
+
+/// Thread-safe registry of configured and auto-discovered LAN peers shared with an [`Agent`].
+#[derive(Clone)]
 pub struct PeerRegistry {
     peers: Arc<RwLock<Vec<PeerConfig>>>,
+    discovered: Arc<RwLock<Vec<DiscoveredEntry>>>,
+    auto_discover: Arc<AtomicBool>,
+    local_peer_id: Arc<RwLock<String>>,
+    discovery_port: Arc<AtomicU16>,
+}
+
+impl Default for PeerRegistry {
+    fn default() -> Self {
+        Self {
+            peers: Arc::new(RwLock::new(Vec::new())),
+            discovered: Arc::new(RwLock::new(Vec::new())),
+            auto_discover: Arc::new(AtomicBool::new(false)),
+            local_peer_id: Arc::new(RwLock::new(String::new())),
+            discovery_port: Arc::new(AtomicU16::new(DEFAULT_DISCOVERY_PORT)),
+        }
+    }
 }
 
 impl fmt::Debug for PeerRegistry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let peers = self.list();
+        let discovered_count = self
+            .discovered
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
         f.debug_struct("PeerRegistry")
             .field("peers", &peers)
+            .field("discovered_count", &discovered_count)
+            .field("auto_discover", &self.auto_discover_enabled())
+            .field("discovery_port", &self.discovery_port())
             .finish()
     }
 }
@@ -129,6 +184,95 @@ impl PeerRegistry {
             registry.upsert(peer);
         }
         registry
+    }
+
+    /// Enable or disable automatic LAN peer discovery for this registry.
+    pub fn set_auto_discover(&self, enabled: bool) {
+        self.auto_discover.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns `true` when automatic LAN peer discovery is enabled.
+    pub fn auto_discover_enabled(&self) -> bool {
+        self.auto_discover.load(Ordering::Relaxed)
+    }
+
+    /// Record the local node's `peer_id` so auto-discovery filters out self-announcements.
+    pub fn set_local_peer_id(&self, peer_id: impl Into<String>) {
+        *self
+            .local_peer_id
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = peer_id.into().trim().to_owned();
+    }
+
+    /// Return the configured local `peer_id` filtered out during discovery.
+    pub fn local_peer_id(&self) -> String {
+        self.local_peer_id
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Override the UDP discovery port used by automatic LAN discovery.
+    pub fn set_discovery_port(&self, port: u16) {
+        self.discovery_port.store(port, Ordering::Relaxed);
+    }
+
+    /// Return the UDP discovery port used by automatic LAN discovery.
+    pub fn discovery_port(&self) -> u16 {
+        self.discovery_port.load(Ordering::Relaxed)
+    }
+
+    /// Replace the cached list of auto-discovered LAN peers, filtering out `local_peer_id`.
+    pub fn sync_discovered(&self, items: Vec<DiscoveredPeer>) {
+        let local_id = self.local_peer_id();
+        let mut next: Vec<DiscoveredEntry> = Vec::new();
+        for item in items {
+            let id = item.peer_id.trim();
+            if id.is_empty() || (!local_id.is_empty() && id == local_id) {
+                continue;
+            }
+            let base_url = item.base_url.trim().trim_end_matches('/').to_owned();
+            if base_url.is_empty() {
+                continue;
+            }
+            let norm_url = normalize_base_url(&base_url);
+            let name = {
+                let trimmed = item.device_name.trim();
+                if trimmed.is_empty() {
+                    id.to_owned()
+                } else {
+                    trimmed.to_owned()
+                }
+            };
+            let entry = DiscoveredEntry {
+                config: PeerConfig {
+                    id: id.to_owned(),
+                    name,
+                    base_url,
+                    token: String::new(),
+                    enabled: true,
+                    allow_delegate: true,
+                    allow_cli: true,
+                },
+                requires_token: item.requires_token,
+                capabilities: item.capabilities,
+                is_loopback: is_loopback_host(&item.host),
+            };
+            if let Some(existing) = next.iter_mut().find(|cur| cur.config.id == entry.config.id) {
+                if !existing.is_loopback && entry.is_loopback {
+                    *existing = entry;
+                }
+                continue;
+            }
+            if next
+                .iter()
+                .any(|cur| normalize_base_url(&cur.config.base_url) == norm_url)
+            {
+                continue;
+            }
+            next.push(entry);
+        }
+        *self.discovered.write().unwrap_or_else(|e| e.into_inner()) = next;
     }
 
     /// Insert a new peer or replace an existing peer with the same `id`.
@@ -149,12 +293,12 @@ impl PeerRegistry {
         guard.len() != before
     }
 
-    /// Return a snapshot of all configured peers (including disabled ones).
+    /// Return a snapshot of all manually configured peers (including disabled ones).
     pub fn list(&self) -> Vec<PeerConfig> {
         self.peers.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Return credential-free summaries of all configured peers.
+    /// Return credential-free summaries of all manually configured peers.
     pub fn public_list(&self) -> Vec<PeerInfo> {
         self.peers
             .read()
@@ -164,7 +308,122 @@ impl PeerRegistry {
             .collect()
     }
 
-    /// Look up an **enabled** peer by exact `id` or case-insensitive `name`.
+    /// Return all effective peers as `(config, is_discovered, requires_token)`.
+    ///
+    /// Manually configured peers always take precedence over auto-discovered entries
+    /// matching by `id` or normalized `base_url`.
+    pub fn all_effective(&self) -> Vec<(PeerConfig, bool, bool)> {
+        let manual = self.peers.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let discovered = self
+            .discovered
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let local_id = self.local_peer_id();
+
+        let mut manual_ids = HashSet::with_capacity(manual.len());
+        let mut manual_urls = HashSet::with_capacity(manual.len());
+        let mut out = Vec::with_capacity(manual.len() + discovered.len());
+        for peer in manual {
+            manual_ids.insert(peer.id.clone());
+            let norm = normalize_base_url(&peer.base_url);
+            if !norm.is_empty() {
+                manual_urls.insert(norm);
+            }
+            out.push((peer, false, false));
+        }
+
+        for entry in discovered {
+            if !local_id.is_empty() && entry.config.id == local_id {
+                continue;
+            }
+            if manual_ids.contains(&entry.config.id) {
+                continue;
+            }
+            let norm = normalize_base_url(&entry.config.base_url);
+            if !norm.is_empty() && manual_urls.contains(&norm) {
+                continue;
+            }
+            out.push((entry.config, true, entry.requires_token));
+        }
+
+        out
+    }
+
+    pub(crate) fn discovered_capabilities(&self, peer_id: &str) -> Vec<String> {
+        self.discovered
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|entry| entry.config.id == peer_id)
+            .map(|entry| entry.capabilities.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn resolve_effective_with_meta(
+        &self,
+        id_or_name: &str,
+    ) -> Option<(PeerConfig, bool, bool)> {
+        let needle = id_or_name.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        let lower = needle.to_lowercase();
+        let manual = self.peers.read().unwrap_or_else(|e| e.into_inner()).clone();
+
+        // Check manually configured peers first; disabled manual entries block fallback
+        // to an auto-discovered entry for the same id or name.
+        if let Some(found) = manual.iter().find(|p| p.id == needle) {
+            return found.enabled.then(|| (found.clone(), false, false));
+        }
+        if let Some(found) = manual.iter().find(|p| p.name.to_lowercase() == lower) {
+            return found.enabled.then(|| (found.clone(), false, false));
+        }
+
+        let manual_ids: HashSet<String> = manual.iter().map(|p| p.id.clone()).collect();
+        let manual_urls: HashSet<String> = manual
+            .iter()
+            .map(|p| normalize_base_url(&p.base_url))
+            .filter(|u| !u.is_empty())
+            .collect();
+        let local_id = self.local_peer_id();
+        let discovered = self
+            .discovered
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+
+        let is_eligible = |entry: &DiscoveredEntry| -> bool {
+            if !local_id.is_empty() && entry.config.id == local_id {
+                return false;
+            }
+            if manual_ids.contains(&entry.config.id) {
+                return false;
+            }
+            let norm = normalize_base_url(&entry.config.base_url);
+            norm.is_empty() || !manual_urls.contains(&norm)
+        };
+
+        if let Some(found) = discovered
+            .iter()
+            .find(|entry| is_eligible(entry) && entry.config.id == needle)
+        {
+            return Some((found.config.clone(), true, found.requires_token));
+        }
+        discovered
+            .iter()
+            .find(|entry| is_eligible(entry) && entry.config.name.to_lowercase() == lower)
+            .map(|found| (found.config.clone(), true, found.requires_token))
+    }
+
+    /// Resolve an **enabled** peer by exact `id` or case-insensitive `name`, checking
+    /// manually configured peers before auto-discovered peers.
+    pub fn resolve_effective(&self, id_or_name: &str) -> Option<PeerConfig> {
+        self.resolve_effective_with_meta(id_or_name)
+            .map(|(peer, _, _)| peer)
+    }
+
+    /// Look up an **enabled** manually configured peer by exact `id` or case-insensitive `name`.
     pub fn get(&self, id_or_name: &str) -> Option<PeerConfig> {
         let needle = id_or_name.trim();
         if needle.is_empty() {
@@ -181,7 +440,7 @@ impl PeerRegistry {
             .cloned()
     }
 
-    /// Returns `true` if at least one enabled peer is registered.
+    /// Returns `true` if at least one manually configured enabled peer is registered.
     pub fn has_enabled(&self) -> bool {
         self.peers
             .read()
@@ -189,18 +448,27 @@ impl PeerRegistry {
             .iter()
             .any(|p| p.enabled)
     }
+
+    /// Returns `true` if remote peer tools should be exposed (at least one manually
+    /// enabled peer or automatic LAN discovery is enabled).
+    pub fn has_peers_available(&self) -> bool {
+        self.has_enabled() || self.auto_discover_enabled()
+    }
 }
 
 /// Inbound authorization policy for a LAN peer server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PeerAuthMode {
+    /// No Bearer token is required for LAN requests (direct connection).
+    #[serde(rename = "open")]
+    Open,
     /// Any request carrying the matching Bearer token is permitted (within server flags and `cli_policy`).
     #[default]
     TokenOnly,
-    /// Valid Bearer token plus host-side interactive approval for inbound `ask` and mutating `cli` requests.
+    /// Optional Bearer token (enforced when non-empty) plus host-side interactive approval for inbound `ask` and mutating `cli` requests.
     TokenAndApproval,
-    /// Valid Bearer token with read-only access only; write operations are rejected with HTTP 403.
+    /// Read-only access only (enforcing Bearer token when non-empty); write operations are rejected with HTTP 403.
     ReadOnly,
 }
 
@@ -216,6 +484,19 @@ pub struct PeerServerConfig {
     pub allow_cli: bool,
     pub cli_policy: CliPolicy,
     pub max_sessions: usize,
+}
+
+impl PeerServerConfig {
+    /// Returns `true` when callers must present a Bearer token to authenticate.
+    pub fn requires_token(&self) -> bool {
+        match self.auth_mode {
+            PeerAuthMode::Open => false,
+            PeerAuthMode::TokenOnly => true,
+            PeerAuthMode::TokenAndApproval | PeerAuthMode::ReadOnly => {
+                !self.auth_token.trim().is_empty()
+            }
+        }
+    }
 }
 
 impl Default for PeerServerConfig {
@@ -266,6 +547,8 @@ pub struct PeerDeviceInfo {
     pub protocol_version: u32,
     #[serde(default)]
     pub auth_mode: PeerAuthMode,
+    #[serde(default)]
+    pub requires_token: bool,
     #[serde(default = "default_true")]
     pub allow_delegate: bool,
     #[serde(default = "default_true")]
@@ -342,6 +625,10 @@ pub struct DiscoveredPeer {
     pub base_url: String,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub auth_mode: PeerAuthMode,
+    #[serde(default)]
+    pub requires_token: bool,
 }
 
 /// Generate a 32-byte (64-hex-character) random bearer token for LAN peer auth.
@@ -412,7 +699,7 @@ fn peer_url(base_url: &str, suffix: &str) -> Result<String> {
 /// Probe a remote peer via `GET /bern/agent/v1/info`.
 pub async fn probe_peer(peer: &PeerConfig, cancel: Cancel) -> Result<PeerDeviceInfo> {
     let url = peer_url(&peer.base_url, "/info")?;
-    let value = crate::model::peer_json(url, &peer.token, None, cancel).await?;
+    let value = crate::model::peer_json(url, peer.token.trim(), None, cancel).await?;
     serde_json::from_value(value)
         .map_err(|_| Error::new("invalid_response", "Peer returned invalid device info"))
 }
@@ -442,7 +729,7 @@ pub async fn ask_peer(
         session_id,
     })
     .map_err(|_| Error::new("invalid_arguments", "Could not serialize peer ask request"))?;
-    let value = crate::model::peer_json(url, &peer.token, Some(body), cancel).await?;
+    let value = crate::model::peer_json(url, peer.token.trim(), Some(body), cancel).await?;
     serde_json::from_value(value)
         .map_err(|_| Error::new("invalid_response", "Peer returned invalid ask response"))
 }
@@ -472,7 +759,7 @@ pub async fn exec_peer_cli(
         session,
     })
     .map_err(|_| Error::new("invalid_arguments", "Could not serialize peer CLI request"))?;
-    let value = crate::model::peer_json(url, &peer.token, Some(body), cancel).await?;
+    let value = crate::model::peer_json(url, peer.token.trim(), Some(body), cancel).await?;
     serde_json::from_value(value)
         .map_err(|_| Error::new("invalid_response", "Peer returned invalid CLI response"))
 }
@@ -480,7 +767,7 @@ pub async fn exec_peer_cli(
 /// Fetch a remote peer's capability and command summary via `GET /bern/agent/v1/catalog`.
 pub async fn peer_catalog(peer: &PeerConfig, cancel: Cancel) -> Result<PeerCatalogReply> {
     let url = peer_url(&peer.base_url, "/catalog")?;
-    let value = crate::model::peer_json(url, &peer.token, None, cancel).await?;
+    let value = crate::model::peer_json(url, peer.token.trim(), None, cancel).await?;
     serde_json::from_value(value)
         .map_err(|_| Error::new("invalid_response", "Peer returned invalid catalog response"))
 }
@@ -503,7 +790,7 @@ pub(crate) fn capabilities_for(config: &PeerServerConfig) -> Vec<String> {
 pub(crate) fn schemas(child: bool) -> Vec<Value> {
     let mut tools = vec![crate::run::schema(
         "list_remote_peers",
-        "List configured LAN peer assistants on other devices without exposing credentials. Optionally set probe=true to check live online status and capabilities.",
+        "List configured and auto-discovered LAN peer assistants on other devices without exposing credentials. Optionally set probe=true to check live online status and capabilities.",
         json!({
             "probe": {
                 "type": "boolean",
@@ -623,5 +910,126 @@ mod tests {
         assert_eq!(reg.public_list().len(), 2);
         assert!(reg.remove("peer-1"));
         assert!(!reg.has_enabled());
+        assert!(!reg.has_peers_available());
+    }
+
+    #[test]
+    fn auth_mode_open_and_requires_token_semantics() {
+        assert_eq!(
+            serde_json::to_string(&PeerAuthMode::Open).unwrap(),
+            "\"open\""
+        );
+        assert_eq!(
+            serde_json::from_str::<PeerAuthMode>("\"open\"").unwrap(),
+            PeerAuthMode::Open
+        );
+
+        let mut cfg = PeerServerConfig {
+            auth_mode: PeerAuthMode::Open,
+            auth_token: "stale-token".into(),
+            ..PeerServerConfig::default()
+        };
+        assert!(!cfg.requires_token());
+
+        cfg.auth_mode = PeerAuthMode::TokenOnly;
+        cfg.auth_token.clear();
+        assert!(cfg.requires_token());
+
+        cfg.auth_mode = PeerAuthMode::TokenAndApproval;
+        assert!(!cfg.requires_token());
+        cfg.auth_token = "tok".into();
+        assert!(cfg.requires_token());
+
+        cfg.auth_mode = PeerAuthMode::ReadOnly;
+        assert!(cfg.requires_token());
+        cfg.auth_token = "   ".into();
+        assert!(!cfg.requires_token());
+
+        // Legacy JSON payloads without newly added optional fields still deserialize.
+        let legacy_discovered: DiscoveredPeer = serde_json::from_value(json!({
+            "peer_id": "old-node",
+            "device_name": "Legacy",
+            "host": "192.168.1.5",
+            "port": 19840,
+            "base_url": "http://192.168.1.5:19840"
+        }))
+        .unwrap();
+        assert_eq!(legacy_discovered.auth_mode, PeerAuthMode::TokenOnly);
+        assert!(!legacy_discovered.requires_token);
+    }
+
+    #[test]
+    fn registry_auto_discover_priority_dedup_and_self_filter() {
+        let reg = PeerRegistry::new();
+        assert!(!reg.auto_discover_enabled());
+        assert!(!reg.has_peers_available());
+
+        reg.set_auto_discover(true);
+        reg.set_local_peer_id("self-node");
+        assert!(reg.has_peers_available());
+        assert_eq!(reg.local_peer_id(), "self-node");
+
+        reg.sync_discovered(vec![
+            DiscoveredPeer {
+                peer_id: "self-node".into(),
+                device_name: "Local Machine".into(),
+                host: "127.0.0.1".into(),
+                port: 19840,
+                base_url: "http://127.0.0.1:19840".into(),
+                capabilities: vec!["delegate".into()],
+                auth_mode: PeerAuthMode::Open,
+                requires_token: false,
+            },
+            DiscoveredPeer {
+                peer_id: "node-a".into(),
+                device_name: "Studio A".into(),
+                host: "192.168.1.10".into(),
+                port: 19840,
+                base_url: "http://192.168.1.10:19840/".into(),
+                capabilities: vec!["delegate".into(), "cli".into()],
+                auth_mode: PeerAuthMode::Open,
+                requires_token: false,
+            },
+            DiscoveredPeer {
+                peer_id: "node-b".into(),
+                device_name: "Studio B".into(),
+                host: "192.168.1.11".into(),
+                port: 19840,
+                base_url: "http://192.168.1.11:19840".into(),
+                capabilities: vec!["delegate".into()],
+                auth_mode: PeerAuthMode::TokenOnly,
+                requires_token: true,
+            },
+        ]);
+
+        assert!(reg.resolve_effective("self-node").is_none());
+        let resolved_a = reg.resolve_effective("studio a").unwrap();
+        assert_eq!(resolved_a.id, "node-a");
+        assert_eq!(resolved_a.base_url, "http://192.168.1.10:19840");
+        assert!(resolved_a.token.is_empty());
+
+        // Manual peer matching by normalized base_url overrides discovered node-a.
+        reg.upsert(PeerConfig {
+            id: "manual-a".into(),
+            name: "Custom A".into(),
+            base_url: "http://192.168.1.10:19840".into(),
+            token: "manual-secret".into(),
+            enabled: true,
+            allow_delegate: true,
+            allow_cli: true,
+        });
+        let effective = reg.all_effective();
+        assert_eq!(effective.len(), 2);
+        assert_eq!(effective[0].0.id, "manual-a");
+        assert!(!effective[0].1);
+        assert_eq!(effective[1].0.id, "node-b");
+        assert!(effective[1].1);
+        assert!(effective[1].2);
+        // node-a was overridden by manual-a on the same URL.
+        assert!(reg.resolve_effective("node-a").is_none());
+        assert_eq!(
+            reg.resolve_effective("custom a").unwrap().token,
+            "manual-secret"
+        );
     }
 }

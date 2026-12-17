@@ -152,7 +152,7 @@ Flow(gap: 10) {
 | `Grid(row_gap:)` | 独立设置行距；省略时沿用 gap |
 | `Grid(min_width: 300, gap: 12, masonry: true)` | 瀑布流：高度不一的卡片各按自己的高度，放进目前最短的一列；GTK、Qt 6 与 Windows 按普通网格逐行排 |
 | `Row { Text(…) Spacer Switch(…) }` | 领头的文字占去 `Spacer` 的位置，在剩下的宽度里换行，开关保持自己的宽度，如系统设置的一行；SwiftUI 与 Compose 这样排 |
-| `Text(font_size:, lines:)` | 字号可绑定长度，lines 指定行数上限；动态字号要求 scaled_scene |
+| `Text(font_size:, lines:)` | 字号可绑定长度，正值 `lines` 指定行数上限（`<= 0` 等价于不限制行数）；动态字号要求 scaled_scene |
 | `Text(align:)` | 设置文本的水平行对齐方式（`leading`、`center` 或 `trailing`）；省略时保持默认行为 |
 | `Column(max_width:)` / `Row(max_width:)` | 用正值限制容器的最大宽度而不固定最小宽度，在更窄父容器内仍自然收缩（`<= 0` 时不限制） |
 | `Row(align: baseline)` | 按第一行文字基线对齐 |

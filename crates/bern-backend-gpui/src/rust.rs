@@ -3767,10 +3767,14 @@ pub fn app() -> b::AppDef {{
                     pascal(element.keyword("style").unwrap_or("body")),
                     pascal(element.keyword("emphasis").unwrap_or("primary")),
                     match element.prop("lines") {
-                        Some(Prop::Number { value }) => format!("Some({})", *value as usize),
-                        Some(Prop::Expr { expr }) => {
-                            format!("Some(rt::as_f64(&{}) as usize)", self.expr(expr, at))
+                        Some(Prop::Number { value }) if *value > 0.0 => {
+                            format!("Some({})", value.max(1.0) as usize)
                         }
+                        Some(Prop::Number { .. }) => "None".into(),
+                        Some(Prop::Expr { expr }) => format!(
+                            "Some(rt::as_f64(&{})).filter(|v| *v > 0.0).map(|v| v.max(1.0) as usize)",
+                            self.expr(expr, at)
+                        ),
                         _ => "None".into(),
                     },
                     self.optional_length(element, "font_size"),
@@ -6613,5 +6617,33 @@ mod tests {
                 "COMPONENT_NAMES entry `{name}` is not present in bern_ir::spec::COMPONENTS"
             );
         }
+    }
+
+    #[test]
+    fn text_lines_zero_emits_none_while_positive_lines_clamp() {
+        let app = test_app();
+        let generator = Generator::new(&app, "macos");
+
+        let mut zero = test_element("Text");
+        zero.props.insert("content".into(), text_prop("Zero"));
+        zero.props
+            .insert("lines".into(), bern_ir::Prop::Number { value: 0.0 });
+        let zero_code = generator.element(&zero, "c").unwrap();
+        assert!(zero_code.contains("lines: None"), "{zero_code}");
+
+        let mut negative = test_element("Text");
+        negative.props.insert("content".into(), text_prop("Neg"));
+        negative
+            .props
+            .insert("lines".into(), bern_ir::Prop::Number { value: -3.0 });
+        let neg_code = generator.element(&negative, "c").unwrap();
+        assert!(neg_code.contains("lines: None"), "{neg_code}");
+
+        let mut two = test_element("Text");
+        two.props.insert("content".into(), text_prop("Two"));
+        two.props
+            .insert("lines".into(), bern_ir::Prop::Number { value: 2.0 });
+        let two_code = generator.element(&two, "c").unwrap();
+        assert!(two_code.contains("lines: Some(2)"), "{two_code}");
     }
 }

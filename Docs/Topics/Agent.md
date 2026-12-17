@@ -132,45 +132,46 @@ When `window.screenshot` is permitted by `CliPolicy` (or the host registers a cu
 
 ## LAN peer assistants
 
-Attach a `PeerRegistry` via `agent.with_peers(registry)` to let an assistant discover and collaborate with assistants running on other devices on the local network. Client requests reuse Bern's cross-platform HTTP transport (including WebAssembly `fetch`) against `/bern/agent/v1/...` with a shared Bearer token. Tokens are redacted in `Debug` output and omitted from `PeerInfo`, model tool outputs, and UDP discovery replies.
+Attach a `PeerRegistry` via `agent.with_peers(registry)` to let an assistant discover and collaborate with assistants running on other devices on the local network. Client requests reuse Bern's cross-platform HTTP transport (including WebAssembly `fetch`) against `/bern/agent/v1/...`, supporting both direct token-free LAN connections (`PeerAuthMode::Open`) and shared Bearer token authentication. Tokens are omitted from request headers when blank, redacted in `Debug` output, and never exposed in `PeerInfo`, model tool outputs, or UDP discovery replies.
 
 | Tool | Scope and behavior |
 | --- | --- |
-| `list_remote_peers` | Read-only (also available to subtasks). Lists configured peers without tokens; set `probe: true` to check live online status and capabilities. |
+| `list_remote_peers` | Read-only (also available to subtasks). Lists manually configured and auto-discovered peers without tokens (tagged with `source` and `requires_token`); set `probe: true` to check live online status and capabilities. |
 | `ask_remote_agent` | Parent only. Delegates a prompt to a remote peer assistant and returns its reply and `session_id` for multi-turn follow-ups. |
 | `exec_remote_cli` | Parent only. Runs one permitted CLI command directly on the target peer device. |
 
 Local calls pass through `Action::RemotePeer { peer, operation, detail, read_only }`. Under the default policy, read-only listing is allowed while remote delegation and remote CLI calls ask for host confirmation.
 
-On native targets, host an endpoint with `PeerServer` (pure `std::net::TcpListener`, default port `19840`) and optional UDP discovery via `PeerBeacon` (default port `32129`) and `discover_lan_peers(timeout_ms)`. Choose `PeerAuthMode::TokenOnly`, `PeerAuthMode::TokenAndApproval` (backed by an `InboundAuthorizer` callback), or `PeerAuthMode::ReadOnly`. The server enforces constant-time Bearer token checks, a 512 KiB request cap, target `CliPolicy`, bounded LRU remote sessions (`max_sessions`), and live hot-reloading via `server.update_config(...)`.
+Enable zero-configuration LAN discovery on the registry with `peers.set_auto_discover(true)` and `peers.set_local_peer_id(id)` (to filter out self-announcements). When auto-discovery is enabled, the assistant automatically mounts all remote peer tools even before any manual peer is added, refreshes LAN discovery on demand via UDP, and always lets manually configured peers override discovered entries sharing the same ID or normalized URL. If an auto-discovered peer advertises `requires_token: true` and no local token is configured, delegation and remote CLI calls return a `peer_auth_required` error guiding the user to configure the token.
+
+On native targets, host an endpoint with `PeerServer` (pure `std::net::TcpListener`, default port `19840`) and optional UDP discovery via `PeerBeacon` (default port `32129`, advertising `auth_mode` and `requires_token`) and `discover_lan_peers(timeout_ms)`. Choose one of four authentication modes:
+
+- `PeerAuthMode::Open`: Direct LAN access without requiring a Bearer token (even if a stale `auth_token` string remains in config).
+- `PeerAuthMode::TokenOnly`: Requires a non-empty `auth_token` matching `Authorization: Bearer <token>`.
+- `PeerAuthMode::TokenAndApproval`: Enforces Bearer authentication when `auth_token` is non-empty (or skips token check when blank) and requires host `InboundAuthorizer` approval for inbound `ask` and mutating `cli` calls.
+- `PeerAuthMode::ReadOnly`: Enforces Bearer authentication when `auth_token` is non-empty (or skips token check when blank) and strictly limits callers to read-only queries (rejecting write commands with HTTP 403).
+
+The server enforces constant-time Bearer token checks, a 512 KiB request cap, target `CliPolicy`, bounded LRU remote sessions (`max_sessions`), and live hot-reloading via `server.update_config(...)`.
 
 ```rust
 use bern::agent::{
-    AgentPeerTarget, PeerAuthMode, PeerConfig, PeerRegistry, PeerServer, PeerServerConfig,
-    generate_peer_token,
+    AgentPeerTarget, PeerAuthMode, PeerBeacon, PeerRegistry, PeerServer, PeerServerConfig,
 };
 use std::sync::Arc;
 
-let token = generate_peer_token();
 let server = PeerServer::start(
     PeerServerConfig {
         device_name: "Studio Node".into(),
-        auth_token: token.clone(),
-        auth_mode: PeerAuthMode::TokenOnly,
+        auth_token: String::new(),
+        auth_mode: PeerAuthMode::Open,
         ..PeerServerConfig::default()
     },
     Arc::new(AgentPeerTarget::new(bern::agent::current)),
 )?;
+let _beacon = PeerBeacon::start_for_server(bern::agent::DEFAULT_DISCOVERY_PORT, &server)?;
 
 let peers = Arc::new(PeerRegistry::new());
-peers.upsert(PeerConfig {
-    id: "studio".into(),
-    name: "Studio Node".into(),
-    base_url: format!("http://{}", server.local_addr()),
-    token,
-    enabled: true,
-    allow_delegate: true,
-    allow_cli: true,
-});
+peers.set_auto_discover(true);
+peers.set_local_peer_id(server.device_info().peer_id);
 let assistant = bern::agent::current()?.with_peers(peers);
 ```

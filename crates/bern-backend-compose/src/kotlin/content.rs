@@ -55,6 +55,7 @@ impl Generator<'_> {
         let style = self.text_style(element);
         let lines = element
             .number("lines")
+            .filter(|lines| *lines > 0.0)
             .map(|lines| format!(", lines = {}", lines.max(1.0) as i64))
             .unwrap_or_default();
         let number = |name: &str| match element.prop(name) {

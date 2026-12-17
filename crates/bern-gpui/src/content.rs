@@ -251,7 +251,8 @@ pub fn render_text_with(
     // Never wider than its container: narrower than its single line, it
     // wraps, or with a number of lines ends in an ellipsis.
     let element = element.min_w(px(0.0)).max_w(gpui::relative(1.0));
-    let element = match props.lines {
+    let line_limit = props.lines.filter(|&lines| lines > 0);
+    let element = match line_limit {
         Some(1) => element.truncate(),
         Some(lines) => element.line_clamp(lines),
         None => element,
@@ -271,7 +272,7 @@ pub fn render_text_with(
             (color, c.color("accent.text")),
             blur,
             px(line),
-            props.lines,
+            line_limit,
         ))
     };
     // Blurred, the text keeps its place but is drawn as spread copies.
@@ -281,10 +282,7 @@ pub fn render_text_with(
             .text_color(gpui::transparent_black())
             .child(content.clone())
             .child(crate::filters::blurred_text(
-                content,
-                color,
-                blur,
-                props.lines,
+                content, color, blur, line_limit,
             ))
             .into_any_element();
     }
@@ -293,7 +291,7 @@ pub fn render_text_with(
         Some(role) => {
             element
                 .relative()
-                .child(mark(content.clone(), c.color(role), px(line), props.lines))
+                .child(mark(content.clone(), c.color(role), px(line), line_limit))
         }
         None => element,
     };

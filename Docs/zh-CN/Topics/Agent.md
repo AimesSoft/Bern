@@ -134,45 +134,46 @@ let run = assistant.start_in(session.clone(), "查询选中的作品", on_event)
 
 ## 局域网跨设备助手协作
 
-通过 `agent.with_peers(registry)` 挂载 `PeerRegistry`，即可让内置助手发现并协同局域网内其他设备上运行的助手。客户端复用 Bern 跨平台 HTTP 传输层（含 WebAssembly `fetch`），使用共享 Bearer Token 访问 `/bern/agent/v1/...`。密钥在 `Debug` 输出中自动脱敏，且绝不会出现在 `PeerInfo`、模型工具结果或 UDP 发现回包中。
+通过 `agent.with_peers(registry)` 挂载 `PeerRegistry`，即可让内置助手发现并协同局域网内其他设备上运行的助手。客户端复用 Bern 跨平台 HTTP 传输层（含 WebAssembly `fetch`）访问 `/bern/agent/v1/...`，既支持局域网免密直连（`PeerAuthMode::Open`），也支持共享 Bearer Token 鉴权。密钥为空时不发送 `Authorization` 请求头，在 `Debug` 输出中自动脱敏，且绝不会出现在 `PeerInfo`、模型工具结果或 UDP 发现回包中。
 
 | 工具 | 作用域与行为 |
 | --- | --- |
-| `list_remote_peers` | 只读（子任务亦可用）。列出已配置的远端节点摘要（不含密钥）；传入 `probe: true` 可实时探测在线状态与能力。 |
+| `list_remote_peers` | 只读（子任务亦可用）。列出手动配置与局域网自动发现的远端节点摘要（不含密钥，附 `source` 与 `requires_token` 字段）；传入 `probe: true` 可实时探测在线状态与能力。 |
 | `ask_remote_agent` | 仅主任务可用。将任务或问题委派给远端设备的助手执行，并返回回复内容及用于多轮追问的 `session_id`。 |
 | `exec_remote_cli` | 仅主任务可用。在目标设备上直接执行允许的 CLI 命令。 |
 
 本地发起的远端调用均经过 `Action::RemotePeer { peer, operation, detail, read_only }` 授权检查。默认策略允许只读列表查询，而远端委派与远端 CLI 执行会请求宿主确认。
 
-在原生平台上，可使用基于标准库 `std::net::TcpListener` 的 `PeerServer`（默认端口 `19840`）托管服务端，并可选启用 `PeerBeacon`（默认 UDP 端口 `32129`）与 `discover_lan_peers(timeout_ms)` 进行局域网自动发现。服务端支持 `PeerAuthMode::TokenOnly`、`PeerAuthMode::TokenAndApproval`（接入 `InboundAuthorizer` 人工审批回调）与 `PeerAuthMode::ReadOnly` 三种鉴权模式，内置常量时间 Bearer Token 校验、512 KiB 请求大小上限、`CliPolicy` 策略过滤、LRU 多轮会话缓存（`max_sessions`），以及无需重启的 `server.update_config(...)` 配置热更新。
+调用 `peers.set_auto_discover(true)` 与 `peers.set_local_peer_id(id)`（用于过滤本机自身广播）即可启用局域网自动发现即用：即使尚未手动添加任何节点，助手也会自动挂载三个远端工具，并在查询或按名调用时按需执行 UDP 局域网发现；手动配置的节点始终按 ID 或规范化地址优先覆盖同设备的自动发现记录。若自动发现的目标节点声明 `requires_token: true` 且本地未配置密钥，调用会返回清晰的 `peer_auth_required` 提示。
+
+在原生平台上，可使用基于标准库 `std::net::TcpListener` 的 `PeerServer`（默认端口 `19840`）托管服务端，并可选启用 `PeerBeacon`（默认 UDP 端口 `32129`，回包携带 `auth_mode` 与 `requires_token`）与 `discover_lan_peers(timeout_ms)` 进行局域网自动发现。服务端提供四种鉴权模式：
+
+- `PeerAuthMode::Open`：局域网免密直连，不强制校验 Bearer 密钥（即使配置中残留旧 `auth_token` 也会直接放行）。
+- `PeerAuthMode::TokenOnly`：必须校验非空 `auth_token` 对应的 `Authorization: Bearer <token>`。
+- `PeerAuthMode::TokenAndApproval`：`auth_token` 非空时校验 Bearer（为空时免密钥），且对入站 `ask` 与写操作 `cli` 调用强制执行 `InboundAuthorizer` 本机审批。
+- `PeerAuthMode::ReadOnly`：`auth_token` 非空时校验 Bearer（为空时免密钥），且严格限制仅允许只读查询（写操作返回 HTTP 403）。
+
+服务端内置常量时间 Bearer Token 校验、512 KiB 请求大小上限、`CliPolicy` 策略过滤、LRU 多轮会话缓存（`max_sessions`），以及无需重启的 `server.update_config(...)` 配置热更新。
 
 ```rust
 use bern::agent::{
-    AgentPeerTarget, PeerAuthMode, PeerConfig, PeerRegistry, PeerServer, PeerServerConfig,
-    generate_peer_token,
+    AgentPeerTarget, PeerAuthMode, PeerBeacon, PeerRegistry, PeerServer, PeerServerConfig,
 };
 use std::sync::Arc;
 
-let token = generate_peer_token();
 let server = PeerServer::start(
     PeerServerConfig {
         device_name: "Studio Node".into(),
-        auth_token: token.clone(),
-        auth_mode: PeerAuthMode::TokenOnly,
+        auth_token: String::new(),
+        auth_mode: PeerAuthMode::Open,
         ..PeerServerConfig::default()
     },
     Arc::new(AgentPeerTarget::new(bern::agent::current)),
 )?;
+let _beacon = PeerBeacon::start_for_server(bern::agent::DEFAULT_DISCOVERY_PORT, &server)?;
 
 let peers = Arc::new(PeerRegistry::new());
-peers.upsert(PeerConfig {
-    id: "studio".into(),
-    name: "Studio Node".into(),
-    base_url: format!("http://{}", server.local_addr()),
-    token,
-    enabled: true,
-    allow_delegate: true,
-    allow_cli: true,
-});
+peers.set_auto_discover(true);
+peers.set_local_peer_id(server.device_info().peer_id);
 let assistant = bern::agent::current()?.with_peers(peers);
 ```

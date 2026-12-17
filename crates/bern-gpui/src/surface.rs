@@ -391,7 +391,7 @@ pub(crate) fn render_text(c: &Ctx, text: &TextNode) -> Div {
     }
     if text.truncate || text.lines == Some(1) {
         el = el.truncate();
-    } else if let Some(lines) = text.lines {
+    } else if let Some(lines) = text.lines.filter(|&lines| lines > 0) {
         el = el.line_clamp(lines);
     }
     if text.selectable {

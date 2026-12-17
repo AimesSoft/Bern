@@ -67,6 +67,7 @@ pub trait PeerTarget: Send + Sync {
             device_name: config.device_name.clone(),
             protocol_version: 1,
             auth_mode: config.auth_mode,
+            requires_token: config.requires_token(),
             allow_delegate: config.allow_delegate,
             allow_cli: config.allow_cli,
             capabilities: capabilities_for(config),
@@ -339,6 +340,7 @@ impl PeerTarget for AgentPeerTarget {
             device_name: config.device_name.clone(),
             protocol_version: 1,
             auth_mode: config.auth_mode,
+            requires_token: config.requires_token(),
             allow_delegate: config.allow_delegate,
             allow_cli: config.allow_cli,
             capabilities: capabilities_for(config),
@@ -831,7 +833,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn verify_bearer(auth_header: Option<&str>, expected_token: &str) -> bool {
-    if expected_token.trim().is_empty() {
+    let expected = expected_token.trim();
+    if expected.is_empty() {
         return false;
     }
     let Some(raw) = auth_header else {
@@ -843,7 +846,21 @@ fn verify_bearer(auth_header: Option<&str>, expected_token: &str) -> bool {
     if !scheme.eq_ignore_ascii_case("bearer") {
         return false;
     }
-    constant_time_eq(token.trim().as_bytes(), expected_token.as_bytes())
+    constant_time_eq(token.trim().as_bytes(), expected.as_bytes())
+}
+
+fn authorize_bearer(auth_header: Option<&str>, config: &PeerServerConfig) -> bool {
+    match config.auth_mode {
+        PeerAuthMode::Open => true,
+        PeerAuthMode::TokenOnly => verify_bearer(auth_header, &config.auth_token),
+        PeerAuthMode::TokenAndApproval | PeerAuthMode::ReadOnly => {
+            if config.auth_token.trim().is_empty() {
+                true
+            } else {
+                verify_bearer(auth_header, &config.auth_token)
+            }
+        }
+    }
 }
 
 fn write_json_response(
@@ -918,7 +935,7 @@ fn handle_connection(mut stream: TcpStream, remote: SocketAddr, state: Arc<Serve
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let auth_header = request.headers.get("authorization").map(String::as_str);
-    if !verify_bearer(auth_header, &config.auth_token) {
+    if !authorize_bearer(auth_header, &config) {
         let _ = write_json_response(
             &mut stream,
             401,
@@ -1143,6 +1160,8 @@ impl PeerBeacon {
                                     "device_name": device.device_name,
                                     "port": service_port,
                                     "capabilities": device.capabilities,
+                                    "auth_mode": device.auth_mode,
+                                    "requires_token": device.requires_token,
                                 });
                                 let _ = socket.send_to(reply.to_string().as_bytes(), sender);
                             }
@@ -1269,6 +1288,14 @@ pub fn discover_lan_peers_on_port(discovery_port: u16, timeout_ms: u64) -> Vec<D
                     .flatten()
                     .filter_map(|v| v.as_str().map(str::to_owned))
                     .collect();
+                let auth_mode = packet
+                    .get("auth_mode")
+                    .and_then(|v| serde_json::from_value::<PeerAuthMode>(v.clone()).ok())
+                    .unwrap_or_default();
+                let requires_token = packet
+                    .get("requires_token")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(auth_mode != PeerAuthMode::Open);
                 peers.push(DiscoveredPeer {
                     peer_id: peer_id.to_owned(),
                     device_name: device_name.to_owned(),
@@ -1276,6 +1303,8 @@ pub fn discover_lan_peers_on_port(discovery_port: u16, timeout_ms: u64) -> Vec<D
                     port,
                     base_url,
                     capabilities,
+                    auth_mode,
+                    requires_token,
                 });
             }
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}

@@ -98,12 +98,13 @@ pub fn text(spec: TextSpec) -> SurfaceNode {
         typo.weight = 700;
     }
     let color = ColorValue::Role(spec.color.unwrap_or_else(|| spec.emphasis.role()));
+    let lines = spec.lines.filter(|&lines| lines > 0);
     SurfaceNode::Text(TextNode {
         content: spec.content,
         typography: typo,
         color,
-        lines: spec.lines,
-        truncate: spec.lines == Some(1),
+        lines,
+        truncate: lines == Some(1),
         selectable: spec.selectable,
     })
 }

@@ -240,7 +240,7 @@ TextEdit {
         if (props.markdown && !props.selectable) {
             weak->setProperty("textFormat", 4);  // Text.MarkdownText
         }
-        if (props.lines && !props.selectable) {
+        if (props.lines && *props.lines > 0.0 && !props.selectable) {
             int maxLines = std::max(1, static_cast<int>(std::lround(*props.lines)));
             weak->setProperty("maximumLineCount", maxLines);
             weak->setProperty("wrapMode", maxLines <= 1 ? 0 : 3);  // Text.NoWrap vs Text.Wrap

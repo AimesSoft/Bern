@@ -196,6 +196,7 @@ pub(crate) async fn peer_json(
     if body.is_some() {
         headers.push(("Content-Type", "application/json".into()));
     }
+    let token = token.trim();
     if !token.is_empty() {
         headers.push(("Authorization", format!("Bearer {token}")));
     }
