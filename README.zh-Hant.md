@@ -405,6 +405,14 @@ $ showcase window confirm-close --window settings#1 --confirmation settings#1:c1
 <p>跨平台 2D 賽璐璐插畫與繪圖工作室，支援原生 GPU 畫布、繪圖板壓感、圖層合成與 PSD/SAI2 格式。</p>
 </td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://github.com/MCDFsteve/evihcra-bern"><img src="Docs/Assets/projects/evihcra.png" width="56" height="56" alt="不壓縮包 Evihcra"></a>
+<h3><a href="https://github.com/MCDFsteve/evihcra-bern">不壓縮包 Evihcra</a></h3>
+<p>Evihcra 的五端跨平台原生移植版（macOS、Windows、Linux、Android、iOS），把檔案「壓」得更大且可由常見解壓軟體還原，零改動重用上游 C/C++17 核心。</p>
+</td>
+<td width="50%" valign="top"></td>
+</tr>
 </table>
 
 ## 更多能力與擴充
