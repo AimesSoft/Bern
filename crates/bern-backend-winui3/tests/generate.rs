@@ -8365,3 +8365,41 @@ fn stacked_modals_serialize_content_dialogs_and_popovers_lift_flyout_max_width()
         "PresenterTheme must remain shared and unmodified"
     );
 }
+
+#[test]
+fn winui3_lazy_grid_tracks_scrollviewer_viewport_through_ancestor_transitions() {
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    let lazy_grid_start = features
+        .find("inline void LazyGrid(")
+        .expect("LazyGrid definition");
+    let lazy_grid_end = features[lazy_grid_start..]
+        .find("struct LazyRowPanel")
+        .map(|o| lazy_grid_start + o)
+        .expect("end of LazyGrid");
+    let lazy_grid = &features[lazy_grid_start..lazy_grid_end];
+
+    for part in [
+        "if (grid->blind || (grid->scrolls && scroll && scroll->viewer.get())) look();",
+        "loadedToken = panel.Loaded(follow);",
+        "if (loadedToken.value) impl->Loaded(loadedToken);",
+        "if (port > 0) grid->sight = Rect{0, y, static_cast<float>(panel.ActualWidth()), port};",
+    ] {
+        assert!(lazy_grid.contains(part), "LazyGrid missing `{part}`");
+    }
+    assert!(
+        !lazy_grid.contains("if (grid->disposed || !grid->blind) return;"),
+        "LazyGrid scroll follow handler must not skip ScrollViewer updates when EffectiveViewport is non-negative"
+    );
+
+    let panel_start = features
+        .find("struct LazyGridPanel")
+        .expect("LazyGridPanel definition");
+    let panel_section = &features[panel_start..lazy_grid_start];
+    assert_eq!(
+        panel_section
+            .matches("if (!sight || sight->Height <= 0 || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};")
+            .count(),
+        2,
+        "LazyGridPanel VisibleRange and Wanted must both guard non-positive sight height"
+    );
+}
