@@ -51,10 +51,13 @@ func bern_files_served(_ url: UnsafePointer<UInt8>?, _ len: Int) -> UInt8 { 0 }
 func bern_files_read(_ url: UnsafePointer<UInt8>?, _ len: Int) -> BernBuffer { BernBuffer() }
 func bern_buffer_free(_ buffer: BernBuffer) {}
 enum BernImage {
-    struct Picture: @unchecked Sendable { let image: CGImage }
+    struct Picture: @unchecked Sendable {
+        let image: CGImage
+        let frames: [(image: CGImage, delay: Double)]? = nil
+    }
     nonisolated static func sampledPixels(_ source: CGImageSource, width: CGFloat?, height: CGFloat?, fit: BernImageFit, scale: CGFloat) -> Int? { nil }
     nonisolated static func decode(_ source: CGImageSource, pixels: Int? = nil) -> Picture? {
-        CGImageSourceCreateImageAtIndex(source, 0, nil).map(Picture.init)
+        CGImageSourceCreateImageAtIndex(source, 0, nil).map { Picture(image: $0) }
     }
 }
 "#;
