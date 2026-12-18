@@ -28,3 +28,9 @@ Evihcra (Bern)
 https://github.com/MCDFsteve/evihcra-bern
 https://raw.githubusercontent.com/MCDFsteve/evihcra-bern/main/images/icon.png
 Retrieved / 获取日期: 2026-12-18
+
+Dlanor
+https://github.com/AimesSoft/Dlanor
+https://raw.githubusercontent.com/AimesSoft/Dlanor/main/assets/icon/hicolor/128x128/apps/dlanor.png
+https://raw.githubusercontent.com/AimesSoft/Dlanor/main/assets/icon/hicolor-dark/128x128/apps/dlanor.png
+Retrieved / 获取日期: 2026-12-18

@@ -411,7 +411,11 @@ $ showcase window confirm-close --window settings#1 --confirmation settings#1:c1
 <h3><a href="https://github.com/MCDFsteve/evihcra-bern">Evihcra</a></h3>
 <p>標準ツールで展開可能なままファイルを大きく“逆圧縮”する Evihcra の 5 プラットフォーム対応ネイティブ移植版（macOS / Windows / Linux / Android / iOS）。上流の C/C++17 コアを無改変で再利用しています。</p>
 </td>
-<td width="50%" valign="top"></td>
+<td width="50%" valign="top">
+<a href="https://github.com/AimesSoft/Dlanor"><picture><source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/projects/dlanor-dark.png"><img src="Docs/Assets/projects/dlanor.png" width="56" height="56" alt="Dlanor"></picture></a>
+<h3><a href="https://github.com/AimesSoft/Dlanor">Dlanor</a></h3>
+<p>クロスプラットフォーム対応のネイティブディスク容量可視化・ステータスバーリング監視・ビルド成果物クリーナー（macOS / Windows / Linux / Android）。同心円リング・棒グラフ・ツリーマップ表示と高速スナップショットスキャンに対応。</p>
+</td>
 </tr>
 </table>
 

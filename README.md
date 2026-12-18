@@ -411,7 +411,11 @@ You can run the same commands yourself, including app-specific ones such as `sho
 <h3><a href="https://github.com/MCDFsteve/evihcra-bern">Evihcra</a></h3>
 <p>A cross-platform native port of Evihcra that inflates files into standard extractable archives across macOS, Windows, Linux, Android and iOS, reusing the upstream C/C++17 engine untouched.</p>
 </td>
-<td width="50%" valign="top"></td>
+<td width="50%" valign="top">
+<a href="https://github.com/AimesSoft/Dlanor"><picture><source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/projects/dlanor-dark.png"><img src="Docs/Assets/projects/dlanor.png" width="56" height="56" alt="Dlanor"></picture></a>
+<h3><a href="https://github.com/AimesSoft/Dlanor">Dlanor</a></h3>
+<p>A cross-platform native disk space visualizer, status-bar ring monitor and build artifact cleaner with orbital, bar and treemap views across macOS, Windows, Linux and Android.</p>
+</td>
 </tr>
 </table>
 
