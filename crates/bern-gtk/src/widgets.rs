@@ -5935,6 +5935,9 @@ pub struct SectionProps {
 #[allow(non_snake_case)]
 pub fn Section(p: &Parent, ctx: &Ctx, props: SectionProps, children: Build) {
     let group = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    // Match Qt/SwiftUI/Compose: a Section fills the width given by its
+    // enclosing Column or Row (Forms still clamp via AdwClamp).
+    group.set_hexpand(true);
     if let Some(title) = &props.title {
         let heading = gtk::Label::new(None);
         heading.set_xalign(0.0);
@@ -5945,6 +5948,7 @@ pub fn Section(p: &Parent, ctx: &Ctx, props: SectionProps, children: Build) {
         group.append(&heading);
     }
     let list = boxed_list();
+    list.set_hexpand(true);
     // A plain section's rows keep the page's layout, whatever the form
     // gives its groups: only its own insets apply.
     let form = ctx
