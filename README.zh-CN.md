@@ -411,7 +411,11 @@ $ showcase window confirm-close --window settings#1 --confirmation settings#1:c1
 <h3><a href="https://github.com/MCDFsteve/evihcra-bern">不压缩包 Evihcra</a></h3>
 <p>Evihcra 的五端跨平台原生移植版（macOS、Windows、Linux、Android、iOS），把文件“压”得更大且可被常见解压软件还原，零改动复用上游 C/C++17 核心。</p>
 </td>
-<td width="50%" valign="top"></td>
+<td width="50%" valign="top">
+<a href="https://github.com/AimesSoft/Dlanor"><picture><source media="(prefers-color-scheme: dark)" srcset="Docs/Assets/projects/dlanor-dark.png"><img src="Docs/Assets/projects/dlanor.png" width="56" height="56" alt="Dlanor"></picture></a>
+<h3><a href="https://github.com/AimesSoft/Dlanor">Dlanor</a></h3>
+<p>跨平台原生磁盘空间透视、任务栏圆环监控与构建产物清理工具（macOS、Windows、Linux、Android），支持同心环、柱状图与测绘网格视图以及快照秒开。</p>
+</td>
 </tr>
 </table>
 
