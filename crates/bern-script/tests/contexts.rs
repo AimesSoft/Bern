@@ -1,6 +1,6 @@
 use bern_script::{
     CliCall, CliDispatcher, CliError, CliInput, CliPolicy, CliTargetKind, Context, Evaluation,
-    Value, split_line,
+    ScriptLimits, Value, split_line,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -95,6 +95,61 @@ fn persistent_contexts_values_promises_errors_and_limits() {
     );
     assert!(result(first.eval("while(true) {}")).is_err());
     assert_eq!(result(first.eval("6 * 7")).unwrap(), 42);
+}
+
+#[test]
+#[cfg(feature = "quickjs")]
+fn custom_script_limits_control_memory_stack_and_interrupt_budgets() {
+    // Tight memory limit rejects a 6 MiB allocation while a larger limit permits it.
+    let tight =
+        Context::with_limits(ScriptLimits::default().with_memory_limit(4 * 1024 * 1024)).unwrap();
+    assert!(
+        result(tight.eval("new Uint8Array(6 * 1024 * 1024).length")).is_err(),
+        "4 MiB limit should reject a 6 MiB allocation"
+    );
+
+    let roomy = Context::with_policy_and_limits(
+        CliPolicy::allow_all(),
+        ScriptLimits::default()
+            .with_memory_limit(128 * 1024 * 1024)
+            .with_stack_limit(2 * 1024 * 1024)
+            .with_max_interrupt_ticks(1000),
+    )
+    .unwrap();
+    assert_eq!(
+        result(roomy.eval("new Uint8Array(72 * 1024 * 1024).length")).unwrap(),
+        72 * 1024 * 1024
+    );
+
+    // Custom interrupt tick budget controls how much synchronous work completes.
+    let low_ticks =
+        Context::with_limits(ScriptLimits::default().with_max_interrupt_ticks(2)).unwrap();
+    let loop_src = "let s = 0; for (let i = 0; i < 500000; i++) { s += i & 1; } s";
+    assert!(
+        result(low_ticks.eval(loop_src)).is_err(),
+        "2 interrupt ticks should interrupt a 500k-iteration loop"
+    );
+    assert_eq!(result(roomy.eval(loop_src)).unwrap(), 250_000);
+
+    // Custom stack limit allows deeper recursion than a tightly capped context.
+    let low_stack =
+        Context::with_limits(ScriptLimits::default().with_stack_limit(32 * 1024)).unwrap();
+    let recur_src = "function d(n) { return n <= 0 ? 0 : 1 + d(n - 1); } d(200)";
+    assert!(
+        result(low_stack.eval(recur_src)).is_err(),
+        "32 KiB stack limit should reject 200 frames"
+    );
+    assert_eq!(result(roomy.eval(recur_src)).unwrap(), 200);
+
+    // Zero fields fall back to default guards so runaway loops are still bounded.
+    let fallback = Context::with_limits(ScriptLimits {
+        memory_limit: 0,
+        stack_limit: 0,
+        max_interrupt_ticks: 0,
+    })
+    .unwrap();
+    assert!(result(fallback.eval("while(true) {}")).is_err());
+    assert_eq!(result(fallback.eval("1 + 1")).unwrap(), 2);
 }
 
 #[cfg(feature = "quickjs")]
@@ -351,8 +406,11 @@ fn host_cli_routing_policy_and_timeout() {
     host::stop();
     host::start();
 
-    let context =
-        Context::with_policy(CliPolicy::allow_only(["demo.ping"]).with_timeout_ms(100)).unwrap();
+    let context = Context::with_policy_and_limits(
+        CliPolicy::allow_only(["demo.ping"]).with_timeout_ms(100),
+        ScriptLimits::default().with_memory_limit(128 * 1024 * 1024),
+    )
+    .unwrap();
     let _eval = context.eval("1");
     let batch: Value = serde_json::from_str(&host::poll(0.0)).unwrap();
     let ctx_id = batch[0]["context"].as_str().unwrap().to_owned();

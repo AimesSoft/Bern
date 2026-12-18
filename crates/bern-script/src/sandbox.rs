@@ -20,6 +20,7 @@ impl Sandbox {
                     dispatcher: _dispatcher,
                     stop: stop.clone(),
                 },
+                ScriptLimits::default(),
             )?;
             Ok(Self {
                 context: Context { policy, worker },
