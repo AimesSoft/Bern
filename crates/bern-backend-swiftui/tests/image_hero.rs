@@ -46,6 +46,12 @@ enum BernImage {
             return view
         }
         func spin(_ seconds: Double) { RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds)) }
+        func waitUntil(timeout: Double = 0.5, _ condition: () -> Bool) {
+            let deadline = Date(timeIntervalSinceNow: timeout)
+            while !condition() && Date() < deadline {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+        }
         func ghosts() -> [BernHeroFlightView] {
             (root.superview?.subviews.compactMap { $0 as? BernHeroOverlay }.flatMap { $0.subviews } ?? [])
                 .compactMap { $0 as? BernHeroFlightView }
@@ -57,10 +63,10 @@ enum BernImage {
         precondition(ghosts().isEmpty, "initial mount must not fly")
         let destination = anchor(right, CGRect(x: 20, y: 160, width: 540, height: 303.75))
         destination.visibility = { destinationHidden = $0 }
-        spin(0.08)
+        waitUntil { ghosts().count == 1 && ghosts()[0].frame.width > 200 }
         precondition(ghosts().count == 1 && sourceHidden && destinationHidden, "one flight above both columns")
         let halfway = ghosts()[0].frame
-        precondition(halfway.width > 200 && halfway.width < 540, "must interpolate geometry")
+        precondition(halfway.width > 200 && halfway.width < 540, "must interpolate geometry (got width=\(halfway.width))")
         destination.removeFromSuperview()
         let restored = anchor(left, CGRect(x: 10, y: 30, width: 200, height: 112.5))
         spin(0.04)
@@ -130,9 +136,9 @@ enum BernImage {
         precondition(ghosts().isEmpty, "a view's first mount must not fly")
         let shell = viewAnchor(right, CGRect(x: 0, y: 0, width: 580, height: 600))
         shell.visibility = { shellHidden = $0 }
-        spin(0.08)
+        waitUntil { ghosts().count == 1 && ghosts()[0].frame.width > 150 }
         precondition(ghosts().count == 1 && previewHidden && shellHidden, "a view flies as a picture of the window")
-        precondition(ghosts()[0].frame.width > 150 && ghosts()[0].frame.width < 580, "the picture grows")
+        precondition(ghosts()[0].frame.width > 150 && ghosts()[0].frame.width < 580, "the picture grows (got width=\(ghosts()[0].frame.width))")
         spin(1.3)
         precondition(ghosts().isEmpty && !previewHidden && !shellHidden, "the view flight settles")
         window.close()
