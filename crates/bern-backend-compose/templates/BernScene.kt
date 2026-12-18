@@ -2175,7 +2175,7 @@ fun BernSizedSearchField(
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submit?.invoke() }),
-                modifier = Modifier.weight(1f).semantics { contentDescription = prompt },
+                modifier = Modifier.bernEditingFocus().weight(1f).semantics { contentDescription = prompt },
                 decorationBox = { field ->
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (value.isEmpty()) Text(prompt, style = style, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)

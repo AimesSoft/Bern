@@ -899,14 +899,18 @@ fun BernWindowDragArea(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Modifier.bernEditingFocus(): Modifier {
+internal fun Modifier.bernEditingFocus(): Modifier {
     val regions = LocalBernEditingAncestors.current
     val token = remember { Any() }
     DisposableEffect(regions, token) {
-        onDispose { regions.forEach { it.editors.remove(token) } }
+        onDispose {
+            regions.forEach { it.editors.remove(token) }
+            BernShortcuts.editorFocused(token, false)
+        }
     }
     return onFocusChanged { state ->
         regions.forEach { if (state.isFocused) it.editors.add(token) else it.editors.remove(token) }
+        BernShortcuts.editorFocused(token, state.isFocused)
     }
 }
 
@@ -1115,7 +1119,7 @@ fun BernSearchField(
         singleLine = true,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { submit?.invoke() }),
-        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        modifier = modifier.bernEditingFocus().fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
     )
 }
 
@@ -3604,6 +3608,7 @@ fun BernNumberInput(
             ),
             keyboardActions = KeyboardActions(onDone = { commitText() }),
             modifier = Modifier
+                .bernEditingFocus()
                 .widthIn(min = 76.dp, max = 120.dp)
                 .onFocusChanged { if (!it.isFocused) commitText() },
         )

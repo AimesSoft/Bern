@@ -265,6 +265,7 @@ thread_local! {
     static SHORTCUTS: RefCell<Vec<ShortcutEntry>> = const { RefCell::new(Vec::new()) };
     static ACTIVE_HOLD: RefCell<Option<ActiveHold>> = const { RefCell::new(None) };
     static HOLD_TOKEN: Cell<u64> = const { Cell::new(0) };
+    static MODAL_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Bern's `cmd+shift+o` as GPUI's `cmd-shift-o`.
@@ -272,8 +273,18 @@ fn keystroke(shortcut: &str) -> String {
     shortcut.replace('+', "-").to_lowercase()
 }
 
+pub(crate) fn mark_modal_open() {
+    MODAL_OPEN.with(|flag| flag.set(true));
+}
+
+pub(crate) fn is_modal_open() -> bool {
+    MODAL_OPEN.with(Cell::get)
+}
+
 pub(crate) fn clear_shortcuts() {
     SHORTCUTS.with(|shortcuts| shortcuts.borrow_mut().clear());
+    MODAL_OPEN.with(|flag| flag.set(false));
+    crate::behaviors::reset_recording();
 }
 
 /// Release any in-flight `Shortcut(hold:)` without triggering its tap action
@@ -1535,6 +1546,11 @@ pub fn focused(key: &str) -> bool {
     FOCUS.with(|focus| focus.borrow().get(key).is_some_and(|(focused, _)| *focused))
 }
 
+/// Whether any text input currently has keyboard focus.
+pub(crate) fn any_text_focused() -> bool {
+    FOCUS.with(|focus| focus.borrow().values().any(|(focused, _)| *focused))
+}
+
 /// Give the field `key` the keyboard when it next draws.
 pub fn request_focus(key: &str) {
     FOCUS_REQUEST.with(|request| *request.borrow_mut() = Some(key.to_string().into()));
@@ -2082,8 +2098,19 @@ pub(crate) fn default_drop_area(
 
 /// Run the button shortcut a keystroke names, if one does.
 pub(crate) fn keystroke_pressed(keystroke: &gpui::Keystroke, cx: &mut App) {
+    if crate::behaviors::is_recording() || crate::bar::is_menu_open() {
+        return;
+    }
     let (formatted, bare) = format_keystroke(keystroke);
     if bare && crate::search::keystroke(&keystroke.key, cx) {
+        return;
+    }
+    if is_modal_open() && keystroke.key != "escape" {
+        return;
+    }
+    let plain =
+        !keystroke.modifiers.platform && !keystroke.modifiers.control && !keystroke.modifiers.alt;
+    if plain && any_text_focused() && keystroke.key != "escape" {
         return;
     }
     run_shortcut(&formatted, cx);

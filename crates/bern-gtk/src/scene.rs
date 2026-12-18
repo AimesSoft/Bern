@@ -1580,7 +1580,10 @@ pub fn Modal(_p: &Parent, ctx: &Ctx, props: ModalProps, children: Build) {
         });
         frame.add_controller(click);
     }
+    let modal_win = Rc::clone(ctx.win());
+    modal_win.enter_modal();
     on_cleanup(move || {
+        modal_win.leave_modal();
         frame.remove_css_class("bern-shown");
         frame.imp().closing.set(true);
         // The card plays its disappearing transition, if it has one, and
@@ -1721,9 +1724,25 @@ pub fn Alert(_p: &Parent, ctx: &Ctx, props: AlertProps) {
             cancel();
         }
     });
+    win.enter_modal();
+    let modal_released = Rc::new(Cell::new(false));
+    let release_modal = {
+        let win = Rc::downgrade(&win);
+        let modal_released = Rc::clone(&modal_released);
+        move || {
+            if !modal_released.replace(true)
+                && let Some(win) = win.upgrade()
+            {
+                win.leave_modal();
+            }
+        }
+    };
+    let release_on_closed = release_modal.clone();
+    dialog.connect_closed(move |_| release_on_closed());
     dialog.present(Some(&win.window));
     let dialog_cleanup = dialog.clone();
     on_cleanup(move || {
+        release_modal();
         handled.set(true);
         dialog_cleanup.force_close();
     });

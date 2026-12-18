@@ -714,6 +714,18 @@ pub struct ShortcutInputProps {
     pub enabled: bool,
 }
 
+thread_local! {
+    static RECORDING_SHORTCUT: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn reset_recording() {
+    RECORDING_SHORTCUT.with(|flag| flag.set(false));
+}
+
+pub(crate) fn is_recording() -> bool {
+    RECORDING_SHORTCUT.with(Cell::get)
+}
+
 #[derive(IntoElement)]
 struct Recorder {
     c: Ctx,
@@ -729,6 +741,9 @@ impl RenderOnce for Recorder {
             window.use_keyed_state(self.key.clone(), cx, |_, cx| cx.focus_handle());
         let focus = focus.read(cx).clone();
         let recording = focus.is_focused(window);
+        if recording {
+            RECORDING_SHORTCUT.with(|flag| flag.set(true));
+        }
         let shown = if recording {
             self.props.prompt.clone()
         } else if self.current.is_empty() {
@@ -756,18 +771,26 @@ impl RenderOnce for Recorder {
         let clicked = focus.clone();
         element
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| window.focus(&clicked, cx))
+            .on_click(move |_, window, cx| {
+                RECORDING_SHORTCUT.with(|flag| flag.set(true));
+                window.focus(&clicked, cx);
+            })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 cx.stop_propagation();
                 match event.keystroke.key.as_str() {
-                    "escape" => window.blur(cx),
+                    "escape" => {
+                        RECORDING_SHORTCUT.with(|flag| flag.set(false));
+                        window.blur(cx);
+                    }
                     "backspace" | "delete" if !event.keystroke.modifiers.modified() => {
                         choose(String::new());
+                        RECORDING_SHORTCUT.with(|flag| flag.set(false));
                         window.blur(cx);
                     }
                     _ => {
                         if let Some(keys) = written(event) {
                             choose(keys);
+                            RECORDING_SHORTCUT.with(|flag| flag.set(false));
                             window.blur(cx);
                         }
                     }

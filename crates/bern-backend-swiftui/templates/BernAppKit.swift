@@ -4854,6 +4854,9 @@ final class BernEventMonitor {
             // it is not input and must not wake an already idle window.
             self?.reset(context, after: seconds, activity: false)
         }
+        context.wakeIdle = { [weak self] in
+            self?.activity(after: seconds)
+        }
         reset(context, after: seconds)
     }
 
@@ -4865,6 +4868,7 @@ final class BernEventMonitor {
         lastMouseLocation = nil
         // A change of the areas does not start counting again while off.
         context?.idleAreasChanged = nil
+        context?.wakeIdle = nil
         context = nil
         timer?.invalidate()
         timer = nil

@@ -7492,7 +7492,6 @@ inline std::pair<std::string, winrt::hstring> RoleBucket(char const* role) {
 struct Menu {
     winrt::Windows::Foundation::Collections::IVector<controls::MenuFlyoutItemBase> items{nullptr};
     Win* win = nullptr;
-    std::vector<xaml::Input::KeyboardAccelerator>* accelerators = nullptr;
     bool divider = false;
 
     void Divider() { divider = true; }
@@ -7530,21 +7529,19 @@ struct Menu {
             }
             items.Append(entry);
         }
-        if (!shortcut.empty() && win && accelerators) {
+        if (!shortcut.empty() && win && enabled && run.activate) {
             if (auto chord = B::ChordOf(shortcut.c_str())) {
-                xaml::Input::KeyboardAccelerator accel;
-                accel.Key(chord->first);
-                accel.Modifiers(chord->second);
-                accel.IsEnabled(enabled);
-                if (run.activate) {
-                    accel.Invoked([activate = run.activate, enabled](auto&&, xaml::Input::KeyboardAcceleratorInvokedEventArgs const& args) {
-                        if (!enabled) return;
-                        args.Handled(true);
+                B::EnsureShortcutPreview(win);
+                win->menuBarShortcuts.push_back(std::make_shared<Win::WindowShortcut>(Win::WindowShortcut{
+                    ++win->nextShortcutToken,
+                    chord->first,
+                    chord->second,
+                    [activate = run.activate] {
                         activate();
-                    });
-                }
-                win->root.KeyboardAccelerators().Append(accel);
-                accelerators->push_back(accel);
+                        return true;
+                    },
+                    false,
+                }));
             }
         }
     }
@@ -7553,7 +7550,7 @@ struct Menu {
         controls::MenuFlyoutSubItem sub;
         sub.Language(Wide(bern::Text::PeekLanguage()));
         sub.Text(label);
-        Menu child{sub.Items(), win, accelerators, false};
+        Menu child{sub.Items(), win, false};
         fill(child);
         if (sub.Items().Size() == 0) return;
         Separate();
@@ -7570,7 +7567,6 @@ private:
 struct Builder {
     controls::MenuBar bar{nullptr};
     Win* win = nullptr;
-    std::vector<xaml::Input::KeyboardAccelerator>* accelerators = nullptr;
     std::map<std::string, controls::MenuBarItem> byRole;
 
     void CompactItem(controls::MenuBarItem const& item) const {
@@ -7587,7 +7583,7 @@ struct Builder {
             auto [bucket, title] = RoleBucket(role);
             auto existing = byRole.find(bucket);
             if (existing != byRole.end()) {
-                MenuBarArea::Menu menu{existing->second.Items(), win, accelerators, true};
+                MenuBarArea::Menu menu{existing->second.Items(), win, true};
                 fill(menu);
                 return;
             }
@@ -7595,7 +7591,7 @@ struct Builder {
             item.Language(lang);
             item.Title(title);
             CompactItem(item);
-            MenuBarArea::Menu menu{item.Items(), win, accelerators, false};
+            MenuBarArea::Menu menu{item.Items(), win, false};
             fill(menu);
             if (item.Items().Size() == 0) return;
             bar.Items().Append(item);
@@ -7606,7 +7602,7 @@ struct Builder {
         item.Language(lang);
         item.Title(label);
         CompactItem(item);
-        MenuBarArea::Menu menu{item.Items(), win, accelerators, false};
+        MenuBarArea::Menu menu{item.Items(), win, false};
         fill(menu);
         if (item.Items().Size() == 0) return;
         bar.Items().Append(item);
@@ -7621,14 +7617,7 @@ inline void Mount(Win& win, controls::MenuBar const& bar) {
         // Track language changes so role titles and menu labels update immediately.
         bar.Language(Wide(bern::Text::Language()));
         (void)bern::Text::Tr(app->catalog.name);
-        if (raw->root) {
-            auto accels = raw->root.KeyboardAccelerators();
-            for (auto const& accel : raw->menuBarAccelerators) {
-                uint32_t index = 0;
-                if (accels.IndexOf(accel, index)) accels.RemoveAt(index);
-            }
-        }
-        raw->menuBarAccelerators.clear();
+        raw->menuBarShortcuts.clear();
         bar.Items().Clear();
         Ctx c;
         c.comp = "menu_bar";
@@ -7639,7 +7628,7 @@ inline void Mount(Win& win, controls::MenuBar const& bar) {
                 break;
             }
         }
-        Builder builder{bar, raw, &raw->menuBarAccelerators};
+        Builder builder{bar, raw};
         app->menuBar->build(c, builder);
 #if BERN_WINUI
         if (raw->unifiedMenuBar && raw->titleBar) raw->titleBar.InvalidateArrange();

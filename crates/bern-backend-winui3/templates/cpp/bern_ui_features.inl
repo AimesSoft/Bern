@@ -2862,13 +2862,8 @@ inline std::optional<std::string> KeyName(winrt::Windows::System::VirtualKey key
     return std::nullopt;
 }
 
-/// While mounted, `keys` (`cmd` is Control on Windows) calls `invoked`,
-/// which says whether it handled them, as a keyboard accelerator of the
-/// window. Without Control or Alt the keys are text while a text field has
-/// the focus. With `quiet`, which says whether they are enabled, the keys
-/// do not wake a window at rest.
-inline void Accelerator(Ctx const& ctx, char const* keys, std::function<bool()> invoked, std::function<bool()> quiet = nullptr) {
-    if (!ctx.win || !ctx.win->root) return;
+/// The key and modifiers a shortcut in Bern's form names.
+inline std::optional<std::pair<winrt::Windows::System::VirtualKey, winrt::Windows::System::VirtualKeyModifiers>> ChordOf(char const* keys) {
     using winrt::Windows::System::VirtualKeyModifiers;
     std::string all = keys ? keys : "";
     std::vector<std::string> parts;
@@ -2881,57 +2876,149 @@ inline void Accelerator(Ctx const& ctx, char const* keys, std::function<bool()> 
             part += c;
         }
     }
-    if (parts.empty()) return;
+    if (parts.empty()) return std::nullopt;
     auto key = KeyOf(parts.back());
-    if (!key) return;
+    if (!key) return std::nullopt;
     auto modifiers = VirtualKeyModifiers::None;
     for (size_t i = 0; i + 1 < parts.size(); ++i) {
         if (parts[i] == "cmd" || parts[i] == "ctrl") modifiers |= VirtualKeyModifiers::Control;
         else if (parts[i] == "alt") modifiers |= VirtualKeyModifiers::Menu;
         else if (parts[i] == "shift") modifiers |= VirtualKeyModifiers::Shift;
     }
-    xaml::Input::KeyboardAccelerator accelerator;
-    accelerator.Key(*key);
-    accelerator.Modifiers(modifiers);
-    bool typed = (modifiers & (VirtualKeyModifiers::Control | VirtualKeyModifiers::Menu)) == VirtualKeyModifiers::None;
+    return std::pair{*key, modifiers};
+}
+
+/// The modifiers held down now.
+inline winrt::Windows::System::VirtualKeyModifiers HeldModifiers() {
+    using winrt::Windows::System::VirtualKeyModifiers;
+    auto held = VirtualKeyModifiers::None;
+    if (GetKeyState(VK_CONTROL) < 0) held |= VirtualKeyModifiers::Control;
+    if (GetKeyState(VK_MENU) < 0) held |= VirtualKeyModifiers::Menu;
+    if (GetKeyState(VK_SHIFT) < 0) held |= VirtualKeyModifiers::Shift;
+    return held;
+}
+
+/// Whether `root`'s focused element is a text editor that consumes plain keys.
+inline bool TextControlFocused(xaml::FrameworkElement const& root) {
+    if (!root || !root.XamlRoot()) return false;
+    auto focused = xaml::Input::FocusManager::GetFocusedElement(root.XamlRoot());
+    if (!focused) return false;
+    if (focused.try_as<controls::TextBox>() || focused.try_as<controls::PasswordBox>() || focused.try_as<controls::RichEditBox>()) return true;
+    auto cls = winrt::get_class_name(focused);
+    return std::wstring_view(cls).find(L"WebView") != std::wstring_view::npos;
+}
+
+/// Whether a modal dialog or native menu flyout is currently open in this XamlRoot.
+inline bool HasOpenBlockingPopup(xaml::FrameworkElement const& scopeRoot) {
+    if (!scopeRoot || !scopeRoot.XamlRoot()) return false;
+    for (auto const& popup : media::VisualTreeHelper::GetOpenPopupsForXamlRoot(scopeRoot.XamlRoot())) {
+        if (!popup || !popup.IsOpen()) continue;
+        auto child = popup.Child();
+        if (!child) continue;
+        if (child.try_as<controls::MenuFlyoutPresenter>() || child.try_as<controls::ContentDialog>()) return true;
+        auto cls = winrt::get_class_name(child);
+        if (std::wstring_view(cls).find(L"MenuFlyout") != std::wstring_view::npos ||
+            std::wstring_view(cls).find(L"ContentDialog") != std::wstring_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Dispatches mounted window/control and menu-bar shortcuts during tunneling
+/// `PreviewKeyDown` so focused buttons or menus do not swallow keys such as
+/// Space before the shortcut sees them.
+inline bool DispatchWindowShortcut(Win* win, xaml::FrameworkElement const& scopeRoot, xaml::Input::KeyRoutedEventArgs const& args, bool fromPopover) {
+    using winrt::Windows::System::VirtualKey;
+    using winrt::Windows::System::VirtualKeyModifiers;
+    if (!win || args.Handled() || shortcutRecording) return false;
+    if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) return false;
+    auto targetKey = args.Key();
+    if (fromPopover && targetKey == VirtualKey::Escape) return false;
+    auto held = HeldModifiers();
+    bool plain = (held & (VirtualKeyModifiers::Control | VirtualKeyModifiers::Menu)) == VirtualKeyModifiers::None;
+    if (HasOpenBlockingPopup(scopeRoot)) return false;
+    if (plain && TextControlFocused(scopeRoot)) return false;
+    // Active `Shortcut(hold:)` entries own their key's tap/hold lifecycle.
+    for (auto const& hold : win->holdShortcuts) {
+        if (hold && hold->key == targetKey && hold->modifiers == held && (!hold->active || hold->active())) {
+            return false;
+        }
+    }
+    auto tryList = [&](std::vector<std::shared_ptr<Win::WindowShortcut>> const& list) -> bool {
+        auto snapshot = list;
+        for (auto it = snapshot.rbegin(); it != snapshot.rend(); ++it) {
+            auto const& entry = *it;
+            if (!entry || entry->key != targetKey || entry->modifiers != held || !entry->invoked) continue;
+            if (entry->invoked()) {
+                if (entry->quiet) {
+                    win->quietKeyConsumed = targetKey;
+                    uint64_t seq = ++win->quietKeySeq;
+                    std::weak_ptr<bool> alive(win->life);
+                    Host::Post([win, alive, seq] {
+                        if (!alive.expired() && win->quietKeySeq == seq) win->quietKeyConsumed.reset();
+                    });
+                }
+                args.Handled(true);
+                return true;
+            }
+        }
+        return false;
+    };
+    if (tryList(win->shortcuts)) return true;
+    return tryList(win->menuBarShortcuts);
+}
+
+/// Ensures `win->root` has the single tunneling `PreviewKeyDown` dispatcher.
+inline void EnsureShortcutPreview(Win* win) {
+    if (!win || !win->root || win->shortcutPreviewInstalled) return;
+    win->shortcutPreviewInstalled = true;
+    std::weak_ptr<bool> alive(win->life);
+    auto weakRoot = winrt::make_weak(win->root);
+    auto handler = xaml::Input::KeyEventHandler([win, alive, weakRoot](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
+        if (alive.expired()) return;
+        if (auto root = weakRoot.get()) DispatchWindowShortcut(win, root, args, false);
+    });
+    win->root.AddHandler(xaml::UIElement::PreviewKeyDownEvent(), winrt::box_value(handler), false);
+}
+
+/// While mounted, `keys` (`cmd` is Control on Windows) calls `invoked`,
+/// which says whether it handled them, as a tunneling shortcut of the
+/// window. Without Control or Alt the keys are text while a text field has
+/// the focus. With `quiet`, which says whether they are enabled, the keys
+/// do not wake a window at rest.
+inline void Accelerator(Ctx const& ctx, char const* keys, std::function<bool()> invoked, std::function<bool()> quiet = nullptr) {
+    if (!ctx.win || !ctx.win->root) return;
+    auto chord = ChordOf(keys);
+    if (!chord) return;
+    auto [targetKey, modifiers] = *chord;
+    EnsureShortcutPreview(ctx.win);
     bool isQuiet = static_cast<bool>(quiet);
     std::weak_ptr<bool> alive(ctx.win->life);
     auto shown = ctx.shown;
     auto scopeLive = Reactive::current ? Reactive::current->LiveToken() : nullptr;
-    accelerator.Invoked([invoked, typed, isQuiet, win = ctx.win, alive, shown, scopeLive, targetKey = *key, root = winrt::make_weak(ctx.win->root)](auto&&, xaml::Input::KeyboardAcceleratorInvokedEventArgs const& args) {
-        if ((scopeLive && !*scopeLive) || shortcutRecording || !IsShownPeeked(shown)) return;
-        if (typed)
-            if (auto element = root.get(); element && element.XamlRoot()) {
-                auto focused = xaml::Input::FocusManager::GetFocusedElement(element.XamlRoot());
-                if (focused && (focused.try_as<controls::TextBox>() || focused.try_as<controls::PasswordBox>())) return;
-            }
-        if (invoked()) {
-            if (isQuiet && !alive.expired()) {
-                win->quietKeyConsumed = targetKey;
-                uint64_t seq = ++win->quietKeySeq;
-                Host::Post([win, alive, seq] {
-                    if (!alive.expired() && win->quietKeySeq == seq) win->quietKeyConsumed.reset();
-                });
-            }
-            args.Handled(true);
-        }
+    auto entry = std::make_shared<Win::WindowShortcut>(Win::WindowShortcut{
+        ++ctx.win->nextShortcutToken,
+        targetKey,
+        modifiers,
+        [invoked = std::move(invoked), shown, scopeLive] {
+            if ((scopeLive && !*scopeLive) || !IsShownPeeked(shown)) return false;
+            return invoked();
+        },
+        isQuiet,
+    });
+    ctx.win->shortcuts.push_back(entry);
+    Reactive::OnImmediateCleanup([win = ctx.win, alive, entry] {
+        if (!alive.expired()) std::erase(win->shortcuts, entry);
     });
     if (quiet) {
         auto quietShown = [quiet = std::move(quiet), shown, scopeLive] { return (!scopeLive || *scopeLive) && IsShownPeeked(shown) && quiet(); };
-        auto entry = std::make_shared<Win::QuietKey>(Win::QuietKey{*key, modifiers, std::move(quietShown)});
-        ctx.win->quietKeys.push_back(entry);
-        Reactive::OnImmediateCleanup([win = ctx.win, alive, entry] {
-            if (!alive.expired()) std::erase(win->quietKeys, entry);
+        auto qentry = std::make_shared<Win::QuietKey>(Win::QuietKey{targetKey, modifiers, std::move(quietShown)});
+        ctx.win->quietKeys.push_back(qentry);
+        Reactive::OnImmediateCleanup([win = ctx.win, alive, qentry] {
+            if (!alive.expired()) std::erase(win->quietKeys, qentry);
         });
     }
-    auto root = ctx.win->root;
-    root.KeyboardAccelerators().Append(accelerator);
-    Reactive::OnImmediateCleanup([weak = winrt::make_weak(root), accelerator] {
-        auto root = weak.get();
-        if (!root) return;
-        uint32_t index;
-        if (root.KeyboardAccelerators().IndexOf(accelerator, index)) root.KeyboardAccelerators().RemoveAt(index);
-    });
 }
 
 /// While mounted, the keys the text `keys` names call `invoked`: the
@@ -2990,49 +3077,6 @@ struct KeyShortcutProps {
     std::optional<double> holdAfter;
 };
 
-/// The key and modifiers a shortcut in Bern's form names.
-inline std::optional<std::pair<winrt::Windows::System::VirtualKey, winrt::Windows::System::VirtualKeyModifiers>> ChordOf(char const* keys) {
-    using winrt::Windows::System::VirtualKeyModifiers;
-    std::string all = keys ? keys : "";
-    std::vector<std::string> parts;
-    std::string part;
-    for (char c : all + "+") {
-        if (c == '+') {
-            if (!part.empty()) parts.push_back(part);
-            part.clear();
-        } else {
-            part += c;
-        }
-    }
-    if (parts.empty()) return std::nullopt;
-    auto key = KeyOf(parts.back());
-    if (!key) return std::nullopt;
-    auto modifiers = VirtualKeyModifiers::None;
-    for (size_t i = 0; i + 1 < parts.size(); ++i) {
-        if (parts[i] == "cmd" || parts[i] == "ctrl") modifiers |= VirtualKeyModifiers::Control;
-        else if (parts[i] == "alt") modifiers |= VirtualKeyModifiers::Menu;
-        else if (parts[i] == "shift") modifiers |= VirtualKeyModifiers::Shift;
-    }
-    return std::pair{*key, modifiers};
-}
-
-/// The modifiers held down now.
-inline winrt::Windows::System::VirtualKeyModifiers HeldModifiers() {
-    using winrt::Windows::System::VirtualKeyModifiers;
-    auto held = VirtualKeyModifiers::None;
-    if (GetKeyState(VK_CONTROL) < 0) held |= VirtualKeyModifiers::Control;
-    if (GetKeyState(VK_MENU) < 0) held |= VirtualKeyModifiers::Menu;
-    if (GetKeyState(VK_SHIFT) < 0) held |= VirtualKeyModifiers::Shift;
-    return held;
-}
-
-/// Whether `root`'s focused element is a text editor that consumes plain keys.
-inline bool TextControlFocused(xaml::FrameworkElement const& root) {
-    if (!root || !root.XamlRoot()) return false;
-    auto focused = xaml::Input::FocusManager::GetFocusedElement(root.XamlRoot());
-    return focused && (focused.try_as<controls::TextBox>() || focused.try_as<controls::PasswordBox>() || focused.try_as<controls::RichEditBox>());
-}
-
 /// While mounted, `keys` told apart by how long they are held: let go
 /// within `after`, they run `tapped`; held longer, `hold` is true until
 /// they are let go. The keys repeating while held do nothing more. With
@@ -3070,9 +3114,10 @@ inline void HoldKeys(Ctx const& ctx, char const* keys, std::function<bool()> isE
         return element && TextControlFocused(element);
     };
     auto shown = ctx.shown;
-    auto down = xaml::Input::KeyEventHandler([key, modifiers, state, isEnabled, delay, setHold, inText, shown](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
+    auto down = xaml::Input::KeyEventHandler([key, modifiers, state, isEnabled, delay, setHold, inText, weakRoot, shown](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
         if (args.Handled() || shortcutRecording || !IsShownPeeked(shown) || args.Key() != key) return;
         if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) return;
+        if (auto element = weakRoot.get(); element && HasOpenBlockingPopup(element)) return;
         if (HeldModifiers() != modifiers || inText()) return;
         if (state->down) {
             args.Handled(true);
@@ -3111,6 +3156,13 @@ inline void HoldKeys(Ctx const& ctx, char const* keys, std::function<bool()> isE
     ctx.win->onDeactivate.push_back(deactivateCb);
     std::weak_ptr<bool> alive(ctx.win->life);
     Win* win = ctx.win;
+    auto holdEntry = std::make_shared<Win::HoldShortcut>(Win::HoldShortcut{
+        ++win->nextShortcutToken,
+        key,
+        modifiers,
+        [state, isEnabled, shown] { return IsShownPeeked(shown) && (state->down || isEnabled()); },
+    });
+    win->holdShortcuts.push_back(holdEntry);
     if (quiet) {
         auto quietEnabled = [state, isEnabled, inText, shown] { return IsShownPeeked(shown) && !inText() && (state->down || isEnabled()); };
         auto entry = std::make_shared<Win::QuietKey>(Win::QuietKey{key, modifiers, std::move(quietEnabled), true});
@@ -3124,9 +3176,12 @@ inline void HoldKeys(Ctx const& ctx, char const* keys, std::function<bool()> isE
             if (!IsShownTracked(shown)) Reactive::Untrack([&] { release(); return 0; });
         });
     }
-    Reactive::OnImmediateCleanup([weakRoot, downBox, upBox, lost, win, alive, deactivateCb, release] {
+    Reactive::OnImmediateCleanup([weakRoot, downBox, upBox, lost, win, alive, deactivateCb, release, holdEntry] {
         release();
-        if (!alive.expired()) std::erase(win->onDeactivate, deactivateCb);
+        if (!alive.expired()) {
+            std::erase(win->onDeactivate, deactivateCb);
+            std::erase(win->holdShortcuts, holdEntry);
+        }
         auto root = weakRoot.get();
         if (!root) return;
         root.RemoveHandler(xaml::UIElement::PreviewKeyDownEvent(), downBox);
@@ -3283,6 +3338,18 @@ struct Popover {
         Unmount();
         content = MakeFlex(false, 12, xaml::Thickness{4, 4, 4, 4});
         content.MinWidth(240);
+        if (ctx.win) {
+            auto win = ctx.win;
+            std::weak_ptr<bool> alive(win->life);
+            auto weakContent = winrt::make_weak(content);
+            content.AddHandler(
+                xaml::UIElement::PreviewKeyDownEvent(),
+                winrt::box_value(xaml::Input::KeyEventHandler([win, alive, weakContent](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
+                    if (alive.expired()) return;
+                    if (auto root = weakContent.get()) DispatchWindowShortcut(win, root, args, true);
+                })),
+                false);
+        }
         owner = std::make_unique<Scope>();
         owner->Run([&] { build(Parent::Of(content), ctx); });
         flyout.Content(content);

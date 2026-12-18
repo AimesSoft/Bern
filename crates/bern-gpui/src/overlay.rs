@@ -740,6 +740,7 @@ pub struct ModalProps {
 /// `Modal`: its content on a card over a scrim that covers the window,
 /// blocking what is under it.
 pub fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
+    crate::controls::mark_modal_open();
     crate::kit::active().modal(c, props, content)
 }
 

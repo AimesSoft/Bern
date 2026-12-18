@@ -35,6 +35,7 @@ enum BernText { static func string(_ key: String) -> String { key } }
     var pointerInsideWindow = false
     var idleAreasChanged: (() -> Void)?
     var quietShortcuts: [QuietShortcut] = []
+    var wakeIdle: (() -> Void)?
 }
 @main struct Test {
     @MainActor static func main() {
