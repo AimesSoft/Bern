@@ -470,8 +470,8 @@ fn emit(
 fn item_call(method: &str, params: &Variant) -> Option<Variant> {
     match method {
         "Activate" => {
-            let (token, panel) = with_item(|item| (item.activation.take(), item.def.panel))
-                .unwrap_or((None, None));
+            let (token, panel) =
+                with_item(|item| (item.activation.take(), item.def.panel)).unwrap_or((None, None));
             if let Some(panel_id) = panel {
                 windows::toggle_panel(panel_id, token);
             } else {

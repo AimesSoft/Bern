@@ -1141,12 +1141,8 @@ mod windows_os {
         } else if has_rect && cur_dpi > 0 {
             let ratio = f64::from(anchor.mon_dpi.max(96)) / f64::from(cur_dpi);
             (
-                (f64::from(rect.right - rect.left) * ratio)
-                    .round()
-                    .max(1.0) as i32,
-                (f64::from(rect.bottom - rect.top) * ratio)
-                    .round()
-                    .max(1.0) as i32,
+                (f64::from(rect.right - rect.left) * ratio).round().max(1.0) as i32,
+                (f64::from(rect.bottom - rect.top) * ratio).round().max(1.0) as i32,
             )
         } else {
             (
