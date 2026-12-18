@@ -64,6 +64,15 @@ enum Event {
     StatusAction(usize),
     /// Reopen and activate the primary window from the native `StatusItem`.
     StatusReopen,
+    /// Toggle a `StatusItem(panel:)` window anchored near the status item.
+    StatusTogglePanel(&'static str, Option<crate::status::StatusAnchor>),
+    /// Dismiss any open `StatusItem(panel:)` window and present the status menu.
+    StatusContextMenu(&'static str, i32, i32),
+    /// Dismiss any open `StatusItem(panel:)` window without presenting a modal
+    /// menu (used on Linux SNI/dbusmenu where the status area renders the menu).
+    StatusDismissPanel(&'static str),
+    /// Notify GPUI's main loop that the application deactivated (macOS).
+    StatusAppDeactivated,
     /// Close callback triggered by `WebPage(close_on:)` click interception.
     WebClose(String),
 }
@@ -120,6 +129,37 @@ pub(crate) fn send_status_action(id: usize) {
 #[allow(dead_code)]
 pub(crate) fn send_status_reopen() {
     send(Event::StatusReopen);
+}
+
+/// Queue toggling the `StatusItem(panel:)` window on GPUI's main thread.
+#[allow(dead_code)]
+pub(crate) fn send_status_toggle_panel(
+    panel: &'static str,
+    anchor: Option<crate::status::StatusAnchor>,
+) {
+    send(Event::StatusTogglePanel(panel, anchor));
+}
+
+/// Queue dismissing any open `StatusItem(panel:)` window before showing the
+/// native status menu at `(x, y)`.
+#[allow(dead_code)]
+pub(crate) fn send_status_context_menu(panel: &'static str, x: i32, y: i32) {
+    send(Event::StatusContextMenu(panel, x, y));
+}
+
+/// Queue dismissing any open `StatusItem(panel:)` window without presenting a
+/// modal menu (used on Linux when the status area opens its D-Bus menu).
+#[allow(dead_code)]
+pub(crate) fn send_status_dismiss_panel(panel: &'static str) {
+    send(Event::StatusDismissPanel(panel));
+}
+
+/// Queue an application deactivation notification from the native status item
+/// observer (macOS) so a `StatusItem(panel:)` with `hide_on_deactivate` closes
+/// reliably instead of being hidden and later resurrected by AppKit.
+#[allow(dead_code)]
+pub(crate) fn send_status_app_deactivated() {
+    send(Event::StatusAppDeactivated);
 }
 
 /// Queue firing the `WebPage(close_on:)` action on GPUI's main thread.
@@ -737,6 +777,14 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
         }
         cx.spawn(async move |cx| {
             while let Some(event) = events.next().await {
+                if let Event::StatusContextMenu(panel, x, y) = event {
+                    // Dismiss the panel first and drop the `AppCell` borrow
+                    // before entering the modal OS context menu loop, which
+                    // can pump GPUI callbacks on the main thread.
+                    cx.update(|cx| windows::dismiss_status_panel(panel, cx));
+                    crate::status::show_context_menu(x, y);
+                    continue;
+                }
                 cx.update(|cx| match event {
                     Event::State(bytes) => {
                         let touched = host().receive_state(&bytes);
@@ -779,6 +827,16 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
                     Event::StatusReopen => {
                         cx.activate(true);
                         windows::reopen_primary(cx);
+                    }
+                    Event::StatusTogglePanel(panel, anchor) => {
+                        windows::toggle_status_panel(panel, anchor, cx);
+                    }
+                    Event::StatusContextMenu(_, _, _) => unreachable!(),
+                    Event::StatusDismissPanel(panel) => {
+                        windows::dismiss_status_panel(panel, cx);
+                    }
+                    Event::StatusAppDeactivated => {
+                        windows::handle_app_deactivated(cx);
                     }
                     Event::WebClose(key) => crate::webpage::fire_close(&key),
                 });

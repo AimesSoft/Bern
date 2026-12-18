@@ -1427,6 +1427,13 @@ impl Element {
         }
     }
 
+    pub fn window_id(&self, name: &str) -> Option<&str> {
+        match self.props.get(name) {
+            Some(Prop::Window { id }) => Some(id),
+            _ => None,
+        }
+    }
+
     pub fn number(&self, name: &str) -> Option<f64> {
         match self.props.get(name) {
             Some(Prop::Number { value }) => Some(*value),

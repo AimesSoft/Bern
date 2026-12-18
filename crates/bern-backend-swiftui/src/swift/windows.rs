@@ -107,12 +107,19 @@ impl Generator<'_> {
     /// Whether `window` is hosted on macOS by a standalone `BernFloatingPanelController`
     /// (`NSPanel` + `NSHostingView`) instead of a single `SwiftUI.Window` scene.
     pub(super) fn is_floating_panel(&self, window: &WindowDef) -> bool {
+        let is_status_panel = self
+            .app
+            .windows
+            .status_item
+            .as_ref()
+            .and_then(|item| item.window_id("panel"))
+            == Some(window.id.as_str());
         self.platform == Platform::Macos
             && window.id != self.app.windows.primary
             && window.attach_to.is_none()
             && window.role != WindowRole::Settings
             && window.role != WindowRole::Dialog
-            && (window.no_activate || window.multi)
+            && (window.no_activate || window.multi || is_status_panel)
     }
 
     pub(super) fn window(&self, out: &mut Out, index: usize, window: &WindowDef) {

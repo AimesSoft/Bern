@@ -196,8 +196,13 @@ impl Generator<'_> {
                     .map(string)
                     .unwrap_or_else(|| "nil".into());
                 let multi_arg = if window.multi { ", isMulti: true" } else { "" };
+                let skip_taskbar_arg = if window.skip_taskbar {
+                    ", skipTaskbar: true"
+                } else {
+                    ""
+                };
                 format!(
-                    "BernWindowKind(id: {}, title: {}, isSettings: {}, isDialog: {}, isUtility: {}, isAttached: {}, overlay: {overlay}, defaultSize: {size}{multi_arg})",
+                    "BernWindowKind(id: {}, title: {}, isSettings: {}, isDialog: {}, isUtility: {}, isAttached: {}, overlay: {overlay}, defaultSize: {size}{multi_arg}{skip_taskbar_arg})",
                     string(&window.id),
                     string(&window.title.key),
                     window.role == WindowRole::Settings,
@@ -230,13 +235,15 @@ impl Generator<'_> {
         }
         let menu_bar = self.menu_bar(out);
         let status_item = self.status_menu(out);
+        let status_native = self.status_item_is_native();
         let status_follows = status_item
+            && !status_native
             && app
                 .windows
                 .status_item
                 .as_ref()
                 .is_some_and(|item| item.expr("shown").is_some());
-        if status_item {
+        if status_follows {
             self.status_scene_type(out);
         }
         out.line("@main");
@@ -274,7 +281,9 @@ impl Generator<'_> {
                 }
             }
         }
-        if status_item {
+        if status_native {
+            out.line("BernStatusArea.installNative(BernNativeStatusItem.configuration())");
+        } else if status_item {
             out.line("BernStatusArea.shown = true");
         }
         out.close("}");
@@ -283,10 +292,12 @@ impl Generator<'_> {
         match self.platform {
             Platform::Macos => {
                 self.macos_scenes(out, &order, &initial, menu_bar);
-                if status_follows {
-                    out.line("BernStatusScene()");
-                } else if status_item {
-                    self.status_scene(out);
+                if !status_native {
+                    if status_follows {
+                        out.line("BernStatusScene()");
+                    } else if status_item {
+                        self.status_scene(out);
+                    }
                 }
             }
             Platform::Ios => self.ios_scene(out, &initial, menu_bar),

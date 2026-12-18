@@ -8403,3 +8403,193 @@ fn winui3_lazy_grid_tracks_scrollviewer_viewport_through_ancestor_transitions() 
         "LazyGridPanel VisibleRange and Wanted must both guard non-positive sight height"
     );
 }
+
+#[test]
+fn status_item_source_template_title_and_panel_generate_for_winui3() {
+    let protocol = r#"
+#[bern::protocol(namespace = "statuspanel", version = 1)]
+pub mod statuspanel {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub badge: Option<MediaSource>,
+        pub monochrome: bool,
+        #[content]
+        pub status_title: String,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn refresh(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use statuspanel_protocol::statuspanel;
+
+#[component]
+pub fn app(app: statuspanel::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open) {
+                Text(content: tr! { "en" => "Main body" })
+            }
+            Window(id: popover, title: tr! { "en" => "Quick Panel" }, role: utility, width: 320, height: 240) {
+                Text(content: tr! { "en" => "Panel body" })
+            }
+            StatusItem(
+                label: tr! { "en" => "Status" },
+                source: app.badge,
+                template: app.monochrome,
+                title: app.status_title,
+                panel: popover,
+            ) {
+                CommandItem(id: refresh, label: tr! { "en" => "Refresh" }) => app.refresh()
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = root.join("target/bern-test/winui3-status-item-props-project");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("statuspanel-protocol", protocol),
+        ("statuspanel-ui", ui),
+        ("statuspanel-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "statuspanel"
+bundle_id = "dev.bern.statuspanel"
+version = "0.1.0"
+name = { "en" = "Status Panel" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "statuspanel-protocol"
+source = "statuspanel-protocol/src/lib.rs"
+
+[engine]
+package = "statuspanel-core"
+type = "statuspanel_core::Engine"
+
+[ui]
+package = "statuspanel-ui"
+sources = ["statuspanel-ui/src/lib.rs"]
+root = "app"
+
+[targets.windows]
+platform = "windows"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let problems = WinUi3Windows.check(&compiled.app, &windows_target(&config));
+    assert!(
+        problems.iter().all(|problem| !problem.is_error()),
+        "{problems:?}"
+    );
+    let output = root.join("target/bern-test/winui3-status-item-props");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target: windows_target(&config),
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = WinUi3Windows.generate(&compiled.app, &context).unwrap();
+    for file in &files {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    let generated_ui = std::fs::read_to_string(output.join("app/app_ui.inl")).unwrap();
+    for expected in [
+        "item.source = [](Ctx const& c) { return R::Url(",
+        "item.templated = [](Ctx const& c) -> bool { return R::Truthy(",
+        "item.title = [](Ctx const& c) { return R::Plain(",
+        "item.panel = \"popover\";",
+    ] {
+        assert!(
+            generated_ui.contains(expected),
+            "missing `{expected}`:\n{generated_ui}"
+        );
+    }
+    let rc = std::fs::read_to_string(output.join("app/app.rc")).unwrap();
+    assert!(
+        !rc.contains("status-light.ico"),
+        "source-only StatusItem must not emit static status-light.ico resource:\n{rc}"
+    );
+
+    // Runtime templates must support dynamic WIC icon decoding/tinting, tooltip
+    // title concatenation, anchored panel toggling, and safe GDI icon cleanup.
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    for expected in [
+        "std::function<std::optional<std::string>(Ctx const&)> source;",
+        "bool (*templated)(Ctx const&) = nullptr;",
+        "Str title;",
+        "std::string panel;",
+    ] {
+        assert!(
+            core.contains(expected),
+            "bern_ui_core.inl missing `{expected}`"
+        );
+    }
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    for expected in [
+        "inline HICON CreateSourceIcon(",
+        "GUID_WICPixelFormat32bppBGRA",
+        "CreateIconIndirect(&info)",
+        "inline void SyncSource(bool notify)",
+        "DestroyIcon(previous);",
+        "DestroyIcon(sourceIconHandle);",
+        "inline POINT ComputePanelPosition(",
+        "inline void TogglePanel(std::string const& panelId)",
+        "Shell_NotifyIconGetRect(&niid, &iconRect)",
+        "WindowManager::ReopenPrimary();",
+        "case WM_CONTEXTMENU:",
+        "L\" \\u00B7 \"",
+    ] {
+        assert!(
+            windows.contains(expected),
+            "bern_ui_windows.inl missing `{expected}`"
+        );
+    }
+    compile(&output);
+    let _ = std::fs::remove_dir_all(&dir);
+}

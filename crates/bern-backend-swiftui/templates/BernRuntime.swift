@@ -1154,6 +1154,8 @@ struct BernWindowKind {
     let defaultSize: CGSize?
     /// Whether this window kind allows multiple keyed instances at once.
     var isMulti = false
+    /// Whether this window kind stays out of the Dock / taskbar.
+    var skipTaskbar = false
 }
 
 private func bernCopy(_ bytes: UnsafePointer<UInt8>?, _ count: Int) -> [UInt8] {
@@ -1708,7 +1710,7 @@ final class BernHost {
             windows[slot] = context
             windowRevision &+= 1
             #if os(macOS)
-            BernStatusArea.windowsChanged(anyOpen: true)
+            BernStatusArea.windowsChanged(anyOpen: BernStatusArea.hasDockWindow)
             #endif
             context.reportFacts()
             BernSnapshot.schedule()
@@ -1733,7 +1735,7 @@ final class BernHost {
         windows[slot] = nil
         windowRevision &+= 1
         #if os(macOS)
-        BernStatusArea.windowsChanged(anyOpen: !windows.isEmpty)
+        BernStatusArea.windowsChanged(anyOpen: BernStatusArea.hasDockWindow)
         #endif
         BernMedia.shared.windowClosed(context.id)
         let closedGeneration = context.generation
@@ -5550,16 +5552,13 @@ enum BernAppIcons {
         }
     }
 
-    /// Renders an outlined 20×20 application icon into a native template image
-    /// so SwiftUI buttons (including iOS 26 Liquid Glass), menus, and toolbars
-    /// tint it identically to SF Symbols.
-    static func templateImage(_ name: String, side: CGFloat, scale: CGFloat) -> SwiftUI.Image? {
+    #if os(macOS)
+    /// Renders an outlined 20×20 application icon as a template `NSImage`.
+    static func nsTemplateImage(_ name: String, side: CGFloat) -> NSImage? {
         guard let path = lookup?(name), side > 0 else { return nil }
-        let safeScale = max(1, scale)
-        #if os(macOS)
         let key = "\(name)|\(Int((side * 10).rounded()))"
         if let cached = cache[key] {
-            return SwiftUI.Image(nsImage: cached).renderingMode(.template)
+            return cached
         }
         let cgPath = path.cgPath
         let image = NSImage(size: NSSize(width: side, height: side), flipped: true) { _ in
@@ -5575,6 +5574,19 @@ enum BernAppIcons {
         }
         image.isTemplate = true
         cache[key] = image
+        return image
+    }
+    #endif
+
+    /// Renders an outlined 20×20 application icon into a native template image
+    /// so SwiftUI buttons (including iOS 26 Liquid Glass), menus, and toolbars
+    /// tint it identically to SF Symbols.
+    static func templateImage(_ name: String, side: CGFloat, scale: CGFloat) -> SwiftUI.Image? {
+        guard let path = lookup?(name), side > 0 else { return nil }
+        let safeScale = max(1, scale)
+        #if os(macOS)
+        let _ = (path, safeScale)
+        guard let image = nsTemplateImage(name, side: side) else { return nil }
         return SwiftUI.Image(nsImage: image).renderingMode(.template)
         #elseif os(iOS)
         let key = "\(name)|\(Int((side * 10).rounded()))|\(Int((safeScale * 10).rounded()))"

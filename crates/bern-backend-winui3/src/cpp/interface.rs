@@ -218,6 +218,29 @@ impl Generator<'_> {
                 self.condition(shown)
             ));
         }
+        if let Some(source) = item.expr("source") {
+            out.line(format!(
+                "item.source = [](Ctx const& c) {{ return R::Url({}); }};",
+                self.expr(source)
+            ));
+        } else if let Some(name) = item.resource("source") {
+            out.line(format!(
+                "item.source = [](Ctx const&) {{ return B::ResourceUrl({}); }};",
+                string(name)
+            ));
+        }
+        if let Some(templated) = item.expr("template") {
+            out.line(format!(
+                "item.templated = [](Ctx const& c) -> bool {{ return {}; }};",
+                self.condition(templated)
+            ));
+        }
+        if let Some(title) = self.text_prop(item, "title") {
+            out.line(format!("item.title = {title};"));
+        }
+        if let Some(panel) = item.window_id("panel") {
+            out.line(format!("item.panel = {};", string(panel)));
+        }
         out.line("return item;");
         out.close("}");
     }

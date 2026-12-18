@@ -129,7 +129,11 @@ inline void Mount(Win& win, controls::MenuBar const& bar);
 /// The `StatusItem`: its tooltip, and the application's items of its menu,
 /// which the generated code adds each time the menu opens; `loginItem`
 /// adds “Open at Login” to the menu; with `image` its icon is its own
-/// picture (icon resources 2 and 3) instead of the application's.
+/// picture (icon resources 2 and 3) instead of the application's; `source`
+/// supplies a runtime or bundled image URL (falling back to `image` / app
+/// icon when empty), tinted monochrome for the taskbar when `templated`
+/// holds; `title` appends short display text to the tooltip; `panel` names
+/// a window toggled anchored near the notification icon on primary click.
 struct StatusItemDef {
     Str label;
     void (*menu)(Ctx const&, StatusArea::Menu&) = nullptr;
@@ -138,6 +142,14 @@ struct StatusItemDef {
     /// `shown`: whether it stands in the notification area now, the
     /// application staying there; none, always.
     bool (*shown)(Ctx const&) = nullptr;
+    /// `source`: runtime `MediaSource` or declared image resource URL.
+    std::function<std::optional<std::string>(Ctx const&)> source;
+    /// `template`: tint `source` monochrome to match the taskbar theme.
+    bool (*templated)(Ctx const&) = nullptr;
+    /// `title`: optional short text appended to the tooltip when non-empty.
+    Str title;
+    /// `panel`: `Window` id to toggle anchored near the icon on primary click.
+    std::string panel;
 };
 
 /// The `MenuBar`: the application's menus in the window's native `MenuBar`.

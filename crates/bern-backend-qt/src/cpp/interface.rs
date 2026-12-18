@@ -331,6 +331,29 @@ int Run(int argc, char** argv) {
                 self.condition(shown)
             ));
         }
+        if let Some(source) = item.expr("source") {
+            out.line(format!(
+                "item.source = [](Ctx const& c) -> std::string {{ return R::Url({}).value_or(std::string{{}}); }};",
+                self.expr(source)
+            ));
+        } else if let Some(resource) = item.resource("source") {
+            out.line(format!(
+                "item.source = [](Ctx const&) -> std::string {{ return {}; }};",
+                string(resource)
+            ));
+        }
+        if let Some(tpl) = item.expr("template") {
+            out.line(format!(
+                "item.isTemplate = [](Ctx const& c) -> bool {{ return {}; }};",
+                self.condition(tpl)
+            ));
+        }
+        if let Some(title) = self.text_prop(item, "title") {
+            out.line(format!("item.title = {title};"));
+        }
+        if let Some(bern_ir::Prop::Window { id }) = item.prop("panel") {
+            out.line(format!("item.panel = {};", string(id)));
+        }
         out.line("return item;");
         out.close("}");
     }

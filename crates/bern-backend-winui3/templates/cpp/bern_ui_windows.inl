@@ -150,6 +150,11 @@ inline void RestoreTitleBar(Win& win);
 }
 #endif
 
+namespace StatusArea {
+inline bool IsStatusPanelKind(std::string_view kind);
+inline void NotePanelDeactivateDismissed();
+}
+
 /// Report the current facts to the session runtime, then finish the
 /// presentation commands they satisfy.
 inline void Win::Report() {
@@ -1080,6 +1085,16 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
                 if (!candidate || candidate->closed || candidate->owner || !candidate->hwnd) continue;
                 if (!candidate->hideOnDeactivateActive || candidate->hiddenByDeactivate) continue;
                 if (!IsWindowVisible(candidate->hwnd)) continue;
+                if (StatusArea::IsStatusPanelKind(candidate->Def().id)) {
+                    ShowWindow(candidate->hwnd, SW_HIDE);
+                    StatusArea::NotePanelDeactivateDismissed();
+                    Host::Post([weak = std::weak_ptr<Win>(candidate)] {
+                        auto live = weak.lock();
+                        if (!live || live->closed || live->hiddenReusable || !live->hwnd) return;
+                        if (!IsWindowVisible(live->hwnd)) RequestCloseSafely(live);
+                    });
+                    continue;
+                }
                 candidate->hiddenByDeactivate = true;
                 ShowWindow(candidate->hwnd, SW_HIDE);
             }
@@ -7555,6 +7570,15 @@ private:
 
 inline UINT taskbarCreated = 0;
 inline winrt::hstring tooltip;
+inline ULONGLONG lastPanelDeactivateDismissMs = 0;
+
+inline bool IsStatusPanelKind(std::string_view kind) {
+    return app && app->statusItem && !app->statusItem->panel.empty() && app->statusItem->panel == kind;
+}
+
+inline void NotePanelDeactivateDismissed() {
+    lastPanelDeactivateDismissMs = GetTickCount64();
+}
 
 /// What the menu reads: engine state, with the primary window for showing
 /// failures while it is open.
@@ -7577,17 +7601,153 @@ inline NOTIFYICONDATAW Data(UINT flags) {
 
 inline std::wstring appIconFile;
 inline HICON appIconHandle = nullptr;
+inline HICON sourceIconHandle = nullptr;
+inline bool cachedSourceInit = false;
+inline std::optional<std::string> cachedSourceUrl;
+inline bool cachedSourceTemplate = false;
+inline bool cachedSourceDark = false;
+inline int cachedSourceW = 0;
+inline int cachedSourceH = 0;
+inline Cell<int64_t> iconTick{0};
 
-/// The icon at the small icon size of the system's scale: the application
-/// icon (following `WindowSet(icon:)`), or with `StatusItem(image:)` its
-/// picture, black on a light taskbar (resource 2) and white on a dark one (3).
-inline HICON Icon() {
-    int side = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem());
+inline bool TaskbarIsDark() {
+    DWORD light = 0, size = sizeof light;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme",
+            RRF_RT_REG_DWORD, nullptr, &light, &size) != ERROR_SUCCESS) {
+        return true;
+    }
+    return light == 0;
+}
+
+inline std::vector<uint8_t> ReadSourceBytes(std::string const& url) {
+    if (auto path = Host::FilePath(url)) return B::FileBytes(*path);
+    if (Host::Serves(url)) return Host::ServedBytes(url);
+    return {};
+}
+
+/// Decode encoded picture bytes via WIC, scale to fit `(cx, cy)`, optionally
+/// tint monochrome for the taskbar theme (preserving alpha), and build an
+/// owned 32bpp `HICON`. Returns `nullptr` on failure.
+inline HICON CreateSourceIcon(std::vector<uint8_t> const& bytes, int cx, int cy, bool isTemplate, bool isDark) {
+    if (bytes.empty() || bytes.size() > (std::numeric_limits<UINT>::max)() || cx <= 0 || cy <= 0) return nullptr;
+    auto wic = B::Draw::Imaging();
+    if (!wic) return nullptr;
+    winrt::com_ptr<IStream> stream;
+    stream.attach(SHCreateMemStream(bytes.data(), static_cast<UINT>(bytes.size())));
+    if (!stream) return nullptr;
+    winrt::com_ptr<IWICBitmapDecoder> decoder;
+    if (FAILED(wic->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnDemand, decoder.put()))) return nullptr;
+    winrt::com_ptr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, frame.put()))) return nullptr;
+    UINT srcW = 0, srcH = 0;
+    if (FAILED(frame->GetSize(&srcW, &srcH)) || srcW == 0 || srcH == 0) return nullptr;
+
+    double fit = (std::min)(static_cast<double>(cx) / static_cast<double>(srcW), static_cast<double>(cy) / static_cast<double>(srcH));
+    UINT dstW = (std::clamp)(static_cast<UINT>((std::max)(1L, std::lround(srcW * fit))), 1u, static_cast<UINT>(cx));
+    UINT dstH = (std::clamp)(static_cast<UINT>((std::max)(1L, std::lround(srcH * fit))), 1u, static_cast<UINT>(cy));
+
+    winrt::com_ptr<IWICBitmapScaler> scaler;
+    if (FAILED(wic->CreateBitmapScaler(scaler.put()))
+        || FAILED(scaler->Initialize(frame.get(), dstW, dstH, WICBitmapInterpolationModeFant))) {
+        return nullptr;
+    }
+    winrt::com_ptr<IWICFormatConverter> converter;
+    if (FAILED(wic->CreateFormatConverter(converter.put()))
+        || FAILED(converter->Initialize(scaler.get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) {
+        return nullptr;
+    }
+    UINT srcStride = dstW * 4;
+    std::vector<uint8_t> decoded(static_cast<size_t>(srcStride) * dstH);
+    if (FAILED(converter->CopyPixels(nullptr, srcStride, static_cast<UINT>(decoded.size()), decoded.data()))) return nullptr;
+
+    BITMAPV5HEADER header{};
+    header.bV5Size = sizeof(BITMAPV5HEADER);
+    header.bV5Width = cx;
+    header.bV5Height = -cy; // top-down DIB
+    header.bV5Planes = 1;
+    header.bV5BitCount = 32;
+    header.bV5Compression = BI_BITFIELDS;
+    header.bV5RedMask = 0x00FF0000;
+    header.bV5GreenMask = 0x0000FF00;
+    header.bV5BlueMask = 0x000000FF;
+    header.bV5AlphaMask = 0xFF000000;
+
+    void* dibBits = nullptr;
+    HDC screenDc = GetDC(nullptr);
+    HBITMAP colorBmp = CreateDIBSection(screenDc, reinterpret_cast<BITMAPINFO*>(&header), DIB_RGB_COLORS, &dibBits, nullptr, 0);
+    if (screenDc) ReleaseDC(nullptr, screenDc);
+    if (!colorBmp || !dibBits) {
+        if (colorBmp) DeleteObject(colorBmp);
+        return nullptr;
+    }
+
+    size_t dstStride = static_cast<size_t>(cx) * 4;
+    auto* dstPixels = static_cast<uint8_t*>(dibBits);
+    std::memset(dstPixels, 0, dstStride * static_cast<size_t>(cy));
+
+    int offX = (cx - static_cast<int>(dstW)) / 2;
+    int offY = (cy - static_cast<int>(dstH)) / 2;
+    uint8_t const tint = isDark ? 255 : 0;
+    for (UINT y = 0; y < dstH; ++y) {
+        uint8_t const* srcRow = decoded.data() + static_cast<size_t>(y) * srcStride;
+        uint8_t* dstRow = dstPixels + static_cast<size_t>(offY + static_cast<int>(y)) * dstStride + static_cast<size_t>(offX) * 4;
+        if (isTemplate) {
+            for (UINT x = 0; x < dstW; ++x) {
+                uint8_t alpha = srcRow[x * 4 + 3];
+                if (alpha > 0) {
+                    dstRow[x * 4 + 0] = tint;
+                    dstRow[x * 4 + 1] = tint;
+                    dstRow[x * 4 + 2] = tint;
+                    dstRow[x * 4 + 3] = alpha;
+                } else {
+                    dstRow[x * 4 + 0] = 0;
+                    dstRow[x * 4 + 1] = 0;
+                    dstRow[x * 4 + 2] = 0;
+                    dstRow[x * 4 + 3] = 0;
+                }
+            }
+        } else {
+            std::memcpy(dstRow, srcRow, srcStride);
+        }
+    }
+
+    // 1bpp AND mask (WORD-aligned rows): 1 = transparent, 0 = opaque/alpha-blended.
+    int maskStride = ((cx + 15) / 16) * 2;
+    std::vector<uint8_t> maskBits(static_cast<size_t>(maskStride) * static_cast<size_t>(cy), 0xFF);
+    for (int y = 0; y < cy; ++y) {
+        uint8_t const* row = dstPixels + static_cast<size_t>(y) * dstStride;
+        uint8_t* mRow = maskBits.data() + static_cast<size_t>(y) * static_cast<size_t>(maskStride);
+        for (int x = 0; x < cx; ++x) {
+            if (row[static_cast<size_t>(x) * 4 + 3] > 0) {
+                mRow[x >> 3] &= static_cast<uint8_t>(~(0x80u >> (x & 7)));
+            }
+        }
+    }
+    HBITMAP maskBmp = CreateBitmap(cx, cy, 1, 1, maskBits.data());
+    if (!maskBmp) {
+        DeleteObject(colorBmp);
+        return nullptr;
+    }
+
+    ICONINFO info{};
+    info.fIcon = TRUE;
+    info.hbmMask = maskBmp;
+    info.hbmColor = colorBmp;
+    HICON icon = CreateIconIndirect(&info);
+    DeleteObject(maskBmp);
+    DeleteObject(colorBmp);
+    return icon;
+}
+
+/// The static fallback icon at the small icon size of the system's scale: the
+/// application icon (following `WindowSet(icon:)`), or with `StatusItem(image:)`
+/// its picture, black on a light taskbar (resource 2) and white on a dark one (3).
+inline HICON StaticIcon() {
+    UINT dpi = hwnd ? GetDpiForWindow(hwnd) : GetDpiForSystem();
+    if (dpi == 0) dpi = 96;
+    int side = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
     if (app->statusItem->image) {
-        DWORD light = 0, size = sizeof light;
-        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme",
-            RRF_RT_REG_DWORD, nullptr, &light, &size);
-        int resource = light ? 2 : 3;
+        int resource = TaskbarIsDark() ? 3 : 2;
         return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(resource), IMAGE_ICON, side, side, LR_SHARED));
     }
     if (!appIconFile.empty()) {
@@ -7601,18 +7761,77 @@ inline HICON Icon() {
     if (appIconHandle) { DestroyIcon(appIconHandle); appIconHandle = nullptr; }
     int resource = 1;
     if (WindowManager::HasDarkAppIcon()) {
-        DWORD light = 0, size = sizeof light;
-        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme",
-            RRF_RT_REG_DWORD, nullptr, &light, &size);
-        resource = light ? 1 : 4;
+        resource = TaskbarIsDark() ? 4 : 1;
     }
     return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(resource), IMAGE_ICON, side, side, LR_SHARED));
+}
+
+/// The active icon for the notification area: dynamic `source` when loaded,
+/// otherwise the static fallback (`image:` / `WindowSet(icon:)` / app icon).
+inline HICON Icon() {
+    if (sourceIconHandle) return sourceIconHandle;
+    return StaticIcon();
+}
+
+/// Synchronize the dynamic `source` icon when `(url, template, taskbarTheme, size)`
+/// changes; swaps the icon via `NIM_MODIFY` before destroying the previous dynamic handle.
+inline void SyncSource(bool notify) {
+    if (!app || !app->statusItem || !app->statusItem->source) return;
+    auto const& def = *app->statusItem;
+    auto c = Context();
+    auto nextUrl = def.source(c);
+    if (nextUrl && nextUrl->empty()) nextUrl.reset();
+    bool nextTemplate = def.templated ? def.templated(c) : false;
+    Reactive::Untrack([&] {
+        bool nextDark = TaskbarIsDark();
+        UINT dpi = hwnd ? GetDpiForWindow(hwnd) : GetDpiForSystem();
+        if (dpi == 0) dpi = 96;
+        int cx = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        int cy = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
+        if (cx <= 0) cx = 16;
+        if (cy <= 0) cy = 16;
+
+        bool themeAffectsIcon = nextUrl.has_value() && nextTemplate;
+        if (cachedSourceInit
+            && cachedSourceUrl == nextUrl
+            && cachedSourceTemplate == nextTemplate
+            && cachedSourceW == cx
+            && cachedSourceH == cy
+            && (!themeAffectsIcon || cachedSourceDark == nextDark)) {
+            return 0;
+        }
+        cachedSourceInit = true;
+        cachedSourceUrl = nextUrl;
+        cachedSourceTemplate = nextTemplate;
+        cachedSourceDark = nextDark;
+        cachedSourceW = cx;
+        cachedSourceH = cy;
+
+        HICON nextIcon = nullptr;
+        if (nextUrl) {
+            auto bytes = ReadSourceBytes(*nextUrl);
+            if (!bytes.empty()) {
+                nextIcon = CreateSourceIcon(bytes, cx, cy, nextTemplate, nextDark);
+            }
+        }
+        HICON previous = sourceIconHandle;
+        sourceIconHandle = nextIcon;
+        if (notify && hwnd && WindowManager::statusShown) {
+            auto data = Data(NIF_ICON);
+            data.hIcon = Icon();
+            Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+        if (previous && previous != sourceIconHandle) {
+            DestroyIcon(previous);
+        }
+        return 0;
+    });
 }
 
 inline void SetAppIcon(std::wstring const& file) {
     if (appIconFile == file) return;
     appIconFile = file;
-    if (!hwnd || !app || !app->statusItem || app->statusItem->image || !WindowManager::statusShown) return;
+    if (!hwnd || !app || !app->statusItem || app->statusItem->image || sourceIconHandle || !WindowManager::statusShown) return;
     auto data = Data(NIF_ICON);
     data.hIcon = Icon();
     Shell_NotifyIconW(NIM_MODIFY, &data);
@@ -7740,15 +7959,228 @@ inline void Popup(int x, int y) {
     }
 }
 
+inline UINT MonitorDpi(HMONITOR mon, UINT fallback) {
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    static GetDpiForMonitorFn const fn = []() -> GetDpiForMonitorFn {
+        if (auto mod = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+            return reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(mod, "GetDpiForMonitor"));
+        }
+        return nullptr;
+    }();
+    if (mon && fn) {
+        UINT dx = 0, dy = 0;
+        if (SUCCEEDED(fn(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx > 0) return dx;
+    }
+    return fallback > 0 ? fallback : 96;
+}
+
+/// Compute physical screen coordinates for a status-item panel anchored next
+/// to `iconRect` along the taskbar edge, clamped inside `work` with an 8 DIP
+/// margin.
+inline POINT ComputePanelPosition(RECT const& iconRect, RECT const& work, RECT const& full, LONG winW, LONG winH, double scale) {
+    LONG margin = (std::max)(1L, static_cast<LONG>(std::lround(8.0 * scale)));
+    LONG minX = (work.right - work.left >= winW + 2 * margin) ? (work.left + margin) : work.left;
+    LONG maxX = (work.right - work.left >= winW + 2 * margin)
+        ? (work.right - margin - winW)
+        : (std::max)(work.left, work.right - winW);
+    LONG minY = (work.bottom - work.top >= winH + 2 * margin) ? (work.top + margin) : work.top;
+    LONG maxY = (work.bottom - work.top >= winH + 2 * margin)
+        ? (work.bottom - margin - winH)
+        : (std::max)(work.top, work.bottom - winH);
+
+    LONG iconCx = (iconRect.left + iconRect.right) / 2;
+    LONG iconCy = (iconRect.top + iconRect.bottom) / 2;
+
+    enum class Edge { Bottom, Top, Left, Right };
+    Edge edge = Edge::Bottom;
+    if (iconCy >= work.bottom) {
+        edge = Edge::Bottom;
+    } else if (iconCy <= work.top) {
+        edge = Edge::Top;
+    } else if (iconCx <= work.left) {
+        edge = Edge::Left;
+    } else if (iconCx >= work.right) {
+        edge = Edge::Right;
+    } else if (full.bottom - work.bottom > 0) {
+        edge = Edge::Bottom;
+    } else if (work.top - full.top > 0) {
+        edge = Edge::Top;
+    } else if (work.left - full.left > 0) {
+        edge = Edge::Left;
+    } else if (full.right - work.right > 0) {
+        edge = Edge::Right;
+    } else {
+        LONG dBottom = (std::abs)(work.bottom - iconCy);
+        LONG dTop = (std::abs)(iconCy - work.top);
+        LONG dLeft = (std::abs)(iconCx - work.left);
+        LONG dRight = (std::abs)(work.right - iconCx);
+        LONG best = dBottom;
+        edge = Edge::Bottom;
+        if (dTop < best) { best = dTop; edge = Edge::Top; }
+        if (dLeft < best) { best = dLeft; edge = Edge::Left; }
+        if (dRight < best) { edge = Edge::Right; }
+    }
+
+    LONG x = 0, y = 0;
+    switch (edge) {
+    case Edge::Bottom:
+        x = (std::clamp)(iconCx - winW / 2, minX, maxX);
+        y = maxY;
+        break;
+    case Edge::Top:
+        x = (std::clamp)(iconCx - winW / 2, minX, maxX);
+        y = minY;
+        break;
+    case Edge::Left:
+        x = minX;
+        y = (std::clamp)(iconCy - winH / 2, minY, maxY);
+        break;
+    case Edge::Right:
+        x = maxX;
+        y = (std::clamp)(iconCy - winH / 2, minY, maxY);
+        break;
+    }
+    return POINT{x, y};
+}
+
+/// Close the `StatusItem(panel:)` window if it is currently visible (for
+/// example before opening the status item's context menu).
+inline void DismissPanelIfVisible() {
+    lastPanelDeactivateDismissMs = 0;
+    if (!app || !app->statusItem || app->statusItem->panel.empty()) return;
+    int kind = WindowManager::FindKind(app->statusItem->panel);
+    if (kind < 0) return;
+    if (auto existing = WindowManager::FindKeyed(kind, {});
+        existing && !existing->closed && existing->hwnd && IsWindow(existing->hwnd)
+        && IsWindowVisible(existing->hwnd) && !IsIconic(existing->hwnd)) {
+        WindowManager::RequestCloseSafely(existing);
+    }
+}
+
+/// Toggle the `StatusItem(panel:)` window: close/hide when visible, or open
+/// and anchor it beside the notification icon on its monitor's work area.
+inline void TogglePanel(std::string const& panelId) {
+    int kind = WindowManager::FindKind(panelId);
+    if (kind < 0) return;
+    if (auto existing = WindowManager::FindKeyed(kind, {});
+        existing && !existing->closed && existing->hwnd && IsWindow(existing->hwnd)
+        && IsWindowVisible(existing->hwnd) && !IsIconic(existing->hwnd)) {
+        lastPanelDeactivateDismissMs = 0;
+        WindowManager::RequestCloseSafely(existing);
+        return;
+    }
+    if (lastPanelDeactivateDismissMs != 0
+        && (GetTickCount64() - lastPanelDeactivateDismissMs) < 350) {
+        lastPanelDeactivateDismissMs = 0;
+        return;
+    }
+    lastPanelDeactivateDismissMs = 0;
+
+    RECT iconRect{};
+    NOTIFYICONIDENTIFIER niid{};
+    niid.cbSize = sizeof niid;
+    niid.hWnd = hwnd;
+    niid.uID = kIcon;
+    if (FAILED(Shell_NotifyIconGetRect(&niid, &iconRect))
+        || iconRect.right <= iconRect.left
+        || iconRect.bottom <= iconRect.top) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        iconRect = RECT{pt.x, pt.y, pt.x + 1, pt.y + 1};
+    }
+
+    HMONITOR mon = MonitorFromRect(&iconRect, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(MONITORINFO)};
+    RECT work{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    RECT full = work;
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        work = mi.rcWork;
+        full = mi.rcMonitor;
+    }
+
+    SetForegroundWindow(hwnd);
+    try {
+        WindowManager::Open(panelId);
+    } catch (Fault const& fault) {
+        Report("cannot open `" + panelId + "`: " + fault.message);
+        return;
+    } catch (winrt::hresult_error const& error) {
+        Report("cannot open `" + panelId + "`: " + Utf8(error.message()));
+        return;
+    }
+
+    auto win = WindowManager::FindKeyed(kind, {});
+    if (!win || win->closed || !win->hwnd || !IsWindow(win->hwnd)) return;
+
+    UINT winDpi = GetDpiForWindow(win->hwnd);
+    if (winDpi == 0) winDpi = GetDpiForSystem();
+    if (winDpi == 0) winDpi = 96;
+    UINT monDpi = MonitorDpi(mon, winDpi);
+    double monScale = static_cast<double>(monDpi) / 96.0;
+
+    auto const& def = win->Def();
+    double dipW = def.width.value_or(def.utility ? 300 : (def.settings ? 640 : 960));
+    double dipH = win->targetHeightDip > 0.5
+        ? win->targetHeightDip
+        : def.height.value_or(def.minHeight.value_or(def.utility ? 360 : (def.settings ? 560 : 680)));
+    LONG winW = (std::max)(1L, static_cast<LONG>(std::lround(dipW * monScale)));
+    LONG winH = (std::max)(1L, static_cast<LONG>(std::lround(dipH * monScale)));
+    RECT wr{};
+    if (GetWindowRect(win->hwnd, &wr) && wr.right > wr.left && wr.bottom > wr.top) {
+        double ratio = static_cast<double>(monDpi) / static_cast<double>(winDpi);
+        winW = (std::max)(1L, static_cast<LONG>(std::lround((wr.right - wr.left) * ratio)));
+        winH = (std::max)(1L, static_cast<LONG>(std::lround((wr.bottom - wr.top) * ratio)));
+    }
+
+    POINT pos = ComputePanelPosition(iconRect, work, full, winW, winH, monScale);
+    HWND zAfter = win->alwaysOnTopActive ? HWND_TOPMOST : HWND_TOP;
+    UINT swpFlags = SWP_NOSIZE | SWP_SHOWWINDOW | (def.noActivate ? SWP_NOACTIVATE : 0u);
+    SetWindowPos(win->hwnd, zAfter, pos.x, pos.y, 0, 0, swpFlags);
+
+    RECT after{};
+    if (GetWindowRect(win->hwnd, &after) && after.right > after.left && after.bottom > after.top) {
+        LONG actualW = after.right - after.left;
+        LONG actualH = after.bottom - after.top;
+        if (actualW != winW || actualH != winH) {
+            UINT actualDpi = GetDpiForWindow(win->hwnd);
+            double actualScale = static_cast<double>(actualDpi > 0 ? actualDpi : monDpi) / 96.0;
+            POINT adjusted = ComputePanelPosition(iconRect, work, full, actualW, actualH, actualScale);
+            SetWindowPos(win->hwnd, zAfter, adjusted.x, adjusted.y, 0, 0, swpFlags);
+        }
+    }
+
+    if (!def.noActivate) {
+        SetForegroundWindow(win->hwnd);
+#if BERN_WINUI
+        if (win->window) win->window.Activate();
+#else
+        BringWindowToTop(win->hwnd);
+        if (!WindowManager::IsBorderless(*win) && win->island && IsWindow(win->island)) SetFocus(win->island);
+#endif
+    }
+#if !BERN_WINUI
+    if (WindowManager::IsBorderless(*win)) WindowManager::PlaceBorderlessEdgeBars(*win);
+    else WindowManager::PlaceDragBar(*win);
+#else
+    if (WindowManager::IsBorderless(*win)) WindowManager::SyncBorderlessResizeRegions(*win);
+#endif
+    WindowManager::RepositionAttached(*win);
+}
+
 inline LRESULT CALLBACK Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == kCallback) {
         switch (LOWORD(lparam)) {
         case NIN_SELECT:
         case NIN_KEYSELECT:
-            SetForegroundWindow(window);
-            WindowManager::ReopenPrimary();
+            if (app && app->statusItem && !app->statusItem->panel.empty()) {
+                TogglePanel(app->statusItem->panel);
+            } else {
+                SetForegroundWindow(window);
+                WindowManager::ReopenPrimary();
+            }
             break;
         case WM_CONTEXTMENU:
+            DismissPanelIfVisible();
             Popup(static_cast<short>(LOWORD(wparam)), static_cast<short>(HIWORD(wparam)));
             break;
         }
@@ -7758,14 +8190,31 @@ inline LRESULT CALLBACK Proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         Add();
         return 0;
     }
-    // The taskbar turned light or dark: its own picture in the other colour.
+    // The taskbar turned light or dark: re-tint dynamic template `source` or
+    // reload the static icon for the other taskbar theme.
     if (message == WM_SETTINGCHANGE
-        && (app->statusItem->image || (appIconFile.empty() && WindowManager::HasDarkAppIcon()))
+        && app && app->statusItem
         && lparam
         && wcscmp(reinterpret_cast<wchar_t const*>(lparam), L"ImmersiveColorSet") == 0) {
-        auto data = Data(NIF_ICON);
-        data.hIcon = Icon();
-        Shell_NotifyIconW(NIM_MODIFY, &data);
+        if (app->statusItem->source) {
+            iconTick.Set(iconTick.Peek() + 1);
+        }
+        if (!sourceIconHandle && WindowManager::statusShown
+            && (app->statusItem->image || (appIconFile.empty() && WindowManager::HasDarkAppIcon()))) {
+            auto data = Data(NIF_ICON);
+            data.hIcon = StaticIcon();
+            Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
+    if (message == WM_DPICHANGED && app && app->statusItem) {
+        if (app->statusItem->source) {
+            iconTick.Set(iconTick.Peek() + 1);
+        }
+        if (!sourceIconHandle && WindowManager::statusShown) {
+            auto data = Data(NIF_ICON);
+            data.hIcon = StaticIcon();
+            Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
     }
     return DefWindowProcW(window, message, wparam, lparam);
 }
@@ -7798,14 +8247,31 @@ inline void Show() {
     taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     FollowDarkMode();
     auto label = app->statusItem->label;
-    // The tooltip follows the label: state it reads, the language.
-    Reactive::Run([label] {
-        tooltip = label(Context());
-        if (!hwnd) return;
+    auto title = app->statusItem->title;
+    // The tooltip follows the label (and optional `title`): state it reads, the language.
+    Reactive::Run([label, title] {
+        auto c = Context();
+        auto base = label ? label(c) : winrt::hstring();
+        if (title) {
+            auto extra = title(c);
+            if (!extra.empty()) {
+                if (base.empty()) base = extra;
+                else base = winrt::hstring(std::wstring(base) + L" \u00B7 " + std::wstring(extra));
+            }
+        }
+        tooltip = base;
+        if (!hwnd || !WindowManager::statusShown) return;
         auto data = Data(NIF_TIP | NIF_SHOWTIP);
         wcsncpy_s(data.szTip, tooltip.c_str(), _TRUNCATE);
         if (!Shell_NotifyIconW(NIM_MODIFY, &data)) Add();
     });
+    // The dynamic `source` icon follows its URL, `template` flag, and taskbar theme.
+    if (app->statusItem->source) {
+        Reactive::Run([] {
+            iconTick.Get();
+            SyncSource(WindowManager::statusShown);
+        });
+    }
     // The icon follows `shown`.
     Reactive::Run([] {
         auto shown = app->statusItem->shown;
@@ -7822,11 +8288,27 @@ inline void Show() {
 }
 
 inline void Remove() {
-    if (!hwnd) return;
-    auto data = Data(0);
-    Shell_NotifyIconW(NIM_DELETE, &data);
-    DestroyWindow(hwnd);
-    hwnd = nullptr;
+    if (hwnd) {
+        auto data = Data(0);
+        Shell_NotifyIconW(NIM_DELETE, &data);
+        DestroyWindow(hwnd);
+        hwnd = nullptr;
+    }
+    if (sourceIconHandle) {
+        DestroyIcon(sourceIconHandle);
+        sourceIconHandle = nullptr;
+    }
+    if (appIconHandle) {
+        DestroyIcon(appIconHandle);
+        appIconHandle = nullptr;
+    }
+    cachedSourceInit = false;
+    cachedSourceUrl.reset();
+    cachedSourceTemplate = false;
+    cachedSourceDark = false;
+    cachedSourceW = 0;
+    cachedSourceH = 0;
+    lastPanelDeactivateDismissMs = 0;
 }
 
 }

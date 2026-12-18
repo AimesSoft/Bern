@@ -1746,8 +1746,32 @@ pub fn app() -> b::AppDef {{
                     } else {
                         Vec::new()
                     };
+                    let source = if let Some(expr) = item.expr("source") {
+                        format!(
+                            "Some(|c: &b::Ctx| rt::url(&{}))",
+                            self.expr(expr, Some(&item.source))
+                        )
+                    } else if let Some(resource) = item.resource("source") {
+                        format!("Some(|_: &b::Ctx| {}.to_string())", string(resource))
+                    } else {
+                        "None".into()
+                    };
+                    let template = match item.expr("template") {
+                        Some(expr) => format!("Some(|c: &b::Ctx| {})", self.condition(expr)),
+                        None => "None".into(),
+                    };
+                    let title = match item.text("title") {
+                        Some(t) => {
+                            format!("Some(|c: &b::Ctx| {})", self.text(t, Some(&item.source)))
+                        }
+                        None => "None".into(),
+                    };
+                    let panel = match item.prop("panel") {
+                        Some(bern_ir::Prop::Window { id }) => format!("Some({})", string(id)),
+                        _ => "None".into(),
+                    };
                     format!(
-                        "Some(b::StatusItemDef {{ label: |c: &b::Ctx| {label}, menu: status_menu, login_item: {}, shown: {shown}, image: &[{}] }})",
+                        "Some(b::StatusItemDef {{ label: |c: &b::Ctx| {label}, menu: status_menu, login_item: {}, shown: {shown}, image: &[{}], source: {source}, template: {template}, title: {title}, panel: {panel} }})",
                         item.keyword("login_item") == Some("true"),
                         image.join(", "),
                     )

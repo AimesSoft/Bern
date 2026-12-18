@@ -685,7 +685,7 @@ fn is_pointer_event(node: &Node) -> bool {
 }
 
 /// `case .variant(let a, _)` for one arm of a `match`, or `default`.
-fn case_pattern(def: &EnumDef, arm: &MatchArm) -> String {
+pub(super) fn case_pattern(def: &EnumDef, arm: &MatchArm) -> String {
     let Some(index) = arm.variant else {
         return "default".into();
     };
