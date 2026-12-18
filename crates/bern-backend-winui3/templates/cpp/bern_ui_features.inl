@@ -396,7 +396,7 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
         size_t rows = Rows();
         if (!scrolls) return {0, rows};
         size_t first = (std::min)(rows, (8 + columns - 1) / columns);
-        if (!sight || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};
+        if (!sight || sight->Height <= 0 || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};
         float top = sight->Y - static_cast<float>(padding.Top);
         size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top)));
         size_t to = (std::min)(rows, RowAt((std::max)(0.0f, top + sight->Height)) + 1);
@@ -408,7 +408,7 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
         size_t rows = Rows();
         if (!scrolls) return {0, rows};
         size_t first = (std::min)(rows, (8 + columns - 1) / columns);
-        if (!sight || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};
+        if (!sight || sight->Height <= 0 || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};
         float top = sight->Y - static_cast<float>(padding.Top);
         size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top - sight->Height * 0.15f)));
         size_t to = (std::min)(rows, RowAt((std::max)(0.0f, top + sight->Height * 1.10f)) + 1);
@@ -726,8 +726,11 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
         if (grid->Children().IndexOf(item->host, at)) grid->Children().RemoveAt(at);
         DeferredDispose::Enqueue(std::move(item->owner), std::move(item->host));
     };
-    // What the scroll view shows, in the grid's coordinates, for when the
-    // effective viewport says nothing.
+    // What the scroll view shows, in the grid's coordinates. Reading from the
+    // owning ScrollViewer keeps the viewport intact even while an ancestor
+    // Composition translation (such as an entry sheet transition) clips
+    // EffectiveViewportChanged against the window bounds, or on XAML Islands
+    // where EffectiveViewportChanged reports an empty rect.
     auto look = [keep, grid, scroll] {
         auto panel = keep.get();
         if (!panel || grid->disposed || !grid->scrolls) return;
@@ -736,31 +739,34 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
         auto port = static_cast<float>(viewer.ViewportHeight());
         if (port <= 0) return;
         try {
-            auto content = viewer.Content().as<xaml::UIElement>();
+            auto content = viewer.Content().try_as<xaml::UIElement>();
+            if (!content) return;
             auto origin = panel.TransformToVisual(content).TransformPoint({0, 0});
             grid->sight = Rect{0, static_cast<float>(viewer.VerticalOffset()) - origin.Y, static_cast<float>(panel.ActualWidth()), port};
         } catch (winrt::hresult_error const&) {
         }
     };
-    auto sighted = panel.EffectiveViewportChanged([grid, look](xaml::FrameworkElement const&, xaml::EffectiveViewportChangedEventArgs const& args) {
+    auto sighted = panel.EffectiveViewportChanged([grid, look, scroll](xaml::FrameworkElement const&, xaml::EffectiveViewportChangedEventArgs const& args) {
         if (grid->disposed) return;
         auto viewport = args.EffectiveViewport();
         grid->blind = viewport.Height < 0;
-        if (grid->blind) look();
+        if (grid->blind || (grid->scrolls && scroll && scroll->viewer.get())) look();
         else grid->sight = viewport;
         if (grid->scrolls && !grid->Current()) grid->Later();
     });
-    winrt::event_token viewed{}, sized{};
+    winrt::event_token viewed{}, sized{}, loadedToken{};
     uint64_t revealToken = 0;
     // A scroll view's `position` reaches rows not built yet.
     if (grid->scrolls) {
         auto follow = [grid, look](auto&&, auto&&) {
-            if (grid->disposed || !grid->blind) return;
+            if (grid->disposed) return;
             look();
             if (!grid->Current()) grid->Later();
         };
         viewed = viewport.ViewChanged(follow);
         sized = viewport.SizeChanged(follow);
+        loadedToken = panel.Loaded(follow);
+        look();
         revealToken = scroll->nextReveal++;
         scroll->reveal.emplace(revealToken, [keep, grid, weakViewer = scroll->viewer](std::string const& key) -> xaml::UIElement {
             auto panel = keep.get();
@@ -774,12 +780,14 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
             float port = static_cast<float>(viewer.ViewportHeight());
             float y = static_cast<float>(grid->padding.Top) + grid->starts[row];
             try {
-                auto content = viewer.Content().as<xaml::UIElement>();
-                auto origin = panel.TransformToVisual(content).TransformPoint({0, 0});
-                viewer.ChangeView(nullptr, static_cast<double>(origin.Y + y), nullptr, true);
+                auto content = viewer.Content().try_as<xaml::UIElement>();
+                if (content) {
+                    auto origin = panel.TransformToVisual(content).TransformPoint({0, 0});
+                    viewer.ChangeView(nullptr, static_cast<double>(origin.Y + y), nullptr, true);
+                }
             } catch (winrt::hresult_error const&) {
             }
-            grid->sight = Rect{0, y, static_cast<float>(panel.ActualWidth()), port};
+            if (port > 0) grid->sight = Rect{0, y, static_cast<float>(panel.ActualWidth()), port};
             grid->trimmedWhileHidden = false;
             grid->Update(false, &key);
             auto found = grid->built.find(key);
@@ -869,12 +877,13 @@ inline void LazyGrid(Parent const& p, Ctx const& ctx, GridProps props, EachProps
             return 0;
         });
     });
-    Reactive::OnImmediateCleanup([impl, sighted, scroll, viewed, sized, revealToken, surfaces, listSurfaceToken] {
+    Reactive::OnImmediateCleanup([impl, sighted, scroll, viewed, sized, loadedToken, revealToken, surfaces, listSurfaceToken] {
         impl->disposed = true;
         impl->make = nullptr;
         impl->drop = nullptr;
         if (surfaces && listSurfaceToken != 0) surfaces->UnregisterList(listSurfaceToken);
         impl->EffectiveViewportChanged(sighted);
+        if (loadedToken.value) impl->Loaded(loadedToken);
         if (impl->scrolls) {
             scroll->reveal.erase(revealToken);
             if (auto viewer = scroll->viewer.get()) {
