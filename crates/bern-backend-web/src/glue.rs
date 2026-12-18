@@ -63,7 +63,8 @@ path = "src/lib.rs"
         protocol = context.protocol_package,
         protocol_path = path(&context.protocol_path),
         modules = module_dependencies_with(context, !remote),
-        profiles = bern_target_api::glue::profiles(context, "opt-level = \"s\"\n"),
+        profiles =
+            bern_target_api::glue::profiles(context, "opt-level = \"s\"\npanic = \"abort\"\n"),
     )
 }
 

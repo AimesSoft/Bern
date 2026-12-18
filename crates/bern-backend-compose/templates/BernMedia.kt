@@ -36,7 +36,9 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +71,7 @@ enum class BernMediaPhase { Idle, Loading, Ready, Playing, Paused, Buffering, En
 
 /// One `MediaPlayer` record of the media contract, decoded field by field
 /// in the contract's order.
+@Immutable
 data class BernPlayerState(
     val playerID: String,
     val owner: String,
@@ -132,6 +135,7 @@ class BernPlayerFields(private val state: BernPlayerState?) {
 enum class BernMediaCommand { Players, State, Open, Play, Pause, Seek, SetVolume, SetMuted }
 
 /// Player identities, merged states and the commands of the media hub.
+@Stable
 object BernMedia {
     val players = mutableStateMapOf<String, BernPlayerState>()
     private var revision = 0L
@@ -458,6 +462,7 @@ fun BernVideo(
     fillsContainer: Boolean = false,
 ) {
     val window = LocalBernWindow.current
+    val pageVisible = LocalBernPageVisible.current
     val playerID = when (binding) {
         is BernVideoBinding.Player -> binding.id
         is BernVideoBinding.Source -> "${window.id}/$target"
@@ -465,6 +470,14 @@ fun BernVideo(
     val state = BernMedia.players[playerID]
     val name = label ?: BernText.string("bern.media.video")
     BernControl(target, "video", name, actions = BernControlActions(value = { BernMedia.players[playerID]?.let(::describe) }))
+    // Pause page-owned embedded sources immediately when hidden by KeepAlive.
+    if (binding is BernVideoBinding.Source) {
+        LaunchedEffect(pageVisible, playerID) {
+            if (!pageVisible && BernMedia.players[playerID]?.phase == BernMediaPhase.Playing) {
+                BernMedia.command(BernMediaCommand.Pause, playerID, window.id)
+            }
+        }
+    }
     // The declaration's player: created once, released when the view's
     // identity ends.
     if (binding is BernVideoBinding.Source && window.id.isNotEmpty()) {
@@ -492,7 +505,7 @@ fun BernVideo(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            if (state != null && window.id.isNotEmpty()) {
+            if (pageVisible && state != null && window.id.isNotEmpty()) {
                 BernVideoSurface(playerID, window.id, fit, showsVideo(state), clipped = corner != null)
             }
             BernVideoStatus(state)

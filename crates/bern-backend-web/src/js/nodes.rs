@@ -69,6 +69,21 @@ impl Generator<'_> {
                 self.query(out, element);
             }
             Node::Element(element) => {
+                // Transparent `Stack` (`B.Layers`) inside a `SplitView` detail
+                // pane often wraps the top-level page `Match` alongside shared
+                // overlays; preserve `in_detail_top` across that wrapper only
+                // when it has no transitions, hero, skeleton, or stagger of its own.
+                let transparent_stack = element.kind == "Stack"
+                    && element.skeleton.is_none()
+                    && element.number("stagger").is_none()
+                    && element.keyword("appear").is_none()
+                    && element.keyword("disappear").is_none()
+                    && element.keyword("hero").is_none();
+                let prev_detail_top = if transparent_stack {
+                    self.in_detail_top.get()
+                } else {
+                    self.in_detail_top.replace(false)
+                };
                 if element.kind != "Query"
                     && let (Some(active), Some(skeleton_nodes)) =
                         (element.expr("skeleton"), &element.skeleton)
@@ -91,6 +106,7 @@ impl Generator<'_> {
                     if placement.is_some() {
                         out.close("});");
                     }
+                    self.in_detail_top.set(prev_detail_top);
                     return;
                 }
                 let placement = self.placement(element);
@@ -108,6 +124,7 @@ impl Generator<'_> {
                 if placement.is_some() {
                     out.close("});");
                 }
+                self.in_detail_top.set(prev_detail_top);
             }
             Node::Component(reference) => {
                 let component = self.app.component(&reference.component).expect("component");
@@ -154,7 +171,55 @@ impl Generator<'_> {
         }
     }
 
+    fn branch_has_transition(
+        &self,
+        nodes: &[Node],
+        seen: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Element(element) => {
+                element.keyword("appear").is_some()
+                    || element.keyword("disappear").is_some()
+                    || element.keyword("hero").is_some()
+                    || self.branch_has_transition(&element.children, seen)
+            }
+            Node::Component(reference) => {
+                seen.insert(reference.component.clone())
+                    && self
+                        .app
+                        .component(&reference.component)
+                        .is_some_and(|component| {
+                            let found = self
+                                .branch_has_transition(std::slice::from_ref(&component.body), seen);
+                            seen.remove(&reference.component);
+                            found
+                        })
+            }
+            Node::If(branch) => {
+                branch
+                    .branches
+                    .iter()
+                    .any(|(_, body)| self.branch_has_transition(body, seen))
+                    || self.branch_has_transition(&branch.otherwise, seen)
+            }
+            Node::IfLet(branch) => {
+                self.branch_has_transition(&branch.then, seen)
+                    || self.branch_has_transition(&branch.otherwise, seen)
+            }
+            Node::Match(choice) => choice
+                .arms
+                .iter()
+                .any(|arm| self.branch_has_transition(&arm.body, seen)),
+        })
+    }
+
     fn if_node(&self, out: &mut Out, node: &IfNode) {
+        let keep_alive = self.in_detail_top.get()
+            && !node.branches.iter().any(|(_, body)| {
+                self.branch_has_transition(body, &mut std::collections::HashSet::new())
+            })
+            && !self.branch_has_transition(&node.otherwise, &mut std::collections::HashSet::new());
+        let prev_detail_top = self.in_detail_top.replace(false);
         let mut branch = String::new();
         for (index, (condition, _)) in node.branches.iter().enumerate() {
             branch.push_str(&format!("({}) ? {index} : ", self.expr(condition)));
@@ -171,10 +236,19 @@ impl Generator<'_> {
         if !node.otherwise.is_empty() {
             self.children(out, "", &node.otherwise, ",");
         }
-        out.close("]);");
+        if keep_alive {
+            out.close("], { keepAlive: true });");
+        } else {
+            out.close("]);");
+        }
+        self.in_detail_top.set(prev_detail_top);
     }
 
     fn if_let(&self, out: &mut Out, node: &IfLetNode) {
+        // `if let` binds a live optional value that becomes `null` when
+        // switched away; keep destructive mount/unmount so hidden effects
+        // never read a null binding.
+        let prev_detail_top = self.in_detail_top.replace(false);
         let var = local(&node.var);
         out.open("{");
         out.line(format!("const {var} = () => {};", self.expr(&node.value)));
@@ -188,11 +262,22 @@ impl Generator<'_> {
         }
         out.close("]);");
         out.close("}");
+        self.in_detail_top.set(prev_detail_top);
     }
 
     fn match_node(&self, out: &mut Out, node: &MatchNode) {
         let def = self.types().enum_def(&node.enum_name).expect("enum");
         let unit = def.is_unit_only();
+        // Only unit-only enums (no per-variant payload bindings) opt into
+        // KeepAlive so hidden arms never evaluate live `m().fields[i]`
+        // against a different variant after switching away.
+        let keep_alive = self.in_detail_top.get()
+            && unit
+            && !node.arms.iter().any(|arm| {
+                !arm.bindings.is_empty()
+                    || self.branch_has_transition(&arm.body, &mut std::collections::HashSet::new())
+            });
+        let prev_detail_top = self.in_detail_top.replace(false);
         out.open("{");
         out.line(format!("const m = () => {};", self.expr(&node.value)));
         let tag = if unit { "m()" } else { "m().tag" };
@@ -224,11 +309,37 @@ impl Generator<'_> {
                     binding.field
                 ));
             }
+            let delegate_keep_alive = keep_alive
+                && arm.variant.is_none()
+                && arm.body.len() == 1
+                && matches!(
+                    &arm.body[0],
+                    Node::Match(inner)
+                        if self.types().enum_def(&inner.enum_name).is_some_and(|d| d.is_unit_only())
+                            && !inner.arms.iter().any(|inner_arm| {
+                                !inner_arm.bindings.is_empty()
+                                    || self.branch_has_transition(
+                                        &inner_arm.body,
+                                        &mut std::collections::HashSet::new(),
+                                    )
+                            })
+                );
+            if delegate_keep_alive {
+                self.in_detail_top.set(true);
+            }
             self.nodes(out, &arm.body);
+            if delegate_keep_alive {
+                self.in_detail_top.set(false);
+            }
             out.close("},");
         }
-        out.close("});");
+        if keep_alive {
+            out.close("}, { keepAlive: true });");
+        } else {
+            out.close("});");
+        }
         out.close("}");
+        self.in_detail_top.set(prev_detail_top);
     }
 
     /// The text a row shows first, used as the name of links.

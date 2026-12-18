@@ -543,8 +543,8 @@ pub(crate) fn default_platform_bar(
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-#[derive(Clone, Copy)]
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Symbol {
     Minimize,
     Maximize,
@@ -552,51 +552,83 @@ enum Symbol {
     Close,
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SymbolPathKey {
+    symbol: Symbol,
+    origin_x: u32,
+    origin_y: u32,
+    width: u32,
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+thread_local! {
+    static SYMBOL_PATHS: std::cell::RefCell<crate::canvas::BoundedPathCache<SymbolPathKey, gpui::Path>> =
+        std::cell::RefCell::new(crate::canvas::BoundedPathCache::new(64));
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+fn cached_symbol_path(symbol: Symbol, bounds: gpui::Bounds<gpui::Pixels>) -> Option<gpui::Path> {
+    let key = SymbolPathKey {
+        symbol,
+        origin_x: f32::from(bounds.origin.x).to_bits(),
+        origin_y: f32::from(bounds.origin.y).to_bits(),
+        width: f32::from(bounds.size.width).to_bits(),
+    };
+    if let Some(hit) = SYMBOL_PATHS.with(|cache| cache.borrow_mut().get(&key)) {
+        return Some(hit);
+    }
+    let unit = f32::from(bounds.size.width) / 16.0;
+    let at = |x: f32, y: f32| {
+        gpui::point(
+            bounds.origin.x + gpui::px(x * unit),
+            bounds.origin.y + gpui::px(y * unit),
+        )
+    };
+    let mut path = gpui::PathBuilder::stroke(gpui::px(1.5 * unit));
+    match symbol {
+        Symbol::Minimize => {
+            path.move_to(at(4.5, 11.0));
+            path.line_to(at(11.5, 11.0));
+        }
+        Symbol::Maximize => {
+            path.move_to(at(4.5, 4.5));
+            path.line_to(at(11.5, 4.5));
+            path.line_to(at(11.5, 11.5));
+            path.line_to(at(4.5, 11.5));
+            path.close();
+        }
+        Symbol::Restore => {
+            path.move_to(at(4.5, 6.5));
+            path.line_to(at(9.5, 6.5));
+            path.line_to(at(9.5, 11.5));
+            path.line_to(at(4.5, 11.5));
+            path.close();
+            path.move_to(at(6.5, 4.5));
+            path.line_to(at(11.5, 4.5));
+            path.line_to(at(11.5, 9.5));
+        }
+        Symbol::Close => {
+            path.move_to(at(5.0, 5.0));
+            path.line_to(at(11.0, 11.0));
+            path.move_to(at(11.0, 5.0));
+            path.line_to(at(5.0, 11.0));
+        }
+    }
+    let built = path.build().ok()?;
+    SYMBOL_PATHS.with(|cache| cache.borrow_mut().insert(key, built.clone()));
+    Some(built)
+}
+
 /// A window button's symbol, 16 points, drawn in `color` like Adwaita's
-/// symbolic icons.
+/// symbolic icons. Paths are cached by `(symbol, bounds)` to avoid per-frame
+/// tessellation.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn symbol_canvas(symbol: Symbol, color: gpui::Rgba) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let unit = f32::from(bounds.size.width) / 16.0;
-            let at = |x: f32, y: f32| {
-                gpui::point(
-                    bounds.origin.x + gpui::px(x * unit),
-                    bounds.origin.y + gpui::px(y * unit),
-                )
-            };
-            let mut path = gpui::PathBuilder::stroke(gpui::px(1.5 * unit));
-            match symbol {
-                Symbol::Minimize => {
-                    path.move_to(at(4.5, 11.0));
-                    path.line_to(at(11.5, 11.0));
-                }
-                Symbol::Maximize => {
-                    path.move_to(at(4.5, 4.5));
-                    path.line_to(at(11.5, 4.5));
-                    path.line_to(at(11.5, 11.5));
-                    path.line_to(at(4.5, 11.5));
-                    path.close();
-                }
-                Symbol::Restore => {
-                    path.move_to(at(4.5, 6.5));
-                    path.line_to(at(9.5, 6.5));
-                    path.line_to(at(9.5, 11.5));
-                    path.line_to(at(4.5, 11.5));
-                    path.close();
-                    path.move_to(at(6.5, 4.5));
-                    path.line_to(at(11.5, 4.5));
-                    path.line_to(at(11.5, 9.5));
-                }
-                Symbol::Close => {
-                    path.move_to(at(5.0, 5.0));
-                    path.line_to(at(11.0, 11.0));
-                    path.move_to(at(11.0, 5.0));
-                    path.line_to(at(5.0, 11.0));
-                }
-            }
-            if let Ok(path) = path.build() {
+            if let Some(path) = cached_symbol_path(symbol, bounds) {
                 window.paint_path(path, color);
             }
         },
@@ -712,4 +744,36 @@ fn edges(inset: f32) -> impl IntoElement {
     .top_0()
     .left_0()
     .size_full()
+}
+
+#[cfg(test)]
+mod symbol_cache_tests {
+    use super::*;
+
+    #[test]
+    fn caption_symbol_paths_cache_all_four_variants() {
+        let bounds = gpui::Bounds::new(
+            gpui::point(gpui::px(4.0), gpui::px(4.0)),
+            gpui::size(gpui::px(16.0), gpui::px(16.0)),
+        );
+        for sym in [
+            Symbol::Minimize,
+            Symbol::Maximize,
+            Symbol::Restore,
+            Symbol::Close,
+        ] {
+            assert!(cached_symbol_path(sym, bounds).is_some());
+        }
+        let len_after_first = SYMBOL_PATHS.with(|c| c.borrow().len());
+        assert!(len_after_first >= 4);
+        for sym in [
+            Symbol::Minimize,
+            Symbol::Maximize,
+            Symbol::Restore,
+            Symbol::Close,
+        ] {
+            assert!(cached_symbol_path(sym, bounds).is_some());
+        }
+        assert_eq!(SYMBOL_PATHS.with(|c| c.borrow().len()), len_after_first);
+    }
 }

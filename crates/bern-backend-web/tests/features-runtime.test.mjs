@@ -607,13 +607,15 @@ test("a spinning element turns while its condition holds and stops where it is",
 });
 
 test("a glowing element lights under the pointer, even beneath other elements", () => {
-  const { B, F, Element, document } = runtime();
+  const { B, F, Element, document, frames } = runtime();
   const scope = new B.Scope();
   const node = new Element("div");
   node.rect = { left: 10, top: 20, width: 200, height: 100 };
   B.within(scope, () => F.glow(node, 1.05, 0.22));
-  const send = (type, x, y, more = {}) =>
+  const send = (type, x, y, more = {}) => {
     (document.listeners[type] ?? []).forEach((listener) => listener({ type, pointerType: "mouse", clientX: x, clientY: y, buttons: 0, ...more }));
+    while (frames.length) frames.shift()();
+  };
   const light = () => node.children.find((child) => child.classes.has("bern-glow-light"));
   send("pointermove", 60, 50);
   assert.ok(light(), "the light goes inside the element");
@@ -1285,7 +1287,7 @@ test("tabs under conditions come and go in their written order, and a selection 
   });
   const [bar, panels] = root.childNodes[0].children;
   const names = () => bar.children.map((button) => button.children.at(-1).textContent);
-  const page = () => panels.children.map((child) => child.tagName);
+  const page = () => panels.children.filter((slot) => !slot.hidden).flatMap((slot) => slot.children.map((child) => child.tagName));
   const selected = () => names().filter((_, index) => bar.children[index].attributes["aria-selected"] === "true");
   const control = () => B.controlEntries().find((entry) => entry.role === "tabs");
   flushMicrotasks();
@@ -1325,7 +1327,9 @@ test("tabs under conditions come and go in their written order, and a selection 
   assert.deepEqual(names(), ["search"]);
   assert.equal(selection.peek(), "search");
   assert.deepEqual(page(), ["search"]);
-  assert.deepEqual(built, ["home", "library", "search", "home", "library", "new", "search"]);
+  // Bounded LRU keep-alive reuses recently visited tabs without rebuilding them,
+  // while evicting unmounted tabs immediately.
+  assert.deepEqual(built, ["home", "library", "search", "new"]);
 });
 
 test("a stack holding a form or a scroll view fills a page's room as it fills a column", () => {
@@ -2595,6 +2599,8 @@ test("menus can hide disabled items and restore them without replacing the menu"
       { id: "info", label: () => "Information", action() {} },
     ]));
     const menu = root.children[0].children[1];
+    assert.equal(menu.children.length, 0, "menu items mount lazily when opened");
+    menu.dispatch("beforetoggle", { newState: "open" });
     const [chapters, info] = menu.children;
     assert.equal(chapters.disabled, true);
     assert.equal(chapters.style.display === "none", hideDisabled);
@@ -2609,6 +2615,8 @@ test("menus can hide disabled items and restore them without replacing the menu"
     available.set(false);
     assert.equal(chapters.style.display === "none", hideDisabled);
     assert.equal(root.children[0].children[1], menu);
+    menu.dispatch("beforetoggle", { newState: "closed" });
+    assert.equal(menu.children.length, 0, "menu items release DOM when closed");
     scope.dispose();
     assert.equal(B.controlEntries().length, 0);
   }
@@ -3658,15 +3666,20 @@ test("SplitView collapsed, MenuItem checked, PopoverButton shape/height, Label/I
   const fav = find(split, (n) => n.classes?.has("bern-icon-button") && n.attributes?.["aria-label"] === "Fav");
   assert.equal(fav.style["--bern-icon-color"], "var(--bern-status-error)");
 
-  // MenuItem checked sets role, aria-checked, and control value.
+  // MenuItem checked sets role, aria-checked, and control value (control stays active even before opening).
+  const itemCtrl = B.controlEntries().find((e) => e.target() === "demo.opt");
+  assert.equal(itemCtrl.actions.value(), "checked");
+  const menuList = find(split, (n) => n.classes?.has("bern-menu"));
+  assert.equal(menuList.children.length, 0, "menu DOM builds lazily on open");
+  menuList.dispatch("beforetoggle", { newState: "open" });
   const menuItem = find(split, (n) => n.classes?.has("bern-menu-item"));
   assert.equal(menuItem.attributes.role, "menuitemcheckbox");
   assert.equal(menuItem.attributes["aria-checked"], "true");
-  const itemCtrl = B.controlEntries().find((e) => e.target() === "demo.opt");
-  assert.equal(itemCtrl.actions.value(), "checked");
   checked.set(false);
   assert.equal(menuItem.attributes["aria-checked"], "false");
   assert.equal(itemCtrl.actions.value(), "unchecked");
+  menuList.dispatch("beforetoggle", { newState: "closed" });
+  assert.equal(menuList.children.length, 0, "menu DOM releases on close");
 
   // PopoverButton icon + shape: capsule + height: 32 becomes a 32px circle.
   const pop = find(split, (n) => n.classes?.has("bern-popover-button"));

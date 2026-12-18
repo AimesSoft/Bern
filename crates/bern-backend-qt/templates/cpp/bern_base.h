@@ -243,6 +243,7 @@ struct Value {
 
     bool operator==(Value const& other) const;
 };
+static_assert(sizeof(Value) <= 32, "bern::Value must remain <= 32 bytes");
 
 /// A schema type.
 struct BType {
@@ -401,10 +402,19 @@ struct Source {
 
 struct Scope {
     std::vector<std::function<void()>> cleanups;
+    std::vector<std::function<void()>> immediateCleanups;
+    std::vector<std::weak_ptr<Effect>> effects;
+    std::shared_ptr<bool> live;
+    bool silenced = false;
     bool disposed = false;
 
     void OnDispose(std::function<void()> cleanup);
+    void OnImmediateDispose(std::function<void()> cleanup);
+    std::shared_ptr<bool> LiveToken();
+    void Silence();
     void Dispose();
+    /// Run up to `batch` deferred cleanups (LIFO); returns true when finished.
+    bool DisposeSome(size_t batch);
     template <class F> void Run(F&& body);
     ~Scope() { Dispose(); }
 };
@@ -413,11 +423,13 @@ struct Effect : std::enable_shared_from_this<Effect> {
     std::function<void()> body;
     std::vector<std::weak_ptr<Source>> sources;
     std::unique_ptr<Scope> inner;
+    bool silenced = false;
     bool disposed = false;
     bool queued = false;
 
     void Schedule();
     void Run();
+    void Silence();
     void Dispose();
 };
 
@@ -434,6 +446,9 @@ inline std::vector<std::shared_ptr<Effect>> queue;
 void Run(std::function<void()> body);
 /// Register a cleanup with the current scope.
 void OnCleanup(std::function<void()> cleanup);
+/// Register a state-critical cleanup that runs synchronously on silence/close
+/// before visual detachment or deferred teardown.
+void OnImmediateCleanup(std::function<void()> cleanup);
 void Drain();
 
 /// Apply several changes and re-run each affected effect once afterwards.

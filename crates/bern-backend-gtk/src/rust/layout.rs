@@ -138,22 +138,30 @@ impl Generator<'_> {
 
     pub(super) fn stack(&self, out: &mut Out, element: &Element) {
         let was_stack = self.in_stack.replace(true);
-        self.container_children(
-            out,
-            &format!(
-                "b::Layers(p, c, b::LayersProps {{ align: {}, width: {}, height: {}, animate: {}, style: {}, enabled: {}, reflow: {}, under_bars: {} }}, ",
-                Self::keyword(element, "align"),
-                some(self.num(element, "width")),
-                some(self.num(element, "height")),
-                self.animate(element),
-                self.style("Stack", element),
-                self.enabled(element),
-                some(Self::reflow(element).map(|token| self.motion(token))),
-                element.keyword("under_bars") == Some("true"),
-            ),
-            element,
-            ");",
+        let transparent_detail = self.in_detail_top_level.get()
+            && element.skeleton.is_none()
+            && element.number("stagger").is_none()
+            && element.prop("appear").is_none()
+            && element.prop("disappear").is_none()
+            && element.prop("hero").is_none();
+        let prefix = format!(
+            "b::Layers(p, c, b::LayersProps {{ align: {}, width: {}, height: {}, animate: {}, style: {}, enabled: {}, reflow: {}, under_bars: {} }}, ",
+            Self::keyword(element, "align"),
+            some(self.num(element, "width")),
+            some(self.num(element, "height")),
+            self.animate(element),
+            self.style("Stack", element),
+            self.enabled(element),
+            some(Self::reflow(element).map(|token| self.motion(token))),
+            element.keyword("under_bars") == Some("true"),
         );
+        if transparent_detail {
+            out.open(format!("{prefix}b::build(|p, c| {{"));
+            self.nodes(out, &element.children);
+            out.close("}));");
+        } else {
+            self.container_children(out, &prefix, element, ");");
+        }
         self.in_stack.set(was_stack);
     }
 

@@ -117,6 +117,10 @@ pub struct Generator<'a> {
     /// Whether the nodes being written are a sidebar's content, where
     /// `Section` groups sidebar items.
     in_sidebar: std::cell::Cell<bool>,
+    /// Whether the nodes being written sit directly at the top level of a
+    /// `SplitView` `Detail` body, where conditional page switches opt into
+    /// bounded LRU keep-alive unless branches declare `appear`/`disappear`.
+    in_detail_top: std::cell::Cell<bool>,
 }
 
 impl<'a> Generator<'a> {
@@ -126,6 +130,7 @@ impl<'a> Generator<'a> {
             app_icons: Vec::new(),
             current_scope: std::cell::RefCell::new(String::new()),
             in_sidebar: std::cell::Cell::new(false),
+            in_detail_top: std::cell::Cell::new(false),
         }
     }
 

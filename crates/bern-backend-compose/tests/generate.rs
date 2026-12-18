@@ -1493,8 +1493,9 @@ pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
 }
 "#;
 
-/// The Gradle project carries a baseline profile naming the Bern runtime
-/// and the generated interface, so that they are compiled ahead of time.
+/// The Gradle project carries focused baseline and startup profiles naming
+/// hot-path Bern runtime and generated interface classes so they are compiled
+/// ahead of time and packed into primary DEX pages.
 #[test]
 fn the_runtime_and_the_interface_are_in_the_baseline_profile() {
     let (config, compiled) = compile("hello");
@@ -1503,11 +1504,23 @@ fn the_runtime_and_the_interface_are_in_the_baseline_profile() {
         .unwrap();
     let profile = file(&files, "app/src/main/baseline-prof.txt");
     for rule in [
-        "HSPLdev/bern/runtime/**->**(**)**",
-        "HSPLdev/bern/hello/**->**(**)**",
+        "HSPLdev/bern/runtime/BernHost*->*(**)**",
+        "HSPLdev/bern/runtime/BernPictures*->*(**)**",
+        "HSPLdev/bern/runtime/BernViewsKt*->*(**)**",
+        "HSPLdev/bern/runtime/BernLazy*->*(**)**",
+        "HSPLdev/bern/runtime/BernStyle*->*(**)**",
+        "HSPLdev/bern/hello/MainActivity*->*(**)**",
+        "HSPLdev/bern/hello/BernEngine*->*(**)**",
     ] {
         assert!(profile.contains(rule), "missing `{rule}`:\n{profile}");
     }
+    assert!(
+        !profile.contains("HSPLdev/bern/runtime/**->**(**)**"),
+        "overly broad runtime wildcard should be tightened:\n{profile}"
+    );
+    let startup = file(&files, "app/src/main/startup-prof.txt");
+    assert!(startup.contains("HSPLdev/bern/hello/MainActivity*->onCreate(Landroid/os/Bundle;)V"));
+    assert!(startup.contains("HSPLdev/bern/runtime/BernHost*->start(**)**"));
 }
 
 /// Room kept by an empty canvas between two buttons, and a drawn bar.

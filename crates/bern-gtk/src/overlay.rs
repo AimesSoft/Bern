@@ -59,6 +59,7 @@ struct Parts {
 
 thread_local! {
     static WINDOWS: RefCell<HashMap<String, Parts>> = RefCell::new(HashMap::new());
+    static OVERLAY_CSS_INSTALLED: Cell<bool> = const { Cell::new(false) };
 }
 
 const CSS: &str = "window.bern-overlay { background: transparent; }
@@ -79,7 +80,9 @@ fn parts(id: &str) -> Parts {
             .borrow_mut()
             .entry(id.to_string())
             .or_insert_with(|| {
-                if let Some(display) = gtk::gdk::Display::default() {
+                if !OVERLAY_CSS_INSTALLED.with(|installed| installed.replace(true))
+                    && let Some(display) = gtk::gdk::Display::default()
+                {
                     let provider = gtk::CssProvider::new();
                     provider.load_from_string(CSS);
                     gtk::style_context_add_provider_for_display(

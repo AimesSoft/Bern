@@ -19,9 +19,7 @@ let bernMotionScale: Double = 1
 let bernForcedReduceMotion = false
 @propertyWrapper struct BernReducedMotion: DynamicProperty { var wrappedValue: Bool { false } }
 enum BernImageFit { case contain, cover, fill }
-enum BernImage {
-    struct Picture { let image: CGImage; let orientation: SwiftUI.Image.Orientation; let ratio: CGFloat }
-}
+struct BernPicture { let image: CGImage; let orientation: SwiftUI.Image.Orientation; let ratio: CGFloat }
 "#;
     let tests = r#"
 @main struct HeroTest {
@@ -38,7 +36,7 @@ enum BernImage {
         let bitmap = CGContext(data: nil, width: 16, height: 9, bitsPerComponent: 8, bytesPerRow: 64,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         bitmap.setFillColor(NSColor.red.cgColor); bitmap.fill(CGRect(x: 0, y: 0, width: 16, height: 9))
-        let picture = BernImage.Picture(image: bitmap.makeImage()!, orientation: .up, ratio: 16.0 / 9.0)
+        let picture = BernPicture(image: bitmap.makeImage()!, orientation: .up, ratio: 16.0 / 9.0)
         func anchor(_ parent: NSView, _ frame: CGRect, key: String = "frame", reduced: Bool = false) -> BernPictureHeroAnchor {
             let view = BernPictureHeroAnchor(frame: frame)
             view.key = key; view.picture = picture; view.reduced = reduced

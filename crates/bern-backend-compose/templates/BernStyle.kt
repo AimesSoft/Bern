@@ -62,6 +62,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +101,7 @@ import androidx.compose.ui.unit.dp
 // MARK: - Motion
 
 /// A spring from `style!`: undamped period in seconds and damping ratio.
+@Immutable
 data class BernMotion(val period: Double, val damping: Double) {
     fun <T> spec(): SpringSpec<T> {
         val stiffness = (2 * Math.PI / period).let { it * it }
@@ -116,13 +119,17 @@ fun bernReduceMotion(): Boolean = BernMotionState.system || BernMotionState.redu
 
 /// A semantic color role or an explicit pair for light and dark, as
 /// `0xRRGGBB`.
+@Immutable
 sealed class BernColor {
+    @Immutable
     data class Role(val role: String) : BernColor()
+    @Immutable
     data class Fixed(val light: Long, val dark: Long) : BernColor()
 }
 
 /// Roles resolved against the Material color scheme in use and any active
 /// runtime semantic palette overrides (`WindowSet(palette:)`).
+@Immutable
 data class BernPalette(
     private val scheme: ColorScheme,
     private val dark: Boolean,
@@ -185,6 +192,7 @@ enum class BernEdge { Leading, Trailing, Top, Bottom }
 enum class BernControlSize { Small, Regular, Large, ExtraLarge }
 
 /// How a control looks in one state. Unset fields keep the look below it.
+@Immutable
 data class BernLook(
     val background: BernColor? = null,
     val foreground: BernColor? = null,
@@ -236,6 +244,7 @@ data class BernLook(
 }
 
 /// A control's style overrides from `style!`.
+@Immutable
 data class BernStyle(
     val base: BernLook = BernLook(),
     val corner: Double? = null,
@@ -317,6 +326,7 @@ fun Modifier.bernTransform(look: BernLook, motion: BernMotion): Modifier {
 }
 
 /// Scale and offset of a look, moved together by one spring.
+@Immutable
 data class BernMove(val scaleX: Float, val scaleY: Float, val offsetX: Float, val offsetY: Float) {
     companion object {
         val converter = TwoWayConverter<BernMove, androidx.compose.animation.core.AnimationVector4D>(
@@ -402,7 +412,7 @@ fun BernStyledButton(
     val pressed = interaction.pressed
     val hovered = interaction.hovered
     val (look, motion) = style.look(false, hovered, pressed, enabled)
-    val shape = RoundedCornerShape((style.corner ?: 6.0).dp)
+    val shape = remember(style.corner) { RoundedCornerShape((style.corner ?: 6.0).dp) }
     if (!style.drawsLook) {
         material(modifier.bernTransform(look, motion).bernShadow(look, motion, shape), interaction)
         return

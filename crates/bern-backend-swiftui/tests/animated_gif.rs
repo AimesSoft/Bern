@@ -73,7 +73,7 @@ struct BernSkeletonPulse: ViewModifier {
 }
 struct BernPictureHero: ViewModifier {
     let id: String?
-    let picture: BernImage.Picture?
+    let picture: BernPicture?
     let fit: BernImageFit
     let corner: CGFloat
     let motion: BernMotion
@@ -321,7 +321,7 @@ struct AnimatedHostView: View {
         // 1. 2-frame animated GIF: frame 0 red (0.08s), frame 1 blue (0.0s -> clamped to 0.1s).
         let gif2 = makeGIF(frames: [(255, 0, 0, 0.08), (0, 0, 255, 0.0)], size: 16)
         let gifSource = CGImageSourceCreateWithData(gif2 as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)!
-        guard let decodedGif = BernImage.decode(gifSource) else {
+        guard let decodedGif = BernImageCodec.decode(gifSource) else {
             fatalError("2-frame GIF failed to decode")
         }
         guard let frames = decodedGif.frames else {
@@ -336,7 +336,7 @@ struct AnimatedHostView: View {
         precondition(rgb1.b > 200 && rgb1.r < 40, "frame 1 should be blue, got \(rgb1)")
 
         // Downsampled 2-frame GIF preserves both frames at target size.
-        guard let sampledGif = BernImage.decode(gifSource, pixels: 8),
+        guard let sampledGif = BernImageCodec.decode(gifSource, pixels: 8),
               let sampledFrames = sampledGif.frames else {
             fatalError("downsampled 2-frame GIF failed to decode")
         }
@@ -346,7 +346,7 @@ struct AnimatedHostView: View {
         // 2. Static 1-frame PNG must have frames == nil.
         let png1 = makePNG(r: 0, g: 255, b: 0, size: 16)
         let pngSource = CGImageSourceCreateWithData(png1 as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)!
-        guard let decodedPng = BernImage.decode(pngSource) else {
+        guard let decodedPng = BernImageCodec.decode(pngSource) else {
             fatalError("1-frame PNG failed to decode")
         }
         precondition(decodedPng.frames == nil, "static PNG must keep frames == nil")
@@ -354,7 +354,7 @@ struct AnimatedHostView: View {
         // 3. Static 1-frame GIF must have frames == nil.
         let gif1 = makeGIF(frames: [(0, 255, 0, 0.1)], size: 16)
         let gif1Source = CGImageSourceCreateWithData(gif1 as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)!
-        guard let decodedGif1 = BernImage.decode(gif1Source) else {
+        guard let decodedGif1 = BernImageCodec.decode(gif1Source) else {
             fatalError("1-frame GIF failed to decode")
         }
         precondition(decodedGif1.frames == nil, "single-frame GIF must keep frames == nil")
@@ -398,7 +398,7 @@ struct AnimatedHostView: View {
         // 6. 2-frame animated WebP: frame 0 red (80ms), frame 1 blue (0ms -> clamped to 0.1s).
         let webp2 = makeAnimatedWebP(frames: [(255, 0, 0, 80), (0, 0, 255, 0)], size: 16)
         let webpSource = CGImageSourceCreateWithData(webp2 as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)!
-        guard let decodedWebp = BernImage.decode(webpSource) else {
+        guard let decodedWebp = BernImageCodec.decode(webpSource) else {
             fatalError("2-frame WebP failed to decode")
         }
         guard let webpFrames = decodedWebp.frames else {
@@ -413,7 +413,7 @@ struct AnimatedHostView: View {
         precondition(webpRgb1.b > 200 && webpRgb1.r < 40, "WebP frame 1 should be blue, got \(webpRgb1)")
 
         // Downsampled 2-frame WebP preserves both frames at target size.
-        guard let sampledWebp = BernImage.decode(webpSource, pixels: 8),
+        guard let sampledWebp = BernImageCodec.decode(webpSource, pixels: 8),
               let sampledWebpFrames = sampledWebp.frames else {
             fatalError("downsampled 2-frame WebP failed to decode")
         }
@@ -423,7 +423,7 @@ struct AnimatedHostView: View {
         // 7. Static 1-frame WebP must have frames == nil.
         let webp1 = makeStaticWebP(r: 0, g: 255, b: 0, size: 16)
         let webp1Source = CGImageSourceCreateWithData(webp1 as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)!
-        guard let decodedWebp1 = BernImage.decode(webp1Source) else {
+        guard let decodedWebp1 = BernImageCodec.decode(webp1Source) else {
             fatalError("1-frame WebP failed to decode")
         }
         precondition(decodedWebp1.frames == nil, "static WebP must keep frames == nil")

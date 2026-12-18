@@ -1661,6 +1661,9 @@ pub fn Timer(_p: &Parent, ctx: &Ctx, props: TimerProps, action: Option<Act>) {
     let interval = props.interval;
     let enabled = props.enabled;
     effect(move || {
+        if !at.shown() {
+            return;
+        }
         if let Some(enabled) = &enabled
             && !crate::value::truthy(&enabled(&at))
         {
@@ -1670,6 +1673,9 @@ pub fn Timer(_p: &Parent, ctx: &Ctx, props: TimerProps, action: Option<Act>) {
         let run = Rc::clone(&action);
         let ctx = at.clone();
         let source = glib::timeout_add_local(delay, move || {
+            if !ctx.shown_peek() {
+                return glib::ControlFlow::Continue;
+            }
             untrack(|| run(&ctx));
             glib::ControlFlow::Continue
         });

@@ -444,39 +444,93 @@ function loadPicture(image, url, show, { failed, loaded, hadImage = false } = {}
 }
 
 /// Pictures read at run time, and the average color of each, for shapes
-/// filled from a picture. Each URL is read once.
+/// filled from a picture. Bounded LRU avoids unbounded decoded/cache growth.
+const MAX_PICTURE_COLORS = 256;
 const pictures = new Map();
+let averageCanvasCtx = null;
+
+function getAverageCanvasContext() {
+  if (averageCanvasCtx) return averageCanvasCtx;
+  const canvas = document.createElement("canvas");
+  canvas.width = 32;
+  canvas.height = 32;
+  averageCanvasCtx = canvas.getContext("2d", { willReadFrequently: true });
+  return averageCanvasCtx;
+}
+
+B.registerMemoryTrim?.(() => {
+  for (const [key, entry] of pictures) {
+    if (entry.average.readers.size === 0) pictures.delete(key);
+  }
+  while (pictures.size > 64) {
+    const oldest = pictures.keys().next().value;
+    if (oldest === undefined) break;
+    pictures.delete(oldest);
+  }
+  while (loadedPictures.size > 64) {
+    const oldest = loadedPictures.values().next().value;
+    if (oldest === undefined) break;
+    loadedPictures.delete(oldest);
+  }
+});
 
 function picture(url) {
   let entry = pictures.get(url);
-  if (entry) return entry;
+  if (entry) {
+    // Refresh LRU order.
+    pictures.delete(url);
+    pictures.set(url, entry);
+    return entry;
+  }
   entry = { average: cell(null) };
+  if (pictures.size >= MAX_PICTURE_COLORS) {
+    const oldest = pictures.keys().next().value;
+    if (oldest !== undefined) pictures.delete(oldest);
+  }
   pictures.set(url, entry);
   const image = new globalThis.Image();
   if (/^https?:/.test(url) && !url.startsWith(location.origin)) image.crossOrigin = "anonymous";
   image.decoding = "async";
+  const sampleSource = (source) => {
+    const context = getAverageCanvasContext();
+    context.clearRect?.(0, 0, 32, 32);
+    context.drawImage(source, 0, 0, 32, 32);
+    const data = context.getImageData(0, 0, 32, 32).data;
+    let red = 0;
+    let green = 0;
+    let blue = 0;
+    for (let at = 0; at < data.length; at += 4) {
+      red += data[at];
+      green += data[at + 1];
+      blue += data[at + 2];
+    }
+    const count = data.length / 4;
+    entry.average.set(`rgb(${Math.round(red / count)} ${Math.round(green / count)} ${Math.round(blue / count)})`);
+  };
+  const releaseProbe = () => {
+    image.onload = null;
+    image.removeAttribute?.("src");
+  };
   image.onload = () => {
-    try {
-      // The mean over the whole picture: a single pixel samples its middle.
-      const canvas = document.createElement("canvas");
-      canvas.width = 32;
-      canvas.height = 32;
-      const context = canvas.getContext("2d", { willReadFrequently: true });
-      context.drawImage(image, 0, 0, 32, 32);
-      const data = context.getImageData(0, 0, 32, 32).data;
-      let red = 0;
-      let green = 0;
-      let blue = 0;
-      for (let at = 0; at < data.length; at += 4) {
-        red += data[at];
-        green += data[at + 1];
-        blue += data[at + 2];
-      }
-      const count = data.length / 4;
-      entry.average.set(`rgb(${Math.round(red / count)} ${Math.round(green / count)} ${Math.round(blue / count)})`);
-    } catch {
-      // A picture from another origin without CORS cannot be read; the
-      // shape keeps its `fill`.
+    if (typeof globalThis.createImageBitmap === "function") {
+      globalThis.createImageBitmap(image, { resizeWidth: 32, resizeHeight: 32, resizeQuality: "low" })
+        .then((bitmap) => {
+          try { sampleSource(bitmap); }
+          catch { /* Cross-origin without CORS keeps fallback fill. */ }
+          finally {
+            bitmap.close?.();
+            releaseProbe();
+          }
+        })
+        .catch(() => {
+          try { sampleSource(image); }
+          catch { /* Cross-origin without CORS keeps fallback fill. */ }
+          finally { releaseProbe(); }
+        });
+    } else {
+      try { sampleSource(image); }
+      catch { /* Cross-origin without CORS keeps fallback fill. */ }
+      finally { releaseProbe(); }
     }
   };
   loadPicture(image, url, (value) => { image.src = value; });
@@ -821,8 +875,24 @@ export function applyStyle(node, style, { selected } = {}) {
     if (node.classList.contains("bern-layers") || node.classList.contains("bern-content-button")) node.style.overflow = "clip";
   }
   if (style.padding !== undefined) node.style.padding = `${style.padding}px`;
-  const state = { hover: false, pressed: false, focus: false, disabled: false, selected: false };
-  const layer = layers(node).layer("state");
+  // TrackState mask: only bind event listeners, MutationObserver, and Spring
+  // layers for interaction states this style actually declares.
+  const needHover = Boolean(style.hover);
+  const needPressed = Boolean(style.pressed);
+  const needFocus = Boolean(style.focus);
+  const needDisabled = Boolean(style.disabled);
+  const needSelected = Boolean(selected && style.selected);
+  const hasMotion = [style.base, style.hover, style.pressed, style.focus, style.disabled, style.selected].some(
+    (s) => s && (s.scaleX !== undefined || s.scaleY !== undefined || s.offsetX !== undefined || s.offsetY !== undefined || s.opacity !== undefined || s.motion),
+  );
+  const state = {
+    hover: false,
+    pressed: false,
+    focus: false,
+    disabled: needDisabled ? node.disabled === true : false,
+    selected: false,
+  };
+  const layer = hasMotion ? layers(node).layer("state") : null;
   let lastMotion = null;
   const update = () => {
     const looks = [style.base];
@@ -859,45 +929,57 @@ export function applyStyle(node, style, { selected } = {}) {
     writeFilter(node);
     if (look.indicator) shadows.push(`${INDICATOR[look.indicatorEdge ?? "leading"](look.indicatorWidth ?? 3)} ${cssColor(look.indicator)}`);
     node.style.boxShadow = shadows.join(", ");
-    // The motion of the topmost state that moves; back at rest, `settle`.
-    const moving = [...looks].reverse().find((one) => one.motion);
-    const motion = moving ? moving.motion : style.settle ?? lastMotion;
-    if (moving) lastMotion = moving.motion;
-    const to = (spring, value) => {
-      if (spring.target !== value) spring.to(value, motion);
-    };
-    to(layer.sx, look.scaleX ?? 1);
-    to(layer.sy, look.scaleY ?? 1);
-    to(layer.x, look.offsetX ?? 0);
-    to(layer.y, look.offsetY ?? 0);
-    to(layer.opacity, look.opacity ?? 1);
+    if (layer) {
+      // The motion of the topmost state that moves; back at rest, `settle`.
+      const moving = [...looks].reverse().find((one) => one.motion);
+      const motion = moving ? moving.motion : style.settle ?? lastMotion;
+      if (moving) lastMotion = moving.motion;
+      const to = (spring, value) => {
+        if (spring.target !== value) spring.to(value, motion);
+      };
+      to(layer.sx, look.scaleX ?? 1);
+      to(layer.sy, look.scaleY ?? 1);
+      to(layer.x, look.offsetX ?? 0);
+      to(layer.y, look.offsetY ?? 0);
+      to(layer.opacity, look.opacity ?? 1);
+    }
   };
   const set = (name, value) => {
     if (state[name] === value) return;
     state[name] = value;
     update();
   };
-  node.addEventListener("pointerenter", (event) => {
-    if (event.pointerType === "mouse") set("hover", true);
-  });
-  node.addEventListener("pointerleave", () => {
-    set("hover", false);
-    set("pressed", false);
-  });
-  node.addEventListener("pointerdown", (event) => {
-    if (event.button === 0) set("pressed", true);
-  });
-  for (const name of ["pointerup", "pointercancel"]) node.addEventListener(name, () => set("pressed", false));
-  node.addEventListener("keydown", (event) => {
-    if (event.key === " " || event.key === "Enter") set("pressed", true);
-  });
-  node.addEventListener("keyup", () => set("pressed", false));
-  node.addEventListener("focusin", () => set("focus", node.matches(":focus-visible")));
-  node.addEventListener("focusout", () => set("focus", false));
-  const disabled = new MutationObserver(() => set("disabled", node.disabled === true));
-  disabled.observe(node, { attributes: true, attributeFilter: ["disabled"] });
-  onCleanup(() => disabled.disconnect());
-  if (selected) effect(() => set("selected", selected()));
+  if (needHover) {
+    node.addEventListener("pointerenter", (event) => {
+      if (event.pointerType === "mouse") set("hover", true);
+    });
+  }
+  if (needHover || needPressed) {
+    node.addEventListener("pointerleave", () => {
+      if (needHover) set("hover", false);
+      if (needPressed) set("pressed", false);
+    });
+  }
+  if (needPressed) {
+    node.addEventListener("pointerdown", (event) => {
+      if (event.button === 0) set("pressed", true);
+    });
+    for (const name of ["pointerup", "pointercancel"]) node.addEventListener(name, () => set("pressed", false));
+    node.addEventListener("keydown", (event) => {
+      if (event.key === " " || event.key === "Enter") set("pressed", true);
+    });
+    node.addEventListener("keyup", () => set("pressed", false));
+  }
+  if (needFocus) {
+    node.addEventListener("focusin", () => set("focus", node.matches(":focus-visible")));
+    node.addEventListener("focusout", () => set("focus", false));
+  }
+  if (needDisabled) {
+    const disabled = new MutationObserver(() => set("disabled", node.disabled === true));
+    disabled.observe(node, { attributes: true, attributeFilter: ["disabled"] });
+    onCleanup(() => disabled.disconnect());
+  }
+  if (needSelected) effect(() => set("selected", selected()));
   update();
 }
 
@@ -1375,26 +1457,37 @@ function heroEnter(key, node, motion) {
   });
 }
 
-/// Images fly entirely in viewport space. Transforming the real image
-/// inside a clipped sidebar or a scaled scene clips/double-scales it.
+/// Images fly entirely in viewport space using FLIP compositor-only transforms
+/// (`translate3d` + `scale` + `opacity`) so no per-frame layout is triggered.
 function growPicture(key, node, from, motion) {
   const to = node.getBoundingClientRect();
   const ghost = ghostOf(node);
   const old = from.ghost;
   const a = from.rect;
+  const dstW = Math.max(1, to.width);
+  const dstH = Math.max(1, to.height);
   const radius = (element, rect) => (parseFloat(element.style.borderRadius) || 0)
     * rect.width / (parseFloat(element.style.width) || rect.width);
   const r0 = radius(old, a), r1 = radius(ghost, to);
   for (const picture of [old, ghost]) {
-    Object.assign(picture.style, { position: "fixed", margin: "0", maxWidth: "none", maxHeight: "none",
-      minWidth: "0", minHeight: "0", transform: "none", visibility: "visible", pointerEvents: "none",
-      zIndex: "2147483000", boxSizing: "border-box" });
+    Object.assign(picture.style, {
+      position: "fixed", margin: "0", maxWidth: "none", maxHeight: "none",
+      minWidth: "0", minHeight: "0", visibility: "visible", pointerEvents: "none",
+      zIndex: "2147483000", boxSizing: "border-box",
+      left: `${to.left}px`, top: `${to.top}px`, width: `${dstW}px`, height: `${dstH}px`,
+      transformOrigin: "0 0", willChange: "transform, opacity",
+      borderRadius: `${Math.max(0, r1)}px`,
+    });
     document.body.append(picture);
+  }
+  if (r0 > 0 && a.width > 0) {
+    old.style.borderRadius = `${Math.max(0, r0 * (dstW / a.width))}px`;
   }
   const sourceVisibility = from.node?.style.visibility;
   const destinationVisibility = node.style.visibility;
   if (from.node) from.node.style.visibility = "hidden";
   node.style.visibility = "hidden";
+  let curRect = { left: a.left, top: a.top, width: Math.max(1, a.width), height: Math.max(1, a.height) };
   let stopped = false;
   const cleanup = () => {
     if (stopped) return;
@@ -1407,16 +1500,26 @@ function growPicture(key, node, from, motion) {
   const progress = new Spring(0, (t) => {
     if (!node.isConnected || reduced) { running.delete(progress); progress.done = null; cleanup(); return; }
     const mix = (start, end) => start + (end - start) * t;
-    for (const picture of [old, ghost]) Object.assign(picture.style, {
-      left: `${mix(a.left, to.left)}px`, top: `${mix(a.top, to.top)}px`,
-      width: `${Math.max(1, mix(a.width, to.width))}px`, height: `${Math.max(1, mix(a.height, to.height))}px`,
-      borderRadius: `${Math.max(0, mix(r0, r1))}px`,
-    });
+    const left = mix(a.left, to.left);
+    const top = mix(a.top, to.top);
+    const width = Math.max(1, mix(a.width, dstW));
+    const height = Math.max(1, mix(a.height, dstH));
+    curRect = { left, top, width, height };
+    const tx = left - to.left;
+    const ty = top - to.top;
+    const sx = width / dstW;
+    const sy = height / dstH;
+    const transform = `translate3d(${tx}px, ${ty}px, 0) scale(${sx}, ${sy})`;
+    old.style.transform = transform;
+    ghost.style.transform = transform;
     old.style.opacity = "1";
     ghost.style.opacity = String(Math.max(0, Math.min(1, t)));
   });
-  heroFlights.set(key, { node, snapshot: () => ({ rect: ghost.getBoundingClientRect(), ghost: ghostOf(ghost), node }),
-    cancel: () => { running.delete(progress); progress.done = null; cleanup(); } });
+  heroFlights.set(key, {
+    node,
+    snapshot: () => ({ rect: { ...curRect }, ghost: ghostOf(ghost), node }),
+    cancel: () => { running.delete(progress); progress.done = null; cleanup(); },
+  });
   progress.apply(0);
   progress.to(1, motion, cleanup);
 }
@@ -1787,45 +1890,110 @@ let lastPointer = null;
 const REPLACED = new Set(["IMG", "VIDEO", "CANVAS", "IFRAME", "INPUT", "TEXTAREA", "SELECT"]);
 
 /// The mouse lights what it is over; a finger, what it presses.
+/// Uses strict read/write batching so multiple glowing nodes never interleave
+/// layout reads and style writes.
 function lightGlows(event) {
   if (event.type !== "scroll") lastPointer = event;
+  if (!glows.size) return;
   const touch = event.pointerType !== undefined && event.pointerType !== "mouse";
   const gone = event.type === "pointerleave" || event.type === "blur" ||
     (touch && (event.type === "pointerup" || event.type === "pointercancel" || !event.buttons));
-  for (const [node, { light, radius, beside }] of glows) {
+
+  // Pass 1 (Read): batch read all bounding rects and computed styles.
+  const entries = [];
+  for (const [node, info] of glows) {
     const box = node.getBoundingClientRect();
     const lit = !gone && box.width > 0 && box.height > 0 &&
       event.clientX >= box.left && event.clientX < box.left + box.width &&
       event.clientY >= box.top && event.clientY < box.top + box.height;
+    let borderRadius = null;
+    let needsRelative = false;
+    let offsetWidth = 0;
     if (lit) {
-      // Page pixels per unit where the light is drawn: scaling states and
-      // scaled windows make the two differ.
-      let unit;
-      if (beside) {
-        if (light.parentNode !== node.parentNode || node.nextSibling !== light) node.after(light);
-        // Wherever the light is placed from, its own box at a known size
-        // tells the origin and the scale there; it then takes the
-        // picture's box as drawn.
-        Object.assign(light.style, { left: "0px", top: "0px", width: "100px", height: "100px", borderRadius: getComputedStyle(node).borderRadius });
-        const origin = light.getBoundingClientRect();
-        unit = origin.width / 100 || 1;
-        Object.assign(light.style, {
-          left: `${(box.left - origin.left) / unit}px`, top: `${(box.top - origin.top) / unit}px`,
-          width: `${box.width / unit}px`, height: `${box.height / unit}px`,
-        });
+      if (info.beside) {
+        borderRadius = getComputedStyle(node).borderRadius;
       } else {
-        if (light.parentNode !== node) {
-          if (getComputedStyle(node).position === "static") node.style.position = "relative";
-          node.append(light);
+        if (info.light.parentNode !== node && getComputedStyle(node).position === "static") {
+          needsRelative = true;
         }
-        unit = node.offsetWidth ? box.width / node.offsetWidth : 1;
+        offsetWidth = node.offsetWidth;
       }
-      light.style.setProperty("--bern-glow-x", `${(event.clientX - box.left) / unit}px`);
-      light.style.setProperty("--bern-glow-y", `${(event.clientY - box.top) / unit}px`);
-      light.style.setProperty("--bern-glow-radius", `${Math.min(box.width, box.height) / unit * radius}px`);
     }
-    light.classList.toggle("bern-lit", lit);
+    entries.push({ node, ...info, box, lit, borderRadius, needsRelative, offsetWidth });
   }
+
+  // Pass 2 (Write): update unlit nodes, attach & update inline nodes, and
+  // stage probe geometry for any `beside` lit nodes in one batch.
+  const besideLit = [];
+  for (const item of entries) {
+    if (!item.lit) {
+      item.light.classList.toggle("bern-lit", false);
+      continue;
+    }
+    if (item.beside) {
+      if (item.light.parentNode !== item.node.parentNode || item.node.nextSibling !== item.light) {
+        item.node.after(item.light);
+      }
+      Object.assign(item.light.style, {
+        left: "0px", top: "0px", width: "100px", height: "100px", borderRadius: item.borderRadius,
+      });
+      besideLit.push(item);
+    } else {
+      if (item.light.parentNode !== item.node) {
+        if (item.needsRelative) item.node.style.position = "relative";
+        item.node.append(item.light);
+      }
+      const unit = item.offsetWidth ? item.box.width / item.offsetWidth : 1;
+      item.light.style.setProperty("--bern-glow-x", `${(event.clientX - item.box.left) / unit}px`);
+      item.light.style.setProperty("--bern-glow-y", `${(event.clientY - item.box.top) / unit}px`);
+      item.light.style.setProperty("--bern-glow-radius", `${Math.min(item.box.width, item.box.height) / unit * item.radius}px`);
+      item.light.classList.toggle("bern-lit", true);
+    }
+  }
+
+  // Pass 3 (Read) + Pass 4 (Write): only if replaced-element glows are lit.
+  if (besideLit.length) {
+    const origins = besideLit.map((item) => item.light.getBoundingClientRect());
+    for (let i = 0; i < besideLit.length; i++) {
+      const item = besideLit[i];
+      const origin = origins[i];
+      const unit = origin.width / 100 || 1;
+      Object.assign(item.light.style, {
+        left: `${(item.box.left - origin.left) / unit}px`,
+        top: `${(item.box.top - origin.top) / unit}px`,
+        width: `${item.box.width / unit}px`,
+        height: `${item.box.height / unit}px`,
+      });
+      item.light.style.setProperty("--bern-glow-x", `${(event.clientX - item.box.left) / unit}px`);
+      item.light.style.setProperty("--bern-glow-y", `${(event.clientY - item.box.top) / unit}px`);
+      item.light.style.setProperty("--bern-glow-radius", `${Math.min(item.box.width, item.box.height) / unit * item.radius}px`);
+      item.light.classList.toggle("bern-lit", true);
+    }
+  }
+}
+
+let glowFrame = 0;
+let pendingGlowEvent = null;
+function scheduleGlows(event) {
+  if (event.type !== "scroll") lastPointer = event;
+  if (!glows.size) return;
+  pendingGlowEvent = event;
+  if (glowFrame) return;
+  glowFrame = requestAnimationFrame(() => {
+    glowFrame = 0;
+    const next = pendingGlowEvent;
+    pendingGlowEvent = null;
+    if (next) lightGlows(next);
+  });
+}
+
+function flushGlowsNow(event) {
+  if (glowFrame) {
+    cancelAnimationFrame(glowFrame);
+    glowFrame = 0;
+  }
+  pendingGlowEvent = null;
+  lightGlows(event);
 }
 
 let watchingGlows = false;
@@ -1833,14 +2001,15 @@ function watchGlows() {
   if (watchingGlows) return;
   watchingGlows = true;
   const options = { capture: true, passive: true };
-  for (const name of ["pointermove", "pointerdown", "pointerup", "pointercancel"]) document.addEventListener(name, lightGlows, options);
-  document.documentElement.addEventListener("pointerleave", lightGlows);
-  globalThis.addEventListener?.("blur", lightGlows);
+  document.addEventListener("pointermove", scheduleGlows, options);
+  for (const name of ["pointerdown", "pointerup", "pointercancel"]) document.addEventListener(name, flushGlowsNow, options);
+  document.documentElement.addEventListener("pointerleave", flushGlowsNow);
+  globalThis.addEventListener?.("blur", flushGlowsNow);
   // What scrolls under a resting pointer lights or darkens as it passes.
   document.addEventListener("scroll", () => {
-    if (!lastPointer) return;
+    if (!lastPointer || !glows.size) return;
     const { clientX, clientY, pointerType, buttons } = lastPointer;
-    lightGlows({ type: "scroll", clientX, clientY, pointerType, buttons });
+    scheduleGlows({ type: "scroll", clientX, clientY, pointerType, buttons });
   }, options);
 }
 
@@ -3483,8 +3652,10 @@ export function Image(p, ctx, { source, darkSource, url, label, width, height, f
     };
     onCleanup(() => { probe.onload = null; });
   }
+  const imgAttrs = { class: "bern-image", alt: "", draggable: "false", decoding: "async" };
+  if (!covers) imgAttrs.loading = "lazy";
   const node = template ? el("span", { class: "bern-image bern-image-template" })
-    : el("img", { class: "bern-image", alt: "", draggable: "false", decoding: "async" });
+    : el("img", imgAttrs);
   node.style.objectFit = fit ?? "contain";
   let wrap = null;
   let slot = null;
@@ -3942,8 +4113,17 @@ function keyName(event) {
 export function shortcut(spec, run, active, quiet = false, hold = null, holdAfter = 0.3) {
   const fixed = typeof spec === "function" ? null : normalized(spec);
   const keys = fixed === null ? () => normalized(String(untrack(spec) ?? "")) : () => fixed;
-  const entry = { keys, run, active, quiet: Boolean(quiet), hold, holdAfter: Number(holdAfter ?? 0.3) };
+  const pageActive = B.currentPageActive?.() ?? null;
+  const effectiveActive = pageActive
+    ? () => pageActive.peek() && (!active || active())
+    : active;
+  const entry = { keys, run, active: effectiveActive, quiet: Boolean(quiet), hold, holdAfter: Number(holdAfter ?? 0.3) };
   shortcuts.push(entry);
+  if (pageActive) {
+    effect(() => {
+      if (!pageActive.get() && activeHold?.entry === entry) cancelHold();
+    });
+  }
   onCleanup(() => {
     if (activeHold?.entry === entry) cancelHold();
     const at = shortcuts.indexOf(entry);

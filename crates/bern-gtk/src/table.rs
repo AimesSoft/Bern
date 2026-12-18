@@ -9,12 +9,13 @@
 use crate::controls::{self, Actions};
 use crate::ctx::Field;
 use crate::protocol::Value;
-use crate::reactive::{Cell, Scope, effect, on_cleanup, untrack};
+use crate::reactive::{Cell, Scope, batch, effect, on_cleanup, untrack};
 use crate::value::{as_list, at, key_text, truthy};
 use crate::widgets::{MenuItem, bound_action, bound_enabled, bound_text, place};
 use crate::{Act, Build, Ctx, Get, Parent, Str};
 use adw::prelude::*;
 use std::cell::{Cell as StdCell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 #[derive(Default)]
@@ -46,6 +47,63 @@ struct Row {
     item: Cell<Value>,
 }
 
+/// Persistent recycled cell slot owned by a `GtkListItem` across bind/unbind
+/// cycles. The column's child widgets are built once per recycled `ListItem`
+/// and updated in place through `key` / `item` cells, avoiding repeated
+/// `GObject` / `GtkWidget` allocation and teardown while scrolling.
+struct CellSlot {
+    bound: Cell<bool>,
+    key: Cell<String>,
+    item: Cell<Value>,
+    bridge: RefCell<Option<Scope>>,
+    owner: Scope,
+}
+
+impl CellSlot {
+    fn new(row: &Rc<Row>) -> Rc<Self> {
+        Rc::new(Self {
+            bound: Cell::new(true),
+            key: Cell::new(row.key.peek()),
+            item: Cell::new(row.item.peek()),
+            bridge: RefCell::new(None),
+            owner: Scope::detached(),
+        })
+    }
+
+    fn bind(&self, row: &Rc<Row>) {
+        if let Some(prev) = self.bridge.borrow_mut().take() {
+            prev.dispose();
+        }
+        batch(|| {
+            self.key.set(row.key.peek());
+            self.item.set(row.item.peek());
+            self.bound.set(true);
+        });
+        let bridge = Scope::detached();
+        let slot_key = self.key.clone();
+        let slot_item = self.item.clone();
+        let row_key = row.key.clone();
+        let row_item = row.item.clone();
+        bridge.run(move || {
+            effect(move || slot_key.set(row_key.get()));
+            effect(move || slot_item.set(row_item.get()));
+        });
+        *self.bridge.borrow_mut() = Some(bridge);
+    }
+
+    fn unbind(&self) {
+        if let Some(prev) = self.bridge.borrow_mut().take() {
+            prev.dispose();
+        }
+        self.bound.set(false);
+    }
+
+    fn teardown(&self) {
+        self.unbind();
+        self.owner.dispose();
+    }
+}
+
 /// What a column's sorter compares: nothing, the engine orders the rows.
 fn keep_order() -> gtk::CustomSorter {
     gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal)
@@ -75,13 +133,14 @@ pub fn Table(
     // signals do not echo back.
     let applying = Rc::new(StdCell::new(false));
 
-    // Each bound cell's content, owned until GTK unbinds or the table goes.
-    let owners: Rc<RefCell<Vec<(gtk::Box, Scope)>>> = Rc::new(RefCell::new(Vec::new()));
+    // Recycled cell slots keyed by their `gtk::Box` pointer; widgets live from
+    // first `connect_bind` until `connect_teardown` or table cleanup.
+    let slots: Rc<RefCell<HashMap<usize, Rc<CellSlot>>>> = Rc::new(RefCell::new(HashMap::new()));
     {
-        let owners = Rc::clone(&owners);
+        let slots = Rc::clone(&slots);
         on_cleanup(move || {
-            for (_, owner) in owners.borrow_mut().drain(..) {
-                owner.dispose();
+            for (_, slot) in slots.borrow_mut().drain() {
+                slot.teardown();
             }
         });
     }
@@ -102,7 +161,7 @@ pub fn Table(
         });
         let build = Rc::clone(&column.cell);
         let bound_ctx = ctx.clone();
-        let bound_owners = Rc::clone(&owners);
+        let bound_slots = Rc::clone(&slots);
         factory.connect_bind(move |_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
@@ -114,21 +173,31 @@ pub fn Table(
                 return;
             };
             let row = Rc::clone(&*object.borrow::<Rc<Row>>());
-            let owner = Scope::detached();
-            let read = row.item.clone();
-            let shown_key = row.key.clone();
+            let cell_id = cell.as_ptr() as usize;
+            let existing = bound_slots.borrow().get(&cell_id).cloned();
+            if let Some(slot) = existing {
+                slot.bind(&row);
+                return;
+            }
+            let slot = CellSlot::new(&row);
+            let read = slot.item.clone();
+            let shown_key = slot.key.clone();
             let row_ctx = bound_ctx
+                .with_shown(slot.bound.clone())
                 .with_key(Rc::new(move || shown_key.get()))
                 .with_local(var, Rc::new(move || read.get()));
             let named = cell.clone();
-            let name = row.key.clone();
-            owner.run(|| {
-                build(&Parent::of_box(&cell), &row_ctx);
-                effect(move || named.set_widget_name(&name.get()));
+            let name = slot.key.clone();
+            untrack(|| {
+                slot.owner.run(|| {
+                    build(&Parent::of_box(&cell), &row_ctx);
+                    effect(move || named.set_widget_name(&name.get()));
+                });
             });
-            bound_owners.borrow_mut().push((cell, owner));
+            slot.bind(&row);
+            bound_slots.borrow_mut().insert(cell_id, slot);
         });
-        let unbound_owners = Rc::clone(&owners);
+        let unbound_slots = Rc::clone(&slots);
         factory.connect_unbind(move |_, item| {
             let Some(cell) = item
                 .downcast_ref::<gtk::ListItem>()
@@ -137,9 +206,28 @@ pub fn Table(
             else {
                 return;
             };
-            let mut owners = unbound_owners.borrow_mut();
-            if let Some(at) = owners.iter().position(|(widget, _)| *widget == cell) {
-                owners.remove(at).1.dispose();
+            let slot = unbound_slots
+                .borrow()
+                .get(&(cell.as_ptr() as usize))
+                .cloned();
+            if let Some(slot) = slot {
+                slot.unbind();
+            }
+        });
+        let teardown_slots = Rc::clone(&slots);
+        factory.connect_teardown(move |_, item| {
+            let Some(cell) = item
+                .downcast_ref::<gtk::ListItem>()
+                .and_then(|item| item.child())
+                .and_downcast::<gtk::Box>()
+            else {
+                return;
+            };
+            if let Some(slot) = teardown_slots
+                .borrow_mut()
+                .remove(&(cell.as_ptr() as usize))
+            {
+                slot.teardown();
             }
             while let Some(child) = cell.first_child() {
                 cell.remove(&child);
@@ -671,4 +759,67 @@ fn row_menu(ctx: &Ctx, view: &gtk::Widget, items: Vec<Option<MenuItem>>) -> gtk:
     let owned = popover.clone();
     on_cleanup(move || owned.unparent());
     popover
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_slot_reuses_owner_across_unbind_and_rebind() {
+        let row_a = Rc::new(Row {
+            key: Cell::new("a".to_string()),
+            key_value: Cell::new(Value::Text("a".to_string())),
+            item: Cell::new(Value::Int(1)),
+        });
+        let row_b = Rc::new(Row {
+            key: Cell::new("b".to_string()),
+            key_value: Cell::new(Value::Text("b".to_string())),
+            item: Cell::new(Value::Int(2)),
+        });
+
+        let slot = CellSlot::new(&row_a);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        {
+            let key = slot.key.clone();
+            let item = slot.item.clone();
+            let seen = Rc::clone(&seen);
+            slot.owner.run(move || {
+                effect(move || {
+                    seen.borrow_mut().push((key.get(), item.get()));
+                });
+            });
+        }
+        slot.bind(&row_a);
+        assert_eq!(
+            seen.borrow().last(),
+            Some(&("a".to_string(), Value::Int(1)))
+        );
+
+        // Unbind detaches bridge without disposing the recycled cell's owner.
+        slot.unbind();
+        assert!(!slot.bound.get());
+        assert!(!slot.owner.is_disposed());
+        row_a.item.set(Value::Int(99));
+        assert_eq!(
+            seen.borrow().last(),
+            Some(&("a".to_string(), Value::Int(1)))
+        );
+
+        // Rebind updates the same slot in place and tracks the new row live.
+        slot.bind(&row_b);
+        assert!(slot.bound.get());
+        assert_eq!(
+            seen.borrow().last(),
+            Some(&("b".to_string(), Value::Int(2)))
+        );
+        row_b.item.set(Value::Int(42));
+        assert_eq!(
+            seen.borrow().last(),
+            Some(&("b".to_string(), Value::Int(42)))
+        );
+
+        slot.teardown();
+        assert!(slot.owner.is_disposed());
+    }
 }

@@ -164,7 +164,7 @@ fn parse_primary(input: ParseStream<'_>, allow_braces: bool) -> syn::Result<Expr
         };
         return Ok(Expr::Literal { value, span });
     }
-    if input.peek(Ident) && input.peek2(Token![!]) {
+    if input.peek(Ident) && input.peek2(Token![!]) && !input.peek2(Token![!=]) {
         let fork = input.fork();
         let name: Ident = fork.parse()?;
         if name == "tr" {

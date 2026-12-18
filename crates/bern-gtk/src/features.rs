@@ -346,12 +346,24 @@ fn pick_file(ctx: &Ctx, kinds: &'static str, give: Rc<dyn Fn(String)>) {
 
 // MARK: - Shortcuts
 
+fn shown_active(ctx: &Ctx, extra: Option<Rc<dyn Fn() -> bool>>) -> Option<Rc<dyn Fn() -> bool>> {
+    if ctx.shown_cells().is_empty() {
+        return extra;
+    }
+    let at = ctx.clone();
+    Some(match extra {
+        Some(extra) => Rc::new(move || at.shown_peek() && extra()),
+        None => Rc::new(move || at.shown_peek()),
+    })
+}
+
 /// Run `run` on `keys` (such as `cmd+o`, where `cmd` is Control) while the
 /// current scope lasts.
 pub fn shortcut(ctx: &Ctx, keys: &'static str, run: Act) {
     let at = ctx.clone();
+    let active = shown_active(ctx, None);
     ctx.win()
-        .add_shortcut(keys, Rc::new(move || run(&at)), None, false);
+        .add_shortcut(keys, Rc::new(move || run(&at)), active, false);
 }
 
 /// Run `run` on the keys the text `keys` names at each key press, while
@@ -359,8 +371,9 @@ pub fn shortcut(ctx: &Ctx, keys: &'static str, run: Act) {
 pub fn bound_shortcut(ctx: &Ctx, keys: Str, run: Act) {
     let at = ctx.clone();
     let text = bound_text(ctx, &keys);
+    let active = shown_active(ctx, None);
     ctx.win()
-        .add_bound_shortcut(text, Rc::new(move || run(&at)), None, false);
+        .add_bound_shortcut(text, Rc::new(move || run(&at)), active, false);
 }
 
 /// Props of `Shortcut`.
@@ -384,11 +397,12 @@ pub fn KeyShortcut(_p: &Parent, ctx: &Ctx, props: KeyShortcutProps, action: Opti
     if action.is_none() && props.hold.is_none() {
         return;
     }
-    // A disabled shortcut leaves its keys to the one mounted before it.
-    let active = props.enabled.map(|enabled| {
+    // A disabled or hidden-page shortcut leaves its keys to the one mounted before it.
+    let enabled = props.enabled.map(|enabled| {
         let at = ctx.clone();
         Rc::new(move || crate::value::truthy(&untrack(|| enabled(&at)))) as Rc<dyn Fn() -> bool>
     });
+    let active = shown_active(ctx, enabled);
     let at = ctx.clone();
     let run: Rc<dyn Fn()> = match action {
         Some(action) => Rc::new(move || action(&at)),
@@ -919,28 +933,15 @@ fn popover_look(
     if !window_theme && forced_appearance.is_none() && style.is_none() {
         return;
     }
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = format!("bern-popover-{id}");
-    popover.set_widget_name(&name);
     if window_theme {
         popover.add_css_class("bern-appearance-window");
     } else if let Some(part) = forced_appearance {
         crate::theme::use_part(part == "dark");
         popover.add_css_class(&format!("bern-appearance-{part}"));
     }
-    let provider = gtk::CssProvider::new();
-    let Some(display) = gtk::gdk::Display::default() else {
-        return;
-    };
-    gtk::style_context_add_provider_for_display(
-        &display,
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
-    );
-    let cleanup = provider.clone();
-    on_cleanup(move || gtk::style_context_remove_provider_for_display(&display, &cleanup));
     let weak = popover.downgrade();
+    let applied_theme: RefCell<Option<&'static str>> = RefCell::new(None);
+    let applied_style: RefCell<Option<String>> = RefCell::new(None);
     effect(move || {
         crate::theme::track();
         let Some(popover) = weak.upgrade() else {
@@ -953,13 +954,16 @@ fn popover_look(
         } else {
             crate::theme::part_of(popover.upcast_ref()).unwrap_or_else(crate::theme::is_dark)
         };
-        let scope = format!("#{name}");
-        let mut css = if window_theme || forced_appearance.is_some() {
-            crate::theme::scoped_part_sheet(dark, &scope)
-                + &crate::style::scoped_colors(&scope, dark)
-        } else {
-            String::new()
-        };
+        if window_theme || forced_appearance.is_some() {
+            let next_theme = crate::theme::use_popover_appearance(dark);
+            let mut current = applied_theme.borrow_mut();
+            if *current != Some(next_theme) {
+                if let Some(prev) = current.replace(next_theme) {
+                    popover.remove_css_class(prev);
+                }
+                popover.add_css_class(next_theme);
+            }
+        }
         if let Some(style) = style {
             let mut colors = String::new();
             if let Some(color) = style.base.background {
@@ -974,15 +978,22 @@ fn popover_look(
                     crate::theme::css(&color, Some(dark))
                 ));
             }
-            css.push_str(&format!("{scope} > contents {{ {colors} }}\n"));
+            let mut rules = format!("& > contents {{ {colors} }}");
             if let Some(color) = style.base.background {
-                css.push_str(&format!(
-                    "{scope} > arrow {{ background-color: {}; }}\n",
+                rules.push_str(&format!(
+                    "\n& > arrow {{ background-color: {}; }}",
                     crate::theme::css(&color, Some(dark))
                 ));
             }
+            let next_style = crate::style::dynamic_class_with(&rules);
+            let mut current = applied_style.borrow_mut();
+            if current.as_deref() != Some(next_style.as_str()) {
+                if let Some(prev) = current.replace(next_style.clone()) {
+                    popover.remove_css_class(&prev);
+                }
+                popover.add_css_class(&next_style);
+            }
         }
-        provider.load_from_string(&css);
     });
 }
 
@@ -3225,9 +3236,16 @@ fn scroll_page_target(
 
 // MARK: - Pictures from state
 
-/// The pixels a picture from state is decoded at: twice the points its
-/// frame covers at the display's largest scale (double sampling), each
-/// side `None` when it follows the picture.
+/// Hard upper bound on either decoded pixel dimension (1× physical pixel cap).
+const MAX_DECODE_SIDE_PX: f64 = 1920.0;
+/// Maximum concurrent off-thread image decodes.
+const MAX_CONCURRENT_DECODES: usize = 4;
+/// Delay before releasing a `RuntimeImage`'s decoded `Paintable` after unmap.
+const UNMAP_RELEASE_DELAY_MS: u64 = 180;
+
+/// The pixels a picture from state is decoded at: 1× the physical pixels its
+/// frame covers at the display's scale (strict downsample-only, capped at
+/// `1920 px` per side), each side `None` when it follows the picture.
 #[derive(Clone, Copy, PartialEq)]
 struct DecodeBox {
     width: Option<f64>,
@@ -3236,6 +3254,20 @@ struct DecodeBox {
 }
 
 impl DecodeBox {
+    fn pixels_for_side(points: Option<f64>, decode_max: Option<f64>, scale: f64) -> Option<f64> {
+        let capped = match (points.filter(|p| *p > 0.0), decode_max.filter(|m| *m > 0.0)) {
+            (Some(s), Some(m)) => Some(s.min(m)),
+            (Some(s), None) => Some(s),
+            (None, Some(m)) => Some(m),
+            (None, None) => None,
+        };
+        capped.map(|points| {
+            (points * scale.max(1.0))
+                .ceil()
+                .clamp(1.0, MAX_DECODE_SIDE_PX)
+        })
+    }
+
     fn new(
         ctx: &Ctx,
         width: &Option<Num>,
@@ -3259,13 +3291,7 @@ impl DecodeBox {
                 Some(num) if !animated => Some(num.peek(ctx)).filter(|points| *points > 0.0),
                 _ => None,
             };
-            let capped = match (base, decode_max) {
-                (Some(s), Some(m)) => Some(s.min(m)),
-                (Some(s), None) => Some(s),
-                (None, Some(m)) => Some(m),
-                (None, None) => None,
-            };
-            capped.map(|points| (points * scale * 2.0).ceil())
+            Self::pixels_for_side(base, decode_max, scale)
         };
         Self {
             width: pixels(width),
@@ -3274,21 +3300,27 @@ impl DecodeBox {
         }
     }
 
-    /// The size to decode a picture of `width` × `height` at: smaller
-    /// only, never larger.
+    /// The size to decode a picture of `width` × `height` at: strict
+    /// downsample-only (never larger than source) and hard-capped at `1920 px`
+    /// on either edge even when no explicit display box was declared.
     fn size_for(self, width: i32, height: i32) -> Option<(i32, i32)> {
         let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
-        let scale = match (self.width, self.height) {
-            (Some(bw), Some(bh)) if self.cover => (bw / w).max(bh / h),
-            (Some(bw), Some(bh)) => (bw / w).min(bh / h),
-            (Some(bw), None) => bw / w,
-            (None, Some(bh)) => bh / h,
-            (None, None) => return None,
+        let cap_scale = (MAX_DECODE_SIDE_PX / w).min(MAX_DECODE_SIDE_PX / h);
+        let box_scale = match (self.width, self.height) {
+            (Some(bw), Some(bh)) if self.cover => Some((bw / w).max(bh / h)),
+            (Some(bw), Some(bh)) => Some((bw / w).min(bh / h)),
+            (Some(bw), None) => Some(bw / w),
+            (None, Some(bh)) => Some(bh / h),
+            (None, None) => None,
+        };
+        let scale = match box_scale {
+            Some(s) => s.min(cap_scale),
+            None => cap_scale,
         };
         (scale < 1.0).then(|| {
             (
-                (w * scale).round().max(1.0) as i32,
-                (h * scale).round().max(1.0) as i32,
+                (w * scale).round().clamp(1.0, MAX_DECODE_SIDE_PX) as i32,
+                (h * scale).round().clamp(1.0, MAX_DECODE_SIDE_PX) as i32,
             )
         })
     }
@@ -3298,12 +3330,12 @@ impl DecodeBox {
             (Some(w), Some(h)) => w.max(h),
             (Some(w), None) => w,
             (None, Some(h)) => h,
-            (None, None) => return None,
+            (None, None) => MAX_DECODE_SIDE_PX,
         };
         if side.is_finite() && side >= 1.0 {
-            Some(side.ceil().min(f64::from(i32::MAX)) as i32)
+            Some(side.ceil().min(MAX_DECODE_SIDE_PX) as i32)
         } else {
-            None
+            Some(MAX_DECODE_SIDE_PX as i32)
         }
     }
 
@@ -3327,12 +3359,129 @@ fn texture_key(url: &str, wanted: DecodeBox, blur: f64) -> TextureKey {
     (url.to_string(), wanted.key(), quantized)
 }
 
+struct DecodeLimiter {
+    active: usize,
+    next_waiter_id: u64,
+    waiters: std::collections::VecDeque<(u64, std::task::Waker)>,
+}
+
+impl DecodeLimiter {
+    const fn new() -> Self {
+        Self {
+            active: 0,
+            next_waiter_id: 1,
+            waiters: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn try_acquire(&mut self, waiter_id: &mut Option<u64>, waker: &std::task::Waker) -> bool {
+        if self.active < MAX_CONCURRENT_DECODES {
+            if let Some(id) = waiter_id.take() {
+                self.remove_waiter(id);
+            }
+            self.active += 1;
+            return true;
+        }
+        if let Some(id) = *waiter_id {
+            if let Some((_, existing)) = self.waiters.iter_mut().find(|(wid, _)| *wid == id) {
+                if !existing.will_wake(waker) {
+                    *existing = waker.clone();
+                }
+                return false;
+            }
+            // Waiter was woken earlier but another task grabbed the slot first;
+            // re-queue with the same id at the front to preserve fairness.
+            self.waiters.push_front((id, waker.clone()));
+            return false;
+        }
+        let id = self.next_waiter_id;
+        self.next_waiter_id = self.next_waiter_id.wrapping_add(1).max(1);
+        *waiter_id = Some(id);
+        self.waiters.push_back((id, waker.clone()));
+        false
+    }
+
+    fn release_one(&mut self) -> Option<std::task::Waker> {
+        self.active = self.active.saturating_sub(1);
+        self.waiters.pop_front().map(|(_, w)| w)
+    }
+
+    fn cancel_waiter(&mut self, id: u64) -> Option<std::task::Waker> {
+        self.remove_waiter(id);
+        // If this waiter had already been woken by `release_one` and was
+        // dropped before re-polling, hand the open permit slot to the next
+        // live waiter so the queue can never stall.
+        if self.active < MAX_CONCURRENT_DECODES {
+            self.waiters.pop_front().map(|(_, w)| w)
+        } else {
+            None
+        }
+    }
+
+    fn remove_waiter(&mut self, id: u64) {
+        if let Some(pos) = self.waiters.iter().position(|(wid, _)| *wid == id) {
+            self.waiters.remove(pos);
+        }
+    }
+}
+
+struct DecodePermit;
+
+impl Drop for DecodePermit {
+    fn drop(&mut self) {
+        let next = DECODE_LIMITER.with(|lim| lim.borrow_mut().release_one());
+        if let Some(waker) = next {
+            waker.wake();
+        }
+    }
+}
+
+struct AcquireDecodePermit {
+    waiter_id: Option<u64>,
+}
+
+impl std::future::Future for AcquireDecodePermit {
+    type Output = DecodePermit;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let acquired = DECODE_LIMITER.with(|lim| {
+            lim.borrow_mut()
+                .try_acquire(&mut self.waiter_id, cx.waker())
+        });
+        if acquired {
+            std::task::Poll::Ready(DecodePermit)
+        } else {
+            std::task::Poll::Pending
+        }
+    }
+}
+
+impl Drop for AcquireDecodePermit {
+    fn drop(&mut self) {
+        if let Some(id) = self.waiter_id.take() {
+            let next = DECODE_LIMITER.with(|lim| lim.borrow_mut().cancel_waiter(id));
+            if let Some(waker) = next {
+                waker.wake();
+            }
+        }
+    }
+}
+
+fn acquire_decode_permit() -> AcquireDecodePermit {
+    AcquireDecodePermit { waiter_id: None }
+}
+
 thread_local! {
     static TEXTURES: RefCell<std::collections::VecDeque<(TextureKey, gtk::gdk::Texture, usize)>> =
         const { RefCell::new(std::collections::VecDeque::new()) };
+    static DECODE_LIMITER: RefCell<DecodeLimiter> = const { RefCell::new(DecodeLimiter::new()) };
 }
 
-const TEXTURE_CACHE_BYTES: usize = 96 << 20;
+const TEXTURE_CACHE_BYTES: usize = 12 << 20;
+const TEXTURE_CACHE_IDLE_BYTES: usize = 4 << 20;
 
 fn cached_texture(key: &TextureKey) -> Option<gtk::gdk::Texture> {
     TEXTURES.with(|cache| {
@@ -3347,6 +3496,9 @@ fn cached_texture(key: &TextureKey) -> Option<gtk::gdk::Texture> {
 
 fn cache_texture(key: TextureKey, texture: &gtk::gdk::Texture) {
     let bytes = texture.width().max(0) as usize * texture.height().max(0) as usize * 4;
+    if bytes > TEXTURE_CACHE_BYTES {
+        return;
+    }
     TEXTURES.with(|cache| {
         let mut cache = cache.borrow_mut();
         cache.retain(|(known, ..)| *known != key);
@@ -3356,6 +3508,20 @@ fn cache_texture(key: TextureKey, texture: &gtk::gdk::Texture) {
             if let Some((.., bytes)) = cache.pop_front() {
                 total -= bytes;
             }
+        }
+    });
+}
+
+/// Shrink the decoded texture LRU to the idle budget (4 MiB).
+pub(crate) fn trim_texture_cache_idle() {
+    TEXTURES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let mut total: usize = cache.iter().map(|(.., bytes)| bytes).sum();
+        while total > TEXTURE_CACHE_IDLE_BYTES {
+            let Some((.., bytes)) = cache.pop_front() else {
+                break;
+            };
+            total = total.saturating_sub(bytes);
         }
     });
 }
@@ -3569,6 +3735,7 @@ async fn load_texture(
         return Some(texture);
     }
     let texture = crate::pictures::picture_with_priority(url, priority, async |bytes| {
+        let _permit = acquire_decode_permit().await;
         gio::spawn_blocking(move || decode_texture(&bytes, wanted, blur, display))
             .await
             .ok()
@@ -3956,6 +4123,7 @@ async fn load_paintable(
         return Some(texture.upcast());
     }
     let decoded = crate::pictures::picture_with_priority(url, priority, async |bytes| {
+        let _permit = acquire_decode_permit().await;
         gio::spawn_blocking(move || {
             if blur < 0.2 {
                 if let Some(frames) = decode_animated_gif_frames(&bytes, wanted) {
@@ -4257,6 +4425,8 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
     let end = stop.clone();
     let loaded_on_change = Rc::clone(&loaded_url);
     let gen_on_change = Rc::clone(&generation);
+    let present_on_change = Rc::clone(&present);
+    let cancel_fade_on_change = cancel_fade.clone();
     effect(move || {
         let url = crate::media::url_of(&(props.url)(&at));
         untrack(|| {
@@ -4269,42 +4439,119 @@ pub fn RuntimeImage(p: &Parent, ctx: &Ctx, props: RuntimeImageProps) {
             end();
             let Some(url) = url else {
                 *loaded_on_change.borrow_mut() = None;
-                present(None);
+                present_on_change(None);
                 return;
             };
             // Keep any previously shown texture visible while the new URL loads
             // (stale-while-revalidate) so switching sources never flashes blank.
             match cached_texture(&texture_key(&url, decoded_at, blur)) {
                 Some(texture) => {
-                    cancel_fade();
+                    cancel_fade_on_change();
                     *loaded_on_change.borrow_mut() = Some(url);
-                    present(Some(texture.upcast()));
+                    present_on_change(Some(texture.upcast()));
                 }
                 None => begin(url),
             }
         });
     });
-    // A view that leaves stops trying, and one that appears starts over.
+    // A view that leaves stops trying and releases its Paintable after a short
+    // grace window so hidden/off-screen pages do not pin GPU/RAM textures; when
+    // mapped again it restores immediately from the texture LRU or reloads.
+    let release_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    let cancel_release = {
+        let release_timer = Rc::clone(&release_timer);
+        move || {
+            if let Some(source) = release_timer.borrow_mut().take() {
+                source.remove();
+            }
+        }
+    };
+    let release_surface = {
+        let stop = stop.clone();
+        let loaded_url = Rc::clone(&loaded_url);
+        let present = Rc::clone(&present);
+        let generation = Rc::clone(&generation);
+        move || {
+            generation.set(generation.get().wrapping_add(1));
+            stop();
+            if loaded_url.borrow_mut().take().is_some() {
+                present(None);
+            }
+        }
+    };
+    let restore_surface = {
+        let loaded_url = Rc::clone(&loaded_url);
+        let current = Rc::clone(&current);
+        let loading = Rc::clone(&loading);
+        let cancel_fade = cancel_fade.clone();
+        let present = Rc::clone(&present);
+        let start = start.clone();
+        move || {
+            if *loaded_url.borrow() != *current.borrow()
+                && loading.borrow().is_none()
+                && let Some(url) = current.borrow().clone()
+            {
+                match cached_texture(&texture_key(&url, decoded_at, blur)) {
+                    Some(texture) => {
+                        cancel_fade();
+                        *loaded_url.borrow_mut() = Some(url);
+                        present(Some(texture.upcast()));
+                    }
+                    None => start(url),
+                }
+            }
+        }
+    };
+    if let Some(page_scope) = ctx.page_scope() {
+        let cancel_rel = cancel_release.clone();
+        let release_now = release_surface.clone();
+        let restore_now = restore_surface.clone();
+        let weak_outer = outer.downgrade();
+        page_scope.on_trim(move |trim| {
+            cancel_rel();
+            if trim {
+                release_now();
+            } else if weak_outer.upgrade().is_some_and(|w| w.is_mapped()) {
+                restore_now();
+            }
+        });
+    }
     let left = stop.clone();
     let gen_on_unmap = Rc::clone(&generation);
-    let loaded_on_map = Rc::clone(&loaded_url);
+    let cancel_rel_unmap = cancel_release.clone();
+    let release_timer_unmap = Rc::clone(&release_timer);
+    let release_on_unmap = release_surface.clone();
+    let weak_outer_unmap = outer.downgrade();
+    let cancel_rel_map = cancel_release.clone();
+    let restore_on_map = restore_surface.clone();
     let handlers = [
         outer.connect_unmap(move |_| {
             gen_on_unmap.set(gen_on_unmap.get().wrapping_add(1));
             left();
+            cancel_rel_unmap();
+            let weak_outer = weak_outer_unmap.clone();
+            let release = release_on_unmap.clone();
+            let timer_slot = Rc::clone(&release_timer_unmap);
+            *release_timer_unmap.borrow_mut() = Some(glib::timeout_add_local_once(
+                std::time::Duration::from_millis(UNMAP_RELEASE_DELAY_MS),
+                move || {
+                    timer_slot.borrow_mut().take();
+                    if weak_outer.upgrade().is_some_and(|w| !w.is_mapped()) {
+                        release();
+                        crate::lazy::schedule_idle_memory_trim();
+                    }
+                },
+            ));
         }),
         outer.connect_map(move |_| {
-            if *loaded_on_map.borrow() != *current.borrow()
-                && loading.borrow().is_none()
-                && let Some(url) = current.borrow().clone()
-            {
-                start(url);
-            }
+            cancel_rel_map();
+            restore_on_map();
         }),
     ];
     let watched = outer.clone();
     on_cleanup(move || {
-        stop();
+        cancel_release();
+        release_surface();
         for handler in handlers {
             watched.disconnect(handler);
         }
@@ -4361,13 +4608,31 @@ mod tests {
             cover: true,
         };
         assert_eq!(wide.size_for(800, 400), Some((200, 100)));
-        // No side given: the whole picture.
+        // No side given: small images decode as-is, oversized ones cap at 1920 px.
         let free = DecodeBox {
             width: None,
             height: None,
             cover: true,
         };
         assert_eq!(free.size_for(800, 400), None);
+        assert_eq!(free.size_for(3840, 2160), Some((1920, 1080)));
+        assert_eq!(free.size_for(2160, 3840), Some((1080, 1920)));
+        // 1× physical pixel calculation (no 2× oversampling) with 1920 px hard cap.
+        assert_eq!(
+            DecodeBox::pixels_for_side(Some(200.0), None, 1.0),
+            Some(200.0)
+        );
+        assert_eq!(
+            DecodeBox::pixels_for_side(Some(200.0), None, 2.0),
+            Some(400.0)
+        );
+        assert_eq!(
+            DecodeBox::pixels_for_side(Some(1500.0), None, 2.0),
+            Some(1920.0)
+        );
+        assert_eq!(TEXTURE_CACHE_BYTES, 12 << 20);
+        assert_eq!(TEXTURE_CACHE_IDLE_BYTES, 4 << 20);
+        assert_eq!(MAX_CONCURRENT_DECODES, 4);
         assert_ne!(poster.key(), fitted.key());
     }
 
@@ -4489,5 +4754,86 @@ mod tests {
             scroll_page_target(&wide, 0.0, 500.0, 312.0, true),
             Some((312.0, Some(Value::Int(1))))
         );
+    }
+
+    #[test]
+    fn decode_limiter_cancellation_never_stalls_live_waiters() {
+        use std::future::Future;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::{Context, Poll, Wake, Waker};
+
+        struct CountingWake(AtomicUsize);
+        impl Wake for CountingWake {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        // Fill all concurrent permits.
+        let w0 = Arc::new(CountingWake(AtomicUsize::new(0)));
+        let waker0 = Waker::from(Arc::clone(&w0));
+        let mut cx0 = Context::from_waker(&waker0);
+        let mut permits = Vec::new();
+        for _ in 0..MAX_CONCURRENT_DECODES {
+            let mut fut = Box::pin(acquire_decode_permit());
+            match fut.as_mut().poll(&mut cx0) {
+                Poll::Ready(p) => permits.push(p),
+                Poll::Pending => panic!("expected immediate permit"),
+            }
+        }
+
+        // Queue waiter A (will be cancelled while queued) and waiter B (live).
+        let wake_a = Arc::new(CountingWake(AtomicUsize::new(0)));
+        let wake_b = Arc::new(CountingWake(AtomicUsize::new(0)));
+        let waker_a = Waker::from(Arc::clone(&wake_a));
+        let waker_b = Waker::from(Arc::clone(&wake_b));
+        let mut cx_a = Context::from_waker(&waker_a);
+        let mut cx_b = Context::from_waker(&waker_b);
+        let mut fut_a = Box::pin(acquire_decode_permit());
+        let mut fut_b = Box::pin(acquire_decode_permit());
+        assert!(matches!(fut_a.as_mut().poll(&mut cx_a), Poll::Pending));
+        // Repeated polls must not duplicate waiters.
+        assert!(matches!(fut_a.as_mut().poll(&mut cx_a), Poll::Pending));
+        assert!(matches!(fut_b.as_mut().poll(&mut cx_b), Poll::Pending));
+        assert_eq!(DECODE_LIMITER.with(|l| l.borrow().waiters.len()), 2);
+
+        // Case 1: Drop A while queued, then release one permit -> B must wake.
+        drop(fut_a);
+        assert_eq!(DECODE_LIMITER.with(|l| l.borrow().waiters.len()), 1);
+        permits.pop();
+        assert_eq!(wake_b.0.load(Ordering::SeqCst), 1);
+        let permit_b = match fut_b.as_mut().poll(&mut cx_b) {
+            Poll::Ready(p) => p,
+            Poll::Pending => panic!("live waiter B should acquire after A cancelled"),
+        };
+        permits.push(permit_b);
+
+        // Case 2: Queue waiter C and waiter D; release a permit waking C, then
+        // drop C BEFORE polling C -> Drop must pass wakeup to D so D never stalls.
+        let wake_c = Arc::new(CountingWake(AtomicUsize::new(0)));
+        let wake_d = Arc::new(CountingWake(AtomicUsize::new(0)));
+        let waker_c = Waker::from(Arc::clone(&wake_c));
+        let waker_d = Waker::from(Arc::clone(&wake_d));
+        let mut cx_c = Context::from_waker(&waker_c);
+        let mut cx_d = Context::from_waker(&waker_d);
+        let mut fut_c = Box::pin(acquire_decode_permit());
+        let mut fut_d = Box::pin(acquire_decode_permit());
+        assert!(matches!(fut_c.as_mut().poll(&mut cx_c), Poll::Pending));
+        assert!(matches!(fut_d.as_mut().poll(&mut cx_d), Poll::Pending));
+
+        permits.pop();
+        assert_eq!(wake_c.0.load(Ordering::SeqCst), 1);
+        assert_eq!(wake_d.0.load(Ordering::SeqCst), 0);
+        drop(fut_c);
+        assert_eq!(wake_d.0.load(Ordering::SeqCst), 1);
+        let permit_d = match fut_d.as_mut().poll(&mut cx_d) {
+            Poll::Ready(p) => p,
+            Poll::Pending => panic!("live waiter D must acquire when woken waiter C drops"),
+        };
+        drop(permit_d);
+        permits.clear();
+        assert_eq!(DECODE_LIMITER.with(|l| l.borrow().active), 0);
+        assert!(DECODE_LIMITER.with(|l| l.borrow().waiters.is_empty()));
     }
 }

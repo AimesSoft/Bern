@@ -195,6 +195,7 @@ pub(super) fn generate_enum(out: &mut Out, def: &EnumDef) {
         }
     };
     if def.is_unit_only() {
+        out.line("@Immutable");
         out.open(format!("enum class {name}{supertypes} {{"));
         let names: Vec<_> = def.variants.iter().map(|v| v.name.clone()).collect();
         out.line(format!("{};", names.join(", ")));
@@ -226,8 +227,10 @@ pub(super) fn generate_enum(out: &mut Out, def: &EnumDef) {
         out.line("");
         return;
     }
+    out.line("@Immutable");
     out.open(format!("sealed class {name}{supertypes} {{"));
     for variant in &def.variants {
+        out.line("@androidx.compose.runtime.Immutable");
         if variant.fields.is_empty() {
             out.line(format!("data object {} : {name}()", variant.name));
         } else {
@@ -313,6 +316,7 @@ pub(super) fn generate_record(out: &mut Out, def: &RecordDef) {
     if fields.is_empty() {
         // Kotlin data classes require a constructor property. Empty protocol
         // records still have value equality, including after each decode.
+        out.line("@Immutable");
         out.open(format!("class {name} {{"));
         out.line(format!(
             "override fun equals(other: Any?): Boolean = other is {name}"
@@ -320,6 +324,7 @@ pub(super) fn generate_record(out: &mut Out, def: &RecordDef) {
         out.line("override fun hashCode(): Int = 0");
         out.line("");
     } else {
+        out.line("@Immutable");
         out.open(format!("data class {name}({}) {{", fields.join(", ")));
     }
     if def.name == bern_protocol::format::CALENDAR_DATE {
@@ -354,6 +359,7 @@ pub(super) fn generate_engine(out: &mut Out, app: &Application) {
         "/// Read-only state of the `{}` engine, mirrored from Rust.",
         protocol.namespace
     ));
+    out.line("@Stable");
     out.open("object BernEngine {");
     for field in &protocol.state {
         if !field.doc.is_empty() {
@@ -434,6 +440,7 @@ pub(super) fn generate_sessions(out: &mut Out, app: &Application) {
             "/// Drafts of `{}`, one instance per hosting window.",
             session.name
         ));
+        out.line("@Stable");
         out.open(format!("class {class} : BernSessionState({index}) {{"));
         for (field_index, field) in session.fields.iter().enumerate() {
             let name = member(&field.name);

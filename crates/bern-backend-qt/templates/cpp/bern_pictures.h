@@ -31,6 +31,7 @@
 #include <QBuffer>
 #include <QByteArray>
 #include <QColor>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -64,7 +65,11 @@ namespace bern::pictures {
 inline constexpr double kWaits[] = {BERN_PICTURE_WAITS};
 inline constexpr int kSilenceMs = BERN_PICTURE_SILENCE * 1000;
 inline constexpr size_t kMaxConcurrentRequests = 4;
-inline constexpr size_t kMaxMemoryCacheBytes = 2u << 20;
+inline constexpr size_t kMaxMemoryCacheBytes = 512u << 10;
+inline constexpr size_t kIdleMemoryCacheBytes = 0;
+inline constexpr size_t kMaxDecodedCacheBytes = 4u << 20;
+inline constexpr size_t kIdleDecodedCacheBytes = 1u << 20;
+inline constexpr int kMaxDecodeSidePx = 1920;
 inline constexpr size_t kMaxRefusedUrls = 512;
 inline constexpr size_t kMaxCacheFileBytes = 16u << 20;
 inline constexpr uint64_t kMaxDiskCacheBytes = 256ull << 20;
@@ -300,41 +305,68 @@ inline std::optional<AnimatedFrames> DecodeAnimatedWebp(QByteArray const& bytes,
     return result;
 }
 
-inline QImage DecodeImage(QByteArray const& bytes, QSize targetSize = {}, double dpr = 1.0, std::optional<QColor> tint = std::nullopt) {
+inline QImage DecodeImage(
+    QByteArray const& bytes,
+    QSize targetSize = {},
+    double dpr = 1.0,
+    std::optional<QColor> tint = std::nullopt,
+    int maxSide = 0
+) {
     if (bytes.isEmpty()) return {};
-    if (IsSvgBytes(bytes)) {
-        return RasterizeSvg(bytes, targetSize, dpr, tint);
+    int const cap = (maxSide > 0) ? std::min(maxSide, kMaxDecodeSidePx) : kMaxDecodeSidePx;
+    double const scale = (std::isfinite(dpr) && dpr > 0.0) ? dpr : 1.0;
+
+    QSize physicalLimit(cap, cap);
+    if (targetSize.isValid() && !targetSize.isEmpty()) {
+        int desiredW = std::max(1, static_cast<int>(std::lround(targetSize.width() * scale)));
+        int desiredH = std::max(1, static_cast<int>(std::lround(targetSize.height() * scale)));
+        physicalLimit = QSize(std::min(desiredW, cap), std::min(desiredH, cap));
     }
-    if (QImage hdr = DecodeHdrPicture(bytes); !hdr.isNull()) {
-        if (targetSize.isValid() && !targetSize.isEmpty()) {
-            double scale = (std::isfinite(dpr) && dpr > 0.0) ? dpr : 1.0;
-            hdr = ScaleImage(hdr, QSize(
-                std::max(1, static_cast<int>(std::lround(targetSize.width() * scale))),
-                std::max(1, static_cast<int>(std::lround(targetSize.height() * scale)))));
-            hdr.setDevicePixelRatio(scale);
+
+    if (IsSvgBytes(bytes)) {
+        QSize svgTarget = targetSize;
+        if (svgTarget.isValid() && !svgTarget.isEmpty()) {
+            double maxLogical = static_cast<double>(cap) / scale;
+            if (svgTarget.width() > maxLogical || svgTarget.height() > maxLogical) {
+                svgTarget = svgTarget.scaled(
+                    std::max(1, static_cast<int>(std::lround(maxLogical))),
+                    std::max(1, static_cast<int>(std::lround(maxLogical))),
+                    Qt::KeepAspectRatio);
+            }
         }
+        return RasterizeSvg(bytes, svgTarget, scale, tint);
+    }
+
+    if (QImage hdr = DecodeHdrPicture(bytes); !hdr.isNull()) {
+        hdr = ScaleImage(hdr, physicalLimit);
         if (tint && tint->isValid()) hdr = TintTemplate(hdr, *tint);
         return hdr;
     }
+
+    if (auto anim = DecodeAnimatedWebp(bytes, static_cast<uint32_t>(cap)); anim && !anim->frames.empty()) {
+        QImage frame = ScaleImage(anim->frames.front(), physicalLimit);
+        if (tint && tint->isValid()) frame = TintTemplate(frame, *tint);
+        return frame;
+    }
+
     QBuffer buffer;
     buffer.setData(bytes);
     buffer.open(QIODevice::ReadOnly);
     QImageReader reader(&buffer);
     reader.setAutoTransform(true);
-    if (targetSize.isValid() && !targetSize.isEmpty()) {
-        double scale = (std::isfinite(dpr) && dpr > 0.0) ? dpr : 1.0;
-        QSize desired(
-            std::max(1, static_cast<int>(std::lround(targetSize.width() * scale))),
-            std::max(1, static_cast<int>(std::lround(targetSize.height() * scale))));
-        QSize original = reader.size();
-        if (original.isValid() && (original.width() > desired.width() || original.height() > desired.height())) {
-            reader.setScaledSize(original.scaled(desired, Qt::KeepAspectRatio));
+    QSize original = reader.size();
+    if (original.isValid() && !original.isEmpty()) {
+        if (original.width() > physicalLimit.width() || original.height() > physicalLimit.height()) {
+            QSize scaled = original.scaled(physicalLimit, Qt::KeepAspectRatio);
+            scaled.setWidth(std::max(1, scaled.width()));
+            scaled.setHeight(std::max(1, scaled.height()));
+            reader.setScaledSize(scaled);
         }
     }
     QImage image = reader.read();
     if (image.isNull()) return {};
-    if (std::isfinite(dpr) && dpr > 0.0 && targetSize.isValid() && !targetSize.isEmpty()) {
-        image.setDevicePixelRatio(dpr);
+    if (image.width() > physicalLimit.width() || image.height() > physicalLimit.height()) {
+        image = ScaleImage(image, physicalLimit);
     }
     if (tint && tint->isValid()) image = TintTemplate(image, *tint);
     return image;
@@ -503,6 +535,80 @@ inline void MemoryKeep(std::string const& key, QByteArray const& bytes) {
     while (cache.size > kMaxMemoryCacheBytes && !cache.lru.empty()) {
         auto oldest = cache.lru.begin();
         cache.size -= static_cast<size_t>(oldest->second.size());
+        cache.index.erase(oldest->first);
+        cache.lru.pop_front();
+    }
+}
+
+inline void MemoryTrim(size_t maxBytes) {
+    auto& cache = RecentBytes();
+    std::lock_guard held(cache.lock);
+    while (cache.size > maxBytes && !cache.lru.empty()) {
+        auto oldest = cache.lru.begin();
+        size_t entryBytes = static_cast<size_t>(oldest->second.size());
+        cache.size = cache.size > entryBytes ? cache.size - entryBytes : 0;
+        cache.index.erase(oldest->first);
+        cache.lru.pop_front();
+    }
+}
+
+struct DecodedImageCache {
+    using Entry = std::pair<std::string, QImage>;
+    std::mutex lock;
+    std::list<Entry> lru;
+    std::unordered_map<std::string, std::list<Entry>::iterator> index;
+    size_t size = 0;
+};
+
+inline DecodedImageCache& DecodedImages() {
+    static DecodedImageCache cache;
+    return cache;
+}
+
+inline std::optional<QImage> DecodedFind(std::string const& key) {
+    if (key.empty()) return std::nullopt;
+    auto& cache = DecodedImages();
+    std::lock_guard held(cache.lock);
+    auto found = cache.index.find(key);
+    if (found == cache.index.end()) return std::nullopt;
+    cache.lru.splice(cache.lru.end(), cache.lru, found->second);
+    return found->second->second;
+}
+
+inline void DecodedKeep(std::string const& key, QImage const& image) {
+    if (key.empty() || image.isNull()) return;
+    size_t imgBytes = static_cast<size_t>(image.sizeInBytes());
+    if (imgBytes == 0 || imgBytes > kMaxDecodedCacheBytes) return;
+    auto& cache = DecodedImages();
+    std::lock_guard held(cache.lock);
+    if (auto found = cache.index.find(key); found != cache.index.end()) {
+        size_t oldBytes = static_cast<size_t>(found->second->second.sizeInBytes());
+        cache.size = cache.size > oldBytes ? cache.size - oldBytes : 0;
+        found->second->second = image;
+        cache.size += imgBytes;
+        cache.lru.splice(cache.lru.end(), cache.lru, found->second);
+    } else {
+        cache.lru.emplace_back(key, image);
+        auto inserted = std::prev(cache.lru.end());
+        cache.index.emplace(key, inserted);
+        cache.size += imgBytes;
+    }
+    while (cache.size > kMaxDecodedCacheBytes && !cache.lru.empty()) {
+        auto oldest = cache.lru.begin();
+        size_t entryBytes = static_cast<size_t>(oldest->second.sizeInBytes());
+        cache.size = cache.size > entryBytes ? cache.size - entryBytes : 0;
+        cache.index.erase(oldest->first);
+        cache.lru.pop_front();
+    }
+}
+
+inline void DecodedTrim(size_t maxBytes) {
+    auto& cache = DecodedImages();
+    std::lock_guard held(cache.lock);
+    while (cache.size > maxBytes && !cache.lru.empty()) {
+        auto oldest = cache.lru.begin();
+        size_t entryBytes = static_cast<size_t>(oldest->second.sizeInBytes());
+        cache.size = cache.size > entryBytes ? cache.size - entryBytes : 0;
         cache.index.erase(oldest->first);
         cache.lru.pop_front();
     }
@@ -847,6 +953,70 @@ inline std::optional<QByteArray> MemoryFind(std::string const& key) {
 
 inline void MemoryKeep(std::string const& key, QByteArray const& bytes) {
     detail::MemoryKeep(key, bytes);
+}
+
+inline std::optional<QImage> DecodedFind(std::string const& key) {
+    return detail::DecodedFind(key);
+}
+
+inline void DecodedKeep(std::string const& key, QImage const& image) {
+    detail::DecodedKeep(key, image);
+}
+
+/// Trim raw-byte and decoded-image memory caches (for idle/background reclamation).
+inline void TrimCaches(bool idle = true) {
+    detail::DecodedTrim(idle ? kIdleDecodedCacheBytes : 0);
+    detail::MemoryTrim(idle ? kIdleMemoryCacheBytes : 0);
+}
+
+/// Cancel a waiter and immediately drop queued or orphaned active HTTP requests.
+inline void Cancel(std::shared_ptr<Waiter> const& waiter) {
+    if (!waiter) return;
+    waiter->End();
+    std::vector<std::shared_ptr<detail::Inflight>> toAbort;
+    {
+        auto& shared = detail::State();
+        std::lock_guard held(shared.lock);
+        std::erase_if(shared.waiters, [](auto const& w) {
+            auto locked = w.lock();
+            return !locked || locked->Ended();
+        });
+        for (auto it = shared.queued_requests.begin(); it != shared.queued_requests.end();) {
+            auto& task = *it;
+            if (!task || task->completed || !task->AnyLive()) {
+                if (task) {
+                    task->queued = false;
+                    task->completed = true;
+                    if (auto inf = shared.inflight.find(task->url); inf != shared.inflight.end() && inf->second == task) {
+                        shared.inflight.erase(inf);
+                    }
+                }
+                it = shared.queued_requests.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = shared.inflight.begin(); it != shared.inflight.end();) {
+            auto& task = it->second;
+            if (!task || task->completed) {
+                it = shared.inflight.erase(it);
+                continue;
+            }
+            if (!task->AnyLive()) {
+                if (task->active) toAbort.push_back(task);
+                task->completed = true;
+                it = shared.inflight.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto& task : toAbort) {
+        Host::Post([task = std::move(task)] {
+            if (task->silenceTimer) task->silenceTimer->stop();
+            if (task->reply) task->reply->abort();
+        });
+    }
 }
 
 inline void TryAgain() {

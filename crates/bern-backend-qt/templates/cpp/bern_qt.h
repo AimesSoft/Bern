@@ -59,6 +59,7 @@
 #include <QPainterPath>
 #include <QPalette>
 #include <QPen>
+#include <QPixmapCache>
 #include <QPointer>
 #include <QPointingDevice>
 #include <QPolygonF>
@@ -156,6 +157,7 @@ struct Parent;
 struct Page;
 struct Win;
 class BernBoxItem;
+class BernSurfaceItem;
 class BernCanvasItem;
 class BernSvgItem;
 class BernVideoItem;
@@ -207,6 +209,8 @@ struct SceneRoom;
 class QmlNativeHost;
 }  // namespace B
 
+struct Win;
+
 /// System tray icon and notification area menu.
 namespace StatusArea {
 struct Menu {
@@ -219,6 +223,7 @@ struct Menu {
 Get LoginCurrent();
 std::function<void(Ctx const&, Value const&)> LoginChange();
 void SetAppIcon(QString const& file);
+bool IsStatusPanel(Win const& win);
 void Install();
 void Uninstall();
 }  // namespace StatusArea
@@ -285,6 +290,10 @@ struct WindowDef {
     Get dynamicHeight;
     /// Persist and restore window position and width across opens.
     bool persistFrame = false;
+    /// Whether this auxiliary window may be parked and hot-reused across closes
+    /// (statically excludes primary, dialog, multi, overlay, status-item panels,
+    /// attach hosts/children, and windows with Query/Video/WebPage/NativeView).
+    bool reusable = false;
     /// Seconds to wait after pointer leaves before `window.hovered` turns false.
     std::optional<double> hoverLeaveDelay;
     /// Host window id for an attached floating strip.
@@ -690,7 +699,10 @@ struct Win {
     bool allowClose = false;
     std::unique_ptr<Scope> scope = std::make_unique<Scope>();
     bool closed = false;
+    bool parked = false;
     bool focused = false;
+    Cell<bool> windowShown{true};
+    QPointer<QTimer> surfaceTrimTimer;
     int failuresShown = 0;
     bool reportQueued = false;
     std::optional<std::array<double, 4>> lastFrame;
@@ -786,9 +798,31 @@ void CaptureAll();
 }  // namespace Snapshot
 
 // ---------------------------------------------------------------------------
+// Frame-sliced DeferredDispose queue & idle memory reclamation
+
+namespace DeferredDispose {
+inline constexpr double kBudgetMs = 1.2;
+void Enqueue(std::unique_ptr<Scope> scope, std::vector<QPointer<QQuickItem>> items = {});
+void EnqueueItem(QQuickItem* item);
+void EnqueueScope(std::unique_ptr<Scope> scope);
+void FlushAll();
+bool Pending();
+}  // namespace DeferredDispose
+
+namespace MemoryTrim {
+void ScheduleIdleTrim(int delayMs = 250);
+void TrimNow(bool aggressive = false);
+}  // namespace MemoryTrim
+
+void TrimAverageImageColorCache(size_t maxEntries = 64);
+void TrimIconImageCache(size_t maxEntries = 64);
+
+// ---------------------------------------------------------------------------
 // Qt QML engine, component factory, image provider & theme engine
 
 QQmlEngine* Engine();
+QQmlComponent* GetOrCompileQmlComponent(char const* qrcPath, char const* fallbackQml = nullptr);
+QQmlComponent* GetOrCompileQmlSource(QString const& sourceOrUrl);
 QObject* CreateQmlObject(char const* qrcPath, char const* fallbackQml = nullptr, QObject* parent = nullptr);
 QQuickItem* CreateQmlItem(char const* qrcPath, char const* fallbackQml = nullptr, QQuickItem* parent = nullptr);
 QQuickItem* WrapScope(QQuickItem* item, std::unique_ptr<Scope> scope);
@@ -850,6 +884,11 @@ public:
     std::function<void(QRectF const&)> onGeometry;
 
     void MarkDirty();
+    void LayoutNow() { updatePolish(); }
+    void InvalidateFillCache();
+    bool CachedFillsWidth() const;
+    bool CachedFillsHeight() const;
+    bool CachedYieldsWidth() const;
     void InsertOrdered(int index, QQuickItem* child);
     void RemoveOrdered(QQuickItem* child);
 
@@ -860,6 +899,11 @@ protected:
 
 private:
     bool m_layouting = false;
+    mutable bool m_fillCacheValid = false;
+    mutable bool m_cachedFillsW = false;
+    mutable bool m_cachedFillsH = false;
+    mutable bool m_cachedYieldsW = false;
+    void ComputeFillCache() const;
     void LayoutStack();
     void LayoutLayers();
     void LayoutGrid();
@@ -867,6 +911,47 @@ private:
     void LayoutRail();
     void LayoutScaleBox();
     void ConnectChildSignals(QQuickItem* child);
+};
+
+/// Lightweight pure-C++ Scene Graph surface item (replaces inline QML `Rectangle`
+/// for high-frequency visual primitives like Divider, Skeleton, Layers backgrounds,
+/// and Badge pills without QQmlComponent parsing or V4 JS allocation).
+class BernSurfaceItem : public QQuickItem {
+    Q_OBJECT
+    Q_PROPERTY(QColor color READ color WRITE setColor)
+    Q_PROPERTY(qreal radius READ radius WRITE setRadius)
+    Q_PROPERTY(qreal cornerRadius READ radius WRITE setRadius)
+    Q_PROPERTY(QColor borderColor READ borderColor WRITE setBorderColor)
+    Q_PROPERTY(qreal borderWidth READ borderWidth WRITE setBorderWidth)
+    Q_PROPERTY(bool bernBackground READ bernBackground WRITE setBernBackground)
+public:
+    explicit BernSurfaceItem(QQuickItem* parent = nullptr);
+    ~BernSurfaceItem() override = default;
+
+    QColor color() const { return m_color; }
+    void setColor(QColor const& c);
+    qreal radius() const { return m_radius; }
+    void setRadius(qreal r);
+    QColor borderColor() const { return m_borderColor; }
+    void setBorderColor(QColor const& c);
+    qreal borderWidth() const { return m_borderWidth; }
+    void setBorderWidth(qreal w);
+    bool bernBackground() const { return m_bernBackground; }
+    void setBernBackground(bool v) { m_bernBackground = v; }
+
+protected:
+    QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) override;
+    void geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) override;
+
+private:
+    QColor m_color = Qt::transparent;
+    QColor m_borderColor = Qt::transparent;
+    qreal m_radius = 0.0;
+    qreal m_borderWidth = 0.0;
+    bool m_bernBackground = false;
+    bool m_dirty = true;
+    QSizeF m_cachedSize;
+    double m_cachedDpr = 1.0;
 };
 
 // ---------------------------------------------------------------------------
@@ -1913,7 +1998,10 @@ public:
     QColor textSecondary() const;
     QColor border() const;
 
+    void BeginPropsBatch();
+    void EndPropsBatch();
     void SetProp(QString const& key, QVariant const& val);
+    void SetProps(QVariantMap const& updates);
     void RegisterAction(QString const& name, std::function<void(QVariant const&)> fn);
     void NotifyTheme();
 
@@ -1928,6 +2016,8 @@ private:
     Win* m_win = nullptr;
     QVariantMap m_props;
     std::unordered_map<std::string, std::function<void(QVariant const&)>> m_actions;
+    int m_batchDepth = 0;
+    bool m_propsDirty = false;
 };
 
 // --- Layout, container, navigation & control-flow builders ---
@@ -2059,26 +2149,38 @@ void PopulateMenu(QMenu* menu, Ctx const& ctx, std::vector<std::optional<MenuIte
     bool hideDisabled = false);
 void PickFileForField(Ctx const& ctx, std::optional<Field> pick, std::optional<Field> save,
     Str const& suggestedName, char const* files, Act const& after);
+void IsolateSubtreeVisibility(std::vector<QQuickItem*> const& roots, bool visible, Win* win);
+/// Subscribe to viewport scroll/resize changes of an enclosing `ScrollView`.
+void WatchScrollViewport(std::shared_ptr<ScrollInfo> const& info, std::function<void()> onViewport);
+QQuickItem* ScrollFlickableOf(std::shared_ptr<ScrollInfo> const& info);
 
 }  // namespace B
 
 // ---------------------------------------------------------------------------
-// QQuickPaintedItem subclasses for Canvas, SVG, and Video (declared here for AUTOMOC)
+// Scene Graph (QQuickItem::updatePaintNode) items for Canvas, SVG, and Video
+// (declared here for AUTOMOC)
 
-class BernCanvasItem : public QQuickPaintedItem {
+class BernCanvasItem : public QQuickItem {
     Q_OBJECT
 public:
     explicit BernCanvasItem(Win* win, QQuickItem* parent = nullptr);
     void SetOps(std::vector<B::DrawOp> ops, bool dark);
-    void paint(QPainter* painter) override;
+
+protected:
+    QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) override;
+    void geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) override;
+    void releaseResources() override;
 
 private:
     Win* m_win = nullptr;
     bool m_dark = false;
+    bool m_dirty = true;
+    QSizeF m_cachedSize;
+    double m_cachedDpr = 1.0;
     std::vector<B::DrawOp> m_ops;
 };
 
-class BernSvgItem : public QQuickPaintedItem {
+class BernSvgItem : public QQuickItem {
     Q_OBJECT
 public:
     explicit BernSvgItem(QQuickItem* parent = nullptr);
@@ -2087,9 +2189,12 @@ public:
     void Load(std::string const& key, QByteArray const& data);
     void Configure(bool playing, double speed, double restart, uint8_t fit,
         bool interactive, bool dark, bool reducedMotion, QColor const& textColor);
-    void paint(QPainter* painter) override;
+    void SetPageShown(bool shown);
 
 protected:
+    QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) override;
+    void geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) override;
+    void itemChange(ItemChange change, ItemChangeData const& value) override;
     void hoverMoveEvent(QHoverEvent* event) override;
     void hoverLeaveEvent(QHoverEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -2098,10 +2203,14 @@ protected:
 
 private:
     void Tick();
+    void UpdateTimerState();
     BernSvgPlayer* m_player = nullptr;
     std::string m_key;
     QImage m_image;
+    bool m_frameDirty = false;
+    bool m_pageShown = true;
     QTimer* m_timer = nullptr;
+    QMetaObject::Connection m_windowVisibleConn;
     bool m_playing = true;
     bool m_interactive = true;
     double m_speed = 1.0;
@@ -2112,7 +2221,7 @@ private:
     QColor m_textColor = Qt::black;
 };
 
-class BernVideoItem : public QQuickPaintedItem {
+class BernVideoItem : public QQuickItem {
     Q_OBJECT
 public:
     explicit BernVideoItem(QQuickItem* parent = nullptr);
@@ -2121,13 +2230,15 @@ public:
     void SetFit(std::string const& fit);
     void SetCorner(double radius);
     void SetFrame(QImage const& img);
+    void SetPageShown(bool shown);
     void AttachPlayer(std::string const& playerId, std::string const& windowId);
     void SetDirectSource(QString const& url);
     void Detach();
-    void paint(QPainter* painter) override;
 
 protected:
+    QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) override;
     void geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) override;
+    void itemChange(ItemChange change, ItemChangeData const& value) override;
 
 private:
     void SyncSurfaceSize();
@@ -2138,6 +2249,10 @@ private:
     uint64_t m_screenToken = 0;
     std::string m_kernelToken;
     QImage m_frame;
+    uint64_t m_frameSerial = 0;
+    uint64_t m_uploadedSerial = 0;
+    bool m_frameDirty = false;
+    bool m_pageShown = true;
     QObject* m_directPlayer = nullptr;
 };
 

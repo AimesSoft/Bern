@@ -91,7 +91,9 @@ impl Generator<'_> {
         self.in_sidebar.set(false);
         out.close("}, (p, ctx) => {");
         out.indent += 1;
+        let prev_detail_top = self.in_detail_top.replace(true);
         self.nodes(out, &detail_content);
+        self.in_detail_top.set(prev_detail_top);
         out.close("});");
     }
 

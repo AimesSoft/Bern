@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -29,6 +30,7 @@ private class BernSvgHolder {
     var loadedSource: String = ""
     var buffer: ByteBuffer? = null
     var bitmap: Bitmap? = null
+    var imageBitmap: ImageBitmap? = null
     var bufW: Int = 0
     var bufH: Int = 0
 
@@ -38,6 +40,12 @@ private class BernSvgHolder {
             handle = 0L
         }
         loadedSource = ""
+        imageBitmap = null
+        bitmap?.recycle()
+        bitmap = null
+        buffer = null
+        bufW = 0
+        bufH = 0
     }
 }
 
@@ -59,6 +67,8 @@ fun BernSvg(
     val density = LocalDensity.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var resumed by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    val pageVisible = LocalBernPageVisible.current
+    val visible = resumed && pageVisible
     val dark = bernDark()
     val reducedMotion = remember(context) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
@@ -110,7 +120,7 @@ fun BernSvg(
         if (h == 0L) return
         BernNative.svgConfigure(
             h,
-            if (playing && resumed) 1 else 0,
+            if (playing && visible) 1 else 0,
             if (speed.isFinite() && speed > 0.0) speed else 1.0,
             if (restart.isFinite()) restart else 0.0,
             fitCode,
@@ -123,10 +133,13 @@ fun BernSvg(
         var buf = holder.buffer
         var bmp = holder.bitmap
         if (buf == null || bmp == null || holder.bufW != wPx || holder.bufH != hPx) {
+            holder.imageBitmap = null
+            holder.bitmap?.recycle()
             buf = ByteBuffer.allocateDirect(needed)
             bmp = Bitmap.createBitmap(wPx, hPx, Bitmap.Config.ARGB_8888)
             holder.buffer = buf
             holder.bitmap = bmp
+            holder.imageBitmap = bmp.asImageBitmap()
             holder.bufW = wPx
             holder.bufH = hPx
         }
@@ -139,13 +152,13 @@ fun BernSvg(
         active = (status and 2) != 0
     }
 
-    LaunchedEffect(source, wPx, hPx, fit, playing, speed, restart, interactive, dark, reducedMotion, resumed) {
-        renderAt(System.nanoTime() * 1e-9)
+    LaunchedEffect(source, wPx, hPx, fit, playing, speed, restart, interactive, dark, reducedMotion, visible) {
+        if (visible) renderAt(System.nanoTime() * 1e-9)
     }
 
-    LaunchedEffect(active, playing, resumed, holder.handle) {
-        if (!active || !playing || !resumed || holder.handle == 0L) return@LaunchedEffect
-        while (active && playing && resumed && holder.handle != 0L) {
+    LaunchedEffect(active, playing, visible, holder.handle) {
+        if (!active || !playing || !visible || holder.handle == 0L) return@LaunchedEffect
+        while (active && playing && visible && holder.handle != 0L) {
             withFrameNanos { nanos ->
                 renderAt(nanos * 1e-9)
             }
@@ -192,10 +205,10 @@ fun BernSvg(
 
     Canvas(modifier = mod) {
         val tick = frameTick
-        val bmp = holder.bitmap
-        if (tick >= 0L && bmp != null) {
+        val img = holder.imageBitmap
+        if (tick >= 0L && img != null) {
             drawImage(
-                image = bmp.asImageBitmap(),
+                image = img,
                 dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
             )
         }

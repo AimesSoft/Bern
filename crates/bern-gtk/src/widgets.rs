@@ -694,6 +694,11 @@ pub fn Text(p: &Parent, ctx: &Ctx, props: TextProps) {
                 use gtk::subclass::prelude::*;
                 let active = !ranges.is_empty();
                 *wrapped.imp().ranges.borrow_mut() = ranges;
+                wrapped
+                    .imp()
+                    .ranges_version
+                    .set(wrapped.imp().ranges_version.get().wrapping_add(1));
+                wrapped.imp().cache.borrow_mut().take();
                 if active {
                     label.add_css_class("bern-ruby");
                 } else {
@@ -776,10 +781,44 @@ mod ruby_text {
     use gtk::glib;
     use gtk::subclass::prelude::*;
 
+    pub(super) struct CachedRubyRun {
+        pub(super) a: usize,
+        pub(super) b: usize,
+        pub(super) layout: gtk::pango::Layout,
+        pub(super) x: f64,
+        pub(super) y: f64,
+        pub(super) fit: f64,
+        pub(super) left: f64,
+        pub(super) width: f64,
+        pub(super) ink_width: i32,
+        pub(super) ink_height: i32,
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub(super) struct RubyCacheKey {
+        pub(super) ranges_version: u64,
+        pub(super) layout_serial: u32,
+        pub(super) label_width: i32,
+        pub(super) label_height: i32,
+        pub(super) offset_x: i32,
+        pub(super) offset_y: i32,
+        pub(super) origin_x_bits: u32,
+        pub(super) origin_y_bits: u32,
+        pub(super) em_bits: u64,
+    }
+
+    pub(super) struct RubyCache {
+        pub(super) key: RubyCacheKey,
+        pub(super) char_offsets: Vec<usize>,
+        pub(super) runs: Vec<CachedRubyRun>,
+    }
+
     #[derive(Default)]
     pub struct RubyText {
         pub label: std::cell::OnceCell<gtk::Label>,
         pub ranges: std::cell::RefCell<Vec<(std::ops::Range<usize>, String)>>,
+        pub ranges_version: Cell<u64>,
+        pub(super) cache: std::cell::RefCell<Option<RubyCache>>,
         pub lit: Cell<Option<f64>>,
         pub route: std::cell::RefCell<Route>,
         pub tick: std::cell::RefCell<Option<gtk::TickCallbackId>>,
@@ -793,12 +832,29 @@ mod ruby_text {
     }
     impl ObjectImpl for RubyText {
         fn dispose(&self) {
+            if let Some(id) = self.tick.borrow_mut().take() {
+                id.remove();
+            }
+            self.cache.borrow_mut().take();
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
             }
         }
     }
     impl WidgetImpl for RubyText {
+        fn map(&self) {
+            self.parent_map();
+            self.obj().keep_lit_moving();
+        }
+
+        fn unmap(&self) {
+            if let Some(id) = self.tick.borrow_mut().take() {
+                id.remove();
+            }
+            self.cache.borrow_mut().take();
+            self.parent_unmap();
+        }
+
         fn request_mode(&self) -> gtk::SizeRequestMode {
             gtk::SizeRequestMode::HeightForWidth
         }
@@ -826,138 +882,193 @@ mod ruby_text {
             let Some(label) = self.label.get() else {
                 return;
             };
+            if self.ranges.borrow().is_empty() {
+                return;
+            }
             let layout = label.layout();
-            let source = label.text();
-            let lit = self.obj().lit_place();
-            self.drawn.set(lit);
-            let cut = (lit >= 0.0)
-                .then(|| source.char_indices().nth(lit as usize))
-                .flatten();
             let scale = f64::from(gtk::pango::SCALE);
             let (offset_x, offset_y) = label.layout_offsets();
             let offset = label
                 .compute_point(&*self.obj(), &gtk::graphene::Point::new(0.0, 0.0))
                 .unwrap_or_default();
-            let mut iter = layout.iter();
-            loop {
-                if let Some(line) = iter.line_readonly() {
-                    let (_, line_logical) = iter.line_extents();
-                    let line_x = f64::from(line_logical.x()) / scale;
-                    let start = line.start_index().max(0) as usize;
-                    let end = start + line.length().max(0) as usize;
-                    for (range, reading) in self.ranges.borrow().iter() {
-                        let a = range.start.max(start);
-                        let b = range.end.min(end);
-                        if a >= b
-                            || range.end > source.len()
-                            || !source.is_char_boundary(a)
-                            || !source.is_char_boundary(b)
-                        {
-                            continue;
-                        }
-                        let total = source[range.clone()].chars().count();
-                        let before = source[range.start..a].chars().count();
-                        let through = source[range.start..b].chars().count();
-                        let chars: Vec<_> = reading.chars().collect();
-                        let reading: String = chars
-                            [chars.len() * before / total..chars.len() * through / total]
-                            .iter()
-                            .collect();
-                        if reading.is_empty() {
-                            continue;
-                        }
-                        let ink = label.create_pango_layout(Some(&reading));
-                        let mut font = layout.font_description().unwrap_or_else(|| {
-                            label.pango_context().font_description().unwrap_or_default()
-                        });
-                        // Per-label absolute font size attributes take priority over CSS.
-                        let mut em = f64::from(font.size()) / scale;
-                        if let Some(attrs) = label.attributes() {
-                            let iterator = attrs.iterator();
-                            if let Some(size) = iterator
-                                .get(gtk::pango::AttrType::AbsoluteSize)
-                                .and_then(|a| a.downcast::<gtk::pango::AttrSize>().ok())
+            let mut base_font = layout
+                .font_description()
+                .unwrap_or_else(|| label.pango_context().font_description().unwrap_or_default());
+            // Per-label absolute font size attributes take priority over CSS.
+            let mut em = f64::from(base_font.size()) / scale;
+            if let Some(attrs) = label.attributes() {
+                let iterator = attrs.iterator();
+                if let Some(size) = iterator
+                    .get(gtk::pango::AttrType::AbsoluteSize)
+                    .and_then(|a| a.downcast::<gtk::pango::AttrSize>().ok())
+                {
+                    em = f64::from(size.size()) / scale;
+                }
+            }
+            let cache_key = RubyCacheKey {
+                ranges_version: self.ranges_version.get(),
+                layout_serial: layout.serial(),
+                label_width: label.width(),
+                label_height: label.height(),
+                offset_x,
+                offset_y,
+                origin_x_bits: offset.x().to_bits(),
+                origin_y_bits: offset.y().to_bits(),
+                em_bits: em.to_bits(),
+            };
+            let needs_rebuild = self
+                .cache
+                .borrow()
+                .as_ref()
+                .is_none_or(|cached| cached.key != cache_key);
+            if needs_rebuild {
+                let source = label.text();
+                let char_offsets: Vec<usize> = source.char_indices().map(|(i, _)| i).collect();
+                base_font.set_absolute_size(em.max(1.0) * scale);
+                let metrics = layout.context().metrics(Some(&base_font), None);
+                let height = (em * 0.5).max(1.0);
+                let mut ruby_font = base_font.clone();
+                ruby_font.set_absolute_size(height * scale);
+                let layout_attrs = layout.attributes();
+                let ranges = self.ranges.borrow();
+                let mut runs = Vec::new();
+                let mut iter = layout.iter();
+                loop {
+                    if let Some(line) = iter.line_readonly() {
+                        let (_, line_logical) = iter.line_extents();
+                        let line_x = f64::from(line_logical.x()) / scale;
+                        let start = line.start_index().max(0) as usize;
+                        let end = start + line.length().max(0) as usize;
+                        let baseline_y =
+                            f64::from(iter.baseline() - metrics.ascent()) / scale - height;
+                        for (range, reading) in ranges.iter() {
+                            let a = range.start.max(start);
+                            let b = range.end.min(end);
+                            if a >= b
+                                || range.end > source.len()
+                                || !source.is_char_boundary(a)
+                                || !source.is_char_boundary(b)
                             {
-                                em = f64::from(size.size()) / scale;
-                            }
-                        }
-                        font.set_absolute_size(em.max(1.0) * scale);
-                        let metrics = layout.context().metrics(Some(&font), None);
-                        let height = (em * 0.5).max(1.0);
-                        font.set_absolute_size(height * scale);
-                        ink.set_font_description(Some(&font));
-                        if let Some(attrs) = layout.attributes() {
-                            let mut iterator = attrs.iterator();
-                            while iterator.range().1 <= a as i32 && iterator.next_style_change() {}
-                            let reading_attrs = gtk::pango::AttrList::new();
-                            for kind in [
-                                gtk::pango::AttrType::Weight,
-                                gtk::pango::AttrType::Style,
-                                gtk::pango::AttrType::Family,
-                                gtk::pango::AttrType::Foreground,
-                            ] {
-                                if let Some(mut attr) = iterator.get(kind) {
-                                    attr.set_start_index(0);
-                                    attr.set_end_index(u32::MAX);
-                                    reading_attrs.insert(attr);
-                                }
-                            }
-                            ink.set_attributes(Some(&reading_attrs));
-                        }
-                        // Pango returns separate visual ranges for bidirectional text,
-                        // relative to the start of the line rather than the layout.
-                        for pair in line.x_ranges(a as i32, b as i32).as_chunks::<2>().0 {
-                            let left = line_x + f64::from(pair[0].min(pair[1])) / scale;
-                            let width = f64::from((pair[1] - pair[0]).abs()) / scale;
-                            let (ink_width, _) = ink.pixel_size();
-                            if width <= 0.0 || ink_width <= 0 {
                                 continue;
                             }
-                            let fit = (width / f64::from(ink_width)).min(1.0);
-                            snapshot.save();
-                            snapshot.translate(&gtk::graphene::Point::new(
-                                offset.x()
-                                    + offset_x as f32
-                                    + (left + (width - f64::from(ink_width) * fit) / 2.0) as f32,
-                                offset.y()
-                                    + offset_y as f32
-                                    + (f64::from(iter.baseline() - metrics.ascent()) / scale
-                                        - height) as f32,
-                            ));
-                            snapshot.scale(fit as f32, fit as f32);
-                            if let Some((at, _)) = cut {
-                                let alpha = if at >= b { 1.0 } else { 0.4 };
-                                snapshot.push_opacity(alpha);
-                                snapshot.append_layout(&ink, &label.color());
-                                snapshot.pop();
-                                if at >= a && at < b {
-                                    let position = layout.index_to_pos(at as i32);
-                                    let edge = (f64::from(position.x())
-                                        + f64::from(position.width()) * lit.fract())
-                                        / scale;
-                                    let origin = left + (width - f64::from(ink_width) * fit) / 2.0;
-                                    let lit_width =
-                                        ((edge - origin) / fit).clamp(0.0, f64::from(ink_width));
-                                    let (_, ink_height) = ink.pixel_size();
-                                    snapshot.push_clip(&gtk::graphene::Rect::new(
-                                        0.0,
-                                        0.0,
-                                        lit_width as f32,
-                                        ink_height as f32,
-                                    ));
-                                    snapshot.append_layout(&ink, &label.color());
-                                    snapshot.pop();
-                                }
-                            } else {
-                                snapshot.append_layout(&ink, &label.color());
+                            let total = source[range.clone()].chars().count();
+                            let before = source[range.start..a].chars().count();
+                            let through = source[range.start..b].chars().count();
+                            let chars: Vec<_> = reading.chars().collect();
+                            let reading: String = chars
+                                [chars.len() * before / total..chars.len() * through / total]
+                                .iter()
+                                .collect();
+                            if reading.is_empty() {
+                                continue;
                             }
-                            snapshot.restore();
+                            let ink = label.create_pango_layout(Some(&reading));
+                            ink.set_font_description(Some(&ruby_font));
+                            if let Some(ref attrs) = layout_attrs {
+                                let mut iterator = attrs.iterator();
+                                while iterator.range().1 <= a as i32 && iterator.next_style_change()
+                                {
+                                }
+                                let reading_attrs = gtk::pango::AttrList::new();
+                                for kind in [
+                                    gtk::pango::AttrType::Weight,
+                                    gtk::pango::AttrType::Style,
+                                    gtk::pango::AttrType::Family,
+                                    gtk::pango::AttrType::Foreground,
+                                ] {
+                                    if let Some(mut attr) = iterator.get(kind) {
+                                        attr.set_start_index(0);
+                                        attr.set_end_index(u32::MAX);
+                                        reading_attrs.insert(attr);
+                                    }
+                                }
+                                ink.set_attributes(Some(&reading_attrs));
+                            }
+                            let (ink_width, ink_height) = ink.pixel_size();
+                            if ink_width <= 0 {
+                                continue;
+                            }
+                            // Pango returns separate visual ranges for bidirectional text,
+                            // relative to the start of the line rather than the layout.
+                            for pair in line.x_ranges(a as i32, b as i32).as_chunks::<2>().0 {
+                                let left = line_x + f64::from(pair[0].min(pair[1])) / scale;
+                                let width = f64::from((pair[1] - pair[0]).abs()) / scale;
+                                if width <= 0.0 {
+                                    continue;
+                                }
+                                let fit = (width / f64::from(ink_width)).min(1.0);
+                                let x = f64::from(offset.x())
+                                    + f64::from(offset_x)
+                                    + left
+                                    + (width - f64::from(ink_width) * fit) / 2.0;
+                                let y = f64::from(offset.y()) + f64::from(offset_y) + baseline_y;
+                                runs.push(CachedRubyRun {
+                                    a,
+                                    b,
+                                    layout: ink.clone(),
+                                    x,
+                                    y,
+                                    fit,
+                                    left,
+                                    width,
+                                    ink_width,
+                                    ink_height,
+                                });
+                            }
                         }
                     }
+                    if !iter.next_line() {
+                        break;
+                    }
                 }
-                if !iter.next_line() {
-                    break;
+                *self.cache.borrow_mut() = Some(RubyCache {
+                    key: cache_key,
+                    char_offsets,
+                    runs,
+                });
+            }
+
+            let lit = self.obj().lit_place();
+            self.drawn.set(lit);
+            let cache_guard = self.cache.borrow();
+            let Some(cache) = cache_guard.as_ref() else {
+                return;
+            };
+            let cut = (lit >= 0.0)
+                .then(|| cache.char_offsets.get(lit as usize).copied())
+                .flatten();
+            let color = label.color();
+            for run in &cache.runs {
+                snapshot.save();
+                snapshot.translate(&gtk::graphene::Point::new(run.x as f32, run.y as f32));
+                snapshot.scale(run.fit as f32, run.fit as f32);
+                if let Some(at) = cut {
+                    let alpha = if at >= run.b { 1.0 } else { 0.4 };
+                    snapshot.push_opacity(alpha);
+                    snapshot.append_layout(&run.layout, &color);
+                    snapshot.pop();
+                    if at >= run.a && at < run.b {
+                        let position = layout.index_to_pos(at as i32);
+                        let edge = (f64::from(position.x())
+                            + f64::from(position.width()) * lit.fract())
+                            / scale;
+                        let origin =
+                            run.left + (run.width - f64::from(run.ink_width) * run.fit) / 2.0;
+                        let lit_width =
+                            ((edge - origin) / run.fit).clamp(0.0, f64::from(run.ink_width));
+                        snapshot.push_clip(&gtk::graphene::Rect::new(
+                            0.0,
+                            0.0,
+                            lit_width as f32,
+                            run.ink_height as f32,
+                        ));
+                        snapshot.append_layout(&run.layout, &color);
+                        snapshot.pop();
+                    }
+                } else {
+                    snapshot.append_layout(&run.layout, &color);
                 }
+                snapshot.restore();
             }
         }
     }
@@ -994,11 +1105,16 @@ impl RubyText {
 
     fn keep_lit_moving(&self) {
         use gtk::subclass::prelude::*;
-        let moving = self.imp().lit.get().is_some_and(|lit| lit >= 0.0)
+        let moving = self.is_mapped()
+            && self.imp().lit.get().is_some_and(|lit| lit >= 0.0)
             && self.imp().route.borrow().moving();
         let mut tick = self.imp().tick.borrow_mut();
         if moving && tick.is_none() {
             *tick = Some(self.add_tick_callback(|widget, _| {
+                if !widget.is_mapped() {
+                    widget.imp().tick.borrow_mut().take();
+                    return gtk::glib::ControlFlow::Break;
+                }
                 if (widget.lit_place() - widget.imp().drawn.get()).abs() >= 1.0 / 48.0 {
                     widget.queue_draw();
                 }
@@ -2157,16 +2273,22 @@ fn release_compact_color_swatch_floor(widget: &gtk::Widget) {
 }
 
 fn color_picker_css(name: &str, compact: bool, radius: f64) -> String {
+    let radius = (radius * 10.0).round() / 10.0;
+    let selector = if name.starts_with('&') || name.starts_with('.') || name.starts_with('#') {
+        name.to_string()
+    } else {
+        format!("#{name}")
+    };
     if compact {
         format!(
-            "#{name} {{ min-width: 0; min-height: 0; padding: 0; }}\n\
-             #{name} button {{ min-width: 0; min-height: 0; padding: 0; border-radius: {radius}px; }}\n\
-             #{name} colorswatch {{ min-width: 0; min-height: 0; border-radius: {radius}px; }}\n\
-             #{name} colorswatch > overlay {{ border-radius: {radius}px; }}\n"
+            "{selector} {{ min-width: 0; min-height: 0; padding: 0; }}\n\
+             {selector} button {{ min-width: 0; min-height: 0; padding: 0; border-radius: {radius}px; }}\n\
+             {selector} colorswatch {{ min-width: 0; min-height: 0; border-radius: {radius}px; }}\n\
+             {selector} colorswatch > overlay {{ border-radius: {radius}px; }}"
         )
     } else {
         format!(
-            "#{name} button, #{name} colorswatch, #{name} colorswatch > overlay {{ border-radius: {radius}px; }}\n"
+            "{selector} button, {selector} colorswatch, {selector} colorswatch > overlay {{ border-radius: {radius}px; }}"
         )
     }
 }
@@ -2193,28 +2315,12 @@ pub fn ColorPicker(p: &Parent, ctx: &Ctx, props: ColorPickerProps, commit: Optio
             button.set_size_request(w.unwrap_or(-1), h.unwrap_or(-1));
             release_compact_color_swatch_floor(button.upcast_ref());
         }
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let css_id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!("bern-color-picker-{css_id}");
-        button.set_widget_name(&name);
-        if let Some(display) = gtk::gdk::Display::default() {
-            let radius = props
-                .corner
-                .unwrap_or(if compact { 2.0 } else { 6.0 })
-                .max(0.0);
-            let css = color_picker_css(&name, compact, radius);
-            let provider = gtk::CssProvider::new();
-            provider.load_from_string(&css);
-            gtk::style_context_add_provider_for_display(
-                &display,
-                &provider,
-                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
-            );
-            let cleanup = provider.clone();
-            crate::reactive::on_cleanup(move || {
-                gtk::style_context_remove_provider_for_display(&display, &cleanup);
-            });
-        }
+        let radius = props
+            .corner
+            .unwrap_or(if compact { 2.0 } else { 6.0 })
+            .max(0.0);
+        let class = crate::style::dynamic_class_with(&color_picker_css("&", compact, radius));
+        button.add_css_class(&class);
     }
     let shown_label = (!props.label_hidden).then(|| label.clone()).flatten();
     let control = beside(shown_label, &button);
@@ -5455,7 +5561,7 @@ pub fn Image(p: &Parent, ctx: &Ctx, props: ImageProps) {
         props.height.as_ref().map(|n| n.peek(ctx)),
     );
     let initial_pixels = (blur >= 0.2)
-        .then(|| sides.and_then(|(w, h)| twice_pixels(&path, w, h, fit, 1.0)))
+        .then(|| sides.and_then(|(w, h)| decode_pixels(&path, w, h, fit, 1.0)))
         .flatten();
     let texture = read_picture(&path, initial_pixels, blur, fixed_display);
     let (natural_width, natural_height) = texture
@@ -5602,7 +5708,7 @@ fn follow_picture(
             .unwrap_or_else(|| f64::from(widget.scale_factor()));
         let pixels = sides
             .filter(|_| widget.is_mapped())
-            .and_then(|(width, height)| twice_pixels(path, width, height, fit, scale));
+            .and_then(|(width, height)| decode_pixels(path, width, height, fit, scale));
         let next = (path.clone(), pixels);
         if *current.borrow() == next {
             return;
@@ -5617,11 +5723,60 @@ fn follow_picture(
     });
 }
 
-/// The longer side, in pixels, of the picture at `path` decoded at twice
-/// the pixels it covers shown `width` × `height` points (`None` for a side
-/// that follows the picture) as `fit` places it, at `scale` pixels per
-/// point; `None` when it has no more pixels than that.
-fn twice_pixels(
+/// Compute the target longer side in pixels at 1× physical pixels (strict
+/// downsample-only, hard-capped at `1920 px` per side); `None` when the
+/// source image already fits within the target and cap.
+fn target_decode_pixels(
+    src_w: f64,
+    src_h: f64,
+    width: Option<f64>,
+    height: Option<f64>,
+    fit: gtk::ContentFit,
+    scale: f64,
+) -> Option<i32> {
+    const MAX_SIDE_PX: f64 = 1920.0;
+    if src_w <= 0.0 || src_h <= 0.0 {
+        return None;
+    }
+    let cap_factor = (MAX_SIDE_PX / src_w).min(MAX_SIDE_PX / src_h);
+    let box_factor = match (width, height) {
+        (Some(width), Some(height)) => {
+            let (shown_width, shown_height) = match fit {
+                gtk::ContentFit::Fill => (width, height),
+                _ => {
+                    let (fx, fy) = (width / src_w, height / src_h);
+                    let s = if fit == gtk::ContentFit::Cover {
+                        fx.max(fy)
+                    } else {
+                        fx.min(fy)
+                    };
+                    (src_w * s, src_h * s)
+                }
+            };
+            Some((shown_width * scale / src_w).max(shown_height * scale / src_h))
+        }
+        (Some(width), None) => {
+            let shown_height = width * src_h / src_w;
+            Some((width * scale / src_w).max(shown_height * scale / src_h))
+        }
+        (None, Some(height)) => {
+            let shown_width = height * src_w / src_h;
+            Some((shown_width * scale / src_w).max(height * scale / src_h))
+        }
+        (None, None) => None,
+    };
+    let factor = match box_factor {
+        Some(f) => f.min(cap_factor),
+        None => cap_factor,
+    };
+    (factor < 1.0).then(|| (src_w.max(src_h) * factor).ceil().clamp(1.0, MAX_SIDE_PX) as i32)
+}
+
+/// The longer side, in pixels, of the picture at `path` decoded at 1×
+/// physical pixels for `width` × `height` points (`None` for a side that
+/// follows the picture) as `fit` places it, at `scale` pixels per point;
+/// `None` when it has no more pixels than that and fits within `1920 px`.
+fn decode_pixels(
     path: &std::path::Path,
     width: Option<f64>,
     height: Option<f64>,
@@ -5629,29 +5784,7 @@ fn twice_pixels(
     scale: f64,
 ) -> Option<i32> {
     let (_, w, h) = gtk::gdk_pixbuf::Pixbuf::file_info(path)?;
-    let (w, h) = (f64::from(w), f64::from(h));
-    if w <= 0.0 || h <= 0.0 {
-        return None;
-    }
-    let (shown_width, shown_height) = match (width, height) {
-        (Some(width), Some(height)) => match fit {
-            gtk::ContentFit::Fill => (width, height),
-            _ => {
-                let (fx, fy) = (width / w, height / h);
-                let s = if fit == gtk::ContentFit::Cover {
-                    fx.max(fy)
-                } else {
-                    fx.min(fy)
-                };
-                (w * s, h * s)
-            }
-        },
-        (Some(width), None) => (width, width * h / w),
-        (None, Some(height)) => (height * w / h, height),
-        (None, None) => return None,
-    };
-    let factor = (2.0 * shown_width * scale / w).max(2.0 * shown_height * scale / h);
-    (factor < 1.0).then(|| (w.max(h) * factor).ceil().max(1.0) as i32)
+    target_decode_pixels(f64::from(w), f64::from(h), width, height, fit, scale)
 }
 
 /// A JPEG turned upright by its EXIF orientation, which GTK's own loader
@@ -5881,7 +6014,7 @@ impl RowLayout {
 #[allow(non_snake_case)]
 pub fn Form(p: &Parent, ctx: &Ctx, props: FormProps, children: Build) {
     if let (Some(title), Some(page)) = (&props.title, ctx.page()) {
-        page.push_title(bound_text(ctx, title));
+        page.push_title(ctx.shown_cells(), bound_text(ctx, title));
     }
     let content = gtk::Box::new(
         gtk::Orientation::Vertical,
@@ -6198,48 +6331,34 @@ pub fn Menu(p: &Parent, ctx: &Ctx, props: MenuProps, items: Vec<Option<MenuItem>
     }
     shape(ctx, button.upcast_ref(), &props.shape);
     button.set_valign(gtk::Align::Center);
-    let group = gio::SimpleActionGroup::new();
-    let mut entries = Vec::new();
+    // Keep lightweight control registration eager so external entries reach
+    // items while the menu is closed, but defer `gio::SimpleActionGroup`,
+    // `SimpleAction` bindings, and `gio::Menu` construction until first open.
+    struct LazyMenuEntry {
+        name: String,
+        label: Rc<dyn Fn() -> String>,
+        enabled: Option<Rc<dyn Fn() -> bool>>,
+        checked: Option<Rc<dyn Fn() -> bool>>,
+        run: Option<Rc<dyn Fn()>>,
+    }
+    let mut deferred_entries: Vec<Option<LazyMenuEntry>> = Vec::with_capacity(items.len());
     for (index, item) in items.into_iter().enumerate() {
         let Some(item) = item else {
-            entries.push(None);
+            deferred_entries.push(None);
             continue;
         };
         let name = format!("i{index}");
         let checked = bound_enabled(ctx, &item.checked);
-        let action = match &checked {
-            Some(_) => gio::SimpleAction::new_stateful(&name, None, &false.to_variant()),
-            None => gio::SimpleAction::new(&name, None),
-        };
         let (run, set_file) =
             crate::features::picking(ctx, item.pick.clone(), bound_action(ctx, &item.action));
         let run = crate::features::pasting(ctx, item.paste, run);
-        if let Some(checked) = checked.clone() {
-            let shown = action.clone();
-            let check_after = Rc::clone(&checked);
-            effect(move || shown.set_state(&checked().to_variant()));
-            let run_act = run.clone();
-            action.connect_activate(move |act, _| {
-                if let Some(run) = &run_act {
-                    run();
-                }
-                act.set_state(&crate::reactive::untrack(&*check_after).to_variant());
-            });
-        } else if let Some(run) = run.clone() {
-            action.connect_activate(move |_, _| run());
-        }
         let enabled = bound_enabled(ctx, &item.enabled);
-        if let Some(enabled) = enabled.clone() {
-            let shown = action.clone();
-            effect(move || shown.set_enabled(enabled()));
-        }
-        group.add_action(&action);
         let item_label = item
             .label
             .as_ref()
             .map(|label| bound_text(ctx, label))
             .unwrap_or_else(|| Rc::new(String::new));
-        let value = checked.map(|checked| {
+        let value = checked.clone().map(|checked| {
             Rc::new(move || {
                 Some(
                     if crate::reactive::untrack(&*checked) {
@@ -6258,7 +6377,7 @@ pub fn Menu(p: &Parent, ctx: &Ctx, props: MenuProps, items: Vec<Option<MenuItem>
             Some(Rc::clone(&item_label)),
             enabled.clone(),
             Actions {
-                activate: run,
+                activate: run.clone(),
                 set_file,
                 file_kinds: item.pick.map(|pick| pick.kinds),
                 value,
@@ -6266,28 +6385,99 @@ pub fn Menu(p: &Parent, ctx: &Ctx, props: MenuProps, items: Vec<Option<MenuItem>
             },
         );
         let _ = (item.icon, item.role);
-        entries.push(Some((format!("menu.{name}"), item_label, enabled)));
+        deferred_entries.push(Some(LazyMenuEntry {
+            name,
+            label: item_label,
+            enabled,
+            checked,
+            run,
+        }));
     }
-    button.insert_action_group("menu", Some(&group));
-    let shown = button.clone();
-    effect(move || {
-        let menu = gio::Menu::new();
-        let mut section = gio::Menu::new();
-        for entry in &entries {
-            match entry {
-                Some((action, label, enabled)) => {
-                    if !props.hide_disabled || enabled.as_ref().is_none_or(|enabled| enabled()) {
-                        section.append(Some(&label()), Some(action));
-                    }
-                }
-                None => {
-                    menu.append_section(None, &section);
-                    section = gio::Menu::new();
-                }
+    let menu_scope = crate::reactive::Scope::new();
+    let hide_disabled = props.hide_disabled;
+    let built = Cell::new(false);
+    let deferred_entries = Rc::new(std::cell::RefCell::new(Some(deferred_entries)));
+    {
+        let menu_scope = menu_scope.clone();
+        let deferred_entries = Rc::clone(&deferred_entries);
+        button.set_create_popup_func(move |btn| {
+            if built.replace(true) || menu_scope.is_disposed() {
+                return;
             }
+            let Some(entries_data) = deferred_entries.borrow_mut().take() else {
+                return;
+            };
+            let btn = btn.clone();
+            menu_scope.run(move || {
+                let group = gio::SimpleActionGroup::new();
+                let mut model_entries = Vec::with_capacity(entries_data.len());
+                for entry in entries_data {
+                    let Some(entry) = entry else {
+                        model_entries.push(None);
+                        continue;
+                    };
+                    let action = match &entry.checked {
+                        Some(_) => {
+                            gio::SimpleAction::new_stateful(&entry.name, None, &false.to_variant())
+                        }
+                        None => gio::SimpleAction::new(&entry.name, None),
+                    };
+                    if let Some(checked) = entry.checked.clone() {
+                        let shown = action.clone();
+                        let check_after = Rc::clone(&checked);
+                        effect(move || shown.set_state(&checked().to_variant()));
+                        let run_act = entry.run.clone();
+                        action.connect_activate(move |act, _| {
+                            if let Some(run) = &run_act {
+                                run();
+                            }
+                            act.set_state(&crate::reactive::untrack(&*check_after).to_variant());
+                        });
+                    } else if let Some(run) = entry.run.clone() {
+                        action.connect_activate(move |_, _| run());
+                    }
+                    if let Some(enabled) = entry.enabled.clone() {
+                        let shown = action.clone();
+                        effect(move || shown.set_enabled(enabled()));
+                    }
+                    group.add_action(&action);
+                    model_entries.push(Some((
+                        format!("menu.{}", entry.name),
+                        entry.label,
+                        entry.enabled,
+                    )));
+                }
+                btn.insert_action_group("menu", Some(&group));
+                let shown = btn.clone();
+                effect(move || {
+                    let menu = gio::Menu::new();
+                    let mut section = gio::Menu::new();
+                    for entry in &model_entries {
+                        match entry {
+                            Some((action, label, enabled)) => {
+                                if !hide_disabled
+                                    || enabled.as_ref().is_none_or(|enabled| enabled())
+                                {
+                                    section.append(Some(&label()), Some(action));
+                                }
+                            }
+                            None => {
+                                menu.append_section(None, &section);
+                                section = gio::Menu::new();
+                            }
+                        }
+                    }
+                    menu.append_section(None, &section);
+                    shown.set_menu_model(Some(&menu));
+                });
+            });
+        });
+    }
+    let cleanup_btn = button.downgrade();
+    crate::reactive::on_cleanup(move || {
+        if let Some(btn) = cleanup_btn.upgrade() {
+            btn.unset_create_popup_func();
         }
-        menu.append_section(None, &section);
-        shown.set_menu_model(Some(&menu));
     });
     let open = button.clone();
     controls::register(
@@ -6516,5 +6706,83 @@ mod tests {
         // Completion clears all slices after 120ms + 280ms.
         live.prune(t0 + std::time::Duration::from_millis(400));
         assert!(!live.is_active());
+    }
+
+    #[test]
+    fn static_image_decode_pixels_uses_1x_and_1920_cap() {
+        // 1× physical pixels at scale=1.0: 200×200 frame downsamples 800×800 to 200 px (not 400 px).
+        assert_eq!(
+            target_decode_pixels(
+                800.0,
+                800.0,
+                Some(200.0),
+                Some(200.0),
+                gtk::ContentFit::Cover,
+                1.0
+            ),
+            Some(200)
+        );
+        // At scale=2.0: 200×200 frame downsamples 800×800 to 400 px.
+        assert_eq!(
+            target_decode_pixels(
+                800.0,
+                800.0,
+                Some(200.0),
+                Some(200.0),
+                gtk::ContentFit::Cover,
+                2.0
+            ),
+            Some(400)
+        );
+        // Never upscales small images.
+        assert_eq!(
+            target_decode_pixels(
+                120.0,
+                120.0,
+                Some(200.0),
+                Some(200.0),
+                gtk::ContentFit::Cover,
+                1.0
+            ),
+            None
+        );
+        // Enforces 1920 px hard cap even with no explicit size.
+        assert_eq!(
+            target_decode_pixels(3840.0, 2160.0, None, None, gtk::ContentFit::Contain, 1.0),
+            Some(1920)
+        );
+        assert_eq!(
+            target_decode_pixels(1280.0, 720.0, None, None, gtk::ContentFit::Contain, 1.0),
+            None
+        );
+    }
+
+    #[test]
+    fn ruby_cache_key_detects_width_font_and_range_changes() {
+        let base = ruby_text::RubyCacheKey {
+            ranges_version: 1,
+            layout_serial: 10,
+            label_width: 300,
+            label_height: 40,
+            offset_x: 0,
+            offset_y: 0,
+            origin_x_bits: 0.0_f32.to_bits(),
+            origin_y_bits: 0.0_f32.to_bits(),
+            em_bits: 16.0_f64.to_bits(),
+        };
+        let same = base.clone();
+        assert_eq!(base, same);
+
+        let mut resized = base.clone();
+        resized.label_width = 320;
+        assert_ne!(base, resized);
+
+        let mut font_changed = base.clone();
+        font_changed.em_bits = 20.0_f64.to_bits();
+        assert_ne!(base, font_changed);
+
+        let mut range_changed = base.clone();
+        range_changed.ranges_version = 2;
+        assert_ne!(base, range_changed);
     }
 }

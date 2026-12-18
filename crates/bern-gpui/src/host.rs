@@ -52,6 +52,8 @@ enum Event {
     MediaRequest(Vec<u8>),
     /// Interface state changed: every window renders again.
     Redraw,
+    /// Interface state of a single window changed: only that window renders again.
+    RedrawWindow(String),
     /// The network changed: what it refused may come now.
     PicturesChanged,
     /// A window command of an action, with an optional multi-instance key.
@@ -113,6 +115,17 @@ fn send(event: Event) {
 /// Have every window render again once the current event is handled.
 pub fn redraw() {
     send(Event::Redraw);
+}
+
+/// Have only the window with `window_id` render again once the current event
+/// is handled (falls back to a broadcast when `window_id` is empty).
+pub fn redraw_window(window_id: impl Into<String>) {
+    let id = window_id.into();
+    if id.is_empty() {
+        send(Event::Redraw);
+    } else {
+        send(Event::RedrawWindow(id));
+    }
 }
 
 /// Ask again for the pictures the network refused.
@@ -797,26 +810,39 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
                     }
                     Event::Query(subscription, bytes) => {
                         let t0 = crate::trace::enabled().then(crate::trace::now);
-                        if crate::query::receive(subscription, &bytes) {
-                            windows::changed(cx);
+                        if let Some(window_id) = crate::query::receive(subscription, &bytes) {
+                            windows::changed_window(cx, &window_id);
                         }
                         if let Some(t0) = t0 {
                             crate::trace::receive_query(subscription, t0, crate::trace::now());
                         }
                     }
-                    Event::Media(bytes) => {
-                        if crate::media::receive_state(&bytes) {
+                    Event::Media(bytes) => match crate::media::receive_state(&bytes) {
+                        crate::media::MediaUpdate::None => {}
+                        crate::media::MediaUpdate::Windows(targets) => {
+                            windows::changed_windows(cx, &targets);
+                        }
+                        crate::media::MediaUpdate::All => {
                             windows::changed(cx);
                         }
-                    }
+                    },
                     Event::MediaRequest(bytes) => crate::media_executor::perform(&bytes),
                     Event::Redraw => {
                         windows::changed(cx);
                         crate::status::sync(cx);
+                        windows::schedule_idle_trim(cx);
+                    }
+                    Event::RedrawWindow(window_id) => {
+                        windows::changed_window(cx, &window_id);
+                        windows::schedule_idle_trim(cx);
                     }
                     Event::PicturesChanged => {
-                        crate::pictures::forget_refused(cx);
-                        windows::changed(cx);
+                        if let Some(targets) = crate::pictures::forget_refused(cx) {
+                            match targets {
+                                Some(windows) => windows::changed_windows(cx, &windows),
+                                None => windows::changed(cx),
+                            }
+                        }
                     }
                     Event::Window(op, window, key) => {
                         windows::command(cx, op, window, key.as_deref())

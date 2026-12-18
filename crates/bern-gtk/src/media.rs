@@ -815,12 +815,13 @@ pub fn Video(p: &Parent, ctx: &Ctx, props: VideoProps) {
         }
         None => Rc::new(|| tr("bern.media.video")),
     };
+    let win_id = win.id_string();
     let player: String = match props.player {
         Some(player) => player.to_string(),
-        None => format!("{}/{}", win.id, ctx.target(props.id)),
+        None => format!("{win_id}/{}", ctx.target(props.id)),
     };
     if let Some(source) = props.source.clone() {
-        match create(&player, &win.id) {
+        match create(&player, &win_id) {
             Err(failure) => win.fail(&failure),
             Ok(()) => {
                 let released = player.clone();
@@ -861,7 +862,6 @@ pub fn Video(p: &Parent, ctx: &Ctx, props: VideoProps) {
         crate::kernel::Screen::new(&token, &player, fit).upcast()
     } else {
         let picture = gtk::Picture::new();
-        stream(&player).present(&picture);
         picture.set_content_fit(match props.fit {
             Some("cover") => gtk::ContentFit::Cover,
             Some("fill") => gtk::ContentFit::Fill,
@@ -893,7 +893,30 @@ pub fn Video(p: &Parent, ctx: &Ctx, props: VideoProps) {
     status_box.set_halign(gtk::Align::Center);
     status_box.set_valign(gtk::Align::Center);
     overlay.add_overlay(&status_box);
-    view(&token, Some((&player, &win.id)));
+    {
+        let at = ctx.clone();
+        let token = token.clone();
+        let player = player.clone();
+        let win = Rc::clone(&win);
+        let shown_picture = picture.clone();
+        effect(move || {
+            let visible = at.shown();
+            untrack(|| {
+                if visible {
+                    if let Some(pic) = shown_picture.downcast_ref::<gtk::Picture>() {
+                        stream(&player).present(pic);
+                    }
+                    let wid = win.id_string();
+                    view(&token, Some((&player, &wid)));
+                } else {
+                    view(&token, None);
+                    if let Some(pic) = shown_picture.downcast_ref::<gtk::Picture>() {
+                        pic.set_paintable(None::<&gtk::gdk::Paintable>);
+                    }
+                }
+            });
+        });
+    }
     let detached = token.clone();
     let shown_picture = picture.clone();
     on_cleanup(move || {

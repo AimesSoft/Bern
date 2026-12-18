@@ -70,7 +70,7 @@ fn find(target: &str) -> Result<Entry, Failure> {
             "target_blocked",
             format!(
                 "`{target}` is blocked by the close confirmation of `{}`; decide it with window.confirm_close",
-                win.id
+                win.id_string()
             ),
         ));
     }
@@ -144,7 +144,7 @@ fn inspect() -> Value {
             };
             Value::Record(vec![
                 Value::Text(entry.target),
-                Value::Text(win.map(|win| win.id.clone()).unwrap_or_default()),
+                Value::Text(win.map(|win| win.id_string()).unwrap_or_default()),
                 Value::Text(entry.role.to_string()),
                 Value::Text(label),
                 Value::Bool(enabled),

@@ -10,38 +10,128 @@
 
 // MARK: - Binary values
 
+let _textEncoder = null;
+let _textDecoder = null;
+let _textDecoderFatal = null;
+const textEncoder = () => (_textEncoder ??= new TextEncoder());
+const textDecoder = () => (_textDecoder ??= new TextDecoder());
+const textDecoderFatal = () => (_textDecoderFatal ??= new TextDecoder("utf-8", { fatal: true }));
+
+const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_LOOKUP = (() => {
+  const table = new Int16Array(128).fill(-1);
+  for (let i = 0; i < B64_CHARS.length; i++) table[B64_CHARS.charCodeAt(i)] = i;
+  return table;
+})();
+
+function encodeBase64(bytes) {
+  const len = bytes.length;
+  if (len === 0) return "";
+  let out = "";
+  let i = 0;
+  for (; i + 2 < len; i += 3) {
+    const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+    out += B64_CHARS[(n >>> 18) & 63] + B64_CHARS[(n >>> 12) & 63] + B64_CHARS[(n >>> 6) & 63] + B64_CHARS[n & 63];
+  }
+  const rem = len - i;
+  if (rem === 1) {
+    const n = bytes[i];
+    out += B64_CHARS[(n >>> 2) & 63] + B64_CHARS[(n << 4) & 63] + "==";
+  } else if (rem === 2) {
+    const n = (bytes[i] << 8) | bytes[i + 1];
+    out += B64_CHARS[(n >>> 10) & 63] + B64_CHARS[(n >>> 4) & 63] + B64_CHARS[(n << 2) & 63] + "=";
+  }
+  return out;
+}
+
+function decodeBase64(text) {
+  const len = text.length;
+  if (len === 0) return new Uint8Array(0);
+  if ((len & 3) !== 0) return null;
+  let pad = 0;
+  if (text.charCodeAt(len - 1) === 61) pad++;
+  if (text.charCodeAt(len - 2) === 61) pad++;
+  const out = new Uint8Array((len >> 2) * 3 - pad);
+  let at = 0;
+  for (let i = 0; i < len; i += 4) {
+    const c0 = text.charCodeAt(i);
+    const c1 = text.charCodeAt(i + 1);
+    const c2 = text.charCodeAt(i + 2);
+    const c3 = text.charCodeAt(i + 3);
+    const isLast = i + 4 === len;
+    const v0 = c0 < 128 ? B64_LOOKUP[c0] : -1;
+    const v1 = c1 < 128 ? B64_LOOKUP[c1] : -1;
+    const v2 = isLast && pad === 2 && c2 === 61 ? 0 : (c2 < 128 ? B64_LOOKUP[c2] : -1);
+    const v3 = isLast && pad >= 1 && c3 === 61 ? 0 : (c3 < 128 ? B64_LOOKUP[c3] : -1);
+    if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return null;
+    const n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+    out[at++] = (n >>> 16) & 0xff;
+    if (at < out.length) out[at++] = (n >>> 8) & 0xff;
+    if (at < out.length) out[at++] = n & 0xff;
+  }
+  return out;
+}
+
 export class Writer {
-  constructor() {
-    this.bytes = [];
+  constructor(initialCapacity = 256) {
+    this.buf = new Uint8Array(Math.max(64, initialCapacity));
+    this.view = new DataView(this.buf.buffer);
+    this.offset = 0;
+  }
+  ensure(extra) {
+    const need = this.offset + extra;
+    if (need <= this.buf.length) return;
+    let next = this.buf.length * 2;
+    while (next < need) next *= 2;
+    const grown = new Uint8Array(next);
+    grown.set(this.buf.subarray(0, this.offset));
+    this.buf = grown;
+    this.view = new DataView(this.buf.buffer);
   }
   u8(value) {
-    this.bytes.push(value & 0xff);
+    this.ensure(1);
+    this.buf[this.offset++] = value & 0xff;
   }
   u32(value) {
-    for (let i = 0; i < 4; i++) this.bytes.push((value >>> (8 * i)) & 0xff);
+    this.ensure(4);
+    this.view.setUint32(this.offset, value >>> 0, true);
+    this.offset += 4;
   }
   u64(value) {
-    let big = BigInt.asUintN(64, BigInt(value));
-    for (let i = 0; i < 8; i++) {
-      this.bytes.push(Number(big & 0xffn));
-      big >>= 8n;
-    }
+    this.ensure(8);
+    this.view.setBigUint64(this.offset, BigInt.asUintN(64, BigInt(value)), true);
+    this.offset += 8;
   }
   i64(value) {
-    this.u64(BigInt.asUintN(64, BigInt(value)));
+    this.ensure(8);
+    this.view.setBigInt64(this.offset, BigInt.asIntN(64, BigInt(value)), true);
+    this.offset += 8;
   }
   f64(value) {
-    const view = new DataView(new ArrayBuffer(8));
-    view.setFloat64(0, value, true);
-    for (let i = 0; i < 8; i++) this.bytes.push(view.getUint8(i));
+    this.ensure(8);
+    this.view.setFloat64(this.offset, value, true);
+    this.offset += 8;
   }
   text(value) {
-    const utf8 = new TextEncoder().encode(value);
-    this.u32(utf8.length);
-    for (const byte of utf8) this.bytes.push(byte);
+    const str = String(value);
+    const maxLen = str.length * 3;
+    this.ensure(4 + maxLen);
+    const lenAt = this.offset;
+    this.offset += 4;
+    const encoder = textEncoder();
+    if (typeof encoder.encodeInto === "function") {
+      const { written } = encoder.encodeInto(str, this.buf.subarray(this.offset));
+      this.view.setUint32(lenAt, written, true);
+      this.offset += written;
+    } else {
+      const utf8 = encoder.encode(str);
+      this.view.setUint32(lenAt, utf8.length, true);
+      this.buf.set(utf8, this.offset);
+      this.offset += utf8.length;
+    }
   }
   finish() {
-    return Uint8Array.from(this.bytes);
+    return this.buf.subarray(0, this.offset);
   }
 }
 
@@ -82,7 +172,7 @@ export class Reader {
   text() {
     const count = this.u32();
     const at = this.take(count);
-    return new TextDecoder("utf-8", { fatal: true }).decode(this.bytes.subarray(at, at + count));
+    return textDecoderFatal().decode(this.bytes.subarray(at, at + count));
   }
   get done() {
     return this.position === this.bytes.length;
@@ -220,6 +310,7 @@ export class Scope {
   constructor(parent = scope) {
     this.cleanups = [];
     this.disposed = false;
+    this.pageActive = parent?.pageActive ?? null;
     if (parent) parent.cleanups.push(() => this.dispose());
   }
   dispose() {
@@ -228,6 +319,11 @@ export class Scope {
     const cleanups = this.cleanups.splice(0).reverse();
     for (const cleanup of cleanups) cleanup();
   }
+}
+
+/// Active-page reactive cell of the enclosing keep-alive page, if any.
+export function currentPageActive() {
+  return scope?.pageActive ?? null;
 }
 
 export function within(owner, body) {
@@ -290,6 +386,31 @@ export function effect(body) {
   return new Effect(body);
 }
 
+function flushQueued() {
+  while (queued.size) {
+    const next = [...queued];
+    queued.clear();
+    for (const effect of next) effect.run();
+  }
+}
+
+let deferredFlushScheduled = false;
+function batchDeferred(body) {
+  depth++;
+  try {
+    return body();
+  } finally {
+    depth--;
+    if (!deferredFlushScheduled) {
+      deferredFlushScheduled = true;
+      queueMicrotask(() => {
+        deferredFlushScheduled = false;
+        if (depth === 0) flushQueued();
+      });
+    }
+  }
+}
+
 /// Apply several changes and re-run each affected effect once afterwards.
 export function batch(body) {
   depth++;
@@ -297,14 +418,39 @@ export function batch(body) {
     return body();
   } finally {
     depth--;
-    if (depth === 0) {
-      while (queued.size) {
-        const next = [...queued];
-        queued.clear();
-        for (const effect of next) effect.run();
-      }
-    }
+    if (depth === 0) flushQueued();
   }
+}
+
+const memoryTrimmers = new Set();
+let hiddenTrimTimer = null;
+let watchingMemoryTrim = false;
+const HIDDEN_TRIM_DELAY_MS = 10000;
+
+export function runMemoryTrim() {
+  for (const trim of [...memoryTrimmers]) {
+    try { trim(); } catch (error) { reportError(error); }
+  }
+}
+
+export function registerMemoryTrim(trim) {
+  memoryTrimmers.add(trim);
+  if (!watchingMemoryTrim && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    watchingMemoryTrim = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        if (hiddenTrimTimer !== null) clearTimeout(hiddenTrimTimer);
+        hiddenTrimTimer = setTimeout(() => {
+          hiddenTrimTimer = null;
+          if (document.hidden) runMemoryTrim();
+        }, HIDDEN_TRIM_DELAY_MS);
+      } else if (hiddenTrimTimer !== null) {
+        clearTimeout(hiddenTrimTimer);
+        hiddenTrimTimer = null;
+      }
+    });
+  }
+  return () => memoryTrimmers.delete(trim);
 }
 
 export function untrack(body) {
@@ -730,14 +876,37 @@ class Host {
     const imports = {
       bern: {
         report_panic: (ptr, len) => { this.lastPanic = this.text(ptr, len); console.error(this.lastPanic); },
-        on_state: (ptr, len) => this.defer(this.copy(ptr, len), (bytes) => this.receiveState(bytes)),
-        on_reply: (token, ptr, len) => this.defer(this.copy(ptr, len), (bytes) => this.receiveReply(token, bytes)),
+        on_state: (ptr, len) => {
+          try {
+            batchDeferred(() => this.receiveState(this.view(ptr, len), true));
+          } catch (error) {
+            this.defer(null, () => { throw error; });
+          }
+        },
+        on_reply: (token, ptr, len) => {
+          const decoded = this.decodeReply(token, this.view(ptr, len));
+          this.defer(decoded, (msg) => this.deliverReply(token, msg));
+        },
         on_session_request: (request, ptr, len) =>
           this.defer(this.copy(ptr, len), (bytes) => sessionRequest(request, bytes)),
-        on_media_request: (ptr, len) => this.defer(this.copy(ptr, len), (bytes) => media.request(bytes)),
-        on_media_state: (ptr, len) => this.defer(this.copy(ptr, len), (bytes) => media.receive(bytes)),
-        on_query: (subscription, ptr, len) =>
-          this.defer(this.copy(ptr, len), (bytes) => this.queries.get(subscription)?.(bytes)),
+        on_media_request: (ptr, len) => {
+          const decoded = media.decodeRequest(this.view(ptr, len));
+          this.defer(decoded, (req) => media.runRequest(req));
+        },
+        on_media_state: (ptr, len) => {
+          try {
+            batchDeferred(() => media.receive(this.view(ptr, len)));
+          } catch (error) {
+            this.defer(null, () => { throw error; });
+          }
+        },
+        on_query: (subscription, ptr, len) => {
+          try {
+            batchDeferred(() => this.queries.get(subscription)?.(this.view(ptr, len)));
+          } catch (error) {
+            this.defer(null, () => { throw error; });
+          }
+        },
         random_u32: () => crypto.getRandomValues(new Uint32Array(1))[0],
         // `bern::platform::copy_text`: the text goes to the clipboard as the
         // command runs, while the click that started it still counts.
@@ -762,9 +931,18 @@ class Host {
             const key = `bern:${this.text(appPtr, appLen)}:${this.text(keyPtr, keyLen)}`;
             const stored = localStorage.getItem(key);
             if (stored === null) return -1;
-            const values = JSON.parse(stored);
-            if (!Array.isArray(values) || !values.every((value) => Number.isInteger(value) && value >= 0 && value <= 255)) return -2;
-            const bytes = Uint8Array.from(values);
+            let bytes;
+            if (stored.startsWith("b64:")) {
+              bytes = decodeBase64(stored.slice(4));
+              if (!bytes) return -2;
+            } else if (stored.startsWith("[")) {
+              // Backward compatibility: read legacy JSON byte-array records.
+              const values = JSON.parse(stored);
+              if (!Array.isArray(values) || !values.every((value) => Number.isInteger(value) && value >= 0 && value <= 255)) return -2;
+              bytes = Uint8Array.from(values);
+            } else {
+              return -2;
+            }
             if (bytes.length <= capacity) new Uint8Array(this.exports.memory.buffer, out, bytes.length).set(bytes);
             return bytes.length;
           } catch {
@@ -774,7 +952,7 @@ class Host {
         storage_write: (appPtr, appLen, keyPtr, keyLen, ptr, len) => {
           try {
             const key = `bern:${this.text(appPtr, appLen)}:${this.text(keyPtr, keyLen)}`;
-            localStorage.setItem(key, JSON.stringify(Array.from(this.copy(ptr, len))));
+            localStorage.setItem(key, `b64:${encodeBase64(this.view(ptr, len))}`);
             return 0;
           } catch {
             return -1;
@@ -835,9 +1013,9 @@ class Host {
           setTimeout(() => this.exports.bern_timer_fired(id), Math.max(0, delay));
         },
         // WebUI build: messages to the engine host and connection changes.
-        link_send: (ptr, len) => link.send(new TextDecoder().decode(this.copy(ptr, len))),
+        link_send: (ptr, len) => link.send(textDecoder().decode(this.view(ptr, len))),
         link_status: (ptr, len) => {
-          const status = JSON.parse(new TextDecoder().decode(this.copy(ptr, len)));
+          const status = JSON.parse(textDecoder().decode(this.view(ptr, len)));
           this.defer(null, () => link.status(status));
         },
       },
@@ -874,24 +1052,59 @@ class Host {
     }
     const response = await fetch(url);
     if (!response.ok) throw new Error(`${url}: ${response.status} ${response.statusText}`);
-    const module = await WebAssembly.compile(await response.arrayBuffer());
     const bindingModule = "./bern_bindgen_bg.js";
-    const hasBindings = WebAssembly.Module.imports(module).some(item => item.module === bindingModule)
-      || WebAssembly.Module.exports(module).some(item => item.name === "__wbindgen_start");
-    let bindings;
-    if (hasBindings) {
+    const loadBindings = async (module) => {
       if (imports[bindingModule]) throw new Error(`Reserved WASM import module: ${bindingModule}`);
       const sections = WebAssembly.Module.customSections(module, "bern.bindgen");
-      const path = sections.length === 1 ? new TextDecoder().decode(sections[0]) : "";
+      const path = sections.length === 1 ? textDecoder().decode(sections[0]) : "";
       if (!/^bindgen\/[0-9a-f]{16}\/bern_bindgen_bg\.js$/.test(path))
         throw new Error("Missing or invalid wasm-bindgen artifact location; rebuild the page with Bern");
       const wasmURL = new URL(url, document.baseURI);
       const bindingURL = new URL(path, wasmURL);
       bindingURL.search = wasmURL.search;
-      bindings = await import(bindingURL.href);
-      imports[bindingModule] = bindings;
+      return import(bindingURL.href);
+    };
+    let module = null;
+    let instance = null;
+    let bindings = null;
+    const contentType = response.headers?.get?.("content-type") ?? "";
+    const canStream = typeof WebAssembly.instantiateStreaming === "function"
+      && (!contentType || contentType.toLowerCase().includes("application/wasm"));
+    if (canStream) {
+      const fallback = typeof response.clone === "function" ? response.clone() : null;
+      try {
+        const streamed = await WebAssembly.instantiateStreaming(response, imports);
+        module = streamed.module;
+        instance = streamed.instance;
+        if (module && WebAssembly.Module.exports(module).some(item => item.name === "__wbindgen_start")) {
+          bindings = await loadBindings(module);
+        }
+      } catch {
+        // Fall back for non-WASM MIME responses or modules requiring bindgen imports.
+        if (!fallback) throw new Error(`${url}: streaming instantiation failed`);
+        module = await WebAssembly.compile(await fallback.arrayBuffer());
+      }
+    } else if (typeof WebAssembly.compileStreaming === "function"
+      && (!contentType || contentType.toLowerCase().includes("application/wasm"))) {
+      const fallback = typeof response.clone === "function" ? response.clone() : null;
+      try {
+        module = await WebAssembly.compileStreaming(response);
+      } catch {
+        if (!fallback) throw new Error(`${url}: streaming compilation failed`);
+        module = await WebAssembly.compile(await fallback.arrayBuffer());
+      }
+    } else {
+      module = await WebAssembly.compile(await response.arrayBuffer());
     }
-    const instance = await WebAssembly.instantiate(module, imports);
+    if (!instance) {
+      const hasBindings = WebAssembly.Module.imports(module).some(item => item.module === bindingModule)
+        || WebAssembly.Module.exports(module).some(item => item.name === "__wbindgen_start");
+      if (hasBindings) {
+        bindings = await loadBindings(module);
+        imports[bindingModule] = bindings;
+      }
+      instance = await WebAssembly.instantiate(module, imports);
+    }
     this.exports = instance.exports;
     if (bindings) {
       bindings.__wbg_set_wasm(this.exports);
@@ -900,19 +1113,25 @@ class Host {
     this.slot = this.exports.bern_bytes_alloc(16);
   }
 
+  /// Zero-copy view into WASM linear memory; valid only synchronously before
+  /// the next WASM call or memory growth.
+  view(ptr, len) {
+    return new Uint8Array(this.exports.memory.buffer, ptr, len);
+  }
+
   copy(ptr, len) {
-    return new Uint8Array(this.exports.memory.buffer, ptr, len).slice();
+    return this.view(ptr, len).slice();
   }
 
   text(ptr, len) {
-    return new TextDecoder().decode(new Uint8Array(this.exports.memory.buffer, ptr, len));
+    return textDecoder().decode(this.view(ptr, len));
   }
 
   /// `text` for an import that answers it: written to `out` when it fits in
   /// `capacity`, its length answered either way, so a larger buffer can ask
   /// again.
   answer(text, out, capacity) {
-    const bytes = new TextEncoder().encode(text);
+    const bytes = textEncoder().encode(text);
     if (bytes.length <= capacity) new Uint8Array(this.exports.memory.buffer, out, bytes.length).set(bytes);
     return bytes.length;
   }
@@ -941,60 +1160,70 @@ class Host {
     }
   }
 
-  /// Call an export that returns a `BernBuffer` through a result slot.
-  buffer(name, ...args) {
+  /// Call an export that returns a `BernBuffer` through a result slot and
+  /// consume its bytes synchronously with zero copy before freeing it.
+  withBuffer(name, args, consume) {
     this.exports[name](this.slot, ...args);
     const view = new DataView(this.exports.memory.buffer);
     const ptr = view.getUint32(this.slot, true);
     const len = view.getUint32(this.slot + 4, true);
-    const bytes = new Uint8Array(this.exports.memory.buffer, ptr, len).slice();
-    this.exports.bern_buffer_free(this.slot);
-    return bytes;
+    try {
+      return consume(this.view(ptr, len));
+    } finally {
+      this.exports.bern_buffer_free(this.slot);
+    }
+  }
+
+  /// Call an export that returns a `BernBuffer` through a result slot.
+  buffer(name, ...args) {
+    return this.withBuffer(name, args, (bytes) => bytes.slice());
   }
 
   /// The WebUI build: the page's runtime for an engine in an engine host.
   startRemote(token) {
-    const bytes = new TextEncoder().encode(token);
+    const bytes = textEncoder().encode(token);
     this.app = this.withBytes(bytes, (ptr, len) => this.exports.bern_webui_start(ptr, len));
   }
 
   remote(name, text) {
-    const bytes = new TextEncoder().encode(text ?? "");
+    const bytes = textEncoder().encode(text ?? "");
     this.withBytes(bytes, (ptr, len) => this.exports[name](this.app, ptr, len));
   }
 
   setLanguage(tag) {
     if (!this.exports?.bern_platform_language) return;
-    const bytes = new TextEncoder().encode(tag ?? "");
+    const bytes = textEncoder().encode(tag ?? "");
     this.withBytes(bytes, (ptr, len) => this.exports.bern_platform_language(ptr, len));
   }
 
   start(fingerprint, resources) {
-    const path = new TextEncoder().encode(resources);
+    const path = textEncoder().encode(resources);
     const error = this.exports.bern_bytes_alloc(16);
     const app = this.withBytes(path, (ptr, len) => this.exports.bern_web_start(fingerprint, ptr, len, error));
     if (!app) {
       const view = new DataView(this.exports.memory.buffer);
-      const message = new TextDecoder().decode(
-        new Uint8Array(this.exports.memory.buffer, view.getUint32(error, true), view.getUint32(error + 4, true)),
+      const message = textDecoder().decode(
+        this.view(view.getUint32(error, true), view.getUint32(error + 4, true)),
       );
       this.exports.bern_buffer_free(error);
       throw new Error(message);
     }
     this.app = app;
-    this.engineID = new TextDecoder().decode(this.buffer("bern_app_engine_id", app));
-    this.receiveState(this.buffer("bern_app_snapshot", app));
+    this.engineID = this.withBuffer("bern_app_engine_id", [app], (bytes) => textDecoder().decode(bytes));
+    this.withBuffer("bern_app_snapshot", [app], (bytes) => this.receiveState(bytes));
   }
 
-  receiveState(bytes) {
+  receiveState(bytes, alreadyBatched = false) {
     const reader = new Reader(bytes);
     const revision = reader.u64();
     if (revision < this.revision) return;
     this.revision = revision;
     const count = reader.u32();
-    batch(() => {
+    const applyAll = () => {
       for (let i = 0; i < count; i++) engine.apply(reader.u32(), reader);
-    });
+    };
+    if (alreadyBatched) applyAll();
+    else batch(applyAll);
   }
 
   dispatch(command, encode, window, completion) {
@@ -1005,28 +1234,43 @@ class Host {
     this.withBytes(writer.finish(), (ptr, len) => this.exports.bern_app_dispatch(this.app, command, ptr, len, token));
   }
 
-  receiveReply(token, bytes) {
-    const control = this.controlReplies.get(token);
-    if (control) {
+  decodeReply(token, bytes) {
+    if (this.controlReplies.has(token)) {
+      return { kind: "control", text: textDecoder().decode(bytes) };
+    }
+    if (!this.replies.has(token)) return null;
+    const reader = new Reader(bytes);
+    const status = reader.u8();
+    reader.u64();
+    if (status === 0) return { kind: "ok" };
+    return { kind: "err", code: reader.text(), message: reader.text() };
+  }
+
+  deliverReply(token, decoded) {
+    if (!decoded) return;
+    if (decoded.kind === "control") {
+      const control = this.controlReplies.get(token);
+      if (!control) return;
       this.controlReplies.delete(token);
       clearTimeout(control.timer);
-      try { control.resolve(JSON.parse(new TextDecoder().decode(bytes))); }
+      try { control.resolve(JSON.parse(decoded.text)); }
       catch (error) { control.reject(error); }
       return;
     }
     const pending = this.replies.get(token);
     if (!pending) return;
     this.replies.delete(token);
-    const reader = new Reader(bytes);
-    const status = reader.u8();
-    reader.u64();
-    if (status === 0) {
+    if (decoded.kind === "ok") {
       pending.completion?.(null);
     } else {
-      const failure = new CommandFailure(reader.text(), reader.text());
+      const failure = new CommandFailure(decoded.code, decoded.message);
       pending.window?.fail(failure);
       pending.completion?.(failure);
     }
+  }
+
+  receiveReply(token, bytes) {
+    this.deliverReply(token, this.decodeReply(token, bytes));
   }
 
   /// `0` or `1, code, message`.
@@ -1042,7 +1286,7 @@ class Host {
 
   windowOpenedKeyed(kind, key) {
     if (!key) return this.windowOpened(kind);
-    return this.withBytes(new TextEncoder().encode(key), (ptr, len) =>
+    return this.withBytes(textEncoder().encode(key), (ptr, len) =>
       this.buffer("bern_window_opened_keyed", this.app, kind, ptr, len));
   }
 
@@ -1055,7 +1299,7 @@ class Host {
       }, 25000);
       this.controlReplies.set(token, { resolve, reject, timer });
       try {
-        this.withBytes(new TextEncoder().encode(JSON.stringify(envelope)), (ptr, len) =>
+        this.withBytes(textEncoder().encode(JSON.stringify(envelope)), (ptr, len) =>
           this.exports.bern_app_control(this.app, ptr, len, token));
       } catch (error) {
         clearTimeout(timer); this.controlReplies.delete(token); reject(error);
@@ -1657,12 +1901,14 @@ class Region {
       if (immediate) node.remove();
       else leave(node);
     }
+    this.end.parentElement?._bernUpdateLayout?.();
   }
   /// A detached fragment the builder fills, then inserted at once.
   fill(build) {
     const fragment = document.createDocumentFragment();
     build(fragment);
     this.end.before(fragment);
+    this.end.parentElement?._bernUpdateLayout?.();
   }
 }
 
@@ -1675,14 +1921,15 @@ let controlSequence = 0;
 
 export function control(ctx, entry) {
   const token = ++controlSequence;
-  const record = { ...entry, window: ctx.win };
+  const pageActive = scope?.pageActive ?? ctx?.pageActive ?? null;
+  const record = { ...entry, window: ctx.win, pageActive };
   controls.set(token, record);
   onCleanup(() => controls.delete(token));
   return record;
 }
 
 export function controlEntries() {
-  return [...controls.values()];
+  return [...controls.values()].filter((entry) => !entry.pageActive || entry.pageActive.peek());
 }
 
 export function target(ctx, id) {
@@ -1837,15 +2084,31 @@ function wrapStreamingRange(node, start, end) {
 /// accessibility and fitted inside their base advance rather than widening it.
 export function bindRubyText(node, content, ruby, markdown = false, streaming = undefined) {
   const fit = () => {
-    for (const annotation of node.querySelectorAll("ruby")) {
+    const annotations = node.querySelectorAll("ruby");
+    if (!annotations.length) return;
+    // Pass 1 (Read): batch read computed font sizes before any style writes.
+    const items = [];
+    for (const annotation of annotations) {
       const base = annotation.firstElementChild;
       const rt = annotation.lastElementChild;
+      if (!base || !rt?.firstElementChild) continue;
       const size = parseFloat(getComputedStyle(annotation).fontSize) * 0.5;
-      rt.style.fontSize = `${size}px`;
-      const width = rt.firstElementChild.getBoundingClientRect().width;
-      const available = base.getBoundingClientRect().width;
-      if (width > available && available > 0) rt.style.fontSize = `${size * available / width}px`;
+      items.push({ base, rt, ink: rt.firstElementChild, size });
     }
+    if (!items.length) return;
+    // Pass 1 (Write): apply base 50% ruby size in one batch.
+    for (const item of items) item.rt.style.fontSize = `${item.size}px`;
+    // Pass 2 (Read): batch measure ink and base widths after a single layout.
+    const shrinks = [];
+    for (const item of items) {
+      const width = item.ink.getBoundingClientRect().width;
+      const available = item.base.getBoundingClientRect().width;
+      if (width > available && available > 0) {
+        shrinks.push([item.rt, `${item.size * available / width}px`]);
+      }
+    }
+    // Pass 2 (Write): apply constrained font sizes in one batch.
+    for (const [rt, fontSize] of shrinks) rt.style.fontSize = fontSize;
   };
   const observer = new ResizeObserver(fit);
   observer.observe(node);
@@ -2176,36 +2439,9 @@ const heldForMenu = new WeakSet();
 /// inside opens instead of this one.
 export function contextMenu(node, ctx, label, items) {
   if (!items?.length) return;
-  const list = el("div", { class: "bern-menu", role: "menu", popover: "auto" });
-  bindAttr(list, "aria-label", label);
-  const buttons = [];
   for (const item of items) {
-    if (!item) {
-      list.append(el("div", { class: "bern-menu-separator", role: "separator" }));
-      continue;
-    }
-    const itemText = el("span", { class: "bern-menu-text" });
-    bindText(itemText, item.label);
-    const check = item.checked ? icon("checkmark", 16) : null;
-    if (check) check.classList.add("bern-menu-check");
-    const button = el("button", {
-      class: `bern-menu-item${item.role === "destructive" ? " bern-destructive" : ""}`, type: "button",
-      role: item.checked ? "menuitemcheckbox" : "menuitem", tabindex: "-1",
-    }, item.icon ? icon(item.icon, 16) : null, itemText, check);
+    if (!item) continue;
     const isEnabled = enabledOf(item.enabled);
-    effect(() => {
-      button.disabled = !isEnabled();
-      if (item.checked) button.setAttribute("aria-checked", item.checked() ? "true" : "false");
-    });
-    mark(button, ctx, item.id);
-    button.addEventListener("click", () => {
-      list.hidePopover();
-      node.focus();
-      item.action();
-    });
-    button.addEventListener("pointermove", () => {
-      if (!button.disabled && document.activeElement !== button) button.focus();
-    });
     control(ctx, {
       target: () => target(ctx, item.id), role: "button", label: item.label, enabled: isEnabled,
       actions: {
@@ -2214,10 +2450,61 @@ export function contextMenu(node, ctx, label, items) {
         ...(item.setFile ? { setFile: item.setFile, fileKinds: item.fileKinds } : {}),
       },
     });
-    list.append(button);
-    buttons.push(button);
   }
+  const list = el("div", { class: "bern-menu", role: "menu", popover: "auto" });
+  bindAttr(list, "aria-label", label);
+  let menuOwner = null;
+  let buttons = [];
+  const mountItems = () => {
+    if (menuOwner) return;
+    menuOwner = new Scope(null);
+    buttons = [];
+    untrack(() => within(menuOwner, () => {
+      const fragment = document.createDocumentFragment();
+      for (const item of items) {
+        if (!item) {
+          fragment.append(el("div", { class: "bern-menu-separator", role: "separator" }));
+          continue;
+        }
+        const itemText = el("span", { class: "bern-menu-text" });
+        bindText(itemText, item.label);
+        const check = item.checked ? icon("checkmark", 16) : null;
+        if (check) check.classList.add("bern-menu-check");
+        const button = el("button", {
+          class: `bern-menu-item${item.role === "destructive" ? " bern-destructive" : ""}`, type: "button",
+          role: item.checked ? "menuitemcheckbox" : "menuitem", tabindex: "-1",
+        }, item.icon ? icon(item.icon, 16) : null, itemText, check);
+        const isEnabled = enabledOf(item.enabled);
+        effect(() => {
+          button.disabled = !isEnabled();
+          if (item.checked) button.setAttribute("aria-checked", item.checked() ? "true" : "false");
+        });
+        mark(button, ctx, item.id);
+        button.addEventListener("click", () => {
+          list.hidePopover();
+          node.focus();
+          item.action();
+        });
+        button.addEventListener("pointermove", () => {
+          if (!button.disabled && document.activeElement !== button) button.focus();
+        });
+        fragment.append(button);
+        buttons.push(button);
+      }
+      list.append(fragment);
+    }));
+  };
+  const unmountItems = () => {
+    menuOwner?.dispose();
+    menuOwner = null;
+    buttons = [];
+    list.replaceChildren();
+  };
+  list.addEventListener("beforetoggle", (event) => {
+    if (event.newState !== "open") unmountItems();
+  });
   const openAt = (x, y) => {
+    mountItems();
     list.style.left = `${x}px`;
     list.style.top = `${y}px`;
     list.showPopover();
@@ -2282,7 +2569,12 @@ export function contextMenu(node, ctx, label, items) {
     }
   });
   document.body.append(list);
-  onCleanup(() => list.remove());
+  onCleanup(() => {
+    cancel();
+    if (list.isConnected && list.matches(":popover-open")) list.hidePopover();
+    unmountItems();
+    list.remove();
+  });
 }
 
 export function IconButton(p, ctx, { id, icon: name, label, enabled, style, setFile, fileKinds, fontSize, prominence, color, diameter, defaultFocus, iconProgress, badgeIcon, badgeVisible }, action) {
@@ -3472,36 +3764,92 @@ export function fixedSize(node, dimension) {
   return content.length > 0 && content.every((child) => fixedSize(child, dimension));
 }
 
+function applyLayoutClasses(element) {
+  let changed = false;
+  for (const dimension of ["width", "height"]) {
+    const className = `bern-layout-${dimension}`;
+    const flexible = layoutIntent(element, dimension);
+    if (element.classList.contains(className) !== flexible) {
+      element.classList.toggle(className, flexible);
+      changed = true;
+    }
+    if (element.bernLayoutAxis === "layers") {
+      const fixedClass = `bern-fixed-${dimension}`;
+      const fixed = fixedSize(element, dimension);
+      if (element.classList.contains(fixedClass) !== fixed) {
+        element.classList.toggle(fixedClass, fixed);
+        changed = true;
+      }
+    }
+  }
+  const keeps = keepsWidth(element);
+  if (element.classList.contains("bern-keeps-width") !== keeps) {
+    element.classList.toggle("bern-keeps-width", keeps);
+    changed = true;
+  }
+  const firm = firmWidth(element);
+  if (element.classList.contains("bern-firm-width") !== firm) {
+    element.classList.toggle("bern-firm-width", firm);
+    changed = true;
+  }
+  return changed;
+}
+
+function propagateLayoutUp(node) {
+  let cur = node.parentElement;
+  while (cur) {
+    const changed = applyLayoutClasses(cur);
+    if (!changed && cur.bernLayoutTracked) break;
+    cur = cur.parentElement;
+  }
+}
+
 /// Annotate layout intent instead of using unrestricted CSS :has(), which
 /// cannot distinguish a flexible drawing from one behind a fixed frame.
+/// Observes direct children (and untracked wrapper children) without `subtree: true`
+/// to avoid exponential ancestor observer storms on deep DOM updates.
 function trackLayout(node, axis) {
   node.bernLayoutAxis = axis;
-  const update = () => {
-    const visit = (element) => {
-      for (const child of element.children) visit(child);
-      for (const dimension of ["width", "height"]) {
-        const className = `bern-layout-${dimension}`;
-        const flexible = layoutIntent(element, dimension);
-        if (element.classList.contains(className) !== flexible) element.classList.toggle(className, flexible);
-        if (element.bernLayoutAxis === "layers") {
-          const fixedClass = `bern-fixed-${dimension}`;
-          const fixed = fixedSize(element, dimension);
-          if (element.classList.contains(fixedClass) !== fixed) element.classList.toggle(fixedClass, fixed);
+  node.bernLayoutTracked = true;
+  const observedWrappers = new WeakSet();
+  let observer = null;
+  const watchWrapper = (child) => {
+    if (!observer || child.bernLayoutTracked || observedWrappers.has(child)) return;
+    observedWrappers.add(child);
+    observer.observe(child, { childList: true });
+  };
+  const visit = (element, isRoot) => {
+    for (const child of element.children) {
+      if (!child.bernLayoutTracked) {
+        visit(child, false);
+        if (isRoot) watchWrapper(child);
+      }
+    }
+    const changed = applyLayoutClasses(element);
+    if (isRoot && changed) propagateLayoutUp(element);
+  };
+  observer = new MutationObserver((records) => {
+    let mutated = false;
+    for (const record of records) {
+      for (const child of record.addedNodes) {
+        if (child.nodeType === 1) { mutated = true; break; }
+      }
+      if (!mutated) {
+        for (const child of record.removedNodes) {
+          if (child.nodeType === 1) { mutated = true; break; }
         }
       }
-      const keeps = keepsWidth(element);
-      if (element.classList.contains("bern-keeps-width") !== keeps) element.classList.toggle("bern-keeps-width", keeps);
-      const firm = firmWidth(element);
-      if (element.classList.contains("bern-firm-width") !== firm) element.classList.toggle("bern-firm-width", firm);
-    };
-    visit(node);
-  };
-  update();
-  const observer = new MutationObserver((records) => {
-    if (records.some((record) => [...record.addedNodes, ...record.removedNodes].some((child) => child.nodeType === 1))) update();
+      if (mutated) break;
+    }
+    if (mutated) visit(node, true);
   });
-  observer.observe(node, { childList: true, subtree: true });
-  onCleanup(() => observer.disconnect());
+  observer.observe(node, { childList: true });
+  node._bernUpdateLayout = () => visit(node, true);
+  visit(node, true);
+  onCleanup(() => {
+    delete node._bernUpdateLayout;
+    observer.disconnect();
+  });
 }
 
 const focusRegions = new Set();
@@ -3584,7 +3932,9 @@ export function Flow(p, ctx, { gap, align }, children) {
 /// Timers belong to their rendered scope. Disabling or removing one cancels
 /// its pending tick, including when navigation replaces the enclosing page.
 export function Timer(p, ctx, { interval, enabled }, action) {
+  const pageActive = scope?.pageActive ?? ctx?.pageActive ?? null;
   effect(() => {
+    if (pageActive && !pageActive.get()) return;
     if (enabled !== undefined && !readValue(enabled)) return;
     const delay = Math.max(50, (Number(readValue(interval)) || 1) * 1000);
     let pending;
@@ -3733,7 +4083,7 @@ export function Layers(p, ctx, { align, style, enabled, underBars }, children) {
 /// a label it is decorative.
 export function Image(p, ctx, { source, label, width, height, fit }) {
   const src = `resources/${source.split("/").map(encodeURIComponent).join("/")}`;
-  const node = el("img", { class: "bern-image", src, alt: "", draggable: "false", decoding: "async" });
+  const node = el("img", { class: "bern-image", src, alt: "", draggable: "false", decoding: "async", loading: "lazy" });
   node.style.objectFit = fit ?? "contain";
   if (width !== undefined) node.style.width = `${width}px`;
   if (height !== undefined) node.style.height = `${height}px`;
@@ -3776,7 +4126,8 @@ export function Progress(p, ctx, { value, total, label, ring, width, strokeWidth
     indicator = el("div", { class: "bern-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(max) }, fill);
     effect(() => {
       const current = Math.min(Math.max(Number(value()) || 0, 0), max);
-      fill.style.width = `${(current / max) * 100}%`;
+      const ratio = max > 0 ? current / max : 0;
+      fill.style.setProperty("--bern-progress-ratio", String(ratio));
       indicator.setAttribute("aria-valuenow", String(current));
     });
   } else {
@@ -4032,10 +4383,235 @@ export function Section(p, ctx, { title, footer, plain, paddingX, paddingY }, ch
   p.append(node);
 }
 
+const KEEP_ALIVE_MAX_PAGES = 6;
+const KEEP_ALIVE_TRIM_MS = 15000;
+
+function walkElements(root, visit) {
+  const stack = [...(root?.children ?? [])];
+  while (stack.length) {
+    const el = stack.pop();
+    if (!el || el.nodeType !== 1) continue;
+    visit(el);
+    if (el.children?.length) {
+      for (let i = el.children.length - 1; i >= 0; i--) stack.push(el.children[i]);
+    }
+  }
+}
+
+function queryOrWalk(root, selector, visit) {
+  if (typeof window !== "undefined" && typeof HTMLElement !== "undefined" && root instanceof HTMLElement) {
+    const list = root.querySelectorAll(selector);
+    for (let i = 0; i < list.length; i++) visit(list[i]);
+    return;
+  }
+  walkElements(root, visit);
+}
+
+function suspendKeepAliveSlot(slot) {
+  if (typeof document !== "undefined" && document.activeElement && slot.contains?.(document.activeElement)) {
+    document.activeElement.blur?.();
+  }
+  slot.hidden = true;
+  slot.inert = true;
+  slot.setAttribute("aria-hidden", "true");
+  queryOrWalk(slot, "video, [data-bern-suspend]", (node) => {
+    const tag = node.tagName?.toUpperCase?.();
+    if (tag === "VIDEO" && typeof node.pause === "function" && !node.paused) {
+      node._bernPausedByKeepAlive = true;
+      node.pause();
+    } else if (typeof node._bernSetSuspended === "function") {
+      node._bernSetSuspended(true);
+    }
+  });
+}
+
+function trimKeepAliveSlot(entry) {
+  if (entry.trimmed || entry.active.peek()) return;
+  entry.trimmed = true;
+  queryOrWalk(entry.slot, "[data-bern-trim], img", (node) => {
+    if (typeof node._bernTrimHidden === "function") {
+      node._bernTrimHidden();
+    }
+    const tag = node.tagName?.toUpperCase?.();
+    if (tag === "IMG") {
+      const src = node.getAttribute?.("src");
+      if (src && !/^(?:data|blob):/i.test(src)) {
+        node.dataset.bernDeferredSrc = src;
+        node.removeAttribute("src");
+      }
+    }
+  });
+}
+
+function resumeKeepAliveSlot(entry) {
+  if (entry.trimTimer !== null) {
+    clearTimeout(entry.trimTimer);
+    entry.trimTimer = null;
+  }
+  entry.slot.hidden = false;
+  entry.slot.inert = false;
+  entry.slot.removeAttribute("aria-hidden");
+  const wasTrimmed = entry.trimmed;
+  entry.trimmed = false;
+  const selector = wasTrimmed
+    ? "video, [data-bern-suspend], [data-bern-trim], img[data-bern-deferred-src]"
+    : "video, [data-bern-suspend]";
+  queryOrWalk(entry.slot, selector, (node) => {
+    if (typeof node.closest === "function") {
+      const hiddenAncestor = node.closest(".bern-keepalive-slot[hidden]");
+      if (hiddenAncestor && hiddenAncestor !== entry.slot) return;
+    }
+    if (wasTrimmed) {
+      const tag = node.tagName?.toUpperCase?.();
+      if (tag === "IMG" && node.dataset?.bernDeferredSrc) {
+        if (!node.getAttribute("src")) {
+          node.setAttribute("src", node.dataset.bernDeferredSrc);
+        }
+        delete node.dataset.bernDeferredSrc;
+      }
+      if (typeof node._bernRestoreHidden === "function") {
+        node._bernRestoreHidden();
+      }
+    }
+    if (node._bernPausedByKeepAlive) {
+      delete node._bernPausedByKeepAlive;
+      node.play?.().catch?.(() => {});
+    } else if (typeof node._bernSetSuspended === "function") {
+      node._bernSetSuspended(false);
+    }
+  });
+}
+
+/// Bounded LRU page cache for `Tabs` and top-level `SplitView` detail switches.
+/// Hidden pages are isolated with `hidden` + `inert`, pause timers/shortcuts/
+/// videos/SVGs, and release large virtualized list items and offscreen decoded
+/// images after a delay (or when the document becomes hidden).
+function createKeepAliveHost(insertSlot, maxPages = KEEP_ALIVE_MAX_PAGES) {
+  const limit = Math.max(1, maxPages);
+  const cache = new Map();
+  let activeKey = Symbol("none");
+
+  const disposeEntry = (entry) => {
+    if (entry.trimTimer !== null) {
+      clearTimeout(entry.trimTimer);
+      entry.trimTimer = null;
+    }
+    entry.active.set(false);
+    entry.owner.dispose();
+    entry.slot.remove();
+  };
+
+  const hideKey = (key) => {
+    const entry = cache.get(key);
+    if (!entry) return;
+    entry.active.set(false);
+    suspendKeepAliveSlot(entry.slot);
+    if (entry.trimTimer !== null) clearTimeout(entry.trimTimer);
+    entry.trimTimer = setTimeout(() => {
+      entry.trimTimer = null;
+      trimKeepAliveSlot(entry);
+    }, KEEP_ALIVE_TRIM_MS);
+  };
+
+  const evictOverflow = () => {
+    for (const [key, entry] of cache) {
+      if (cache.size <= limit) break;
+      if (key === activeKey) continue;
+      cache.delete(key);
+      disposeEntry(entry);
+    }
+  };
+
+  const untrim = registerMemoryTrim(() => {
+    for (const [key, entry] of cache) {
+      if (key !== activeKey) trimKeepAliveSlot(entry);
+    }
+  });
+
+  return {
+    show(key, build) {
+      if (key === activeKey && cache.has(key)) return;
+      if (cache.has(activeKey)) hideKey(activeKey);
+      if (!build) {
+        activeKey = Symbol("none");
+        return;
+      }
+      let entry = cache.get(key);
+      if (entry) {
+        // Move hit to MRU position.
+        cache.delete(key);
+        cache.set(key, entry);
+        activeKey = key;
+        resumeKeepAliveSlot(entry);
+        entry.active.set(true);
+        return;
+      }
+      const slot = el("div", { class: "bern-keepalive-slot" });
+      const active = cell(true);
+      const owner = new Scope(null);
+      owner.pageActive = active;
+      entry = { slot, owner, active, trimmed: false, trimTimer: null };
+      cache.set(key, entry);
+      activeKey = key;
+      insertSlot(slot);
+      within(owner, () => build(slot, active));
+      evictOverflow();
+    },
+    evict(key) {
+      const entry = cache.get(key);
+      if (!entry) return;
+      cache.delete(key);
+      if (activeKey === key) activeKey = Symbol("none");
+      disposeEntry(entry);
+    },
+    trimHidden() {
+      for (const [key, entry] of cache) {
+        if (key !== activeKey) trimKeepAliveSlot(entry);
+      }
+    },
+    dispose() {
+      untrim();
+      for (const entry of cache.values()) disposeEntry(entry);
+      cache.clear();
+      activeKey = Symbol("none");
+    },
+    size() {
+      return cache.size;
+    },
+  };
+}
+
 /// Conditional content: `branch()` picks an arm; only a change of arm
-/// rebuilds, and the arm's own bindings update in place.
-export function When(p, ctx, branch, arms, immediate = false) {
+/// rebuilds, and the arm's own bindings update in place. When `options.keepAlive`
+/// is set (top-level page switches without `appear`/`disappear` transitions),
+/// recently visited branches stay cached in a bounded LRU host.
+export function When(p, ctx, branch, arms, options = false) {
+  const immediate = typeof options === "boolean" ? options : Boolean(options?.immediate);
+  const keepAlive = typeof options === "object" && Boolean(options?.keepAlive);
   const region = new Region(p);
+  if (keepAlive) {
+    const maxPages = typeof options?.maxPages === "number" ? options.maxPages : KEEP_ALIVE_MAX_PAGES;
+    const host = createKeepAliveHost((slot) => region.end.before(slot), maxPages);
+    const clock = hooks.clock?.() ?? null;
+    let current = Symbol("none");
+    let first = true;
+    effect(() => {
+      const next = branch();
+      if (next === current) return;
+      current = next;
+      const animated = !first;
+      first = false;
+      const arm = arms[next];
+      untrack(() => {
+        host.show(next, arm ? (slot, pageActive) => {
+          const pageCtx = { ...ctx, pageActive };
+          structural(animated, () => withClock(clock, () => arm(slot, pageCtx)));
+        } : null);
+      });
+    });
+    onCleanup(() => host.dispose());
+    return;
+  }
   let current = Symbol("none");
   let owner = null;
   let first = true;
@@ -4287,6 +4863,11 @@ export function Each(p, ctx, { items, key, stagger }, row) {
 /// a scroll view every row is built. A built row keeps its DOM, controls
 /// and state while its key stays and it is near the view; `setup` binds the
 /// grid's lengths, `outer` its padding.
+const LAZY_SYNC_LIMIT = 8;
+const LAZY_SLICE_BUDGET_MS = 1.6;
+const LAZY_PREFETCH_BEFORE = 0.2;
+const LAZY_PREFETCH_AFTER = 1.2;
+
 export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, row) {
   const node = el("div", { class: "bern-lazy-grid bern-fill-width" });
   const above = el("div", { class: "bern-lazy-space" });
@@ -4313,6 +4894,7 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
   let width = -1;
   let columns = 1;
   let gap = 0;
+  let hiddenTrimmed = false;
   /// Where each row starts, and the whole height.
   let starts = [0];
   let total = 0;
@@ -4360,19 +4942,19 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
     }
     return low;
   };
-  /// The rows to build: those near the view, or all outside a scroll view.
+  /// The rows to build: those near the view ([-0.2, +1.2] viewport), or all outside a scroll view.
   const wanted = () => {
     const rows = starts.length - 1;
-    const first = [0, Math.min(rows, Math.ceil(24 / columns))];
-    // Not on the page yet: a first screenful, until it is.
+    const first = [0, Math.min(rows, Math.max(1, Math.ceil(LAZY_SYNC_LIMIT / columns)))];
+    // Not on the page yet: a bounded initial slice until connected.
     if (!node.isConnected) return first;
     const view = scroller();
     if (!view) return [0, rows];
     if (!guess) return first;
     const port = view.getBoundingClientRect();
     const top = port.top - above.getBoundingClientRect().top;
-    const from = rowAt(Math.max(0, top - port.height));
-    const to = Math.min(rows, rowAt(Math.max(0, top + port.height * 2)) + 1);
+    const from = rowAt(Math.max(0, top - port.height * LAZY_PREFETCH_BEFORE));
+    const to = Math.min(rows, rowAt(Math.max(0, top + port.height * LAZY_PREFETCH_AFTER)) + 1);
     return [Math.min(from, rows), Math.max(to, Math.min(from, rows))];
   };
   const resize = new ResizeObserver((entries) => {
@@ -4380,10 +4962,10 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
     for (const entry of entries) {
       const id = entry.target.bernLazyKey;
       if (id === undefined || !built.has(id)) continue;
-      const height = entry.target.getBoundingClientRect().height;
-      if (heights.get(id) !== height) {
+      const height = entry.contentRect?.height || entry.target.getBoundingClientRect().height;
+      if (height && heights.get(id) !== height) {
         heights.set(id, height);
-        if (!guess && height) guess = height;
+        if (!guess) guess = height;
         changed = true;
       }
     }
@@ -4398,7 +4980,9 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
       if (!guess) guess = height;
     }
   };
-  const show = () => {
+  const show = (syncAll = false) => {
+    if (hiddenTrimmed) return;
+    // Read phase: batch all layout reads strictly before DOM mutations.
     measureColumns();
     measureBuilt();
     layout();
@@ -4406,6 +4990,10 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
     const first = from * columns;
     const last = Math.min(keys.length, to * columns);
     const next = new Map();
+    let created = 0;
+    let deferred = false;
+    const sliceStart = performance.now();
+    // Write phase: build visible slice within sync cap and time budget.
     untrack(() => {
       for (let i = first; i < last; i++) {
         const id = keys[i];
@@ -4413,6 +5001,10 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
         if (entry) {
           built.delete(id);
         } else {
+          if (!syncAll && created > 0 && (created >= LAZY_SYNC_LIMIT || (performance.now() - sliceStart) >= LAZY_SLICE_BUDGET_MS)) {
+            deferred = true;
+            continue;
+          }
           const value = cell(list[i]);
           const owner = new Scope(null);
           const fragment = document.createDocumentFragment();
@@ -4431,6 +5023,7 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
           fragment.append(end);
           body.append(fragment);
           entry = { value, owner, start, end, element };
+          created++;
         }
         next.set(id, entry);
       }
@@ -4456,16 +5049,39 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
     built = next;
     above.style.height = `${starts[from] ?? 0}px`;
     below.style.height = `${Math.max(0, total - (starts[to] ?? total) + (to < starts.length - 1 ? gap : 0))}px`;
+    if (deferred) schedule();
   };
   let pending = 0;
   const schedule = () => {
-    if (pending) return;
+    if (pending || hiddenTrimmed) return;
     // Once a frame; a hidden page draws no frames, so a timer stands in.
     const run = () => {
       pending = 0;
-      show();
+      show(false);
     };
     pending = document.hidden ? setTimeout(run, 16) : requestAnimationFrame(run);
+  };
+  node.setAttribute?.("data-bern-trim", "1");
+  node._bernTrimHidden = () => {
+    hiddenTrimmed = true;
+    if (pending) {
+      cancelAnimationFrame(pending);
+      clearTimeout(pending);
+      pending = 0;
+    }
+    for (const stale of built.values()) {
+      if (stale.element) resize.unobserve(stale.element);
+      stale.owner.dispose();
+      for (const one of nodesBetween(stale.start, stale.end)) one.remove();
+    }
+    built = new Map();
+    above.style.height = `${total}px`;
+    below.style.height = "0px";
+  };
+  node._bernRestoreHidden = () => {
+    if (!hiddenTrimmed) return;
+    hiddenTrimmed = false;
+    schedule();
   };
   effect(() => {
     list = items();
@@ -4475,7 +5091,7 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
       keys = list.map((item) => String(key(item)));
       // Rows still near the view follow their items' new values.
       for (let i = 0; i < list.length; i++) built.get(keys[i])?.value.set(list[i]);
-      show();
+      show(false);
     });
   });
   // The view it scrolls in, once it is on the page.
@@ -4500,9 +5116,10 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
     const i = keys.indexOf(String(wantedKey));
     const view = scroller();
     if (i < 0 || !view) return null;
+    hiddenTrimmed = false;
     const rowTop = starts[Math.floor(i / columns)] ?? 0;
     view.scrollTop += above.getBoundingClientRect().top + rowTop - view.getBoundingClientRect().top;
-    show();
+    show(true);
     return built.get(keys[i])?.element ?? null;
   };
   onCleanup(() => {
@@ -4518,12 +5135,10 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
 }
 
 /// A `Row` whose items are one `ForEach`: in a horizontal scroll view only
-/// the items near what is in sight are built, one view's width before and
-/// after it; the items before and after stand as space of their width, the
-/// width of an item not yet built guessed from the first one built. Outside
-/// a horizontal scroll view every item is built. A built item keeps its DOM,
-/// controls and state while its key stays and it is near the view; `setup`
-/// binds the row's gap, `outer` its padding and lengths.
+/// the items near what is in sight are built ([-0.2, +1.2] viewport);
+/// the items before and after stand as space of their width, the width of an
+/// item not yet built guessed from the first one built. Outside a horizontal
+/// scroll view every item is built in bounded time slices.
 export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
   const node = el("div", { class: "bern-lazy-row" });
   const leading = el("div", { class: "bern-lazy-space" });
@@ -4542,6 +5157,7 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
   const widths = new Map();
   let guess = 0;
   let gap = 0;
+  let hiddenTrimmed = false;
   /// Where each item starts, and the whole width.
   let starts = [0];
   let total = 0;
@@ -4574,11 +5190,11 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
     }
     return low;
   };
-  /// The items to build: those near the view, or all outside a horizontal scroll view.
+  /// The items to build: those near the view ([-0.2, +1.2] viewport), or all outside a horizontal scroll view.
   const wanted = () => {
     const count = keys.length;
-    const initial = [0, Math.min(count, 8)];
-    // Not on the page yet: a first screenful, until it is.
+    const initial = [0, Math.min(count, LAZY_SYNC_LIMIT)];
+    // Not on the page yet: a bounded initial slice until connected.
     if (!node.isConnected) return initial;
     const view = scroller();
     if (!view) return [0, count];
@@ -4586,8 +5202,8 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
     const viewWidth = view.clientWidth || view.getBoundingClientRect().width;
     if (!viewWidth) return initial;
     const offset = Math.max(0, (view.scrollLeft || 0) - (leading.offsetLeft || 0));
-    const from = itemAt(Math.max(0, offset - viewWidth));
-    const to = Math.min(count, itemAt(Math.max(0, offset + viewWidth * 2)) + 1);
+    const from = itemAt(Math.max(0, offset - viewWidth * LAZY_PREFETCH_BEFORE));
+    const to = Math.min(count, itemAt(Math.max(0, offset + viewWidth * LAZY_PREFETCH_AFTER)) + 1);
     return [Math.min(from, count), Math.max(to, Math.min(from, count))];
   };
   const resize = new ResizeObserver((entries) => {
@@ -4595,10 +5211,10 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
     for (const entry of entries) {
       const id = entry.target.bernLazyKey;
       if (id === undefined || !built.has(id)) continue;
-      const width = entry.target.getBoundingClientRect().width;
-      if (widths.get(id) !== width) {
+      const width = entry.contentRect?.width || entry.target.getBoundingClientRect().width;
+      if (width && widths.get(id) !== width) {
         widths.set(id, width);
-        if (!guess && width) guess = width;
+        if (!guess) guess = width;
         changed = true;
       }
     }
@@ -4613,13 +5229,19 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
       if (!guess) guess = width;
     }
   };
-  const show = () => {
+  const show = (syncAll = false) => {
+    if (hiddenTrimmed) return;
+    // Read phase: batch all layout reads strictly before DOM mutations.
     const prevGuess = guess;
     measureGap();
     measureBuilt();
     layout();
     const [from, to] = wanted();
     const next = new Map();
+    let created = 0;
+    let deferred = false;
+    const sliceStart = performance.now();
+    // Write phase: build visible slice within sync cap and time budget.
     untrack(() => {
       for (let i = from; i < to; i++) {
         const id = keys[i];
@@ -4627,6 +5249,10 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
         if (entry) {
           built.delete(id);
         } else {
+          if (!syncAll && created > 0 && (created >= LAZY_SYNC_LIMIT || (performance.now() - sliceStart) >= LAZY_SLICE_BUDGET_MS)) {
+            deferred = true;
+            continue;
+          }
           const value = cell(list[i]);
           const owner = new Scope(null);
           const fragment = document.createDocumentFragment();
@@ -4645,6 +5271,7 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
           fragment.append(end);
           body.append(fragment);
           entry = { value, owner, start, end, element };
+          created++;
         }
         next.set(id, entry);
       }
@@ -4668,31 +5295,48 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
       }
     });
     built = next;
-    if (!prevGuess) {
-      measureBuilt();
-      if (guess) {
-        layout();
-        schedule();
-      }
-    }
     leading.style.width = `${Math.min(total, starts[from] ?? 0)}px`;
     trailing.style.width = `${Math.max(0, total - (starts[to] ?? total) + (to < starts.length - 1 ? gap : 0))}px`;
+    // Defer initial width measurement to next frame instead of forcing synchronous reflow after DOM append.
+    if (deferred || (!prevGuess && built.size > 0)) schedule();
   };
   let pending = 0;
   const schedule = () => {
-    if (pending) return;
+    if (pending || hiddenTrimmed) return;
     const run = () => {
       pending = 0;
-      show();
+      show(false);
     };
     pending = document.hidden ? setTimeout(run, 16) : requestAnimationFrame(run);
+  };
+  node.setAttribute?.("data-bern-trim", "1");
+  node._bernTrimHidden = () => {
+    hiddenTrimmed = true;
+    if (pending) {
+      cancelAnimationFrame(pending);
+      clearTimeout(pending);
+      pending = 0;
+    }
+    for (const stale of built.values()) {
+      if (stale.element) resize.unobserve(stale.element);
+      stale.owner.dispose();
+      for (const one of nodesBetween(stale.start, stale.end)) one.remove();
+    }
+    built = new Map();
+    leading.style.width = `${total}px`;
+    trailing.style.width = "0px";
+  };
+  node._bernRestoreHidden = () => {
+    if (!hiddenTrimmed) return;
+    hiddenTrimmed = false;
+    schedule();
   };
   effect(() => {
     list = items();
     untrack(() => {
       keys = list.map((one) => String(key(one)));
       for (let i = 0; i < list.length; i++) built.get(keys[i])?.value.set(list[i]);
-      show();
+      show(false);
     });
   });
   let watched = null;
@@ -4717,9 +5361,10 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
     const i = keys.indexOf(String(wantedKey));
     const view = scroller();
     if (i < 0 || !view) return null;
+    hiddenTrimmed = false;
     const itemLeft = starts[i] ?? 0;
     view.scrollLeft = itemLeft + (leading.offsetLeft || 0);
-    show();
+    show(true);
     return built.get(keys[i])?.element ?? null;
   };
   onCleanup(() => {
@@ -5017,22 +5662,21 @@ export function Tabs(p, ctx, { id, selection, fallback, accessory }, children) {
     observer.observe(node);
     onCleanup(() => observer.disconnect());
   }
-  const region = new Region(panels);
+  const keepAlive = createKeepAliveHost((slot) => panels.append(slot), KEEP_ALIVE_MAX_PAGES);
+  registry.evict = (tabEntry) => keepAlive.evict(tabEntry);
   let shown = null;
-  let owner = null;
   effect(() => {
     const value = selection.get();
     const tab = registry.items.get().find((candidate) => eq(candidate.value, value));
     if (tab === shown) return;
     shown = tab;
     untrack(() => {
-      owner?.dispose();
-      region.clear();
-      owner = new Scope(null);
-      if (tab) within(owner, () => region.fill((fragment) => tab.build(fragment, tab.ctx)));
+      keepAlive.show(tab, tab ? (slot, pageActive) => {
+        tab.build(slot, { ...tab.ctx, pageActive });
+      } : null);
     });
   });
-  onCleanup(() => owner?.dispose());
+  onCleanup(() => keepAlive.dispose());
   if (id) {
     mark(bar, ctx, id);
     const selected = (value) => registry.items.get().find((tab) => eq(tab.value, value));
@@ -5074,7 +5718,10 @@ export function Tab(p, ctx, { value, name, label, icon: glyph, iconOnly, build }
   });
   const entry = { value, name, label, build, ctx, button };
   registry.items.set([...registry.items.peek(), entry]);
-  onCleanup(() => registry.items.set(registry.items.peek().filter((item) => item !== entry)));
+  onCleanup(() => {
+    registry.evict?.(entry);
+    registry.items.set(registry.items.peek().filter((item) => item !== entry));
+  });
   p.append(button);
 }
 
@@ -5197,35 +5844,11 @@ export function Menu(p, ctx, { id, label, icon: name, style, shape, height, bold
   const list = el("div", { class: "bern-menu", role: "menu", id: menuId, popover: "auto" });
   dismissPopoverOnOutsidePress(list, trigger);
   bindAttr(list, "aria-label", label);
-  const buttons = [];
+  // Keep lightweight control registrations active so CLI and shortcuts can
+  // activate menu items without building menu DOM until the popover opens.
   for (const item of items) {
-    if (!item) {
-      list.append(el("div", { class: "bern-menu-separator", role: "separator" }));
-      continue;
-    }
-    const itemText = el("span", { class: "bern-menu-text" });
-    bindText(itemText, item.label);
-    const check = item.checked ? icon("checkmark", 16) : null;
-    if (check) check.classList.add("bern-menu-check");
-    const button = el("button", {
-      class: `bern-menu-item${item.role === "destructive" ? " bern-destructive" : ""}`, type: "button",
-      role: item.checked ? "menuitemcheckbox" : "menuitem", tabindex: "-1",
-    }, item.icon ? icon(item.icon, 16) : null, itemText, check);
+    if (!item) continue;
     const isEnabled = enabledOf(item.enabled);
-    effect(() => {
-      button.disabled = !isEnabled();
-      if (hideDisabled) button.style.display = button.disabled ? "none" : "";
-      if (item.checked) button.setAttribute("aria-checked", item.checked() ? "true" : "false");
-    });
-    mark(button, ctx, item.id);
-    button.addEventListener("click", () => {
-      list.hidePopover();
-      trigger.focus();
-      item.action();
-    });
-    button.addEventListener("pointermove", () => {
-      if (!button.disabled && document.activeElement !== button) button.focus();
-    });
     control(ctx, {
       target: () => target(ctx, item.id), role: "button", label: item.label, enabled: isEnabled,
       actions: {
@@ -5234,9 +5857,55 @@ export function Menu(p, ctx, { id, label, icon: name, style, shape, height, bold
         ...(item.setFile ? { setFile: item.setFile, fileKinds: item.fileKinds } : {}),
       },
     });
-    list.append(button);
-    buttons.push(button);
   }
+  let menuOwner = null;
+  let buttons = [];
+  const mountItems = () => {
+    if (menuOwner) return;
+    menuOwner = new Scope(null);
+    buttons = [];
+    untrack(() => within(menuOwner, () => {
+      const fragment = document.createDocumentFragment();
+      for (const item of items) {
+        if (!item) {
+          fragment.append(el("div", { class: "bern-menu-separator", role: "separator" }));
+          continue;
+        }
+        const itemText = el("span", { class: "bern-menu-text" });
+        bindText(itemText, item.label);
+        const check = item.checked ? icon("checkmark", 16) : null;
+        if (check) check.classList.add("bern-menu-check");
+        const button = el("button", {
+          class: `bern-menu-item${item.role === "destructive" ? " bern-destructive" : ""}`, type: "button",
+          role: item.checked ? "menuitemcheckbox" : "menuitem", tabindex: "-1",
+        }, item.icon ? icon(item.icon, 16) : null, itemText, check);
+        const isEnabled = enabledOf(item.enabled);
+        effect(() => {
+          button.disabled = !isEnabled();
+          if (hideDisabled) button.style.display = button.disabled ? "none" : "";
+          if (item.checked) button.setAttribute("aria-checked", item.checked() ? "true" : "false");
+        });
+        mark(button, ctx, item.id);
+        button.addEventListener("click", () => {
+          list.hidePopover();
+          trigger.focus();
+          item.action();
+        });
+        button.addEventListener("pointermove", () => {
+          if (!button.disabled && document.activeElement !== button) button.focus();
+        });
+        fragment.append(button);
+        buttons.push(button);
+      }
+      list.append(fragment);
+    }));
+  };
+  const unmountItems = () => {
+    menuOwner?.dispose();
+    menuOwner = null;
+    buttons = [];
+    list.replaceChildren();
+  };
   const enabled = () => buttons.filter((button) => !button.disabled);
   const focusAt = (index) => {
     const available = enabled();
@@ -5247,7 +5916,12 @@ export function Menu(p, ctx, { id, label, icon: name, style, shape, height, bold
   list.addEventListener("beforetoggle", (event) => {
     const open = event.newState === "open";
     trigger.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) placePopover(list, trigger, placement);
+    if (open) {
+      mountItems();
+      placePopover(list, trigger, placement);
+    } else {
+      unmountItems();
+    }
   });
   list.addEventListener("toggle", (event) => {
     if (event.newState === "open") focusAt(focusLast ? -1 : 0);
@@ -5288,6 +5962,7 @@ export function Menu(p, ctx, { id, label, icon: name, style, shape, height, bold
   });
   onCleanup(() => {
     if (list.matches(":popover-open")) list.hidePopover();
+    unmountItems();
   });
   mark(trigger, ctx, id);
   control(ctx, {
@@ -5340,6 +6015,35 @@ export function Table(p, ctx, { id, label, selection, items, key }, columns, men
   const choose = (keys) => chosen.set(keys);
   let rows = new Map();
   let order = [];
+  const rowEntries = new WeakMap();
+  const rowFromEvent = (event) => {
+    let cur = event.target;
+    if (cur?.closest) {
+      const tr = cur.closest("tr");
+      return tr && tr.parentNode === body ? rowEntries.get(tr) ?? null : null;
+    }
+    while (cur && cur !== body) {
+      if (cur.parentNode === body && rowEntries.has(cur)) return rowEntries.get(cur);
+      cur = cur.parentNode;
+    }
+    return null;
+  };
+  body.addEventListener("mousedown", (event) => {
+    if (event.button !== 0) return;
+    const entry = rowFromEvent(event);
+    if (entry) pick(entry, event);
+  });
+  body.addEventListener("dblclick", (event) => {
+    if (rowFromEvent(event)) action?.();
+  });
+  body.addEventListener("contextmenu", (event) => {
+    const entry = rowFromEvent(event);
+    if (!entry) return;
+    event.preventDefault();
+    if (!isChosen(entry.key())) choose([entry.key()]);
+    anchor = entry.key();
+    openMenu(event.clientX, event.clientY);
+  });
   effect(() => {
     const list = items();
     untrack(() => {
@@ -5367,17 +6071,7 @@ export function Table(p, ctx, { id, label, selection, items, key }, columns, men
             effect(() => tr.setAttribute("aria-selected", isChosen(key(value.get())) ? "true" : "false"));
           });
           entry = { value, owner, tr, key: () => key(value.peek()) };
-          tr.addEventListener("mousedown", (event) => {
-            if (event.button !== 0) return;
-            pick(entry, event);
-          });
-          tr.addEventListener("dblclick", () => action?.());
-          tr.addEventListener("contextmenu", (event) => {
-            event.preventDefault();
-            if (!isChosen(entry.key())) choose([entry.key()]);
-            anchor = entry.key();
-            openMenu(event.clientX, event.clientY);
-          });
+          rowEntries.set(tr, entry);
         }
         next.set(id, entry);
         order.push(entry);
@@ -5449,37 +6143,10 @@ export function Table(p, ctx, { id, label, selection, items, key }, columns, men
     }
   });
 
-  // The row menu.
-  const list = el("div", { class: "bern-menu", role: "menu", popover: "auto" });
-  bindAttr(list, "aria-label", label);
-  const buttons = [];
+  // The row menu: build DOM lazily when opened and keep control registrations active.
   for (const item of menu) {
-    if (!item) {
-      list.append(el("div", { class: "bern-menu-separator", role: "separator" }));
-      continue;
-    }
-    const itemText = el("span", { class: "bern-menu-text" });
-    bindText(itemText, item.label);
-    const check = item.checked ? icon("checkmark", 16) : null;
-    if (check) check.classList.add("bern-menu-check");
-    const button = el("button", {
-      class: `bern-menu-item${item.role === "destructive" ? " bern-destructive" : ""}`, type: "button",
-      role: item.checked ? "menuitemcheckbox" : "menuitem", tabindex: "-1",
-    }, item.icon ? icon(item.icon, 16) : null, itemText, check);
+    if (!item) continue;
     const isEnabled = enabledOf(item.enabled);
-    effect(() => {
-      button.disabled = !isEnabled();
-      if (item.checked) button.setAttribute("aria-checked", item.checked() ? "true" : "false");
-    });
-    mark(button, ctx, item.id);
-    button.addEventListener("click", () => {
-      list.hidePopover();
-      table.focus();
-      item.action();
-    });
-    button.addEventListener("pointermove", () => {
-      if (!button.disabled && document.activeElement !== button) button.focus();
-    });
     control(ctx, {
       target: () => target(ctx, item.id), role: "button", label: item.label, enabled: isEnabled,
       actions: {
@@ -5488,10 +6155,63 @@ export function Table(p, ctx, { id, label, selection, items, key }, columns, men
         ...(item.setFile ? { setFile: item.setFile, fileKinds: item.fileKinds } : {}),
       },
     });
-    list.append(button);
-    buttons.push(button);
   }
+  const hasMenuItems = menu.some(Boolean);
+  const list = el("div", { class: "bern-menu", role: "menu", popover: "auto" });
+  bindAttr(list, "aria-label", label);
+  let menuOwner = null;
+  let buttons = [];
+  const mountMenu = () => {
+    if (menuOwner) return;
+    menuOwner = new Scope(null);
+    buttons = [];
+    untrack(() => within(menuOwner, () => {
+      const fragment = document.createDocumentFragment();
+      for (const item of menu) {
+        if (!item) {
+          fragment.append(el("div", { class: "bern-menu-separator", role: "separator" }));
+          continue;
+        }
+        const itemText = el("span", { class: "bern-menu-text" });
+        bindText(itemText, item.label);
+        const check = item.checked ? icon("checkmark", 16) : null;
+        if (check) check.classList.add("bern-menu-check");
+        const button = el("button", {
+          class: `bern-menu-item${item.role === "destructive" ? " bern-destructive" : ""}`, type: "button",
+          role: item.checked ? "menuitemcheckbox" : "menuitem", tabindex: "-1",
+        }, item.icon ? icon(item.icon, 16) : null, itemText, check);
+        const isEnabled = enabledOf(item.enabled);
+        effect(() => {
+          button.disabled = !isEnabled();
+          if (item.checked) button.setAttribute("aria-checked", item.checked() ? "true" : "false");
+        });
+        mark(button, ctx, item.id);
+        button.addEventListener("click", () => {
+          list.hidePopover();
+          table.focus();
+          item.action();
+        });
+        button.addEventListener("pointermove", () => {
+          if (!button.disabled && document.activeElement !== button) button.focus();
+        });
+        fragment.append(button);
+        buttons.push(button);
+      }
+      list.append(fragment);
+    }));
+  };
+  const unmountMenu = () => {
+    menuOwner?.dispose();
+    menuOwner = null;
+    buttons = [];
+    list.replaceChildren();
+  };
+  list.addEventListener("beforetoggle", (event) => {
+    if (event.newState !== "open") unmountMenu();
+  });
   function openMenu(x, y) {
+    if (!hasMenuItems) return;
+    mountMenu();
     if (!buttons.length) return;
     list.style.left = `${x}px`;
     list.style.top = `${y}px`;
@@ -5516,6 +6236,7 @@ export function Table(p, ctx, { id, label, selection, items, key }, columns, men
   });
   onCleanup(() => {
     if (list.matches(":popover-open")) list.hidePopover();
+    unmountMenu();
   });
 
   mark(table, ctx, id);
@@ -5932,7 +6653,7 @@ const media = {
     writer.u8(1); // keeps playing without a view
     writer.u8(0); // one view per player
     host.mediaCall("bern_media_executor_attached", writer.finish());
-    this.receive(host.buffer("bern_media_snapshot", host.app));
+    host.withBuffer("bern_media_snapshot", [host.app], (bytes) => this.receive(bytes));
   },
 
   receive(bytes) {
@@ -5958,13 +6679,28 @@ const media = {
     return player;
   },
 
-  /// Perform one hub request: request, player, source version, operation.
-  request(bytes) {
+  /// Synchronously decode one hub request from a zero-copy WASM memory view.
+  decodeRequest(bytes) {
     const reader = new Reader(bytes);
     const request = reader.u64();
-    const id = reader.text();
-    const version = reader.u64();
-    const operation = reader.u32();
+    try {
+      const id = reader.text();
+      const version = reader.u64();
+      const operation = reader.u32();
+      let arg = undefined;
+      if (operation === 0) arg = reader.text();
+      else if (operation === 4) arg = Number(reader.i64()) / 1000;
+      else if (operation === 5) arg = reader.f64();
+      else if (operation === 6) arg = reader.u8() !== 0;
+      return { request, id, version, operation, arg, decodeError: null };
+    } catch (error) {
+      return { request, id: "", version: 0n, operation: -1, arg: undefined, decodeError: error };
+    }
+  },
+
+  /// Perform one decoded hub request: request, player, source version, operation.
+  runRequest(req) {
+    const { request, id, version, operation, arg, decodeError } = req;
     const complete = (failure) => {
       const writer = new Writer();
       writer.u64(request);
@@ -5979,10 +6715,13 @@ const media = {
       error?.name === "NotAllowedError" ? "user_activation_required" : "media_failed",
       String(error?.message ?? error),
     ));
+    if (decodeError) {
+      complete(new CommandFailure("invalid_request", String(decodeError?.message ?? decodeError)));
+      return;
+    }
     try {
       if (operation === 0) {
-        const url = reader.text();
-        Promise.resolve(this.player(id).load(new URL(url, document.baseURI).href, version)).then(() => complete(null), fail);
+        Promise.resolve(this.player(id).load(new URL(arg, document.baseURI).href, version)).then(() => complete(null), fail);
         return;
       }
       if (operation === 1) {
@@ -6003,15 +6742,20 @@ const media = {
       switch (operation) {
         case 2: result = player.play(); break;
         case 3: result = player.pause(); break;
-        case 4: result = player.seek(Number(reader.i64()) / 1000); break;
-        case 5: result = player.setVolume(reader.f64()); break;
-        case 6: result = player.setMuted(reader.u8() !== 0); break;
+        case 4: result = player.seek(arg); break;
+        case 5: result = player.setVolume(arg); break;
+        case 6: result = player.setMuted(arg); break;
         default: return complete(new CommandFailure("unknown_command", `unknown media operation ${operation}`));
       }
       Promise.resolve(result).then(() => complete(null), fail);
     } catch (error) {
       complete(new CommandFailure("invalid_request", String(error?.message ?? error)));
     }
+  },
+
+  /// Perform one hub request directly from bytes.
+  request(bytes) {
+    this.runRequest(this.decodeRequest(bytes));
   },
 
   command(ctx, command, player, encode = () => {}) {
@@ -7844,13 +8588,13 @@ export function dispatch(ctx, command, encode, completion) {
 
 export function svgCached(key) {
   if (!host.exports?.bern_svg_cached) return false;
-  const keyBytes = new TextEncoder().encode(key);
+  const keyBytes = textEncoder().encode(key);
   return host.withBytes(keyBytes, (kPtr, kLen) => host.exports.bern_svg_cached(kPtr, kLen) !== 0);
 }
 
 export function svgOpen(key, dataBytes) {
   if (!host.exports?.bern_svg_open) return 0;
-  const keyBytes = new TextEncoder().encode(key);
+  const keyBytes = textEncoder().encode(key);
   return host.withBytes(keyBytes, (kPtr, kLen) => {
     if (!dataBytes || dataBytes.length === 0) {
       return host.exports.bern_svg_open(kPtr, kLen, 0, 0);
@@ -7883,7 +8627,8 @@ export function svgRender(player, nowSecs, widthPx, heightPx) {
     const ptr = host.exports.bern_svg_pixels_ptr(player);
     const len = host.exports.bern_svg_pixels_len(player);
     if (ptr && len === widthPx * heightPx * 4) {
-      pixels = new Uint8ClampedArray(host.exports.memory.buffer, ptr, len).slice();
+      // Zero-copy view into WASM linear memory; callers consume synchronously.
+      pixels = new Uint8ClampedArray(host.exports.memory.buffer, ptr, len);
     }
   }
   return { status, pixels };

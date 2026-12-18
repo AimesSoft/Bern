@@ -7,10 +7,10 @@
 //! the runtime. Closing always runs the declared close check first, from
 //! the title bar, Ctrl+W, a declared action or an external entry.
 
-use crate::ctx::Page;
+use crate::ctx::{BOUNDED_CACHE_CAP, BoundedLru, Page, PageScope};
 use crate::host::{host, status, take, with_bytes};
 use crate::protocol::{Value, Writer, decode, encode};
-use crate::reactive::{Cell, Scope, effect, on_cleanup, untrack};
+use crate::reactive::{Cell, Scope, batch, effect, on_cleanup, untrack};
 use crate::text::tr;
 use crate::{CloseCheck, Ctx, Done, Failure, Field, Parent, snapshot};
 use adw::prelude::*;
@@ -117,15 +117,25 @@ struct Wait {
     complete: Option<Done>,
 }
 
+/// Delay before trimming surfaces/lists of a parked reusable auxiliary window.
+const WARM_WINDOW_TRIM_DELAY_MS: u64 = 300;
+/// Maximum parked auxiliary windows kept warm for fast reopen.
+const MAX_WARM_WINDOWS: usize = 4;
+
 /// A window instance.
 pub(crate) struct Win {
     pub(crate) kind: usize,
-    pub(crate) generation: u64,
-    pub(crate) id: String,
+    pub(crate) generation: StdCell<u64>,
+    pub(crate) id: RefCell<String>,
     pub(crate) key: String,
     cells: HashMap<usize, Vec<Cell<Value>>>,
-    /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`.
-    pub(crate) scroll_offsets: RefCell<HashMap<String, f64>>,
+    /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`,
+    /// bounded to `BOUNDED_CACHE_CAP` (256) LRU entries.
+    pub(crate) scroll_offsets: RefCell<BoundedLru<String, f64>>,
+    /// Lifecycle scope for reusable auxiliary windows (isolates hidden state
+    /// and trims textures/virtualized lists after 300 ms).
+    pub(crate) page_scope: Option<Rc<PageScope>>,
+    warm_trim_timer: RefCell<Option<glib::SourceId>>,
     pub(crate) window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
     pub(crate) pending: Cell<Option<PendingClose>>,
@@ -500,6 +510,14 @@ fn has_quiet_modifier_in(shortcuts: &[Shortcut], mask: gtk::gdk::ModifierType) -
 }
 
 impl Win {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.get()
+    }
+
+    pub(crate) fn id_string(&self) -> String {
+        self.id.borrow().clone()
+    }
+
     pub(crate) fn cell(&self, field: Field) -> Cell<Value> {
         self.cells
             .get(&field.session)
@@ -533,7 +551,7 @@ impl Win {
                 bern_ffi::bern_session_set(
                     host.app(),
                     self.kind as u32,
-                    self.generation,
+                    self.generation(),
                     field.session as u32,
                     field.field as u32,
                     ptr,
@@ -961,7 +979,7 @@ impl Win {
             bern_ffi::bern_window_facts(
                 host().app(),
                 self.kind as u32,
-                self.generation,
+                self.generation(),
                 if self.command.get() { 0 } else { 1 },
                 facts.visibility,
                 facts.size,
@@ -1037,12 +1055,18 @@ impl Win {
 
 struct Manager {
     windows: RefCell<Vec<Rc<Win>>>,
+    warm_pool: RefCell<Vec<Rc<Win>>>,
 }
 
 const PANEL_DEACTIVATE_REOPEN_GUARD: Duration = Duration::from_millis(350);
 
 thread_local! {
-    static MANAGER: Manager = const { Manager { windows: RefCell::new(Vec::new()) } };
+    static MANAGER: Manager = const {
+        Manager {
+            windows: RefCell::new(Vec::new()),
+            warm_pool: RefCell::new(Vec::new()),
+        }
+    };
     static DEACTIVATE_CHECK_QUEUED: StdCell<bool> = const { StdCell::new(false) };
     /// Monotonic timestamp when a `StatusItem(panel:)` window was hidden by
     /// application deactivation, used to swallow a tray click that caused that
@@ -1111,7 +1135,7 @@ pub(crate) fn all() -> Vec<Rc<Win>> {
 pub(crate) fn named(id: &str) -> Result<Rc<Win>, Failure> {
     all()
         .into_iter()
-        .find(|win| win.id == id)
+        .find(|win| *win.id.borrow() == id)
         .ok_or_else(|| Failure::new("target_not_found", format!("no open window `{id}`")))
 }
 
@@ -1161,12 +1185,13 @@ fn encode_base64(input: &[u8]) -> String {
 }
 
 pub(crate) fn screenshot(win: &Rc<Win>) -> Result<crate::protocol::Value, Failure> {
+    let win_id = win.id_string();
     let w = win.window.width();
     let h = win.window.height();
     if w <= 0 || h <= 0 {
         return Err(Failure::new(
             "capture_failed",
-            format!("`{}` has empty bounds", win.id),
+            format!("`{win_id}` has empty bounds"),
         ));
     }
     let scale = f64::from(win.window.scale_factor().max(1));
@@ -1176,7 +1201,7 @@ pub(crate) fn screenshot(win: &Rc<Win>) -> Result<crate::protocol::Value, Failur
     let node = snapshot.to_node().ok_or_else(|| {
         Failure::new(
             "capture_failed",
-            format!("`{}` produced an empty render node", win.id),
+            format!("`{win_id}` produced an empty render node"),
         )
     })?;
     let renderer = win
@@ -1186,7 +1211,7 @@ pub(crate) fn screenshot(win: &Rc<Win>) -> Result<crate::protocol::Value, Failur
         .ok_or_else(|| {
             Failure::new(
                 "capture_failed",
-                format!("`{}` has no active GSK renderer", win.id),
+                format!("`{win_id}` has no active GSK renderer"),
             )
         })?;
     let bounds = gtk::graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
@@ -1194,7 +1219,7 @@ pub(crate) fn screenshot(win: &Rc<Win>) -> Result<crate::protocol::Value, Failur
     let png = texture.save_to_png_bytes();
     let data = encode_base64(png.as_ref());
     Ok(crate::protocol::Value::Record(vec![
-        crate::protocol::Value::Text(win.id.clone()),
+        crate::protocol::Value::Text(win_id),
         crate::protocol::Value::Int(i64::from(texture.width())),
         crate::protocol::Value::Int(i64::from(texture.height())),
         crate::protocol::Value::Float(scale),
@@ -2087,6 +2112,49 @@ fn mount_attached_windows(win: &Rc<Win>, edge: crate::AttachEdge, container: &gt
     }
 }
 
+/// Whether a window kind is eligible for hot reuse across close/reopen.
+fn can_hot_reuse(def: &crate::WindowDef, primary_id: &str, all_defs: &[crate::WindowDef]) -> bool {
+    def.reusable
+        && def.id != primary_id
+        && def.attach_to.is_none()
+        && def.overlay.is_none()
+        && !def.multi
+        && !def.dialog
+        && !all_defs.iter().any(|other| other.attach_to == Some(def.id))
+}
+
+fn take_warm(kind: usize) -> Option<Rc<Win>> {
+    MANAGER.with(|manager| {
+        let mut pool = manager.warm_pool.borrow_mut();
+        let pos = pool.iter().position(|win| win.kind == kind)?;
+        Some(pool.remove(pos))
+    })
+}
+
+fn destroy_parked_win(win: &Rc<Win>) {
+    if let Some(source) = win.warm_trim_timer.borrow_mut().take() {
+        source.remove();
+    }
+    if let Some(source) = win.persist_timer.borrow_mut().take() {
+        source.remove();
+    }
+    if let Some(scope) = &win.page_scope {
+        scope.set_shown(false);
+    }
+    win.scope.dispose();
+    win.window.destroy();
+}
+
+/// Destroy all parked hot-reusable auxiliary windows (called when the primary
+/// window closes or the application shuts down).
+pub(crate) fn destroy_warm_pool() {
+    let parked: Vec<Rc<Win>> =
+        MANAGER.with(|manager| manager.warm_pool.borrow_mut().drain(..).collect());
+    for win in parked {
+        destroy_parked_win(&win);
+    }
+}
+
 /// Open a window of `kind`, or show the one already open. Returns the
 /// instance id.
 pub(crate) fn open(kind_id: &str) -> Result<String, Failure> {
@@ -2116,7 +2184,51 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
         if !def.no_activate {
             existing.window.present();
         }
-        return Ok(existing.id.clone());
+        return Ok(existing.id_string());
+    }
+    if effective_key.is_empty()
+        && let Some(warm) = take_warm(kind)
+    {
+        if let Some(source) = warm.warm_trim_timer.borrow_mut().take() {
+            source.remove();
+        }
+        // SAFETY: the handle is live while the application runs.
+        let bytes = take(unsafe { bern_ffi::bern_window_opened(host.app(), kind as u32) });
+        let (generation, id, new_cells) = match decode_instance(&bytes) {
+            Ok(instance) => instance,
+            Err(failure) => {
+                destroy_parked_win(&warm);
+                return Err(failure);
+            }
+        };
+        warm.generation.set(generation);
+        *warm.id.borrow_mut() = id.clone();
+        warm.closed.set(false);
+        warm.allow_close.set(false);
+        warm.hidden_by_deactivate.set(false);
+        warm.pending.set(None);
+        batch(|| {
+            for (session_idx, fresh_values) in new_cells {
+                if let Some(existing_cells) = warm.cells.get(&session_idx) {
+                    for (cell, fresh) in existing_cells.iter().zip(fresh_values) {
+                        cell.set(fresh.peek());
+                    }
+                }
+            }
+            if let Some(scope) = &warm.page_scope {
+                scope.set_shown(true);
+                scope.restore();
+            }
+        });
+        MANAGER.with(|manager| manager.windows.borrow_mut().push(Rc::clone(&warm)));
+        if def.no_activate {
+            warm.window.set_visible(true);
+        } else {
+            warm.window.present();
+        }
+        warm.schedule_report();
+        snapshot::schedule();
+        return Ok(id);
     }
     let application = host.application.get().expect("application").clone();
     let bytes = if effective_key.is_empty() {
@@ -2241,13 +2353,16 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
     overlay.add_overlay(&tall);
     window.set_content(Some(&overlay));
 
+    let reusable_window = can_hot_reuse(def, host.def.primary, &host.def.windows);
     let win = Rc::new(Win {
         kind,
-        generation,
-        id: id.clone(),
+        generation: StdCell::new(generation),
+        id: RefCell::new(id.clone()),
         key: effective_key.to_string(),
         cells,
-        scroll_offsets: RefCell::new(HashMap::new()),
+        scroll_offsets: RefCell::new(BoundedLru::new(BOUNDED_CACHE_CAP)),
+        page_scope: reusable_window.then(|| PageScope::new(true)),
+        warm_trim_timer: RefCell::new(None),
         window: window.clone(),
         toasts: toasts.clone(),
         pending: Cell::new(None),
@@ -2696,6 +2811,12 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
         if !proceed {
             return glib::Propagation::Stop;
         }
+        let app_def = crate::host::host().def;
+        if can_hot_reuse(win.def(), app_def.primary, &app_def.windows) && primary_window().is_some()
+        {
+            park_reusable(&win);
+            return glib::Propagation::Stop;
+        }
         // The window goes away now; the instance ends with it.
         closed(&win);
         glib::Propagation::Proceed
@@ -2791,6 +2912,7 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
     }
     win.schedule_report();
     snapshot::watch(&win);
+    crate::lazy::schedule_idle_memory_trim_after(3000);
     Ok(id)
 }
 
@@ -2999,11 +3121,92 @@ fn follow_theme(ctx: &Ctx, theme: &'static crate::ThemeDef) {
     }
 }
 
+/// Park a reusable auxiliary window in the warm pool instead of destroying
+/// its widget tree: hides it immediately, isolates hidden state, reports
+/// `closed` to the session runtime, and trims surfaces/lists after 300 ms.
+fn park_reusable(win: &Rc<Win>) {
+    if win.closed.replace(true) {
+        return;
+    }
+    win.cancel_hold(None);
+    dismiss_dialog(win);
+    if let Some(source) = win.persist_timer.borrow_mut().take() {
+        source.remove();
+    }
+    if win.def().persist_frame {
+        let width = win
+            .target_width
+            .get()
+            .filter(|w| *w > 0)
+            .map(f64::from)
+            .unwrap_or_else(|| f64::from(win.window.width()));
+        if width > 0.0 {
+            save_persisted_width(host().def.bundle_id, win.def(), width);
+        }
+    }
+    MANAGER.with(|manager| {
+        manager
+            .windows
+            .borrow_mut()
+            .retain(|candidate| !Rc::ptr_eq(candidate, win))
+    });
+    gtk::prelude::RootExt::set_focus(&win.window, None::<&gtk::Widget>);
+    win.window.set_visible(false);
+    if let Some(scope) = &win.page_scope {
+        scope.set_shown(false);
+    }
+    let win_id = win.id_string();
+    for mut wait in win.waits.borrow_mut().drain(..) {
+        if let Some(complete) = wait.complete.take() {
+            complete(Err(Failure::new(
+                "stale_window",
+                format!("`{win_id}` closed while the command ran"),
+            )));
+        }
+    }
+    // SAFETY: the handle is live while the application runs.
+    unsafe { bern_ffi::bern_window_closed(host().app(), win.kind as u32, win.generation()) };
+    if let Some(source) = win.warm_trim_timer.borrow_mut().take() {
+        source.remove();
+    }
+    if let Some(scope) = win.page_scope.clone() {
+        let weak = Rc::downgrade(win);
+        *win.warm_trim_timer.borrow_mut() = Some(glib::timeout_add_local_once(
+            Duration::from_millis(WARM_WINDOW_TRIM_DELAY_MS),
+            move || {
+                if let Some(win) = weak.upgrade() {
+                    win.warm_trim_timer.borrow_mut().take();
+                    if win.closed.get() {
+                        scope.trim();
+                        crate::lazy::schedule_idle_memory_trim();
+                    }
+                }
+            },
+        ));
+    }
+    let evicted = MANAGER.with(|manager| {
+        let mut pool = manager.warm_pool.borrow_mut();
+        pool.retain(|candidate| !Rc::ptr_eq(candidate, win) && candidate.kind != win.kind);
+        pool.push(Rc::clone(win));
+        if pool.len() > MAX_WARM_WINDOWS {
+            Some(pool.remove(0))
+        } else {
+            None
+        }
+    });
+    if let Some(old) = evicted {
+        destroy_parked_win(&old);
+    }
+}
+
 /// The window instance ended: release its drafts, controls and
 /// subscriptions; application players stay.
 fn closed(win: &Rc<Win>) {
     if win.closed.replace(true) {
         return;
+    }
+    if let Some(source) = win.warm_trim_timer.borrow_mut().take() {
+        source.remove();
     }
     if let Some(source) = win.persist_timer.borrow_mut().take() {
         source.remove();
@@ -3026,16 +3229,23 @@ fn closed(win: &Rc<Win>) {
             .retain(|candidate| !Rc::ptr_eq(candidate, win))
     });
     win.scope.dispose();
+    let win_id = win.id_string();
     for mut wait in win.waits.borrow_mut().drain(..) {
         if let Some(complete) = wait.complete.take() {
             complete(Err(Failure::new(
                 "stale_window",
-                format!("`{}` closed while the command ran", win.id),
+                format!("`{win_id}` closed while the command ran"),
             )));
         }
     }
     // SAFETY: the handle is live while the application runs.
-    unsafe { bern_ffi::bern_window_closed(host().app(), win.kind as u32, win.generation) };
+    unsafe { bern_ffi::bern_window_closed(host().app(), win.kind as u32, win.generation()) };
+    // Primary window closing tears down any parked warm auxiliary windows and
+    // flushes deferred disposals so no hidden windows keep resources alive.
+    if win.kind_id() == host().def.primary {
+        destroy_warm_pool();
+        crate::lazy::flush_deferred_disposes();
+    }
     // `StatusItem(shown:)` said no: nothing keeps the application running.
     let follows = host()
         .def
@@ -3047,6 +3257,8 @@ fn closed(win: &Rc<Win>) {
         && all().is_empty()
         && let Some(application) = host().application.get()
     {
+        destroy_warm_pool();
+        crate::lazy::flush_deferred_disposes();
         application.quit();
     }
 }
@@ -3071,20 +3283,21 @@ fn request_close_from(win: &Rc<Win>, close: bool) -> Result<CloseResult, Failure
         bern_ffi::bern_window_request_close(
             host().app(),
             win.kind as u32,
-            win.generation,
+            win.generation(),
             needs as u8,
             can_save as u8,
         )
     });
     let mut reader = status(&bytes)?;
     let malformed = |error: crate::protocol::CodecError| Failure::new("invalid_reply", error.0);
+    let win_id = win.id_string();
     if reader.u8().map_err(malformed)? == 0 {
         if close {
             finish_close(win);
         } else {
             win.allow_close.set(true);
         }
-        return Ok(CloseResult::closed(&win.id, 0));
+        return Ok(CloseResult::closed(&win_id, 0));
     }
     let pending = PendingClose {
         id: reader.text().map_err(malformed)?,
@@ -3097,7 +3310,7 @@ fn request_close_from(win: &Rc<Win>, close: bool) -> Result<CloseResult, Failure
     snapshot::schedule();
     Ok(CloseResult {
         outcome: CONFIRMATION_REQUIRED,
-        window: win.id.clone(),
+        window: win_id,
         confirmation: Some(pending.id.clone()),
         draft_revision: pending.draft_revision,
         decisions: if pending.can_save {
@@ -3114,13 +3327,18 @@ pub(crate) fn request_close(win: &Rc<Win>) -> Result<CloseResult, Failure> {
     request_close_from(win, true)
 }
 
-/// Close the window after the close protocol decided to: destroy it
-/// directly, as a close request now would only close a dialog that is
-/// still on it.
+/// Close the window after the close protocol decided to: park reusable
+/// auxiliary windows in the warm pool, or destroy non-reusable windows
+/// directly.
 fn finish_close(win: &Rc<Win>) {
     win.allow_close.set(true);
-    closed(win);
-    win.window.destroy();
+    let app_def = host().def;
+    if can_hot_reuse(win.def(), app_def.primary, &app_def.windows) && primary_window().is_some() {
+        park_reusable(win);
+    } else {
+        closed(win);
+        win.window.destroy();
+    }
 }
 
 fn show_dialog(win: &Rc<Win>, pending: &PendingClose) {
@@ -3193,7 +3411,7 @@ pub(crate) fn confirm_close(
             bern_ffi::bern_window_confirm_close(
                 host().app(),
                 win.kind as u32,
-                win.generation,
+                win.generation(),
                 ptr,
                 len,
             )
@@ -3225,10 +3443,11 @@ pub(crate) fn confirm_close(
     win.pending.set(None);
     dismiss_dialog(win);
     snapshot::schedule();
+    let win_id = win.id_string();
     match step {
         0 => {
             finish_close(win);
-            completion(Ok(CloseResult::closed(&win.id, revision)));
+            completion(Ok(CloseResult::closed(&win_id, revision)));
         }
         1 => {
             let Some(save) = evaluate(win).and_then(|check| check.save) else {
@@ -3239,21 +3458,24 @@ pub(crate) fn confirm_close(
             let ctx = Ctx::root(Rc::clone(win), None);
             save(
                 &ctx,
-                Box::new(move |result| match result {
-                    Ok(()) => {
-                        finish_close(&saved);
-                        completion(Ok(CloseResult::closed(&saved.id, revision)));
+                Box::new(move |result| {
+                    let saved_id = saved.id_string();
+                    match result {
+                        Ok(()) => {
+                            finish_close(&saved);
+                            completion(Ok(CloseResult::closed(&saved_id, revision)));
+                        }
+                        Err(failure) => completion(Ok(CloseResult::rejected(
+                            &saved_id,
+                            revision,
+                            format!("save_failed: {}: {}", failure.code, failure.message),
+                        ))),
                     }
-                    Err(failure) => completion(Ok(CloseResult::rejected(
-                        &saved.id,
-                        revision,
-                        format!("save_failed: {}: {}", failure.code, failure.message),
-                    ))),
                 }),
             );
         }
         _ => completion(Ok(CloseResult::rejected(
-            &win.id,
+            &win_id,
             revision,
             "cancelled".into(),
         ))),
@@ -3323,7 +3545,7 @@ pub(crate) fn resize(win: &Rc<Win>, width: f64, height: f64, done: Done) {
             "out_of_range",
             format!(
                 "`{}` needs at least {} × {}",
-                win.id,
+                win.id_string(),
                 crate::value::number(minimum_width),
                 crate::value::number(minimum_height)
             ),
@@ -3916,6 +4138,7 @@ mod tests {
             has_drag_area: false,
             hide_on_deactivate: None,
             multi: false,
+            reusable: false,
         };
 
         let mut def = app();
@@ -4054,6 +4277,7 @@ mod tests {
             has_drag_area,
             hide_on_deactivate: None,
             multi: false,
+            reusable: false,
         };
 
         assert!(should_install_borderless_background_drag(&make(
@@ -4068,5 +4292,28 @@ mod tests {
         assert!(!should_install_borderless_background_drag(&make(
             false, true
         )));
+
+        // Auxiliary hot-reuse eligibility: non-primary, non-attached, non-overlay,
+        // non-multi, non-dialog windows marked `reusable: true` qualify.
+        let mut aux = make(false, false);
+        aux.reusable = true;
+        assert!(can_hot_reuse(&aux, "main", &[]));
+        assert!(!can_hot_reuse(&aux, "tool", &[])); // primary window is never hot-reused
+        let mut dialog = make(false, false);
+        dialog.reusable = true;
+        dialog.dialog = true;
+        assert!(!can_hot_reuse(&dialog, "main", &[]));
+        let mut multi = make(false, false);
+        multi.reusable = true;
+        multi.multi = true;
+        assert!(!can_hot_reuse(&multi, "main", &[]));
+        let mut attached = make(false, false);
+        attached.reusable = true;
+        attached.attach_to = Some("main");
+        assert!(!can_hot_reuse(&attached, "main", &[]));
+        let mut child_of_aux = make(false, false);
+        child_of_aux.id = "aux_bar";
+        child_of_aux.attach_to = Some("tool");
+        assert!(!can_hot_reuse(&aux, "main", &[child_of_aux]));
     }
 }

@@ -1183,8 +1183,8 @@ impl App {
 
                 #[cfg(any(test, feature = "test-support", debug_assertions))]
                 name: None,
-                element_arena: Rc::new(RefCell::new(Arena::new(1024 * 1024))),
-                event_arena: Arena::new(1024 * 1024),
+                element_arena: Rc::new(RefCell::new(Arena::new(256 * 1024))),
+                event_arena: Arena::new(256 * 1024),
 
                 #[cfg(any(test, gpui_leak_detection))]
                 _ref_counts,

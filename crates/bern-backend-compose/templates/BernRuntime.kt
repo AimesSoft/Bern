@@ -55,6 +55,9 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -244,6 +247,7 @@ interface BernLabeled {
 /// The interface language. Every localized text reads its strings through
 /// it, so switching re-renders them in one update while drafts, navigation
 /// and windows stay.
+@Stable
 object BernLanguage {
     var supported: List<String> = emptyList()
         private set
@@ -329,24 +333,35 @@ object BernLanguage {
 }
 
 /// A value a translated text shows.
+@Immutable
 sealed class BernArg {
+    @Immutable
     data class Text(val text: String) : BernArg()
 
     /// A number, and the way Bern writes it.
+    @Immutable
     data class Number(val value: Double, val text: String) : BernArg()
 
+    @Immutable
     data class Date(val year: Long, val month: Long, val day: Long) : BernArg()
 }
 
 /// One part of a parsed text.
+@Immutable
 sealed class BernPiece {
+    @Immutable
     data class Text(val text: String) : BernPiece()
+    @Immutable
     data class Value(val name: String) : BernPiece()
 
     /// `#` in a plural branch: the number.
+    @Immutable
     data object Hash : BernPiece()
+    @Immutable
     data class Plural(val name: String, val branches: List<Pair<String, List<BernPiece>>>) : BernPiece()
+    @Immutable
     data class Date(val name: String, val pattern: String) : BernPiece()
+    @Immutable
     data class Duration(val name: String, val pattern: String) : BernPiece()
 }
 
@@ -593,7 +608,14 @@ object BernText {
 
 // MARK: - Session state
 
+/// Whether the enclosing navigation page is currently visible. Kept-alive
+/// background pages set this to `false` so controls, chrome, shortcuts,
+/// timers, popups, media surfaces, animations and offscreen lazy slots
+/// isolate immediately.
+val LocalBernPageVisible = compositionLocalOf { true }
+
 /// Implemented by generated session state classes.
+@Stable
 abstract class BernSessionState(val index: Int) {
     var window: BernWindowContext? = null
 
@@ -602,6 +624,7 @@ abstract class BernSessionState(val index: Int) {
 
 /// What a window's top bar shows: titles, a way back and actions that
 /// views inside the window declare. The deepest declaration wins.
+@Stable
 class BernChromeEntry {
     var title by mutableStateOf<String?>(null)
     var back by mutableStateOf<(() -> Unit)?>(null)
@@ -614,6 +637,7 @@ class BernChromeEntry {
 }
 
 /// One window instance: its kind, generation, optional instance key and session drafts.
+@Stable
 class BernWindowContext(
     val kind: Int,
     val kindID: String,
@@ -728,6 +752,7 @@ val LocalBernWindow = staticCompositionLocalOf<BernWindowContext> { error("no Be
 /// it is over the window, a finger or pen while it presses. Elements that
 /// glow compare it with where they are, so what lies on top of them does
 /// not keep them dark.
+@Stable
 class BernPointer {
     var at by mutableStateOf<Offset?>(null)
     /// The window content the positions are first taken in.
@@ -763,9 +788,10 @@ val LocalBernBarsPadding = staticCompositionLocalOf { androidx.compose.foundatio
 fun Modifier.bernUnderBars(): Modifier {
     val window = LocalBernWindow.current
     val padding = LocalBernBarsPadding.current
-    DisposableEffect(window) {
-        window.underBars += 1
-        onDispose { window.underBars -= 1 }
+    val pageVisible = LocalBernPageVisible.current
+    DisposableEffect(window, pageVisible) {
+        if (pageVisible) window.underBars += 1
+        onDispose { if (pageVisible) window.underBars -= 1 }
     }
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
@@ -979,6 +1005,7 @@ fun BernControl(
     enabled: Boolean = true,
     actions: BernControlActions,
 ) {
+    if (!LocalBernPageVisible.current) return
     val window = LocalBernWindow.current
     val token = remember { Any() }
     val entry = BernControlEntry(target + LocalBernItemKeys.current, window.id, role, label, enabled, actions)
@@ -995,6 +1022,7 @@ fun BernChrome(
     leading: (@Composable RowScope.() -> Unit)? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
+    if (!LocalBernPageVisible.current) return
     val window = LocalBernWindow.current
     val dark = LocalBernDark.current
     val entry = remember { BernChromeEntry() }
@@ -1020,12 +1048,14 @@ class BernPendingReply(
     val completion: ((BernCommandFailure?) -> Unit)? = null,
 )
 
+@Immutable
 class BernFailure(val window: String?, val code: String, val message: String)
 
 /// Window kinds of the application, generated from the window catalog.
 /// The breakpoints of `[layouts]`, in dp: below `compact` a width is
 /// compact, below `medium` (when given) medium, below `expanded` (when
 /// given) expanded, and large from there.
+@Immutable
 class BernLayouts(val compact: Double, val medium: Double?, val expanded: Double?) {
     fun sizeOf(width: Double): String = when {
         width < compact -> "compact"
@@ -1035,6 +1065,7 @@ class BernLayouts(val compact: Double, val medium: Double?, val expanded: Double
     }
 }
 
+@Immutable
 class BernWindowKind(
     val id: String,
     val title: String,
@@ -1601,7 +1632,9 @@ class BernBridge(context: Context) {
     }
 }
 
+@Stable
 object BernHost {
+    private val trimCallbacksRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
     var handle = 0L
         private set
     private val replies = HashMap<Long, BernPendingReply>()
@@ -1691,6 +1724,16 @@ object BernHost {
         lowRam = am?.isLowRamDevice == true
         memoryClassMb = am?.memoryClass ?: 0
         BernPictures.configure(context)
+        if (trimCallbacksRegistered.compareAndSet(false, true)) {
+            context.applicationContext.registerComponentCallbacks(
+                object : android.content.ComponentCallbacks2 {
+                    override fun onTrimMemory(level: Int) = this@BernHost.onTrimMemory(level)
+                    override fun onConfigurationChanged(newConfig: Configuration) {}
+                    @Deprecated("ComponentCallbacks fallback")
+                    override fun onLowMemory() = this@BernHost.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+                },
+            )
+        }
         BernText.load(context, languages)
         BernLanguage.setup(context, languages, defaultLanguage)
         this.kinds = kinds
@@ -1712,6 +1755,12 @@ object BernHost {
         channel = String(BernNative.channel(handle), Charsets.UTF_8)
         receiveState(BernNative.snapshot(handle))
         BernMedia.attachExecutor(context)
+    }
+
+    /// Responds to system memory pressure and background transitions by
+    /// trimming decoded picture caches and encoded byte buffers.
+    fun onTrimMemory(level: Int) {
+        BernPictures.trimMemory(level)
     }
 
     // MARK: Engine state and commands

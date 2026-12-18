@@ -1896,7 +1896,7 @@ enum BernFocusAppearance {
         observers.append(center.addObserver(
             forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
         ) { note in
-            nonisolated(unsafe) let window = note.object as? NSWindow
+            let window = note.object as? NSWindow
             MainActor.assumeIsolated {
                 guard let window else { return }
                 if !seenWindows.contains(window) {
@@ -1910,7 +1910,7 @@ enum BernFocusAppearance {
         observers.append(center.addObserver(
             forName: NSWindow.willCloseNotification, object: nil, queue: .main
         ) { note in
-            nonisolated(unsafe) let window = note.object as? NSWindow
+            let window = note.object as? NSWindow
             MainActor.assumeIsolated {
                 if let window { seenWindows.remove(window) }
             }
@@ -2498,9 +2498,14 @@ final class BernFullScreenToolbarBackdrop: NSObject {
     private weak var window: NSWindow?
     private weak var button: NSButton?
     private var hostChange: NSKeyValueObservation?
-    private var observingUpdates = false
+    private var superviewChange: NSKeyValueObservation?
+    private var toolbarChange: NSKeyValueObservation?
+    private var toolbarVisibleChange: NSKeyValueObservation?
+    private var styleMaskChange: NSKeyValueObservation?
+    private var refreshScheduled = false
     private var transitioning = false
     private let originalAlpha = NSMapTable<NSView, NSNumber>.weakToStrongObjects()
+    private(set) var refreshCount: Int = 0
 
     init(backdropClass: AnyClass? = NSClassFromString("NSTitlebarBackgroundView")) {
         self.backdropClass = backdropClass
@@ -2509,6 +2514,7 @@ final class BernFullScreenToolbarBackdrop: NSObject {
     func follow(_ next: NSWindow?) {
         if window !== next {
             NotificationCenter.default.removeObserver(self)
+            endTrackingWindow()
             endTrackingButton()
             restore()
             window = next
@@ -2521,34 +2527,76 @@ final class BernFullScreenToolbarBackdrop: NSObject {
                 for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
                     center.addObserver(self, selector: #selector(didTransition), name: name, object: next)
                 }
+                for name in [NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] {
+                    center.addObserver(self, selector: #selector(windowGeometryChanged(_:)), name: name, object: next)
+                }
                 center.addObserver(self, selector: #selector(closed(_:)), name: NSWindow.willCloseNotification, object: next)
+                toolbarChange = next.observe(\.toolbar, options: [.new]) { [weak self] window, _ in
+                    MainActor.assumeIsolated {
+                        self?.observeToolbarVisibility(of: window)
+                        self?.refreshAndSchedule()
+                    }
+                }
+                styleMaskChange = next.observe(\.styleMask, options: [.new]) { [weak self] _, _ in
+                    MainActor.assumeIsolated { self?.refreshAndSchedule() }
+                }
+                observeToolbarVisibility(of: next)
             }
         }
         refresh()
     }
 
+    private func observeToolbarVisibility(of window: NSWindow) {
+        toolbarVisibleChange = window.toolbar?.observe(\.isVisible, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.refreshAndSchedule() }
+        }
+    }
+
     @objc private func closed(_ note: Notification) { follow(nil) }
-    @objc private func willTransition(_ note: Notification) { transitioning = true; refresh() }
-    @objc private func didTransition(_ note: Notification) { transitioning = false; refresh() }
-    @objc private func updated(_ note: Notification) { refresh() }
+    @objc private func willTransition(_ note: Notification) { transitioning = true; refreshAndSchedule() }
+    @objc private func didTransition(_ note: Notification) { transitioning = false; refreshAndSchedule() }
+    @objc private func windowGeometryChanged(_ note: Notification) {
+        guard let window, transitioning || window.styleMask.contains(.fullScreen) else { return }
+        scheduleRefresh()
+    }
+
+    private func refreshAndSchedule() {
+        refresh()
+        if let window, transitioning || window.styleMask.contains(.fullScreen) {
+            scheduleRefresh()
+        }
+    }
+
+    /// Coalesces one follow-up pass on the next main-loop turn so subviews AppKit
+    /// inserts synchronously after reparenting the titlebar controls are caught
+    /// without per-event application update polling.
+    private func scheduleRefresh() {
+        guard !refreshScheduled else { return }
+        refreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refreshScheduled = false
+                self.refresh()
+            }
+        }
+    }
 
     private func refresh() {
+        refreshCount += 1
         guard let window, let backdropClass, transitioning || window.styleMask.contains(.fullScreen) else {
             endTrackingButton()
             restore()
             return
         }
-        if !observingUpdates {
-            // SwiftUI may replace the toolbar while staying in the same Space.
-            NotificationCenter.default.addObserver(self, selector: #selector(updated(_:)),
-                name: NSApplication.willUpdateNotification, object: NSApp)
-            observingUpdates = true
-        }
         guard window.toolbar?.isVisible == true, let close = window.standardWindowButton(.closeButton) else { return }
         if button !== close {
             button = close
             hostChange = close.observe(\.window) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.refresh() }
+                MainActor.assumeIsolated { self?.refreshAndSchedule() }
+            }
+            superviewChange = close.observe(\.superview) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.refreshAndSchedule() }
             }
         }
         // Search the real button's decoration ancestors, not the content view
@@ -2566,12 +2614,16 @@ final class BernFullScreenToolbarBackdrop: NSObject {
         }
     }
 
+    private func endTrackingWindow() {
+        toolbarChange = nil
+        toolbarVisibleChange = nil
+        styleMaskChange = nil
+        refreshScheduled = false
+    }
+
     private func endTrackingButton() {
-        if observingUpdates {
-            NotificationCenter.default.removeObserver(self, name: NSApplication.willUpdateNotification, object: NSApp)
-            observingUpdates = false
-        }
         hostChange = nil
+        superviewChange = nil
         button = nil
     }
 
@@ -4081,6 +4133,9 @@ final class BernFloatingPanelController {
     }
 
     func updateDynamic(_ config: BernFloatingPanelDynamicConfig, animateHeight: Bool) {
+        if appliedDynamicInitial && dynamicConfig == config {
+            return
+        }
         let heightChanged = dynamicConfig.dynamicHeight != config.dynamicHeight
         let appearanceChanged = dynamicConfig.appearance != config.appearance
         dynamicConfig = config
@@ -4268,31 +4323,53 @@ final class BernFloatingPanelController {
     private func applyConfiguration(on panel: BernFloatingPanel, animateHeight: Bool) {
         let effectiveAlwaysOnTop = dynamicConfig.alwaysOnTop ?? spec.initialAlwaysOnTop
         let effectiveHide = dynamicConfig.hideOnDeactivate ?? spec.initialHideOnDeactivate
-        panel.isFloatingPanel = spec.isUtility || (effectiveAlwaysOnTop == true)
-        panel.becomesKeyOnlyIfNeeded = spec.noActivate
-        panel.worksWhenModal = true
-        panel.isMovableByWindowBackground = spec.borderless ? !spec.hasDragArea : (spec.isUtility && !spec.hasDragArea)
-
-        if let on = effectiveAlwaysOnTop {
-            if on {
-                panel.level = .floating
-                panel.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
-            } else {
-                panel.level = spec.isUtility ? .floating : .normal
-                panel.collectionBehavior.remove([.canJoinAllSpaces, .fullScreenAuxiliary])
-            }
-        } else {
-            panel.level = spec.isUtility ? .floating : .normal
-            if spec.isUtility {
-                panel.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
-            }
+        let wantFloating = spec.isUtility || (effectiveAlwaysOnTop == true)
+        if panel.isFloatingPanel != wantFloating {
+            panel.isFloatingPanel = wantFloating
+        }
+        if panel.becomesKeyOnlyIfNeeded != spec.noActivate {
+            panel.becomesKeyOnlyIfNeeded = spec.noActivate
+        }
+        if !panel.worksWhenModal {
+            panel.worksWhenModal = true
+        }
+        let wantMovable = spec.borderless ? !spec.hasDragArea : (spec.isUtility && !spec.hasDragArea)
+        if panel.isMovableByWindowBackground != wantMovable {
+            panel.isMovableByWindowBackground = wantMovable
         }
 
-        panel.hidesOnDeactivate = effectiveHide ?? false
-
+        let targetLevel: NSWindow.Level
+        var targetBehavior = panel.collectionBehavior
+        if let on = effectiveAlwaysOnTop {
+            if on {
+                targetLevel = .floating
+                targetBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
+            } else {
+                targetLevel = spec.isUtility ? .floating : .normal
+                targetBehavior.remove([.canJoinAllSpaces, .fullScreenAuxiliary])
+            }
+        } else {
+            targetLevel = spec.isUtility ? .floating : .normal
+            if spec.isUtility {
+                targetBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
+            }
+        }
         if spec.skipTaskbar {
-            panel.collectionBehavior.insert(.ignoresCycle)
-            panel.isExcludedFromWindowsMenu = true
+            targetBehavior.insert(.ignoresCycle)
+            if !panel.isExcludedFromWindowsMenu {
+                panel.isExcludedFromWindowsMenu = true
+            }
+        }
+        if panel.level != targetLevel {
+            panel.level = targetLevel
+        }
+        if panel.collectionBehavior != targetBehavior {
+            panel.collectionBehavior = targetBehavior
+        }
+
+        let wantHide = effectiveHide ?? false
+        if panel.hidesOnDeactivate != wantHide {
+            panel.hidesOnDeactivate = wantHide
         }
 
         let normalizedBackdrop = (dynamicConfig.backdrop ?? "")
@@ -4300,20 +4377,23 @@ final class BernFloatingPanelController {
             .lowercased()
         let isTranslucent = normalizedBackdrop == "acrylic" || normalizedBackdrop == "material"
         if isTranslucent || spec.borderless {
-            panel.isOpaque = false
-            panel.backgroundColor = .clear
-            panel.hasShadow = true
+            if panel.isOpaque { panel.isOpaque = false }
+            if panel.backgroundColor != .clear { panel.backgroundColor = .clear }
+            if !panel.hasShadow { panel.hasShadow = true }
         } else if normalizedBackdrop == "solid" {
-            panel.isOpaque = true
-            panel.backgroundColor = .windowBackgroundColor
-            panel.hasShadow = true
+            if !panel.isOpaque { panel.isOpaque = true }
+            if panel.backgroundColor != .windowBackgroundColor { panel.backgroundColor = .windowBackgroundColor }
+            if !panel.hasShadow { panel.hasShadow = true }
         }
 
         if let appearance = dynamicConfig.appearance {
-            switch appearance.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "dark": panel.appearance = NSAppearance(named: .darkAqua)
-            case "light": panel.appearance = NSAppearance(named: .aqua)
-            default: panel.appearance = nil
+            let targetAppearance: NSAppearance? = switch appearance.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "dark": NSAppearance(named: .darkAqua)
+            case "light": NSAppearance(named: .aqua)
+            default: nil
+            }
+            if panel.appearance?.name != targetAppearance?.name {
+                panel.appearance = targetAppearance
             }
         }
 
@@ -5576,6 +5656,70 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
         }
     }
 
+    /// Reactive state box hosted inside `NSHostingController<PopoverHostView>` so
+    /// `updateNSView` updates only changed appearance/environment properties without
+    /// replacing `hostingController.rootView` or tearing down SwiftUI view identity.
+    @MainActor @Observable final class PopoverState {
+        var dark: Bool
+        var background: BernColor?
+        var ownerId: UUID
+        var ancestors: Set<UUID>
+        var environment: EnvironmentValues
+        var maxSize: CGSize?
+        var panelVersion: UInt64 = 0
+        @ObservationIgnored var panel: () -> Panel
+
+        init(
+            dark: Bool,
+            background: BernColor?,
+            ownerId: UUID,
+            ancestors: Set<UUID>,
+            environment: EnvironmentValues,
+            maxSize: CGSize?,
+            panel: @escaping () -> Panel
+        ) {
+            self.dark = dark
+            self.background = background
+            self.ownerId = ownerId
+            self.ancestors = ancestors
+            self.environment = environment
+            self.maxSize = maxSize
+            self.panel = panel
+        }
+    }
+
+    struct PopoverHostView: View {
+        let state: PopoverState
+        let onDismiss: () -> Void
+
+        var body: some View {
+            let _ = state.panelVersion
+            let captured = state.environment
+            let resolvedScheme: ColorScheme = state.dark ? .dark : .light
+            let fill = state.background
+            let maxSize = state.maxSize
+            state.panel()
+                .frame(maxWidth: maxSize?.width, maxHeight: maxSize?.height)
+                .environment(\.bernDetailFooter, nil)
+                .onExitCommand { onDismiss() }
+                .background {
+                    if let fill {
+                        fill.color
+                    }
+                }
+                .environment(\.bernPopoverAncestors, state.ancestors.union([state.ownerId]))
+                .environment(\.colorScheme, resolvedScheme)
+                .transformEnvironment(\.self) { env in
+                    let liveActiveState = env.controlActiveState
+                    env = captured
+                    env.controlActiveState = Coordinator.mergedControlActiveState(
+                        live: liveActiveState,
+                        parent: captured.controlActiveState
+                    )
+                }
+        }
+    }
+
     @MainActor final class Coordinator: NSObject, NSPopoverDelegate {
         private var requested: Binding<Bool>
         private var placement: String?
@@ -5589,12 +5733,17 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
 
         private weak var anchor: AnchorView?
         private var popover: NSPopover?
-        private var hostingController: NSHostingController<AnyView>?
+        private var hostingController: NSHostingController<PopoverHostView>?
+        private var rootState: PopoverState?
         private var sessionToken: UInt64 = 0
         private var activeToken: UInt64?
         private var appliedDark: Bool?
+        private var appliedBackground: BernColor?
+        private var appliedOwnerId: UUID?
+        private var appliedAncestors: Set<UUID> = []
         private var activeMaxSize: CGSize?
         private var isUpdatingView = false
+        private(set) var rootViewAssignCount: Int = 0
 
         init(
             requested: Binding<Bool>,
@@ -5668,34 +5817,6 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             return .inactive
         }
 
-        private func makeRootView(maxSize: CGSize?) -> AnyView {
-            let captured = environment
-            let resolvedScheme: ColorScheme = dark ? .dark : .light
-            let fill = background
-            let view = panel()
-                .frame(maxWidth: maxSize?.width, maxHeight: maxSize?.height)
-                .environment(\.bernDetailFooter, nil)
-                .onExitCommand { [weak self] in
-                    self?.dismiss(animated: true)
-                }
-                .background {
-                    if let fill {
-                        fill.color
-                    }
-                }
-                .environment(\.bernPopoverAncestors, ancestors.union([ownerId]))
-                .environment(\.colorScheme, resolvedScheme)
-                .transformEnvironment(\.self) { env in
-                    let liveActiveState = env.controlActiveState
-                    env = captured
-                    env.controlActiveState = Self.mergedControlActiveState(
-                        live: liveActiveState,
-                        parent: captured.controlActiveState
-                    )
-                }
-            return AnyView(view)
-        }
-
         func anchorDidAttach(_ anchor: AnchorView) {
             self.anchor = anchor
             if requested.wrappedValue && activeToken == nil {
@@ -5734,7 +5855,29 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                         show(from: anchor)
                     }
                 } else {
-                    hostingController?.rootView = makeRootView(maxSize: activeMaxSize)
+                    if let state = rootState {
+                        state.panel = panel
+                        state.environment = environment
+                        if appliedDark != dark {
+                            state.dark = dark
+                        }
+                        if appliedBackground != background {
+                            state.background = background
+                            appliedBackground = background
+                        }
+                        if appliedOwnerId != ownerId {
+                            state.ownerId = ownerId
+                            appliedOwnerId = ownerId
+                        }
+                        if appliedAncestors != ancestors {
+                            state.ancestors = ancestors
+                            appliedAncestors = ancestors
+                        }
+                        // Bump panelVersion so parent-driven SwiftUI updates
+                        // re-evaluate `state.panel()` inside the persistent
+                        // `NSHostingController` without replacing `rootView`.
+                        state.panelVersion &+= 1
+                    }
                     if appliedDark != dark, let popover {
                         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                         popover.appearance = appearance
@@ -5756,7 +5899,11 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                 old.close()
                 popover = nil
                 hostingController = nil
+                rootState = nil
                 appliedDark = nil
+                appliedBackground = nil
+                appliedOwnerId = nil
+                appliedAncestors = []
                 activeMaxSize = nil
             }
             bernHideActiveMacProgressiveTooltip()
@@ -5770,7 +5917,20 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
 
             let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let rect = anchor.bounds.isEmpty ? NSRect(x: 0, y: 0, width: 1, height: 1) : anchor.bounds
-            let host = NSHostingController(rootView: makeRootView(maxSize: nil))
+            let state = PopoverState(
+                dark: dark,
+                background: background,
+                ownerId: ownerId,
+                ancestors: ancestors,
+                environment: environment,
+                maxSize: nil,
+                panel: panel
+            )
+            let hostView = PopoverHostView(state: state) { [weak self] in
+                self?.dismiss(animated: true)
+            }
+            let host = NSHostingController(rootView: hostView)
+            rootViewAssignCount += 1
             host.view.appearance = appearance
             host.sizingOptions = [.preferredContentSize]
 
@@ -5781,7 +5941,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                     ? bounds.preferred.height
                     : bounds.screenMax.height
                 resolvedMaxSize = CGSize(width: bounds.screenMax.width, height: maxH)
-                host.rootView = makeRootView(maxSize: resolvedMaxSize)
+                state.maxSize = resolvedMaxSize
             }
 
             let next = NSPopover()
@@ -5792,8 +5952,12 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             next.contentViewController = host
 
             self.hostingController = host
+            self.rootState = state
             self.popover = next
             self.appliedDark = dark
+            self.appliedBackground = background
+            self.appliedOwnerId = ownerId
+            self.appliedAncestors = ancestors
             self.activeMaxSize = resolvedMaxSize
 
             next.show(relativeTo: rect, of: anchor, preferredEdge: preferredEdge)
@@ -5815,7 +5979,11 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                 current.close()
                 popover = nil
                 hostingController = nil
+                rootState = nil
                 appliedDark = nil
+                appliedBackground = nil
+                appliedOwnerId = nil
+                appliedAncestors = []
                 activeMaxSize = nil
             } else {
                 current.close()
@@ -5832,7 +6000,11 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             }
             popover = nil
             hostingController = nil
+            rootState = nil
             appliedDark = nil
+            appliedBackground = nil
+            appliedOwnerId = nil
+            appliedAncestors = []
             activeMaxSize = nil
         }
 
@@ -5873,7 +6045,11 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             let token = sessionToken
             popover = nil
             hostingController = nil
+            rootState = nil
             appliedDark = nil
+            appliedBackground = nil
+            appliedOwnerId = nil
+            appliedAncestors = []
             activeMaxSize = nil
             if activeToken == token {
                 activeToken = nil
@@ -6803,7 +6979,7 @@ struct BernHeroScopeExitProbe: NSViewRepresentable {
 struct BernPictureHeroProbe: NSViewRepresentable {
     let id: String
     var scopes: Set<UUID> = []
-    let picture: BernImage.Picture?
+    let picture: BernPicture?
     let fit: BernImageFit
     let corner: CGFloat
     let motion: BernMotion
@@ -6845,7 +7021,7 @@ struct BernPictureHeroProbe: NSViewRepresentable {
 final class BernPictureHeroAnchor: NSView {
     var key = ""
     var scopes: Set<UUID> = []
-    var picture: BernImage.Picture?
+    var picture: BernPicture?
     var fit = BernImageFit.cover
     var corner: CGFloat = 0
     var motion = BernMotion(period: 0.48, damping: 0.86)
@@ -7109,7 +7285,7 @@ final class BernWindowImageHeroes {
         }
     }
 
-    func existingPicture(for key: String) -> BernImage.Picture? {
+    func existingPicture(for key: String) -> BernPicture? {
         entries[key]?.last(where: { $0.anchor?.picture != nil })?.anchor?.picture
     }
 

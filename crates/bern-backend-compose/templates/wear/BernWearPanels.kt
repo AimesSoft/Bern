@@ -62,6 +62,7 @@ fun BernScrollColumn(modifier: Modifier, state: ScrollState, content: @Composabl
 
 @Composable
 internal fun BernWearDialog(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    if (!LocalBernPageVisible.current) return
     Dialog(visible = true, onDismissRequest = onDismiss) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             BernPopupContent { BernWearColumn(content = content) }
@@ -77,6 +78,7 @@ fun BernForm(gap: Dp?, rows: BernRows, content: @Composable ColumnScope.() -> Un
 @Composable
 fun BernModal(width: Dp, height: Dp, cover: Boolean, enter: EnterTransition?, exit: ExitTransition?,
     dismiss: (() -> Unit)? = null, content: @Composable () -> Unit) {
+    if (!LocalBernPageVisible.current) return
     androidx.compose.ui.window.Dialog(onDismissRequest = { dismiss?.invoke() },
         properties = DialogProperties(dismissOnBackPress = dismiss != null, dismissOnClickOutside = dismiss != null,
             usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -158,6 +160,7 @@ fun BernInspector(presented: Boolean, onDismiss: () -> Unit, content: @Composabl
 
 @Composable
 fun BernToast(text: String, icon: ImageVector?, key: Any, duration: Double, motion: BernMotion) {
+    if (!LocalBernPageVisible.current) return
     var shown by remember { mutableStateOf(true) }
     LaunchedEffect(key) { shown = true; delay((duration * 1000).toLong().coerceAtLeast(0)); shown = false }
     if (shown) Dialog(visible = true, onDismissRequest = { shown = false }) {
@@ -295,15 +298,17 @@ fun BernToolbarSearch(target: String, text: String, onText: (String) -> Unit, pr
 fun BernSearchPalette(target: String, text: String, onText: (String) -> Unit, prompt: String,
     panelPrompt: String, width: Dp, height: Dp, submit: (() -> Unit)?, results: @Composable ColumnScope.() -> Unit) {
     var open by remember { mutableStateOf(false) }
+    val pageVisible = LocalBernPageVisible.current
+    LaunchedEffect(pageVisible) { if (!pageVisible) open = false }
     val opener = remember { { open = true } }
-    DisposableEffect(target) {
-        BernSearchPalettes.register(target, opener)
+    DisposableEffect(target, pageVisible) {
+        if (pageVisible) BernSearchPalettes.register(target, opener)
         onDispose { BernSearchPalettes.remove(target, opener) }
     }
     BernControl(target, "search", prompt, actions = BernControlActions(activate = opener, focus = opener,
         edit = onText, submit = submit, value = { if (open) "open: $text" else text }))
     BernIconButton(prompt, BernIcons.get("magnifyingglass"), true, Modifier.testTag(target), onClick = opener)
-    if (open) BernWearDialog(onDismiss = { open = false }) {
+    if (open && pageVisible) BernWearDialog(onDismiss = { open = false }) {
         val state = remember { BernPaletteState { open = false } }
         CompositionLocalProvider(LocalBernSearchPalette provides state) {
             BernSearchField(text, onText, panelPrompt, submit)

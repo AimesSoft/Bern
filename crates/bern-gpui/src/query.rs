@@ -115,16 +115,18 @@ fn store(key: &str, bytes: &[u8]) -> bool {
     })
 }
 
-/// An answer from the engine; true when a window has to draw again.
-pub(crate) fn receive(id: u64, bytes: &[u8]) -> bool {
-    let key = SUBSCRIPTIONS.with(|subscriptions| {
+/// An answer from the engine; returns the owning window id when a window has
+/// to draw again.
+pub(crate) fn receive(id: u64, bytes: &[u8]) -> Option<String> {
+    let found = SUBSCRIPTIONS.with(|subscriptions| {
         subscriptions
             .borrow()
             .iter()
             .find(|(_, subscription)| subscription.id == id)
-            .map(|(key, _)| key.clone())
+            .map(|(key, subscription)| (key.clone(), subscription.window.clone()))
     });
-    key.is_some_and(|key| store(&key, bytes))
+    let (key, window) = found?;
+    store(&key, bytes).then_some(window)
 }
 
 /// Send parameters to subscription `key`; the reply is its state now.

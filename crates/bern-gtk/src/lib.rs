@@ -263,6 +263,8 @@ pub struct WindowDef {
     pub hide_on_deactivate: Option<fn(&Ctx) -> bool>,
     /// Whether this window supports multiple runtime instances keyed by string.
     pub multi: bool,
+    /// Whether this auxiliary window is eligible for hot reuse across close/reopen.
+    pub reusable: bool,
 }
 
 /// The accent and appearance of `WindowSet`, chosen at run time.

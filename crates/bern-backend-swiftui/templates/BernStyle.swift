@@ -2192,6 +2192,7 @@ struct BernToast: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.regularMaterial, in: Capsule())
+        .compositingGroup()
         .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
         .opacity(shown ? 1 : 0)
         .offset(y: shown || reduce || bernForcedReduceMotion ? 0 : 24)
@@ -2969,7 +2970,7 @@ private struct BernHero: ViewModifier {
 /// Apple platforms retain SwiftUI's shared-element implementation.
 struct BernPictureHero: ViewModifier {
     let id: String?
-    let picture: BernImage.Picture?
+    let picture: BernPicture?
     let fit: BernImageFit
     let corner: CGFloat
     let motion: BernMotion
@@ -9208,6 +9209,7 @@ private struct BernPaletteGlassSurface: ViewModifier {
                 .clipShape(shape)
                 .contentShape(shape)
                 .overlay { shape.strokeBorder(.primary.opacity(scheme == .dark ? 0.14 : 0.09), lineWidth: 0.5) }
+                .compositingGroup()
                 .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.16), radius: 18, x: 0, y: 14)
         }
     }
@@ -10583,7 +10585,11 @@ private struct BernModalSurface: ViewModifier {
     private func drawn(_ content: Content, fill: () -> some View) -> some View {
         content
             .clipShape(shape)
-            .background { fill().shadow(color: .black.opacity(0.28), radius: 40, y: 20) }
+            .background {
+                fill()
+                    .compositingGroup()
+                    .shadow(color: .black.opacity(0.28), radius: 40, y: 20)
+            }
             .overlay(shape.strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
     }
 }
@@ -13002,10 +13008,35 @@ struct BernComboBox<Value: Hashable>: View {
         return prompt.isEmpty ? label : prompt
     }
 
-    private var filtered: [(String, Value)] {
+    private struct OptionID: Hashable {
+        let value: Value
+        let occurrence: Int
+    }
+
+    private struct IdentifiedOption: Identifiable {
+        let id: OptionID
+        let label: String
+        let value: Value
+    }
+
+    private var identifiedOptions: [IdentifiedOption] {
+        var counts: [Value: Int] = [:]
+        counts.reserveCapacity(options.count)
+        return options.map { option in
+            let occurrence = counts[option.1, default: 0]
+            counts[option.1] = occurrence + 1
+            return IdentifiedOption(
+                id: OptionID(value: option.1, occurrence: occurrence),
+                label: option.0,
+                value: option.1
+            )
+        }
+    }
+
+    private var filtered: [IdentifiedOption] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return options }
-        return options.filter { $0.0.localizedCaseInsensitiveContains(trimmed) }
+        if trimmed.isEmpty { return identifiedOptions }
+        return identifiedOptions.filter { $0.label.localizedCaseInsensitiveContains(trimmed) }
     }
 
     private var trigger: some View {
@@ -13063,15 +13094,15 @@ struct BernComboBox<Value: Hashable>: View {
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(filtered.enumerated()), id: \.offset) { _, option in
-                        let selected = option.1 == selection
+                    ForEach(filtered) { option in
+                        let selected = option.value == selection
                         Button {
-                            selection = option.1
+                            selection = option.value
                             query = ""
                             open = false
                         } label: {
                             HStack(spacing: 8) {
-                                Text(verbatim: option.0)
+                                Text(verbatim: option.label)
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
                                 Spacer(minLength: 8)

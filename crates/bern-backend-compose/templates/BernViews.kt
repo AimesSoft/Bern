@@ -187,6 +187,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -194,7 +195,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -1638,7 +1642,7 @@ fun BernLanguagePicker(label: String, target: String, labelHidden: Boolean = fal
 @Composable
 fun BernProgressRing(value: Double, total: Double, width: androidx.compose.ui.unit.Dp, strokeWidth: Double, label: String?) {
     val fraction = if (total > 0) (value / total).coerceIn(0.0, 1.0).toFloat() else 0f
-    val shown by androidx.compose.animation.core.animateFloatAsState(
+    val shownState = androidx.compose.animation.core.animateFloatAsState(
         fraction, androidx.compose.animation.core.tween(250), label = "ring")
     val accent = MaterialTheme.colorScheme.primary
     androidx.compose.foundation.Canvas(
@@ -1649,7 +1653,7 @@ fun BernProgressRing(value: Double, total: Double, width: androidx.compose.ui.un
     ) {
         val stroke = strokeWidth.dp.toPx()
         drawArc(
-            accent, -90f, maxOf(shown * 360f, 0.01f), false,
+            accent, -90f, maxOf(shownState.value * 360f, 0.01f), false,
             topLeft = Offset(stroke / 2, stroke / 2),
             size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
             style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round),
@@ -1871,6 +1875,9 @@ fun BernMenu(
     items: @Composable (dismiss: () -> Unit) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val pageVisible = LocalBernPageVisible.current
+    LaunchedEffect(pageVisible) { if (!pageVisible) expanded = false }
+    val showing = expanded && pageVisible
     val weight = if (bold) FontWeight.Bold else null
     val density = LocalDensity.current
     Box(modifier) {
@@ -1907,7 +1914,7 @@ fun BernMenu(
             }
         }
         if (placement != null) {
-            if (expanded) {
+            if (showing) {
                 val gapPx = with(density) { 4.dp.roundToPx() }
                 Popup(
                     popupPositionProvider = BernPopupPositionProvider(placement, gapPx),
@@ -1929,7 +1936,7 @@ fun BernMenu(
                 }
             }
         } else {
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenu(expanded = showing, onDismissRequest = { expanded = false }) {
                 BernPopupContent { Column { items { expanded = false } } }
             }
         }
@@ -1974,9 +1981,11 @@ fun BernMenuItem(
 @Composable
 fun BernContextMenu(menu: @Composable (dismiss: () -> Unit) -> Unit, content: @Composable () -> Unit) {
     var open by remember { mutableStateOf(false) }
+    val pageVisible = LocalBernPageVisible.current
+    LaunchedEffect(pageVisible) { if (!pageVisible) open = false }
     Box(Modifier.bernMenuPress { open = true }) {
         content()
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenu(expanded = open && pageVisible, onDismissRequest = { open = false }) {
             BernPopupContent { Column { menu { open = false } } }
         }
     }
@@ -1997,16 +2006,143 @@ fun BernPointerEvents(
     content: @Composable () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    val pageVisible = LocalBernPageVisible.current
+    LaunchedEffect(pageVisible) { if (!pageVisible) open = false }
     val openMenu = { open = true }
     BernPointerBox(modifier, onDoubleTap, if (menu != null) openMenu else null, onWheelUp, onWheelDown, onHover, hoverDelay) {
         content()
-        if (menu != null) DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        if (menu != null) DropdownMenu(expanded = open && pageVisible, onDismissRequest = { open = false }) {
             BernPopupContent { Column { menu { open = false } } }
         }
     }
 }
 
 // @bern:wear-skip-end
+
+/// Bounded LRU keep-alive host for top-level navigation pages (`Tabs` and
+/// `SplitView` detail `Match`). Keeps up to `maxRetained` recently visited
+/// pages warm in `SaveableStateHolder` while isolating hidden pages from
+/// focus, input, semantics, chrome, shortcuts, timers, popups, media surfaces
+/// and offscreen lazy-grid slots.
+@Composable
+fun <K> BernKeepAlivePages(
+    activeKey: K,
+    visibleKeys: List<K>? = null,
+    maxRetained: Int = if (BernHost.lowRam || BernHost.watch) 2 else 3,
+    content: @Composable (K) -> Unit,
+) {
+    val limit = maxRetained.coerceAtLeast(1)
+    val saveableHolder = rememberSaveableStateHolder()
+    // Insertion-ordered map preserves slot-table ordering across hot switches
+    // while tracking last-used order via a monotonic counter for LRU eviction.
+    val pages = remember { LinkedHashMap<K, Long>() }
+    val clock = remember { longArrayOf(0L) }
+    val evicted = ArrayList<Any>()
+    if (visibleKeys != null) {
+        val allowed = visibleKeys.toHashSet()
+        val iter = pages.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (entry.key != activeKey && entry.key !in allowed) {
+                evicted.add(BernKey.of(entry.key))
+                iter.remove()
+            }
+        }
+    }
+    clock[0] += 1L
+    pages[activeKey] = clock[0]
+    while (pages.size > limit) {
+        var oldestKey: K? = null
+        var oldestTick = Long.MAX_VALUE
+        var found = false
+        for ((k, tick) in pages) {
+            if (k != activeKey && tick < oldestTick) {
+                oldestTick = tick
+                oldestKey = k
+                found = true
+            }
+        }
+        if (!found) break
+        @Suppress("UNCHECKED_CAST")
+        val dropKey = oldestKey as K
+        pages.remove(dropKey)
+        evicted.add(BernKey.of(dropKey))
+    }
+    if (evicted.isNotEmpty()) {
+        SideEffect {
+            for (slotKey in evicted) saveableHolder.removeState(slotKey)
+        }
+    }
+    val snapshot = pages.keys.toList()
+    Box(Modifier.fillMaxSize()) {
+        for (pageKey in snapshot) {
+            val slotKey = BernKey.of(pageKey)
+            key(slotKey) {
+                val visible = pageKey == activeKey
+                BernKeepAlivePageSlot(visible = visible) {
+                    saveableHolder.SaveableStateProvider(slotKey) {
+                        content(pageKey)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BernKeepAlivePageSlot(
+    visible: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    var wasVisible by remember { mutableStateOf(visible) }
+    var settledHidden by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            wasVisible = true
+            settledHidden = false
+        } else {
+            if (wasVisible) {
+                wasVisible = false
+                focusManager.clearFocus(force = true)
+            }
+            // Allow one measure frame so virtualized grids/rows observe
+            // LocalBernPageVisible == false and drop offscreen slots, then
+            // park the hidden page with zero layout or draw work.
+            withFrameNanos { }
+            settledHidden = true
+        }
+    }
+    val slotModifier = if (visible) {
+        Modifier.fillMaxSize()
+    } else {
+        Modifier
+            .fillMaxSize()
+            .focusProperties { canFocus = false }
+            .clearAndSetSemantics {}
+    }
+    CompositionLocalProvider(LocalBernPageVisible provides visible) {
+        Layout(
+            content = content,
+            modifier = slotModifier,
+        ) { measurables, constraints ->
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            if (visible) {
+                val placeables = measurables.map { it.measure(loose) }
+                val width = constraints.constrainWidth(placeables.maxOfOrNull { it.width } ?: 0)
+                val height = constraints.constrainHeight(placeables.maxOfOrNull { it.height } ?: 0)
+                layout(width, height) {
+                    placeables.forEach { it.placeRelative(0, 0) }
+                }
+            } else if (!settledHidden) {
+                measurables.forEach { it.measure(loose) }
+                layout(0, 0) {}
+            } else {
+                layout(0, 0) {}
+            }
+        }
+    }
+}
 
 /// Runs `open` on a secondary click, or once a press has been held without
 /// moving; it sees the press before the views inside, and takes the rest of
@@ -2213,11 +2349,20 @@ private object BernRailScope : RowScope {
 private fun BernTabRail(content: @Composable () -> Unit, bar: @Composable RowScope.() -> Unit) {
     var open by remember { mutableStateOf(false) }
     val target = if (open) 216.dp else 80.dp
-    val width = if (bernReduceMotion()) target else androidx.compose.animation.core.animateDpAsState(target, label = "rail").value
+    val reduce = bernReduceMotion()
+    val widthState = if (reduce) {
+        rememberUpdatedState(target)
+    } else {
+        androidx.compose.animation.core.animateDpAsState(target, label = "rail")
+    }
     Row(Modifier.fillMaxSize()) {
         Column(
             Modifier
-                .width(width)
+                .layout { measurable, constraints ->
+                    val w = widthState.value.roundToPx().coerceIn(constraints.minWidth, constraints.maxWidth)
+                    val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+                    layout(w, placeable.height) { placeable.placeRelative(0, 0) }
+                }
                 .fillMaxHeight()
                 .onFocusChanged { open = it.hasFocus }
                 .padding(horizontal = 12.dp),
@@ -2403,7 +2548,7 @@ fun RowScope.BernTabItem(
     }
     if (LocalBernFloatingTabs.current) {
         val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-        val backing by androidx.compose.animation.animateColorAsState(
+        val backingState = androidx.compose.animation.animateColorAsState(
             if (selected) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f) else Color.Transparent,
             label = "tab",
         )
@@ -2412,7 +2557,7 @@ fun RowScope.BernTabItem(
                 .weight(1f)
                 .fillMaxHeight()
                 .clip(CircleShape)
-                .background(backing)
+                .drawBehind { drawRect(backingState.value) }
                 .clickable(role = androidx.compose.ui.semantics.Role.Tab, onClick = onClick)
                 .semantics { this.selected = selected; if (iconOnly) contentDescription = label },
             verticalArrangement = Arrangement.Center,
@@ -2664,23 +2809,31 @@ fun <T, S> BernQueryView(
     }
 }
 
-/// Gentle breathing alpha for skeleton placeholders, frozen under Reduce Motion.
+/// Gentle breathing alpha state for skeleton placeholders, frozen under Reduce
+/// Motion or when the enclosing page is hidden. Callers should read `.value` in
+/// `drawBehind` / `graphicsLayer` to avoid per-frame recomposition.
 @Composable
-fun bernSkeletonAlpha(baseOpacity: Float, pulse: Boolean): Float {
+fun bernSkeletonAlphaState(baseOpacity: Float, pulse: Boolean): State<Float> {
     val clamped = baseOpacity.coerceIn(0f, 1f)
-    if (!pulse || bernReduceMotion()) return clamped
+    if (!pulse || bernReduceMotion() || !LocalBernPageVisible.current) {
+        return rememberUpdatedState(clamped)
+    }
     val transition = rememberInfiniteTransition(label = "bern-skeleton")
-    val factor by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.55f,
+    return transition.animateFloat(
+        initialValue = clamped,
+        targetValue = clamped * 0.55f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "bern-skeleton-pulse",
     )
-    return clamped * factor
 }
+
+/// Gentle breathing alpha for skeleton placeholders, frozen under Reduce Motion.
+@Composable
+fun bernSkeletonAlpha(baseOpacity: Float, pulse: Boolean): Float =
+    bernSkeletonAlphaState(baseOpacity, pulse).value
 
 /// Non-interactive theme-aware skeleton placeholder shape.
 @Composable
@@ -2695,12 +2848,14 @@ fun BernSkeleton(
     baseOpacity: Float = 0.07f,
     pulse: Boolean = true,
 ) {
-    val clipShape = when (shape) {
-        "capsule", "circle" -> CircleShape
-        else -> RoundedCornerShape(corner)
+    val clipShape = remember(shape, corner) {
+        when (shape) {
+            "capsule", "circle" -> CircleShape
+            else -> RoundedCornerShape(corner)
+        }
     }
-    val alpha = bernSkeletonAlpha(baseOpacity, pulse)
-    val fillColor = LocalContentColor.current.copy(alpha = alpha)
+    val alphaState = bernSkeletonAlphaState(baseOpacity, pulse)
+    val baseColor = LocalContentColor.current
     val sized: Modifier = when {
         width != null && height != null -> Modifier.size(width, height)
         width != null && aspect != null && aspect > 0f -> Modifier.size(width, width / aspect)
@@ -2727,7 +2882,7 @@ fun BernSkeleton(
     Box(
         sized
             .clip(clipShape)
-            .background(fillColor)
+            .drawBehind { drawRect(baseColor.copy(alpha = alphaState.value)) }
             .clearAndSetSemantics {}
     )
 }
@@ -2748,7 +2903,7 @@ fun BernSkeletonHost(
     var showSkeleton by remember { mutableStateOf(false) }
     var hadContent by remember { mutableStateOf(!active) }
     var fadeTarget by remember { mutableFloatStateOf(1f) }
-    val contentAlpha by animateFloatAsState(
+    val contentAlphaState = animateFloatAsState(
         targetValue = if (reduced) 1f else fadeTarget,
         animationSpec = tween(durationMillis = 150),
         label = "bern-skeleton-fade",
@@ -2780,7 +2935,7 @@ fun BernSkeletonHost(
         } else if (hadContent) {
             if (wrapped) {
                 Box(
-                    modifier.graphicsLayer { alpha = contentAlpha },
+                    modifier.graphicsLayer { alpha = contentAlphaState.value },
                     propagateMinConstraints = modifier != Modifier,
                 ) {
                     CompositionLocalProvider(LocalBernFlex provides null) { content() }
@@ -2792,7 +2947,7 @@ fun BernSkeletonHost(
     } else {
         if (wrapped) {
             Box(
-                modifier.graphicsLayer { alpha = contentAlpha },
+                modifier.graphicsLayer { alpha = contentAlphaState.value },
                 propagateMinConstraints = modifier != Modifier,
             ) {
                 CompositionLocalProvider(LocalBernFlex provides null) { content() }
@@ -3468,6 +3623,7 @@ fun BernAlert(
     actions: List<BernAlertActionSpec>,
     onDismiss: (() -> Unit)?,
 ) {
+    if (!LocalBernPageVisible.current) return
     for (act in actions) {
         BernControl(
             act.target,
@@ -4229,6 +4385,7 @@ fun BernBottomSheet(
     onDismiss: (() -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (!LocalBernPageVisible.current) return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = detents == "large")
     ModalBottomSheet(
         onDismissRequest = { onDismiss?.invoke() },

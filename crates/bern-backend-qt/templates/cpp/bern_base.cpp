@@ -338,12 +338,56 @@ std::string KeyText(Value const& value) {
 // Reactive
 
 void Scope::OnDispose(std::function<void()> cleanup) {
-    if (disposed) cleanup();
+    if (disposed || silenced) cleanup();
     else cleanups.push_back(std::move(cleanup));
+}
+
+void Scope::OnImmediateDispose(std::function<void()> cleanup) {
+    if (disposed || silenced) cleanup();
+    else immediateCleanups.push_back(std::move(cleanup));
+}
+
+std::shared_ptr<bool> Scope::LiveToken() {
+    if (!live) live = std::make_shared<bool>(!silenced && !disposed);
+    return live;
+}
+
+void Scope::Silence() {
+    if (silenced) return;
+    silenced = true;
+    if (live) *live = false;
+    auto immediate = std::move(immediateCleanups);
+    immediateCleanups.clear();
+    for (auto it = immediate.rbegin(); it != immediate.rend(); ++it) {
+        try { (*it)(); } catch (...) { ReportCurrent("cleanup"); }
+    }
+    auto pendingEffects = std::move(effects);
+    effects.clear();
+    for (auto const& weak : pendingEffects) {
+        if (auto effect = weak.lock()) effect->Silence();
+    }
+}
+
+bool Scope::DisposeSome(size_t batch) {
+    if (disposed) return true;
+    Silence();
+    size_t ran = 0;
+    while (!cleanups.empty() && ran < batch) {
+        auto fn = std::move(cleanups.back());
+        cleanups.pop_back();
+        try { fn(); } catch (...) { ReportCurrent("cleanup"); }
+        ++ran;
+    }
+    if (cleanups.empty()) {
+        disposed = true;
+        return true;
+    }
+    return false;
 }
 
 void Scope::Dispose() {
     if (disposed) return;
+    Silence();
     disposed = true;
     auto pending = std::move(cleanups);
     cleanups.clear();
@@ -353,7 +397,7 @@ void Scope::Dispose() {
 }
 
 void Effect::Schedule() {
-    if (disposed) return;
+    if (disposed || silenced) return;
     if (Reactive::depth > 0) {
         if (!queued) {
             queued = true;
@@ -373,7 +417,7 @@ static void ClearSources(Effect* effect) {
 
 void Effect::Run() {
     queued = false;
-    if (disposed) return;
+    if (disposed || silenced) return;
     auto self = shared_from_this();
     ClearSources(this);
     auto previous = std::move(inner);
@@ -391,8 +435,15 @@ void Effect::Run() {
     previous.reset();
 }
 
+void Effect::Silence() {
+    if (silenced || disposed) return;
+    silenced = true;
+    if (inner) inner->Silence();
+}
+
 void Effect::Dispose() {
     if (disposed) return;
+    silenced = true;
     disposed = true;
     ClearSources(this);
     if (inner) inner->Dispose();
@@ -405,13 +456,21 @@ static std::vector<std::shared_ptr<Effect>> unowned;
 void Run(std::function<void()> body) {
     auto effect = std::make_shared<Effect>();
     effect->body = std::move(body);
-    if (current) current->OnDispose([effect] { effect->Dispose(); });
-    else unowned.push_back(effect);
+    if (current) {
+        current->effects.push_back(effect);
+        current->OnDispose([effect] { effect->Dispose(); });
+    } else {
+        unowned.push_back(effect);
+    }
     effect->Run();
 }
 
 void OnCleanup(std::function<void()> cleanup) {
     if (current) current->OnDispose(std::move(cleanup));
+}
+
+void OnImmediateCleanup(std::function<void()> cleanup) {
+    if (current) current->OnImmediateDispose(std::move(cleanup));
 }
 
 void Drain() {

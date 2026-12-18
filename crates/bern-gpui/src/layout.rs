@@ -842,10 +842,83 @@ pub(crate) fn default_tabs(
     Grow::ALL.apply(div().child(rendered)).into_any_element()
 }
 
+const LAYOUT_CACHE_LIMIT: usize = 256;
+/// Preload overscan before and after the visible viewport (as a fraction of
+/// viewport extent): `[-0.15, +1.10]` screens.
+const LAZY_OVERSCAN_BEFORE: f32 = 0.15;
+const LAZY_OVERSCAN_AFTER: f32 = 0.10;
+/// Hysteresis margin before triggering a lazy viewport rebuild while scrolling.
+const LAZY_REBUILD_MARGIN: f32 = 0.05;
+
+/// Compute the `[from, to]` overscanned coordinate window for a lazy container.
+pub(crate) fn lazy_visible_window(start: f32, end: f32) -> (f32, f32) {
+    let page = (end - start).max(0.0);
+    (
+        (start - page * LAZY_OVERSCAN_BEFORE).max(0.0),
+        (end + page * LAZY_OVERSCAN_AFTER).max(0.0),
+    )
+}
+
+/// Allocation-free 64-bit FNV-1a hash of a list item's key value, matching
+/// [`crate::value::key_text`] semantics for `Int` and `Text` keys.
+pub(crate) fn value_key_hash(value: &crate::protocol::Value) -> u64 {
+    fn fnv_bytes(bytes: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    }
+    match value {
+        crate::protocol::Value::Text(s) => fnv_bytes(s.as_bytes()),
+        crate::protocol::Value::Int(n) => {
+            let mut buf = [0u8; 24];
+            let mut pos = buf.len();
+            let negative = *n < 0;
+            let mut mag = n.unsigned_abs();
+            if mag == 0 {
+                pos -= 1;
+                buf[pos] = b'0';
+            } else {
+                while mag > 0 {
+                    pos -= 1;
+                    buf[pos] = b'0' + (mag % 10) as u8;
+                    mag /= 10;
+                }
+                if negative {
+                    pos -= 1;
+                    buf[pos] = b'-';
+                }
+            }
+            fnv_bytes(&buf[pos..])
+        }
+        other => {
+            let text = crate::value::key_text(other);
+            fnv_bytes(text.as_bytes())
+        }
+    }
+}
+
+fn bound_map<V>(map: &mut std::collections::HashMap<String, V>, key: &str, limit: usize) {
+    if map.len() >= limit && !map.contains_key(key) {
+        map.clear();
+    }
+}
+
 thread_local! {
     /// The width each grid was last given, by target.
     static GRID_WIDTHS: std::cell::RefCell<std::collections::HashMap<String, f32>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Purge per-window layout/virtualization caches when a window closes.
+pub(crate) fn forget_window(window_id: &str) {
+    let prefix = format!("{window_id}/");
+    LAZY.with(|all| all.borrow_mut().retain(|k, _| !k.starts_with(&prefix)));
+    LAZY_ROWS.with(|all| all.borrow_mut().retain(|k, _| !k.starts_with(&prefix)));
+    GRID_WIDTHS.with(|all| all.borrow_mut().retain(|k, _| !k.starts_with(&prefix)));
+    PREVIEW_HEIGHTS.with(|all| all.borrow_mut().retain(|k, _| !k.starts_with(&prefix)));
 }
 
 /// How a `Grid` lays out its children.
@@ -878,6 +951,7 @@ fn record_extent(
     {
         return false;
     }
+    bound_map(map, &key, LAYOUT_CACHE_LIMIT);
     map.insert(key, value);
     true
 }
@@ -886,7 +960,8 @@ fn record_extent(
 /// row by row; with `cell_ratio`, rows of a height that follows the column
 /// width, their content at the top. A masonry grid lays out as rows here.
 pub fn grid(c: &Ctx, id: &str, props: GridProps, children: Vec<El>) -> El {
-    let target = c.key(id);
+    let win_id = c.win().id.to_string();
+    let target = format!("{win_id}/{}", c.key(id));
     let given = GRID_WIDTHS
         .with(|widths| widths.borrow().get(&target).copied())
         .unwrap_or(c.win().width.get());
@@ -913,7 +988,7 @@ pub fn grid(c: &Ctx, id: &str, props: GridProps, children: Vec<El>) -> El {
                         record_extent(&mut widths.borrow_mut(), measured.clone(), width)
                     });
                     if changed {
-                        crate::host::redraw();
+                        crate::host::redraw_window(win_id.clone());
                     }
                 },
                 |_, _, _, _| {},
@@ -944,20 +1019,22 @@ thread_local! {
 }
 
 /// What a lazy grid knew in the last frame, in its own units.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Lazy {
     /// The part of the grid in sight: its top and bottom.
     sight: Option<(f32, f32)>,
-    /// Heights of built items by key, at the column width `laid`; the
-    /// guess for the rest.
-    heights: std::collections::HashMap<String, f32>,
+    /// Heights of built items by 64-bit key hash, at the column width `laid`;
+    /// the guess for the rest.
+    heights: std::collections::HashMap<u64, f32>,
     guess: f32,
     laid: f32,
-    /// For a scroll view's `position`: the view, the items' keys, where
+    /// For a scroll view's `position`: the view, the items' key hashes, where
     /// each row starts, and where the grid lay in the window.
     scroll: Option<std::rc::Rc<str>>,
-    keys: Vec<String>,
+    key_hashes: Vec<u64>,
     starts: Vec<f32>,
+    fixed_row: Option<f32>,
+    row_gap: f32,
     columns: usize,
     cell: f32,
     gap: f32,
@@ -966,21 +1043,34 @@ struct Lazy {
 }
 
 /// What a lazy horizontal row knew in the last frame, in its own units.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct LazyRow {
     /// The part of the row in sight: its left and right.
     sight: Option<(f32, f32)>,
-    /// Widths of built items by key; the guess for the rest.
-    widths: std::collections::HashMap<String, f32>,
+    /// Widths of built items by 64-bit key hash; the guess for the rest.
+    widths: std::collections::HashMap<u64, f32>,
     guess: f32,
-    /// For a scroll view's `position`: the view, the items' keys, where
+    /// For a scroll view's `position`: the view, the items' key hashes, where
     /// each item starts, and where the row lay in the window.
     scroll: Option<std::rc::Rc<str>>,
-    keys: Vec<String>,
+    key_hashes: Vec<u64>,
     starts: Vec<f32>,
     gap: f32,
     pad: (f32, f32),
     bounds: Option<gpui::Bounds<gpui::Pixels>>,
+}
+
+fn record_extent_hash(map: &mut std::collections::HashMap<u64, f32>, key: u64, value: f32) -> bool {
+    if !value.is_finite() || value <= 0.0 {
+        return false;
+    }
+    if let Some(&prev) = map.get(&key)
+        && (prev - value).abs() <= 0.5
+    {
+        return false;
+    }
+    map.insert(key, value);
+    true
 }
 
 /// Where the item `key` of a lazy grid or lazy row in the scroll view `scroll`
@@ -990,7 +1080,7 @@ pub(crate) fn lazy_reach(
     scroll: &str,
     key: &crate::protocol::Value,
 ) -> Option<gpui::Bounds<gpui::Pixels>> {
-    let wanted = crate::value::key_text(key);
+    let wanted = value_key_hash(key);
     let scale = crate::units::scale();
     LAZY.with(|all| {
         all.borrow().values().find_map(|grid| {
@@ -998,10 +1088,22 @@ pub(crate) fn lazy_reach(
                 return None;
             }
             let bounds = grid.bounds?;
-            let at = grid.keys.iter().position(|one| *one == wanted)?;
+            let at = grid.key_hashes.iter().position(|&one| one == wanted)?;
             let row = at / grid.columns.max(1);
-            let top = *grid.starts.get(row)?;
-            let bottom = grid.starts.get(row + 1).map_or(top, |next| next - grid.gap);
+            let (top, bottom) = match grid.fixed_row {
+                Some(h) => {
+                    let top = row as f32 * (h + grid.row_gap);
+                    (top, top + h)
+                }
+                None => {
+                    let top = *grid.starts.get(row)?;
+                    let bottom = grid
+                        .starts
+                        .get(row + 1)
+                        .map_or(top, |next| next - grid.row_gap);
+                    (top, bottom)
+                }
+            };
             let x = grid.pad.0 + (at % grid.columns.max(1)) as f32 * (grid.cell + grid.gap);
             Some(gpui::Bounds::new(
                 bounds.origin
@@ -1020,7 +1122,7 @@ pub(crate) fn lazy_reach(
                     return None;
                 }
                 let bounds = row.bounds?;
-                let at = row.keys.iter().position(|one| *one == wanted)?;
+                let at = row.key_hashes.iter().position(|&one| one == wanted)?;
                 let left = *row.starts.get(at)?;
                 let right = row.starts.get(at + 1).map_or(left, |next| next - row.gap);
                 Some(gpui::Bounds::new(
@@ -1040,9 +1142,8 @@ pub(crate) fn lazy_reach(
 }
 
 /// A `Row` whose items are one `ForEach` inside a horizontal scroll view:
-/// builds only the items near what is in sight, one view's width before and
-/// after it, by what of it was in sight in the last frame; the items to the
-/// left and right stand as space of their width, caching measured item widths.
+/// builds only the items near what is in sight (`[-0.15, +1.10]` screens),
+/// updating cached layout state in place without cloning item key strings.
 pub fn lazy_row(
     c: &Ctx,
     id: &str,
@@ -1051,56 +1152,69 @@ pub fn lazy_row(
     key: impl Fn(&crate::protocol::Value) -> crate::protocol::Value,
     row: impl Fn(&Ctx, &crate::protocol::Value, bool) -> Vec<El>,
 ) -> El {
-    let target = format!("{}/{}", c.win().id, c.key(id));
+    let win_id = c.win().id.to_string();
+    let target = format!("{win_id}/{}", c.key(id));
     let scale = crate::units::scale();
     let pad = (
         props.pad.x.unwrap_or(props.pad.all),
         props.pad.y.unwrap_or(props.pad.all),
     );
     let gap = props.gap;
-    let keys: Vec<String> = items
-        .iter()
-        .map(|(item, _)| crate::value::key_text(&key(item)))
-        .collect();
-    let mut state = LAZY_ROWS
-        .with(|all| all.borrow().get(&target).cloned())
-        .unwrap_or_default();
-    let count = keys.len();
-    let mut starts = vec![0.0f32; count + 1];
-    let mut at = 0.0;
-    for (i, start) in starts.iter_mut().enumerate().take(count) {
-        *start = at;
-        let width = state.widths.get(&keys[i]).copied().unwrap_or(state.guess);
-        at += width + gap;
-    }
-    starts[count] = at;
-    let total = if count > 0 { at - gap } else { 0.0 };
-    // The first item whose trailing edge is past `x`.
-    let item_at = |x: f32| {
-        starts[1..]
-            .partition_point(|start| start - gap <= x)
-            .min(count)
-    };
-    let known = state.guess > 0.0;
-    let (from, to) = match state.sight {
-        Some((left, right)) if known => {
-            let page = (right - left).max(0.0);
-            let from = item_at((left - page).max(0.0));
-            (
-                from,
-                (item_at((right + page).max(0.0)) + 1).min(count).max(from),
-            )
+    let count = items.len();
+    let scroll_of = c.scroll_of();
+    let (from, to, start_from, start_to, total, visible_hashes) = LAZY_ROWS.with(|all| {
+        let mut all = all.borrow_mut();
+        bound_map(&mut all, &target, LAYOUT_CACHE_LIMIT);
+        let state = all.entry(target.clone()).or_default();
+        state.key_hashes.clear();
+        state.key_hashes.reserve(count);
+        for (item, _) in &items {
+            state.key_hashes.push(value_key_hash(&key(item)));
         }
-        _ => (0, count.min(12)),
-    };
-    state.scroll = c.scroll_of();
-    state.keys = keys.clone();
-    state.starts = starts.clone();
-    state.gap = gap;
-    state.pad = pad;
-    LAZY_ROWS.with(|all| all.borrow_mut().insert(target.clone(), state));
-    let cells = (from..to).map(|i| {
-        let measured = (target.clone(), keys[i].clone());
+        state.starts.resize(count + 1, 0.0);
+        let mut at = 0.0;
+        for i in 0..count {
+            state.starts[i] = at;
+            let width = state
+                .widths
+                .get(&state.key_hashes[i])
+                .copied()
+                .unwrap_or(state.guess);
+            at += width + gap;
+        }
+        state.starts[count] = at;
+        let total = if count > 0 { at - gap } else { 0.0 };
+        let item_at = |x: f32| {
+            state.starts[1..]
+                .partition_point(|start| start - gap <= x)
+                .min(count)
+        };
+        let known = state.guess > 0.0;
+        let (from, to) = match state.sight {
+            Some((left, right)) if known => {
+                let (win_left, win_right) = lazy_visible_window(left, right);
+                let from = item_at(win_left);
+                (from, (item_at(win_right) + 1).min(count).max(from))
+            }
+            _ => (0, count.min(12)),
+        };
+        state.scroll = scroll_of;
+        state.gap = gap;
+        state.pad = pad;
+        let visible_hashes: Vec<u64> = state.key_hashes[from..to].to_vec();
+        (
+            from,
+            to,
+            state.starts[from],
+            state.starts[to],
+            total,
+            visible_hashes,
+        )
+    });
+    let cells = (from..to).enumerate().map(|(offset, i)| {
+        let key_hash = visible_hashes[offset];
+        let measured_target = target.clone();
+        let measured_win = win_id.clone();
         let (item, gone) = &items[i];
         let mut cell = div().relative().flex().flex_row().flex_none().gap(px(gap));
         cell = match props.align {
@@ -1115,21 +1229,21 @@ pub fn lazy_row(
             let probe = gpui::canvas(
                 move |bounds, _, _| {
                     let width = f32::from(bounds.size.width) / scale;
-                    if width <= 0.0 {
+                    if !width.is_finite() || width <= 0.0 {
                         return;
                     }
                     let changed = LAZY_ROWS.with(|all| {
                         let mut all = all.borrow_mut();
-                        let Some(lazy) = all.get_mut(&measured.0) else {
+                        let Some(lazy) = all.get_mut(&measured_target) else {
                             return false;
                         };
                         if lazy.guess <= 0.0 {
                             lazy.guess = width;
                         }
-                        lazy.widths.insert(measured.1.clone(), width) != Some(width)
+                        record_extent_hash(&mut lazy.widths, key_hash, width)
                     });
                     if changed {
-                        crate::host::redraw();
+                        crate::host::redraw_window(measured_win.clone());
                     }
                 },
                 |_, _, _, _| {},
@@ -1141,14 +1255,15 @@ pub fn lazy_row(
         cell
     });
     let span = (
-        starts[from],
+        start_from,
         if to > from {
-            starts[to] - gap
+            start_to - gap
         } else {
-            starts[from]
+            start_from
         },
     );
     let seen = target.clone();
+    let seen_win = win_id.clone();
     let probe = gpui::canvas(
         move |bounds, window, _| {
             let mask = window.content_mask().bounds;
@@ -1162,12 +1277,13 @@ pub fn lazy_row(
                 lazy.bounds = Some(bounds);
                 let before = lazy.sight.replace((left, right));
                 let page = (right - left).max(0.0);
-                let covered = (span.0 <= (left - page).max(0.0) + 0.5 || from == 0)
-                    && (span.1 >= (right + page).min(total) - 0.5 || to == count);
+                let margin = page * LAZY_REBUILD_MARGIN;
+                let covered = (span.0 <= (left - margin).max(0.0) + 0.5 || from == 0)
+                    && (span.1 >= (right + margin).min(total) - 0.5 || to == count);
                 before.is_none() || !covered
             });
             if moved {
-                crate::host::redraw();
+                crate::host::redraw_window(seen_win.clone());
             }
         },
         |_, _, _, _| {},
@@ -1183,7 +1299,7 @@ pub fn lazy_row(
     };
     let body = body.children(cells);
     let after = if to < count {
-        total - starts[to] + if to > from { gap } else { 0.0 }
+        total - start_to + if to > from { gap } else { 0.0 }
     } else {
         0.0
     };
@@ -1192,7 +1308,7 @@ pub fn lazy_row(
         .flex()
         .flex_row()
         .flex_none()
-        .child(div().flex_none().w(px(starts[from])))
+        .child(div().flex_none().w(px(start_from)))
         .child(body)
         .child(div().flex_none().w(px(after.max(0.0))))
         .child(probe);
@@ -1206,12 +1322,8 @@ pub fn lazy_row(
 }
 
 /// A `Grid` whose items are one `ForEach`: in a scroll view it builds only
-/// the rows near what is in sight, one view's height before and after it,
-/// by what of it was in sight in the last frame; the rows above and below
-/// stand as space of their height, a row not yet built as tall as the
-/// first item built. `items` come from `rows`: those marked gone play their
-/// `disappear` where they were. `row` builds an item's elements. Laid out
-/// as `grid`.
+/// the rows near what is in sight (`[-0.15, +1.10]` screens), updating cached
+/// layout state in place without per-frame `Vec<String>` allocations.
 pub fn lazy_grid(
     c: &Ctx,
     id: &str,
@@ -1220,7 +1332,8 @@ pub fn lazy_grid(
     key: impl Fn(&crate::protocol::Value) -> crate::protocol::Value,
     row: impl Fn(&Ctx, &crate::protocol::Value, bool) -> Vec<El>,
 ) -> El {
-    let target = format!("{}/{}", c.win().id, c.key(id));
+    let win_id = c.win().id.to_string();
+    let target = format!("{win_id}/{}", c.key(id));
     let scale = crate::units::scale();
     let given = GRID_WIDTHS
         .with(|widths| widths.borrow().get(&target).copied())
@@ -1237,86 +1350,99 @@ pub fn lazy_grid(
         .cell_ratio
         .filter(|ratio| *ratio > 0.0)
         .map(|ratio| cell / ratio + props.cell_extra);
-    let keys: Vec<String> = items
-        .iter()
-        .map(|(item, _)| crate::value::key_text(&key(item)))
-        .collect();
-    let mut state = LAZY
-        .with(|all| all.borrow().get(&target).cloned())
-        .unwrap_or_default();
-    // Another width wraps text otherwise: heights are measured again.
-    if (state.laid - cell).abs() > 0.5 {
-        state.laid = cell;
-        state.heights.clear();
-        state.guess = 0.0;
-    }
-    let rows = keys.len().div_ceil(columns);
-    let mut starts = vec![0.0f32; rows + 1];
-    let mut at = 0.0;
-    for (line, start) in starts.iter_mut().enumerate().take(rows) {
-        *start = at;
-        let tallest = fixed.unwrap_or_else(|| {
-            keys[line * columns..((line + 1) * columns).min(keys.len())]
-                .iter()
-                .map(|key| state.heights.get(key).copied().unwrap_or(state.guess))
-                .fold(0.0, f32::max)
-        });
-        at += tallest + row_gap;
-    }
-    starts[rows] = at;
-    let total = if rows > 0 { at - row_gap } else { 0.0 };
-    // The first row whose bottom is below `y`.
-    let row_at = |y: f32| {
-        starts[1..]
-            .partition_point(|start| start - row_gap <= y)
-            .min(rows)
-    };
-    let known = state.guess > 0.0 || fixed.is_some();
-    let (from, to) = match state.sight {
-        Some((top, bottom)) if known => {
-            let page = bottom - top;
-            let from = row_at((top - page).max(0.0));
-            (
-                from,
-                (row_at((bottom + page).max(0.0)) + 1).min(rows).max(from),
-            )
+    let count = items.len();
+    let rows = count.div_ceil(columns);
+    let scroll_of = c.scroll_of();
+    let (from, to, start_from, start_to, total, visible_hashes) = LAZY.with(|all| {
+        let mut all = all.borrow_mut();
+        bound_map(&mut all, &target, LAYOUT_CACHE_LIMIT);
+        let state = all.entry(target.clone()).or_default();
+        // Another width wraps text otherwise: heights are measured again.
+        if (state.laid - cell).abs() > 0.5 {
+            state.laid = cell;
+            state.heights.clear();
+            state.guess = 0.0;
         }
-        _ => (0, rows.min(24usize.div_ceil(columns))),
-    };
-    state.scroll = c.scroll_of();
-    state.keys = keys.clone();
-    state.starts = starts.clone();
-    state.columns = columns;
-    state.cell = cell;
-    state.gap = props.gap;
-    state.pad = pad;
-    LAZY.with(|all| all.borrow_mut().insert(target.clone(), state));
-    let first = (from * columns).min(keys.len());
-    let last = (to * columns).min(keys.len());
-    let cells = (first..last).map(|i| {
-        let measured = (target.clone(), keys[i].clone());
-        // The item's height, measured where it is laid out.
-        let probe = gpui::canvas(
-            move |bounds, _, _| {
-                let height = f32::from(bounds.size.height) / scale;
-                let changed = LAZY.with(|all| {
-                    let mut all = all.borrow_mut();
-                    let Some(grid) = all.get_mut(&measured.0) else {
-                        return false;
-                    };
-                    if grid.guess <= 0.0 && height > 0.0 {
-                        grid.guess = height;
-                    }
-                    record_extent(&mut grid.heights, measured.1.clone(), height)
-                });
-                if changed {
-                    crate::host::redraw();
+        let need_all_hashes = scroll_of.is_some() || fixed.is_none();
+        if need_all_hashes {
+            state.key_hashes.clear();
+            state.key_hashes.reserve(count);
+            for (item, _) in &items {
+                state.key_hashes.push(value_key_hash(&key(item)));
+            }
+        } else {
+            state.key_hashes.clear();
+        }
+        let (from, to, start_from, start_to, total) = if let Some(fixed_h) = fixed {
+            let step = (fixed_h + row_gap).max(1.0);
+            let total = if rows > 0 {
+                rows as f32 * step - row_gap
+            } else {
+                0.0
+            };
+            let (from, to) = match state.sight {
+                Some((top, bottom)) => {
+                    let (win_top, win_bottom) = lazy_visible_window(top, bottom);
+                    let from = ((win_top / step).floor().max(0.0) as usize).min(rows);
+                    let to = (((win_bottom / step).ceil().max(0.0) as usize) + 1)
+                        .min(rows)
+                        .max(from);
+                    (from, to)
                 }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
+                None => (0, rows.min(24usize.div_ceil(columns))),
+            };
+            state.starts.clear();
+            (from, to, from as f32 * step, to as f32 * step, total)
+        } else {
+            state.starts.resize(rows + 1, 0.0);
+            let mut at = 0.0;
+            for line in 0..rows {
+                state.starts[line] = at;
+                let line_start = line * columns;
+                let line_end = ((line + 1) * columns).min(count);
+                let tallest = state.key_hashes[line_start..line_end]
+                    .iter()
+                    .map(|h| state.heights.get(h).copied().unwrap_or(state.guess))
+                    .fold(0.0, f32::max);
+                at += tallest + row_gap;
+            }
+            state.starts[rows] = at;
+            let total = if rows > 0 { at - row_gap } else { 0.0 };
+            let row_at = |y: f32| {
+                state.starts[1..]
+                    .partition_point(|start| start - row_gap <= y)
+                    .min(rows)
+            };
+            let known = state.guess > 0.0;
+            let (from, to) = match state.sight {
+                Some((top, bottom)) if known => {
+                    let (win_top, win_bottom) = lazy_visible_window(top, bottom);
+                    let from = row_at(win_top);
+                    (from, (row_at(win_bottom) + 1).min(rows).max(from))
+                }
+                _ => (0, rows.min(24usize.div_ceil(columns))),
+            };
+            (from, to, state.starts[from], state.starts[to], total)
+        };
+        state.scroll = scroll_of;
+        state.fixed_row = fixed;
+        state.row_gap = row_gap;
+        state.columns = columns;
+        state.cell = cell;
+        state.gap = props.gap;
+        state.pad = pad;
+        let first = (from * columns).min(count);
+        let last = (to * columns).min(count);
+        let visible_hashes: Vec<u64> = if fixed.is_none() {
+            state.key_hashes[first..last].to_vec()
+        } else {
+            Vec::new()
+        };
+        (from, to, start_from, start_to, total, visible_hashes)
+    });
+    let first = (from * columns).min(count);
+    let last = (to * columns).min(count);
+    let cells = (first..last).enumerate().map(|(offset, i)| {
         let (item, gone) = &items[i];
         let cell = div().relative().flex().flex_col().min_w(px(0.0));
         let cell = match props.align {
@@ -1325,21 +1451,48 @@ pub fn lazy_grid(
             Some(_) => cell.items_start(),
             None => cell,
         };
-        let cell = cell.children(row(c, item, *gone)).child(probe);
+        let cell = cell.children(row(c, item, *gone));
         match fixed {
             Some(height) => cell.h(px(height)),
-            None => cell,
+            None => {
+                let key_hash = visible_hashes[offset];
+                let measured_target = target.clone();
+                let measured_win = win_id.clone();
+                let probe = gpui::canvas(
+                    move |bounds, _, _| {
+                        let height = f32::from(bounds.size.height) / scale;
+                        let changed = LAZY.with(|all| {
+                            let mut all = all.borrow_mut();
+                            let Some(grid) = all.get_mut(&measured_target) else {
+                                return false;
+                            };
+                            if grid.guess <= 0.0 && height > 0.0 {
+                                grid.guess = height;
+                            }
+                            record_extent_hash(&mut grid.heights, key_hash, height)
+                        });
+                        if changed {
+                            crate::host::redraw_window(measured_win.clone());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full();
+                cell.child(probe)
+            }
         }
     });
     let span = (
-        starts[from],
+        start_from,
         if to > from {
-            starts[to] - row_gap
+            start_to - row_gap
         } else {
-            starts[from]
+            start_from
         },
     );
     let seen = target.clone();
+    let seen_win = win_id.clone();
     // What of the grid is in sight, and how wide it is: when the rows to
     // build change, the next frame builds them.
     let probe = gpui::canvas(
@@ -1361,14 +1514,13 @@ pub fn lazy_grid(
                 }
                 grid.bounds = Some(bounds);
                 let before = grid.sight.replace((top, bottom));
-                // The rows built must reach one view's height past what is
-                // in sight, on both sides.
-                let covered = (span.0 <= (top - page).max(0.0) + 0.5 || from == 0)
-                    && (span.1 >= (bottom + page).min(total) - 0.5 || to == rows);
+                let margin = page * LAZY_REBUILD_MARGIN;
+                let covered = (span.0 <= (top - margin).max(0.0) + 0.5 || from == 0)
+                    && (span.1 >= (bottom + margin).min(total) - 0.5 || to == rows);
                 before.is_none() || !covered
             });
             if widened || moved {
-                crate::host::redraw();
+                crate::host::redraw_window(seen_win.clone());
             }
         },
         |_, _, _, _| {},
@@ -1382,7 +1534,7 @@ pub fn lazy_grid(
         .gap_y(px(row_gap))
         .children(cells);
     let below = if to < rows {
-        total - starts[to] + row_gap
+        total - start_to + row_gap
     } else {
         0.0
     };
@@ -1390,7 +1542,7 @@ pub fn lazy_grid(
         .relative()
         .flex()
         .flex_col()
-        .child(div().flex_none().h(px(starts[from])))
+        .child(div().flex_none().h(px(start_from)))
         .child(body)
         .child(div().flex_none().h(px(below.max(0.0))))
         .child(probe);
@@ -1448,6 +1600,7 @@ pub(crate) fn default_preview_list(
     props: PreviewProps,
     row: &dyn Fn(&Ctx, crate::protocol::Value) -> Vec<El>,
 ) -> El {
+    let win_id = c.win().id.to_string();
     let target = c.key(id);
     let height = PREVIEW_HEIGHTS.with(|heights| heights.borrow().get(&target).copied());
     let step = props.item_height + props.gap;
@@ -1499,7 +1652,7 @@ pub(crate) fn default_preview_list(
                         record_extent(&mut heights.borrow_mut(), measured.clone(), height)
                     });
                     if changed {
-                        crate::host::redraw();
+                        crate::host::redraw_window(win_id.clone());
                     }
                 },
                 |_, _, _, _| {},
@@ -1593,5 +1746,37 @@ mod tests {
         assert_eq!(valid_max_width(Some(f32::NAN)), None);
         assert_eq!(valid_max_width(Some(f32::INFINITY)), None);
         assert_eq!(valid_max_width(Some(480.0)), Some(480.0));
+    }
+
+    #[test]
+    fn lazy_visible_window_uses_tight_overscan_and_clamps_zero() {
+        let (lo, hi) = lazy_visible_window(1000.0, 2000.0);
+        assert!((lo - 850.0).abs() < 0.01, "lo={lo}");
+        assert!((hi - 2100.0).abs() < 0.01, "hi={hi}");
+
+        let (lo0, hi0) = lazy_visible_window(50.0, 1050.0);
+        assert_eq!(lo0, 0.0);
+        assert!((hi0 - 1150.0).abs() < 0.01, "hi0={hi0}");
+    }
+
+    #[test]
+    fn value_key_hash_matches_int_and_text_key_text_without_heap_alloc() {
+        use crate::protocol::Value;
+        assert_eq!(
+            value_key_hash(&Value::Int(42)),
+            value_key_hash(&Value::Text("42".into()))
+        );
+        assert_eq!(
+            value_key_hash(&Value::Int(-1024)),
+            value_key_hash(&Value::Text("-1024".into()))
+        );
+        assert_eq!(
+            value_key_hash(&Value::Int(0)),
+            value_key_hash(&Value::Text("0".into()))
+        );
+        assert_ne!(
+            value_key_hash(&Value::Text("item-1".into())),
+            value_key_hash(&Value::Text("item-2".into()))
+        );
     }
 }

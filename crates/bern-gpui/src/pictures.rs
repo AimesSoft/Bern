@@ -38,8 +38,12 @@ const SILENCE: Duration = Duration::from_secs(1);
 /// failed: GPUI has no word on the network.
 const NETWORK_CHECK: Duration = Duration::from_secs(5);
 
-/// Maximum in-memory raw byte LRU capacity (32 MiB).
-const MEMORY_CACHE_LIMIT: usize = 32 * 1024 * 1024;
+/// Maximum in-memory raw byte LRU capacity (4 MiB).
+const MEMORY_CACHE_LIMIT: usize = 1024 * 1024;
+/// Target in-memory raw byte LRU capacity when idle or backgrounded (512 KiB).
+const MEMORY_CACHE_IDLE_LIMIT: usize = 512 * 1024;
+/// Maximum cached average colors kept in memory.
+const AVERAGE_CACHE_LIMIT: usize = 256;
 /// Maximum on-disk picture cache capacity (256 MiB).
 const DISK_CACHE_LIMIT: u64 = 256 * 1024 * 1024;
 /// Target size after background disk pruning (192 MiB).
@@ -49,7 +53,7 @@ const MAX_CACHE_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// Trigger background disk pruning once every this many writes.
 const DISK_PRUNE_INTERVAL: u64 = 16;
 /// Maximum concurrent remote picture downloads.
-const MAX_CONCURRENT_REQUESTS: usize = 8;
+const MAX_CONCURRENT_REQUESTS: usize = 4;
 
 /// What one try at an address gave.
 enum Reading {
@@ -68,6 +72,8 @@ struct Views {
     count: usize,
     /// How many times it went from no views to one.
     appeared: u64,
+    /// Active view counts by window id (empty key = unattributed watcher).
+    windows: HashMap<String, usize>,
 }
 
 type FetchResult = (StatusCode, Arc<Vec<u8>>);
@@ -156,6 +162,23 @@ impl MemoryCache {
                 .get(key)
                 .is_some_and(|entry| entry.last_used == *stamp)
         });
+    }
+
+    fn trim_to(&mut self, target_bytes: usize) {
+        while self.total_bytes > target_bytes {
+            let Some((key, stamp)) = self.order.pop_front() else {
+                break;
+            };
+            if self
+                .entries
+                .get(&key)
+                .is_some_and(|entry| entry.last_used == stamp)
+                && let Some(removed) = self.entries.remove(&key)
+            {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+            }
+        }
+        self.compact_order();
     }
 }
 
@@ -380,6 +403,54 @@ pub(crate) fn set_priority(url: &str, priority: Priority) {
 
 pub(crate) fn is_memory_cached(url: &str) -> bool {
     !is_loopback(url) && MEMORY_CACHE.lock().unwrap().contains(url)
+}
+
+/// Trim raw picture byte cache and auxiliary tables when the application is
+/// idle, backgrounded, or minimizing memory footprint.
+pub(crate) fn trim_idle() {
+    MEMORY_CACHE
+        .lock()
+        .unwrap()
+        .trim_to(MEMORY_CACHE_IDLE_LIMIT);
+    VIEWS.lock().unwrap().retain(|_, v| v.count > 0);
+    if let Ok(mut averages) = AVERAGES.lock()
+        && averages.len() > AVERAGE_CACHE_LIMIT
+    {
+        averages.retain(|_, v| matches!(v, Average::Pending(_)));
+    }
+}
+
+/// Notify only the windows currently watching `url`, or broadcast when an
+/// unattributed watcher or viewless consumer is waiting.
+fn notify_url(url: &str, broadcast_if_empty: bool) {
+    let (windows, has_unattributed) = {
+        let all = VIEWS.lock().unwrap();
+        match all.get(url) {
+            Some(views) => {
+                let mut windows = Vec::new();
+                let mut unattributed = false;
+                for (win_id, &count) in &views.windows {
+                    if count == 0 {
+                        continue;
+                    }
+                    if win_id.is_empty() {
+                        unattributed = true;
+                    } else {
+                        windows.push(win_id.clone());
+                    }
+                }
+                (windows, unattributed)
+            }
+            None => (Vec::new(), false),
+        }
+    };
+    if has_unattributed || (windows.is_empty() && broadcast_if_empty) {
+        crate::host::redraw();
+    } else {
+        for win_id in windows {
+            crate::host::redraw_window(win_id);
+        }
+    }
 }
 
 /// Executor-agnostic async semaphore bounding concurrent remote downloads,
@@ -761,15 +832,17 @@ async fn drive_fetch(url: String, entry: Arc<InFlight>) {
                 if valid {
                     cache_put(&url, shared.clone());
                 }
+                let broadcast = entry.has_viewless_waiters();
                 finish_in_flight(&url, &entry, (StatusCode::OK, shared));
-                crate::host::redraw();
+                notify_url(&url, broadcast);
                 return;
             }
             Reading::Refused(status, bytes) => {
                 refuse(&url);
                 let shared = Arc::new(bytes);
+                let broadcast = entry.has_viewless_waiters();
                 finish_in_flight(&url, &entry, (status, shared));
-                crate::host::redraw();
+                notify_url(&url, broadcast);
                 return;
             }
             Reading::Unreachable => {
@@ -789,7 +862,7 @@ async fn wait_and_retry(url: &str, tries: &mut usize) {
     let wait = WAITS.get(*tries).copied();
     pause(url, wait.map(|seconds| seconds * jitter())).await;
     *tries = if wait.is_some() { *tries + 1 } else { 0 };
-    crate::host::redraw();
+    notify_url(url, false);
 }
 
 fn abandon_if_unused(url: &str, entry: &Arc<InFlight>) -> bool {
@@ -940,26 +1013,45 @@ pub(crate) fn try_again() {
 
 /// A view of a picture from the network, for as long as it is there. The
 /// first view of an address starts it over.
-pub(crate) struct Watch(String);
+pub(crate) struct Watch {
+    url: String,
+    window: String,
+}
 
 impl Watch {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(url: &str) -> Self {
+        Self::new_for_window(url, "")
+    }
+
+    pub(crate) fn new_for_window(url: &str, window: &str) -> Self {
         let mut all = VIEWS.lock().unwrap();
         let views = all.entry(url.to_string()).or_default();
         views.count += 1;
+        *views.windows.entry(window.to_string()).or_insert(0) += 1;
         if views.count == 1 {
             views.appeared += 1;
             drop(all);
             wake_url(url);
         }
-        Watch(url.to_string())
+        Watch {
+            url: url.to_string(),
+            window: window.to_string(),
+        }
     }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        if let Some(views) = VIEWS.lock().unwrap().get_mut(&self.0) {
-            views.count -= 1;
+        let mut all = VIEWS.lock().unwrap();
+        if let Some(views) = all.get_mut(&self.url) {
+            views.count = views.count.saturating_sub(1);
+            if let Some(count) = views.windows.get_mut(&self.window) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    views.windows.remove(&self.window);
+                }
+            }
         }
     }
 }
@@ -1002,18 +1094,56 @@ fn network_changed() {
 }
 
 /// What was refused may come on this network: GPUI's loader forgets it, and
-/// fills ask again.
-pub(crate) fn forget_refused(cx: &mut gpui::App) {
-    for url in REFUSED.lock().unwrap().drain() {
-        cx.remove_asset::<gpui::ImgResourceLoader>(&gpui::Resource::Uri(url.into()));
+/// fills ask again. Returns `None` if nothing was refused/cleared, `Some(None)`
+/// to broadcast, or `Some(Some(windows))` for targeted window redraws.
+pub(crate) fn forget_refused(cx: &mut gpui::App) -> Option<Option<HashSet<String>>> {
+    let refused: Vec<String> = REFUSED.lock().unwrap().drain().collect();
+    let mut targets = HashSet::new();
+    let mut broadcast = false;
+    {
+        let views = VIEWS.lock().unwrap();
+        for url in &refused {
+            if let Some(entry) = views.get(url) {
+                for (win_id, &count) in &entry.windows {
+                    if count == 0 {
+                        continue;
+                    }
+                    if win_id.is_empty() {
+                        broadcast = true;
+                    } else {
+                        targets.insert(win_id.clone());
+                    }
+                }
+            }
+        }
     }
+    for url in &refused {
+        cx.remove_asset::<gpui::ImgResourceLoader>(&gpui::Resource::Uri(url.clone().into()));
+        crate::content::remove_downsampled_assets_for_uri(cx, url);
+    }
+    let mut cleared_avg = false;
     if let Ok(mut averages) = AVERAGES.lock() {
+        let before = averages.len();
         averages.retain(|_, average| !matches!(average, Average::Known(None)));
+        cleared_avg = averages.len() != before;
+    }
+    if cleared_avg {
+        broadcast = true;
+    }
+    if refused.is_empty() && !cleared_avg {
+        return None;
+    }
+    if broadcast {
+        Some(None)
+    } else if targets.is_empty() {
+        None
+    } else {
+        Some(Some(targets))
     }
 }
 
 enum Average {
-    Pending,
+    Pending(Vec<String>),
     Known(Option<[u8; 3]>),
 }
 
@@ -1022,12 +1152,19 @@ static AVERAGES: LazyLock<Mutex<HashMap<String, Average>>> =
 
 /// The average color of the picture at `url` (a file or an http(s)
 /// address); none until it is read, or when it cannot be.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn average(url: &str) -> Option<gpui::Rgba> {
+    average_for_window(url, "")
+}
+
+/// The average color of the picture at `url`, notifying only `window_id`
+/// (when non-empty) once it resolves.
+pub(crate) fn average_for_window(url: &str, window_id: &str) -> Option<gpui::Rgba> {
     if url.is_empty() {
         return None;
     }
     let mut averages = AVERAGES.lock().ok()?;
-    match averages.get(url) {
+    match averages.get_mut(url) {
         Some(Average::Known(color)) => {
             return color.map(|[r, g, b]| gpui::Rgba {
                 r: f32::from(r) / 255.0,
@@ -1036,17 +1173,39 @@ pub(crate) fn average(url: &str) -> Option<gpui::Rgba> {
                 a: 1.0,
             });
         }
-        Some(Average::Pending) => return None,
+        Some(Average::Pending(waiters)) => {
+            if !waiters.iter().any(|w| w == window_id) {
+                waiters.push(window_id.to_string());
+            }
+            return None;
+        }
         None => {}
     }
-    averages.insert(url.to_string(), Average::Pending);
+    if averages.len() >= AVERAGE_CACHE_LIMIT {
+        averages.retain(|_, entry| matches!(entry, Average::Pending(_)));
+    }
+    averages.insert(
+        url.to_string(),
+        Average::Pending(vec![window_id.to_string()]),
+    );
     let url = url.to_string();
     std::thread::spawn(move || {
         let color = read_all(&url).and_then(|bytes| mean(&bytes));
-        if let Ok(mut averages) = AVERAGES.lock() {
-            averages.insert(url, Average::Known(color));
+        let waiters = if let Ok(mut averages) = AVERAGES.lock() {
+            match averages.insert(url, Average::Known(color)) {
+                Some(Average::Pending(waiters)) => waiters,
+                _ => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        if waiters.is_empty() || waiters.iter().any(String::is_empty) {
+            crate::host::redraw();
+        } else {
+            for win_id in waiters {
+                crate::host::redraw_window(win_id);
+            }
         }
-        crate::host::redraw();
     });
     None
 }
@@ -1249,7 +1408,10 @@ mod tests {
         // A fill has no view, and waits as long as it takes.
         let color = url("/busy/2");
         assert_eq!(average(&color), None);
-        while matches!(AVERAGES.lock().unwrap().get(&color), Some(Average::Pending)) {
+        while matches!(
+            AVERAGES.lock().unwrap().get(&color),
+            Some(Average::Pending(_))
+        ) {
             sleep(Duration::from_millis(10));
         }
         assert_eq!(asked(address, "/busy/2"), 3);
@@ -1288,6 +1450,22 @@ mod tests {
         cache.insert("huge", Arc::new(vec![0; 11]));
         assert!(cache.get("huge").is_none());
         assert_eq!(cache.total_bytes, 8);
+
+        cache.trim_to(4);
+        assert_eq!(cache.total_bytes, 4);
+        assert!(cache.get("c").is_some());
+        assert!(cache.get("a").is_none());
+    }
+
+    #[test]
+    fn picture_cache_and_concurrency_caps_stay_tight() {
+        const {
+            assert!(MEMORY_CACHE_LIMIT <= 4 * 1024 * 1024);
+            assert!(MEMORY_CACHE_IDLE_LIMIT == 512 * 1024);
+            assert!(MAX_CONCURRENT_REQUESTS == 4);
+        }
+        let cache = MemoryCache::new(MEMORY_CACHE_LIMIT);
+        assert_eq!(cache.limit, MEMORY_CACHE_LIMIT);
     }
 
     #[test]
@@ -1438,7 +1616,7 @@ mod tests {
         assert_eq!(p2.join().unwrap(), 200);
         while matches!(
             AVERAGES.lock().unwrap().get(&shared_url),
-            Some(Average::Pending)
+            Some(Average::Pending(_))
         ) {
             sleep(Duration::from_millis(10));
         }

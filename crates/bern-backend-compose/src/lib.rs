@@ -493,6 +493,10 @@ impl Target for ComposeAndroid {
                 ),
             ),
             GeneratedFile::text(
+                "project/app/compose_stability.conf",
+                project::compose_stability_config(),
+            ),
+            GeneratedFile::text(
                 main.join("AndroidManifest.xml"),
                 project::manifest_for(app, round, context.target.android.as_ref(), &icons, watch),
             ),
@@ -504,6 +508,7 @@ impl Target for ComposeAndroid {
                 main.join("baseline-prof.txt"),
                 project::baseline_profile(app),
             ),
+            GeneratedFile::text(main.join("startup-prof.txt"), project::startup_profile(app)),
             GeneratedFile::text(
                 main.join("res/values/themes.xml"),
                 project::theme_for(false, watch),

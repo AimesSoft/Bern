@@ -1,7 +1,9 @@
-// Bern runtime for Linux / Qt 6: BernCanvasItem (QPainter vector canvas),
-// BernSvgItem (animated interactive SVG via bern_svg_*), BernVideoItem
-// (Media::Show / custom media kernel FrameSink / optional QMediaPlayer),
-// and B::WebPage (optional QtWebEngineQuick).
+// Bern runtime for Linux / Qt 6: Scene Graph (QQuickItem::updatePaintNode)
+// RHI implementations of BernSurfaceItem, BernCanvasItem, BernSvgItem
+// (animated interactive SVG via bern_svg_* with visibility-linked timer),
+// BernVideoItem (Media::Show / custom media kernel FrameSink / optional
+// QMediaPlayer with direct-map fast path), and B::WebPage (optional
+// QtWebEngineQuick).
 // Generated build input; do not edit.
 
 #include "bern_qt.h"
@@ -17,25 +19,50 @@
 #include <QAudioOutput>
 #include <QMediaPlayer>
 #include <QVideoFrame>
+#include <QVideoFrameFormat>
 #include <QVideoSink>
 #endif
 
 #include <algorithm>
 #include <cmath>
+#include <list>
+#include <mutex>
 #include <unordered_map>
 
 namespace bern::qt {
 
 // ---------------------------------------------------------------------------
-// Average image color helper for `ShapeOp::fillFrom`
+// Bounded LRU average image color cache (max 256 entries) for `ShapeOp::fillFrom`
 
 namespace {
 
+constexpr size_t kMaxAverageImageColorEntries = 256;
+constexpr int kMaxOffscreenCanvasSidePx = 2048;
+constexpr int kMaxOffscreenSurfaceSidePx = 1024;
+
+struct AverageColorLru {
+    using Entry = std::pair<std::string, QColor>;
+    std::mutex lock;
+    std::list<Entry> lru;
+    std::unordered_map<std::string, std::list<Entry>::iterator> index;
+};
+
+AverageColorLru& AvgColorCache() {
+    static AverageColorLru cache;
+    return cache;
+}
+
 std::optional<QColor> AverageImageColor(std::string const& url) {
-    static std::unordered_map<std::string, QColor> cache;
-    if (auto it = cache.find(url); it != cache.end()) {
-        return it->second.isValid() ? std::optional<QColor>(it->second) : std::nullopt;
+    if (url.empty()) return std::nullopt;
+    {
+        auto& cache = AvgColorCache();
+        std::lock_guard held(cache.lock);
+        if (auto it = cache.index.find(url); it != cache.index.end()) {
+            cache.lru.splice(cache.lru.end(), cache.lru, it->second);
+            return it->second->second.isValid() ? std::optional<QColor>(it->second->second) : std::nullopt;
+        }
     }
+
     QImage img;
     if (Host::Serves(url)) {
         auto bytes = Host::ServedBytes(url);
@@ -48,6 +75,7 @@ std::optional<QColor> AverageImageColor(std::string const& url) {
         img.load(Wide(url));
     }
     if (img.isNull()) return std::nullopt;
+
     QImage small = img.scaled(32, 32, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
                        .convertToFormat(QImage::Format_RGBA8888);
     uint64_t r = 0, g = 0, b = 0;
@@ -62,7 +90,24 @@ std::optional<QColor> AverageImageColor(std::string const& url) {
     }
     if (total <= 0) return std::nullopt;
     QColor avg(static_cast<int>(r / total), static_cast<int>(g / total), static_cast<int>(b / total), 255);
-    cache[url] = avg;
+
+    {
+        auto& cache = AvgColorCache();
+        std::lock_guard held(cache.lock);
+        if (auto it = cache.index.find(url); it != cache.index.end()) {
+            it->second->second = avg;
+            cache.lru.splice(cache.lru.end(), cache.lru, it->second);
+        } else {
+            cache.lru.emplace_back(url, avg);
+            auto inserted = std::prev(cache.lru.end());
+            cache.index.emplace(inserted->first, inserted);
+            while (cache.lru.size() > kMaxAverageImageColorEntries) {
+                auto oldest = cache.lru.begin();
+                cache.index.erase(oldest->first);
+                cache.lru.pop_front();
+            }
+        }
+    }
     return avg;
 }
 
@@ -83,37 +128,349 @@ QPainterPath ShapePathFor(B::ShapeOp const& op, QRectF const& rect) {
     return path;
 }
 
+void AppendRectBorderNodes(QSGNode* parent, QRectF const& rect, double lw, QColor const& color) {
+    if (!parent || lw <= 0.0 || color.alpha() == 0 || rect.width() <= 0.0 || rect.height() <= 0.0) return;
+    double t = std::min(lw, std::min(rect.width(), rect.height()) * 0.5);
+    parent->appendChildNode(new QSGSimpleRectNode(QRectF(rect.x(), rect.y(), rect.width(), t), color));
+    parent->appendChildNode(new QSGSimpleRectNode(QRectF(rect.x(), rect.bottom() - t, rect.width(), t), color));
+    double midH = std::max(0.0, rect.height() - t * 2.0);
+    if (midH > 0.0) {
+        parent->appendChildNode(new QSGSimpleRectNode(QRectF(rect.x(), rect.y() + t, t, midH), color));
+        parent->appendChildNode(new QSGSimpleRectNode(QRectF(rect.right() - t, rect.y() + t, t, midH), color));
+    }
+}
+
+QSGGeometryNode* MakeFadeRectNode(QRectF const& rect, QColor const& col, std::string_view fade) {
+    auto* geom = new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(), 4);
+    geom->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+    auto* v = geom->vertexDataAsColoredPoint2D();
+
+    // QSGVertexColorMaterial consumes premultiplied RGBA bytes.
+    uint8_t a = static_cast<uint8_t>(std::clamp(col.alpha(), 0, 255));
+    uint8_t r = static_cast<uint8_t>((col.red() * a + 127) / 255);
+    uint8_t g = static_cast<uint8_t>((col.green() * a + 127) / 255);
+    uint8_t b = static_cast<uint8_t>((col.blue() * a + 127) / 255);
+
+    auto setVert = [&](int idx, double px, double py, bool solid) {
+        if (solid) v[idx].set(static_cast<float>(px), static_cast<float>(py), r, g, b, a);
+        else v[idx].set(static_cast<float>(px), static_cast<float>(py), 0, 0, 0, 0);
+    };
+
+    bool tlSolid = true, trSolid = true, blSolid = false, brSolid = false;
+    if (fade == "up") {
+        tlSolid = false; trSolid = false; blSolid = true; brSolid = true;
+    } else if (fade == "left") {
+        tlSolid = false; trSolid = true; blSolid = false; brSolid = true;
+    } else if (fade == "right") {
+        tlSolid = true; trSolid = false; blSolid = true; brSolid = false;
+    }
+
+    setVert(0, rect.left(), rect.top(), tlSolid);
+    setVert(1, rect.left(), rect.bottom(), blSolid);
+    setVert(2, rect.right(), rect.top(), trSolid);
+    setVert(3, rect.right(), rect.bottom(), brSolid);
+
+    auto* node = new QSGGeometryNode();
+    node->setGeometry(geom);
+    node->setFlag(QSGNode::OwnsGeometry);
+    node->setMaterial(new QSGVertexColorMaterial());
+    node->setFlag(QSGNode::OwnsMaterial);
+    return node;
+}
+
+QSGGeometry* BuildRoundedRectClipGeometry(QRectF const& rect, double radius) {
+    constexpr int kArcSegs = 6;
+    double r = std::clamp(radius, 0.0, std::min(rect.width(), rect.height()) * 0.5);
+    int totalVerts = 1 + 4 * (kArcSegs + 1) + 1;
+    auto* geom = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), totalVerts);
+    geom->setDrawingMode(QSGGeometry::DrawTriangleFan);
+    auto* pts = geom->vertexDataAsPoint2D();
+
+    float cx = static_cast<float>(rect.center().x());
+    float cy = static_cast<float>(rect.center().y());
+    int k = 0;
+    pts[k++].set(cx, cy);
+
+    struct Corner { double x, y, a0; };
+    double const pi = 3.14159265358979323846;
+    Corner const corners[4] = {
+        {rect.right() - r, rect.top() + r, -pi * 0.5},
+        {rect.right() - r, rect.bottom() - r, 0.0},
+        {rect.left() + r, rect.bottom() - r, pi * 0.5},
+        {rect.left() + r, rect.top() + r, pi},
+    };
+    for (int c = 0; c < 4; ++c) {
+        for (int s = 0; s <= kArcSegs; ++s) {
+            double ang = corners[c].a0 + (pi * 0.5) * (static_cast<double>(s) / static_cast<double>(kArcSegs));
+            pts[k++].set(
+                static_cast<float>(corners[c].x + std::cos(ang) * r),
+                static_cast<float>(corners[c].y + std::sin(ang) * r));
+        }
+    }
+    pts[k] = pts[1];
+    return geom;
+}
+
+bool CanRenderCanvasDirectlyInSceneGraph(std::vector<B::DrawOp> const& ops) {
+    for (auto const& opVar : ops) {
+        auto const* shape = std::get_if<B::ShapeOp>(&opVar);
+        if (!shape) return false;
+        std::string_view kind = shape->kind ? shape->kind : "rect";
+        if (kind != "rect") return false;
+        if (shape->dash && *shape->dash > 0.0) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
+void TrimAverageImageColorCache(size_t maxEntries) {
+    auto& cache = AvgColorCache();
+    std::lock_guard held(cache.lock);
+    while (cache.lru.size() > maxEntries) {
+        auto oldest = cache.lru.begin();
+        cache.index.erase(oldest->first);
+        cache.lru.pop_front();
+    }
+}
+
 // ---------------------------------------------------------------------------
-// BernCanvasItem
+// BernSurfaceItem (pure C++ Scene Graph surface primitive)
+
+BernSurfaceItem::BernSurfaceItem(QQuickItem* parent) : QQuickItem(parent) {
+    setFlag(ItemHasContents, true);
+}
+
+void BernSurfaceItem::setColor(QColor const& c) {
+    if (m_color == c) return;
+    m_color = c;
+    m_dirty = true;
+    update();
+}
+
+void BernSurfaceItem::setRadius(qreal r) {
+    qreal clamped = std::max<qreal>(0.0, r);
+    if (std::abs(m_radius - clamped) < 0.01) return;
+    m_radius = clamped;
+    m_dirty = true;
+    update();
+}
+
+void BernSurfaceItem::setBorderColor(QColor const& c) {
+    if (m_borderColor == c) return;
+    m_borderColor = c;
+    m_dirty = true;
+    update();
+}
+
+void BernSurfaceItem::setBorderWidth(qreal w) {
+    qreal clamped = std::max<qreal>(0.0, w);
+    if (std::abs(m_borderWidth - clamped) < 0.01) return;
+    m_borderWidth = clamped;
+    m_dirty = true;
+    update();
+}
+
+void BernSurfaceItem::geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) {
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
+    if (std::abs(newGeometry.width() - oldGeometry.width()) >= 0.5 ||
+        std::abs(newGeometry.height() - oldGeometry.height()) >= 0.5) {
+        m_dirty = true;
+        update();
+    }
+}
+
+QSGNode* BernSurfaceItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
+    double const w = width();
+    double const h = height();
+    if (w <= 0.0 || h <= 0.0 || (m_color.alpha() == 0 && (m_borderWidth <= 0.0 || m_borderColor.alpha() == 0))) {
+        delete oldNode;
+        return nullptr;
+    }
+
+    double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    if (!m_dirty && oldNode &&
+        std::abs(m_cachedSize.width() - w) < 0.5 &&
+        std::abs(m_cachedSize.height() - h) < 0.5 &&
+        std::abs(m_cachedDpr - dpr) < 0.01) {
+        return oldNode;
+    }
+
+    delete oldNode;
+    m_cachedSize = QSizeF(w, h);
+    m_cachedDpr = dpr;
+    m_dirty = false;
+
+    // Fast path: sharp rectangle -> direct GPU QSGSimpleRectNode(s), zero offscreen image.
+    if (m_radius <= 0.25) {
+        auto* root = new QSGNode();
+        if (m_color.alpha() > 0) {
+            root->appendChildNode(new QSGSimpleRectNode(QRectF(0.0, 0.0, w, h), m_color));
+        }
+        if (m_borderWidth > 0.0 && m_borderColor.alpha() > 0) {
+            AppendRectBorderNodes(root, QRectF(0.0, 0.0, w, h), m_borderWidth, m_borderColor);
+        }
+        return root;
+    }
+
+    if (!window()) return nullptr;
+    double scale = dpr;
+    int pw = std::max(1, static_cast<int>(std::lround(w * scale)));
+    int ph = std::max(1, static_cast<int>(std::lround(h * scale)));
+    if (pw > kMaxOffscreenSurfaceSidePx || ph > kMaxOffscreenSurfaceSidePx) {
+        double down = std::min(
+            static_cast<double>(kMaxOffscreenSurfaceSidePx) / static_cast<double>(pw),
+            static_cast<double>(kMaxOffscreenSurfaceSidePx) / static_cast<double>(ph));
+        pw = std::max(1, static_cast<int>(std::lround(pw * down)));
+        ph = std::max(1, static_cast<int>(std::lround(ph * down)));
+        scale *= down;
+    }
+
+    QImage img(pw, ph, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QPainter painter(&img);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.scale(scale, scale);
+    double r = std::clamp(static_cast<double>(m_radius), 0.0, std::min(w, h) * 0.5);
+    if (m_color.alpha() > 0) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(m_color);
+        painter.drawRoundedRect(QRectF(0.0, 0.0, w, h), r, r);
+    }
+    if (m_borderWidth > 0.0 && m_borderColor.alpha() > 0) {
+        double half = m_borderWidth * 0.5;
+        painter.setPen(QPen(m_borderColor, m_borderWidth));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(QRectF(half, half, std::max(0.0, w - m_borderWidth), std::max(0.0, h - m_borderWidth)),
+            std::max(0.0, r - half), std::max(0.0, r - half));
+    }
+    painter.end();
+
+    auto* texNode = new QSGSimpleTextureNode();
+    texNode->setOwnsTexture(true);
+    texNode->setFiltering(QSGTexture::Linear);
+    texNode->setTexture(window()->createTextureFromImage(img, QQuickWindow::TextureHasAlphaChannel));
+    texNode->setRect(0.0, 0.0, w, h);
+    return texNode;
+}
+
+// ---------------------------------------------------------------------------
+// BernCanvasItem (Scene Graph RHI: direct QSG nodes + dirty-cached texture)
 
 BernCanvasItem::BernCanvasItem(Win* win, QQuickItem* parent)
-    : QQuickPaintedItem(parent), m_win(win) {
+    : QQuickItem(parent), m_win(win) {
+    setFlag(ItemHasContents, true);
     setAntialiasing(true);
-    setOpaquePainting(false);
 }
 
 void BernCanvasItem::SetOps(std::vector<B::DrawOp> ops, bool dark) {
     m_ops = std::move(ops);
     m_dark = dark;
+    m_dirty = true;
     update();
 }
 
-void BernCanvasItem::paint(QPainter* painter) {
-    if (!painter) return;
+void BernCanvasItem::geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) {
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
+    if (std::abs(newGeometry.width() - oldGeometry.width()) >= 0.5 ||
+        std::abs(newGeometry.height() - oldGeometry.height()) >= 0.5) {
+        m_dirty = true;
+        update();
+    }
+}
+
+void BernCanvasItem::releaseResources() {
+    m_dirty = true;
+}
+
+QSGNode* BernCanvasItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
     double const w = width();
     double const h = height();
-    if (w <= 0.0 || h <= 0.0) return;
+    if (w <= 0.0 || h <= 0.0 || m_ops.empty()) {
+        delete oldNode;
+        return nullptr;
+    }
 
-    painter->setRenderHint(QPainter::Antialiasing, true);
-    painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+    double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    if (!m_dirty && oldNode &&
+        std::abs(m_cachedSize.width() - w) < 0.5 &&
+        std::abs(m_cachedSize.height() - h) < 0.5 &&
+        std::abs(m_cachedDpr - dpr) < 0.01) {
+        return oldNode;
+    }
+
+    delete oldNode;
+    m_cachedSize = QSizeF(w, h);
+    m_cachedDpr = dpr;
+    m_dirty = false;
 
     auto resolve = [&](B::Paint const& paint, double opacity) -> QColor {
         QColor c = B::ColorOf(m_win, m_dark, paint);
         c.setAlphaF(std::clamp(c.alphaF() * std::clamp(opacity, 0.0, 1.0), 0.0, 1.0));
         return c;
     };
+
+    // Direct GPU RHI path for axis-aligned rect & fade shapes (zero offscreen CPU rasterization).
+    if (CanRenderCanvasDirectlyInSceneGraph(m_ops)) {
+        auto* root = new QSGNode();
+        for (auto const& opVar : m_ops) {
+            auto const& shape = std::get<B::ShapeOp>(opVar);
+            double x = shape.x.value_or(0.0);
+            double y = shape.y.value_or(0.0);
+            double sw = shape.width.value_or(std::max(0.0, w - x));
+            double sh = shape.height.value_or(std::max(0.0, h - y));
+            if (sw <= 0.0 || sh <= 0.0) continue;
+            QRectF rect(x, y, sw, sh);
+            double op = shape.opacity.value_or(1.0);
+
+            std::optional<QColor> fillCol;
+            if (shape.fillFrom) {
+                if (auto avg = AverageImageColor(*shape.fillFrom)) {
+                    avg->setAlphaF(std::clamp(op, 0.0, 1.0));
+                    fillCol = *avg;
+                }
+            }
+            if (!fillCol && (shape.fill || !shape.stroke)) {
+                fillCol = resolve(shape.fill.value_or(B::Paint("fill.strong")), op);
+            }
+            if (fillCol && fillCol->alpha() > 0) {
+                if (shape.fade && *shape.fade) {
+                    root->appendChildNode(MakeFadeRectNode(rect, *fillCol, shape.fade));
+                } else {
+                    root->appendChildNode(new QSGSimpleRectNode(rect, *fillCol));
+                }
+            }
+            if (shape.stroke) {
+                double lw = shape.strokeWidth.value_or(1.0);
+                if (lw > 0.0) {
+                    AppendRectBorderNodes(root, rect, lw, resolve(*shape.stroke, op));
+                }
+            }
+        }
+        return root;
+    }
+
+    // Complex path (rounded shapes, ellipses, series, patterns): render once when dirty
+    // into a bounded offscreen image and mount as a QSGSimpleTextureNode.
+    if (!window()) return nullptr;
+    double scale = dpr;
+    int pw = std::max(1, static_cast<int>(std::lround(w * scale)));
+    int ph = std::max(1, static_cast<int>(std::lround(h * scale)));
+    if (pw > kMaxOffscreenCanvasSidePx || ph > kMaxOffscreenCanvasSidePx) {
+        double down = std::min(
+            static_cast<double>(kMaxOffscreenCanvasSidePx) / static_cast<double>(pw),
+            static_cast<double>(kMaxOffscreenCanvasSidePx) / static_cast<double>(ph));
+        pw = std::max(1, static_cast<int>(std::lround(pw * down)));
+        ph = std::max(1, static_cast<int>(std::lround(ph * down)));
+        scale *= down;
+    }
+
+    QImage surface(pw, ph, QImage::Format_ARGB32_Premultiplied);
+    surface.fill(Qt::transparent);
+    QPainter painter(&surface);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    painter.scale(scale, scale);
 
     for (auto const& opVar : m_ops) {
         if (auto const* shape = std::get_if<B::ShapeOp>(&opVar)) {
@@ -148,9 +505,9 @@ void BernCanvasItem::paint(QPainter* painter) {
                     clear.setAlpha(0);
                     grad.setColorAt(0.0, *fillCol);
                     grad.setColorAt(1.0, clear);
-                    painter->fillPath(path, grad);
+                    painter.fillPath(path, grad);
                 } else {
-                    painter->fillPath(path, *fillCol);
+                    painter.fillPath(path, *fillCol);
                 }
             }
 
@@ -163,22 +520,22 @@ void BernCanvasItem::paint(QPainter* painter) {
                         pen.setDashPattern({*shape->dash / lw, gap / lw});
                     }
                     QRectF inset = rect.adjusted(lw * 0.5, lw * 0.5, -lw * 0.5, -lw * 0.5);
-                    painter->setPen(pen);
-                    painter->setBrush(Qt::NoBrush);
-                    painter->drawPath(ShapePathFor(*shape, inset));
+                    painter.setPen(pen);
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawPath(ShapePathFor(*shape, inset));
                 }
             }
         } else if (auto const* series = std::get_if<B::SeriesOp>(&opVar)) {
             if (series->values.empty()) continue;
             double peak = series->max.value_or(*std::max_element(series->values.begin(), series->values.end()));
-            double scale = peak > 0.0 ? peak : 1.0;
+            double scaleY = peak > 0.0 ? peak : 1.0;
             size_t count = series->values.size();
             double step = count > 1 ? w / static_cast<double>(count - 1) : 0.0;
 
             QPainterPath linePath;
             for (size_t i = 0; i < count; ++i) {
                 double px = count > 1 ? static_cast<double>(i) * step : w * 0.5;
-                double py = h - h * std::clamp(series->values[i] / scale, 0.0, 1.0);
+                double py = h - h * std::clamp(series->values[i] / scaleY, 0.0, 1.0);
                 if (i == 0) linePath.moveTo(px, py);
                 else linePath.lineTo(px, py);
             }
@@ -191,16 +548,16 @@ void BernCanvasItem::paint(QPainter* painter) {
                 areaPath.lineTo(lastX, h);
                 areaPath.lineTo(firstX, h);
                 areaPath.closeSubpath();
-                painter->fillPath(areaPath, resolve(series->fill.value_or(B::Paint("accent")), op));
+                painter.fillPath(areaPath, resolve(series->fill.value_or(B::Paint("accent")), op));
                 if (series->stroke) {
                     QPen pen(resolve(*series->stroke, op), lw, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-                    painter->setPen(pen);
-                    painter->drawPath(linePath);
+                    painter.setPen(pen);
+                    painter.drawPath(linePath);
                 }
             } else {
                 QPen pen(resolve(series->stroke.value_or(B::Paint("accent")), op), lw, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-                painter->setPen(pen);
-                painter->drawPath(linePath);
+                painter.setPen(pen);
+                painter.drawPath(linePath);
             }
         } else if (auto const* pat = std::get_if<B::PatternOp>(&opVar)) {
             if (!pat->pattern) continue;
@@ -218,7 +575,7 @@ void BernCanvasItem::paint(QPainter* painter) {
                             QColor col = resolve(band.color, alpha * band.opacity);
                             QRectF strip = across ? QRectF(offset, 0.0, band.width, h)
                                                   : QRectF(0.0, offset, w, band.width);
-                            painter->fillRect(strip, col);
+                            painter.fillRect(strip, col);
                         }
                         offset += band.width;
                         if (offset >= extent) break;
@@ -227,19 +584,28 @@ void BernCanvasItem::paint(QPainter* painter) {
             }
             if (pat->pattern->twill) {
                 QPen twillPen(resolve(B::Paint("text.primary"), alpha * 0.05), 0.5);
-                painter->setPen(twillPen);
+                painter.setPen(twillPen);
                 for (double start = -h; start < w; start += 3.0) {
-                    painter->drawLine(QPointF(start, h), QPointF(start + h, 0.0));
+                    painter.drawLine(QPointF(start, h), QPointF(start + h, 0.0));
                 }
             }
         }
     }
+    painter.end();
+
+    auto* texNode = new QSGSimpleTextureNode();
+    texNode->setOwnsTexture(true);
+    texNode->setFiltering(QSGTexture::Linear);
+    texNode->setTexture(window()->createTextureFromImage(surface, QQuickWindow::TextureHasAlphaChannel));
+    texNode->setRect(0.0, 0.0, w, h);
+    return texNode;
 }
 
 // ---------------------------------------------------------------------------
-// BernSvgItem
+// BernSvgItem (Scene Graph QSGSimpleTextureNode + visibility-linked timer)
 
-BernSvgItem::BernSvgItem(QQuickItem* parent) : QQuickPaintedItem(parent) {
+BernSvgItem::BernSvgItem(QQuickItem* parent) : QQuickItem(parent) {
+    setFlag(ItemHasContents, true);
     setAcceptHoverEvents(true);
     setAcceptedMouseButtons(Qt::LeftButton);
     m_timer = new QTimer(this);
@@ -248,6 +614,7 @@ BernSvgItem::BernSvgItem(QQuickItem* parent) : QQuickPaintedItem(parent) {
 }
 
 BernSvgItem::~BernSvgItem() {
+    if (m_windowVisibleConn) QObject::disconnect(m_windowVisibleConn);
     if (m_timer) m_timer->stop();
     if (m_player) {
         bern_svg_free(m_player);
@@ -262,10 +629,14 @@ void BernSvgItem::Load(std::string const& key, QByteArray const& data) {
         m_player = nullptr;
     }
     m_key = key;
-    if (data.isEmpty()) return;
+    if (data.isEmpty()) {
+        UpdateTimerState();
+        return;
+    }
     m_player = bern_svg_open(
         reinterpret_cast<uint8_t const*>(key.data()), key.size(),
         reinterpret_cast<uint8_t const*>(data.constData()), static_cast<size_t>(data.size()));
+    UpdateTimerState();
     Tick();
 }
 
@@ -288,20 +659,72 @@ void BernSvgItem::Configure(bool playing, double speed, double restart, uint8_t 
         bern_svg_configure(m_player, playing ? 1 : 0, speed, restart, fit,
             interactive ? 1 : 0, dark ? 1 : 0, reducedMotion ? 1 : 0, rgba);
     }
-    if (m_playing && !m_reducedMotion) {
-        if (!m_timer->isActive()) m_timer->start();
-    } else {
-        m_timer->stop();
-    }
+    UpdateTimerState();
     Tick();
 }
 
+void BernSvgItem::SetPageShown(bool shown) {
+    if (m_pageShown == shown) return;
+    m_pageShown = shown;
+    UpdateTimerState();
+    if (m_pageShown && isVisible()) {
+        Tick();
+    }
+}
+
+void BernSvgItem::UpdateTimerState() {
+    if (!m_timer) return;
+    bool winVisible = window() && window()->isVisible();
+    bool shouldRun = m_player && m_playing && !m_reducedMotion && m_pageShown && isVisible() && winVisible;
+    if (shouldRun) {
+        if (!m_timer->isActive()) m_timer->start();
+    } else {
+        if (m_timer->isActive()) m_timer->stop();
+    }
+}
+
+void BernSvgItem::geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) {
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
+    if (std::abs(newGeometry.width() - oldGeometry.width()) >= 0.5 ||
+        std::abs(newGeometry.height() - oldGeometry.height()) >= 0.5) {
+        if (m_pageShown && isVisible()) {
+            Tick();
+        }
+        update();
+    }
+}
+
+void BernSvgItem::itemChange(ItemChange change, ItemChangeData const& value) {
+    QQuickItem::itemChange(change, value);
+    if (change == ItemVisibleHasChanged) {
+        UpdateTimerState();
+        if (value.boolValue && m_pageShown) {
+            Tick();
+        }
+    } else if (change == ItemSceneChange) {
+        if (m_windowVisibleConn) {
+            QObject::disconnect(m_windowVisibleConn);
+            m_windowVisibleConn = {};
+        }
+        if (value.window) {
+            QPointer<BernSvgItem> weak(this);
+            m_windowVisibleConn = QObject::connect(value.window, &QWindow::visibleChanged, this, [weak](bool) {
+                if (weak) weak->UpdateTimerState();
+            });
+        }
+        UpdateTimerState();
+        if (value.window && m_pageShown && isVisible()) {
+            Tick();
+        }
+    }
+}
+
 void BernSvgItem::Tick() {
-    if (!m_player) return;
+    if (!m_player || !m_pageShown || !isVisible()) return;
+    if (width() <= 0.0 || height() <= 0.0) return;
     double scale = window() ? window()->effectiveDevicePixelRatio() : 1.0;
-    uint32_t wPx = static_cast<uint32_t>(std::max<long>(1L, std::lround(width() * scale)));
-    uint32_t hPx = static_cast<uint32_t>(std::max<long>(1L, std::lround(height() * scale)));
-    if (wPx == 0 || hPx == 0) return;
+    uint32_t wPx = static_cast<uint32_t>(std::clamp<long>(std::lround(width() * scale), 1L, kMaxOffscreenCanvasSidePx));
+    uint32_t hPx = static_cast<uint32_t>(std::clamp<long>(std::lround(height() * scale), 1L, kMaxOffscreenCanvasSidePx));
 
     double nowSecs = MonotonicMillis() / 1000.0;
     uint8_t changed = bern_svg_render(m_player, nowSecs, wPx, hPx, 0 /* RGBA8 */);
@@ -311,14 +734,29 @@ void BernSvgItem::Tick() {
         QImage view(ptr, static_cast<int>(wPx), static_cast<int>(hPx),
             static_cast<int>(wPx * 4), QImage::Format_RGBA8888_Premultiplied);
         m_image = view.copy();
+        m_frameDirty = true;
         update();
     }
 }
 
-void BernSvgItem::paint(QPainter* painter) {
-    if (!painter || m_image.isNull()) return;
-    painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
-    painter->drawImage(QRectF(0.0, 0.0, width(), height()), m_image);
+QSGNode* BernSvgItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
+    if (m_image.isNull() || width() <= 0.0 || height() <= 0.0 || !window()) {
+        delete oldNode;
+        return nullptr;
+    }
+    auto* node = static_cast<QSGSimpleTextureNode*>(oldNode);
+    if (!node) {
+        node = new QSGSimpleTextureNode();
+        node->setOwnsTexture(true);
+        node->setFiltering(QSGTexture::Linear);
+        m_frameDirty = true;
+    }
+    if (m_frameDirty || !node->texture()) {
+        node->setTexture(window()->createTextureFromImage(m_image, QQuickWindow::TextureHasAlphaChannel));
+        m_frameDirty = false;
+    }
+    node->setRect(0.0, 0.0, width(), height());
+    return node;
 }
 
 void BernSvgItem::hoverMoveEvent(QHoverEvent* event) {
@@ -356,11 +794,54 @@ void BernSvgItem::mouseMoveEvent(QMouseEvent* event) {
 }
 
 // ---------------------------------------------------------------------------
-// BernVideoItem
+// BernVideoItem (Scene Graph RHI: QSGSimpleTextureNode reuse + visibility gate)
 
-BernVideoItem::BernVideoItem(QQuickItem* parent) : QQuickPaintedItem(parent) {
+namespace {
+
+struct VideoSceneRoot : QSGNode {
+    QSGClipNode* clipNode = nullptr;
+    QSGSimpleRectNode* bgNode = nullptr;
+    QSGSimpleTextureNode* texNode = nullptr;
+    double cachedCorner = -1.0;
+    QSizeF cachedSize;
+};
+
+#ifdef BERN_WITH_MULTIMEDIA
+QImage FastExtractVideoFrame(QVideoFrame const& frame) {
+    auto fmt = frame.pixelFormat();
+    QImage::Format imgFmt = QImage::Format_Invalid;
+    switch (fmt) {
+    case QVideoFrameFormat::Format_RGBA8888: imgFmt = QImage::Format_RGBA8888; break;
+    case QVideoFrameFormat::Format_RGBX8888: imgFmt = QImage::Format_RGBX8888; break;
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+    case QVideoFrameFormat::Format_BGRA8888: imgFmt = QImage::Format_ARGB32; break;
+    case QVideoFrameFormat::Format_BGRA8888_Premultiplied: imgFmt = QImage::Format_ARGB32_Premultiplied; break;
+    case QVideoFrameFormat::Format_BGRX8888: imgFmt = QImage::Format_RGB32; break;
+#endif
+    default: break;
+    }
+    if (imgFmt != QImage::Format_Invalid && frame.handleType() == QVideoFrame::NoHandle) {
+        QVideoFrame mapped = frame;
+        if (mapped.map(QVideoFrame::ReadOnly)) {
+            QImage out;
+            if (uchar const* bits = mapped.bits(0)) {
+                QImage view(bits, mapped.width(), mapped.height(), mapped.bytesPerLine(0), imgFmt);
+                out = view.copy();
+            }
+            mapped.unmap();
+            if (!out.isNull()) return out;
+        }
+    }
+    return frame.toImage();
+}
+#endif
+
+}  // namespace
+
+BernVideoItem::BernVideoItem(QQuickItem* parent) : QQuickItem(parent) {
+    setFlag(ItemHasContents, true);
+    setClip(true);
     setAntialiasing(true);
-    setOpaquePainting(false);
 }
 
 BernVideoItem::~BernVideoItem() {
@@ -368,18 +849,35 @@ BernVideoItem::~BernVideoItem() {
 }
 
 void BernVideoItem::SetFit(std::string const& fit) {
-    m_fit = fit.empty() ? "contain" : fit;
+    std::string next = fit.empty() ? "contain" : fit;
+    if (m_fit == next) return;
+    m_fit = std::move(next);
     update();
 }
 
 void BernVideoItem::SetCorner(double radius) {
-    m_corner = std::max(0.0, radius);
+    double clamped = std::max(0.0, radius);
+    if (std::abs(m_corner - clamped) < 0.01) return;
+    m_corner = clamped;
     update();
 }
 
 void BernVideoItem::SetFrame(QImage const& img) {
     m_frame = img;
-    update();
+    ++m_frameSerial;
+    m_frameDirty = true;
+    if (isVisible() && m_pageShown) {
+        update();
+    }
+}
+
+void BernVideoItem::SetPageShown(bool shown) {
+    if (m_pageShown == shown) return;
+    m_pageShown = shown;
+    if (m_pageShown && isVisible() && !m_frame.isNull()) {
+        m_frameDirty = true;
+        update();
+    }
 }
 
 void BernVideoItem::AttachPlayer(std::string const& playerId, std::string const& windowId) {
@@ -423,8 +921,8 @@ void BernVideoItem::SetDirectSource(QString const& url) {
         player->setVideoSink(sink);
         QPointer<BernVideoItem> weak(this);
         QObject::connect(sink, &QVideoSink::videoFrameChanged, this, [weak](QVideoFrame const& frame) {
-            if (!weak || !frame.isValid()) return;
-            QImage img = frame.toImage();
+            if (!weak || !frame.isValid() || !weak->isVisible() || !weak->m_pageShown) return;
+            QImage img = FastExtractVideoFrame(frame);
             if (!img.isNull()) weak->SetFrame(img);
         });
         m_directPlayer = player;
@@ -458,6 +956,8 @@ void BernVideoItem::Detach() {
         m_directPlayer = nullptr;
     }
 #endif
+    m_frame = QImage();
+    m_frameDirty = false;
 }
 
 void BernVideoItem::SyncSurfaceSize() {
@@ -473,49 +973,107 @@ void BernVideoItem::SyncSurfaceSize() {
 }
 
 void BernVideoItem::geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) {
-    QQuickPaintedItem::geometryChange(newGeometry, oldGeometry);
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
     if (std::abs(newGeometry.width() - oldGeometry.width()) >= 0.5 ||
         std::abs(newGeometry.height() - oldGeometry.height()) >= 0.5) {
         SyncSurfaceSize();
+        update();
     }
 }
 
-void BernVideoItem::paint(QPainter* painter) {
-    if (!painter) return;
+void BernVideoItem::itemChange(ItemChange change, ItemChangeData const& value) {
+    QQuickItem::itemChange(change, value);
+    if (change == ItemVisibleHasChanged && value.boolValue && m_pageShown && !m_frame.isNull()) {
+        m_frameDirty = true;
+        update();
+    }
+}
+
+QSGNode* BernVideoItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
     QRectF bounds(0.0, 0.0, width(), height());
-    if (bounds.isEmpty()) return;
-
-    painter->setRenderHint(QPainter::Antialiasing, true);
-    painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
-
-    if (m_corner > 0.0) {
-        QPainterPath clip;
-        clip.addRoundedRect(bounds, m_corner, m_corner);
-        painter->setClipPath(clip);
+    if (bounds.isEmpty() || !window()) {
+        delete oldNode;
+        return nullptr;
     }
 
-    painter->fillRect(bounds, QColor(0, 0, 0));
-    if (m_frame.isNull()) return;
+    auto* root = static_cast<VideoSceneRoot*>(oldNode);
+    bool wantClip = m_corner > 0.25;
+    if (root && ((root->clipNode != nullptr) != wantClip)) {
+        delete root;
+        root = nullptr;
+    }
+
+    if (!root) {
+        root = new VideoSceneRoot();
+        QSGNode* container = root;
+        if (wantClip) {
+            root->clipNode = new QSGClipNode();
+            root->clipNode->setIsRectangular(false);
+            root->clipNode->setGeometry(BuildRoundedRectClipGeometry(bounds, m_corner));
+            root->clipNode->setFlag(QSGNode::OwnsGeometry);
+            root->appendChildNode(root->clipNode);
+            container = root->clipNode;
+        }
+        root->bgNode = new QSGSimpleRectNode(bounds, QColor(0, 0, 0));
+        container->appendChildNode(root->bgNode);
+        root->cachedCorner = m_corner;
+        root->cachedSize = bounds.size();
+    } else {
+        if (root->bgNode) root->bgNode->setRect(bounds);
+        if (root->clipNode &&
+            (std::abs(root->cachedCorner - m_corner) >= 0.25 ||
+             std::abs(root->cachedSize.width() - bounds.width()) >= 0.5 ||
+             std::abs(root->cachedSize.height() - bounds.height()) >= 0.5)) {
+            root->clipNode->setGeometry(BuildRoundedRectClipGeometry(bounds, m_corner));
+            root->cachedCorner = m_corner;
+            root->cachedSize = bounds.size();
+        }
+    }
+
+    QSGNode* container = root->clipNode ? static_cast<QSGNode*>(root->clipNode) : static_cast<QSGNode*>(root);
+
+    if (!isVisible() || !m_pageShown || m_frame.isNull()) {
+        if (root->texNode) {
+            container->removeChildNode(root->texNode);
+            delete root->texNode;
+            root->texNode = nullptr;
+        }
+        return root;
+    }
+
+    if (!root->texNode) {
+        root->texNode = new QSGSimpleTextureNode();
+        root->texNode->setOwnsTexture(true);
+        root->texNode->setFiltering(QSGTexture::Linear);
+        container->appendChildNode(root->texNode);
+        m_frameDirty = true;
+    }
+
+    if (m_frameDirty || m_uploadedSerial != m_frameSerial || !root->texNode->texture()) {
+        auto opts = m_frame.hasAlphaChannel() ? QQuickWindow::TextureHasAlphaChannel : QQuickWindow::TextureIsOpaque;
+        root->texNode->setTexture(window()->createTextureFromImage(m_frame, opts));
+        m_uploadedSerial = m_frameSerial;
+        m_frameDirty = false;
+    }
 
     QSizeF srcSize(m_frame.size());
-    if (srcSize.width() <= 0.0 || srcSize.height() <= 0.0) return;
-
-    if (m_fit == "fill") {
-        painter->drawImage(bounds, m_frame);
-    } else if (m_fit == "cover") {
-        double scale = std::max(bounds.width() / srcSize.width(), bounds.height() / srcSize.height());
-        double drawW = srcSize.width() * scale;
-        double drawH = srcSize.height() * scale;
-        QRectF dst((bounds.width() - drawW) * 0.5, (bounds.height() - drawH) * 0.5, drawW, drawH);
-        painter->drawImage(dst, m_frame);
-    } else {
-        // contain
-        double scale = std::min(bounds.width() / srcSize.width(), bounds.height() / srcSize.height());
-        double drawW = srcSize.width() * scale;
-        double drawH = srcSize.height() * scale;
-        QRectF dst((bounds.width() - drawW) * 0.5, (bounds.height() - drawH) * 0.5, drawW, drawH);
-        painter->drawImage(dst, m_frame);
+    if (srcSize.width() > 0.0 && srcSize.height() > 0.0) {
+        QRectF dst = bounds;
+        if (m_fit == "cover") {
+            double scale = std::max(bounds.width() / srcSize.width(), bounds.height() / srcSize.height());
+            double drawW = srcSize.width() * scale;
+            double drawH = srcSize.height() * scale;
+            dst = QRectF((bounds.width() - drawW) * 0.5, (bounds.height() - drawH) * 0.5, drawW, drawH);
+        } else if (m_fit != "fill") {
+            double scale = std::min(bounds.width() / srcSize.width(), bounds.height() / srcSize.height());
+            double drawW = srcSize.width() * scale;
+            double drawH = srcSize.height() * scale;
+            dst = QRectF((bounds.width() - drawW) * 0.5, (bounds.height() - drawH) * 0.5, drawW, drawH);
+        }
+        root->texNode->setRect(dst);
     }
+
+    return root;
 }
 
 // ---------------------------------------------------------------------------
@@ -558,6 +1116,8 @@ void Svg(Parent const& p, Ctx const& c, SvgProps props) {
     Reactive::Run([weak, c, props] {
         if (!weak) return;
         themeTick.Get();
+        bool pageShown = c.Shown();
+        weak->SetPageShown(pageShown);
         if (props.width.Given()) {
             double w = props.width.Now(c);
             weak->setProperty("bernFixedW", w);
@@ -617,6 +1177,7 @@ void Video(Parent const& p, Ctx const& c, VideoProps props) {
     QPointer<BernVideoItem> weakVideo(video);
     Reactive::Run([weakVideo, c, props] {
         if (!weakVideo) return;
+        weakVideo->SetPageShown(c.Shown());
         if (props.corner.Given()) weakVideo->SetCorner(props.corner.Now(c));
         if (props.source && !props.player) {
             if (auto url = R::Url(props.source(c))) {
@@ -687,9 +1248,13 @@ void WebPage(Parent const& p, Ctx const& c, WebPageProps props) {
     if (web) {
         web->setProperty("bernFillW", true);
         web->setProperty("bernFillH", true);
+        web->setProperty("bernWebPage", true);
         QPointer<QQuickItem> weakWeb(web);
         Reactive::Run([weakWeb, c, url = props.url] {
-            if (!weakWeb || !url) return;
+            if (!weakWeb) return;
+            bool shown = c.Shown();
+            weakWeb->setVisible(shown);
+            if (!shown || !url) return;
             QString target = url(c);
             if (!target.isEmpty()) {
                 QMetaObject::invokeMethod(weakWeb, "loadUrl", Q_ARG(QVariant, QVariant(target)));

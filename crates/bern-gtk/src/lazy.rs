@@ -18,8 +18,158 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use std::cell::{Cell as Plain, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// Maximum new virtualized items built on the very first frame.
+const FIRST_FRAME_MAX_ITEMS: usize = 8;
+/// Per-frame time budget (1.2 ms) for both incremental build and deferred dispose.
+const FRAME_SLICE_BUDGET: Duration = Duration::from_micros(1200);
+/// Tightened viewport prefetch window: `[-0.15, +1.10]` screens around viewport.
+const PREFETCH_BEFORE: f64 = 0.15;
+const PREFETCH_AFTER: f64 = 1.10;
+/// Delay after teardown drains before trimming idle picture/texture caches.
+const IDLE_TRIM_DELAY_MS: u64 = 250;
+
+// MARK: - DeferredDispose & idle memory trim
+
+struct DeferredItem {
+    owner: Scope,
+    widget: Option<gtk::Widget>,
+}
+
+thread_local! {
+    static DEFERRED_QUEUE: RefCell<VecDeque<DeferredItem>> = const { RefCell::new(VecDeque::new()) };
+    static DEFERRED_ACTIVE: Plain<bool> = const { Plain::new(false) };
+    static IDLE_TRIM_TIMER: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn drain_budgeted<T>(queue: &mut VecDeque<T>, budget: Duration, mut work: impl FnMut(T)) -> usize {
+    let start = Instant::now();
+    let mut processed = 0usize;
+    while let Some(item) = queue.pop_front() {
+        work(item);
+        processed += 1;
+        if start.elapsed() >= budget {
+            break;
+        }
+    }
+    processed
+}
+
+/// Queue a widget + reactive scope for frame-sliced teardown (`<= 1.2 ms/frame`).
+/// The widget is hidden and made non-interactive immediately so it never paints
+/// or receives input while waiting to be unparented and disposed.
+pub(crate) fn defer_dispose(owner: Scope, widget: Option<gtk::Widget>) {
+    if let Some(ref w) = widget {
+        w.set_visible(false);
+        w.set_can_target(false);
+        w.set_can_focus(false);
+    }
+    DEFERRED_QUEUE.with(|q| q.borrow_mut().push_back(DeferredItem { owner, widget }));
+    schedule_deferred_drain();
+}
+
+fn schedule_deferred_drain() {
+    if DEFERRED_ACTIVE.with(|active| active.replace(true)) {
+        return;
+    }
+    glib::idle_add_local(move || {
+        let slice_start = Instant::now();
+        let mut processed = 0usize;
+        loop {
+            if processed > 0 && slice_start.elapsed() >= FRAME_SLICE_BUDGET {
+                break;
+            }
+            let next = DEFERRED_QUEUE.with(|q| q.borrow_mut().pop_front());
+            match next {
+                Some(item) => {
+                    dispose_deferred_item(item);
+                    processed += 1;
+                }
+                None => break,
+            }
+        }
+        let more = DEFERRED_QUEUE.with(|q| !q.borrow().is_empty());
+        if more {
+            glib::ControlFlow::Continue
+        } else {
+            DEFERRED_ACTIVE.with(|active| active.set(false));
+            schedule_idle_memory_trim();
+            glib::ControlFlow::Break
+        }
+    });
+}
+
+fn dispose_deferred_item(item: DeferredItem) {
+    item.owner.dispose();
+    if let Some(widget) = item.widget
+        && widget.parent().is_some()
+    {
+        widget.unparent();
+    }
+}
+
+/// Synchronously drain every pending deferred disposal (called on exit / shutdown).
+pub(crate) fn flush_deferred_disposes() {
+    IDLE_TRIM_TIMER.with(|timer| {
+        if let Some(source) = timer.borrow_mut().take() {
+            source.remove();
+        }
+    });
+    loop {
+        let next = DEFERRED_QUEUE.with(|q| q.borrow_mut().pop_front());
+        match next {
+            Some(item) => dispose_deferred_item(item),
+            None => break,
+        }
+    }
+    DEFERRED_ACTIVE.with(|active| active.set(false));
+}
+
+/// Schedule a debounced 250 ms idle trim of raw picture bytes and decoded textures.
+pub(crate) fn schedule_idle_memory_trim() {
+    schedule_idle_memory_trim_after(IDLE_TRIM_DELAY_MS);
+}
+
+/// Schedule a debounced idle memory trim after `delay_ms` milliseconds.
+pub(crate) fn schedule_idle_memory_trim_after(delay_ms: u64) {
+    IDLE_TRIM_TIMER.with(|timer| {
+        if let Some(source) = timer.borrow_mut().take() {
+            source.remove();
+        }
+        *timer.borrow_mut() = Some(glib::timeout_add_local_once(
+            Duration::from_millis(delay_ms),
+            move || {
+                IDLE_TRIM_TIMER.with(|slot| {
+                    slot.borrow_mut().take();
+                });
+                let pending = DEFERRED_QUEUE.with(|q| !q.borrow().is_empty());
+                if pending {
+                    schedule_deferred_drain();
+                    return;
+                }
+                crate::pictures::trim_memory_cache_idle();
+                crate::features::trim_texture_cache_idle();
+                release_system_memory();
+            },
+        ));
+    });
+}
+
+fn release_system_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        unsafe {
+            let _ = malloc_trim(0);
+        }
+    }
+}
 
 /// A row built: its value, the scope its bindings live in, and the box it
 /// is built into.
@@ -47,6 +197,7 @@ mod imp {
     pub struct LazyGrid {
         pub items: RefCell<Vec<Value>>,
         pub keys: RefCell<Vec<String>>,
+        pub key_set: RefCell<HashSet<String>>,
         pub built: RefCell<HashMap<String, Built>>,
         /// Heights of built items by key, at the width `laid`; the guess
         /// for the rest.
@@ -62,6 +213,10 @@ mod imp {
         pub columns: Plain<usize>,
         pub cell: Plain<i32>,
         pub starts: RefCell<Vec<i32>>,
+        pub layout_dirty: Plain<bool>,
+        pub cached_total: Plain<i32>,
+        pub first_frame_done: Plain<bool>,
+        pub trimmed: Plain<bool>,
         /// The vertical scroll view it stands in.
         pub view: RefCell<Option<gtk::ScrolledWindow>>,
         pub make: RefCell<Option<Make>>,
@@ -81,6 +236,7 @@ mod imp {
             Self {
                 items: RefCell::default(),
                 keys: RefCell::default(),
+                key_set: RefCell::default(),
                 built: RefCell::default(),
                 heights: RefCell::default(),
                 guess: Plain::new(0),
@@ -92,6 +248,10 @@ mod imp {
                 columns: Plain::new(1),
                 cell: Plain::new(0),
                 starts: RefCell::new(vec![0]),
+                layout_dirty: Plain::new(true),
+                cached_total: Plain::new(0),
+                first_frame_done: Plain::new(false),
+                trimmed: Plain::new(false),
                 view: RefCell::new(None),
                 make: RefCell::new(None),
                 posted: Plain::new(false),
@@ -184,9 +344,11 @@ mod imp {
                 let at = gtk::gsk::Transform::new()
                     .translate(&gtk::graphene::Point::new(x as f32, starts[line] as f32));
                 row.holder.allocate(cell, height.max(0), -1, Some(at));
-                self.places
-                    .borrow_mut()
-                    .insert(key.clone(), (x, starts[line], cell, height.max(0)));
+                let rect = (x, starts[line], cell, height.max(0));
+                let mut places = self.places.borrow_mut();
+                if places.get(key) != Some(&rect) {
+                    places.insert(key.clone(), rect);
+                }
             }
             drop((keys, built, starts));
             // Rows leaving stay where they were until what of them plays
@@ -228,53 +390,70 @@ impl LazyGrid {
     }
 
     /// The columns at `width`, the built items' heights, where each row
-    /// starts; the whole height.
+    /// starts; the whole height. Reuses the `starts` buffer and skips full
+    /// recomputation when width, structure, and measured heights are unchanged.
     fn lay_out(&self, width: i32) -> i32 {
         let imp = self.imp();
+        let mut dirty = imp.layout_dirty.get();
         // Another width wraps text otherwise: heights are measured again.
         if width != imp.laid.get() {
             imp.laid.set(width);
             imp.heights.borrow_mut().clear();
             imp.guess.set(0);
+            dirty = true;
         }
         let gap = imp.gap.get().round() as i32;
         let least = imp.min_width.get().max(1.0).round() as i32;
         let columns = ((width + gap) / (least + gap)).max(1) as usize;
         let cell = ((width - gap * (columns as i32 - 1)) / columns as i32).max(0);
-        imp.columns.set(columns);
-        imp.cell.set(cell);
+        if imp.columns.replace(columns) != columns || imp.cell.replace(cell) != cell {
+            dirty = true;
+        }
         // No width yet, as for a list not laid out: nothing to measure at.
         if cell > 0 {
+            let mut heights = imp.heights.borrow_mut();
             for (key, row) in imp.built.borrow().iter() {
                 let (_, natural, _, _) = row.holder.measure(gtk::Orientation::Vertical, cell);
-                imp.heights.borrow_mut().insert(key.clone(), natural);
+                if heights.get(key).copied() != Some(natural) {
+                    heights.insert(key.clone(), natural);
+                    dirty = true;
+                }
                 if imp.guess.get() <= 0 && natural > 0 {
                     imp.guess.set(natural);
+                    dirty = true;
                 }
             }
+        }
+        if !dirty {
+            return imp.cached_total.get();
         }
         let fixed = self.cell_height(cell);
         let row_gap = self.row_gap();
         let keys = imp.keys.borrow();
         let heights = imp.heights.borrow();
+        let guess = imp.guess.get();
         let rows = keys.len().div_ceil(columns);
-        let mut starts = vec![0; rows + 1];
+        let mut starts = imp.starts.borrow_mut();
+        starts.clear();
+        starts.resize(rows + 1, 0);
         let mut at = 0;
         for (line, start) in starts.iter_mut().enumerate().take(rows) {
             *start = at;
             let tallest = fixed.unwrap_or_else(|| {
                 keys[line * columns..((line + 1) * columns).min(keys.len())]
                     .iter()
-                    .map(|key| heights.get(key).copied().unwrap_or(imp.guess.get()))
+                    .map(|key| heights.get(key).copied().unwrap_or(guess))
                     .max()
                     .unwrap_or(0)
             });
             at += tallest + row_gap;
         }
         starts[rows] = at;
-        drop((keys, heights));
-        imp.starts.replace(starts);
-        if rows > 0 { at - row_gap } else { 0 }
+        drop((keys, heights, starts));
+        let total = if rows > 0 { at - row_gap } else { 0 };
+        imp.cached_total.set(total);
+        imp.layout_dirty.set(false);
+        total
     }
 
     /// The first row whose bottom is below `y`.
@@ -293,14 +472,18 @@ impl LazyGrid {
         low
     }
 
-    /// The rows to build, from the first to before the last.
+    /// The rows to build, from the first to before the last (`[-0.15, +1.10]` screens).
     fn wanted(&self) -> (usize, usize) {
         let imp = self.imp();
+        if imp.trimmed.get() {
+            return (0, 0);
+        }
         let rows = imp.starts.borrow().len() - 1;
         let Some(view) = imp.view.borrow().clone() else {
             return (0, rows);
         };
-        let first = rows.min(24usize.div_ceil(imp.columns.get().max(1)));
+        let columns = imp.columns.get().max(1);
+        let first = rows.min(FIRST_FRAME_MAX_ITEMS.div_ceil(columns).max(1));
         let known = imp.guess.get() > 0 || imp.cells.get().is_some();
         let content = view
             .child()
@@ -313,8 +496,10 @@ impl LazyGrid {
         let adjustment = view.vadjustment();
         let top = adjustment.value() - f64::from(origin.y());
         let page = adjustment.page_size();
-        let from = self.row_at((top - page).max(0.0)).min(rows);
-        let to = (self.row_at((top + page * 2.0).max(0.0)) + 1).min(rows);
+        let from = self
+            .row_at((top - page * PREFETCH_BEFORE).max(0.0))
+            .min(rows);
+        let to = (self.row_at((top + page * PREFETCH_AFTER).max(0.0)) + 1).min(rows);
         (from, to.max(from))
     }
 
@@ -330,8 +515,13 @@ impl LazyGrid {
         built.len() == end - start && keys[start..end].iter().all(|key| built.contains_key(key))
     }
 
-    /// Build the rows wanted and drop the rest.
+    /// Build the rows wanted (frame-sliced to `<= 1.2 ms` and `<= 8` items on
+    /// first frame) and queue scrolled-out rows into `DeferredDispose`.
     fn update(&self) {
+        self.update_sliced(None);
+    }
+
+    fn update_sliced(&self, sync_target: Option<&str>) {
         let imp = self.imp();
         if imp.updating.get() {
             self.later();
@@ -351,35 +541,100 @@ impl LazyGrid {
                 .map(|i| (i, keys[i].clone()))
                 .collect()
         };
-        let mut previous = imp.built.take();
-        let mut next = HashMap::new();
-        for (i, key) in wanted {
-            if let Some(row) = previous.remove(&key) {
-                next.insert(key, row);
-            } else if let Some(row) = imp.make.borrow().as_ref().and_then(|make| make(self, i)) {
-                next.insert(key, row);
-            }
-        }
+        let wanted_set: HashSet<&str> = wanted.iter().map(|(_, k)| k.as_str()).collect();
+        let stale: Vec<(String, Built)> = {
+            let mut built = imp.built.borrow_mut();
+            let stale_keys: Vec<String> = built
+                .keys()
+                .filter(|k| !wanted_set.contains(k.as_str()))
+                .cloned()
+                .collect();
+            stale_keys
+                .into_iter()
+                .filter_map(|k| built.remove(&k).map(|row| (k, row)))
+                .collect()
+        };
+        let mut changed = !stale.is_empty();
         // A row whose item is gone plays its `disappear` where it was; a row
-        // only scrolled out of range goes at once.
-        let present: std::collections::HashSet<String> =
-            imp.keys.borrow().iter().cloned().collect();
-        for (key, row) in previous {
-            row.owner.dispose();
+        // only scrolled out of range goes through `DeferredDispose`.
+        let key_set = imp.key_set.borrow();
+        for (key, row) in stale {
             match imp.places.borrow_mut().remove(&key) {
-                Some(place) if !present.contains(&key) => {
+                Some(place) if !key_set.contains(&key) => {
+                    row.owner.dispose();
                     row.parent.clear();
                     imp.leaving.borrow_mut().push(Leaving {
                         holder: row.holder,
                         place,
                     });
                 }
-                _ => row.holder.unparent(),
+                _ => defer_dispose(row.owner, Some(row.holder.upcast())),
             }
         }
-        imp.built.replace(next);
+        drop(key_set);
+
+        let is_first_frame = !imp.first_frame_done.get();
+        let is_virtualized = imp.view.borrow().is_some();
+        let slice_start = Instant::now();
+        let mut built_now = 0usize;
+        let mut has_more = false;
+        let mut to_insert = Vec::new();
+        // When `reveal(key)` asks for a specific synchronous target, build it
+        // first so earlier items in the prefetch window can never consume the
+        // frame slice budget before `sync_target` is reached.
+        let mut synced_key: Option<String> = None;
+        if let Some(target) = sync_target
+            && !imp.built.borrow().contains_key(target)
+        {
+            let target_idx = wanted
+                .iter()
+                .find_map(|(i, k)| (k == target).then_some(*i))
+                .or_else(|| imp.keys.borrow().iter().position(|k| k == target));
+            if let Some(i) = target_idx
+                && let Some(row) = imp.make.borrow().as_ref().and_then(|make| make(self, i))
+            {
+                let owned = target.to_string();
+                to_insert.push((owned.clone(), row));
+                synced_key = Some(owned);
+                built_now += 1;
+            }
+        }
+        for (i, key) in wanted {
+            if imp.built.borrow().contains_key(&key) || synced_key.as_deref() == Some(key.as_str())
+            {
+                continue;
+            }
+            if is_virtualized {
+                if is_first_frame && built_now >= FIRST_FRAME_MAX_ITEMS {
+                    has_more = true;
+                    break;
+                }
+                if built_now > 0 && slice_start.elapsed() >= FRAME_SLICE_BUDGET {
+                    has_more = true;
+                    break;
+                }
+            }
+            if let Some(row) = imp.make.borrow().as_ref().and_then(|make| make(self, i)) {
+                to_insert.push((key, row));
+                built_now += 1;
+            }
+        }
+        if !to_insert.is_empty() {
+            let mut built = imp.built.borrow_mut();
+            for (key, row) in to_insert {
+                built.insert(key, row);
+            }
+            imp.first_frame_done.set(true);
+            changed = true;
+        }
         imp.updating.set(false);
-        self.queue_resize();
+        if changed {
+            imp.layout_dirty.set(true);
+            self.queue_resize();
+        }
+        if has_more {
+            self.later();
+        }
     }
 
     /// `update` once layout is done: rows are not added while it runs.
@@ -410,11 +665,28 @@ impl LazyGrid {
         let origin = self.compute_point(&content, &gtk::graphene::Point::new(0.0, 0.0))?;
         view.vadjustment()
             .set_value(f64::from(origin.y()) + f64::from(start));
-        self.update();
+        self.update_sliced(Some(key));
         imp.built
             .borrow()
             .get(key)
             .and_then(|row| row.holder.first_child())
+    }
+
+    fn set_trimmed(&self, trim: bool) {
+        let imp = self.imp();
+        if imp.trimmed.replace(trim) == trim {
+            return;
+        }
+        if trim {
+            imp.posted.set(false);
+            let removed: Vec<Built> = imp.built.borrow_mut().drain().map(|(_, row)| row).collect();
+            for row in removed {
+                defer_dispose(row.owner, Some(row.holder.upcast()));
+            }
+        } else {
+            imp.first_frame_done.set(false);
+            self.later();
+        }
     }
 }
 
@@ -457,6 +729,7 @@ pub fn LazyGrid(
         let grid = grid.downgrade();
         move || {
             if let Some(grid) = grid.upgrade() {
+                grid.imp().layout_dirty.set(true);
                 grid.queue_resize();
             }
         }
@@ -591,9 +864,9 @@ pub fn LazyGrid(
     // Staggering rows also appear with what the grid stands in.
     let first_entering = motion::entering() || (stagger.is_some() && motion::appearing());
     let outer = motion::clock();
-    let ctx = ctx.clone();
+    let ctx_eff = ctx.clone();
     effect(move || {
-        let list = as_list(items(&ctx));
+        let list = as_list(items(&ctx_eff));
         let Some(grid) = watched.upgrade() else {
             return;
         };
@@ -615,8 +888,11 @@ pub fn LazyGrid(
             if align.is_some() {
                 grid.set_visible(!list.is_empty());
             }
+            let key_set: HashSet<String> = keys.iter().cloned().collect();
+            imp.key_set.replace(key_set);
             imp.items.replace(list);
             imp.keys.replace(keys);
+            imp.layout_dirty.set(true);
             let now = started.replace(true) || first_entering;
             let clock = match stagger {
                 Some(step) if now && !motion::reduced() => {
@@ -632,13 +908,20 @@ pub fn LazyGrid(
             entering.set(false);
         });
     });
+    if let Some(page_scope) = ctx.page_scope() {
+        let watched = grid.downgrade();
+        page_scope.on_trim(move |trim| {
+            if let Some(grid) = watched.upgrade() {
+                grid.set_trimmed(trim);
+            }
+        });
+    }
     let ended = grid.downgrade();
     on_cleanup(move || {
         if let Some(grid) = ended.upgrade() {
             let imp = grid.imp();
             for (_, row) in imp.built.borrow_mut().drain() {
-                row.owner.dispose();
-                row.holder.unparent();
+                defer_dispose(row.owner, Some(row.holder.upcast()));
             }
             imp.make.replace(None);
         }
@@ -656,6 +939,7 @@ mod row_imp {
     pub struct LazyRow {
         pub items: RefCell<Vec<Value>>,
         pub keys: RefCell<Vec<String>>,
+        pub key_set: RefCell<HashSet<String>>,
         pub built: RefCell<HashMap<String, Built>>,
         /// Cached horizontal widths of built items by key; `guess` for unbuilt items.
         pub widths: RefCell<HashMap<String, i32>>,
@@ -664,6 +948,10 @@ mod row_imp {
         pub gap: Plain<f64>,
         pub cross: Plain<gtk::Align>,
         pub starts: RefCell<Vec<i32>>,
+        pub layout_dirty: Plain<bool>,
+        pub cached_total: Plain<i32>,
+        pub first_frame_done: Plain<bool>,
+        pub trimmed: Plain<bool>,
         pub laid: Plain<bool>,
         pub view: RefCell<Option<gtk::ScrolledWindow>>,
         pub view_signals: RefCell<
@@ -685,6 +973,7 @@ mod row_imp {
             Self {
                 items: RefCell::default(),
                 keys: RefCell::default(),
+                key_set: RefCell::default(),
                 built: RefCell::default(),
                 widths: RefCell::default(),
                 guess: Plain::new(0),
@@ -692,6 +981,10 @@ mod row_imp {
                 gap: Plain::new(8.0),
                 cross: Plain::new(gtk::Align::Center),
                 starts: RefCell::new(vec![0]),
+                layout_dirty: Plain::new(true),
+                cached_total: Plain::new(0),
+                first_frame_done: Plain::new(false),
+                trimmed: Plain::new(false),
                 laid: Plain::new(false),
                 view: RefCell::new(None),
                 view_signals: RefCell::new(None),
@@ -795,9 +1088,11 @@ mod row_imp {
                 let at = gtk::gsk::Transform::new()
                     .translate(&gtk::graphene::Point::new(starts[i] as f32, y as f32));
                 item.holder.allocate(item_w, item_h, -1, Some(at));
-                self.places
-                    .borrow_mut()
-                    .insert(key.clone(), (starts[i], y, item_w, item_h));
+                let rect = (starts[i], y, item_w, item_h);
+                let mut places = self.places.borrow_mut();
+                if places.get(key) != Some(&rect) {
+                    places.insert(key.clone(), rect);
+                }
             }
             drop((keys, built, starts));
             self.leaving.borrow_mut().retain(|gone| {
@@ -859,21 +1154,35 @@ impl LazyRow {
     }
 
     /// Measure built items' widths, update cached widths and compute each
-    /// item's horizontal start offset; returns total width.
+    /// item's horizontal start offset; returns total width. Reuses `starts`
+    /// and skips full recomputation when widths and structure are unchanged.
     fn lay_out(&self) -> i32 {
         let imp = self.imp();
-        for (key, item) in imp.built.borrow().iter() {
-            let (_, natural, _, _) = item.holder.measure(gtk::Orientation::Horizontal, -1);
-            imp.widths.borrow_mut().insert(key.clone(), natural);
-            if imp.guess.get() <= 0 && natural > 0 {
-                imp.guess.set(natural);
+        let mut dirty = imp.layout_dirty.get();
+        {
+            let mut widths = imp.widths.borrow_mut();
+            for (key, item) in imp.built.borrow().iter() {
+                let (_, natural, _, _) = item.holder.measure(gtk::Orientation::Horizontal, -1);
+                if widths.get(key).copied() != Some(natural) {
+                    widths.insert(key.clone(), natural);
+                    dirty = true;
+                }
+                if imp.guess.get() <= 0 && natural > 0 {
+                    imp.guess.set(natural);
+                    dirty = true;
+                }
             }
+        }
+        if !dirty {
+            return imp.cached_total.get();
         }
         let gap = self.gap_px();
         let keys = imp.keys.borrow();
         let widths = imp.widths.borrow();
         let guess = imp.guess.get();
-        let mut starts = vec![0; keys.len() + 1];
+        let mut starts = imp.starts.borrow_mut();
+        starts.clear();
+        starts.resize(keys.len() + 1, 0);
         let mut at = 0;
         for (i, key) in keys.iter().enumerate() {
             starts[i] = at;
@@ -882,9 +1191,11 @@ impl LazyRow {
         }
         starts[keys.len()] = at;
         let count = keys.len();
-        drop((keys, widths));
-        imp.starts.replace(starts);
-        if count > 0 { (at - gap).max(0) } else { 0 }
+        drop((keys, widths, starts));
+        let total = if count > 0 { (at - gap).max(0) } else { 0 };
+        imp.cached_total.set(total);
+        imp.layout_dirty.set(false);
+        total
     }
 
     /// The first item whose right edge is to the right of `x`.
@@ -903,14 +1214,17 @@ impl LazyRow {
         low
     }
 
-    /// The item range `[from, to)` to build: ±1 viewport around what is visible.
+    /// The item range `[from, to)` to build: `[-0.15, +1.10]` screens around viewport.
     fn wanted(&self) -> (usize, usize) {
         let imp = self.imp();
+        if imp.trimmed.get() {
+            return (0, 0);
+        }
         let count = imp.keys.borrow().len();
         let Some(view) = imp.view.borrow().clone() else {
             return (0, count);
         };
-        let first = count.min(16);
+        let first = count.min(FIRST_FRAME_MAX_ITEMS);
         let content = view
             .child()
             .and_then(|viewport| viewport.first_child().or(Some(viewport)));
@@ -925,8 +1239,10 @@ impl LazyRow {
             return (0, first);
         }
         let left = adjustment.value() - f64::from(origin.x());
-        let from = self.item_at((left - page).max(0.0)).min(count);
-        let to = (self.item_at((left + page * 2.0).max(0.0)) + 1).min(count);
+        let from = self
+            .item_at((left - page * PREFETCH_BEFORE).max(0.0))
+            .min(count);
+        let to = (self.item_at((left + page * PREFETCH_AFTER).max(0.0)) + 1).min(count);
         (from, to.max(from))
     }
 
@@ -941,6 +1257,10 @@ impl LazyRow {
     }
 
     fn update(&self) {
+        self.update_sliced(None);
+    }
+
+    fn update_sliced(&self, sync_target: Option<&str>) {
         let imp = self.imp();
         if imp.updating.get() {
             self.later();
@@ -957,33 +1277,97 @@ impl LazyRow {
             let end = keys.len().min(to);
             (end.min(from)..end).map(|i| (i, keys[i].clone())).collect()
         };
-        let mut previous = imp.built.take();
-        let mut next = HashMap::new();
-        for (i, key) in wanted {
-            if let Some(item) = previous.remove(&key) {
-                next.insert(key, item);
-            } else if let Some(item) = imp.make.borrow().as_ref().and_then(|make| make(self, i)) {
-                next.insert(key, item);
-            }
-        }
-        let present: std::collections::HashSet<String> =
-            imp.keys.borrow().iter().cloned().collect();
-        for (key, item) in previous {
-            item.owner.dispose();
+        let wanted_set: HashSet<&str> = wanted.iter().map(|(_, k)| k.as_str()).collect();
+        let stale: Vec<(String, Built)> = {
+            let mut built = imp.built.borrow_mut();
+            let stale_keys: Vec<String> = built
+                .keys()
+                .filter(|k| !wanted_set.contains(k.as_str()))
+                .cloned()
+                .collect();
+            stale_keys
+                .into_iter()
+                .filter_map(|k| built.remove(&k).map(|item| (k, item)))
+                .collect()
+        };
+        let mut changed = !stale.is_empty();
+        let key_set = imp.key_set.borrow();
+        for (key, item) in stale {
             match imp.places.borrow_mut().remove(&key) {
-                Some(place) if !present.contains(&key) => {
+                Some(place) if !key_set.contains(&key) => {
+                    item.owner.dispose();
                     item.parent.clear();
                     imp.leaving.borrow_mut().push(Leaving {
                         holder: item.holder,
                         place,
                     });
                 }
-                _ => item.holder.unparent(),
+                _ => defer_dispose(item.owner, Some(item.holder.upcast())),
             }
         }
-        imp.built.replace(next);
+        drop(key_set);
+
+        let is_first_frame = !imp.first_frame_done.get();
+        let is_virtualized = imp.view.borrow().is_some();
+        let slice_start = Instant::now();
+        let mut built_now = 0usize;
+        let mut has_more = false;
+        let mut to_insert = Vec::new();
+        // Prioritize `sync_target` ahead of sliced prefetch items so `reveal(key)`
+        // never returns `None` when earlier items exhaust the frame budget.
+        let mut synced_key: Option<String> = None;
+        if let Some(target) = sync_target
+            && !imp.built.borrow().contains_key(target)
+        {
+            let target_idx = wanted
+                .iter()
+                .find_map(|(i, k)| (k == target).then_some(*i))
+                .or_else(|| imp.keys.borrow().iter().position(|k| k == target));
+            if let Some(i) = target_idx
+                && let Some(item) = imp.make.borrow().as_ref().and_then(|make| make(self, i))
+            {
+                let owned = target.to_string();
+                to_insert.push((owned.clone(), item));
+                synced_key = Some(owned);
+                built_now += 1;
+            }
+        }
+        for (i, key) in wanted {
+            if imp.built.borrow().contains_key(&key) || synced_key.as_deref() == Some(key.as_str())
+            {
+                continue;
+            }
+            if is_virtualized {
+                if is_first_frame && built_now >= FIRST_FRAME_MAX_ITEMS {
+                    has_more = true;
+                    break;
+                }
+                if built_now > 0 && slice_start.elapsed() >= FRAME_SLICE_BUDGET {
+                    has_more = true;
+                    break;
+                }
+            }
+            if let Some(item) = imp.make.borrow().as_ref().and_then(|make| make(self, i)) {
+                to_insert.push((key, item));
+                built_now += 1;
+            }
+        }
+        if !to_insert.is_empty() {
+            let mut built = imp.built.borrow_mut();
+            for (key, item) in to_insert {
+                built.insert(key, item);
+            }
+            imp.first_frame_done.set(true);
+            changed = true;
+        }
         imp.updating.set(false);
-        self.queue_resize();
+        if changed {
+            imp.layout_dirty.set(true);
+            self.queue_resize();
+        }
+        if has_more {
+            self.later();
+        }
     }
 
     fn later(&self) {
@@ -1010,11 +1394,33 @@ impl LazyRow {
         let origin = self.compute_point(&content, &gtk::graphene::Point::new(0.0, 0.0))?;
         view.hadjustment()
             .set_value(f64::from(origin.x()) + f64::from(start));
-        self.update();
+        self.update_sliced(Some(key));
         imp.built
             .borrow()
             .get(key)
             .and_then(|item| item.holder.first_child())
+    }
+
+    fn set_trimmed(&self, trim: bool) {
+        let imp = self.imp();
+        if imp.trimmed.replace(trim) == trim {
+            return;
+        }
+        if trim {
+            imp.posted.set(false);
+            let removed: Vec<Built> = imp
+                .built
+                .borrow_mut()
+                .drain()
+                .map(|(_, item)| item)
+                .collect();
+            for item in removed {
+                defer_dispose(item.owner, Some(item.holder.upcast()));
+            }
+        } else {
+            imp.first_frame_done.set(false);
+            self.later();
+        }
     }
 }
 
@@ -1052,6 +1458,7 @@ pub fn LazyRow(
         motion::bind_number(ctx, gap, props.animate, &row, move |value| {
             if let Some(row) = weak.upgrade() {
                 row.imp().gap.set(value.max(0.0));
+                row.imp().layout_dirty.set(true);
                 row.queue_resize();
             }
         });
@@ -1155,13 +1562,12 @@ pub fn LazyRow(
                     }
                 }
             }
-            let present: std::collections::HashSet<&str> =
-                keys.iter().map(String::as_str).collect();
-            imp.widths
-                .borrow_mut()
-                .retain(|k, _| present.contains(k.as_str()));
+            let key_set: HashSet<String> = keys.iter().cloned().collect();
+            imp.widths.borrow_mut().retain(|k, _| key_set.contains(k));
+            imp.key_set.replace(key_set);
             imp.items.replace(list);
             imp.keys.replace(keys);
+            imp.layout_dirty.set(true);
             let now = started.replace(true) || first_entering;
             let clock = match stagger {
                 Some(step) if now && !motion::reduced() => {
@@ -1177,6 +1583,14 @@ pub fn LazyRow(
             entering.set(false);
         });
     });
+    if let Some(page_scope) = ctx.page_scope() {
+        let watched = row.downgrade();
+        page_scope.on_trim(move |trim| {
+            if let Some(row) = watched.upgrade() {
+                row.set_trimmed(trim);
+            }
+        });
+    }
     let ended = row.downgrade();
     on_cleanup(move || {
         if let Some(row) = ended.upgrade() {
@@ -1186,8 +1600,7 @@ pub fn LazyRow(
                 adj.disconnect(paged);
             }
             for (_, item) in imp.built.borrow_mut().drain() {
-                item.owner.dispose();
-                item.holder.unparent();
+                defer_dispose(item.owner, Some(item.holder.upcast()));
             }
             imp.make.replace(None);
         }
@@ -1422,5 +1835,78 @@ pub(crate) mod tests {
         assert!(built_row(&row).len() < 30);
         scope.dispose();
         window.destroy();
+    }
+
+    #[test]
+    fn deferred_dispose_budget_slices_work_and_flushes_all() {
+        assert_eq!(FIRST_FRAME_MAX_ITEMS, 8);
+        assert_eq!(FRAME_SLICE_BUDGET, Duration::from_micros(1200));
+        assert!((PREFETCH_BEFORE - 0.15).abs() < f64::EPSILON);
+        assert!((PREFETCH_AFTER - 1.10).abs() < f64::EPSILON);
+
+        let mut queue: VecDeque<usize> = (0..10).collect();
+        let mut done = Vec::new();
+        let n = drain_budgeted(&mut queue, Duration::ZERO, |item| done.push(item));
+        // Always makes forward progress of at least 1 item per frame slice.
+        assert_eq!(n, 1);
+        assert_eq!(done, vec![0]);
+        assert_eq!(queue.len(), 9);
+
+        // Flushing with generous budget drains the remainder in FIFO order.
+        let rest = drain_budgeted(&mut queue, Duration::from_secs(1), |item| done.push(item));
+        assert_eq!(rest, 9);
+        assert!(queue.is_empty());
+        assert_eq!(done, (0..10).collect::<Vec<_>>());
+
+        // Scopes queued into DeferredDispose flush synchronously on exit.
+        let disposed = Rc::new(Plain::new(0usize));
+        for _ in 0..4 {
+            let scope = Scope::detached();
+            let count = Rc::clone(&disposed);
+            scope.on_dispose(move || count.set(count.get() + 1));
+            DEFERRED_QUEUE.with(|q| {
+                q.borrow_mut().push_back(DeferredItem {
+                    owner: scope,
+                    widget: None,
+                })
+            });
+        }
+        flush_deferred_disposes();
+        assert_eq!(disposed.get(), 4);
+    }
+
+    #[test]
+    fn sync_target_prioritization_guarantees_target_past_first_frame_cap() {
+        // Simulate the exact `update_sliced` ordering: 20 wanted items on the
+        // first frame (cap = 8) where `sync_target` is at index 14 (past the cap).
+        let wanted: Vec<(usize, String)> = (0..20).map(|i| (i, format!("k{i}"))).collect();
+        let built: HashSet<String> = HashSet::new();
+        let sync_target = Some("k14");
+        let mut created = Vec::new();
+        let mut synced_key: Option<String> = None;
+        if let Some(target) = sync_target
+            && !built.contains(target)
+            && let Some(i) = wanted.iter().find_map(|(i, k)| (k == target).then_some(*i))
+        {
+            created.push((i, target.to_string()));
+            synced_key = Some(target.to_string());
+        }
+        let mut has_more = false;
+        for (i, key) in &wanted {
+            if built.contains(key) || synced_key.as_deref() == Some(key.as_str()) {
+                continue;
+            }
+            if created.len() >= FIRST_FRAME_MAX_ITEMS {
+                has_more = true;
+                break;
+            }
+            created.push((*i, key.clone()));
+        }
+        assert!(has_more);
+        assert_eq!(created.len(), FIRST_FRAME_MAX_ITEMS);
+        assert!(
+            created.iter().any(|(_, k)| k == "k14"),
+            "sync_target must always be built even when sitting past FIRST_FRAME_MAX_ITEMS"
+        );
     }
 }

@@ -1448,10 +1448,18 @@ button:disabled {
 }
 
 .bern-progress-fill {
+  width: 100%;
   height: 100%;
   border-radius: inherit;
   background: var(--bern-accent);
-  transition: width var(--bern-motion);
+  transform-origin: left center;
+  transform: scaleX(var(--bern-progress-ratio, 0));
+  transition: transform var(--bern-motion);
+  will-change: transform;
+}
+
+.bern-progress-fill:dir(rtl) {
+  transform-origin: right center;
 }
 
 .bern-progress-ring {
@@ -1553,6 +1561,33 @@ button:disabled {
 .bern-list > * {
   min-height: var(--bern-row-height);
   padding: 12px 16px;
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--bern-row-height);
+}
+
+[popover] .bern-list > *,
+dialog .bern-list > *,
+.bern-window-dialog .bern-list > * {
+  content-visibility: visible;
+  contain: layout style;
+}
+
+.bern-lazy-grid > .bern-grid > * {
+  contain: layout style;
+}
+
+.bern-keepalive-slot {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  align-self: stretch;
+}
+
+.bern-keepalive-slot[hidden] {
+  display: none !important;
 }
 
 .bern-list > * + * {
@@ -2865,6 +2900,7 @@ button.bern-menu-item:disabled .bern-icon {
   width: 232px;
   padding: 50px 10px 12px;
   background: var(--bern-sidebar-surface, var(--bern-surface-panel));
+  contain: layout style;
   /* Its edge takes no room from its content. */
   box-shadow: inset -1px 0 0 var(--bern-separator);
 }
@@ -2903,6 +2939,7 @@ button.bern-menu-item:disabled .bern-icon {
 
 @container (min-width: 768px) {
   .bern-split > .bern-sidebar {
+    will-change: margin-inline-start;
     transition: margin-inline-start var(--bern-sidebar-fold, 0s) cubic-bezier(0.2, 0, 0, 1), visibility 0s;
   }
   /* Hidden, the sidebar slides away whole, header, search and footer with
@@ -3693,6 +3730,15 @@ button.bern-table-heading:hover {
 .bern-table tbody tr {
   cursor: default;
   user-select: none;
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 26px;
+}
+
+[popover] .bern-table tbody tr,
+dialog .bern-table tbody tr {
+  content-visibility: visible;
+  contain: layout style;
 }
 
 .bern-table tbody tr:hover {

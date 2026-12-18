@@ -15,16 +15,33 @@ export function Svg(p, ctx, { source, label, width, height, fit = "contain", pla
   bindLength(canvas, "height", height);
   const ctx2d = canvas.getContext("2d");
 
-  let player = 0, visible = true, disposed = false, raf = 0, active = true;
+  let player = 0, visible = true, disposed = false, raf = 0, active = true, suspended = false;
+  let cssW = 0, cssH = 0, cachedImage = null, cachedW = 0, cachedH = 0;
+  const pageActive = B.currentPageActive?.() ?? null;
   const fitCode = fit === "cover" ? 1 : (fit === "fill" ? 2 : 0);
   const read = (value, fallback) => typeof value === "function" ? value() : value ?? fallback;
   let cfgPlaying = true, cfgSpeed = 1, cfgRestart = 0;
+
+  function isActivePage() {
+    return !suspended && (!pageActive || pageActive.peek());
+  }
 
   function stopLoop() {
     if (raf) {
       cancelAnimationFrame(raf);
       raf = 0;
     }
+  }
+
+  function measureSize(rect) {
+    if (rect && rect.width > 0 && rect.height > 0) {
+      cssW = rect.width;
+      cssH = rect.height;
+      return;
+    }
+    const measured = canvas.getBoundingClientRect();
+    cssW = Math.max(1, measured.width || parseFloat(canvas.style.width) || 1);
+    cssH = Math.max(1, measured.height || parseFloat(canvas.style.height) || 1);
   }
 
   function configureNow(runNow) {
@@ -35,10 +52,8 @@ export function Svg(p, ctx, { source, label, width, height, fit = "contain", pla
   }
 
   function renderFrame(nowMs) {
-    if (disposed || !player || !ctx2d) return;
-    const rect = canvas.getBoundingClientRect();
-    const cssW = Math.max(1, rect.width || parseFloat(canvas.style.width) || 1);
-    const cssH = Math.max(1, rect.height || parseFloat(canvas.style.height) || 1);
+    if (disposed || !player || !ctx2d || !isActivePage()) return;
+    if (cssW <= 0 || cssH <= 0) measureSize(null);
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const wPx = Math.max(1, Math.round(cssW * dpr));
     const hPx = Math.max(1, Math.round(cssH * dpr));
@@ -46,10 +61,16 @@ export function Svg(p, ctx, { source, label, width, height, fit = "contain", pla
       canvas.width = wPx;
       canvas.height = hPx;
     }
-    configureNow(cfgPlaying && visible && !document.hidden);
+    configureNow(cfgPlaying && visible && !document.hidden && isActivePage());
     const { status, pixels } = B.svgRender(player, nowMs * 0.001, wPx, hPx);
     if ((status & 1) !== 0 && pixels) {
-      ctx2d.putImageData(new ImageData(pixels, wPx, hPx), 0, 0);
+      if (!cachedImage || cachedW !== wPx || cachedH !== hPx) {
+        cachedImage = new ImageData(new Uint8ClampedArray(wPx * hPx * 4), wPx, hPx);
+        cachedW = wPx;
+        cachedH = hPx;
+      }
+      cachedImage.data.set(pixels);
+      ctx2d.putImageData(cachedImage, 0, 0);
     }
     active = (status & 2) !== 0;
     syncLoop();
@@ -61,26 +82,52 @@ export function Svg(p, ctx, { source, label, width, height, fit = "contain", pla
   }
 
   function syncLoop() {
-    const want = !disposed && player && active && cfgPlaying && visible && !document.hidden;
+    const want = !disposed && player && active && cfgPlaying && visible && !document.hidden && isActivePage();
     if (want && !raf) raf = requestAnimationFrame(tick);
     else if (!want && raf) stopLoop();
   }
 
+  canvas.setAttribute?.("data-bern-suspend", "1");
+  canvas._bernSetSuspended = (nextSuspended) => {
+    suspended = Boolean(nextSuspended);
+    if (suspended) {
+      configureNow(false);
+      stopLoop();
+      cachedImage = null;
+      cachedW = 0;
+      cachedH = 0;
+    } else if (visible && !document.hidden) {
+      renderFrame(performance.now());
+    }
+  };
+
   const io = new IntersectionObserver(entries => {
     visible = entries[0]?.isIntersecting ?? true;
-    if (visible) renderFrame(performance.now());
+    if (visible && isActivePage()) renderFrame(performance.now());
     else { configureNow(false); syncLoop(); }
   });
   io.observe(canvas);
 
-  const ro = new ResizeObserver(() => renderFrame(performance.now()));
+  const ro = new ResizeObserver((entries) => {
+    const box = entries?.[0]?.contentRect;
+    measureSize(box && box.width > 0 && box.height > 0 ? box : null);
+    renderFrame(performance.now());
+  });
   ro.observe(canvas);
 
   const onVis = () => {
-    if (!document.hidden) renderFrame(performance.now());
+    if (!document.hidden && isActivePage()) renderFrame(performance.now());
     else { configureNow(false); syncLoop(); }
   };
   document.addEventListener("visibilitychange", onVis);
+
+  const untrim = B.registerMemoryTrim?.(() => {
+    if (!visible || document.hidden || !isActivePage()) {
+      cachedImage = null;
+      cachedW = 0;
+      cachedH = 0;
+    }
+  });
 
   if (interactive) {
     const norm = (ev) => {
@@ -107,12 +154,16 @@ export function Svg(p, ctx, { source, label, width, height, fit = "contain", pla
 
   effect(() => {
     themeTick.get();
+    const pageShown = !pageActive || pageActive.get();
     cfgPlaying = Boolean(read(playing, true));
     const sp = Number(read(speed, 1));
     cfgSpeed = Number.isFinite(sp) && sp > 0 ? sp : 1;
     const rs = Number(read(restart, 0));
     cfgRestart = Number.isFinite(rs) ? rs : 0;
-    if (player) renderFrame(performance.now());
+    if (player) {
+      if (pageShown && !suspended) renderFrame(performance.now());
+      else { configureNow(false); stopLoop(); }
+    }
   });
 
   const abort = new AbortController();
@@ -139,6 +190,11 @@ export function Svg(p, ctx, { source, label, width, height, fit = "contain", pla
     abort.abort();
     io.disconnect();
     ro.disconnect();
+    untrim?.();
+    delete canvas._bernSetSuspended;
+    cachedImage = null;
+    cachedW = 0;
+    cachedH = 0;
     document.removeEventListener("visibilitychange", onVis);
     if (player) {
       B.svgFree(player);

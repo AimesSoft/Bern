@@ -1233,7 +1233,7 @@ fn key_text(value: &Value) -> String {
 
 fn hero(ctx: &Ctx, motion: &MotionBox, key: Get, curve: Curve) {
     let layer = ctx.win().ghosts.clone();
-    let window = ctx.win().id.clone();
+    let window = ctx.win().id_string();
     let current: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let at = ctx.clone();
     let shown = motion.clone();

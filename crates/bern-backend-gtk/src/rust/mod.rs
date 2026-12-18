@@ -135,6 +135,8 @@ pub struct Generator<'a> {
     in_sidebar: Cell<bool>,
     /// Whether the nodes being generated are direct children of a `Stack`.
     in_stack: Cell<bool>,
+    /// Whether the current node is a top-level child of `SplitView`'s `Detail`.
+    in_detail_top_level: Cell<bool>,
 }
 
 impl<'a> Generator<'a> {
@@ -146,6 +148,7 @@ impl<'a> Generator<'a> {
             current_scope: std::cell::RefCell::new(String::new()),
             in_sidebar: Cell::new(false),
             in_stack: Cell::new(false),
+            in_detail_top_level: Cell::new(false),
         }
     }
 
@@ -157,6 +160,7 @@ impl<'a> Generator<'a> {
             current_scope: std::cell::RefCell::new(String::new()),
             in_sidebar: Cell::new(false),
             in_stack: Cell::new(false),
+            in_detail_top_level: Cell::new(false),
         }
     }
 
@@ -398,6 +402,102 @@ impl<'a> Generator<'a> {
         out.line("");
     }
 
+    fn tree_has_exclusive_window_resources(
+        &self,
+        node: &bern_ir::Node,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        match node {
+            bern_ir::Node::Element(element) => {
+                if matches!(
+                    element.kind.as_str(),
+                    "Video" | "Query" | "WebPage" | "NativeView"
+                ) {
+                    return true;
+                }
+                if element
+                    .children
+                    .iter()
+                    .any(|child| self.tree_has_exclusive_window_resources(child, visited))
+                {
+                    return true;
+                }
+                if let Some(skeleton) = &element.skeleton
+                    && skeleton
+                        .iter()
+                        .any(|child| self.tree_has_exclusive_window_resources(child, visited))
+                {
+                    return true;
+                }
+                false
+            }
+            bern_ir::Node::Component(reference) => {
+                if !visited.insert(reference.component.clone()) {
+                    return false;
+                }
+                self.app
+                    .component(&reference.component)
+                    .is_some_and(|comp| {
+                        self.tree_has_exclusive_window_resources(&comp.body, visited)
+                    })
+            }
+            bern_ir::Node::If(node) => {
+                node.branches.iter().any(|(_, body)| {
+                    body.iter()
+                        .any(|n| self.tree_has_exclusive_window_resources(n, visited))
+                }) || node
+                    .otherwise
+                    .iter()
+                    .any(|n| self.tree_has_exclusive_window_resources(n, visited))
+            }
+            bern_ir::Node::IfLet(node) => {
+                node.then
+                    .iter()
+                    .any(|n| self.tree_has_exclusive_window_resources(n, visited))
+                    || node
+                        .otherwise
+                        .iter()
+                        .any(|n| self.tree_has_exclusive_window_resources(n, visited))
+            }
+            bern_ir::Node::Match(node) => node.arms.iter().any(|arm| {
+                arm.body
+                    .iter()
+                    .any(|n| self.tree_has_exclusive_window_resources(n, visited))
+            }),
+        }
+    }
+
+    fn window_is_reusable(&self, window: &bern_ir::WindowDef) -> bool {
+        if window.id == self.app.windows.primary
+            || window.attach_to.is_some()
+            || window.overlay.is_some()
+            || window.multi
+            || window.role == WindowRole::Dialog
+        {
+            return false;
+        }
+        let is_status_panel = self.app.windows.status_item.as_ref().is_some_and(|item| {
+            matches!(
+                item.prop("panel"),
+                Some(bern_ir::Prop::Window { id }) if id == &window.id
+            )
+        });
+        if is_status_panel {
+            return false;
+        }
+        let has_attached = self
+            .app
+            .windows
+            .windows
+            .iter()
+            .any(|other| other.attach_to.as_deref() == Some(window.id.as_str()));
+        if has_attached {
+            return false;
+        }
+        let mut visited = std::collections::HashSet::new();
+        !self.tree_has_exclusive_window_resources(&window.content, &mut visited)
+    }
+
     fn emit_app_fn(&self, out: &mut Out, fingerprint: u64, descriptor: &str) {
         let app = self.app;
         out.line("/// The application, as the runtime sees it.");
@@ -520,8 +620,9 @@ impl<'a> Generator<'a> {
                 .as_deref()
                 .map(|id| format!("Some({})", string(id)))
                 .unwrap_or_else(|| "None".into());
+            let reusable = self.window_is_reusable(window);
             out.line(format!(
-                "b::WindowDef {{ id: {}, title: {}, settings: {}, width: {}, height: {}, min_width: {}, min_height: {}, max_width: {}, max_height: {}, resizable: {resizable}, initial_open: {}, sessions: vec![{}], render: w_{}, close: {}, dialog: {}, utility: {}, overlay: {overlay}, unified: {}, borderless: {}, always_on_top: {always_on_top}, skip_taskbar: {}, backdrop: {backdrop}, appearance: {appearance}, dynamic_height: {dynamic_height}, persist_frame: {}, hover_leave_delay: {}, attach_to: {attach_to}, attach_edge: {attach_edge}, attach_gap: {}, attach_inset: {}, pass_through: {}, no_activate: {}, shown: {shown}, idle_after: {}, immersive: {immersive}, idle_enabled: {idle_enabled}, has_drag_area: {has_drag_area}, hide_on_deactivate: {hide_on_deactivate}, multi: {} }},",
+                "b::WindowDef {{ id: {}, title: {}, settings: {}, width: {}, height: {}, min_width: {}, min_height: {}, max_width: {}, max_height: {}, resizable: {resizable}, initial_open: {}, sessions: vec![{}], render: w_{}, close: {}, dialog: {}, utility: {}, overlay: {overlay}, unified: {}, borderless: {}, always_on_top: {always_on_top}, skip_taskbar: {}, backdrop: {backdrop}, appearance: {appearance}, dynamic_height: {dynamic_height}, persist_frame: {}, hover_leave_delay: {}, attach_to: {attach_to}, attach_edge: {attach_edge}, attach_gap: {}, attach_inset: {}, pass_through: {}, no_activate: {}, shown: {shown}, idle_after: {}, immersive: {immersive}, idle_enabled: {idle_enabled}, has_drag_area: {has_drag_area}, hide_on_deactivate: {hide_on_deactivate}, multi: {}, reusable: {reusable} }},",
                 string(&window.id),
                 string(&window.title.key),
                 window.role == WindowRole::Settings,

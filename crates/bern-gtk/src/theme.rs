@@ -598,37 +598,21 @@ fn selectors(list: &str) -> Vec<&str> {
     parts
 }
 
-/// libadwaita's own rules for the descendants of `scope`, with the named
-/// colors of the other appearance: the part looks as the whole window would
-/// in that appearance.
-fn part_sheet(dark: bool) -> String {
-    scoped_part_sheet(
-        dark,
-        if dark {
-            ".bern-appearance-dark"
-        } else {
-            ".bern-appearance-light"
-        },
-    )
+/// Pre-parsed libadwaita base stylesheet so `base.css` is read and tokenized
+/// at most once per process instead of re-parsed on every part/popover/tint.
+struct ParsedAdwaita {
+    dark_names: std::collections::HashMap<String, String>,
+    light_names: std::collections::HashMap<String, String>,
+    root_vars_dark: String,
+    root_vars_light: String,
+    non_root_blocks: Vec<(Vec<String>, String)>,
+    has_non_root_at_refs: bool,
+    accent_blocks: Vec<(Vec<String>, String)>,
 }
 
-pub(crate) fn scoped_part_sheet(dark: bool, scope: &str) -> String {
-    let (Some(base), Some(defaults)) = (
-        resource("/org/gnome/Adwaita/styles/base.css"),
-        resource(if dark {
-            "/org/gnome/Adwaita/styles/defaults-dark.css"
-        } else {
-            "/org/gnome/Adwaita/styles/defaults-light.css"
-        }),
-    ) else {
-        return String::new();
-    };
-    let mut names = std::collections::HashMap::new();
-    definitions(&base, &mut names);
-    definitions(&defaults, &mut names);
-    // Without comments, and without the definitions themselves.
-    let mut css = String::new();
-    let mut rest = base.as_str();
+fn strip_css_comments(input: &str) -> String {
+    let mut css = String::with_capacity(input.len());
+    let mut rest = input;
     while let Some(open) = rest.find("/*") {
         css.push_str(&rest[..open]);
         rest = rest[open..]
@@ -636,13 +620,12 @@ pub(crate) fn scoped_part_sheet(dark: bool, scope: &str) -> String {
             .map_or("", |close| &rest[open + close + 2..]);
     }
     css.push_str(rest);
-    let mut out = String::new();
-    let window_fg = names
-        .get("window_fg_color")
-        .map(|value| resolve(value, &names, 0))
-        .unwrap_or_else(|| "white".into());
-    out.push_str(&format!("{scope} {{ color: {window_fg}; }}\n"));
-    let mut text = css.as_str();
+    css
+}
+
+fn parse_blocks(css: &str) -> Vec<(Vec<String>, String)> {
+    let mut blocks = Vec::new();
+    let mut text = css;
     loop {
         let text_trimmed = text.trim_start();
         if text_trimmed.is_empty() {
@@ -655,7 +638,6 @@ pub(crate) fn scoped_part_sheet(dark: bool, scope: &str) -> String {
         }
         let Some(open) = text.find('{') else { break };
         let head = text[..open].trim();
-        // The block, braces balanced (keyframes nest blocks).
         let mut depth = 0;
         let mut close = None;
         for (index, c) in text[open..].char_indices() {
@@ -674,23 +656,316 @@ pub(crate) fn scoped_part_sheet(dark: bool, scope: &str) -> String {
         let Some(close) = close else { break };
         let body = &text[open + 1..close];
         text = &text[close + 1..];
-        // Every rule, not only those naming colors: within the part the
-        // rules then override one another as they do in the theme.
         if head.starts_with('@') {
             continue;
         }
-        let scoped: Vec<String> = selectors(head)
+        let sels: Vec<String> = selectors(head)
             .into_iter()
             .filter(|selector| !selector.is_empty())
-            .map(|selector| format!("{scope} {selector}"))
+            .map(str::to_string)
             .collect();
-        out.push_str(&format!(
-            "{} {{{}}}\n",
-            scoped.join(", "),
-            resolve(body, &names, 0)
-        ));
+        if !sels.is_empty() {
+            blocks.push((sels, body.to_string()));
+        }
     }
-    out
+    blocks
+}
+
+fn body_uses_non_live_at(body: &str, names: &std::collections::HashMap<String, String>) -> bool {
+    let mut chars = body.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if c != '@' {
+            continue;
+        }
+        let start = at + 1;
+        let mut end = start;
+        while let Some((index, next)) = chars.peek().copied() {
+            if next.is_ascii_alphanumeric() || next == '_' {
+                end = index + next.len_utf8();
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        let name = &body[start..end];
+        if !LIVE.contains(&name) && names.contains_key(name) {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_accent_names(
+    dark_names: &std::collections::HashMap<String, String>,
+    light_names: &std::collections::HashMap<String, String>,
+) -> std::collections::HashSet<String> {
+    let mut set: std::collections::HashSet<String> =
+        ["accent_bg_color", "accent_color", "accent_fg_color"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+    loop {
+        let mut added = false;
+        for table in [dark_names, light_names] {
+            for (name, value) in table {
+                if set.contains(name) {
+                    continue;
+                }
+                if body_uses_any_at_name(value, &set) {
+                    set.insert(name.clone());
+                    added = true;
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    set
+}
+
+fn body_uses_any_at_name(body: &str, names: &std::collections::HashSet<String>) -> bool {
+    let mut chars = body.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        if ch != '@' {
+            continue;
+        }
+        let start = at + 1;
+        let mut end = start;
+        while let Some((index, next)) = chars.peek().copied() {
+            if next.is_ascii_alphanumeric() || next == '_' {
+                end = index + next.len_utf8();
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if names.contains(&body[start..end]) {
+            return true;
+        }
+    }
+    false
+}
+
+impl ParsedAdwaita {
+    fn from_sheets(base: &str, defaults_dark: &str, defaults_light: &str) -> Self {
+        let mut dark_names = std::collections::HashMap::new();
+        definitions(base, &mut dark_names);
+        definitions(defaults_dark, &mut dark_names);
+
+        let mut light_names = std::collections::HashMap::new();
+        definitions(base, &mut light_names);
+        definitions(defaults_light, &mut light_names);
+
+        let base_blocks = parse_blocks(&strip_css_comments(base));
+        let dark_def_blocks = parse_blocks(&strip_css_comments(defaults_dark));
+        let light_def_blocks = parse_blocks(&strip_css_comments(defaults_light));
+
+        let accent_names = collect_accent_names(&dark_names, &light_names);
+        let mut root_vars_dark = String::new();
+        let mut root_vars_light = String::new();
+        let mut non_root_blocks = Vec::new();
+        let mut has_non_root_at_refs = false;
+        let mut accent_blocks = Vec::new();
+
+        for (sels, body) in base_blocks {
+            if sels.iter().all(|s| s == ":root") {
+                root_vars_dark.push_str(&resolve(&body, &dark_names, 0));
+                root_vars_light.push_str(&resolve(&body, &light_names, 0));
+                continue;
+            }
+            if !has_non_root_at_refs
+                && (body_uses_non_live_at(&body, &dark_names)
+                    || body_uses_non_live_at(&body, &light_names))
+            {
+                has_non_root_at_refs = true;
+            }
+            if body_uses_any_at_name(&body, &accent_names) {
+                accent_blocks.push((sels.clone(), body.clone()));
+            }
+            non_root_blocks.push((sels, body));
+        }
+        for (sels, body) in dark_def_blocks {
+            if sels.iter().all(|s| s == ":root") {
+                root_vars_dark.push_str(&resolve(&body, &dark_names, 0));
+            }
+        }
+        for (sels, body) in light_def_blocks {
+            if sels.iter().all(|s| s == ":root") {
+                root_vars_light.push_str(&resolve(&body, &light_names, 0));
+            }
+        }
+
+        Self {
+            dark_names,
+            light_names,
+            root_vars_dark,
+            root_vars_light,
+            non_root_blocks,
+            has_non_root_at_refs,
+            accent_blocks,
+        }
+    }
+
+    fn scoped_sheet(&self, dark: bool, scope: &str, supports_css_vars: bool) -> String {
+        let names = if dark {
+            &self.dark_names
+        } else {
+            &self.light_names
+        };
+        let root_vars = if dark {
+            &self.root_vars_dark
+        } else {
+            &self.root_vars_light
+        };
+        let window_fg = names
+            .get("window_fg_color")
+            .map(|value| resolve(value, names, 0))
+            .unwrap_or_else(|| "white".into());
+        let mut out = String::new();
+        if supports_css_vars && !root_vars.trim().is_empty() {
+            out.push_str(&format!("{scope} {{ color: {window_fg}; {root_vars} }}\n"));
+            // On libadwaita 1.6+ / GTK 4.16+, all theme colors flow through CSS
+            // custom properties on `:root`; setting them on `{scope}` re-themes
+            // the entire subtree without duplicating thousands of selectors.
+            if !self.has_non_root_at_refs {
+                return out;
+            }
+        } else {
+            out.push_str(&format!("{scope} {{ color: {window_fg}; }}\n"));
+        }
+        for (sels, body) in &self.non_root_blocks {
+            let scoped: Vec<String> = sels
+                .iter()
+                .map(|selector| format!("{scope} {selector}"))
+                .collect();
+            out.push_str(&format!(
+                "{} {{{}}}\n",
+                scoped.join(", "),
+                resolve(body, names, 0)
+            ));
+        }
+        out
+    }
+
+    fn tint_sheet(&self, dark: bool, class: &str, color: &str, foreground: &str) -> String {
+        let mut css = format!(
+            ".{class} {{ --accent-bg-color: {color}; --accent-color: {color}; --accent-fg-color: {foreground}; --accent-standalone-color: {color}; --yaru-accent-bg-color: {color}; --yaru-accent-color: {color}; }}\n"
+        );
+        if self.accent_blocks.is_empty() {
+            return css;
+        }
+        let names = if dark {
+            &self.dark_names
+        } else {
+            &self.light_names
+        };
+        for (sels, body) in &self.accent_blocks {
+            let scoped: Vec<String> = sels
+                .iter()
+                .map(|selector| format!(".{class} {selector}"))
+                .collect();
+            let resolved = resolve(body, names, 0)
+                .replace("@accent_bg_color", color)
+                .replace("@accent_color", color)
+                .replace("@accent_fg_color", foreground);
+            css.push_str(&format!("{} {{{resolved}}}\n", scoped.join(", ")));
+        }
+        css
+    }
+}
+
+thread_local! {
+    static PARSED_ADWAITA: RefCell<Option<Option<ParsedAdwaita>>> = const { RefCell::new(None) };
+    static SCOPED_CACHE: RefCell<std::collections::HashMap<(bool, String), String>> =
+        RefCell::new(std::collections::HashMap::new());
+    static POPOVER_PARTS: RefCell<Vec<(bool, gtk::CssProvider)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn with_parsed_adwaita<R>(f: impl FnOnce(Option<&ParsedAdwaita>) -> R) -> R {
+    PARSED_ADWAITA.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let entry = guard.get_or_insert_with(|| {
+            let base = resource("/org/gnome/Adwaita/styles/base.css")?;
+            let dark = resource("/org/gnome/Adwaita/styles/defaults-dark.css")?;
+            let light = resource("/org/gnome/Adwaita/styles/defaults-light.css")?;
+            Some(ParsedAdwaita::from_sheets(&base, &dark, &light))
+        });
+        f(entry.as_ref())
+    })
+}
+
+/// libadwaita's own rules for the descendants of `scope`, with the named
+/// colors of the other appearance: the part looks as the whole window would
+/// in that appearance.
+fn part_sheet(dark: bool) -> String {
+    scoped_part_sheet(
+        dark,
+        if dark {
+            ".bern-appearance-dark"
+        } else {
+            ".bern-appearance-light"
+        },
+    )
+}
+
+pub(crate) fn scoped_part_sheet(dark: bool, scope: &str) -> String {
+    let key = (dark, scope.to_string());
+    if let Some(cached) = SCOPED_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        return cached;
+    }
+    let supports_css_vars = gtk::check_version(4, 16, 0).is_none();
+    let sheet = with_parsed_adwaita(|parsed| {
+        parsed
+            .map(|parsed| parsed.scoped_sheet(dark, scope, supports_css_vars))
+            .unwrap_or_default()
+    });
+    SCOPED_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, sheet.clone());
+    });
+    sheet
+}
+
+/// Install a shared reusable popover appearance class (`.bern-popover-dark` or
+/// `.bern-popover-light`) once per appearance at `APPLICATION + 2` so popovers
+/// with `window_theme` or local `appearance` never add per-widget `CssProvider`s.
+pub(crate) fn use_popover_appearance(dark: bool) -> &'static str {
+    let class = if dark {
+        "bern-popover-dark"
+    } else {
+        "bern-popover-light"
+    };
+    let exists = POPOVER_PARTS.with(|parts| parts.borrow().iter().any(|(mode, _)| *mode == dark));
+    if exists {
+        return class;
+    }
+    let scope = format!(".{class}");
+    let css = scoped_part_sheet(dark, &scope) + &crate::style::scoped_colors(&scope, dark);
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&css);
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+        );
+    }
+    POPOVER_PARTS.with(|parts| parts.borrow_mut().push((dark, provider)));
+    class
+}
+
+fn reload_popover_parts() {
+    POPOVER_PARTS.with(|parts| {
+        for (dark, provider) in parts.borrow().iter() {
+            let scope = if *dark {
+                ".bern-popover-dark"
+            } else {
+                ".bern-popover-light"
+            };
+            let css = scoped_part_sheet(*dark, scope) + &crate::style::scoped_colors(scope, *dark);
+            provider.load_from_string(&css);
+        }
+    });
 }
 
 thread_local! {
@@ -859,6 +1134,31 @@ mod tests {
         );
         assert_eq!(selectors("window"), ["window"]);
     }
+
+    #[test]
+    fn parsed_adwaita_uses_css_variables_without_selector_explosion() {
+        let base = "/* header */\n\
+            @define-color window_bg_color #ffffff;\n\
+            @define-color window_fg_color #000000;\n\
+            :root { --window-bg-color: @window_bg_color; --window-fg-color: @window_fg_color; --accent-bg-color: @accent_bg_color; }\n\
+            button { padding: 6px; background: var(--window-bg-color); }\n\
+            entry { color: var(--window-fg-color); }\n";
+        let dark = "@define-color window_bg_color #242424;\n@define-color window_fg_color #ffffff;\n:root { --dim-opacity: 0.55; }\n";
+        let light = "@define-color window_bg_color #fafafa;\n@define-color window_fg_color rgba(0, 0, 0, 0.8);\n:root { --dim-opacity: 0.5; }\n";
+        let parsed = ParsedAdwaita::from_sheets(base, dark, light);
+        assert!(!parsed.has_non_root_at_refs);
+
+        let dark_sheet = parsed.scoped_sheet(true, ".bern-appearance-dark", true);
+        assert!(dark_sheet.contains(".bern-appearance-dark {"));
+        assert!(dark_sheet.contains("--window-bg-color: #242424;"));
+        assert!(dark_sheet.contains("--accent-bg-color: @accent_bg_color;"));
+        assert!(dark_sheet.contains("--dim-opacity: 0.55;"));
+        assert!(!dark_sheet.contains(".bern-appearance-dark button"));
+
+        let tint = parsed.tint_sheet(true, "bern-tint-accent-true", "rgb(10, 20, 30)", "black");
+        assert!(tint.contains(".bern-tint-accent-true { --accent-bg-color: rgb(10, 20, 30);"));
+        assert!(!tint.contains(".bern-tint-accent-true button"));
+    }
 }
 
 /// Palette values are strict hex pairs; role names cannot inject CSS.
@@ -893,17 +1193,19 @@ pub(crate) fn set_palette(value: &str) {
     ACCENT.with(|current| *current.borrow_mut() = accent);
     reload_accent();
     crate::style::reload();
+    reload_popover_parts();
     glib::idle_add_local_once(bump);
 }
 
 thread_local! {
-    static TINTS: RefCell<Vec<(String, gtk::CssProvider)>> = const { RefCell::new(Vec::new()) };
+    static TINTS: RefCell<std::collections::HashMap<String, gtk::CssProvider>> =
+        RefCell::new(std::collections::HashMap::new());
 }
 
 /// Scoped copies of native CSS replace only the accent roles of this subtree.
 pub(crate) fn use_tint(role: &'static str, dark: bool) -> String {
     let class = format!("bern-tint-{}-{}", role.replace('.', "-"), dark);
-    if TINTS.with(|tints| tints.borrow().iter().any(|(name, _)| *name == class)) {
+    if TINTS.with(|tints| tints.borrow().contains_key(&class)) {
         return class;
     }
     let provider = gtk::CssProvider::new();
@@ -924,19 +1226,12 @@ pub(crate) fn use_tint(role: &'static str, dark: bool) -> String {
         })
         .unwrap_or_else(|| format!("@{name}"));
     let foreground = if dark { "black" } else { "white" };
-    let scope = if dark {
-        ".bern-appearance-dark"
-    } else {
-        ".bern-appearance-light"
-    };
-    let css = format!(
-        "{}\n.{class} {{ --accent-bg-color: {color}; --accent-color: {color}; --accent-fg-color: {foreground}; --accent-standalone-color: {color}; }}\n",
-        part_sheet(dark)
-            .replace(scope, &format!(".{class}"))
-            .replace("@accent_bg_color", &color)
-            .replace("@accent_color", &color)
-            .replace("@accent_fg_color", foreground)
-    );
+    let css = with_parsed_adwaita(|parsed| match parsed {
+        Some(parsed) => parsed.tint_sheet(dark, &class, &color, foreground),
+        None => format!(
+            ".{class} {{ --accent-bg-color: {color}; --accent-color: {color}; --accent-fg-color: {foreground}; --accent-standalone-color: {color}; }}\n"
+        ),
+    });
     provider.load_from_string(&css);
     if let Some(display) = gtk::gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
@@ -945,31 +1240,16 @@ pub(crate) fn use_tint(role: &'static str, dark: bool) -> String {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
-    TINTS.with(|tints| tints.borrow_mut().push((class.clone(), provider)));
+    TINTS.with(|tints| tints.borrow_mut().insert(class.clone(), provider));
     class
 }
 
 /// Color a widget's foreground (text and symbolic icons) with a theme role,
-/// updating with light/dark appearance and runtime accent or palette changes.
+/// updating with light/dark appearance and runtime accent or palette changes
+/// through the shared deduplicated dynamic CSS pool (zero per-widget providers).
 pub(crate) fn apply_role_color(widget: &gtk::Widget, role: &'static str) {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let class = format!("bern-fg-{id}");
-    widget.add_css_class(&class);
-    let provider = gtk::CssProvider::new();
-    let Some(display) = gtk::gdk::Display::default() else {
-        return;
-    };
-    gtk::style_context_add_provider_for_display(
-        &display,
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
-    );
-    let cleanup = provider.clone();
-    crate::reactive::on_cleanup(move || {
-        gtk::style_context_remove_provider_for_display(&display, &cleanup)
-    });
     let weak = widget.downgrade();
+    let applied: RefCell<Option<String>> = RefCell::new(None);
     crate::reactive::effect(move || {
         track();
         let Some(widget) = weak.upgrade() else {
@@ -977,8 +1257,14 @@ pub(crate) fn apply_role_color(widget: &gtk::Widget, role: &'static str) {
         };
         let part = part_of(&widget);
         let value = css(&Color::Role(role), part);
-        provider.load_from_string(&format!(
-            ".{class}, .{class} label, .{class} image {{ color: {value}; }}"
-        ));
+        let next =
+            crate::style::dynamic_class_with(&format!("&, & label, & image {{ color: {value}; }}"));
+        let mut current = applied.borrow_mut();
+        if current.as_deref() != Some(next.as_str()) {
+            if let Some(prev) = current.replace(next.clone()) {
+                widget.remove_css_class(&prev);
+            }
+            widget.add_css_class(&next);
+        }
     });
 }

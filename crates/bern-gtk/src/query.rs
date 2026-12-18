@@ -127,7 +127,7 @@ pub fn own_query(ctx: &Ctx, props: QueryProps, template: Build) -> Build {
         bern_ffi::query::bern_query_open(
             host.app(),
             win.kind as u32,
-            win.generation,
+            win.generation(),
             props.query as u32,
         )
     });

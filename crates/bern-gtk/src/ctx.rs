@@ -8,11 +8,159 @@ use crate::windows::Win;
 use crate::{Get, host};
 use gtk::prelude::*;
 use std::cell::{Cell as StdCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::rc::Rc;
 
+/// Upper bound for runtime caches (scroll offsets, canvas picture averages).
+pub(crate) const BOUNDED_CACHE_CAP: usize = 256;
+
+/// Bounded LRU cache backed by a `HashMap` and an access-order deque.
+pub(crate) struct BoundedLru<K, V> {
+    cap: usize,
+    map: HashMap<K, (V, u64)>,
+    order: VecDeque<(K, u64)>,
+    clock: u64,
+}
+
+impl<K: Eq + Hash + Clone, V> BoundedLru<K, V> {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            clock: 0,
+        }
+    }
+
+    pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
+        let entry = self.map.get_mut(key)?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.1 = self.clock;
+        self.order.push_back((key.clone(), self.clock));
+        self.compact_order();
+        self.map.get(key).map(|(value, _)| value)
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+        self.map.insert(key.clone(), (value, stamp));
+        self.order.push_back((key, stamp));
+        while self.map.len() > self.cap {
+            let Some((old_key, old_stamp)) = self.order.pop_front() else {
+                break;
+            };
+            if self
+                .map
+                .get(&old_key)
+                .is_some_and(|(_, current_stamp)| *current_stamp == old_stamp)
+            {
+                self.map.remove(&old_key);
+            }
+        }
+        self.compact_order();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    fn compact_order(&mut self) {
+        let threshold = self.cap.max(32) * 2;
+        if self.order.len() <= threshold {
+            return;
+        }
+        let map = &self.map;
+        self.order
+            .retain(|(k, stamp)| map.get(k).is_some_and(|(_, s)| s == stamp));
+    }
+}
+
+type TrimHandlerEntry = (u64, Rc<dyn Fn(bool)>);
+type ShownGuard = Vec<crate::reactive::Cell<bool>>;
+type PageEntry<T> = (u64, ShownGuard, T);
+
+/// Lifecycle scope of a kept-alive page (`Tabs` / `KeepAliveMatch`) or a
+/// hot-reusable auxiliary window. Coordinates instant hiding isolation (`shown`)
+/// and delayed surface/list trimming & frame-sliced restore (`on_trim`).
+pub(crate) struct PageScope {
+    pub(crate) shown: crate::reactive::Cell<bool>,
+    trim_handlers: RefCell<Vec<TrimHandlerEntry>>,
+    next_token: StdCell<u64>,
+    trimmed: StdCell<bool>,
+}
+
+impl PageScope {
+    pub(crate) fn new(initial_shown: bool) -> Rc<Self> {
+        Rc::new(Self {
+            shown: crate::reactive::Cell::new(initial_shown),
+            trim_handlers: RefCell::new(Vec::new()),
+            next_token: StdCell::new(1),
+            trimmed: StdCell::new(false),
+        })
+    }
+
+    pub(crate) fn set_shown(&self, shown: bool) {
+        self.shown.set(shown);
+    }
+
+    pub(crate) fn on_trim(self: &Rc<Self>, handler: impl Fn(bool) + 'static) {
+        let token = self.next_token.get();
+        self.next_token.set(token + 1);
+        let handler: Rc<dyn Fn(bool)> = Rc::new(handler);
+        self.trim_handlers
+            .borrow_mut()
+            .push((token, Rc::clone(&handler)));
+        if self.trimmed.get() {
+            handler(true);
+        }
+        let weak = Rc::downgrade(self);
+        on_cleanup(move || {
+            if let Some(scope) = weak.upgrade() {
+                scope
+                    .trim_handlers
+                    .borrow_mut()
+                    .retain(|(id, _)| *id != token);
+            }
+        });
+    }
+
+    pub(crate) fn trim(&self) {
+        if self.trimmed.replace(true) {
+            return;
+        }
+        let handlers: Vec<Rc<dyn Fn(bool)>> = self
+            .trim_handlers
+            .borrow()
+            .iter()
+            .map(|(_, h)| Rc::clone(h))
+            .collect();
+        for handler in handlers {
+            handler(true);
+        }
+    }
+
+    pub(crate) fn restore(&self) {
+        if !self.trimmed.replace(false) {
+            return;
+        }
+        let handlers: Vec<Rc<dyn Fn(bool)>> = self
+            .trim_handlers
+            .borrow()
+            .iter()
+            .map(|(_, h)| Rc::clone(h))
+            .collect();
+        for handler in handlers {
+            handler(false);
+        }
+    }
+}
+
 thread_local! {
-    static FALLBACK_SCROLL_OFFSETS: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
+    static FALLBACK_SCROLL_OFFSETS: RefCell<BoundedLru<String, f64>> =
+        RefCell::new(BoundedLru::new(BOUNDED_CACHE_CAP));
 }
 
 /// A writable session field bound to a control.
@@ -40,8 +188,11 @@ struct Inner {
     toolbar: bool,
     /// The route path of the enclosing navigation.
     nav: Option<Field>,
-    /// Whether this content is showing, for its page tools.
-    shown: Option<crate::reactive::Cell<bool>>,
+    /// Whether this content is showing, for its page tools, shortcuts, timers,
+    /// controls, and kept-alive page isolation (outermost to innermost).
+    shown: Vec<crate::reactive::Cell<bool>>,
+    /// The innermost kept-alive page / warm window scope, for hidden surface trim.
+    page_scope: Option<Rc<PageScope>>,
     /// The scroll view the content is in.
     scroll: Option<Rc<crate::features::ScrollScope>>,
     /// The sidebar whose items the content lists.
@@ -70,6 +221,11 @@ impl Ctx {
     /// The context of a window's own content: controls written in the
     /// window itself are named after it.
     pub(crate) fn root(win: Rc<Win>, page: Option<Rc<Page>>) -> Self {
+        let mut shown = Vec::new();
+        let page_scope = win.page_scope.clone();
+        if let Some(scope) = &page_scope {
+            shown.push(scope.shown.clone());
+        }
         Self(Rc::new(Inner {
             comp: win.kind_id(),
             win: Some(win),
@@ -78,7 +234,8 @@ impl Ctx {
             page,
             toolbar: false,
             nav: None,
-            shown: None,
+            shown,
+            page_scope,
             scroll: None,
             sidebar: None,
             tabs: None,
@@ -102,7 +259,8 @@ impl Ctx {
             page: None,
             toolbar: false,
             nav: None,
-            shown: None,
+            shown: Vec::new(),
+            page_scope: None,
             scroll: None,
             sidebar: None,
             tabs: None,
@@ -124,6 +282,7 @@ impl Ctx {
             toolbar: self.0.toolbar,
             nav: self.0.nav,
             shown: self.0.shown.clone(),
+            page_scope: self.0.page_scope.clone(),
             scroll: self.0.scroll.clone(),
             sidebar: self.0.sidebar.clone(),
             tabs: self.0.tabs.clone(),
@@ -149,7 +308,8 @@ impl Ctx {
             page: None,
             toolbar: false,
             nav: None,
-            shown: None,
+            shown: Vec::new(),
+            page_scope: None,
             scroll: None,
             sidebar: None,
             tabs: None,
@@ -259,10 +419,11 @@ impl Ctx {
     }
 
     pub(crate) fn scroll_offset(&self, key: &str) -> Option<f64> {
+        let key_string = key.to_string();
         if let Some(win) = &self.0.win {
-            win.scroll_offsets.borrow().get(key).copied()
+            win.scroll_offsets.borrow_mut().get(&key_string).copied()
         } else {
-            FALLBACK_SCROLL_OFFSETS.with(|map| map.borrow().get(key).copied())
+            FALLBACK_SCROLL_OFFSETS.with(|map| map.borrow_mut().get(&key_string).copied())
         }
     }
 
@@ -330,13 +491,39 @@ impl Ctx {
     }
 
     pub(crate) fn with_shown(&self, shown: crate::reactive::Cell<bool>) -> Self {
-        self.with(|inner| inner.shown = Some(shown))
+        self.with(|inner| inner.shown.push(shown))
     }
 
-    /// Whether this content is showing; content under a pushed
-    /// destination is not.
+    pub(crate) fn with_page_scope(&self, scope: Rc<PageScope>) -> Self {
+        self.with(|inner| {
+            inner.shown.push(scope.shown.clone());
+            inner.page_scope = Some(scope);
+        })
+    }
+
+    pub(crate) fn page_scope(&self) -> Option<&Rc<PageScope>> {
+        self.0.page_scope.as_ref()
+    }
+
+    pub(crate) fn shown_cells(&self) -> Vec<crate::reactive::Cell<bool>> {
+        self.0.shown.clone()
+    }
+
+    /// Whether this content is showing; content under a pushed destination or
+    /// inside a hidden kept-alive page is not. Records reactive dependencies.
     pub(crate) fn shown(&self) -> bool {
-        self.0.shown.as_ref().is_none_or(|shown| shown.get())
+        let mut visible = true;
+        for cell in &self.0.shown {
+            if !cell.get() {
+                visible = false;
+            }
+        }
+        visible
+    }
+
+    /// Non-tracking visibility check for shortcuts and control queries.
+    pub(crate) fn shown_peek(&self) -> bool {
+        self.0.shown.iter().all(|cell| cell.peek())
     }
 
     pub(crate) fn nav(&self) -> Option<Field> {
@@ -389,13 +576,23 @@ impl Ctx {
     }
 }
 
+fn all_shown(cells: &[crate::reactive::Cell<bool>]) -> bool {
+    let mut visible = true;
+    for cell in cells {
+        if !cell.get() {
+            visible = false;
+        }
+    }
+    visible
+}
+
 /// A page with a header: titles, back actions, title widgets and tools
-/// registered by what it shows. The innermost registration wins.
+/// registered by what it shows. The innermost active registration wins.
 pub struct Page {
-    titles: RefCell<Vec<(u64, crate::TextFn)>>,
-    backs: RefCell<Vec<(u64, crate::Thunk)>>,
-    title_widgets: RefCell<Vec<(u64, gtk::Widget)>>,
-    hidden: RefCell<Vec<u64>>,
+    titles: RefCell<Vec<PageEntry<crate::TextFn>>>,
+    backs: RefCell<Vec<PageEntry<crate::Thunk>>>,
+    title_widgets: RefCell<Vec<PageEntry<gtk::Widget>>>,
+    hidden: RefCell<Vec<(u64, ShownGuard)>>,
     pub(crate) tools: gtk::Box,
     /// Toolbar items at the leading end, after the way back.
     pub(crate) leading_tools: gtk::Box,
@@ -429,41 +626,54 @@ impl Page {
 
     fn register<T: 'static>(
         self: &Rc<Self>,
-        list: impl Fn(&Page) -> &RefCell<Vec<(u64, T)>> + 'static,
+        list: impl Fn(&Page) -> &RefCell<Vec<(u64, Vec<crate::reactive::Cell<bool>>, T)>> + 'static,
+        shown: Vec<crate::reactive::Cell<bool>>,
         item: T,
     ) {
         let token = self.token();
-        list(self).borrow_mut().push((token, item));
+        list(self).borrow_mut().push((token, shown, item));
         self.version.bump();
         let page = Rc::clone(self);
         on_cleanup(move || {
-            list(&page).borrow_mut().retain(|(id, _)| *id != token);
+            list(&page).borrow_mut().retain(|(id, _, _)| *id != token);
             page.version.bump();
         });
     }
 
     /// A title for this page until the current scope ends.
-    pub(crate) fn push_title(self: &Rc<Self>, title: Rc<dyn Fn() -> String>) {
-        self.register(|page| &page.titles, title);
+    pub(crate) fn push_title(
+        self: &Rc<Self>,
+        shown: Vec<crate::reactive::Cell<bool>>,
+        title: Rc<dyn Fn() -> String>,
+    ) {
+        self.register(|page| &page.titles, shown, title);
     }
 
-    pub(crate) fn push_back(self: &Rc<Self>, back: Rc<dyn Fn()>) {
-        self.register(|page| &page.backs, back);
+    pub(crate) fn push_back(
+        self: &Rc<Self>,
+        shown: Vec<crate::reactive::Cell<bool>>,
+        back: Rc<dyn Fn()>,
+    ) {
+        self.register(|page| &page.backs, shown, back);
     }
 
-    pub(crate) fn push_title_widget(self: &Rc<Self>, widget: gtk::Widget) {
-        self.register(|page| &page.title_widgets, widget);
+    pub(crate) fn push_title_widget(
+        self: &Rc<Self>,
+        shown: Vec<crate::reactive::Cell<bool>>,
+        widget: gtk::Widget,
+    ) {
+        self.register(|page| &page.title_widgets, shown, widget);
     }
 
     /// Hide this page's header while the current scope lasts, for content
     /// that brings headers of its own.
-    pub(crate) fn hide_header(self: &Rc<Self>) {
+    pub(crate) fn hide_header(self: &Rc<Self>, shown: Vec<crate::reactive::Cell<bool>>) {
         let token = self.token();
-        self.hidden.borrow_mut().push(token);
+        self.hidden.borrow_mut().push((token, shown));
         self.version.bump();
         let page = Rc::clone(self);
         on_cleanup(move || {
-            page.hidden.borrow_mut().retain(|id| *id != token);
+            page.hidden.borrow_mut().retain(|(id, _)| *id != token);
             page.version.bump();
         });
     }
@@ -491,27 +701,47 @@ impl Page {
     }
 
     pub(crate) fn title(&self) -> Option<String> {
-        let last = self
-            .titles
-            .borrow()
-            .last()
-            .map(|(_, title)| Rc::clone(title));
-        last.map(|title| title())
+        let titles = self.titles.borrow();
+        let mut active: Option<crate::TextFn> = None;
+        for (_, shown, title) in titles.iter() {
+            if all_shown(shown) {
+                active = Some(Rc::clone(title));
+            }
+        }
+        drop(titles);
+        active.map(|title| title())
     }
 
     pub(crate) fn back(&self) -> Option<Rc<dyn Fn()>> {
-        self.backs.borrow().last().map(|(_, back)| Rc::clone(back))
+        let backs = self.backs.borrow();
+        let mut active: Option<crate::Thunk> = None;
+        for (_, shown, back) in backs.iter() {
+            if all_shown(shown) {
+                active = Some(Rc::clone(back));
+            }
+        }
+        active
     }
 
     pub(crate) fn title_widget(&self) -> Option<gtk::Widget> {
-        self.title_widgets
-            .borrow()
-            .last()
-            .map(|(_, widget)| widget.clone())
+        let widgets = self.title_widgets.borrow();
+        let mut active: Option<gtk::Widget> = None;
+        for (_, shown, widget) in widgets.iter() {
+            if all_shown(shown) {
+                active = Some(widget.clone());
+            }
+        }
+        active
     }
 
     pub(crate) fn header_hidden(&self) -> bool {
-        !self.hidden.borrow().is_empty()
+        let mut hidden = false;
+        for (_, shown) in self.hidden.borrow().iter() {
+            if all_shown(shown) {
+                hidden = true;
+            }
+        }
+        hidden
     }
 }
 
@@ -571,4 +801,35 @@ pub fn session_add(ctx: &Ctx, field: Field, delta: Value) {
         _ => 0,
     };
     ctx.write(field, Value::Int(current.wrapping_add(delta)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_lru_caps_entries_and_evicts_least_recently_used() {
+        let mut lru = BoundedLru::new(3);
+        lru.insert("a".to_string(), 1.0);
+        lru.insert("b".to_string(), 2.0);
+        lru.insert("c".to_string(), 3.0);
+        assert_eq!(lru.get(&"a".to_string()).copied(), Some(1.0));
+        lru.insert("d".to_string(), 4.0);
+        assert_eq!(lru.len(), 3);
+        assert_eq!(lru.get(&"b".to_string()), None);
+        assert_eq!(lru.get(&"a".to_string()).copied(), Some(1.0));
+        assert_eq!(lru.get(&"c".to_string()).copied(), Some(3.0));
+        assert_eq!(lru.get(&"d".to_string()).copied(), Some(4.0));
+    }
+
+    #[test]
+    fn bounded_lru_respects_256_cap() {
+        let mut lru = BoundedLru::new(BOUNDED_CACHE_CAP);
+        for i in 0..400 {
+            lru.insert(format!("k{i}"), i as f64);
+        }
+        assert_eq!(lru.len(), BOUNDED_CACHE_CAP);
+        assert_eq!(lru.get(&"k0".to_string()), None);
+        assert_eq!(lru.get(&"k399".to_string()).copied(), Some(399.0));
+    }
 }

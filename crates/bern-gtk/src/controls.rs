@@ -40,6 +40,13 @@ pub(crate) struct Entry {
     pub(crate) label: Option<Rc<dyn Fn() -> String>>,
     pub(crate) enabled: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) actions: Actions,
+    pub(crate) shown: Vec<crate::reactive::Cell<bool>>,
+}
+
+impl Entry {
+    fn is_shown(&self) -> bool {
+        self.shown.iter().all(|cell| cell.peek())
+    }
 }
 
 thread_local! {
@@ -105,6 +112,7 @@ pub(crate) fn register(
         label,
         enabled,
         actions,
+        shown: ctx.shown_cells(),
     });
 }
 
@@ -122,7 +130,14 @@ pub(crate) fn mount(entry: Entry) {
 }
 
 pub(crate) fn entries() -> Vec<Entry> {
-    CONTROLS.with(|controls| controls.borrow().values().cloned().collect())
+    CONTROLS.with(|controls| {
+        controls
+            .borrow()
+            .values()
+            .filter(|entry| entry.is_shown())
+            .cloned()
+            .collect()
+    })
 }
 
 /// The mounted control of `id` in the context, as a shortcut reaches it.
@@ -133,7 +148,7 @@ pub(crate) fn find(ctx: &Ctx, id: &str) -> Option<Entry> {
             .borrow()
             .values()
             .rev()
-            .find(|entry| entry.target == target)
+            .find(|entry| entry.target == target && entry.is_shown())
             .cloned()
     })
 }
@@ -152,6 +167,7 @@ pub(crate) mod tests {
             label: None,
             enabled: None,
             actions: Actions::default(),
+            shown: Vec::new(),
         }
     }
 

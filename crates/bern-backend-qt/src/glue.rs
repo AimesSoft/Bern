@@ -311,6 +311,7 @@ find_package(Qt6 REQUIRED COMPONENTS
     DBus
 )
 find_package(Qt6 QUIET COMPONENTS Multimedia)
+find_package(Qt6 QUIET COMPONENTS QuickCompiler)
 {webengine_find}
 {engine_vars}
 add_executable({exe}
@@ -323,11 +324,41 @@ add_executable({exe}
     {runtime_dir}/bern_qt_drawing.cpp
     {runtime_dir}/bern_qt_windows.cpp
     {catalog_src}
-    {ui_src}{extra_ui_entries}
-    qml/bern_qml.qrc{native_qrc_entry}
+    {ui_src}{extra_ui_entries}{native_qrc_entry}
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_options({exe} PRIVATE $<$<CONFIG:Release>:-Wl,--gc-sections>)
+endif()
+set(BERN_QML_FILES
+    qml/Bern/BernWindow.qml
+    qml/Bern/BernButton.qml
+    qml/Bern/BernSwitch.qml
+    qml/Bern/BernSlider.qml
+    qml/Bern/BernTextField.qml
+    qml/Bern/BernComboBox.qml
+    qml/Bern/BernProgress.qml
+    qml/Bern/BernScrollView.qml
+    qml/Bern/BernSplitPane.qml
+    qml/Bern/BernTabBar.qml
+    qml/Bern/BernPopup.qml
+    qml/Bern/BernDialog.qml
+    qml/Bern/BernDrawer.qml
+    qml/Bern/BernToolTip.qml
+)
+if(COMMAND qt_add_qml_module)
+    foreach(_bern_qml IN LISTS BERN_QML_FILES)
+        get_filename_component(_bern_qml_name "${{_bern_qml}}" NAME)
+        set_source_files_properties("${{_bern_qml}}" PROPERTIES QT_RESOURCE_ALIAS "${{_bern_qml_name}}")
+    endforeach()
+    qt_add_qml_module({exe}
+        URI Bern
+        VERSION 1.0
+        RESOURCE_PREFIX "/"
+        QML_FILES ${{BERN_QML_FILES}}
+    )
+    target_compile_definitions({exe} PRIVATE BERN_WITH_QML_AOT=1)
+else()
+    target_sources({exe} PRIVATE qml/bern_qml.qrc)
 endif()
 {engine_post}
 target_include_directories({exe} PRIVATE {include_dirs})

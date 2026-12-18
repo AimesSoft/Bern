@@ -2,14 +2,86 @@
 // Works across macOS, iOS, tvOS, and watchOS without any browser view.
 import CoreGraphics
 
+private final class BernSvgPixelPool: @unchecked Sendable {
+    private let lock = NSLock()
+    private var slotSize: Int = 0
+    private var freeBuffers: [UnsafeMutableRawPointer] = []
+    private static let maxPooled = 3
+
+    deinit {
+        clear()
+    }
+
+    func acquire(size: Int) -> UnsafeMutableRawPointer {
+        lock.lock()
+        if slotSize != size {
+            for ptr in freeBuffers { ptr.deallocate() }
+            freeBuffers.removeAll(keepingCapacity: true)
+            slotSize = size
+        }
+        if let reused = freeBuffers.popLast() {
+            lock.unlock()
+            return reused
+        }
+        lock.unlock()
+        return UnsafeMutableRawPointer.allocate(byteCount: max(1, size), alignment: 16)
+    }
+
+    func recycle(_ ptr: UnsafeMutableRawPointer, size: Int) {
+        lock.lock()
+        if size == slotSize && freeBuffers.count < Self.maxPooled {
+            freeBuffers.append(ptr)
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        ptr.deallocate()
+    }
+
+    func clear() {
+        lock.lock()
+        let buffers = freeBuffers
+        freeBuffers.removeAll(keepingCapacity: false)
+        slotSize = 0
+        lock.unlock()
+        for ptr in buffers { ptr.deallocate() }
+    }
+}
+
+private final class BernSvgBufferBox {
+    let pool: BernSvgPixelPool
+    let size: Int
+    init(pool: BernSvgPixelPool, size: Int) {
+        self.pool = pool
+        self.size = size
+    }
+}
+
 @MainActor
-private final class BernSvgController: ObservableObject {
-    nonisolated(unsafe) private var player: OpaquePointer?
-    private var loadedName: String = ""
-    private var image: CGImage?
-    private let colorSpace = CGColorSpaceCreateDeviceRGB()
-    @Published var active: Bool = true
-    @Published var revision: UInt64 = 0
+@Observable
+private final class BernSvgController {
+    private struct ConfigKey: Equatable {
+        let playing: Bool
+        let speed: Double
+        let restart: Double
+        let fitCode: UInt8
+        let interactive: Bool
+        let dark: Bool
+        let reduceMotion: Bool
+    }
+
+    @ObservationIgnored nonisolated(unsafe) private var player: OpaquePointer?
+    @ObservationIgnored private var loadedName: String = ""
+    @ObservationIgnored private var image: CGImage?
+    @ObservationIgnored private var lastWidthPx: UInt32 = 0
+    @ObservationIgnored private var lastHeightPx: UInt32 = 0
+    @ObservationIgnored private var lastConfig: ConfigKey?
+    @ObservationIgnored private var dirty: Bool = false
+    @ObservationIgnored private var pendingActive: Bool?
+    @ObservationIgnored private let pixelPool = BernSvgPixelPool()
+    @ObservationIgnored private let colorSpace = CGColorSpaceCreateDeviceRGB()
+    var active: Bool = true
+    var revision: UInt64 = 0
 
     deinit {
         if let player { bern_svg_free(player) }
@@ -23,6 +95,11 @@ private final class BernSvgController: ObservableObject {
         }
         loadedName = name
         image = nil
+        lastWidthPx = 0
+        lastHeightPx = 0
+        lastConfig = nil
+        dirty = true
+        pixelPool.clear()
         let keyBytes = Array(name.utf8)
         let alreadyCached = keyBytes.withUnsafeBufferPointer { keyBuf in
             bern_svg_cached(keyBuf.baseAddress, keyBuf.count) != 0
@@ -59,6 +136,7 @@ private final class BernSvgController: ObservableObject {
         dark: Bool,
         reduceMotion: Bool
     ) -> CGImage? {
+        guard width > 0, height > 0 else { return nil }
         ensureLoaded(name)
         guard let player else { return nil }
         let fitCode: UInt8 = switch fit {
@@ -66,31 +144,61 @@ private final class BernSvgController: ObservableObject {
         case "fill": 2
         default: 0
         }
-        let textRgba: UInt32 = dark ? 0xFFFFFFFF : 0x000000FF
-        _ = bern_svg_configure(
-            player,
-            playing ? 1 : 0,
-            speed.isFinite && speed > 0 ? speed : 1,
-            restart.isFinite ? restart : 0,
-            fitCode,
-            interactive ? 1 : 0,
-            dark ? 1 : 0,
-            reduceMotion ? 1 : 0,
-            textRgba
+        let normSpeed = speed.isFinite && speed > 0 ? speed : 1
+        let normRestart = restart.isFinite ? restart : 0
+        let config = ConfigKey(
+            playing: playing,
+            speed: normSpeed,
+            restart: normRestart,
+            fitCode: fitCode,
+            interactive: interactive,
+            dark: dark,
+            reduceMotion: reduceMotion
         )
+        let configChanged = lastConfig != config
+        if configChanged {
+            let textRgba: UInt32 = dark ? 0xFFFFFFFF : 0x000000FF
+            _ = bern_svg_configure(
+                player,
+                playing ? 1 : 0,
+                normSpeed,
+                normRestart,
+                fitCode,
+                interactive ? 1 : 0,
+                dark ? 1 : 0,
+                reduceMotion ? 1 : 0,
+                textRgba
+            )
+            lastConfig = config
+        }
         let s = max(1.0, scale)
         let wPx = UInt32(max(1, Int((max(1.0, width) * s).rounded())))
         let hPx = UInt32(max(1, Int((max(1.0, height) * s).rounded())))
+        let sizeChanged = lastWidthPx != wPx || lastHeightPx != hPx
+        if !playing && !configChanged && !sizeChanged && !dirty, let cached = image {
+            return cached
+        }
         let status = bern_svg_render(player, ProcessInfo.processInfo.systemUptime, wPx, hPx, 0)
         let changed = (status & 1) != 0
         let nowActive = (status & 2) != 0
+        dirty = false
 
-        if changed || image == nil {
+        if changed || image == nil || sizeChanged {
             let ptr = bern_svg_pixels_ptr(player)
             let len = bern_svg_pixels_len(player)
             if let ptr, len == Int(wPx) * Int(hPx) * 4 {
-                let copy = Data(bytes: ptr, count: len)
-                if let provider = CGDataProvider(data: copy as CFData) {
+                let dst = pixelPool.acquire(size: len)
+                memcpy(dst, ptr, len)
+                let box = Unmanaged.passRetained(BernSvgBufferBox(pool: pixelPool, size: len)).toOpaque()
+                let release: CGDataProviderReleaseDataCallback = { info, data, _ in
+                    guard let info else {
+                        UnsafeMutableRawPointer(mutating: data).deallocate()
+                        return
+                    }
+                    let entry = Unmanaged<BernSvgBufferBox>.fromOpaque(info).takeRetainedValue()
+                    entry.pool.recycle(UnsafeMutableRawPointer(mutating: data), size: entry.size)
+                }
+                if let provider = CGDataProvider(dataInfo: box, data: dst, size: len, releaseData: release) {
                     let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
                     image = CGImage(
                         width: Int(wPx),
@@ -105,13 +213,22 @@ private final class BernSvgController: ObservableObject {
                         shouldInterpolate: true,
                         intent: .defaultIntent
                     )
+                    lastWidthPx = wPx
+                    lastHeightPx = hPx
+                } else {
+                    let entry = Unmanaged<BernSvgBufferBox>.fromOpaque(box).takeRetainedValue()
+                    entry.pool.recycle(dst, size: entry.size)
                 }
             }
         }
-        if nowActive != active {
+        if nowActive != active && pendingActive != nowActive {
+            pendingActive = nowActive
             Task { @MainActor [weak self] in
-                guard let self, self.active != nowActive else { return }
-                self.active = nowActive
+                guard let self else { return }
+                self.pendingActive = nil
+                if self.active != nowActive {
+                    self.active = nowActive
+                }
             }
         }
         return image
@@ -125,23 +242,35 @@ private final class BernSvgController: ObservableObject {
         dark: Bool,
         reduceMotion: Bool
     ) {
+        pixelPool.clear()
         guard let player else { return }
         let fitCode: UInt8 = switch fit {
         case "cover": 1
         case "fill": 2
         default: 0
         }
+        let normSpeed = speed.isFinite && speed > 0 ? speed : 1
+        let normRestart = restart.isFinite ? restart : 0
         let textRgba: UInt32 = dark ? 0xFFFFFFFF : 0x000000FF
         _ = bern_svg_configure(
             player,
             0,
-            speed.isFinite && speed > 0 ? speed : 1,
-            restart.isFinite ? restart : 0,
+            normSpeed,
+            normRestart,
             fitCode,
             interactive ? 1 : 0,
             dark ? 1 : 0,
             reduceMotion ? 1 : 0,
             textRgba
+        )
+        lastConfig = ConfigKey(
+            playing: false,
+            speed: normSpeed,
+            restart: normRestart,
+            fitCode: fitCode,
+            interactive: interactive,
+            dark: dark,
+            reduceMotion: reduceMotion
         )
     }
 
@@ -153,7 +282,10 @@ private final class BernSvgController: ObservableObject {
         let changed = (status & 1) != 0
         let nowActive = (status & 2) != 0
         if active != nowActive { active = nowActive }
-        if changed || nowActive { revision &+= 1 }
+        if changed || nowActive {
+            dirty = true
+            revision &+= 1
+        }
     }
 }
 
@@ -174,7 +306,7 @@ struct BernSvg: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var controller = BernSvgController()
+    @State private var controller = BernSvgController()
     @State private var visible = true
 
     var body: some View {

@@ -105,7 +105,7 @@ impl Generator<'_> {
         self.in_sidebar.set(true);
         self.children(out, "", &content, ",");
         self.in_sidebar.set(false);
-        self.children(out, "", &detail_content, "");
+        self.detail_children(out, &detail_content);
         out.indent -= 1;
         out.line(");");
     }
