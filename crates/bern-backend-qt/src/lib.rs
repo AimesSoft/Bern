@@ -736,7 +736,7 @@ impl Target for QtLinux {
         let tools_target = context.workspace_dir.join("target/bern-tools");
         let tools_built = tools_target.join(profile);
         let mut cargo = vec![
-            "build".to_string(),
+            "rustc".to_string(),
             "--lib".into(),
             "--manifest-path".into(),
             output.join("glue/Cargo.toml").display().to_string(),
@@ -754,6 +754,11 @@ impl Target for QtLinux {
             cargo.push("--release".into());
             tools_cargo.push("--release".into());
         }
+        let native_libs_file = glue_target.join(profile).join("libbern_app.native-libs");
+        cargo.extend([
+            "--".into(),
+            format!("--print=native-static-libs={}", native_libs_file.display()),
+        ]);
         let mut steps = vec![
             BuildStep::Run {
                 description: "Build the engine library".into(),
@@ -1165,7 +1170,7 @@ impl Target for QtLinux {
                 let target_dir = context.workspace_dir.join("target/bern-glue-qt-linux");
                 let arch = std::env::consts::ARCH;
                 let mut cargo = vec![
-                    "build".to_string(),
+                    "rustc".to_string(),
                     "--lib".into(),
                     "--manifest-path".into(),
                     staging.join("glue/Cargo.toml").display().to_string(),
@@ -1175,6 +1180,11 @@ impl Target for QtLinux {
                 if options.release {
                     cargo.push("--release".into());
                 }
+                let native_libs_file = target_dir.join(profile).join("libbern_app.native-libs");
+                cargo.extend([
+                    "--".into(),
+                    format!("--print=native-static-libs={}", native_libs_file.display()),
+                ]);
                 let lib_dir = context.output_dir.join("lib").join(arch);
                 prebuilt_steps.extend([
                     BuildStep::Run {
@@ -1190,6 +1200,10 @@ impl Target for QtLinux {
                     BuildStep::Copy {
                         from: target_dir.join(profile).join("libbern_app.a"),
                         to: lib_dir.join("libbern_app.a"),
+                    },
+                    BuildStep::Copy {
+                        from: native_libs_file,
+                        to: lib_dir.join("native-static-libs.txt"),
                     },
                 ]);
             }

@@ -451,7 +451,12 @@ fn eject_supports_source_and_prebuilt_cmake_projects() {
 
         match engine {
             EjectEngine::Source => {
-                assert!(find_text(&ejected.files, "scripts/build-rust.sh").contains("cargo build"));
+                let build_rust = find_text(&ejected.files, "scripts/build-rust.sh");
+                assert!(build_rust.contains("cargo rustc"), "{build_rust}");
+                assert!(
+                    build_rust.contains("--print=native-static-libs="),
+                    "{build_rust}"
+                );
                 assert_eq!(
                     ejected.rust_manifests,
                     vec![PathBuf::from("rust/glue/Cargo.toml")]
