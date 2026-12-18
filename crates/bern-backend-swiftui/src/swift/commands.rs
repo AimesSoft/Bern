@@ -547,8 +547,13 @@ impl Generator<'_> {
         let label = self.text_prop(element, "label").unwrap_or_default();
         let (action, _) = self.pressed(element);
         let enabled = element.expr("enabled").map(|expr| self.expr(expr));
+        let shortcut = self.shortcut(element);
+        let shortcut_arg = shortcut
+            .as_deref()
+            .map(|shortcut| format!(", shortcut: {shortcut}"))
+            .unwrap_or_default();
         out.line(format!(
-            "let _ = BernMenuItems.register({}, label: {label}, enabled: {}) {{ {action} }}",
+            "let _ = BernMenuItems.register({}, label: {label}, enabled: {}{shortcut_arg}) {{ {action} }}",
             self.target(element, ctx),
             enabled.clone().unwrap_or_else(|| "true".into())
         ));
@@ -570,7 +575,7 @@ impl Generator<'_> {
                 out.close("}");
             }
         }
-        if let Some(shortcut) = self.shortcut(element) {
+        if let Some(shortcut) = shortcut {
             out.line(format!(".keyboardShortcut({shortcut})"));
         }
         if let Some(enabled) = &enabled {

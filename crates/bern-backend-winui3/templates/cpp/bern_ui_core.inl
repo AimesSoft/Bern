@@ -2089,6 +2089,26 @@ struct Win {
         bool direct = false;
     };
     std::vector<std::shared_ptr<QuietKey>> quietKeys;
+    /// Mounted window/control shortcuts and menu-bar shortcuts dispatched via
+    /// tunneling `PreviewKeyDown` ahead of focused buttons/menus.
+    struct WindowShortcut {
+        uint64_t token = 0;
+        winrt::Windows::System::VirtualKey key{};
+        winrt::Windows::System::VirtualKeyModifiers modifiers = winrt::Windows::System::VirtualKeyModifiers::None;
+        std::function<bool()> invoked;
+        bool quiet = false;
+    };
+    struct HoldShortcut {
+        uint64_t token = 0;
+        winrt::Windows::System::VirtualKey key{};
+        winrt::Windows::System::VirtualKeyModifiers modifiers = winrt::Windows::System::VirtualKeyModifiers::None;
+        std::function<bool()> active;
+    };
+    uint64_t nextShortcutToken = 0;
+    bool shortcutPreviewInstalled = false;
+    std::vector<std::shared_ptr<WindowShortcut>> shortcuts;
+    std::vector<std::shared_ptr<WindowShortcut>> menuBarShortcuts;
+    std::vector<std::shared_ptr<HoldShortcut>> holdShortcuts;
     /// Callbacks invoked when the window loses OS activation (`WM_ACTIVATE`),
     /// so held keys cannot stay stuck after Alt+Tab or external focus loss.
     std::vector<std::shared_ptr<std::function<void()>>> onDeactivate;
@@ -2200,7 +2220,6 @@ struct Win {
     bool unifiedMenuBar = false;
     controls::StackPanel unifiedBarBox{nullptr};
     int32_t hostRow = 0;
-    std::vector<xaml::Input::KeyboardAccelerator> menuBarAccelerators;
     /// Trailing caption-button width in DIPs (`RightInset / scale` on WinUI 3).
     Cell<double> rightInset{0.0};
     /// Native caption-button strip height in DIPs (32 Standard, 48 Tall).
@@ -2225,8 +2244,6 @@ struct Win {
     Win* owner = nullptr;
     /// Coordinates stacked `Modal` and `Alert` content dialogs on this window's XAML root.
     std::shared_ptr<ModalHost> modalHost = std::make_shared<ModalHost>();
-    /// Keyboard shortcuts of mounted controls, newest last.
-    std::vector<std::pair<int64_t, xaml::Input::KeyboardAccelerator>> shortcuts;
 
     WindowDef const& Def() const { return app->windows[kind]; }
     Cell<Value>& CellOf(Field field);

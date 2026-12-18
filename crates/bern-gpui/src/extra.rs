@@ -846,6 +846,7 @@ pub fn alert(
     actions: Vec<AlertActionSpec>,
     dismiss: Option<Act>,
 ) -> El {
+    crate::controls::mark_modal_open();
     crate::kit::active().alert(c, title, message, actions, dismiss)
 }
 

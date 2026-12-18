@@ -369,6 +369,17 @@ pub(crate) fn close_menu() -> bool {
     was_open
 }
 
+/// Whether a dropdown in the in-window desktop menu bar is currently expanded.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn is_menu_open() -> bool {
+    OPEN_MENU.with(|slot| slot.borrow().is_some())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn is_menu_open() -> bool {
+    false
+}
+
 #[cfg(not(target_os = "macos"))]
 fn resolved_menu_title(label: &str, role: Option<&'static str>) -> String {
     if !label.trim().is_empty() {

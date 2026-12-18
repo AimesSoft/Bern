@@ -593,6 +593,12 @@ object BernShortcuts {
 
     private var backTakenAt = 0L
 
+    private val focusedEditors = mutableSetOf<Any>()
+
+    fun editorFocused(token: Any, focused: Boolean) {
+        if (focused) focusedEditors.add(token) else focusedEditors.remove(token)
+    }
+
     /// Back ran a shortcut as a key a moment ago: the system tells of the
     /// same press again through its Back callback, which the engine's answer
     /// has not closed yet.
@@ -640,6 +646,8 @@ object BernShortcuts {
             else -> null
         }
         val key = remote ?: keyName(code) ?: return false
+        val plain = !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed
+        if (plain && focusedEditors.isNotEmpty() && key != "escape") return false
         val pressed = buildList {
             if (event.isCtrlPressed || event.isMetaPressed) add("cmd")
             if (event.isAltPressed) add("alt")

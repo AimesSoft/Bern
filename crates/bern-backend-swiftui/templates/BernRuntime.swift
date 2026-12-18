@@ -699,6 +699,29 @@ final class BernWindowContext {
         }
     }
     @ObservationIgnored var quietShortcuts: [QuietShortcut] = []
+    /// Mounted window-level and control shortcuts intercepted before a focused
+    /// button or menu can swallow a plain key (such as Space).
+    final class WindowShortcut {
+        var shortcut: KeyboardShortcut?
+        var enabled: Bool
+        var quiet: Bool
+        var action: () -> Void
+        init(shortcut: KeyboardShortcut?, enabled: Bool, quiet: Bool, action: @escaping () -> Void) {
+            self.shortcut = shortcut
+            self.enabled = enabled
+            self.quiet = quiet
+            self.action = action
+        }
+    }
+    @ObservationIgnored var mountedShortcuts: [WindowShortcut] = []
+    /// Active `Shortcut(hold:)` matchers in this window, which take priority
+    /// over plain single-tap shortcuts for the same key.
+    @ObservationIgnored var holdShortcutMatchers: [UUID: (NSEvent) -> Bool] = [:]
+    /// Wakes `window.idle` when a non-quiet shortcut consumes a key event
+    /// before `BernEventMonitor` observes it.
+    @ObservationIgnored var wakeIdle: (() -> Void)?
+    /// Whether an in-window `BernModalHost` modal is currently presented.
+    @ObservationIgnored var modalOpen = false
     #endif
     /// The width of the window's content, for `window.compact` and its
     /// siblings; 0 until its first layout measures it.
@@ -1391,8 +1414,74 @@ private func bernOnQuery(
 @MainActor
 enum BernMenuItems {
     private static var tokens: [String: UUID] = [:]
+    #if os(macOS)
+    final class MenuShortcut {
+        var shortcut: KeyboardShortcut
+        var enabled: Bool
+        var action: @MainActor () -> Void
+        init(shortcut: KeyboardShortcut, enabled: Bool, action: @escaping @MainActor () -> Void) {
+            self.shortcut = shortcut
+            self.enabled = enabled
+            self.action = action
+        }
+    }
+    private static var shortcutOrder: [String] = []
+    private static var shortcutsByTarget: [String: MenuShortcut] = [:]
 
-    static func register(_ target: String, label: String, enabled: Bool, activate: @escaping @MainActor () -> Void) -> Bool {
+    static func matchingPlainShortcut(for event: NSEvent) -> MenuShortcut? {
+        for target in shortcutOrder.reversed() {
+            guard let entry = shortcutsByTarget[target],
+                  entry.enabled,
+                  entry.shortcut.modifiers.isDisjoint(with: [.command, .control, .option]),
+                  BernShortcuts.matches(event: event, shortcut: entry.shortcut)
+            else { continue }
+            return entry
+        }
+        return nil
+    }
+    #endif
+
+    #if !os(watchOS) && !os(tvOS)
+    static func register(
+        _ target: String,
+        label: String,
+        enabled: Bool,
+        shortcut: KeyboardShortcut? = nil,
+        activate: @escaping @MainActor () -> Void
+    ) -> Bool {
+        let token = tokens[target] ?? UUID()
+        tokens[target] = token
+        BernHost.shared.controls.register(
+            token,
+            BernControlEntry(target: target, window: "", role: "menu_item", label: label, enabled: enabled,
+                             actions: BernControlActions(activate: activate)))
+        #if os(macOS)
+        if let shortcut {
+            if let existing = shortcutsByTarget[target] {
+                existing.shortcut = shortcut
+                existing.enabled = enabled
+                existing.action = activate
+            } else {
+                if !shortcutOrder.contains(target) {
+                    shortcutOrder.append(target)
+                }
+                shortcutsByTarget[target] = MenuShortcut(shortcut: shortcut, enabled: enabled, action: activate)
+            }
+            BernPlainShortcutMonitor.install()
+        } else {
+            shortcutsByTarget.removeValue(forKey: target)
+            shortcutOrder.removeAll { $0 == target }
+        }
+        #endif
+        return true
+    }
+    #else
+    static func register(
+        _ target: String,
+        label: String,
+        enabled: Bool,
+        activate: @escaping @MainActor () -> Void
+    ) -> Bool {
         let token = tokens[target] ?? UUID()
         tokens[target] = token
         BernHost.shared.controls.register(
@@ -1401,6 +1490,7 @@ enum BernMenuItems {
                              actions: BernControlActions(activate: activate)))
         return true
     }
+    #endif
 }
 
 /// Media functions of the bridge that answer at once.

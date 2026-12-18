@@ -4110,6 +4110,18 @@ function keyName(event) {
 /// each key press; a text that is empty or no shortcut takes no key. With
 /// `quiet`, its key is no input for `window.idle`. With `hold`, holding for
 /// `holdAfter` seconds sets `hold` true until release instead of running `run`.
+function isTextEditingTarget(target) {
+  const el = target?.closest?.("input, textarea, [contenteditable]");
+  if (!el) return false;
+  if (el.tagName === "TEXTAREA") return true;
+  if (el.isContentEditable || (el.hasAttribute("contenteditable") && el.getAttribute("contenteditable") !== "false")) return true;
+  if (el.tagName === "INPUT") {
+    const type = (el.getAttribute("type") || "text").toLowerCase();
+    return !["range", "checkbox", "radio", "button", "submit", "reset", "color", "file", "image", "hidden"].includes(type);
+  }
+  return false;
+}
+
 export function shortcut(spec, run, active, quiet = false, hold = null, holdAfter = 0.3) {
   const fixed = typeof spec === "function" ? null : normalized(spec);
   const keys = fixed === null ? () => normalized(String(untrack(spec) ?? "")) : () => fixed;
@@ -4147,9 +4159,11 @@ export function shortcut(spec, run, active, quiet = false, hold = null, holdAfte
       }
       return;
     }
-    // Let the focused menu, menu bar, or native popover handle Escape before an
+    // Let the focused menu, menu bar, modal/alert dialog, or native popover handle Escape before an
     // app's window-level shortcut (for example leaving the player) can act on it.
-    if (event.key === "Escape" && (document.querySelector('[popover="auto"]:popover-open') || document.querySelector(".bern-menubar-panel"))) return;
+    if (event.key === "Escape" && (document.querySelector('[popover="auto"]:popover-open') || document.querySelector(".bern-menubar-panel") || document.querySelector("dialog.bern-modal[open], .bern-window-dialog, .bern-alert"))) return;
+    // While a dropdown menu, menu bar panel, or modal/alert dialog is open, let it own keyboard input.
+    if (document.querySelector(".bern-menubar-panel, .bern-menu-popover:not([hidden]), dialog.bern-modal[open], .bern-window-dialog, .bern-alert")) return;
     const keys = pressed(event);
     if (activeHold && activeHold.key === keys) {
       if (activeHold.entry.quiet) quietKeyEvents.add(event);
@@ -4160,7 +4174,7 @@ export function shortcut(spec, run, active, quiet = false, hold = null, holdAfte
     }
     const found = [...shortcuts].reverse().find((one) => one.keys() === keys && (!one.active || one.active()));
     if (!found) return;
-    const editing = event.target?.closest?.("input, textarea, [contenteditable]");
+    const editing = isTextEditingTarget(event.target);
     if (editing && !/^(cmd|ctrl|alt)\+/.test(keys)) return;
     if (found.quiet) quietKeyEvents.add(event);
     else wakeIdleForKey(event);

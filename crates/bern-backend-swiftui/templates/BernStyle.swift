@@ -10147,6 +10147,9 @@ struct BernModalHost: View {
 
     let request: BernModalRequest?
     @Environment(\.bernAnchors) private var anchors
+    #if os(macOS)
+    @Environment(BernWindowContext.self) private var window: BernWindowContext?
+    #endif
     @BernReducedMotion private var hostReduceMotion
     @State private var cache = Cache()
     @State private var closingSnapshot: BernModalRequest? = nil
@@ -10340,7 +10343,18 @@ struct BernModalHost: View {
         }
         .onChange(of: request?.id, initial: true) { _, newId in
             handleRequestChange(newId)
+            #if os(macOS)
+            window?.modalOpen = (displayed != nil || newId != nil)
+            #endif
         }
+        #if os(macOS)
+        .onChange(of: displayed?.id) { _, next in
+            window?.modalOpen = (next != nil)
+        }
+        .onDisappear {
+            window?.modalOpen = false
+        }
+        #endif
     }
 
     private func fullScreen(_ active: BernModalRequest) -> some View {
@@ -11346,6 +11360,192 @@ private struct BernTelevisionField: ViewModifier {
 }
 #endif
 
+#if os(macOS)
+/// Intercepts plain (non-Command/Control/Option) shortcuts on macOS before a
+/// focused button, slider, picker, or menu button can swallow keys such as
+/// Space. Yields to text editors, open native menus, modal sheets/panels,
+/// `ShortcutInput` recording, open popovers closing on Escape, and active
+/// hold shortcuts.
+@MainActor
+enum BernPlainShortcutMonitor {
+    private static var monitor: Any?
+    private static var observers: [NSObjectProtocol] = []
+    private static var trackingMenuDepth = 0
+
+    static func install() {
+        guard monitor == nil else { return }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
+            forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { trackingMenuDepth += 1 }
+        })
+        observers.append(center.addObserver(
+            forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { trackingMenuDepth = max(0, trackingMenuDepth - 1) }
+        })
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let consumed = MainActor.assumeIsolated { handle(event) }
+            return consumed ? nil : event
+        }
+    }
+
+    static func isTextEditing(in window: NSWindow?) -> Bool {
+        guard let responder = window?.firstResponder else { return false }
+        if responder is NSText { return true }
+        let name = String(describing: type(of: responder))
+        return name.contains("WKContentView") || name.contains("WKWebView")
+    }
+
+    private static func ownerContext(for eventWindow: NSWindow?) -> BernWindowContext? {
+        guard let eventWindow else { return nil }
+        let contexts = Array(BernHost.shared.windows.values)
+        if let direct = contexts.first(where: { $0.platform.nsWindow === eventWindow }) {
+            return direct
+        }
+        // Modal sheets must not fall through to the obscured parent window.
+        guard eventWindow.sheetParent == nil else { return nil }
+        var candidate = eventWindow.parent
+        while let current = candidate {
+            if let match = contexts.first(where: { $0.platform.nsWindow === current }) {
+                return match
+            }
+            candidate = current.parent
+        }
+        return nil
+    }
+
+    static func canIntercept(event: NSEvent, owner: BernWindowContext?) -> Bool {
+        guard !BernShortcuts.isRecording,
+              trackingMenuDepth == 0,
+              RunLoop.current.currentMode != .eventTracking,
+              NSApp.modalWindow == nil,
+              !(event.window is NSOpenPanel),
+              !(event.window is NSSavePanel)
+        else { return false }
+        if let eventWindow = event.window, eventWindow.attachedSheet != nil {
+            return false
+        }
+        if let owner {
+            if owner.platform.nsWindow?.attachedSheet != nil {
+                return false
+            }
+            if owner.modalOpen {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func handle(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Modified shortcuts (Cmd/Ctrl/Option) already route through AppKit's
+        // key-equivalent dispatch ahead of focused buttons and keep native
+        // menu bar feedback.
+        guard flags.isDisjoint(with: [.command, .control, .option]) else { return false }
+        guard !isTextEditing(in: event.window) else { return false }
+
+        let owner = ownerContext(for: event.window)
+        guard canIntercept(event: event, owner: owner) else { return false }
+
+        // Let an open popover dismiss on Escape before any window Escape shortcut.
+        if event.keyCode == 53, let owner, !owner.popoverStack.isEmpty {
+            return false
+        }
+        // Hold shortcuts own their own tap/hold lifecycle.
+        if let owner, owner.holdShortcutMatchers.values.contains(where: { $0(event) }) {
+            return false
+        }
+
+        if let owner {
+            for entry in owner.mountedShortcuts.reversed() {
+                guard entry.enabled,
+                      let shortcut = entry.shortcut,
+                      shortcut.modifiers.isDisjoint(with: [.command, .control, .option]),
+                      BernShortcuts.matches(event: event, shortcut: shortcut)
+                else { continue }
+                if !entry.quiet {
+                    owner.wakeIdle?()
+                }
+                entry.action()
+                return true
+            }
+        }
+
+        if event.window?.sheetParent == nil,
+           let menuMatch = BernMenuItems.matchingPlainShortcut(for: event) {
+            owner?.wakeIdle?()
+            menuMatch.action()
+            return true
+        }
+        return false
+    }
+}
+
+@MainActor
+private final class BernShortcutActionBox {
+    var run: () -> Void
+    init(_ run: @escaping () -> Void) { self.run = run }
+}
+
+private struct BernControlShortcutModifier: ViewModifier {
+    let shortcut: KeyboardShortcut?
+    let enabled: Bool
+    let action: () -> Void
+    @Environment(BernWindowContext.self) private var window: BernWindowContext?
+    @Environment(\.isEnabled) private var envEnabled
+    @Environment(\.bernInert) private var inert
+    @State private var actionBox = BernShortcutActionBox {}
+    @State private var windowEntry: BernWindowContext.WindowShortcut?
+
+    private var effectiveEnabled: Bool { enabled && envEnabled && !inert }
+
+    func body(content: Content) -> some View {
+        let _ = { actionBox.run = action }()
+        content
+            .keyboardShortcut(shortcut)
+            .onAppear { sync(mounted: true) }
+            .onDisappear { sync(mounted: false) }
+            .onChange(of: effectiveEnabled) { _, _ in sync(mounted: true) }
+            .onChange(of: shortcut?.key) { _, _ in sync(mounted: true) }
+            .onChange(of: shortcut?.modifiers.rawValue) { _, _ in sync(mounted: true) }
+    }
+
+    private func sync(mounted: Bool) {
+        guard let window else { return }
+        if !mounted || shortcut == nil {
+            if let entry = windowEntry {
+                window.mountedShortcuts.removeAll { $0 === entry }
+                windowEntry = nil
+            }
+            return
+        }
+        BernPlainShortcutMonitor.install()
+        if let entry = windowEntry {
+            entry.shortcut = shortcut
+            entry.enabled = effectiveEnabled
+        } else {
+            let box = actionBox
+            let entry = BernWindowContext.WindowShortcut(
+                shortcut: shortcut,
+                enabled: effectiveEnabled,
+                quiet: false,
+                action: { box.run() }
+            )
+            window.mountedShortcuts.append(entry)
+            windowEntry = entry
+        }
+    }
+}
+
+extension View {
+    func bernKeyboardShortcut(_ shortcut: KeyboardShortcut?, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        modifier(BernControlShortcutModifier(shortcut: shortcut, enabled: enabled, action: action))
+    }
+}
+#endif
+
 /// `Shortcut`: a keyboard shortcut without a control of its own; on tvOS
 /// the Siri Remote's button that stands for the key.
 struct BernKeyShortcut: View {
@@ -11359,7 +11559,12 @@ struct BernKeyShortcut: View {
     let action: () -> Void
     #if os(macOS)
     @Environment(BernWindowContext.self) private var window: BernWindowContext?
+    @Environment(\.isEnabled) private var envEnabled
+    @Environment(\.bernInert) private var inert
     @State private var quietEntry: BernWindowContext.QuietShortcut?
+    @State private var windowEntry: BernWindowContext.WindowShortcut?
+    @State private var actionBox = BernShortcutActionBox {}
+    private var effectiveEnabled: Bool { enabled && envEnabled && !inert }
     #endif
 
     /// A shortcut that follows state may be none for a while: the key
@@ -11387,6 +11592,7 @@ struct BernKeyShortcut: View {
         #elseif os(watchOS)
         EmptyView()
         #elseif os(macOS)
+        let _ = { actionBox.run = action }()
         Button(action: action) { EmptyView() }
             .buttonStyle(.plain)
             .keyboardShortcut(shortcut)
@@ -11394,11 +11600,11 @@ struct BernKeyShortcut: View {
             .opacity(0)
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
-            .onAppear { syncQuiet(mounted: true) }
-            .onDisappear { syncQuiet(mounted: false) }
-            .onChange(of: enabled) { _, _ in syncQuiet(mounted: true) }
-            .onChange(of: shortcut?.key) { _, _ in syncQuiet(mounted: true) }
-            .onChange(of: shortcut?.modifiers.rawValue) { _, _ in syncQuiet(mounted: true) }
+            .onAppear { syncRegistration(mounted: true) }
+            .onDisappear { syncRegistration(mounted: false) }
+            .onChange(of: effectiveEnabled) { _, _ in syncRegistration(mounted: true) }
+            .onChange(of: shortcut?.key) { _, _ in syncRegistration(mounted: true) }
+            .onChange(of: shortcut?.modifiers.rawValue) { _, _ in syncRegistration(mounted: true) }
         #else
         Button(action: action) { EmptyView() }
             .buttonStyle(.plain)
@@ -11411,6 +11617,34 @@ struct BernKeyShortcut: View {
     }
 
     #if os(macOS)
+    private func syncRegistration(mounted: Bool) {
+        syncQuiet(mounted: mounted)
+        guard let window else { return }
+        if !mounted || shortcut == nil {
+            if let entry = windowEntry {
+                window.mountedShortcuts.removeAll { $0 === entry }
+                windowEntry = nil
+            }
+            return
+        }
+        BernPlainShortcutMonitor.install()
+        if let entry = windowEntry {
+            entry.shortcut = shortcut
+            entry.enabled = effectiveEnabled
+            entry.quiet = quiet
+        } else {
+            let box = actionBox
+            let entry = BernWindowContext.WindowShortcut(
+                shortcut: shortcut,
+                enabled: effectiveEnabled,
+                quiet: quiet,
+                action: { box.run() }
+            )
+            window.mountedShortcuts.append(entry)
+            windowEntry = entry
+        }
+    }
+
     private func syncQuiet(mounted: Bool) {
         guard let window else { return }
         if !mounted || !quiet {
@@ -11422,9 +11656,9 @@ struct BernKeyShortcut: View {
         }
         if let entry = quietEntry {
             entry.shortcut = shortcut
-            entry.enabled = enabled
+            entry.enabled = effectiveEnabled
         } else {
-            let entry = BernWindowContext.QuietShortcut(shortcut: shortcut, enabled: enabled)
+            let entry = BernWindowContext.QuietShortcut(shortcut: shortcut, enabled: effectiveEnabled)
             window.quietShortcuts.append(entry)
             quietEntry = entry
         }
@@ -11505,6 +11739,7 @@ struct BernHoldKeyShortcut: View {
         private var timer: DispatchWorkItem?
         private var activeKeyCode: UInt16?
         private var held = false
+        private let holdToken = UUID()
         private weak var window: BernWindowContext?
         private var shortcut: KeyboardShortcut?
         private var enabled = false
@@ -11564,6 +11799,12 @@ struct BernHoldKeyShortcut: View {
         }
 
         private func install() {
+            if let window {
+                window.holdShortcutMatchers[holdToken] = { [weak self] event in
+                    guard let self, self.enabled, let shortcut = self.shortcut else { return false }
+                    return BernShortcuts.matches(event: event, shortcut: shortcut)
+                }
+            }
             guard monitor == nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
                 let consume = MainActor.assumeIsolated {
@@ -11584,6 +11825,7 @@ struct BernHoldKeyShortcut: View {
 
         private func teardown() {
             cancel()
+            window?.holdShortcutMatchers.removeValue(forKey: holdToken)
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -11615,14 +11857,28 @@ struct BernHoldKeyShortcut: View {
                 }
                 return true
             }
-            guard enabled, let shortcut, !BernShortcuts.isRecording,
-                  let nsWindow = window?.platform.nsWindow, event.window === nsWindow
+            guard enabled, let shortcut,
+                  BernPlainShortcutMonitor.canIntercept(event: event, owner: window),
+                  let nsWindow = window?.platform.nsWindow,
+                  let eventWindow = event.window
             else { return false }
+            var owned = eventWindow === nsWindow
+            if !owned && eventWindow.sheetParent == nil {
+                var candidate = eventWindow.parent
+                while let current = candidate {
+                    if current === nsWindow {
+                        owned = true
+                        break
+                    }
+                    candidate = current.parent
+                }
+            }
+            guard owned else { return false }
             if activeKeyCode == event.keyCode {
                 return true
             }
             guard !event.isARepeat else { return false }
-            let editing = nsWindow.firstResponder is NSTextView
+            let editing = BernPlainShortcutMonitor.isTextEditing(in: eventWindow)
             if editing && shortcut.modifiers.isDisjoint(with: [.command, .control, .option]) {
                 return false
             }

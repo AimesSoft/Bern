@@ -196,6 +196,9 @@ pub(crate) struct Win {
     /// Toolbar views whose top bars follow `chrome` and `immersive`.
     views: RefCell<Vec<glib::WeakRef<adw::ToolbarView>>>,
     shortcuts: RefCell<Vec<Shortcut>>,
+    menu_bar_shortcuts: RefCell<Vec<Shortcut>>,
+    menu_bar: RefCell<Option<glib::WeakRef<gtk::PopoverMenuBar>>>,
+    modal_depth: StdCell<usize>,
     next_shortcut: StdCell<u64>,
     active_hold: RefCell<Option<ActiveHold>>,
     /// The `ShortcutInput` waiting for a key: it takes every key meanwhile,
@@ -363,7 +366,7 @@ struct Keys {
 }
 
 /// `cmd+shift+k` as modifiers and a key; `cmd` is Control here.
-fn parse_keys(text: &str) -> Keys {
+pub(crate) fn parse_keys(text: &str) -> Keys {
     let mut modifiers = gtk::gdk::ModifierType::empty();
     let mut key = String::new();
     for part in text.split('+') {
@@ -461,6 +464,30 @@ struct ResolvedShortcut {
     active: Option<Rc<dyn Fn() -> bool>>,
     quiet: bool,
     hold: Option<(Field, f64)>,
+}
+
+/// Whether `focus` sits inside an open `GtkPopoverMenu` (dropdown/context/menu-bar menu).
+fn focus_in_menu_popover(focus: Option<&gtk::Widget>) -> bool {
+    let mut current = focus.cloned();
+    while let Some(widget) = current {
+        if widget.is::<gtk::PopoverMenu>() {
+            return true;
+        }
+        current = widget.parent();
+    }
+    false
+}
+
+/// Whether `focus` sits inside any open `GtkPopover` (such as `PopoverButton`).
+fn focus_in_popover(focus: Option<&gtk::Widget>) -> bool {
+    let mut current = focus.cloned();
+    while let Some(widget) = current {
+        if widget.is::<gtk::Popover>() {
+            return true;
+        }
+        current = widget.parent();
+    }
+    false
 }
 
 /// Resolve the latest active shortcut matching `pressed` and report whether it
@@ -715,13 +742,75 @@ impl Win {
         });
     }
 
+    /// Track the window's menu bar so `Capture` shortcut dispatch yields while
+    /// a menu-bar popover is open.
+    pub(crate) fn set_menu_bar(&self, bar: &gtk::PopoverMenuBar) {
+        *self.menu_bar.borrow_mut() = Some(bar.downgrade());
+    }
+
+    /// Replace the window's active `MenuBar` shortcuts, dispatched in the
+    /// capture phase as a fallback after view-level shortcuts so focused
+    /// buttons/menus do not swallow plain keys such as Space.
+    pub(crate) fn set_menu_bar_shortcuts(&self, items: Vec<(String, Rc<dyn Fn()>)>) {
+        let mut list = self.menu_bar_shortcuts.borrow_mut();
+        list.clear();
+        for (keys, run) in items {
+            let token = self.next_shortcut.get();
+            self.next_shortcut.set(token + 1);
+            list.push(Shortcut {
+                token,
+                keys: KeySource::Fixed(parse_keys(&keys)),
+                run,
+                active: None,
+                quiet: false,
+                hold: None,
+            });
+        }
+    }
+
+    /// Track active in-window modals and alert dialogs so window/menubar
+    /// capture shortcuts yield while a modal surface is presented.
+    pub(crate) fn enter_modal(&self) {
+        self.modal_depth.set(self.modal_depth.get().saturating_add(1));
+    }
+
+    pub(crate) fn leave_modal(&self) {
+        self.modal_depth.set(self.modal_depth.get().saturating_sub(1));
+    }
+
     /// The shortcut for a key press, given as [`pressed_keys`]: of those
     /// that take the keys now, the one mounted last, and whether it is `quiet`.
     fn shortcut_for(&self, pressed: &[Keys]) -> Option<ResolvedShortcut> {
-        let editing = gtk::prelude::GtkWindowExt::focus(&self.window).is_some_and(|focus| {
+        if self.modal_depth.get() > 0 || self.dialog.borrow().is_some() {
+            return None;
+        }
+        if let Some(bar) = self
+            .menu_bar
+            .borrow()
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade)
+            && crate::menu_bar::is_popover_open(&bar)
+        {
+            return None;
+        }
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        let popovers = crate::features::open_popovers(self.window.upcast_ref());
+        if focus_in_menu_popover(focus.as_ref())
+            || popovers.iter().any(|p| p.is::<gtk::PopoverMenu>())
+        {
+            return None;
+        }
+        let is_plain_escape = pressed
+            .iter()
+            .any(|k| k.key == gtk::gdk::Key::Escape && k.modifiers.is_empty());
+        if is_plain_escape && (focus_in_popover(focus.as_ref()) || !popovers.is_empty()) {
+            return None;
+        }
+        let editing = focus.as_ref().is_some_and(|focus| {
             focus.is::<gtk::Text>() || focus.is::<gtk::TextView>() || focus.is::<gtk::Editable>()
         });
         resolve_shortcut(&self.shortcuts.borrow(), pressed, editing)
+            .or_else(|| resolve_shortcut(&self.menu_bar_shortcuts.borrow(), pressed, editing))
     }
 
     /// Whether any active `quiet` shortcut includes the modifier `mask`.
@@ -2398,6 +2487,9 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
         size_apply_queued: StdCell::new(false),
         views: RefCell::new(Vec::new()),
         shortcuts: RefCell::new(Vec::new()),
+        menu_bar_shortcuts: RefCell::new(Vec::new()),
+        menu_bar: RefCell::new(None),
+        modal_depth: StdCell::new(0),
         next_shortcut: StdCell::new(1),
         active_hold: RefCell::new(None),
         recorder: RefCell::new(None),

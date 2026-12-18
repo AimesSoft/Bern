@@ -4998,11 +4998,26 @@ pub fn BottomSheet(_p: &Parent, ctx: &Ctx, props: BottomSheetProps, children: Bu
     scroller.set_vexpand(true);
     dialog.set_child(Some(&scroller));
 
+    win.enter_modal();
+    let modal_released = Rc::new(Cell::new(false));
+    let release_modal = {
+        let win = Rc::downgrade(&win);
+        let modal_released = Rc::clone(&modal_released);
+        move || {
+            if !modal_released.replace(true)
+                && let Some(win) = win.upgrade()
+            {
+                win.leave_modal();
+            }
+        }
+    };
     let closed_from_cleanup = Rc::new(Cell::new(false));
     let dismiss = bound_action(ctx, &props.dismiss);
     {
         let cleanup_flag = Rc::clone(&closed_from_cleanup);
+        let release_on_closed = release_modal.clone();
         dialog.connect_closed(move |_| {
+            release_on_closed();
             if !cleanup_flag.get()
                 && let Some(act) = &dismiss
             {
@@ -5013,6 +5028,7 @@ pub fn BottomSheet(_p: &Parent, ctx: &Ctx, props: BottomSheetProps, children: Bu
     dialog.present(Some(&win.window));
     let d_clean = dialog.clone();
     crate::reactive::on_cleanup(move || {
+        release_modal();
         closed_from_cleanup.set(true);
         d_clean.force_close();
     });

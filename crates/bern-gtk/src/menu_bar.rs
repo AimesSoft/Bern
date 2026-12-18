@@ -300,6 +300,7 @@ struct MenuUpdate {
     model: gio::Menu,
     group: gio::SimpleActionGroup,
     accels: Vec<(String, String)>,
+    shortcuts: Vec<(String, Rc<dyn Fn()>)>,
 }
 
 #[derive(Default)]
@@ -309,6 +310,7 @@ struct MenuBarState {
     pending: Option<MenuUpdate>,
     timer: Option<glib::SourceId>,
     disposed: bool,
+    win: Option<std::rc::Weak<Win>>,
 }
 
 fn populate_menu(
@@ -316,6 +318,7 @@ fn populate_menu(
     group: &gio::SimpleActionGroup,
     next_id: &mut usize,
     accels: &mut Vec<(String, String)>,
+    shortcuts: &mut Vec<(String, Rc<dyn Fn()>)>,
 ) -> (gio::Menu, Vec<Vec<MenuKeyItem>>) {
     let menu = gio::Menu::new();
     let mut section = gio::Menu::new();
@@ -332,7 +335,7 @@ fn populate_menu(
                 }
             }
             MenuEntryKind::Sub { label, entries } => {
-                let (sub, sub_sections) = populate_menu(entries, group, next_id, accels);
+                let (sub, sub_sections) = populate_menu(entries, group, next_id, accels, shortcuts);
                 section.append_submenu(Some(&label), &sub);
                 section_keys.push(MenuKeyItem::Sub {
                     label,
@@ -357,8 +360,9 @@ fn populate_menu(
                     None => gio::SimpleAction::new(&action_name, None),
                 };
                 action.set_enabled(enabled);
-                if let Some(run) = run {
-                    action.connect_activate(move |_, _| run());
+                if let Some(ref run_cb) = run {
+                    let run_cb = Rc::clone(run_cb);
+                    action.connect_activate(move |_, _| run_cb());
                 }
                 group.add_action(&action);
                 let detailed = format!("menubar.{action_name}");
@@ -366,7 +370,20 @@ fn populate_menu(
                 let accel = shortcut.as_deref().and_then(gtk_accel);
                 if let Some(ref accel) = accel {
                     item.set_attribute_value("accel", Some(&accel.to_variant()));
-                    accels.push((detailed, accel.clone()));
+                    // Keep modified accelerators registered on the application;
+                    // plain keys (such as `space`) run through the window's
+                    // capture controller so focused buttons cannot swallow them
+                    // and text editors keep plain input.
+                    let has_mod = accel.contains("<Control>") || accel.contains("<Alt>");
+                    if has_mod {
+                        accels.push((detailed, accel.clone()));
+                    }
+                }
+                if enabled
+                    && let (Some(keys), Some(run_cb)) = (shortcut.as_deref(), run)
+                    && !keys.trim().is_empty()
+                {
+                    shortcuts.push((keys.to_string(), run_cb));
                 }
                 section.append_item(&item);
                 section_keys.push(MenuKeyItem::Item {
@@ -389,9 +406,11 @@ fn build_menu_update(menus: Vec<TopMenu>) -> MenuUpdate {
     let root = gio::Menu::new();
     let mut next_id = 0usize;
     let mut accels = Vec::new();
+    let mut shortcuts = Vec::new();
     let mut key = Vec::with_capacity(menus.len());
     for top in menus {
-        let (sub, sections) = populate_menu(top.entries, &group, &mut next_id, &mut accels);
+        let (sub, sections) =
+            populate_menu(top.entries, &group, &mut next_id, &mut accels, &mut shortcuts);
         root.append_submenu(Some(&top.title), &sub);
         key.push(TopMenuKey {
             title: top.title,
@@ -403,7 +422,12 @@ fn build_menu_update(menus: Vec<TopMenu>) -> MenuUpdate {
         model: root,
         group,
         accels,
+        shortcuts,
     }
+}
+
+pub(crate) fn is_popover_open(bar: &gtk::PopoverMenuBar) -> bool {
+    menu_popover_open(bar)
 }
 
 /// Whether any popover descending from `bar` is currently visible or mapped.
@@ -458,12 +482,19 @@ fn commit_accels(
 }
 
 fn cleanup_menu_bar_state(state: &RefCell<MenuBarState>, app: Option<&adw::Application>) {
-    let (timer, accels) = {
+    let (timer, accels, win) = {
         let mut s = state.borrow_mut();
         s.disposed = true;
         s.pending = None;
-        (s.timer.take(), std::mem::take(&mut s.applied_accels))
+        (
+            s.timer.take(),
+            std::mem::take(&mut s.applied_accels),
+            s.win.take(),
+        )
     };
+    if let Some(win) = win.and_then(|w| w.upgrade()) {
+        win.set_menu_bar_shortcuts(Vec::new());
+    }
     if let Some(source_id) = timer {
         source_id.remove();
     }
@@ -561,6 +592,10 @@ fn apply_menu_update(
                             bar.set_menu_model(Some(&next.model));
                             let app = app_weak.as_ref().and_then(glib::WeakRef::upgrade);
                             commit_accels(&state_poll, app.as_ref(), next.accels);
+                            let win = state_poll.borrow().win.as_ref().and_then(std::rc::Weak::upgrade);
+                            if let Some(win) = win {
+                                win.set_menu_bar_shortcuts(next.shortcuts);
+                            }
                         }
                         glib::ControlFlow::Break
                     });
@@ -575,15 +610,22 @@ fn apply_menu_update(
         source_id.remove();
     }
 
+    let win = state.borrow().win.as_ref().and_then(std::rc::Weak::upgrade);
     match action {
         ApplyAction::ActionsOnly { .. } => {
             target.insert_action_group("menubar", Some(&update.group));
             commit_accels(state, app, update.accels);
+            if let Some(win) = win {
+                win.set_menu_bar_shortcuts(update.shortcuts);
+            }
         }
         ApplyAction::ApplyNow { .. } => {
             target.insert_action_group("menubar", Some(&update.group));
             bar.set_menu_model(Some(&update.model));
             commit_accels(state, app, update.accels);
+            if let Some(win) = win {
+                win.set_menu_bar_shortcuts(update.shortcuts);
+            }
         }
         ApplyAction::Defer => unreachable!(),
     }
@@ -606,7 +648,11 @@ pub(crate) fn mount(win: &Rc<Win>, bar: &gtk::PopoverMenuBar) {
     // `set_menu_model` when the menu structure did not change, and defer
     // structural swaps atomically (model + action group + accelerators) until
     // every popover has closed.
-    let state = Rc::new(RefCell::new(MenuBarState::default()));
+    win.set_menu_bar(&bar);
+    let state = Rc::new(RefCell::new(MenuBarState {
+        win: Some(Rc::downgrade(&win)),
+        ..MenuBarState::default()
+    }));
     let cleanup_state = Rc::clone(&state);
     on_cleanup(move || {
         cleanup_menu_bar_state(&cleanup_state, host().application.get());

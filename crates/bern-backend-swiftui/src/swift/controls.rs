@@ -49,9 +49,19 @@ impl Generator<'_> {
             return None;
         }
         if self.platform != Platform::Tvos {
-            return self
-                .shortcut(element)
-                .map(|shortcut| format!(".keyboardShortcut({shortcut})"));
+            let shortcut = self.shortcut(element)?;
+            if self.platform == Platform::Macos
+                && let Some(action) = action
+            {
+                let enabled = element
+                    .expr("enabled")
+                    .map(|enabled| self.expr(enabled))
+                    .unwrap_or_else(|| "true".into());
+                return Some(format!(
+                    ".bernKeyboardShortcut({shortcut}, enabled: {enabled}) {{ {action} }}"
+                ));
+            }
+            return Some(format!(".keyboardShortcut({shortcut})"));
         }
         let key = self.remote(element, "shortcut")?;
         let enabled = element
