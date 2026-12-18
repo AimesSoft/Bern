@@ -223,6 +223,23 @@ mod tests {
     }
 
     #[test]
+    fn at_ref_clones_only_the_selected_nested_value() {
+        let record = Value::Record(vec![
+            Value::Text("first".into()),
+            Value::Record(vec![Value::Int(1), Value::Record(vec![Value::Bool(true)])]),
+        ]);
+        assert_eq!(at_ref(&record, &[]), record);
+        assert_eq!(at_ref(&record, &[0]), Value::Text("first".into()));
+        assert_eq!(at_ref(&record, &[1, 0]), Value::Int(1));
+        assert_eq!(at_ref(&record, &[1, 1, 0]), Value::Bool(true));
+        assert_eq!(at_ref(&record, &[2]), Value::Unit);
+        assert_eq!(at_ref(&record, &[0, 0]), Value::Unit);
+        assert_eq!(at_ref(&Value::Unit, &[0]), Value::Unit);
+        // Reading a leaf leaves the source record intact.
+        assert!(matches!(&record, Value::Record(fields) if fields.len() == 2));
+    }
+
+    #[test]
     fn logic_takes_only_true_as_true() {
         assert!(truthy(&Value::Bool(true)));
         assert!(!truthy(&Value::Int(1)));

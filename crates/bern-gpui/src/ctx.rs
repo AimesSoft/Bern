@@ -1073,6 +1073,55 @@ mod tests {
     }
 
     #[test]
+    fn session_at_and_local_at_read_nested_fields() {
+        let draft = Value::Record(vec![
+            Value::Int(7),
+            Value::Record(vec![Value::Text("nested".into()), Value::Bool(true)]),
+        ]);
+        let win = Win::new(
+            1,
+            2,
+            Rc::from("main#1"),
+            vec![None, Some(vec![draft.clone(), Value::Int(3)])],
+            (800.0, 600.0),
+            None,
+        );
+        let root = Ctx::root(
+            crate::theme::of(false, None),
+            (None, None),
+            win,
+            "main",
+            None,
+        );
+
+        assert_eq!(root.session_at(1, 0, &[]), draft);
+        assert_eq!(root.session_at(1, 0, &[1, 0]), Value::Text("nested".into()));
+        assert_eq!(root.session_at(1, 1, &[0]), Value::Unit);
+        assert_eq!(root.session_at(0, 0, &[0]), Value::Unit);
+        assert_eq!(root.session_at(2, 0, &[0]), Value::Unit);
+
+        let with_local = root
+            .with_local("item", draft.clone())
+            .with_local(
+                "scalar",
+                Value::Record(vec![Value::Text("a".into()), Value::Int(5)]),
+            );
+        assert_eq!(
+            with_local.local_at("item", &[1, 0]),
+            Value::Text("nested".into())
+        );
+        assert_eq!(with_local.local_at("item", &[]), draft);
+        assert_eq!(with_local.local_at("scalar", &[1]), Value::Int(5));
+        assert_eq!(with_local.local_at("item", &[9]), Value::Unit);
+        assert_eq!(with_local.local_at("missing", &[0]), Value::Unit);
+        // Shadowing looks up the innermost binding first.
+        let shadowed = with_local.with_local("item", Value::Text("shadow".into()));
+        assert_eq!(shadowed.local_at("item", &[]), Value::Text("shadow".into()));
+        assert_eq!(with_local.local_at("item", &[0]), Value::Int(7));
+        assert_eq!(root.local_at("item", &[]), Value::Unit);
+    }
+
+    #[test]
     fn effective_corners_clamps_smaller_child_radius_to_enclosing_modal_and_popover() {
         let win = Win::new(0, 1, Rc::from("main#1"), Vec::new(), (1200.0, 800.0), None);
         let root = Ctx::root(
