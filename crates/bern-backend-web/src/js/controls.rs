@@ -109,13 +109,18 @@ impl Generator<'_> {
         let menu = (!button).then(|| self.context_menu(element)).flatten();
         let (up, down) = (event("WheelUp"), event("WheelDown"));
         let hover_el = element.pointer_event("Hover");
-        let hover = hover_el.map(|event| self.action_fn(event));
-        let hover_delay = hover_el.and_then(|event| event.number("delay")).map(number);
+        let hover = hover_el.and_then(|event| event.action.as_ref().map(|_| self.action_fn(event)));
+        let hover_state = hover_el.and_then(|event| self.field(event, "hovered"));
+        let hover_delay = hover
+            .as_ref()
+            .and_then(|_| hover_el?.number("delay"))
+            .map(number);
         if double_tap.is_none()
             && menu.is_none()
             && up.is_none()
             && down.is_none()
             && hover.is_none()
+            && hover_state.is_none()
         {
             return None;
         }
@@ -130,6 +135,7 @@ impl Generator<'_> {
             ("wheelDown", down),
             ("hover", hover),
             ("hoverDelay", hover_delay),
+            ("hovered", hover_state),
             // Presses on a slider are its own, not those of a control in it.
             (
                 "control",

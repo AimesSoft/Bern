@@ -1670,7 +1670,7 @@ const WHEEL_NOTCH = [100, 3, 1];
 /// `build` makes, attached to its nodes as they are, so it lays out as it
 /// would without them. A `Button` passes only its wheel; an element inside
 /// another takes an event first.
-export function PointerEvents(p, ctx, { doubleTap, label, menu, wheelUp, wheelDown, hover, hoverDelay, control }, build) {
+export function PointerEvents(p, ctx, { doubleTap, label, menu, wheelUp, wheelDown, hover, hoverDelay, hovered, control }, build) {
   const fragment = document.createDocumentFragment();
   build(fragment, ctx);
   for (const node of [...fragment.children]) {
@@ -1679,35 +1679,49 @@ export function PointerEvents(p, ctx, { doubleTap, label, menu, wheelUp, wheelDo
       const pressed = event.target?.closest?.(CONTROL_PRESS);
       return Boolean(pressed && pressed !== node && node.contains(pressed));
     };
-    if (doubleTap || menu || wheelUp || wheelDown || hover) node.classList.add("bern-pointer-target");
+    if (doubleTap || menu || wheelUp || wheelDown || hover || hovered) node.classList.add("bern-pointer-target");
     if (doubleTap) doubleTapOn(node, doubleTap, inControl);
     if (menu) B.contextMenu(node, ctx, label ?? (() => null), menu);
     if (wheelUp || wheelDown) wheelOn(node, wheelUp, wheelDown);
-    if (hover) hoverOn(node, hover, hoverDelay);
+    if (hover || hovered) hoverOn(node, hover, hoverDelay, hovered);
   }
   p.append(fragment);
 }
 
-/// Runs `action` after the pointer rests over `node` for `delay` seconds,
-/// ignoring touch input and cancelling on leave, cancel, or unmount.
-function hoverOn(node, action, delay = 0) {
+/// Tracks pointer hover over `node`: writes `hovered` on enter/leave and/or
+/// runs `action` after resting for `delay` seconds, ignoring touch input and
+/// cancelling/resetting on leave, cancel, or unmount.
+function hoverOn(node, action, delay = 0, hovered = null) {
   let timer = 0;
-  const cancel = () => {
+  let inside = false;
+  const cancelTimer = () => {
     if (!timer) return;
     clearTimeout(timer);
     timer = 0;
   };
+  const leave = () => {
+    cancelTimer();
+    if (!inside) return;
+    inside = false;
+    if (hovered && Boolean(hovered.peek())) hovered.set(false);
+  };
   node.addEventListener("pointerenter", (event) => {
     if (event.pointerType === "touch") return;
-    cancel();
-    timer = setTimeout(() => {
-      timer = 0;
-      action();
-    }, Math.max(0, Number(delay) || 0) * 1000);
+    cancelTimer();
+    if (!inside) {
+      inside = true;
+      if (hovered && !Boolean(hovered.peek())) hovered.set(true);
+    }
+    if (action) {
+      timer = setTimeout(() => {
+        timer = 0;
+        action();
+      }, Math.max(0, Number(delay) || 0) * 1000);
+    }
   });
-  node.addEventListener("pointerleave", cancel);
-  node.addEventListener("pointercancel", cancel);
-  onCleanup(cancel);
+  node.addEventListener("pointerleave", leave);
+  node.addEventListener("pointercancel", leave);
+  onCleanup(leave);
 }
 
 /// A double click, or two touch taps close in time and place, runs

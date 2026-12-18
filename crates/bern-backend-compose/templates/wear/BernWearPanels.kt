@@ -144,12 +144,13 @@ fun BernPointerEvents(
     onWheelDown: (() -> Unit)? = null,
     onHover: (() -> Unit)? = null,
     hoverDelay: Double = 0.0,
+    onHoveredChange: ((Boolean) -> Unit)? = null,
     menu: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     val openMenu = { open = true }
-    BernPointerBox(modifier, onDoubleTap, if (menu != null) openMenu else null, onWheelUp, onWheelDown, onHover, hoverDelay, content)
+    BernPointerBox(modifier, onDoubleTap, if (menu != null) openMenu else null, onWheelUp, onWheelDown, onHover, hoverDelay, onHoveredChange, content)
     if (open && menu != null) BernWearDialog(onDismiss = { open = false }) { menu { open = false } }
 }
 

@@ -8644,7 +8644,7 @@ fn winui3_covering_caption_buttons_keep_awake_and_avoid_button_click_fallthrough
         "win->covering.Peek() <= 0 && win->underBars.Peek() <= 0",
         "WindowManager::IsPointInCaptionButtons(*win, pos)",
         "inline void ButtonClicks(Win* win, controls::Button const& button,",
-        "ButtonClicks(ctx.win, button, run.activate, Run(ctx, props.doubleTap));",
+        "ButtonClicks(ctx.win, button, run.activate, Run(ctx, props.doubleTap), drag);",
         "if (guard->suppressedGen == gen) guard->suppressed = false;",
         "if (state->suppressedGen == gen) state->suppressed = false;",
     ] {

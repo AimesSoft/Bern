@@ -632,3 +632,140 @@ fn native_view_companions_and_cursor_hidden_generate_for_qt() {
         "expected QML companion in ejected tree"
     );
 }
+
+#[test]
+fn hover_state_and_button_window_drag_generate_in_qt() {
+    let root = workspace();
+    let dir = root.join("target/bern-test/qt-hover-state-drag-project");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        (
+            "qtstage-protocol",
+            r#"
+#[bern::protocol(namespace = "qtstage", version = 1)]
+pub mod qtstage {
+    use bern::prelude::*;
+    #[state]
+    pub struct State { pub count: i64 }
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#,
+        ),
+        (
+            "qtstage-ui",
+            r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Draft {
+    pub zone_hovered: bool,
+    pub combo_hovered: bool,
+}
+
+#[component]
+pub fn app(app: qtstage::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "QtHover" }, initial: open) {
+                Column {
+                    Row {
+                        Hover(hovered: draft.zone_hovered)
+                        Text(content: tr! { "en" => "Zone" })
+                    }
+                    Stack {
+                        Hover(hovered: draft.combo_hovered, delay: 0.4) => app.ping()
+                        Button(id: drag_btn, label: tr! { "en" => "Drag" }, window_drag: !window.fullscreen) {
+                            DoubleTap => app.ping()
+                        } => app.ping()
+                        Button(id: plain_btn, label: tr! { "en" => "Plain" }) => app.ping()
+                    }
+                }
+            }
+        }
+    }
+}
+"#,
+        ),
+        ("qtstage-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "qtstage"
+bundle_id = "dev.bern.qtstage"
+version = "0.1.0"
+name = { "en" = "QtStage" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "qtstage-protocol"
+source = "qtstage-protocol/src/lib.rs"
+
+[engine]
+package = "qtstage-core"
+type = "qtstage_core::Engine"
+
+[ui]
+package = "qtstage-ui"
+sources = ["qtstage-ui/src/lib.rs"]
+root = "app"
+
+[targets.linux]
+platform = "linux"
+ui = "qt"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let target = qt_target(vec![]);
+    let context = build_context(
+        &config,
+        &compiled,
+        target,
+        root.join("target/bern-test/qt-hover-state-drag"),
+    );
+    let files = QtLinux.generate(&compiled.app, &context).unwrap();
+    let ui = find_text(&files, "app/app_ui.inl");
+    assert!(!ui.contains("unsupported"), "{ui}");
+    assert_eq!(ui.matches(".hoverState = ").count(), 2, "{ui}");
+    assert!(ui.contains(".hoverDelay = 0.4, .hoverState = "), "{ui}");
+    assert_eq!(ui.matches(".windowDrag = ").count(), 1, "{ui}");
+    let header = include_str!("../templates/cpp/bern_qt.h");
+    assert!(
+        header.contains("std::optional<Field> hoverState;"),
+        "{header}"
+    );
+    assert!(header.contains("Get windowDrag;"), "{header}");
+    let controls = include_str!("../templates/cpp/bern_qt_controls.cpp");
+    assert!(
+        controls.contains("c.win->window->startSystemMove();"),
+        "{controls}"
+    );
+    assert!(controls.contains("Qt::WindowFullScreen"), "{controls}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

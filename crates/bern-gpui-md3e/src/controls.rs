@@ -225,24 +225,26 @@ fn button_of(
         if !enabled {
             return element.into_any_element();
         }
-        return match double_tap {
-            Some(action) => {
+        if double_tap.is_some() || props.window_drag {
+            let double = double_tap.map(|action| {
                 let context = c.clone();
-                bern_gpui::host_kit::ButtonGesture {
-                    key: ElementId::Name(format!("{}#tap", c.key(id)).into()),
-                    element,
-                    press,
-                    double: Rc::new(move |_| action(&context)),
-                }
-                .into_any_element()
+                Rc::new(move |_: &mut App| action(&context)) as bern_gpui::host_kit::Press
+            });
+            return bern_gpui::host_kit::ButtonGesture {
+                key: ElementId::Name(format!("{}#tap", c.key(id)).into()),
+                element,
+                press,
+                double,
+                window_drag: props.window_drag,
             }
-            None => element
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    press(cx);
-                })
-                .into_any_element(),
-        };
+            .into_any_element();
+        }
+        return element
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                press(cx);
+            })
+            .into_any_element();
     }
 
     let variant = map_button_variant(props.prominence, props.role);
@@ -280,7 +282,7 @@ fn button_of(
         btn = btn.child(props.label.clone());
     }
 
-    if enabled && double_tap.is_none() {
+    if enabled && double_tap.is_none() && !props.window_drag {
         let press_cb = Rc::clone(&press);
         btn = btn.on_click(move |_, _, cx| {
             cx.stop_propagation();
@@ -320,10 +322,11 @@ fn button_of(
         _ => btn,
     };
 
-    if let Some(action) = double_tap
-        && enabled
-    {
-        let context = c.clone();
+    if (double_tap.is_some() || props.window_drag) && enabled {
+        let double = double_tap.map(|action| {
+            let context = c.clone();
+            Rc::new(move |_: &mut App| action(&context)) as bern_gpui::host_kit::Press
+        });
         let wrapper = grow.apply(
             div()
                 .id(c.element_id(&format!("{id}#gesture")))
@@ -336,7 +339,8 @@ fn button_of(
             key: ElementId::Name(format!("{}#tap", c.key(id)).into()),
             element: wrapper,
             press,
-            double: Rc::new(move |_| action(&context)),
+            double,
+            window_drag: props.window_drag,
         }
         .into_any_element();
     }

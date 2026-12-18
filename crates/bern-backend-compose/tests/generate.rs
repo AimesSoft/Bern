@@ -2110,6 +2110,66 @@ fn pointer_events_slider_hover_and_player_state() {
 }
 
 #[test]
+fn hover_state_and_button_window_drag_generate_in_compose() {
+    let dir = workspace().join("target/bern-test/compose-hover-state-drag");
+    let ui = r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Draft {
+    pub zone_hovered: bool,
+    pub combo_hovered: bool,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "HoverAndDrag" }, initial: open) {
+                Column {
+                    Row {
+                        Hover(hovered: draft.zone_hovered)
+                        Text(content: tr! { "en" => "Zone" })
+                    }
+                    Stack {
+                        Hover(hovered: draft.combo_hovered, delay: 0.4) => app.add()
+                        Button(id: drag_btn, label: tr! { "en" => "Drag" }, window_drag: true) {
+                            Hover(hovered: draft.zone_hovered)
+                            DoubleTap => app.add()
+                        } => app.add()
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project(&dir, ui);
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let kotlin = bern_backend_compose::Generator::new(&compiled.app).generate("dev.bern.stage", 0);
+    assert!(
+        kotlin.contains(
+            "onHoveredChange = { hovered: Boolean -> session_Draft.zoneHovered = hovered }"
+        ),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("onHover = { BernEngine.add(bernWindow) }, hoverDelay = 0.4, onHoveredChange = { hovered: Boolean -> session_Draft.comboHovered = hovered }"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains(".bernHover(null, onHoveredChange = { hovered: Boolean -> session_Draft.zoneHovered = hovered })"),
+        "{kotlin}"
+    );
+    let watch = bern_backend_compose::Generator::new(&compiled.app.on_watch())
+        .with_watch(true)
+        .generate("dev.bern.stage", 0);
+    assert!(!watch.contains("onHoveredChange"), "{watch}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn pointer_runtime_takes_no_room_and_lets_taps_through() {
     let features = include_str!("../templates/BernFeatures.kt");
     let views = include_str!("../templates/BernViews.kt");

@@ -1814,30 +1814,90 @@ inline bool PointerHitsCaptionButtons(Win* win, xaml::UIElement const& element, 
 }
 #endif
 
-inline void ButtonClicks(Win* win, controls::Button const& button, std::function<void()> const& single, std::function<void()> const& twice) {
+inline bool CanStartButtonWindowDrag(Win* win, std::weak_ptr<bool> const& winAlive, std::function<bool()> const& windowDrag) {
+    if (!windowDrag || !win || winAlive.expired() || win->closed || !win->hwnd || win->owner || win->Def().passThrough) return false;
+    if (win->fullscreen.Peek()) return false;
 #if BERN_WINUI
-    std::weak_ptr<bool> winAlive = win ? std::weak_ptr<bool>(win->life) : std::weak_ptr<bool>();
-#else
-    (void)win;
+    if (win->window && win->window.AppWindow() &&
+        win->window.AppWindow().Presenter().Kind() == winrt::Microsoft::UI::Windowing::AppWindowPresenterKind::FullScreen)
+        return false;
 #endif
+    return windowDrag();
+}
+
+inline int ButtonWindowDragThreshold(Win* win) {
+    double scale = win ? win->Scale() : 1.0;
+    return (std::max)(4, static_cast<int>(std::lround(4.0 * scale)));
+}
+
+inline void ButtonClicks(Win* win, controls::Button const& button, std::function<void()> const& single, std::function<void()> const& twice, std::function<bool()> const& windowDrag = {}) {
+    std::weak_ptr<bool> winAlive = win ? std::weak_ptr<bool>(win->life) : std::weak_ptr<bool>();
     if (!twice) {
-        if (!single) return;
+        if (!single && !windowDrag) return;
+        if (win && (windowDrag
 #if BERN_WINUI
-        if (win) {
+            || true
+#else
+            || false
+#endif
+        )) {
             struct Guard {
                 bool suppressed = false;
                 uint64_t suppressedGen = 0;
+                bool dragArmed = false;
+                uint32_t dragPointerId = 0;
+                POINT dragOrigin{};
             };
             auto guard = std::make_shared<Guard>();
+            auto weak = winrt::make_weak(button);
             using Handler = xaml::Input::PointerEventHandler;
-            button.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(Handler([win, winAlive, guard](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+            button.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(Handler([win, winAlive, guard, windowDrag](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
                 auto element = sender.as<xaml::UIElement>();
                 auto point = args.GetCurrentPoint(element);
                 if (!point.Properties().IsLeftButtonPressed()) return;
                 ++guard->suppressedGen;
+                guard->dragArmed = false;
+#if BERN_WINUI
                 guard->suppressed = !winAlive.expired() && PointerHitsCaptionButtons(win, element, args);
+#else
+                guard->suppressed = false;
+#endif
+                if (!guard->suppressed && args.Pointer().PointerDeviceType() == PointerKind::Mouse && CanStartButtonWindowDrag(win, winAlive, windowDrag)) {
+                    if (GetCursorPos(&guard->dragOrigin)) {
+                        guard->dragArmed = true;
+                        guard->dragPointerId = args.Pointer().PointerId();
+                    }
+                }
             })), true);
+            if (windowDrag) {
+                button.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(Handler([win, winAlive, guard, windowDrag, weak](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+                    if (!guard->dragArmed || guard->dragPointerId != args.Pointer().PointerId() || args.Pointer().PointerDeviceType() != PointerKind::Mouse) return;
+                    auto element = sender.as<xaml::UIElement>();
+                    auto point = args.GetCurrentPoint(element);
+                    bool pressed = point.Properties().IsLeftButtonPressed()
+                        || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+                    if (!pressed) {
+                        guard->dragArmed = false;
+                        return;
+                    }
+                    POINT now{};
+                    if (!GetCursorPos(&now)) return;
+                    int threshold = ButtonWindowDragThreshold(win);
+                    if (std::abs(now.x - guard->dragOrigin.x) < threshold && std::abs(now.y - guard->dragOrigin.y) < threshold) return;
+                    guard->dragArmed = false;
+                    if (!CanStartButtonWindowDrag(win, winAlive, windowDrag)) return;
+                    ++guard->suppressedGen;
+                    guard->suppressed = true;
+                    args.Handled(true);
+                    if (auto btn = weak.get()) {
+                        try { btn.ReleasePointerCaptures(); } catch (winrt::hresult_error const&) {}
+                    }
+                    ReleaseCapture();
+                    PostMessageW(win->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(now.x, now.y));
+                })), true);
+            }
             button.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(Handler([guard](auto&&, auto&&) {
+                guard->dragArmed = false;
                 if (!guard->suppressed) return;
                 auto gen = guard->suppressedGen;
                 Host::After(std::chrono::milliseconds(0), [guard, gen] {
@@ -1845,10 +1905,12 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
                 });
             })), true);
             button.PointerCanceled([guard](auto&&, auto&&) {
+                guard->dragArmed = false;
                 ++guard->suppressedGen;
                 guard->suppressed = false;
             });
             button.PointerCaptureLost([guard](auto&&, auto&&) {
+                guard->dragArmed = false;
                 if (!guard->suppressed) return;
                 auto gen = guard->suppressedGen;
                 Host::After(std::chrono::milliseconds(0), [guard, gen] {
@@ -1856,77 +1918,109 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
                 });
             });
             button.AddHandler(xaml::UIElement::PreviewKeyDownEvent(), winrt::box_value(xaml::Input::KeyEventHandler([guard](auto&&, auto&&) {
+                guard->dragArmed = false;
                 ++guard->suppressedGen;
                 guard->suppressed = false;
             })), true);
             button.Unloaded([guard](auto&&, auto&&) {
+                guard->dragArmed = false;
                 ++guard->suppressedGen;
                 guard->suppressed = false;
             });
-            button.Click([single, guard](auto&&, auto&&) {
-                if (guard->suppressed) {
-                    ++guard->suppressedGen;
-                    guard->suppressed = false;
-                    return;
-                }
-                single();
-            });
+            if (single) {
+                button.Click([single, guard](auto&&, auto&&) {
+                    if (guard->suppressed) {
+                        ++guard->suppressedGen;
+                        guard->suppressed = false;
+                        return;
+                    }
+                    single();
+                });
+            }
             return;
         }
-#endif
-        button.Click([single](auto&&, auto&&) { single(); });
+        if (single) button.Click([single](auto&&, auto&&) { single(); });
         return;
     }
     struct State {
         ButtonTaps taps;
         bool pointer = false, contact = false, live = true;
-#if BERN_WINUI
         bool suppressed = false;
         uint64_t suppressedGen = 0;
-#endif
+        bool dragArmed = false;
+        uint32_t dragPointerId = 0;
+        POINT dragOrigin{};
         uint32_t id = 0;
     };
     auto state = std::make_shared<State>();
     auto weak = winrt::make_weak(button);
     using Handler = xaml::Input::PointerEventHandler;
-    button.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(Handler([state, single
-#if BERN_WINUI
-        , win, winAlive
-#endif
-    ](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+    button.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(Handler([state, single, win, winAlive, windowDrag](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
         auto element = sender.as<xaml::UIElement>();
         auto point = args.GetCurrentPoint(element);
         if (state->contact || !point.Properties().IsLeftButtonPressed()) return;
+        state->dragArmed = false;
 #if BERN_WINUI
         if (win && !winAlive.expired() && PointerHitsCaptionButtons(win, element, args)) {
             ++state->suppressedGen;
             state->suppressed = true;
             return;
         }
+#endif
         ++state->suppressedGen;
         state->suppressed = false;
-#endif
+        if (args.Pointer().PointerDeviceType() == PointerKind::Mouse && CanStartButtonWindowDrag(win, winAlive, windowDrag) && GetCursorPos(&state->dragOrigin)) {
+            state->dragArmed = true;
+            state->dragPointerId = args.Pointer().PointerId();
+        }
         state->pointer = state->contact = true;
         state->id = args.Pointer().PointerId();
         bool flush = state->taps.Press(GetTickCount64(), point.Position().X, point.Position().Y, GetDoubleClickTime(),
             GestureMetric(element, SM_CXDOUBLECLK) / 2, GestureMetric(element, SM_CYDOUBLECLK) / 2);
         if (flush && single) single();
     })), true);
-    button.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(Handler([state](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+    button.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(Handler([state, win, winAlive, windowDrag, weak](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+        if (state->dragArmed && state->dragPointerId == args.Pointer().PointerId() && args.Pointer().PointerDeviceType() == PointerKind::Mouse) {
+            auto element = sender.as<xaml::UIElement>();
+            auto point = args.GetCurrentPoint(element);
+            bool pressed = point.Properties().IsLeftButtonPressed()
+                || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+            if (!pressed) {
+                state->dragArmed = false;
+            } else {
+                POINT now{};
+                int threshold = ButtonWindowDragThreshold(win);
+                if (GetCursorPos(&now) && (std::abs(now.x - state->dragOrigin.x) >= threshold || std::abs(now.y - state->dragOrigin.y) >= threshold)) {
+                    state->dragArmed = false;
+                    if (CanStartButtonWindowDrag(win, winAlive, windowDrag)) {
+                        state->taps.Cancel();
+                        state->pointer = state->contact = false;
+                        ++state->suppressedGen;
+                        state->suppressed = true;
+                        args.Handled(true);
+                        if (auto btn = weak.get()) {
+                            try { btn.ReleasePointerCaptures(); } catch (winrt::hresult_error const&) {}
+                        }
+                        ReleaseCapture();
+                        PostMessageW(win->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(now.x, now.y));
+                        return;
+                    }
+                }
+            }
+        }
         if (!state->pointer || state->id != args.Pointer().PointerId()) return;
         auto element = sender.as<xaml::UIElement>();
         auto point = args.GetCurrentPoint(element);
         state->taps.Move(point.Position().X, point.Position().Y, GestureMetric(element, SM_CXDRAG), GestureMetric(element, SM_CYDRAG));
     })), true);
     button.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(Handler([state](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
-#if BERN_WINUI
+        if (state->dragPointerId == args.Pointer().PointerId()) state->dragArmed = false;
         if (state->suppressed) {
             auto gen = state->suppressedGen;
             Host::After(std::chrono::milliseconds(0), [state, gen] {
                 if (state->suppressedGen == gen) state->suppressed = false;
             });
         }
-#endif
         if (state->id != args.Pointer().PointerId()) return;
         state->contact = false;
         auto generation = state->taps.generation;
@@ -1938,24 +2032,22 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
         });
     })), true);
     button.PointerCanceled([state](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
-#if BERN_WINUI
+        if (state->dragPointerId == args.Pointer().PointerId()) state->dragArmed = false;
         if (state->suppressed) {
             ++state->suppressedGen;
             state->suppressed = false;
         }
-#endif
         if (state->id != args.Pointer().PointerId()) return;
         state->taps.Cancel(); state->pointer = state->contact = false;
     });
     button.PointerCaptureLost([state](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
-#if BERN_WINUI
+        if (state->dragPointerId == args.Pointer().PointerId()) state->dragArmed = false;
         if (state->suppressed) {
             auto gen = state->suppressedGen;
             Host::After(std::chrono::milliseconds(0), [state, gen] {
                 if (state->suppressedGen == gen) state->suppressed = false;
             });
         }
-#endif
         if (state->id != args.Pointer().PointerId()) return;
         state->contact = false;
         auto generation = state->taps.generation;
@@ -1968,20 +2060,17 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
         });
     });
     button.AddHandler(xaml::UIElement::PreviewKeyDownEvent(), winrt::box_value(xaml::Input::KeyEventHandler([state](auto&&, auto&&) {
+        state->dragArmed = false;
         state->taps.Cancel(); state->pointer = state->contact = false;
-#if BERN_WINUI
         ++state->suppressedGen; state->suppressed = false;
-#endif
     })), true);
     button.Click([state, single, twice, weak](auto&&, auto&&) {
         if (!state->live) return;
-#if BERN_WINUI
         if (state->suppressed) {
             ++state->suppressedGen;
             state->suppressed = false;
             return;
         }
-#endif
         if (!state->pointer) {
             state->taps.Cancel();
             if (single) single();
@@ -1999,16 +2088,13 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
         }
     });
     button.Unloaded([state](auto&&, auto&&) {
+        state->dragArmed = false;
         state->taps.Cancel(); state->pointer = state->contact = false;
-#if BERN_WINUI
         ++state->suppressedGen; state->suppressed = false;
-#endif
     });
     Reactive::OnCleanup([state] {
-        state->live = false; state->taps.Cancel(); state->pointer = state->contact = false;
-#if BERN_WINUI
+        state->live = false; state->dragArmed = false; state->taps.Cancel(); state->pointer = state->contact = false;
         ++state->suppressedGen; state->suppressed = false;
-#endif
     });
 }
 
@@ -2019,6 +2105,7 @@ struct PointerEventsProps {
     Act wheelDown;
     Act hover;
     double hoverDelay = 0;
+    std::optional<Field> hoverState;
     /// The element is a native control (a slider): its parts are its own,
     /// and it may handle the pointer before its events do.
     bool own = false;
@@ -2053,8 +2140,10 @@ inline void PointerEvents(Parent const& p, Ctx const& ctx, PointerEventsProps pr
     auto twice = Run(ctx, props.doubleTap);
     auto up = Run(ctx, props.wheelUp), down = Run(ctx, props.wheelDown);
     auto hover = Run(ctx, props.hover);
+    auto hoverState = props.hoverState;
     double hoverDelay = props.hoverDelay;
     bool own = props.own;
+    std::weak_ptr<bool> winAlive = ctx.win ? std::weak_ptr<bool>(ctx.win->life) : std::weak_ptr<bool>();
     for (auto const& element : made) {
         // A XAML Panel with a null Background is transparent to hit-testing:
         // give it a transparent brush so empty areas of Stack/Column/Row/Grid
@@ -2071,12 +2160,11 @@ inline void PointerEvents(Parent const& p, Ctx const& ctx, PointerEventsProps pr
                 twice();
             })), own);
         if (!props.menu.empty()) ContextMenuOn(ctx, element, props.menu);
-        if (hover) {
+        if (hover || hoverState) {
             auto timer = std::make_shared<dispatching::DispatcherQueueTimer>(nullptr);
             auto token = std::make_shared<winrt::event_token>();
             auto inside = std::make_shared<bool>(false);
-            auto stopTimer = [timer, token, inside] {
-                *inside = false;
+            auto stopTimer = [timer, token] {
                 if (*timer) {
                     timer->Stop();
                     if (token->value) {
@@ -2086,17 +2174,36 @@ inline void PointerEvents(Parent const& p, Ctx const& ctx, PointerEventsProps pr
                     *timer = nullptr;
                 }
             };
-            Reactive::OnCleanup([live, stopTimer] {
-                *live = false;
+            auto leave = [ctx, hoverState, inside, stopTimer, winAlive](bool deferWrite) {
+                bool wasInside = *inside;
+                *inside = false;
                 stopTimer();
+                if (!wasInside || !hoverState) return;
+                auto field = *hoverState;
+                if (deferWrite) {
+                    Host::Post([ctx, field, winAlive] {
+                        if (winAlive.expired()) return;
+                        if (R::Truthy(ctx.Peek(field))) ctx.Write(field, Value::Bool(false));
+                    });
+                } else if (R::Truthy(ctx.Peek(field))) {
+                    ctx.Write(field, Value::Bool(false));
+                }
+            };
+            Reactive::OnCleanup([live, leave] {
+                *live = false;
+                leave(true);
             });
             using PointerHandler = xaml::Input::PointerEventHandler;
-            element.AddHandler(xaml::UIElement::PointerEnteredEvent(), winrt::box_value(PointerHandler([live, hover, hoverDelay, timer, token, inside, stopTimer](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const&) {
+            element.AddHandler(xaml::UIElement::PointerEnteredEvent(), winrt::box_value(PointerHandler([live, ctx, hover, hoverState, hoverDelay, timer, token, inside, stopTimer](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const&) {
                 if (!*live) return;
                 if (auto ctrl = sender.try_as<controls::Control>(); ctrl && !ctrl.IsEnabled()) return;
                 if (*inside) return;
                 stopTimer();
                 *inside = true;
+                if (hoverState && !R::Truthy(ctx.Peek(*hoverState))) {
+                    ctx.Write(*hoverState, Value::Bool(true));
+                }
+                if (!hover) return;
                 if (hoverDelay <= 0) {
                     hover();
                     return;
@@ -2125,10 +2232,15 @@ inline void PointerEvents(Parent const& p, Ctx const& ctx, PointerEventsProps pr
                 });
                 t.Start();
             })), true);
-            element.AddHandler(xaml::UIElement::PointerExitedEvent(), winrt::box_value(PointerHandler([stopTimer](auto&&, auto&&) { stopTimer(); })), true);
-            element.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler([stopTimer](auto&&, auto&&) { stopTimer(); })), true);
+            element.AddHandler(xaml::UIElement::PointerExitedEvent(), winrt::box_value(PointerHandler([leave](auto&&, auto&&) { leave(false); })), true);
+            element.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler([leave](auto&&, auto&&) { leave(false); })), true);
             if (auto fe = element.try_as<xaml::FrameworkElement>()) {
-                fe.Unloaded([stopTimer](auto&&, auto&&) { stopTimer(); });
+                fe.Unloaded([leave](auto&&, auto&&) { leave(true); });
+            }
+            if (auto ctrl = element.try_as<controls::Control>()) {
+                ctrl.IsEnabledChanged([leave](IInspectable const& sender, xaml::DependencyPropertyChangedEventArgs const&) {
+                    if (auto c = sender.try_as<controls::Control>(); c && !c.IsEnabled()) leave(false);
+                });
             }
         }
         if (!up && !down) continue;
@@ -2203,6 +2315,7 @@ struct ButtonProps {
     /// `ContextMenu`: what a secondary click or pressing and holding opens.
     std::vector<std::optional<MenuItemDef>> menu;
     Act doubleTap;
+    Get windowDrag;
 };
 
 /// What a button does: its action, after asking for a file with `pick` or
@@ -2489,7 +2602,8 @@ inline void Button(Parent const& p, Ctx const& ctx, ButtonProps props) {
     auto isEnabled = Enabled(ctx, props.enabled);
     if (isEnabled) Reactive::Run([button, isEnabled] { button.IsEnabled(isEnabled()); });
     auto run = RunOf(ctx, props.pick, props.files, props.action, props.paste, props.save, props.suggestedName);
-    ButtonClicks(ctx.win, button, run.activate, Run(ctx, props.doubleTap));
+    auto drag = props.windowDrag ? std::function<bool()>([ctx, get = props.windowDrag] { return R::Truthy(get(ctx)); }) : std::function<bool()>{};
+    ButtonClicks(ctx.win, button, run.activate, Run(ctx, props.doubleTap), drag);
     Controls::Register(ctx, props.id, "button", text, isEnabled, Actions{.activate = run.activate, .focus = FocusOf(button), .setFile = run.give, .files = props.files});
     if (!props.menu.empty()) ContextMenuOn(ctx, button, props.menu);
     xaml::UIElement shown = button;
@@ -2565,7 +2679,8 @@ inline void ContentButton(Parent const& p, Ctx const& ctx, ButtonProps props, Bu
     auto isEnabled = Enabled(ctx, props.enabled);
     if (isEnabled) Reactive::Run([button, isEnabled] { button.IsEnabled(isEnabled()); });
     auto run = RunOf(ctx, props.pick, props.files, props.action, props.paste, props.save, props.suggestedName);
-    ButtonClicks(ctx.win, button, run.activate, Run(ctx, props.doubleTap));
+    auto drag = props.windowDrag ? std::function<bool()>([ctx, get = props.windowDrag] { return R::Truthy(get(ctx)); }) : std::function<bool()>{};
+    ButtonClicks(ctx.win, button, run.activate, Run(ctx, props.doubleTap), drag);
     Controls::Register(ctx, props.id, "button", text, isEnabled, Actions{.activate = run.activate, .focus = FocusOf(button), .setFile = run.give, .files = props.files});
     if (!props.menu.empty()) ContextMenuOn(ctx, button, props.menu);
     xaml::UIElement shown = button;

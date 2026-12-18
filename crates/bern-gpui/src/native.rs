@@ -537,8 +537,8 @@ mod mac {
     use objc2::{AnyThread, MainThreadMarker};
     use objc2_app_kit::{
         NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion, NSApplication,
-        NSBitmapImageFileType, NSBitmapImageRep, NSCursor, NSImage, NSScreen, NSView, NSWindow,
-        NSWindowButton, NSWindowStyleMask, NSWorkspace,
+        NSBitmapImageFileType, NSBitmapImageRep, NSCursor, NSEvent, NSEventType, NSImage, NSScreen,
+        NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWorkspace,
     };
     use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
@@ -941,12 +941,58 @@ mod mac {
         let Some(ns_window) = ns_window(window) else {
             return;
         };
+        if ns_window
+            .styleMask()
+            .contains(NSWindowStyleMask::FullScreen)
+        {
+            return;
+        }
         let Some(main) = MainThreadMarker::new() else {
             return;
         };
         let app = NSApplication::sharedApplication(main);
-        if let Some(event) = app.currentEvent() {
-            ns_window.performWindowDragWithEvent(&event);
+        let current = app.currentEvent();
+        let window_number = ns_window.windowNumber();
+        if let Some(event) = current.as_ref()
+            && event.r#type() == NSEventType::LeftMouseDown
+            && event.windowNumber() == window_number
+        {
+            ns_window.performWindowDragWithEvent(event);
+            return;
+        }
+        if NSEvent::pressedMouseButtons() & 1 == 0 {
+            return;
+        }
+        let matching_mouse = current.as_ref().filter(|e| {
+            matches!(
+                e.r#type(),
+                NSEventType::LeftMouseDown | NSEventType::LeftMouseDragged
+            ) && e.windowNumber() == window_number
+        });
+        let location = matching_mouse
+            .map(|e| e.locationInWindow())
+            .unwrap_or_else(|| ns_window.mouseLocationOutsideOfEventStream());
+        let flags = current
+            .as_ref()
+            .map(|e| e.modifierFlags())
+            .unwrap_or_else(NSEvent::modifierFlags_class);
+        let timestamp = current.as_ref().map(|e| e.timestamp()).unwrap_or(0.0);
+        let event_number = matching_mouse.map(|e| e.eventNumber()).unwrap_or(0);
+        let pressure = matching_mouse.map(|e| e.pressure()).unwrap_or(1.0);
+        if let Some(drag_event) =
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                NSEventType::LeftMouseDown,
+                location,
+                flags,
+                timestamp,
+                window_number,
+                None,
+                event_number,
+                1,
+                pressure,
+            )
+        {
+            ns_window.performWindowDragWithEvent(&drag_event);
         }
     }
 

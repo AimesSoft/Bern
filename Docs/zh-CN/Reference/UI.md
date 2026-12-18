@@ -402,11 +402,24 @@ Video(id: screen, player: players.main, controls: none, label: tr! { "zh-Hans" =
 
 在 `Button` 上，指针按下后先等是否还有第二下，再执行按钮的动作或 `DoubleTap` 的动作之一。在其他元素上，单击仍交给里面的控件。
 
+在桌面端，`Button` 还支持可选布尔属性 `window_drag: <bool>`（默认 `false`）。当 `window_drag` 为 `true` 且当前窗口**非全屏**时，按下鼠标左键并拖动超过拖拽阈值（4 pt/px）会启动系统原生窗口移动，并取消本次单击与 `DoubleTap`；若未超过阈值即松手，则完整保留原有的单击与 `DoubleTap` 消歧逻辑（不触发标题栏双击缩放）；处于全屏或 `window_drag` 为 `false` 时，单击与双击照常执行。Web、移动端及不支持系统拖窗的目标会安全忽略该属性。
+
 ### 悬停（Hover）
 
-`Hover` 在指针悬停于宿主元素（包括容器、`Image`、`Button`、`NavLink` 等指针事件宿主）上时执行动作。省略 `delay:` 时指针进入即触发；指定 `delay: 秒数`（有限且 `>= 0` 的数值）时，指针需在元素内停留满该时长才触发，提前离开则取消。不支持指针悬停的目标（如手表、电视）只给出非阻断提示，不会阻断构建：
+`Hover` 用于在宿主元素（包括 `Row`、`Column`、`Stack`、`Image`、`Button`、`NavLink` 等所有指针事件宿主）上跟踪指针悬停，且不拦截内部子控件的点击。它支持绑定布尔会话字段 `hovered:`、绑定动作 `=> ...`，或二者同时使用：
+
+- `Hover(hovered: draft.zone_hovered)`：指针进入宿主元素时实时写入 `true`，离开（或元素卸载/禁用）时写回 `false`，无需指定 `delay` 或 `=>` 动作；
+- `Hover => action` 或 `Hover(delay: 秒数) => action`：省略 `delay:` 时进入即触发，指定 `delay:`（有限且 `>= 0` 的秒数）时需停留满该时长才触发，提前离开则取消；
+- `Hover(hovered: draft.zone_hovered, delay: 0.35) => action`：同时实时同步布尔悬停态并执行延迟动作。
+
+不支持指针悬停的目标（如手表、电视）只给出非阻断提示，不会阻断构建：
 
 ```rust
+Stack {
+    Hover(hovered: draft.bar_hovered)
+    Row { ... }
+}
+
 Image(source: item.cover, aspect: 1.0, fit: cover, corner: 10) {
     Skeleton(shape: rect, corner: 10, tone: media)
     Hover(delay: 0.35) => app.prefetch_details(item.id)

@@ -475,3 +475,166 @@ fn pointer_events_type_check_for_watchos() {
         ],
     );
 }
+
+#[test]
+fn hover_state_and_button_window_drag_type_check_for_macos_and_ios() {
+    let root = workspace();
+    let build_root = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let dir = build_root.join("bern-test/hover-state-window-drag-project");
+    let _ = std::fs::remove_dir_all(&dir);
+    let ui = r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Draft {
+    pub zone_hovered: bool,
+    pub combo_hovered: bool,
+}
+
+#[component]
+pub fn app(app: points::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "HoverAndDrag" }, initial: open) {
+                Column {
+                    Row {
+                        Hover(hovered: draft.zone_hovered)
+                        Text(content: tr! { "en" => "Zone" })
+                    }
+                    Stack {
+                        Hover(hovered: draft.combo_hovered, delay: 0.4) => app.wave()
+                        Button(id: surface, label: tr! { "en" => "Surface" }, window_drag: !window.fullscreen) {
+                            DoubleTap => app.wave()
+                            Hover(hovered: draft.zone_hovered)
+                            Text(content: tr! { "en" => "Interactive" })
+                        } => app.wave()
+                    }
+                    Button(id: drag_only, label: tr! { "en" => "Drag" }, window_drag: true) => app.wave()
+                    Button(id: plain, label: tr! { "en" => "Plain" }) => app.wave()
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("points-protocol", PROTOCOL),
+        ("points-ui", ui),
+        ("points-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "points"
+bundle_id = "dev.bern.points"
+version = "0.1.0"
+name = { "en" = "Points" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "points-protocol"
+source = "points-protocol/src/lib.rs"
+
+[engine]
+package = "points-core"
+type = "points_core::Engine"
+
+[ui]
+package = "points-ui"
+sources = ["points-ui/src/lib.rs"]
+root = "app"
+
+[targets.macos]
+platform = "macos"
+
+[targets.ios]
+platform = "ios"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+
+    let mac_ctx = build_context(
+        &config,
+        &compiled,
+        "macos",
+        &build_root.join("bern-test/hover-state-window-drag-macos"),
+    );
+    let mac_app: Application = compiled.app.on_platform(&mac_ctx.target.platform);
+    let problems = SwiftUiMacos.check(&mac_app, &mac_ctx.target);
+    assert!(problems.is_empty(), "{problems:?}");
+    write(
+        &mac_ctx.output_dir,
+        &SwiftUiMacos.generate(&mac_app, &mac_ctx).unwrap(),
+    );
+    let source = generated(&mac_ctx.output_dir);
+    // Hover(hovered:) alone and combined with delay: => action.
+    assert!(
+        source.contains("hover: nil, hoverDelay: 0.0, hoverState: SwiftUI.Binding(get: { session_Draft.zoneHovered }, set: { session_Draft.zoneHovered = $0 })"),
+        "{source}"
+    );
+    assert!(
+        source.contains("hoverDelay: 0.4, hoverState: SwiftUI.Binding(get: { session_Draft.comboHovered }, set: { session_Draft.comboHovered = $0 })"),
+        "{source}"
+    );
+    // Button(window_drag:) with and without DoubleTap; plain Button unchanged.
+    assert_eq!(
+        source.matches(".bernButtonWindowDrag(enabled:").count(),
+        2,
+        "{source}"
+    );
+    assert!(source.contains(", double: {"), "{source}");
+    assert!(!source.contains(".bernDoubleTap("), "{source}");
+    typecheck(
+        &root,
+        &mac_ctx.output_dir,
+        "macosx",
+        format!("{}-apple-macosx{MINIMUM_MACOS}", architecture()),
+        &[
+            "BernRuntime.swift",
+            "BernMedia.swift",
+            "BernStyle.swift",
+            "BernAppKit.swift",
+            "BernGenerated.swift",
+        ],
+    );
+
+    let ios_ctx = build_context(
+        &config,
+        &compiled,
+        "ios",
+        &build_root.join("bern-test/hover-state-window-drag-ios"),
+    );
+    let ios_app: Application = compiled.app.on_platform(&ios_ctx.target.platform);
+    let problems = SwiftUiIos.check(&ios_app, &ios_ctx.target);
+    assert!(problems.iter().all(|p| !p.is_error()), "{problems:?}");
+    write(
+        &ios_ctx.output_dir,
+        &SwiftUiIos.generate(&ios_app, &ios_ctx).unwrap(),
+    );
+    support::check_ios(&root, &ios_ctx.output_dir);
+}

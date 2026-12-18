@@ -5974,10 +5974,68 @@ fn pointer_events_attach_to_visual_elements() {
             r#"Slider(id: s, label: app.title, value: draft.size, hover: draft.size, min: 0, max: 1)"#,
             "an `Option<f64>` field",
         ),
+        (r#"Stack { Spacer Hover }"#, "B301"),
+        (
+            r#"Stack { Spacer Hover(delay: 0.4, hovered: draft.on) }"#,
+            "`delay` on `Hover` requires an action",
+        ),
+        (
+            r#"Stack { Spacer Hover(hovered: draft.size) }"#,
+            "a `bool` field",
+        ),
+        (
+            r#"Button(id: b, label: app.title, window_drag: draft.size) => app.add(1)"#,
+            "bool",
+        ),
     ] {
         let message = errors(body);
         assert!(message.contains(expected), "{body}: {message}");
     }
+
+    // `Hover(hovered:)` alone, combined with `delay: => action`, and `Button(window_drag:)`.
+    let compiled = compile_ui(&wrap(
+        r#"Column {
+        Row {
+            Hover(hovered: draft.on)
+            Text(content: app.title)
+        }
+        Column {
+            Hover(hovered: draft.on, delay: 0.4) => app.add(1)
+            Text(content: app.title)
+        }
+        Stack {
+            Hover(hovered: draft.on)
+            Button(id: surface, label: app.title, window_drag: !draft.on) {
+                DoubleTap => app.add(2)
+                Hover(hovered: draft.on)
+                Text(content: app.title)
+            } => app.add(3)
+        }
+    }"#,
+    ))
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+    let page = compiled.app.component("page").unwrap();
+    let mut hover_fields = 0usize;
+    let mut hover_actions = 0usize;
+    let mut window_drag_buttons = 0usize;
+    page.body.walk(&mut |node| {
+        if let ir::Node::Element(element) = node {
+            if element.kind == "Hover" {
+                if element.field("hovered").is_some() {
+                    hover_fields += 1;
+                }
+                if element.action.is_some() {
+                    hover_actions += 1;
+                }
+            }
+            if element.kind == "Button" && element.expr("window_drag").is_some() {
+                window_drag_buttons += 1;
+            }
+        }
+    });
+    assert_eq!(hover_fields, 4);
+    assert_eq!(hover_actions, 1);
+    assert_eq!(window_drag_buttons, 1);
 }
 
 #[test]

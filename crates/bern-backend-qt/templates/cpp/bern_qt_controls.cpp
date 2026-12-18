@@ -781,24 +781,110 @@ Button { }
         if (props.action) props.action(c);
     };
 
-    ConnectQml(btn, SIGNAL(clicked()), btn, invoke);
+    struct DragState {
+        bool armed = false;
+        bool suppressed = false;
+        uint64_t suppressedGen = 0;
+        QPointF origin;
+    };
+    auto dragState = props.windowDrag ? std::make_shared<DragState>() : nullptr;
 
-    if (!props.menu.empty() || props.doubleTap) {
-        btn->setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+    if (dragState) {
+        ConnectQml(btn, SIGNAL(clicked()), btn, [invoke, dragState] {
+            if (dragState->suppressed) {
+                ++dragState->suppressedGen;
+                dragState->suppressed = false;
+                return;
+            }
+            invoke();
+        });
+    } else {
+        ConnectQml(btn, SIGNAL(clicked()), btn, invoke);
+    }
+
+    if (!props.menu.empty() || props.doubleTap || props.windowDrag) {
+        Qt::MouseButtons btns = Qt::LeftButton;
+        if (!props.menu.empty()) btns |= Qt::RightButton;
+        btn->setAcceptedMouseButtons(btns);
         auto* filter = new BernInteractionFilter(btn);
-        filter->handler = [c, menuItems = props.menu, dt = props.doubleTap](QObject*, QEvent* ev) -> bool {
+        std::weak_ptr<bool> winAlive = c.win ? std::weak_ptr<bool>(c.win->life) : std::weak_ptr<bool>();
+        auto canStartWindowDrag = [c, winAlive, wd = props.windowDrag]() -> bool {
+            if (!wd || winAlive.expired() || !c.win || c.win->closed || !c.win->window) return false;
+            if (c.win->window->windowStates() & Qt::WindowFullScreen) return false;
+            return R::Truthy(wd(c));
+        };
+        filter->handler = [c, winAlive, weak, menuItems = props.menu, dt = props.doubleTap, dragState, canStartWindowDrag](QObject*, QEvent* ev) -> bool {
             if (ev->type() == QEvent::MouseButtonDblClick && dt) {
+                if (dragState && dragState->suppressed) return true;
                 dt(c);
                 return true;
             }
-            if (ev->type() == QEvent::MouseButtonPress && !menuItems.empty()) {
+            if (ev->type() == QEvent::MouseButtonPress) {
                 auto* me = static_cast<QMouseEvent*>(ev);
-                if (me->button() == Qt::RightButton) {
+                if (!menuItems.empty() && me->button() == Qt::RightButton) {
                     QMenu nativeMenu;
                     PopulateMenu(&nativeMenu, c, menuItems);
                     nativeMenu.exec(QCursor::pos());
                     return true;
                 }
+                if (dragState && me->button() == Qt::LeftButton) {
+                    ++dragState->suppressedGen;
+                    dragState->suppressed = false;
+                    dragState->armed = false;
+                    if (me->source() == Qt::MouseEventNotSynthesized && canStartWindowDrag()) {
+                        dragState->armed = true;
+                        dragState->origin = me->globalPosition();
+                    }
+                }
+            }
+            if (ev->type() == QEvent::MouseMove && dragState && dragState->armed) {
+                auto* me = static_cast<QMouseEvent*>(ev);
+                if (!(me->buttons() & Qt::LeftButton)) {
+                    dragState->armed = false;
+                    return false;
+                }
+                QPointF delta = me->globalPosition() - dragState->origin;
+                if (std::hypot(delta.x(), delta.y()) >= 4.0) {
+                    dragState->armed = false;
+                    if (canStartWindowDrag()) {
+                        dragState->suppressed = true;
+                        uint64_t gen = ++dragState->suppressedGen;
+                        if (weak) {
+                            QTimer::singleShot(0, weak.data(), [dragState, gen] {
+                                if (dragState->suppressedGen == gen) dragState->suppressed = false;
+                            });
+                            weak->ungrabMouse();
+                        } else {
+                            QTimer::singleShot(0, [dragState, gen] {
+                                if (dragState->suppressedGen == gen) dragState->suppressed = false;
+                            });
+                        }
+                        if (!winAlive.expired() && c.win && !c.win->closed && c.win->window) {
+                            c.win->window->startSystemMove();
+                        }
+                        me->accept();
+                        return true;
+                    }
+                }
+            }
+            if (ev->type() == QEvent::MouseButtonRelease && dragState) {
+                dragState->armed = false;
+                if (dragState->suppressed) {
+                    uint64_t gen = dragState->suppressedGen;
+                    if (weak) {
+                        QTimer::singleShot(0, weak.data(), [dragState, gen] {
+                            if (dragState->suppressedGen == gen) dragState->suppressed = false;
+                        });
+                    }
+                }
+            }
+            if (dragState && (ev->type() == QEvent::UngrabMouse || ev->type() == QEvent::TouchCancel || ev->type() == QEvent::FocusOut)) {
+                dragState->armed = false;
+            }
+            if (dragState && ev->type() == QEvent::KeyPress) {
+                dragState->armed = false;
+                ++dragState->suppressedGen;
+                dragState->suppressed = false;
             }
             return false;
         };
@@ -3554,7 +3640,7 @@ void PointerEvents(Parent const& p, Ctx const& c, PointerEventsProps props, Buil
     if (props.doubleTap) btns |= Qt::LeftButton;
     if (!props.menu.empty()) btns |= Qt::RightButton;
     if (btns != Qt::NoButton) wrap->setAcceptedMouseButtons(btns);
-    if (props.hover) wrap->setAcceptHoverEvents(true);
+    if (props.hover || props.hoverState) wrap->setAcceptHoverEvents(true);
 
     QPointer<QTimer> hoverTimer = nullptr;
     if (props.hover && props.hoverDelay > 0.0) {
@@ -3564,8 +3650,26 @@ void PointerEvents(Parent const& p, Ctx const& c, PointerEventsProps props, Buil
         QObject::connect(hoverTimer, &QTimer::timeout, wrap, [c, h = props.hover] { h(c); });
     }
 
+    auto inside = std::make_shared<bool>(false);
+    std::weak_ptr<bool> winAlive = c.win ? std::weak_ptr<bool>(c.win->life) : std::weak_ptr<bool>();
+    auto setHovered = [c, winAlive, field = props.hoverState, inside](bool next) {
+        if (*inside == next) return;
+        *inside = next;
+        if (winAlive.expired() || !c.win || c.win->closed) return;
+        if (field && R::Truthy(c.Peek(*field)) != next) {
+            c.Write(*field, Value::Bool(next));
+        }
+    };
+    if (props.hoverState) {
+        Reactive::OnCleanup([hoverTimer, setHovered] {
+            if (hoverTimer) hoverTimer->stop();
+            setHovered(false);
+        });
+        QObject::connect(wrap, &QObject::destroyed, [setHovered] { setHovered(false); });
+    }
+
     auto* filter = new BernInteractionFilter(wrap);
-    filter->handler = [c, props, hoverTimer](QObject*, QEvent* ev) -> bool {
+    filter->handler = [c, props, hoverTimer, setHovered](QObject* obj, QEvent* ev) -> bool {
         if (ev->type() == QEvent::MouseButtonDblClick && props.doubleTap) {
             auto* me = static_cast<QMouseEvent*>(ev);
             props.doubleTap(c);
@@ -3604,11 +3708,23 @@ void PointerEvents(Parent const& p, Ctx const& c, PointerEventsProps props, Buil
                 return false;
             }
         }
-        if (ev->type() == QEvent::HoverEnter && props.hover) {
-            if (hoverTimer) hoverTimer->start();
-            else props.hover(c);
-        } else if (ev->type() == QEvent::HoverLeave && hoverTimer) {
-            hoverTimer->stop();
+        if (ev->type() == QEvent::HoverEnter && (props.hover || props.hoverState)) {
+            if (auto* item = qobject_cast<QQuickItem*>(obj); item && !item->isEnabled()) {
+                return false;
+            }
+            setHovered(true);
+            if (props.hover) {
+                if (hoverTimer) hoverTimer->start();
+                else props.hover(c);
+            }
+        } else if (ev->type() == QEvent::HoverLeave && (props.hover || props.hoverState)) {
+            if (hoverTimer) hoverTimer->stop();
+            setHovered(false);
+        } else if (ev->type() == QEvent::EnabledChange && (props.hover || props.hoverState)) {
+            if (auto* item = qobject_cast<QQuickItem*>(obj); item && !item->isEnabled()) {
+                if (hoverTimer) hoverTimer->stop();
+                setHovered(false);
+            }
         }
         return false;
     };

@@ -39,8 +39,134 @@ pub(crate) fn deny_button(button: &gtk::Button) {
     }
 }
 
-pub(crate) fn button_clicks(button: &gtk::Button, single: Run, double: Run) {
+pub(crate) fn button_clicks(
+    win: &Rc<crate::windows::Win>,
+    button: &gtk::Button,
+    single: Run,
+    double: Run,
+    window_drag: Option<Rc<dyn Fn() -> bool>>,
+) {
+    let start_window_drag = |win_ref: &std::rc::Weak<crate::windows::Win>,
+                             event: &gtk::gdk::Event,
+                             x: f64,
+                             y: f64|
+     -> bool {
+        let Some(win) = win_ref.upgrade() else {
+            return false;
+        };
+        if win.window.is_fullscreen() {
+            return false;
+        }
+        let Some(surface) = win.window.surface() else {
+            return false;
+        };
+        let Ok(toplevel) = surface.downcast::<gtk::gdk::Toplevel>() else {
+            return false;
+        };
+        let Some(device) = event.device() else {
+            return false;
+        };
+        toplevel.begin_move(&device, gtk::gdk::BUTTON_PRIMARY as i32, x, y, event.time());
+        true
+    };
     let Some(double) = double else {
+        if let Some(window_drag) = window_drag {
+            let win_ref = Rc::downgrade(win);
+            let drag_origin = Rc::new(Cell::new(None::<(f64, f64)>));
+            let dragged = Rc::new(Cell::new(false));
+            let dragged_gen = Rc::new(Cell::new(0u64));
+            let events = gtk::EventControllerLegacy::new();
+            events.set_propagation_phase(gtk::PropagationPhase::Capture);
+            {
+                let drag_origin = Rc::clone(&drag_origin);
+                let dragged = Rc::clone(&dragged);
+                let dragged_gen = Rc::clone(&dragged_gen);
+                let weak = button.downgrade();
+                events.connect_event(move |_, event| {
+                    use gtk::gdk::EventType;
+                    let Some(button) = weak.upgrade() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    let (x, y) = event.position().unwrap_or_default();
+                    match event.event_type() {
+                        EventType::ButtonPress
+                            if !event.is_pointer_emulated()
+                                && event
+                                    .downcast_ref::<gtk::gdk::ButtonEvent>()
+                                    .is_some_and(|e| e.button() == gtk::gdk::BUTTON_PRIMARY) =>
+                        {
+                            dragged_gen.set(dragged_gen.get().wrapping_add(1));
+                            dragged.set(false);
+                            if win_ref.upgrade().is_some_and(|w| !w.window.is_fullscreen())
+                                && window_drag()
+                            {
+                                drag_origin.set(Some((x, y)));
+                            } else {
+                                drag_origin.set(None);
+                            }
+                        }
+                        EventType::MotionNotify => {
+                            if !event
+                                .modifier_state()
+                                .contains(gtk::gdk::ModifierType::BUTTON1_MASK)
+                            {
+                                drag_origin.set(None);
+                                return glib::Propagation::Proceed;
+                            }
+                            if let Some((ox, oy)) = drag_origin.get()
+                                && (x - ox).hypot(y - oy) >= 4.0
+                            {
+                                drag_origin.set(None);
+                                if window_drag() && start_window_drag(&win_ref, event, x, y) {
+                                    dragged.set(true);
+                                    let generation = dragged_gen.get().wrapping_add(1);
+                                    dragged_gen.set(generation);
+                                    let dragged_reset = Rc::clone(&dragged);
+                                    let dragged_gen_reset = Rc::clone(&dragged_gen);
+                                    glib::idle_add_local_once(move || {
+                                        if dragged_gen_reset.get() == generation {
+                                            dragged_reset.set(false);
+                                        }
+                                    });
+                                    deny_button(&button);
+                                    return glib::Propagation::Stop;
+                                }
+                            }
+                        }
+                        EventType::ButtonRelease => {
+                            drag_origin.set(None);
+                        }
+                        EventType::GrabBroken | EventType::KeyPress => {
+                            drag_origin.set(None);
+                            dragged_gen.set(dragged_gen.get().wrapping_add(1));
+                            dragged.set(false);
+                        }
+                        _ => {}
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+            button.add_controller(events);
+            {
+                let drag_origin = Rc::clone(&drag_origin);
+                let dragged = Rc::clone(&dragged);
+                let dragged_gen = Rc::clone(&dragged_gen);
+                button.connect_unmap(move |_| {
+                    drag_origin.set(None);
+                    dragged_gen.set(dragged_gen.get().wrapping_add(1));
+                    dragged.set(false);
+                });
+            }
+            if let Some(single) = single {
+                button.connect_clicked(move |_| {
+                    if dragged.replace(false) {
+                        return;
+                    }
+                    single();
+                });
+            }
+            return;
+        }
         if let Some(single) = single {
             button.connect_clicked(move |_| single());
         }
@@ -52,17 +178,21 @@ pub(crate) fn button_clicks(button: &gtk::Button, single: Run, double: Run) {
     let sequence = Rc::new(RefCell::new(None::<gtk::gdk::EventSequence>));
     let timer = Rc::new(RefCell::new(None));
     let live = Rc::new(Cell::new(true));
+    let drag_origin = Rc::new(Cell::new(None::<(f64, f64)>));
+    let win_ref = Rc::downgrade(win);
     let cancel: Rc<dyn Fn()> = {
-        let (taps, timer, pointer, contact) = (
+        let (taps, timer, pointer, contact, drag_origin) = (
             taps.clone(),
             timer.clone(),
             pointer.clone(),
             contact.clone(),
+            drag_origin.clone(),
         );
         Rc::new(move || {
             taps.borrow_mut().cancel();
             pointer.set(false);
             contact.set(false);
+            drag_origin.set(None);
             stop_timer(&timer);
         })
     };
@@ -72,7 +202,7 @@ pub(crate) fn button_clicks(button: &gtk::Button, single: Run, double: Run) {
     let events = gtk::EventControllerLegacy::new();
     events.set_propagation_phase(gtk::PropagationPhase::Capture);
     {
-        let (taps, pointer, contact, sequence, timer, single, cancel) = (
+        let (taps, pointer, contact, sequence, timer, single, cancel, drag_origin) = (
             taps.clone(),
             pointer.clone(),
             contact.clone(),
@@ -80,6 +210,7 @@ pub(crate) fn button_clicks(button: &gtk::Button, single: Run, double: Run) {
             timer.clone(),
             single.clone(),
             cancel.clone(),
+            drag_origin.clone(),
         );
         let weak = button.downgrade();
         events.connect_event(move |_, event| {
@@ -107,6 +238,16 @@ pub(crate) fn button_clicks(button: &gtk::Button, single: Run, double: Run) {
                     contact.set(true);
                     *sequence.borrow_mut() = id;
                     stop_timer(&timer);
+                    if !touch
+                        && !event.is_pointer_emulated()
+                        && let Some(drag) = &window_drag
+                        && win_ref.upgrade().is_some_and(|w| !w.window.is_fullscreen())
+                        && drag()
+                    {
+                        drag_origin.set(Some((x, y)));
+                    } else {
+                        drag_origin.set(None);
+                    }
                     let settings = button.settings();
                     let flush = taps.borrow_mut().press(
                         glib::monotonic_time() as u64 / 1000,
@@ -122,6 +263,25 @@ pub(crate) fn button_clicks(button: &gtk::Button, single: Run, double: Run) {
                 EventType::MotionNotify | EventType::TouchUpdate
                     if pointer.get() && *sequence.borrow() == id =>
                 {
+                    if !touch
+                        && !event
+                            .modifier_state()
+                            .contains(gtk::gdk::ModifierType::BUTTON1_MASK)
+                    {
+                        drag_origin.set(None);
+                    } else if !touch
+                        && let Some((ox, oy)) = drag_origin.get()
+                        && (x - ox).hypot(y - oy) >= 4.0
+                    {
+                        drag_origin.set(None);
+                        if window_drag.as_ref().is_some_and(|drag| drag())
+                            && start_window_drag(&win_ref, event, x, y)
+                        {
+                            cancel();
+                            deny_button(&button);
+                            return glib::Propagation::Stop;
+                        }
+                    }
                     let moved = taps.borrow_mut().moved(
                         x,
                         y,
@@ -136,6 +296,7 @@ pub(crate) fn button_clicks(button: &gtk::Button, single: Run, double: Run) {
                     if primary && *sequence.borrow() == id =>
                 {
                     contact.set(false);
+                    drag_origin.set(None);
                     let (pointer, taps) = (pointer.clone(), taps.clone());
                     let generation = taps.borrow().generation;
                     // Clear after the native release handler has emitted clicked.

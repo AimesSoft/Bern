@@ -402,11 +402,24 @@ Video(id: screen, player: players.main, controls: none, label: tr! { "zh-Hans" =
 
 On a `Button`, a pointer press waits to see whether a second one follows, and runs either the button's action or the `DoubleTap` action. On other elements single clicks still go to the controls inside.
 
+On desktop targets, a `Button` can also accept `window_drag: <bool>` (default `false`). When `window_drag` evaluates to `true` and the window is not fullscreen, pressing the primary mouse button and dragging past the drag threshold (4 pt/px) initiates a native window move and cancels both single-click and `DoubleTap` for that press. Short clicks that release before the threshold keep the button's normal single-click and `DoubleTap` disambiguation without triggering titlebar zoom; when the window is fullscreen (or `window_drag` is `false`), clicking and double-clicking run unchanged. Mobile, Web, and non-desktop targets accept the property as a no-op.
+
 ### Hover
 
-`Hover` runs an action when the pointer rests over its owning element (any pointer event owner, including containers, `Image`, `Button` and `NavLink`). Without `delay:`, it fires as soon as the pointer enters; with `delay: seconds` (a finite number `>= 0`), it fires after the pointer stays inside for that duration and cancels if the pointer leaves earlier. Targets without pointer hovering (such as watches or TVs) emit a non-blocking warning and never block the build:
+`Hover` tracks pointer hover on its owning element (any pointer event owner, including `Row`, `Column`, `Stack`, `Image`, `Button`, and `NavLink`) without intercepting clicks on child controls. It takes `hovered: <bool draft field>`, an action `=> ...`, or both:
+
+- `Hover(hovered: draft.zone_hovered)` writes `true` when the pointer enters the element and `false` when it leaves (or unmounts/disables), with no action required.
+- `Hover => action` or `Hover(delay: seconds) => action` runs the action immediately or after the pointer rests for `delay` seconds (`>= 0`), cancelling if the pointer leaves earlier.
+- `Hover(hovered: draft.zone_hovered, delay: 0.35) => action` combines live boolean tracking with the delayed action.
+
+Targets without pointer hovering (such as watches or TVs) emit a non-blocking warning and never block the build:
 
 ```rust
+Stack {
+    Hover(hovered: draft.bar_hovered)
+    Row { ... }
+}
+
 Image(source: item.cover, aspect: 1.0, fit: cover, corner: 10) {
     Skeleton(shape: rect, corner: 10, tone: media)
     Hover(delay: 0.35) => app.prefetch_details(item.id)

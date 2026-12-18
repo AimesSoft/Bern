@@ -1479,6 +1479,7 @@ struct PointerEventsProps {
     Act wheelDown;
     Act hover;
     double hoverDelay = 0;
+    std::optional<Field> hoverState;
     bool own = false;
 };
 
@@ -1506,6 +1507,7 @@ struct ButtonProps {
     char const* color = nullptr;
     std::vector<std::optional<MenuItemDef>> menu;
     Act doubleTap;
+    Get windowDrag;
 };
 
 struct IconButtonProps {

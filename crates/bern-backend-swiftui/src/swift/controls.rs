@@ -212,7 +212,7 @@ impl Generator<'_> {
                 self.target(element, ctx),
                 enabled.unwrap_or_else(|| "true".into())
             ));
-            self.double_tap(out, element, &action);
+            self.button_interaction(out, element, &action);
             return;
         }
         let icon = element.icon("icon");
@@ -421,14 +421,27 @@ impl Generator<'_> {
             self.target(element, ctx),
             enabled.unwrap_or_else(|| "true".into())
         ));
-        self.double_tap(out, element, &action);
+        self.button_interaction(out, element, &action);
     }
 
-    fn double_tap(&self, out: &mut Out, element: &Element, single: &str) {
-        if let Some(double) = element.children.iter().find_map(|node| match node {
+    fn button_interaction(&self, out: &mut Out, element: &Element, single: &str) {
+        let double = element.children.iter().find_map(|node| match node {
             bern_ir::Node::Element(event) if event.kind == "DoubleTap" => event.action.as_ref(),
             _ => None,
-        }) {
+        });
+        if element.kind == "Button"
+            && let Some(drag) = element.expr("window_drag")
+        {
+            let drag = self.expr(drag);
+            let double_arg = double
+                .map(|action| format!(", double: {{ {} }}", self.action(action)))
+                .unwrap_or_default();
+            out.line(format!(
+                ".bernButtonWindowDrag(enabled: {drag}, single: {{ {single} }}{double_arg})"
+            ));
+            return;
+        }
+        if let Some(double) = double {
             out.line(format!(
                 ".bernDoubleTap(single: {{ {single} }}, double: {{ {} }})",
                 self.action(double)
@@ -480,16 +493,32 @@ impl Generator<'_> {
         let up = pointer.then(|| event("WheelUp")).flatten();
         let down = pointer.then(|| event("WheelDown")).flatten();
         let hover = pointer.then(|| event("Hover")).flatten();
+        let hover_state = pointer
+            .then(|| {
+                element
+                    .pointer_event("Hover")
+                    .and_then(|event| self.field(event, "hovered"))
+                    .map(|field| self.binding_of(&field))
+            })
+            .flatten();
         let hover_delay = hover
             .as_ref()
             .and_then(|_| element.pointer_event("Hover")?.number("delay"))
             .unwrap_or(0.0);
-        if double_tap.is_none() && up.is_none() && down.is_none() && hover.is_none() {
+        if double_tap.is_none()
+            && up.is_none()
+            && down.is_none()
+            && hover.is_none()
+            && hover_state.is_none()
+        {
             return None;
         }
         let closure = |closure: Option<String>| closure.unwrap_or_else(|| "nil".into());
+        let state_arg = hover_state
+            .map(|binding| format!(", hoverState: {binding}"))
+            .unwrap_or_default();
         Some(format!(
-            "BernPointerEvents(doubleTap: {}, wheelUp: {}, wheelDown: {}, hover: {}, hoverDelay: {}, shaped: {})",
+            "BernPointerEvents(doubleTap: {}, wheelUp: {}, wheelDown: {}, hover: {}, hoverDelay: {}{state_arg}, shaped: {})",
             closure(double_tap),
             closure(up),
             closure(down),

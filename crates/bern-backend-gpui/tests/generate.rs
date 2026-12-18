@@ -1069,6 +1069,102 @@ fn the_target_lists_pointer_events_and_player_state() {
 }
 
 #[test]
+fn hover_state_and_button_window_drag_generate_in_gpui() {
+    use bern_ir::{Expr, ExprKind, FieldRef, Node, Prop, SessionDef, SessionFieldDef};
+    use bern_protocol::{Type, Value};
+
+    let (mut app, mut button, event) = button_and_event();
+    app.sessions.push(SessionDef {
+        name: "HoverDraft".into(),
+        fields: vec![SessionFieldDef {
+            name: "hovered".into(),
+            ty: Type::Bool,
+            initial: Value::Bool(false),
+        }],
+    });
+    let field = FieldRef {
+        session: "HoverDraft".into(),
+        field: 0,
+        ty: Type::Bool,
+    };
+
+    let mut hover_only = match event("Hover") {
+        Node::Element(el) => el,
+        _ => unreachable!(),
+    };
+    hover_only.action = None;
+    hover_only.props.insert(
+        "hovered".into(),
+        Prop::Field {
+            field: field.clone(),
+        },
+    );
+
+    let mut hover_combo = match event("Hover") {
+        Node::Element(el) => el,
+        _ => unreachable!(),
+    };
+    hover_combo
+        .props
+        .insert("hovered".into(), Prop::Field { field });
+    hover_combo
+        .props
+        .insert("delay".into(), Prop::Number { value: 0.4 });
+
+    let mut plain_button = button.clone();
+    plain_button.id = Some("plain".into());
+    button.id = Some("drag_surface".into());
+    button.props.insert(
+        "window_drag".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Literal {
+                    value: Value::Bool(true),
+                },
+            },
+        },
+    );
+    button.children = vec![event("DoubleTap"), Node::Element(hover_only)];
+
+    let stack = bern_ir::Element {
+        kind: "Stack".into(),
+        path: "page/0".into(),
+        id: None,
+        props: Default::default(),
+        children: vec![
+            Node::Element(hover_combo),
+            Node::Element(button),
+            Node::Element(plain_button),
+        ],
+        action: None,
+        template: None,
+        skeleton: None,
+        source: bern_ir::SourceLocation {
+            file: "test.rs".into(),
+            line: 1,
+            column: 1,
+        },
+    };
+    app.components[0].body = Node::Element(stack);
+    let generator = bern_backend_gpui::Generator::new(&app, "macos");
+    let code = generator.generate(0, "{}");
+    assert!(
+        code.contains("hover: None, hover_state: Some(b::Field {"),
+        "{code}"
+    );
+    assert!(
+        code.contains("0.4)), hover_state: Some(b::Field {"),
+        "{code}"
+    );
+    assert!(
+        code.contains("window_drag: rt::truthy(&bern_ffi::protocol::Value::Bool(true))"),
+        "{code}"
+    );
+    assert!(code.contains("window_drag: false"), "{code}");
+}
+
+#[test]
 fn utility_overlay_window_and_color_picker_generate_without_errors() {
     let protocol = r#"
 #[bern::protocol(namespace = "palette", version = 1)]

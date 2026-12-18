@@ -3941,6 +3941,55 @@ test("PointerEvents Hover runs after delay for non-touch pointers and cancels on
   assert.equal(timers[3].cancelled, true);
 });
 
+test("PointerEvents Hover(hovered:) tracks pointer enter/leave, ignores touch, resets on cancel/unmount, and combines with delayed hover action", () => {
+  const { B, F, Element, timers } = runtime();
+  const root = new Element("div");
+  const hovered = B.cell(false);
+  const calls = [];
+  const scope = new B.Scope();
+  B.within(scope, () => F.PointerEvents(root, {}, {
+    hovered,
+    hover: () => calls.push("rested"),
+    hoverDelay: 0.25,
+  }, (p) => p.append(new Element("div"))));
+  const node = root.children[0];
+
+  assert.equal(node.classList.contains("bern-pointer-target"), true);
+  assert.equal(hovered.peek(), false);
+
+  // Touch input does not mark hovered.
+  node.dispatch("pointerenter", { pointerType: "touch" });
+  assert.equal(hovered.peek(), false);
+  assert.equal(timers.length, 0);
+
+  // Mouse enter writes true immediately and schedules delayed action.
+  node.dispatch("pointerenter", { pointerType: "mouse" });
+  assert.equal(hovered.peek(), true);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].delay, 250);
+
+  // Mouse leave writes false and cancels pending action.
+  node.dispatch("pointerleave", { pointerType: "mouse" });
+  assert.equal(hovered.peek(), false);
+  assert.equal(timers[0].cancelled, true);
+
+  // Re-enter + fire timer triggers delayed action while hovered stays true.
+  node.dispatch("pointerenter", { pointerType: "mouse" });
+  assert.equal(hovered.peek(), true);
+  timers[1].callback();
+  assert.deepEqual(calls, ["rested"]);
+
+  // pointercancel resets hovered to false.
+  node.dispatch("pointercancel", { pointerType: "mouse" });
+  assert.equal(hovered.peek(), false);
+
+  // Unmount resets hovered to false.
+  node.dispatch("pointerenter", { pointerType: "mouse" });
+  assert.equal(hovered.peek(), true);
+  scope.dispose();
+  assert.equal(hovered.peek(), false);
+});
+
 test("LazyRow mounts only items within +/-1 horizontal viewport and updates as scrollLeft changes", () => {
   const { B, Element, frames } = runtime();
   const scroll = new Element("div");

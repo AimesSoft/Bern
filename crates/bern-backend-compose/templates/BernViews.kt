@@ -2002,6 +2002,7 @@ fun BernPointerEvents(
     onWheelDown: (() -> Unit)? = null,
     onHover: (() -> Unit)? = null,
     hoverDelay: Double = 0.0,
+    onHoveredChange: ((Boolean) -> Unit)? = null,
     menu: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
@@ -2009,7 +2010,7 @@ fun BernPointerEvents(
     val pageVisible = LocalBernPageVisible.current
     LaunchedEffect(pageVisible) { if (!pageVisible) open = false }
     val openMenu = { open = true }
-    BernPointerBox(modifier, onDoubleTap, if (menu != null) openMenu else null, onWheelUp, onWheelDown, onHover, hoverDelay) {
+    BernPointerBox(modifier, onDoubleTap, if (menu != null) openMenu else null, onWheelUp, onWheelDown, onHover, hoverDelay, onHoveredChange) {
         content()
         if (menu != null) DropdownMenu(expanded = open && pageVisible, onDismissRequest = { open = false }) {
             BernPopupContent { Column { menu { open = false } } }

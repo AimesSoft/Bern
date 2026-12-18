@@ -78,6 +78,8 @@ pub struct ButtonProps {
     pub shortcut: Option<String>,
     /// Pointer cursor on desktop platforms (`"default"` or `"pointer"`).
     pub cursor: Option<&'static str>,
+    /// Dragging past the threshold moves the non-fullscreen window and cancels clicks.
+    pub window_drag: bool,
 }
 
 /// A `MediaSource` value for a file.
@@ -914,23 +916,26 @@ fn button_of(
     if !enabled {
         return element.into_any_element();
     }
-    match double_tap {
-        Some(action) => {
+    if double_tap.is_some() || props.window_drag {
+        let double = double_tap.map(|action| {
             let context = c.clone();
-            crate::gestures::ButtonGesture {
-                key: gpui::ElementId::Name(format!("{}#tap", c.key(id)).into()),
-                element,
-                press,
-                double: Rc::new(move |_| action(&context)),
-            }
-            .into_any_element()
+            Rc::new(move |_: &mut App| action(&context)) as crate::ctx::Press
+        });
+        crate::gestures::ButtonGesture {
+            key: gpui::ElementId::Name(format!("{}#tap", c.key(id)).into()),
+            element,
+            press,
+            double,
+            window_drag: props.window_drag,
         }
-        None => element
+        .into_any_element()
+    } else {
+        element
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 press(cx);
             })
-            .into_any_element(),
+            .into_any_element()
     }
 }
 
