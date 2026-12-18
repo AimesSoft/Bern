@@ -32,8 +32,10 @@ Call `bern::agent::settings().load()?` during engine construction to populate th
 let agent = bern::agent::current()?;
 let view = agent.settings.load()?;
 let draft = bern::agent::Draft {
+    provider: view.provider,
     base_url: view.base_url,
     model: view.model,
+    cli_command: view.cli_command,
     key: bern::agent::KeyChange::Keep,
 };
 agent.settings.test(&draft).await?;
@@ -41,7 +43,7 @@ agent.settings.save(&draft)?;
 let run = agent.start("Read the current application state", on_event);
 ```
 
-Use `KeyChange::Replace(value)` to supply a key and `Clear` for a keyless endpoint. Changing the base URL requires an explicit key choice. The view reports `has_key` and `persistent_secrets`. Web and tvOS retain entered credentials for the current session. Other supported native hosts use Bern's app-scoped credential store. iOS and watchOS simulator builds embed the app’s Keychain identifier.
+Populate editable form drafts (`provider`, `base_url`, `model`, `cli_command`) directly from the loaded `SettingsView` whenever the settings UI opens or saves, while keeping `api_key` write-only and showing a placeholder hint when `has_key` is true. Use `KeyChange::Replace(value)` to supply a key and `Clear` for a keyless endpoint. Changing the base URL requires an explicit key choice. The view reports `has_key`, `persistent_secrets`, and `cli_supported`. Web and tvOS retain entered credentials for the current session. Other supported native hosts use Bern's app-scoped credential store. iOS and watchOS simulator builds embed the app’s Keychain identifier.
 
 Forward events to the UI event loop. `ReasoningDelta { text }` carries the provider’s displayable `reasoning_content` fragments, and `TextDelta` carries the answer. The example opens a collapsible thinking section when the first nonempty fragment arrives in each model step. Background requests and delegated tasks do not stream into these sections. `AwaitingApproval` includes the exact action and request ID. Call `run.respond(id, approved)` with the user's decision or `run.cancel()` to stop. Already dispatched mutations can finish. A run ends once with `Completed`, `Cancelled` or `Failed`.
 
@@ -129,6 +131,21 @@ Extraction uses the current turn and up to eight successful top-level tool resul
 ## Visual inspection (`see_screen`)
 
 When `window.screenshot` is permitted by `CliPolicy` (or the host registers a custom capture provider with `with_screen_capture(Arc<dyn ScreenCapture>)`), the assistant exposes a read-only `see_screen` tool (`window` and `detail`: `"auto"` | `"low"` | `"high"`). Instead of passing truncated base64 strings through text tool output, Bern decodes and downscales large PNG captures (up to `1568` px on the long edge for `"auto"` / `"high"`, `768` px for `"low"`), records only compact metadata in the `tool` message, and attaches the image ephemerally as an OpenAI-compatible `image_url` content part in the immediately following model request. Images are never stored as raw base64 in `SessionSnapshot` or sent to compaction summaries, and if a text-only model endpoint rejects `image_url` with HTTP 400/415/422, the assistant automatically retries once with a text notice so the conversation continues. Calling `window.screenshot` via `exec_cli` without `output` also extracts and attaches the inline image automatically.
+
+## Local agent CLIs (desktop)
+
+On desktop targets (`macos`, `linux`, `windows`), `Settings` can switch `Provider` from `Provider::Api` to a locally installed agent CLI without configuring an HTTP API key:
+
+| Provider | Invocation |
+| --- | --- |
+| `Provider::Agy` | `agy -p --output-format stream-json --mode auto --dangerously-skip-permissions` (resumes via `--resume <id>`) |
+| `Provider::Claude` | `claude -p --output-format stream-json --verbose --include-partial-messages --dangerously-skip-permissions` (resumes via `--resume <id>`) |
+| `Provider::Codex` | `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -` (resumes via `codex exec resume`) |
+| `Provider::CustomCli` | Runs a user-supplied command line; replaces `{prompt}`, `{model}`, and `{skill}` if present, or pipes the prompt over stdin and streams stdout lines (structured JSON events or plain text) |
+
+Use `bern::agent::detect_clis()` or `bern::agent::detect_cli(provider)` to probe standard installation directories (including locations omitted from GUI app `PATH` such as `~/.local/bin`, Homebrew, Cargo, and nvm). Leave `cli_command` empty on built-in presets to auto-detect, or set an explicit binary path. `model` is optional for CLI providers. Switching to a CLI provider preserves any previously saved API URL and Keychain secret so switching back to `Provider::Api` requires no re-entry.
+
+When the target also enables `channels = ["ipc"]`, Bern injects the running build's `SKILL.md` path (`BERN_APP_SKILL_PATH`) and `BERN_IPC_DIR` context on the first turn so the external CLI can inspect and control the live application through its companion CLI. Streaming reasoning, text, and tool events map onto the same `Event` stream, provider session IDs persist inside `SessionSnapshot`, and cancelling a `RunHandle` terminates the child process group. Local CLI providers are disabled on mobile and WebAssembly (`SettingsView::cli_supported == false`).
 
 ## LAN peer assistants
 

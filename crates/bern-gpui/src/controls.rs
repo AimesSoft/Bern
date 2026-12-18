@@ -1730,6 +1730,10 @@ impl RenderOnce for TextField {
                 if sync_value && shown != value {
                     editor.update(cx, |input, cx| input.set_value(value, window, cx));
                 }
+                if editor.read(cx).presentation().placeholder().as_str() != props.prompt.as_str() {
+                    let prompt = props.prompt.clone();
+                    editor.update(cx, |input, cx| input.set_placeholder(prompt, window, cx));
+                }
                 if requested {
                     editor.update(cx, |input, cx| input.focus(window, cx));
                 }
@@ -1740,6 +1744,10 @@ impl RenderOnce for TextField {
                 let shown = editor.read(cx).value().to_string();
                 if sync_value && shown != value {
                     editor.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+                if editor.read(cx).presentation().placeholder().as_str() != props.prompt.as_str() {
+                    let prompt = props.prompt.clone();
+                    editor.update(cx, |input, cx| input.set_placeholder(prompt, window, cx));
                 }
                 if requested {
                     editor.update(cx, |input, cx| input.focus(window, cx));

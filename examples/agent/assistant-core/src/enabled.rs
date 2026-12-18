@@ -1,5 +1,25 @@
 use super::*;
-use bern::agent::{self, Action, Decision, Draft, Event, KeyChange};
+use bern::agent::{self, Action, Decision, Draft, Event, KeyChange, Provider};
+
+fn to_provider(kind: &ProviderKind) -> Provider {
+    match kind {
+        ProviderKind::Api => Provider::Api,
+        ProviderKind::Agy => Provider::Agy,
+        ProviderKind::Claude => Provider::Claude,
+        ProviderKind::Codex => Provider::Codex,
+        ProviderKind::CustomCli => Provider::CustomCli,
+    }
+}
+
+fn from_provider(provider: Provider) -> ProviderKind {
+    match provider {
+        Provider::Api => ProviderKind::Api,
+        Provider::Agy => ProviderKind::Agy,
+        Provider::Claude => ProviderKind::Claude,
+        Provider::Codex => ProviderKind::Codex,
+        Provider::CustomCli => ProviderKind::CustomCli,
+    }
+}
 #[derive(Default)]
 pub(super) struct Chat {
     session: agent::Session,
@@ -19,13 +39,31 @@ fn error(e: agent::Error) -> CommandError {
 impl AssistantEngine {
     pub(super) fn refresh_profile(&mut self) {
         if let Ok(view) = agent::settings().load() {
+            self.state.provider = from_provider(view.provider);
+            self.state.cli_supported = view.cli_supported;
             self.state.endpoint = view.base_url;
             self.state.model = view.model;
+            self.state.cli_command = view.cli_command;
             self.state.has_key = view.has_key;
+            if view.cli_supported {
+                self.state.detected_agy = agent::detect_cli(Provider::Agy).unwrap_or_default();
+                self.state.detected_claude =
+                    agent::detect_cli(Provider::Claude).unwrap_or_default();
+                self.state.detected_codex = agent::detect_cli(Provider::Codex).unwrap_or_default();
+            }
+            self.state.profile_rev += 1;
         }
     }
-    fn draft(&self, endpoint: String, model: String, key: String) -> Result<Draft, CommandError> {
+    fn draft(
+        &self,
+        provider: ProviderKind,
+        endpoint: String,
+        model: String,
+        cli_command: String,
+        key: String,
+    ) -> Result<Draft, CommandError> {
         let current = agent::settings().load().map_err(error)?;
+        let provider = to_provider(&provider);
         let endpoint = if endpoint.trim().is_empty() {
             current.base_url
         } else {
@@ -39,26 +77,39 @@ impl AssistantEngine {
             KeyChange::Clear
         };
         Ok(Draft {
+            provider,
             base_url: endpoint,
-            model: if model.trim().is_empty() {
+            model: if !provider.is_cli() && model.trim().is_empty() {
                 current.model
             } else {
                 model
             },
+            cli_command,
             key,
         })
     }
     pub(super) fn save_settings(
         &mut self,
+        provider: ProviderKind,
         endpoint: String,
         model: String,
+        cli_command: String,
         key: String,
     ) -> Result<(), CommandError> {
-        let draft = self.draft(endpoint, model, key)?;
-        let previous = self.state.endpoint.clone();
+        let draft = self.draft(provider, endpoint, model, cli_command, key)?;
+        let previous = (
+            self.state.provider.clone(),
+            self.state.endpoint.clone(),
+            self.state.cli_command.clone(),
+        );
         agent::settings().save(&draft).map_err(error)?;
         self.refresh_profile();
-        if self.state.endpoint != previous {
+        if (
+            self.state.provider.clone(),
+            self.state.endpoint.clone(),
+            self.state.cli_command.clone(),
+        ) != previous
+        {
             self.chat.session = agent::Session::default();
             self.state.lines.clear();
             self.state.empty = true;
@@ -69,11 +120,13 @@ impl AssistantEngine {
     }
     pub(super) fn test_settings(
         &mut self,
+        provider: ProviderKind,
         endpoint: String,
         model: String,
+        cli_command: String,
         key: String,
     ) -> Result<(), CommandError> {
-        let draft = self.draft(endpoint, model, key)?;
+        let draft = self.draft(provider, endpoint, model, cli_command, key)?;
         let sink = self.sink();
         self.state.busy = true;
         self.state.notice = "正在测试连接…".into();
@@ -91,8 +144,10 @@ impl AssistantEngine {
     pub(super) fn delete_key(&mut self) -> Result<(), CommandError> {
         agent::settings()
             .save(&Draft {
+                provider: to_provider(&self.state.provider),
                 base_url: self.state.endpoint.clone(),
                 model: self.state.model.clone(),
+                cli_command: self.state.cli_command.clone(),
                 key: KeyChange::Clear,
             })
             .map_err(error)?;
@@ -320,9 +375,9 @@ impl AssistantEngine {
             }
             Event::Failed { error } => {
                 let msg = match error.code.as_str() {
-                    "authentication" => "API 鉴权失败，请在 API 设置中检查密钥。".into(),
+                    "authentication" => "API 鉴权失败，请在助手设置中检查密钥。".into(),
                     "model_or_endpoint" | "settings_required" => {
-                        "请在 API 设置中检查模型和地址。".into()
+                        "请在助手设置中检查模型和地址。".into()
                     }
                     _ => error.to_string(),
                 };

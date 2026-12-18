@@ -258,6 +258,7 @@ fn settings_never_return_or_persist_plaintext_keys_in_profiles() {
         model: "one".into(),
         base_url: "https://example.test/v1".into(),
         key: KeyChange::Replace("secret-value".into()),
+        ..Draft::default()
     };
     s.save(&d).unwrap();
     assert!(s.load().unwrap().has_key);
@@ -381,6 +382,7 @@ fn test_connection_uses_unsaved_key_and_preserves_profile() {
         base_url: url,
         model: "draft-model".into(),
         key: KeyChange::Replace("test-credential".into()),
+        ..Draft::default()
     }))
     .unwrap();
     server.join().unwrap();
@@ -544,6 +546,7 @@ fn cancelling_a_draft_test_interrupts_an_open_request_and_preserves_the_profile(
             base_url: url,
             model: "draft".into(),
             key: KeyChange::Clear,
+            ..Draft::default()
         },
         move |r| {
             let _ = done.send(r);
@@ -643,6 +646,7 @@ fn provider_web_tools_respect_endpoint_and_replay_signed_calls() {
                 base_url: endpoint.into(),
                 model: model_id.into(),
                 key: KeyChange::Clear,
+                ..Draft::default()
             })
             .unwrap();
         let agent = if opt_in {
@@ -686,6 +690,7 @@ fn explicit_deepseek_lookup_checks_approval_and_endpoint_before_network() {
                 base_url: endpoint.into(),
                 model: "deepseek-flash".into(),
                 key: KeyChange::Clear,
+                ..Draft::default()
             })
             .unwrap();
         let events = drive(&agent.with_deepseek_web_api(), false);
@@ -929,6 +934,7 @@ fn web_queries_use_real_get_without_model_credentials() {
                 base_url: "https://model.test/v1".into(),
                 model: "test".into(),
                 key: KeyChange::Replace("model-only".into()),
+                ..Draft::default()
             })
             .unwrap();
         let events = drive(&a.with_web_search(search.clone()), allow);
@@ -960,6 +966,7 @@ fn current_input_is_preserved_and_history_is_bound_to_its_endpoint() {
             base_url: "https://new-endpoint.test/v1".into(),
             model: "new".into(),
             key: KeyChange::Clear,
+            ..Draft::default()
         })
         .unwrap();
     let events = run_in(&agent, &session, "continue");
@@ -1407,6 +1414,64 @@ fn denied_plugin_changes_and_caught_script_errors_suppress_learning() {
         assert_eq!(model.requests.lock().unwrap().len(), 3);
         assert!(skills.list().unwrap().is_empty());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_provider_preserves_api_settings_and_runs_local_command() {
+    let (agent, _model, _, _) = fixture(vec![], 1, 5000);
+    agent
+        .settings
+        .save(&Draft {
+            provider: Provider::Api,
+            base_url: "https://example.test/v1".into(),
+            model: "api-model".into(),
+            cli_command: String::new(),
+            key: KeyChange::Replace("saved-secret".into()),
+        })
+        .unwrap();
+    agent
+        .settings
+        .save(&Draft {
+            provider: Provider::CustomCli,
+            base_url: String::new(),
+            model: "local-model".into(),
+            cli_command: r#"/bin/sh -c 'printf "echo:%s" "$(cat)"'"#.into(),
+            key: KeyChange::Keep,
+        })
+        .unwrap();
+    let loaded = agent.settings.load().unwrap();
+    assert_eq!(loaded.provider, Provider::CustomCli);
+    assert_eq!(loaded.base_url, "https://example.test/v1");
+    assert!(loaded.has_key);
+
+    let session = Session::default();
+    let events = run_in(&agent, &session, "ping");
+    assert!(matches!(
+        events.last(),
+        Some(Event::Completed { text }) if text == "echo:ping"
+    ));
+
+    // Switching back to API keeps the original URL and saved secret intact.
+    agent
+        .settings
+        .save(&Draft {
+            provider: Provider::Api,
+            base_url: loaded.base_url,
+            model: "api-model".into(),
+            cli_command: String::new(),
+            key: KeyChange::Keep,
+        })
+        .unwrap();
+    let restored = agent.settings.load().unwrap();
+    assert_eq!(restored.provider, Provider::Api);
+    assert!(restored.has_key);
+
+    let switched = run_in(&agent, &session, "follow up");
+    assert!(matches!(
+        switched.last(),
+        Some(Event::Failed { error }) if error.code == "session_endpoint_changed"
+    ));
 }
 
 #[path = "agent/discovery.rs"]

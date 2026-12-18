@@ -313,8 +313,11 @@ impl RunHandle {
             .remove(&id)
             .is_some_and(|tx| tx.send(allow).is_ok())
     }
-    fn emit(&self, event: Event) {
+    pub(crate) fn emit(&self, event: Event) {
         (self.0.sink)(event)
+    }
+    pub(crate) fn cancel_token(&self) -> &Cancel {
+        &self.0.cancel
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -546,21 +549,25 @@ impl Agent {
         state: &mut SessionSnapshot,
     ) -> Result<String> {
         let account = self.settings.account()?;
-        if account.model.trim().is_empty() {
-            return Err(Error::new(
-                "settings_required",
-                "Choose an API endpoint and model",
-            ));
-        }
+        let scope = account.session_scope();
         if let Some(endpoint) = &state.endpoint
-            && endpoint != &account.base_url
+            && endpoint != &scope
         {
             return Err(Error::new(
                 "session_endpoint_changed",
                 "Start a new conversation for this model endpoint",
             ));
         }
-        state.endpoint = Some(account.base_url.clone());
+        state.endpoint = Some(scope);
+        if account.provider.is_cli() {
+            return cli::run_turn(&account, &input, state, run, self.config.step_timeout_ms).await;
+        }
+        if account.model.trim().is_empty() {
+            return Err(Error::new(
+                "settings_required",
+                "Choose an API endpoint and model",
+            ));
+        }
         #[cfg(feature = "javascript")]
         if let Some(plugins) = &self.plugins {
             bounded(

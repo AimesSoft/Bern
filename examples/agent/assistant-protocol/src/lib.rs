@@ -3,6 +3,19 @@ pub mod assistant {
     use bern::prelude::*;
 
     #[value]
+    pub enum ProviderKind {
+        #[label(tr! { "zh-Hans" => "API 接口", "en" => "API" })]
+        Api,
+        #[label(tr! { "zh-Hans" => "Antigravity (agy)", "en" => "Antigravity (agy)" })]
+        Agy,
+        #[label(tr! { "zh-Hans" => "Claude Code", "en" => "Claude Code" })]
+        Claude,
+        #[label(tr! { "zh-Hans" => "Codex CLI", "en" => "Codex CLI" })]
+        Codex,
+        #[label(tr! { "zh-Hans" => "自定义 CLI", "en" => "Custom CLI" })]
+        CustomCli,
+    }
+    #[value]
     pub enum LineKind {
         User,
         Assistant,
@@ -65,10 +78,21 @@ pub mod assistant {
     }
     #[state]
     pub struct State {
+        pub provider: ProviderKind,
+        pub cli_supported: bool,
         #[content]
         pub endpoint: String,
         #[content]
         pub model: String,
+        #[content]
+        pub cli_command: String,
+        #[content]
+        pub detected_agy: String,
+        #[content]
+        pub detected_claude: String,
+        #[content]
+        pub detected_codex: String,
+        pub profile_rev: i64,
         pub has_key: bool,
         #[content]
         pub notice: String,
@@ -88,14 +112,18 @@ pub mod assistant {
     pub trait Commands {
         fn save(
             &mut self,
+            provider: ProviderKind,
             endpoint: String,
             model: String,
+            cli_command: String,
             key: String,
         ) -> Result<(), CommandError>;
         fn test(
             &mut self,
+            provider: ProviderKind,
             endpoint: String,
             model: String,
+            cli_command: String,
             key: String,
         ) -> Result<(), CommandError>;
         fn clear_key(&mut self) -> Result<(), CommandError>;

@@ -32,8 +32,10 @@ step_timeout_ms = 30000
 let agent = bern::agent::current()?;
 let view = agent.settings.load()?;
 let draft = bern::agent::Draft {
+    provider: view.provider,
     base_url: view.base_url,
     model: view.model,
+    cli_command: view.cli_command,
     key: bern::agent::KeyChange::Keep,
 };
 agent.settings.test(&draft).await?;
@@ -41,7 +43,7 @@ agent.settings.save(&draft)?;
 let run = agent.start("Read the current application state", on_event);
 ```
 
-`KeyChange::Replace(value)` 写入密钥，`Clear` 可配置免鉴权服务。改动 API 地址时需要明确选择密钥。读取接口返回 `has_key` 和 `persistent_secrets`。Web 和 tvOS 将输入的密钥保留在当前会话，其他受支持的原生宿主使用 Bern 的应用凭据存储。iOS 和 watchOS 模拟器构建会写入本应用的钥匙串标识。
+打开设置面板或保存完成后，建议直接用 `SettingsView` 中的 `provider`、`base_url`、`model`、`cli_command` 回填可编辑表单草稿；密钥字段保持只写不回传明文，并在 `has_key` 为真时显示占位提示。`KeyChange::Replace(value)` 写入密钥，`Clear` 可配置免鉴权服务。改动 API 地址时需要明确选择密钥。读取接口返回 `has_key`、`persistent_secrets` 和 `cli_supported`。Web 和 tvOS 将输入的密钥保留在当前会话，其他受支持的原生宿主使用 Bern 的应用凭据存储。iOS 和 watchOS 模拟器构建会写入本应用的钥匙串标识。
 
 把事件转交给 UI 事件循环。服务商通过 `reasoning_content` 返回的思考内容按片段触发 `ReasoningDelta { text }`，正文触发 `TextDelta`。示例在每个模型步骤收到首个非空思考片段时展开「思考过程」，用户可随时折叠。后台请求和子任务的片段不会显示在主对话里。`AwaitingApproval` 携带具体动作和请求 ID。用户选择后调用 `run.respond(id, approved)`，中断时调用 `run.cancel()`。已分发的写命令可能继续完成。每次任务只产生一个最终事件，取值为 `Completed`、`Cancelled` 或 `Failed`。
 
@@ -131,6 +133,21 @@ let run = assistant.start_in(session.clone(), "查询选中的作品", on_event)
 ## 画面视觉查看（`see_screen`）
 
 当 `CliPolicy` 允许 `window.screenshot`（或宿主通过 `with_screen_capture(Arc<dyn ScreenCapture>)` 注入自定义截屏源）时，助手会自动向模型暴露只读的 `see_screen` 工具（支持可选参数 `window` 与 `detail`：`"auto"` / `"low"` / `"high"`）。与直接把截断后的 Base64 字符串塞进文本工具输出不同，Bern 会将高分辨率 PNG 截图按需缩放（`"auto"` / `"high"` 长边上限 `1568` 像素，`"low"` 上限 `768` 像素），仅在 `tool` 消息中保留精简元信息，并在紧随其后的模型请求里以 OpenAI 兼容的 `image_url` 多模态内容块临时附带画面。原始 Base64 永远不会写入 `SessionSnapshot` 持久化快照或上下文压缩摘要；若所配置的纯文本模型以 HTTP 400/415/422 拒绝 `image_url` 输入，助手会自动附带文本说明重试一次，保证对话不中断。通过 `exec_cli` 调用不带 `output` 参数的 `window.screenshot` 同样会自动提取并附带内联画面。
+
+## 本地 Agent CLI（桌面端）
+
+在桌面目标（`macos`、`linux`、`windows`）上，`Settings` 支持将 `Provider` 从 `Provider::Api` 切换为本机已安装的 Agent CLI，无需单独配置 HTTP API 密钥：
+
+| 提供方 | 调用方式 |
+| --- | --- |
+| `Provider::Agy` | `agy -p --output-format stream-json --mode auto --dangerously-skip-permissions`（通过 `--resume <id>` 续接会话） |
+| `Provider::Claude` | `claude -p --output-format stream-json --verbose --include-partial-messages --dangerously-skip-permissions`（通过 `--resume <id>` 续接会话） |
+| `Provider::Codex` | `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -`（通过 `codex exec resume` 续接会话） |
+| `Provider::CustomCli` | 运行用户自定义的命令行；参数中若含 `{prompt}`、`{model}`、`{skill}` 会自动替换，否则通过标准输入传入提示词，并将标准输出（结构化 JSON 事件或纯文本）流式映射为回复 |
+
+可通过 `bern::agent::detect_clis()` 或 `bern::agent::detect_cli(provider)` 自动探测常见安装目录（包含桌面 GUI 启动时常缺失的 `~/.local/bin`、Homebrew、Cargo 与 nvm 目录）。内置预设将 `cli_command` 留空即自动探测，也可手动填写绝对路径；CLI 模式下 `model` 为可选项。切到 CLI 模式时会保留先前保存的 API 地址与系统钥匙串密钥，切回 `Provider::Api` 时无需重填。
+
+若当前构建同时开启了 `channels = ["ipc"]`，Bern 会在首轮向外部 CLI 注入本构建的 `SKILL.md` 路径（`BERN_APP_SKILL_PATH`）与 `BERN_IPC_DIR` 上下文，使其可以通过配套 CLI 检视并操控运行中的应用。思考过程、流式正文与工具事件均映射为同一套 `Event`，外部会话 ID 保存在 `SessionSnapshot` 中，取消 `RunHandle` 时会一并终止子进程组。移动端与 WebAssembly 不支持本地 CLI（`SettingsView::cli_supported == false`）。
 
 ## 局域网跨设备助手协作
 

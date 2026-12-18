@@ -6,31 +6,59 @@ use std::sync::{Mutex, OnceLock};
 pub use bern_protocol::agent::AgentConfig as Config;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SettingsView {
+    #[serde(default)]
+    pub provider: Provider,
     pub base_url: String,
     pub model: String,
+    #[serde(default)]
+    pub cli_command: String,
+    #[serde(default)]
+    pub cli_supported: bool,
     pub has_key: bool,
     pub persistent_secrets: bool,
 }
+#[derive(Default)]
 pub enum KeyChange {
+    #[default]
     Keep,
     Replace(String),
     Clear,
 }
+#[derive(Default)]
 pub struct Draft {
+    pub provider: Provider,
     pub base_url: String,
     pub model: String,
+    pub cli_command: String,
     pub key: KeyChange,
 }
 #[derive(Clone)]
 pub struct Account {
+    pub provider: Provider,
     pub base_url: String,
     pub model: String,
+    pub cli_command: String,
     pub api_key: Option<String>,
+}
+impl Account {
+    pub(crate) fn session_scope(&self) -> String {
+        match self.provider {
+            Provider::Api => self.base_url.clone(),
+            Provider::CustomCli => format!("cli:custom:{}", self.cli_command.trim()),
+            other => format!("cli:{}", other.as_str()),
+        }
+    }
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Profile {
+    #[serde(default)]
+    provider: Provider,
+    #[serde(default)]
     base_url: String,
+    #[serde(default)]
     model: String,
+    #[serde(default)]
+    cli_command: String,
     key: Option<String>,
     revision: u64,
 }
@@ -190,16 +218,25 @@ impl Settings {
                 .map_err(|_| Error::new("invalid_settings", "Cannot read saved API settings"));
         }
         Ok(Profile {
+            provider: Provider::Api,
             base_url: endpoint(&self.config.base_url)?,
             model: self.config.model.clone(),
+            cli_command: String::new(),
             key: Some(self.config.api_key_secret.clone()),
             revision: 0,
         })
     }
     fn account_for(&self, p: &Profile) -> Result<Account> {
+        let base_url = if p.base_url.trim().is_empty() {
+            endpoint(&self.config.base_url)?
+        } else {
+            endpoint(&p.base_url)?
+        };
         Ok(Account {
-            base_url: endpoint(&p.base_url)?,
+            provider: p.provider,
+            base_url,
             model: p.model.clone(),
+            cli_command: p.cli_command.clone(),
             api_key: p
                 .key
                 .as_ref()
@@ -212,8 +249,11 @@ impl Settings {
         let _lock = self.lock.lock().unwrap();
         let a = self.account_for(&self.profile()?)?;
         Ok(SettingsView {
+            provider: a.provider,
             base_url: a.base_url,
             model: a.model,
+            cli_command: a.cli_command,
+            cli_supported: Provider::cli_supported(),
             has_key: a.api_key.is_some(),
             persistent_secrets: self.store.persistent_secrets(),
         })
@@ -223,15 +263,49 @@ impl Settings {
         self.account_for(&self.profile()?)
     }
     fn draft_account(&self, old: &Profile, draft: &Draft) -> Result<Account> {
+        let cli_command = draft.cli_command.trim().to_owned();
+        if draft.provider.is_cli() {
+            cli::validate_cli(draft.provider, &cli_command)?;
+            let old_base = if old.base_url.trim().is_empty() {
+                endpoint(&self.config.base_url)?
+            } else {
+                endpoint(&old.base_url)?
+            };
+            let base_url = if draft.base_url.trim().is_empty() {
+                old_base
+            } else {
+                endpoint(&draft.base_url).unwrap_or(old_base)
+            };
+            let api_key = match &draft.key {
+                KeyChange::Clear => None,
+                KeyChange::Keep => self.account_for(old)?.api_key,
+                KeyChange::Replace(k)
+                    if !k.trim().is_empty() && !k.chars().any(char::is_control) =>
+                {
+                    Some(k.trim().into())
+                }
+                KeyChange::Replace(_) => self.account_for(old)?.api_key,
+            };
+            return Ok(Account {
+                provider: draft.provider,
+                base_url,
+                model: draft.model.trim().to_owned(),
+                cli_command,
+                api_key,
+            });
+        }
         let base_url = endpoint(&draft.base_url)?;
         let model = draft.model.trim().to_owned();
         if model.is_empty() {
             return Err(Error::new("invalid_model", "Enter a model name"));
         }
+        let old_base = if old.base_url.trim().is_empty() {
+            endpoint(&self.config.base_url)?
+        } else {
+            endpoint(&old.base_url)?
+        };
         let key = match &draft.key {
-            KeyChange::Keep if base_url == endpoint(&old.base_url)? => {
-                self.account_for(old)?.api_key
-            }
+            KeyChange::Keep if base_url == old_base => self.account_for(old)?.api_key,
             KeyChange::Keep => {
                 return Err(Error::new(
                     "key_choice_required",
@@ -250,8 +324,14 @@ impl Settings {
             KeyChange::Clear => None,
         };
         Ok(Account {
+            provider: Provider::Api,
             base_url,
             model,
+            cli_command: if cli_command.is_empty() {
+                old.cli_command.clone()
+            } else {
+                cli_command
+            },
             api_key: key,
         })
     }
@@ -276,6 +356,11 @@ impl Settings {
             let _lock = self.lock.lock().unwrap();
             self.draft_account(&self.profile()?, draft)?
         };
+        if account.provider.is_cli() {
+            let result = cli::test_cli(&account, &cancel, self.config.step_timeout_ms).await;
+            cancel.cancel();
+            return result;
+        }
         let request = serde_json::json!({"model":account.model,"messages":[{"role":"user","content":"Reply OK"}],"stream":true});
         let call = OpenAiCompatible.complete(account, request, cancel.clone(), Arc::new(|_| {}));
         let result = bounded(call, &cancel, self.config.step_timeout_ms).await;
@@ -297,8 +382,10 @@ impl Settings {
             KeyChange::Replace(_) => Some(credential_id(&self.config.api_key_secret, revision)?),
         };
         let bytes = serde_json::to_vec(&Profile {
+            provider: account.provider,
             base_url: account.base_url,
             model: account.model,
+            cli_command: account.cli_command,
             key: key.clone(),
             revision,
         })

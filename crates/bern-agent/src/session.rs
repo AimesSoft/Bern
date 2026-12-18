@@ -32,6 +32,8 @@ impl Plan {
 pub struct SessionSnapshot {
     #[serde(default)]
     pub(crate) endpoint: Option<String>,
+    #[serde(default)]
+    pub(crate) cli_session_id: Option<String>,
     pub(crate) messages: Vec<Value>,
     pub(crate) summary: String,
     pub plan: Plan,
