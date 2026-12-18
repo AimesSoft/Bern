@@ -29,6 +29,7 @@ Button {
     property Item _nativeBackground: null
     property Item _nativeContentItem: null
     property bool _initialized: false
+    property bool _nativeBgHidden: false
     property Item _customBgInstance: null
     property Item _styledContentInstance: null
 
@@ -146,7 +147,10 @@ Button {
             if (!_customBgInstance) {
                 _customBgInstance = customBgComponent.createObject(root)
             }
-            if (_nativeBackground) _nativeBackground.visible = false
+            if (_nativeBackground) {
+                _nativeBackground.visible = false
+                _nativeBgHidden = true
+            }
             if (_customBgInstance) {
                 _customBgInstance.visible = true
                 if (background !== _customBgInstance) background = _customBgInstance
@@ -154,7 +158,12 @@ Button {
         } else {
             if (_customBgInstance) _customBgInstance.visible = false
             if (_nativeBackground) {
-                _nativeBackground.visible = true
+                if (_nativeBgHidden) {
+                    _nativeBackground.visible = Qt.binding(function() {
+                        return !root.flat || root.down || root.checked || root.highlighted
+                    })
+                    _nativeBgHidden = false
+                }
                 if (background !== _nativeBackground) background = _nativeBackground
             }
         }

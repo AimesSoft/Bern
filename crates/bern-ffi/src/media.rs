@@ -8,13 +8,16 @@
 
 use super::{BernApp, BernBuffer, BernCallbacks, error_bytes, result_bytes, slice, with_app};
 use bern_media::kernel::{
-    self, FrameTiming, KernelHub, MediaKernel, SurfaceHandle, SurfaceKind, SurfaceSize, VideoFit,
-    VideoSurface,
+    self, FrameSink, FrameTiming, KernelHub, MediaKernel, SurfaceHandle, SurfaceKind, SurfaceSize,
+    VideoFit, VideoFrame, VideoSurface,
 };
 use bern_media::{
     ExecRequest, MediaCapabilities, MediaCommand, MediaExecutor, Observation, media_catalog,
 };
 use bern_protocol::{CommandError, Reader, Value, Writer, decode, encode};
+use std::collections::BTreeMap;
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex, RwLock};
 
 /// Sends hub requests to the frontend's executor.
 struct FrontendExecutor {
@@ -508,4 +511,101 @@ pub unsafe extern "C" fn bern_media_surface_frame(
             kernel.frame(view, FrameTiming { now, target });
         }
     })
+}
+
+/// Callback invoked on a custom media kernel's rendering thread whenever a new
+/// frame is presented to a registered `FrameSink`.
+///
+/// Pixels are tightly packed top-down RGBA8 (`width * height * 4` bytes) and
+/// remain valid for the duration of the call.
+pub type BernFrameSinkCallback =
+    extern "C" fn(userdata: *mut c_void, width: u32, height: u32, pixels: *const u8, len: usize);
+
+struct ForeignFrameSink {
+    slot: RwLock<Option<(BernFrameSinkCallback, usize)>>,
+}
+
+impl FrameSink for ForeignFrameSink {
+    fn present(&self, frame: VideoFrame) {
+        let Some(expected) = (frame.width as usize)
+            .checked_mul(frame.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+        else {
+            return;
+        };
+        if frame.width == 0 || frame.height == 0 || frame.pixels.len() < expected {
+            return;
+        }
+        let Ok(guard) = self.slot.read() else {
+            return;
+        };
+        let Some((callback, userdata)) = *guard else {
+            return;
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            callback(
+                userdata as *mut c_void,
+                frame.width,
+                frame.height,
+                frame.pixels.as_ptr(),
+                expected,
+            );
+        }));
+    }
+}
+
+static FOREIGN_SINKS: Mutex<BTreeMap<u64, Arc<ForeignFrameSink>>> = Mutex::new(BTreeMap::new());
+
+/// Register a C-callable [`FrameSink`] for a frontend video view that
+/// composites frames from a custom media kernel. Returns the sink registration
+/// id to pass as the `SurfaceKind::FrameSink` handle to
+/// [`bern_media_surface_attach`], or `0` if `callback` is null.
+///
+/// # Safety
+/// `callback` must be safe to invoke from any thread with `userdata`, and
+/// `userdata` must remain valid until [`bern_media_frame_sink_unregister`]
+/// returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bern_media_frame_sink_register(
+    callback: Option<BernFrameSinkCallback>,
+    userdata: *mut c_void,
+) -> u64 {
+    let Some(callback) = callback else {
+        return 0;
+    };
+    let sink = Arc::new(ForeignFrameSink {
+        slot: RwLock::new(Some((callback, userdata as usize))),
+    });
+    match kernel::register_frame_sink(Arc::clone(&sink) as Arc<dyn FrameSink>) {
+        SurfaceHandle::FrameSink(id) => {
+            FOREIGN_SINKS
+                .lock()
+                .expect("foreign frame sinks lock")
+                .insert(id, sink);
+            id
+        }
+        _ => 0,
+    }
+}
+
+/// Unregister a frame sink previously created by
+/// [`bern_media_frame_sink_register`]. Waits for any in-flight callback to
+/// finish and silences future presentations on any retained `Arc<dyn FrameSink>`
+/// before returning, so the caller can safely release `userdata` immediately
+/// afterwards. Passing `0` or an unknown id is a no-op.
+#[unsafe(no_mangle)]
+pub extern "C" fn bern_media_frame_sink_unregister(id: u64) {
+    if id == 0 {
+        return;
+    }
+    kernel::unregister_frame_sink(SurfaceHandle::FrameSink(id));
+    let removed = FOREIGN_SINKS
+        .lock()
+        .expect("foreign frame sinks lock")
+        .remove(&id);
+    if let Some(sink) = removed
+        && let Ok(mut guard) = sink.slot.write()
+    {
+        *guard = None;
+    }
 }

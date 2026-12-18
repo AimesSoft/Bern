@@ -695,6 +695,84 @@ fn an_installed_kernel_plays_and_draws_into_the_views_surfaces() {
 }
 
 #[test]
+fn foreign_frame_sink_registers_delivers_frames_and_silences_on_unregister() {
+    use bern_media::kernel::{self, SurfaceHandle, VideoFrame};
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+
+    struct Capture {
+        frames: Mutex<Vec<(u32, u32, Vec<u8>)>>,
+    }
+
+    extern "C" fn on_frame(
+        userdata: *mut c_void,
+        width: u32,
+        height: u32,
+        pixels: *const u8,
+        len: usize,
+    ) {
+        // SAFETY: test keeps `Capture` alive for the full duration of the test.
+        let capture = unsafe { &*(userdata as *const Capture) };
+        let bytes = unsafe { std::slice::from_raw_parts(pixels, len) }.to_vec();
+        capture.frames.lock().unwrap().push((width, height, bytes));
+    }
+
+    // Null callback is rejected cleanly with 0, and unregister(0) is a no-op.
+    assert_eq!(
+        unsafe { media::bern_media_frame_sink_register(None, std::ptr::null_mut()) },
+        0
+    );
+    media::bern_media_frame_sink_unregister(0);
+
+    let capture = Box::new(Capture {
+        frames: Mutex::new(Vec::new()),
+    });
+    let userdata = (&*capture as *const Capture) as *mut c_void;
+    let id = unsafe { media::bern_media_frame_sink_register(Some(on_frame), userdata) };
+    assert_ne!(id, 0);
+
+    let sink = kernel::frame_sink(SurfaceHandle::FrameSink(id)).expect("registered sink");
+
+    // Zero dimensions or truncated buffers are ignored without invoking callback.
+    sink.present(VideoFrame {
+        width: 0,
+        height: 2,
+        pixels: Vec::new(),
+    });
+    sink.present(VideoFrame {
+        width: 2,
+        height: 2,
+        pixels: vec![1, 2, 3],
+    });
+    assert!(capture.frames.lock().unwrap().is_empty());
+
+    // Valid RGBA8 frame reaches the C callback intact.
+    let rgba = vec![
+        10, 20, 30, 255, 40, 50, 60, 255, // row 0
+        70, 80, 90, 255, 100, 110, 120, 255, // row 1
+    ];
+    sink.present(VideoFrame {
+        width: 2,
+        height: 2,
+        pixels: rgba.clone(),
+    });
+    assert_eq!(*capture.frames.lock().unwrap(), vec![(2, 2, rgba.clone())]);
+
+    // After unregister, registry lookup fails and any retained Arc<dyn FrameSink>
+    // becomes silent so C userdata can be freed safely without UAF.
+    media::bern_media_frame_sink_unregister(id);
+    assert!(kernel::frame_sink(SurfaceHandle::FrameSink(id)).is_none());
+    sink.present(VideoFrame {
+        width: 2,
+        height: 2,
+        pixels: rgba,
+    });
+    assert_eq!(capture.frames.lock().unwrap().len(), 1);
+    // Double unregister is harmless.
+    media::bern_media_frame_sink_unregister(id);
+}
+
+#[test]
 fn media_players_cross_the_abi() {
     use bern_media::{ExecOp, ExecRequest, Observation, Phase};
     let frontend = Box::new(Frontend::default());

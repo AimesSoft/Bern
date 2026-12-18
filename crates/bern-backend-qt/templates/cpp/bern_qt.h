@@ -602,6 +602,7 @@ struct Parent {
     static Parent OfList(QQuickItem* panel);
     static Parent Aligned(QQuickItem* panel, std::optional<Align> h, std::optional<Align> v);
 
+    Parent Wrap(QQuickItem* panel) const;
     bool IsHorizontal() const;
     void Add(QQuickItem* item) const;
     Parent Sub() const;
@@ -1047,9 +1048,16 @@ struct ControlShape {
 // --- Theme helpers ---
 bool IsDark(QQuickItem* item);
 bool IsDark(Win const* win);
+bool IsDark(Ctx const& ctx);
 QColor ColorOf(Win const* win, bool dark, Paint const& paint);
 void SyncApplicationPalette(Win const* win, bool dark);
 void ApplyStyle(QQuickItem* item, Win const* win, StyleDef const* style,
+    bool hovered = false, bool pressed = false, bool selected = false,
+    bool focused = false, bool disabled = false);
+void ApplyStyle(QQuickItem* item, Ctx const& ctx, StyleDef const* style,
+    bool hovered = false, bool pressed = false, bool selected = false,
+    bool focused = false, bool disabled = false);
+void ApplyShadow(QQuickItem* item, StyleDef const* style,
     bool hovered = false, bool pressed = false, bool selected = false,
     bool focused = false, bool disabled = false);
 std::optional<std::string> ResourceUrl(char const* name);
@@ -2246,6 +2254,10 @@ protected:
     void itemChange(ItemChange change, ItemChangeData const& value) override;
 
 private:
+    struct FrameSinkState;
+    static void OnKernelFrame(void* userdata, uint32_t width, uint32_t height, uint8_t const* pixels, size_t len);
+    void AttachKernelSurfaceIfReady();
+    void DetachKernelSurface();
     void SyncSurfaceSize();
     std::string m_player;
     std::string m_windowId;
@@ -2253,6 +2265,10 @@ private:
     double m_corner = 0.0;
     uint64_t m_screenToken = 0;
     std::string m_kernelToken;
+    std::shared_ptr<FrameSinkState> m_frameSink;
+    uint64_t m_frameSinkId = 0;
+    Media::SurfaceSize m_lastSurfaceSize{0, 0, 0.0};
+    QMetaObject::Connection m_windowScreenConn;
     QImage m_frame;
     uint64_t m_frameSerial = 0;
     uint64_t m_uploadedSerial = 0;
