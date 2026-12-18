@@ -1,5 +1,5 @@
 //! A single-window assistant with a private sample catalog and session notes.
-use assistant_protocol::assistant::{self, Line, LineKind, ScanPage, State};
+use assistant_protocol::assistant::{self, Line, LineKind, ProviderKind, ScanPage, State};
 use bern::{
     CommandError,
     prelude::Answer,
@@ -71,8 +71,15 @@ impl Default for AssistantEngine {
         let (events, incoming) = mpsc::channel();
         let mut engine = Self {
             state: State {
+                provider: ProviderKind::Api,
+                cli_supported: false,
                 endpoint: String::new(),
                 model: String::new(),
+                cli_command: String::new(),
+                detected_agy: String::new(),
+                detected_claude: String::new(),
+                detected_codex: String::new(),
+                profile_rev: 0,
                 has_key: false,
                 notice: String::new(),
                 busy: false,
@@ -206,17 +213,31 @@ impl assistant::Commands for AssistantEngine {
         self.stop_scan();
         Ok(())
     }
-    fn save(&mut self, endpoint: String, model: String, key: String) -> Result<(), CommandError> {
+    fn save(
+        &mut self,
+        provider: ProviderKind,
+        endpoint: String,
+        model: String,
+        cli_command: String,
+        key: String,
+    ) -> Result<(), CommandError> {
         self.available()?;
-        let result = self.save_settings(endpoint, model, key);
+        let result = self.save_settings(provider, endpoint, model, cli_command, key);
         if let Err(e) = &result {
             self.state.notice = e.message.clone();
         }
         result
     }
-    fn test(&mut self, endpoint: String, model: String, key: String) -> Result<(), CommandError> {
+    fn test(
+        &mut self,
+        provider: ProviderKind,
+        endpoint: String,
+        model: String,
+        cli_command: String,
+        key: String,
+    ) -> Result<(), CommandError> {
         self.available()?;
-        self.test_settings(endpoint, model, key)
+        self.test_settings(provider, endpoint, model, cli_command, key)
     }
     fn clear_key(&mut self) -> Result<(), CommandError> {
         self.available()?;
@@ -333,7 +354,7 @@ impl assistant::Engine for AssistantEngine {
         &self.state
     }
     fn wake(&mut self) {
-        if self.state.endpoint.is_empty() {
+        if self.state.profile_rev == 0 {
             self.refresh_profile();
         }
         while let Ok(update) = self.incoming.try_recv() {

@@ -12,6 +12,8 @@ impl AssistantEngine {
     }
     pub(super) fn save_settings(
         &mut self,
+        _: ProviderKind,
+        _: String,
         _: String,
         _: String,
         _: String,
@@ -20,6 +22,8 @@ impl AssistantEngine {
     }
     pub(super) fn test_settings(
         &mut self,
+        _: ProviderKind,
+        _: String,
         _: String,
         _: String,
         _: String,

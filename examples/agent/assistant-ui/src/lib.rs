@@ -1,11 +1,14 @@
-use assistant_protocol::assistant::{self, BlockKind, LineKind};
+use assistant_protocol::assistant::{self, BlockKind, LineKind, ProviderKind};
 use bern::prelude::*;
 
 #[bern::session]
 pub struct Draft {
+    pub provider: ProviderKind,
     pub endpoint: String,
     pub model: String,
+    pub cli_command: String,
     pub key: String,
+    pub settings_open: bool,
     pub prompt: String,
 }
 
@@ -19,20 +22,74 @@ pub fn app(app: assistant::Client, windows: AppWindows, #[session] draft: Draft)
                         Text(content:tr!{"en"=>"✳","zh-Hans"=>"✳"},style:title2,color:status.warning)
                         Text(content:tr!{"en"=>"Agent Console","zh-Hans"=>"Agent Console"},style:code,bold:true,font_size:16)
                         Spacer
-                        Text(content:app.model,style:code,emphasis:secondary)
+                        if app.model != "" {
+                            Text(content:app.model,style:code,emphasis:secondary)
+                        } else {
+                            match app.provider {
+                                ProviderKind::Api => {}
+                                ProviderKind::Agy => { Text(content:tr!{"en"=>"agy","zh-Hans"=>"agy"},style:code,emphasis:secondary) }
+                                ProviderKind::Claude => { Text(content:tr!{"en"=>"claude","zh-Hans"=>"claude"},style:code,emphasis:secondary) }
+                                ProviderKind::Codex => { Text(content:tr!{"en"=>"codex","zh-Hans"=>"codex"},style:code,emphasis:secondary) }
+                                ProviderKind::CustomCli => { Text(content:tr!{"en"=>"CLI","zh-Hans"=>"CLI"},style:code,emphasis:secondary) }
+                            }
+                        }
                         IconButton(id:new_chat,label:tr!{"en"=>"New chat","zh-Hans"=>"新对话"},icon:"plus",enabled:!app.busy) => app.new_chat()
-                        PopoverButton(id:settings,label:tr!{"en"=>"API settings","zh-Hans"=>"API 设置"},icon:"gearshape",placement:below){
+                        PopoverButton(id:settings,label:tr!{"en"=>"Assistant settings","zh-Hans"=>"助手设置"},icon:"gearshape",placement:below,presented:draft.settings_open){
                             Column(gap:10,padding:18,width:340,align:leading){
-                                Text(content:tr!{"en"=>"API settings","zh-Hans"=>"API 设置"},style:headline)
-                                TextInput(id:endpoint,label:tr!{"en"=>"API URL","zh-Hans"=>"API 地址"},value:draft.endpoint,prompt:app.endpoint)
-                                TextInput(id:model,label:tr!{"en"=>"Model","zh-Hans"=>"模型"},value:draft.model,prompt:app.model)
-                                TextInput(id:key,label:tr!{"en"=>"API key","zh-Hans"=>"API 密钥"},value:draft.key,kind:secure,clear_key:app.saved)
-                                if app.has_key {
-                                    Button(id:clear,label:tr!{"en"=>"Clear saved key","zh-Hans"=>"清除已保存密钥"},prominence:plain,enabled:!app.busy) => app.clear_key()
+                                Watch(value:app.profile_rev) => draft.provider.set(app.provider)
+                                Watch(value:app.profile_rev) => draft.endpoint.set(app.endpoint)
+                                Watch(value:app.profile_rev) => draft.model.set(app.model)
+                                Watch(value:app.profile_rev) => draft.cli_command.set(app.cli_command)
+                                Watch(value:draft.settings_open) => draft.provider.set(app.provider)
+                                Watch(value:draft.settings_open) => draft.endpoint.set(app.endpoint)
+                                Watch(value:draft.settings_open) => draft.model.set(app.model)
+                                Watch(value:draft.settings_open) => draft.cli_command.set(app.cli_command)
+                                Text(content:tr!{"en"=>"Assistant settings","zh-Hans"=>"助手设置"},style:headline)
+                                if app.cli_supported {
+                                    Picker(id:provider,label:tr!{"en"=>"Backend","zh-Hans"=>"方式"},value:draft.provider,style:menu)
+                                }
+                                if draft.provider == ProviderKind::Api {
+                                    TextInput(id:endpoint,label:tr!{"en"=>"API URL","zh-Hans"=>"API 地址"},value:draft.endpoint,prompt:tr!{"en"=>"https://api.openai.com/v1","zh-Hans"=>"https://api.openai.com/v1"})
+                                    TextInput(id:model,label:tr!{"en"=>"Model","zh-Hans"=>"模型"},value:draft.model,prompt:tr!{"en"=>"gpt-4o-mini","zh-Hans"=>"gpt-4o-mini"})
+                                    if app.has_key {
+                                        TextInput(id:key_saved,label:tr!{"en"=>"API key","zh-Hans"=>"API 密钥"},value:draft.key,prompt:tr!{"en"=>"Saved (leave blank to keep)","zh-Hans"=>"已保存，留空保持不变"},kind:secure,clear_key:app.saved)
+                                        Button(id:clear,label:tr!{"en"=>"Clear saved key","zh-Hans"=>"清除已保存密钥"},prominence:plain,enabled:!app.busy) => app.clear_key()
+                                    } else {
+                                        TextInput(id:key,label:tr!{"en"=>"API key","zh-Hans"=>"API 密钥"},value:draft.key,prompt:tr!{"en"=>"sk-...","zh-Hans"=>"sk-..."},kind:secure,clear_key:app.saved)
+                                    }
+                                } else {
+                                    match draft.provider {
+                                        ProviderKind::Agy => {
+                                            if app.detected_agy != "" {
+                                                TextInput(id:agy_path,label:tr!{"en"=>"CLI path","zh-Hans"=>"CLI 路径"},value:draft.cli_command,prompt:app.detected_agy)
+                                            } else {
+                                                TextInput(id:agy_path_missing,label:tr!{"en"=>"CLI path","zh-Hans"=>"CLI 路径"},value:draft.cli_command,prompt:tr!{"en"=>"Auto-detect (not found)","zh-Hans"=>"自动检测（未找到）"})
+                                            }
+                                        }
+                                        ProviderKind::Claude => {
+                                            if app.detected_claude != "" {
+                                                TextInput(id:claude_path,label:tr!{"en"=>"CLI path","zh-Hans"=>"CLI 路径"},value:draft.cli_command,prompt:app.detected_claude)
+                                            } else {
+                                                TextInput(id:claude_path_missing,label:tr!{"en"=>"CLI path","zh-Hans"=>"CLI 路径"},value:draft.cli_command,prompt:tr!{"en"=>"Auto-detect (not found)","zh-Hans"=>"自动检测（未找到）"})
+                                            }
+                                        }
+                                        ProviderKind::Codex => {
+                                            if app.detected_codex != "" {
+                                                TextInput(id:codex_path,label:tr!{"en"=>"CLI path","zh-Hans"=>"CLI 路径"},value:draft.cli_command,prompt:app.detected_codex)
+                                            } else {
+                                                TextInput(id:codex_path_missing,label:tr!{"en"=>"CLI path","zh-Hans"=>"CLI 路径"},value:draft.cli_command,prompt:tr!{"en"=>"Auto-detect (not found)","zh-Hans"=>"自动检测（未找到）"})
+                                            }
+                                        }
+                                        ProviderKind::CustomCli => {
+                                            TextInput(id:custom_cli,label:tr!{"en"=>"CLI command","zh-Hans"=>"CLI 命令"},value:draft.cli_command,prompt:tr!{"en"=>"e.g. my-agent --prompt {{prompt}}","zh-Hans"=>"例如：my-agent --prompt {{prompt}}"})
+                                        }
+                                        ProviderKind::Api => {}
+                                    }
+                                    TextInput(id:cli_model,label:tr!{"en"=>"Model","zh-Hans"=>"模型"},value:draft.model,prompt:tr!{"en"=>"Default model","zh-Hans"=>"默认模型"})
                                 }
                                 Row(gap:8){
-                                    Button(id:test,label:tr!{"en"=>"Test connection","zh-Hans"=>"测试连接"},enabled:!app.busy) => app.test(draft.endpoint,draft.model,draft.key)
-                                    Button(id:save,label:tr!{"en"=>"Save","zh-Hans"=>"保存"},prominence:prominent,enabled:!app.busy) => app.save(draft.endpoint,draft.model,draft.key)
+                                    Button(id:test,label:tr!{"en"=>"Test connection","zh-Hans"=>"测试连接"},enabled:!app.busy) => app.test(draft.provider,draft.endpoint,draft.model,draft.cli_command,draft.key)
+                                    Button(id:save,label:tr!{"en"=>"Save","zh-Hans"=>"保存"},prominence:prominent,enabled:!app.busy) => app.save(draft.provider,draft.endpoint,draft.model,draft.cli_command,draft.key)
                                 }
                                 if app.notice != "" {Text(content:app.notice,style:caption,emphasis:secondary)}
                             }
@@ -119,7 +176,7 @@ pub fn app(app: assistant::Client, windows: AppWindows, #[session] draft: Draft)
                         if app.notice != "" {Text(content:app.notice,style:caption,emphasis:secondary)}
                         else {
                             if app.empty {
-                                Text(content:tr!{"en"=>"Connect a model in API settings. Return to send.","zh-Hans"=>"在 API 设置中连接模型，按回车发送。"},style:caption,emphasis:secondary)
+                                Text(content:tr!{"en"=>"Connect a model or local CLI in Assistant settings. Return to send.","zh-Hans"=>"在助手设置中配置模型或本地 CLI，按回车发送。"},style:caption,emphasis:secondary)
                             }
                         }
                     }

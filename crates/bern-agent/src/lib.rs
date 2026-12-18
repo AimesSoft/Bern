@@ -1,4 +1,5 @@
 //! An opt-in assistant for the live application command catalog.
+mod cli;
 mod model;
 mod peer;
 #[cfg(feature = "javascript")]
@@ -14,6 +15,7 @@ pub use web::{SearchHit, SearchProvider, SearchService};
 mod run;
 mod settings;
 pub use bern_protocol::cli::{CliCall, CliInput, CliPolicy, CliTargetKind};
+pub use cli::*;
 pub use model::*;
 pub use peer::*;
 #[cfg(feature = "javascript")]

@@ -1023,11 +1023,20 @@ impl RenderOnce for Md3TextFieldElement {
         let sync_value = !self.controlled || !controls::focused(&self.key);
 
         let editor = state.read(cx).editor.clone_ref();
+        let target_prompt = if uses_material_field {
+            ""
+        } else {
+            props.prompt.as_str()
+        };
         match &editor {
             Md3Editor::Line(input_state) => {
                 let shown = input_state.read(cx).value().to_string();
                 if sync_value && shown != value {
                     input_state.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+                if input_state.read(cx).presentation().placeholder().as_str() != target_prompt {
+                    let prompt = target_prompt.to_owned();
+                    input_state.update(cx, |input, cx| input.set_placeholder(prompt, window, cx));
                 }
                 if requested {
                     input_state.update(cx, |input, cx| input.focus(window, cx));
@@ -1037,6 +1046,17 @@ impl RenderOnce for Md3TextFieldElement {
                 let shown = textarea_state.read(cx).value().to_string();
                 if sync_value && shown != value {
                     textarea_state.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+                if textarea_state
+                    .read(cx)
+                    .presentation()
+                    .placeholder()
+                    .as_str()
+                    != target_prompt
+                {
+                    let prompt = target_prompt.to_owned();
+                    textarea_state
+                        .update(cx, |input, cx| input.set_placeholder(prompt, window, cx));
                 }
                 if requested {
                     textarea_state.update(cx, |input, cx| input.focus(window, cx));
