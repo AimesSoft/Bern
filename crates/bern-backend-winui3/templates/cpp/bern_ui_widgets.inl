@@ -9254,6 +9254,8 @@ inline void Section(Parent const& p, Ctx const& ctx, Str const& title, Str const
         auto x = section.paddingX.value_or(0), y = section.paddingY.value_or(0);
         auto rows = MakeFlex(false, 0, xaml::Thickness{x, y, x, y});
         rows.Name(kPlainSection);
+        rows.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+        MarkFullWidth(rows);
         children(Parent::Aligned(rows, xaml::HorizontalAlignment::Stretch, std::nullopt), ctx);
         p.Add(rows);
         return;
@@ -9264,6 +9266,8 @@ inline void Section(Parent const& p, Ctx const& ctx, Str const& title, Str const
     auto least = form ? form->rowHeight : std::nullopt;
     controls::StackPanel group;
     group.Spacing(4);
+    group.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    SetRole(group, L"bern-fill-width");
     if (title) {
         auto heading = TextOf(Bound(ctx, title));
         heading.Margin(xaml::Thickness{1, 0, 0, 4});
