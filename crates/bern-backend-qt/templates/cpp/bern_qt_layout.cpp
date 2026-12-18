@@ -38,6 +38,17 @@ bool HasProp(QQuickItem const* item, char const* key) {
     return item && item->property(key).isValid();
 }
 
+bool IsInternalDecorationChild(QQuickItem const* item) {
+    if (!item) return false;
+    if (PropBool(item, "bernBackground")) return true;
+    if (item->inherits("QQuickShaderEffect")) return true;
+    if (auto const* mo = item->metaObject(); mo && mo->className()) {
+        std::string_view cls(mo->className());
+        if (cls.find("MultiEffect") != std::string_view::npos) return true;
+    }
+    return false;
+}
+
 bool IsSpacerItem(QQuickItem const* item) {
     if (auto const* box = qobject_cast<BernBoxItem const*>(item)) return box->isSpacer;
     return PropBool(item, "bernSpacer");
@@ -251,6 +262,10 @@ void BernBoxItem::ConnectChildSignals(QQuickItem* child) {
 
 void BernBoxItem::InsertOrdered(int index, QQuickItem* child) {
     if (!child) return;
+    if (IsInternalDecorationChild(child)) {
+        child->setParentItem(this);
+        return;
+    }
     child->setParentItem(this);
     std::erase_if(orderedChildren, [child](QPointer<QQuickItem> const& p) { return !p || p.data() == child; });
     int clamped = std::clamp(index, 0, static_cast<int>(orderedChildren.size()));
@@ -258,7 +273,9 @@ void BernBoxItem::InsertOrdered(int index, QQuickItem* child) {
     // Keep z-order consistent with insertion order for Layers.
     if (mode == BoxMode::Layers) {
         for (size_t i = 0; i < orderedChildren.size(); ++i) {
-            if (orderedChildren[i]) orderedChildren[i]->setZ(static_cast<qreal>(i));
+            if (orderedChildren[i] && !PropBool(orderedChildren[i], "bernBackground")) {
+                orderedChildren[i]->setZ(static_cast<qreal>(i));
+            }
         }
     }
     ConnectChildSignals(child);
@@ -287,7 +304,7 @@ void BernBoxItem::geometryChange(QRectF const& newGeometry, QRectF const& oldGeo
 void BernBoxItem::itemChange(ItemChange change, ItemChangeData const& value) {
     QQuickItem::itemChange(change, value);
     if (change == ItemChildAddedChange && value.item) {
-        if (PropBool(value.item, "bernBackground")) return;
+        if (IsInternalDecorationChild(value.item)) return;
         bool known = false;
         for (auto const& p : orderedChildren) {
             if (p.data() == value.item) { known = true; break; }
@@ -922,9 +939,46 @@ void LazyRow(Parent const& p, Ctx const& c, StackProps props, EachProps each, Bu
         double totalW = st->padX * 2.0 + (n > 0 ? (static_cast<double>(n) * stride - st->gap) : 0.0);
         double totalH = props.height.Given() ? props.height.Now(st->ctx) : (st->estItemH + st->padY * 2.0);
         if (totalH <= 0.0) totalH = 40.0;
+        bool changed = std::abs(st->host->implicitWidth() - totalW) >= 0.5 ||
+                       std::abs(st->host->implicitHeight() - totalH) >= 0.5 ||
+                       !st->host->fixedWidth || std::abs(*st->host->fixedWidth - totalW) >= 0.5;
         SetImplicitEpsilon(st->host, totalW, totalH);
         st->host->fixedWidth = totalW;
         if (props.height.Given()) st->host->fixedHeight = totalH;
+        if (changed) st->host->MarkDirty();
+    };
+
+    auto relayoutMounted = [st, updateExtent] {
+        if (!st->host || st->disposed) return;
+        double maxH = 0.0;
+        bool metricsChanged = false;
+        for (auto const& [_, slot] : st->mountedSlots) {
+            if (!slot || !slot->wrapper || !slot->inRange) continue;
+            double iw = DesiredWidth(slot->wrapper);
+            double ih = DesiredHeight(slot->wrapper);
+            if (iw > 12.0 && !st->hasMeasuredW) {
+                st->estItemW = iw;
+                st->hasMeasuredW = true;
+                metricsChanged = true;
+            }
+            if (ih > maxH) maxH = ih;
+        }
+        if (maxH > 0.0 && std::abs(maxH - st->estItemH) >= 0.5) {
+            st->estItemH = maxH;
+            metricsChanged = true;
+        }
+        if (metricsChanged) {
+            updateExtent();
+        }
+        double newStride = std::max(24.0, st->estItemW) + st->gap;
+        for (auto const& [_, slot] : st->mountedSlots) {
+            if (slot && slot->wrapper && slot->inRange) {
+                double x = st->padX + static_cast<double>(slot->index) * newStride;
+                double w = DesiredWidth(slot->wrapper);
+                double h = DesiredHeight(slot->wrapper);
+                SetGeomEpsilon(slot->wrapper, x, st->padY, w > 0.0 ? w : st->estItemW, h > 0.0 ? h : st->estItemH);
+            }
+        }
     };
 
     auto computeRange = [st]() -> std::pair<int, int> {
@@ -954,7 +1008,7 @@ void LazyRow(Parent const& p, Ctx const& c, StackProps props, EachProps each, Bu
     auto pumpBuild = std::make_shared<std::function<void(bool)>>();
     auto syncViewport = std::make_shared<std::function<void()>>();
 
-    *pumpBuild = [st, pumpBuild, updateExtent](bool firstPass) {
+    *pumpBuild = [st, pumpBuild, updateExtent, relayoutMounted](bool firstPass) {
         if (st->disposed || !st->host || !st->pageShown) return;
         double const startMs = MonotonicMillis();
         size_t const maxItems = firstPass ? kMaxFirstFrameVirtualItems : static_cast<size_t>(16);
@@ -1002,6 +1056,8 @@ void LazyRow(Parent const& p, Ctx const& c, StackProps props, EachProps each, Bu
             }
             double x = st->padX + static_cast<double>(idx) * (std::max(24.0, st->estItemW) + st->gap);
             SetGeomEpsilon(wrap, x, st->padY, iw > 0.0 ? iw : st->estItemW, ih > 0.0 ? ih : st->estItemH);
+            QObject::connect(wrap, &QQuickItem::implicitWidthChanged, wrap, [relayoutMounted] { relayoutMounted(); });
+            QObject::connect(wrap, &QQuickItem::implicitHeightChanged, wrap, [relayoutMounted] { relayoutMounted(); });
             st->mountedSlots.emplace(k, std::move(slot));
             ++built;
         }
@@ -1357,6 +1413,21 @@ void LazyGrid(Parent const& p, Ctx const& c, GridProps props, EachProps each, Bu
                 }
             }
             positionSlot(*slot);
+            if (st->cellRatio <= 0.0) {
+                QPointer<BernBoxItem> weakWrap(wrap);
+                QObject::connect(wrap, &QQuickItem::implicitHeightChanged, wrap, [st, weakWrap, updateMetrics, positionSlot] {
+                    if (st->disposed || !weakWrap || st->cellRatio > 0.0) return;
+                    double measured = DesiredHeight(weakWrap);
+                    if (measured > 16.0 && (!st->hasMeasuredRowH || measured > st->estRowH + 0.5)) {
+                        st->estRowH = measured;
+                        st->hasMeasuredRowH = true;
+                        updateMetrics();
+                        for (auto& [_, s] : st->mountedSlots) {
+                            if (s && s->inRange) positionSlot(*s);
+                        }
+                    }
+                });
+            }
             st->mountedSlots.emplace(k, std::move(slot));
             ++built;
         }
@@ -1541,9 +1612,11 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
 
     BernSurfaceItem* bgRect = nullptr;
     if (props.style && props.style->draws) {
-        bgRect = new BernSurfaceItem(box);
+        bgRect = new BernSurfaceItem();
         bgRect->setBernBackground(true);
         bgRect->setZ(-100);
+        bgRect->setParent(box);
+        bgRect->setParentItem(box);
         box->clipChildren = props.style->corner.has_value();
         QPointer<BernSurfaceItem> weakBgSync(bgRect);
         QPointer<BernBoxItem> weakBoxSync(box);
@@ -1555,6 +1628,7 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
         };
         QObject::connect(box, &QQuickItem::widthChanged, bgRect, syncBg);
         QObject::connect(box, &QQuickItem::heightChanged, bgRect, syncBg);
+        syncBg();
     }
 
     QPointer<BernBoxItem> weak(box);
@@ -1572,8 +1646,11 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
         if (props.enabled) {
             weak->setEnabled(R::Truthy(props.enabled(c)));
         }
-        if (props.style && weakBg) {
-            ApplyStyle(weakBg, c.win, props.style);
+        if (props.style) {
+            if (weakBg) {
+                ApplyStyle(weakBg, c, props.style);
+            }
+            ApplyShadow(weak, props.style);
         }
         weak->MarkDirty();
     });
@@ -2019,8 +2096,13 @@ Flickable {
             }
         }
         if (horizontal && !both) {
-            if (fh > 0.0 && std::abs(weakInner->height() - fh) >= 0.5) {
-                weakInner->setHeight(fh);
+            double ih = weakInner->implicitHeight();
+            if (ih > 0.0 && std::abs(weakSv->implicitHeight() - ih) >= 0.5) {
+                weakSv->setImplicitHeight(ih);
+            }
+            double targetH = std::max(fh, ih);
+            if (targetH > 0.0 && std::abs(weakInner->height() - targetH) >= 0.5) {
+                weakInner->setHeight(targetH);
             }
             double targetW = std::max(fw, weakInner->implicitWidth());
             if (targetW > 0.0 && std::abs(weakInner->width() - targetW) >= 0.5) {
@@ -2805,7 +2887,7 @@ ItemDelegate {
             SetQmlProp(weak, "icon.color", QColor(Qt::transparent));
             SetQmlProp(weak, "icon.source", QUrl(IconUrl(props.icon, fg, 16)));
         }
-        if (props.style) ApplyStyle(weak, c.win, props.style, false, false, selected);
+        if (props.style) ApplyStyle(weak, c, props.style, false, false, selected);
 
         if (c.sidebar) {
             for (auto& e : c.sidebar->entries) {
@@ -3235,7 +3317,7 @@ void Divider(Parent const& p, Ctx const& c) {
     QPointer<BernSurfaceItem> weak(line);
     Reactive::Run([weak, c] {
         if (!weak) return;
-        weak->setColor(ColorOf(c.win, IsDark(c.win), Paint("control.border")));
+        weak->setColor(ColorOf(c.win, IsDark(c), Paint("control.border")));
     });
     p.Add(line);
 }
@@ -3282,7 +3364,7 @@ void WindowDragArea(Parent const& p, Ctx const& c, Build children) {
     };
     area->installEventFilter(filter);
     p.Add(area);
-    if (children) children(Parent::Of(area), c);
+    if (children) children(p.Wrap(area), c);
 }
 
 void WindowButtons(Parent const& p, Ctx const& c) {
@@ -3351,7 +3433,7 @@ void FocusRegion(Parent const& p, Ctx const& c, Build children) {
     auto* box = new BernBoxItem(BoxMode::Layers);
     box->setFlag(QQuickItem::ItemIsFocusScope, true);
     p.Add(box);
-    if (children) children(Parent::Of(box), c);
+    if (children) children(p.Wrap(box), c);
 }
 
 void Toolbar(Parent const& p, Ctx const& c, Build children) {
@@ -3485,7 +3567,7 @@ void Place(Parent const& p, Ctx const& c, PlaceProps props, Build build) {
         weak->MarkDirty();
     });
     p.Add(wrap);
-    if (build) build(Parent::Of(wrap), c);
+    if (build) build(p.Wrap(wrap), c);
 }
 
 void Decorate(Parent const& p, Ctx const& c, DecorateProps props, Build build) {
@@ -3614,7 +3696,7 @@ void Decorate(Parent const& p, Ctx const& c, DecorateProps props, Build build) {
     }
 
     p.Add(wrap);
-    if (build) build(Parent::Of(wrap), innerCtx);
+    if (build) build(p.Wrap(wrap), innerCtx);
 }
 
 void SkeletonHost(Parent const& p, Ctx const& c, Get active, Build skeleton, Build content) {

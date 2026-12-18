@@ -122,18 +122,21 @@ void PositionPopupRelativeTo(QObject* popup, QQuickItem* anchor, char const* pla
     if (!popup || !anchor) return;
     auto* win = anchor->window();
     if (!win) return;
+    constexpr double kEdgeMargin = 8.0;
     QPointF topLeft = anchor->mapToScene(QPointF(0, 0));
-    double popH = popup->property("implicitHeight").toDouble();
+    double popH = std::max(popup->property("height").toDouble(), popup->property("implicitHeight").toDouble());
     if (popH <= 0.0) popH = 180.0;
-    double popW = popup->property("implicitWidth").toDouble();
+    double popW = std::max(popup->property("width").toDouble(), popup->property("implicitWidth").toDouble());
     if (popW <= 0.0) popW = 200.0;
-    double x = std::clamp(topLeft.x(), 4.0, std::max(4.0, static_cast<double>(win->width()) - popW - 4.0));
+    double maxX = std::max(kEdgeMargin, static_cast<double>(win->width()) - popW - kEdgeMargin);
+    double x = std::clamp(topLeft.x(), kEdgeMargin, maxX);
     bool above = placement && std::string_view(placement) == "above";
     double y = above ? (topLeft.y() - popH - 4.0) : (topLeft.y() + anchor->height() + 4.0);
-    if (!above && y + popH > win->height() - 4.0 && topLeft.y() - popH - 4.0 >= 4.0) {
+    if (!above && y + popH > win->height() - kEdgeMargin && topLeft.y() - popH - 4.0 >= kEdgeMargin) {
         y = topLeft.y() - popH - 4.0;
     }
-    y = std::clamp(y, 4.0, std::max(4.0, static_cast<double>(win->height()) - popH - 4.0));
+    double maxY = std::max(kEdgeMargin, static_cast<double>(win->height()) - popH - kEdgeMargin);
+    y = std::clamp(y, kEdgeMargin, maxY);
     popup->setProperty("x", x);
     popup->setProperty("y", y);
 }
@@ -221,7 +224,7 @@ TextEdit {
             QObject::connect(box, &QQuickItem::implicitHeightChanged, bg, sync);
             Reactive::Run([weakBg, c, mark = props.mark] {
                 if (!weakBg) return;
-                QColor col = ColorOf(c.win, IsDark(c.win), Paint(mark));
+                QColor col = ColorOf(c.win, IsDark(c), Paint(mark));
                 col.setAlphaF(0.22);
                 weakBg->setProperty("color", col);
             });
@@ -275,7 +278,7 @@ TextEdit {
             }
         }
 
-        bool dark = IsDark(c.win);
+        bool dark = IsDark(c);
         char const* role = "text.primary";
         if (props.color && *props.color) {
             std::string_view col(props.color);
@@ -314,7 +317,7 @@ void Label(Parent const& p, Ctx const& c, LabelProps props) {
             Reactive::Run([weakImg, c, icon = props.icon, color = props.color, sz] {
                 if (!weakImg) return;
                 char const* role = (color && *color) ? color : "icon.primary";
-                QColor fg = ColorOf(c.win, IsDark(c.win), Paint(role));
+                QColor fg = ColorOf(c.win, IsDark(c), Paint(role));
                 weakImg->setProperty("source", IconUrl(icon, fg, sz));
             });
             Parent::Of(row).Add(img);
@@ -443,7 +446,7 @@ Image {
 
     Reactive::Run([weakHost, weakImg, weakPh, imgState, syncSourceSize, c, props] {
         if (!weakHost || !weakImg) return;
-        bool dark = IsDark(c.win);
+        bool dark = IsDark(c);
         if (props.width.Given()) {
             weakHost->fixedWidth = props.width.Now(c);
             weakHost->fillWidth = false;
@@ -531,7 +534,7 @@ void Skeleton(Parent const& p, Ctx const& c, SkeletonProps props) {
     QPointer<BernSurfaceItem> weak(rect);
     Reactive::Run([weak, weakAnim, c, props] {
         if (!weak) return;
-        bool dark = IsDark(c.win);
+        bool dark = IsDark(c);
         QColor base = ColorOf(c.win, dark, Paint("text.primary"));
         base.setAlphaF(std::clamp(props.baseOpacity, 0.03, 0.4));
         weak->setColor(base);
@@ -727,6 +730,7 @@ Button { }
         QObject::connect(hostParent, &QQuickItem::heightChanged, hostParent, syncBoxSize);
         QObject::connect(box, &QQuickItem::implicitWidthChanged, hostParent, syncImplicit);
         QObject::connect(box, &QQuickItem::implicitHeightChanged, hostParent, syncImplicit);
+        box->LayoutNow();
         syncImplicit();
         syncBoxSize();
     }
@@ -740,7 +744,7 @@ Button { }
         bool en = props.enabled ? R::Truthy(props.enabled(c)) : true;
         weak->setEnabled(en);
         if (props.icon && *props.icon) {
-            bool dark = IsDark(c.win);
+            bool dark = IsDark(c);
             QColor fg;
             if (!en && props.style && props.style->disabled && props.style->disabled->foreground) {
                 fg = ColorOf(c.win, dark, *props.style->disabled->foreground);
@@ -764,7 +768,37 @@ Button { }
             weak->setProperty("iconSource", IconUrl(props.icon, fg, sz));
         }
         ApplyControlShape(weak, props.shape, c);
-        if (props.style) ApplyStyle(weak, c.win, props.style, false, false, false, false, !en);
+        if (props.style) {
+            ApplyStyle(weak, c, props.style, false, false, false, false, !en);
+        } else if (!c.appearance.empty()) {
+            bool dark = IsDark(c);
+            bool differs = dark != IsDark(c.win);
+            bool isQuiet = props.prominence &&
+                (std::string_view(props.prominence) == "plain" ||
+                 std::string_view(props.prominence) == "quiet" ||
+                 std::string_view(props.prominence) == "subtle");
+            bool isAccent = (props.role && std::string_view(props.role) == "destructive") ||
+                (props.prominence && (std::string_view(props.prominence) == "primary" ||
+                                      std::string_view(props.prominence) == "prominent" ||
+                                      std::string_view(props.prominence) == "accent"));
+            if (differs && !isAccent && !hasChildren) {
+                weak->setProperty("hasCustomFg", true);
+                weak->setProperty("fgColor", ColorOf(c.win, dark, Paint("text.primary")));
+            } else {
+                weak->setProperty("hasCustomFg", false);
+            }
+            if (differs && !isQuiet && !isAccent && !hasChildren) {
+                QColor bg = ColorOf(c.win, dark, Paint("surface.raised"));
+                bg.setAlphaF(dark ? 0.78 : 0.92);
+                weak->setProperty("hasCustomBg", true);
+                weak->setProperty("bgColor", bg);
+                weak->setProperty("borderColor", ColorOf(c.win, dark, Paint("control.border")));
+                weak->setProperty("borderWidth", 1.0);
+            } else {
+                weak->setProperty("hasCustomBg", false);
+                weak->setProperty("borderWidth", 0.0);
+            }
+        }
     });
 
     auto invoke = [c, props] {
@@ -1320,7 +1354,7 @@ void Switch(Parent const& p, Ctx const& c, SwitchProps props) {
             weak->setProperty("checked", checked);
             *syncing = false;
         }
-        bool dark = IsDark(c.win);
+        bool dark = IsDark(c);
         weak->setProperty("hasAccentColor", true);
         weak->setProperty("accentColor", ColorOf(c.win, dark, Paint("accent")));
         if (props.look && props.look->base.foreground) {
@@ -1691,6 +1725,27 @@ void Picker(Parent const& p, Ctx const& c, PickerProps props) {
                 bool isSel = readTag() == opt.value;
                 weakBtn->setProperty("prominence", isSel ? QStringLiteral("primary") : (isSeg ? QStringLiteral("quiet") : QStringLiteral("standard")));
                 ApplyControlShape(weakBtn, shape, c);
+                if (!c.appearance.empty()) {
+                    bool dark = IsDark(c);
+                    bool differs = dark != IsDark(c.win);
+                    if (differs && !isSel) {
+                        weakBtn->setProperty("hasCustomFg", true);
+                        weakBtn->setProperty("fgColor", ColorOf(c.win, dark, Paint("text.primary")));
+                        if (!isSeg) {
+                            weakBtn->setProperty("hasCustomBg", true);
+                            weakBtn->setProperty("bgColor", ColorOf(c.win, dark, Paint("surface.raised")));
+                            weakBtn->setProperty("borderColor", ColorOf(c.win, dark, Paint("control.border")));
+                            weakBtn->setProperty("borderWidth", 1.0);
+                        } else {
+                            weakBtn->setProperty("hasCustomBg", false);
+                            weakBtn->setProperty("borderWidth", 0.0);
+                        }
+                    } else {
+                        weakBtn->setProperty("hasCustomFg", false);
+                        weakBtn->setProperty("hasCustomBg", false);
+                        weakBtn->setProperty("borderWidth", 0.0);
+                    }
+                }
             });
             ConnectQml(btn, SIGNAL(clicked()), btn, [selectVariant, v = opt.value] { selectVariant(v); });
             Parent::Of(host).Add(btn);
@@ -1924,7 +1979,7 @@ void Tooltip(Parent const& p, Ctx const& c, TooltipProps props, Build children) 
     }
 
     p.Add(wrap);
-    if (children) children(Parent::Of(wrap), c.WithTooltip());
+    if (children) children(p.Wrap(wrap), c.WithTooltip());
 }
 
 void Banner(Parent const& p, Ctx const& c, BannerProps props, Build actions) {
@@ -2990,7 +3045,7 @@ void PopoverButton(Parent const& p, Ctx const& c, PopoverButtonProps props, Buil
             weakBtn->setProperty("text", QString());
         }
         if (hasIcon) {
-            bool dark = IsDark(c.win);
+            bool dark = IsDark(c);
             QColor fg = (props.style && props.style->base.foreground)
                             ? ColorOf(c.win, dark, *props.style->base.foreground)
                             : ColorOf(c.win, dark, Paint("icon.primary"));
@@ -2999,18 +3054,72 @@ void PopoverButton(Parent const& p, Ctx const& c, PopoverButtonProps props, Buil
             weakBtn->setProperty("iconSource", IconUrl(props.icon, fg, sz));
         }
         ApplyControlShape(weakBtn, props.shape, c);
-        if (props.style) ApplyStyle(weakBtn, c.win, props.style);
+        if (props.style) {
+            ApplyStyle(weakBtn, c, props.style);
+        } else if (!c.appearance.empty()) {
+            bool dark = IsDark(c);
+            bool differs = dark != IsDark(c.win);
+            if (differs) {
+                weakBtn->setProperty("hasCustomFg", true);
+                weakBtn->setProperty("fgColor", ColorOf(c.win, dark, Paint("text.primary")));
+            } else {
+                weakBtn->setProperty("hasCustomFg", false);
+            }
+            if (differs && !props.plain) {
+                QColor bg = ColorOf(c.win, dark, Paint("surface.raised"));
+                bg.setAlphaF(dark ? 0.78 : 0.92);
+                weakBtn->setProperty("hasCustomBg", true);
+                weakBtn->setProperty("bgColor", bg);
+                weakBtn->setProperty("borderColor", ColorOf(c.win, dark, Paint("control.border")));
+                weakBtn->setProperty("borderWidth", 1.0);
+            } else {
+                weakBtn->setProperty("hasCustomBg", false);
+                weakBtn->setProperty("borderWidth", 0.0);
+            }
+        }
 
         bool open = isOpen();
         if (!weakPopup) return;
         if (open) {
+            if (!c.appearance.empty() && IsDark(c) != IsDark(c.win)) {
+                bool dark = IsDark(c);
+                weakPopup->setProperty("hasCustomBg", true);
+                weakPopup->setProperty("bgColor", ColorOf(c.win, dark, Paint("surface.raised")));
+                weakPopup->setProperty("borderColor", ColorOf(c.win, dark, Paint("control.border")));
+            } else if (!c.appearance.empty()) {
+                weakPopup->setProperty("hasCustomBg", false);
+            }
             QQuickItem* host = qobject_cast<QQuickItem*>(weakPopup->property("contentHost").value<QObject*>());
             if (host && !*contentScope && content) {
                 *contentScope = std::make_unique<Scope>();
                 auto* box = new BernBoxItem(BoxMode::Column, host);
                 box->padLeft = box->padRight = 10.0;
                 box->padTop = box->padBottom = 10.0;
+                QPointer<QQuickItem> wh(host);
+                QPointer<BernBoxItem> wb(box);
+                auto syncPopupBox = [wh, wb, weakPopup, weakBtn, placement = props.placement] {
+                    if (!wh || !wb) return;
+                    double iw = wb->implicitWidth();
+                    double ih = wb->implicitHeight();
+                    if (weakBtn && weakBtn->window()) {
+                        double maxW = std::max(120.0, static_cast<double>(weakBtn->window()->width()) - 16.0);
+                        double maxH = std::max(80.0, static_cast<double>(weakBtn->window()->height()) - 16.0);
+                        iw = std::min(iw, maxW);
+                        ih = std::min(ih, maxH);
+                    }
+                    if (iw > 0.0 && std::abs(wb->width() - iw) >= 0.5) wb->setWidth(iw);
+                    if (ih > 0.0 && std::abs(wb->height() - ih) >= 0.5) wb->setHeight(ih);
+                    if (std::abs(wh->implicitWidth() - iw) >= 0.5) wh->setImplicitWidth(iw);
+                    if (std::abs(wh->implicitHeight() - ih) >= 0.5) wh->setImplicitHeight(ih);
+                    if (weakPopup && weakBtn) {
+                        PositionPopupRelativeTo(weakPopup, weakBtn, placement);
+                    }
+                };
                 (*contentScope)->Run([&] { content(Parent::Of(box), c.WithShell()); });
+                QObject::connect(box, &QQuickItem::implicitWidthChanged, box, syncPopupBox);
+                QObject::connect(box, &QQuickItem::implicitHeightChanged, box, syncPopupBox);
+                box->LayoutNow();
+                syncPopupBox();
             }
             PositionPopupRelativeTo(weakPopup, weakBtn, props.placement);
             QMetaObject::invokeMethod(weakPopup, "open");
@@ -3134,10 +3243,25 @@ void Menu(Parent const& p, Ctx const& c, char const* id, Str label, char const* 
         if (!weakBtn) return;
         if (!look.iconOnly && label) weakBtn->setProperty("text", label(c));
         if (icon && *icon) {
-            QColor fg = ColorOf(c.win, IsDark(c.win), Paint("icon.primary"));
+            QColor fg = ColorOf(c.win, IsDark(c), Paint("icon.primary"));
             weakBtn->setProperty("iconSource", IconUrl(icon, fg, 16));
         }
         ApplyControlShape(weakBtn, look.shape, c);
+        if (!c.appearance.empty() && IsDark(c) != IsDark(c.win)) {
+            bool dark = IsDark(c);
+            QColor bg = ColorOf(c.win, dark, Paint("surface.raised"));
+            bg.setAlphaF(dark ? 0.78 : 0.92);
+            weakBtn->setProperty("hasCustomBg", true);
+            weakBtn->setProperty("bgColor", bg);
+            weakBtn->setProperty("hasCustomFg", true);
+            weakBtn->setProperty("fgColor", ColorOf(c.win, dark, Paint("text.primary")));
+            weakBtn->setProperty("borderColor", ColorOf(c.win, dark, Paint("control.border")));
+            weakBtn->setProperty("borderWidth", 1.0);
+        } else if (!c.appearance.empty()) {
+            weakBtn->setProperty("hasCustomBg", false);
+            weakBtn->setProperty("hasCustomFg", false);
+            weakBtn->setProperty("borderWidth", 0.0);
+        }
     });
 
     auto openMenu = [weakBtn, c, items, hideDisabled = look.hideDisabled] {
@@ -3221,7 +3345,7 @@ void Drop(Parent const& p, Ctx const& c, DropProps props, Build children) {
     };
     area->installEventFilter(filter);
     p.Add(area);
-    if (children) children(Parent::Of(area), c);
+    if (children) children(p.Wrap(area), c);
 
     if (props.id && *props.id) {
         Actions act;
@@ -3256,7 +3380,7 @@ void Pinch(Parent const& p, Ctx const& c, GestureProps props, Build children) {
     };
     wrap->installEventFilter(filter);
     p.Add(wrap);
-    if (children) children(Parent::Of(wrap), c);
+    if (children) children(p.Wrap(wrap), c);
 }
 
 void Swipe(Parent const& p, Ctx const& c, GestureProps props, Build children) {
@@ -3435,7 +3559,7 @@ void Swipe(Parent const& p, Ctx const& c, GestureProps props, Build children) {
     };
     wrap->installEventFilter(filter);
     p.Add(wrap);
-    if (children) children(Parent::Of(wrap), c);
+    if (children) children(p.Wrap(wrap), c);
 
     if (props.id && *props.id && props.field) {
         Field field = *props.field;
@@ -3614,7 +3738,7 @@ void PointerEvents(Parent const& p, Ctx const& c, PointerEventsProps props, Buil
     };
     wrap->installEventFilter(filter);
     p.Add(wrap);
-    if (children) children(Parent::Of(wrap), c);
+    if (children) children(p.Wrap(wrap), c);
 }
 
 void KeyShortcut(Parent const& /*p*/, Ctx const& c, KeyShortcutProps props) {

@@ -845,6 +845,10 @@ BernVideoItem::BernVideoItem(QQuickItem* parent) : QQuickItem(parent) {
 }
 
 BernVideoItem::~BernVideoItem() {
+    if (m_windowScreenConn) {
+        QObject::disconnect(m_windowScreenConn);
+        m_windowScreenConn = {};
+    }
     Detach();
 }
 
@@ -880,11 +884,143 @@ void BernVideoItem::SetPageShown(bool shown) {
     }
 }
 
+struct BernVideoItem::FrameSinkState {
+    std::mutex lock;
+    QImage pending;
+    std::atomic<bool> scheduled{false};
+    std::atomic<bool> alive{true};
+    QPointer<BernVideoItem> item;
+    std::weak_ptr<FrameSinkState> self;
+};
+
+void BernVideoItem::OnKernelFrame(void* userdata, uint32_t width, uint32_t height, uint8_t const* pixels, size_t len) {
+    auto* state = static_cast<FrameSinkState*>(userdata);
+    if (!state || !state->alive.load(std::memory_order_acquire) || !pixels || width == 0 || height == 0) return;
+    uint64_t expected = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 4ull;
+    if (len < expected || width > 16384u || height > 16384u) return;
+
+    // `bern_media::kernel::VideoFrame` is opaque, top-down, tightly packed RGBA8.
+    // `QImage::Format_RGBX8888` matches byte-order R, G, B, X (no R/B swap) and
+    // marks the texture opaque for Qt Quick's scene graph.
+    QImage img(static_cast<int>(width), static_cast<int>(height), QImage::Format_RGBX8888);
+    if (img.isNull()) return;
+    size_t rowBytes = static_cast<size_t>(width) * 4u;
+    if (static_cast<size_t>(img.bytesPerLine()) == rowBytes) {
+        std::memcpy(img.bits(), pixels, static_cast<size_t>(expected));
+    } else {
+        for (uint32_t y = 0; y < height; ++y) {
+            std::memcpy(img.scanLine(static_cast<int>(y)), pixels + static_cast<size_t>(y) * rowBytes, rowBytes);
+        }
+    }
+
+    {
+        std::lock_guard guard(state->lock);
+        if (!state->alive.load(std::memory_order_relaxed)) return;
+        state->pending = std::move(img);
+    }
+
+    if (!state->scheduled.exchange(true, std::memory_order_acq_rel)) {
+        auto strong = state->self.lock();
+        QCoreApplication* appInstance = QCoreApplication::instance();
+        if (!strong || !appInstance) {
+            state->scheduled.store(false, std::memory_order_release);
+            return;
+        }
+        QMetaObject::invokeMethod(appInstance, [strong = std::move(strong)] {
+            strong->scheduled.store(false, std::memory_order_release);
+            if (!strong->alive.load(std::memory_order_acquire)) return;
+            QImage next;
+            {
+                std::lock_guard guard(strong->lock);
+                next = std::move(strong->pending);
+            }
+            if (strong->item && !next.isNull()) {
+                strong->item->SetFrame(next);
+            }
+        }, Qt::QueuedConnection);
+    }
+}
+
+void BernVideoItem::AttachKernelSurfaceIfReady() {
+    if (!Media::Kernel() || m_player.empty() || !m_kernelToken.empty()) return;
+    QQuickWindow* win = window();
+    if (!win) return;
+    if (width() < 1.0 || height() < 1.0) return;
+
+    double scale = win->effectiveDevicePixelRatio();
+    if (!std::isfinite(scale) || scale <= 0.0) scale = 1.0;
+    Media::SurfaceSize sz{
+        static_cast<uint32_t>(std::max<long>(1L, std::lround(width() * scale))),
+        static_cast<uint32_t>(std::max<long>(1L, std::lround(height() * scale))),
+        scale,
+    };
+    uint32_t fitCode = (m_fit == "cover") ? 1u : (m_fit == "fill" ? 2u : 0u);
+    if (Media::KernelSurfaceKind() == 2) {
+        if (m_frameSinkId != 0 || m_frameSink) {
+            DetachKernelSurface();
+        }
+        auto state = std::make_shared<FrameSinkState>();
+        state->item = this;
+        state->self = state;
+        uint64_t sinkId = bern_media_frame_sink_register(&BernVideoItem::OnKernelFrame, state.get());
+        if (sinkId == 0) return;
+        m_frameSink = std::move(state);
+        m_frameSinkId = sinkId;
+        m_kernelToken = Media::AttachFrameSink(sinkId, sz, fitCode, m_player, m_windowId);
+        if (m_kernelToken.empty()) {
+            if (m_frameSink) {
+                m_frameSink->alive.store(false, std::memory_order_release);
+            }
+            bern_media_frame_sink_unregister(sinkId);
+            m_frameSinkId = 0;
+            if (m_frameSink) {
+                {
+                    std::lock_guard guard(m_frameSink->lock);
+                    m_frameSink->pending = QImage();
+                }
+                m_frameSink.reset();
+            }
+            return;
+        }
+        m_lastSurfaceSize = sz;
+    } else {
+        m_kernelToken = Media::AttachNativeWindow(static_cast<uint64_t>(win->winId()), sz, fitCode, m_player, m_windowId);
+        m_lastSurfaceSize = sz;
+    }
+}
+
+void BernVideoItem::DetachKernelSurface() {
+    if (m_frameSink) {
+        m_frameSink->alive.store(false, std::memory_order_release);
+    }
+    if (!m_kernelToken.empty()) {
+        Media::Detach(m_kernelToken);
+        m_kernelToken.clear();
+    }
+    if (m_frameSinkId != 0) {
+        bern_media_frame_sink_unregister(m_frameSinkId);
+        m_frameSinkId = 0;
+    }
+    if (m_frameSink) {
+        {
+            std::lock_guard guard(m_frameSink->lock);
+            m_frameSink->pending = QImage();
+        }
+        m_frameSink.reset();
+    }
+    m_lastSurfaceSize = Media::SurfaceSize{0, 0, 0.0};
+}
+
 void BernVideoItem::AttachPlayer(std::string const& playerId, std::string const& windowId) {
     Detach();
     m_player = playerId;
     m_windowId = windowId;
     if (m_player.empty()) return;
+
+    if (Media::Kernel()) {
+        AttachKernelSurfaceIfReady();
+        return;
+    }
 
     QPointer<BernVideoItem> weak(this);
     m_screenToken = Media::Show(m_player, [weak](Media::Frames const& frames) {
@@ -893,21 +1029,6 @@ void BernVideoItem::AttachPlayer(std::string const& playerId, std::string const&
             weak->SetFrame(frames.frame);
         }
     });
-
-    if (Media::Kernel()) {
-        double scale = window() ? window()->effectiveDevicePixelRatio() : 1.0;
-        Media::SurfaceSize sz{
-            static_cast<uint32_t>(std::max<long>(1L, std::lround(width() * scale))),
-            static_cast<uint32_t>(std::max<long>(1L, std::lround(height() * scale))),
-            scale,
-        };
-        uint32_t fitCode = (m_fit == "cover") ? 1u : (m_fit == "fill" ? 2u : 0u);
-        if (Media::KernelSurfaceKind() == 2) {
-            m_kernelToken = Media::AttachFrameSink(reinterpret_cast<uint64_t>(this), sz, fitCode, m_player, m_windowId);
-        } else if (window()) {
-            m_kernelToken = Media::AttachNativeWindow(static_cast<uint64_t>(window()->winId()), sz, fitCode, m_player, m_windowId);
-        }
-    }
 }
 
 void BernVideoItem::SetDirectSource(QString const& url) {
@@ -945,10 +1066,7 @@ void BernVideoItem::Detach() {
         Media::Hide(m_screenToken);
         m_screenToken = 0;
     }
-    if (!m_kernelToken.empty()) {
-        Media::Detach(m_kernelToken);
-        m_kernelToken.clear();
-    }
+    DetachKernelSurface();
 #ifdef BERN_WITH_MULTIMEDIA
     if (auto* player = qobject_cast<QMediaPlayer*>(m_directPlayer)) {
         player->stop();
@@ -956,19 +1074,31 @@ void BernVideoItem::Detach() {
         m_directPlayer = nullptr;
     }
 #endif
+    m_player.clear();
+    m_windowId.clear();
     m_frame = QImage();
     m_frameDirty = false;
 }
 
 void BernVideoItem::SyncSurfaceSize() {
+    if (Media::Kernel() && m_kernelToken.empty()) {
+        AttachKernelSurfaceIfReady();
+        return;
+    }
+    if (width() < 1.0 || height() < 1.0) return;
     double scale = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    if (!std::isfinite(scale) || scale <= 0.0) scale = 1.0;
     uint32_t wPx = static_cast<uint32_t>(std::max<long>(1L, std::lround(width() * scale)));
     uint32_t hPx = static_cast<uint32_t>(std::max<long>(1L, std::lround(height() * scale)));
     if (m_screenToken != 0) {
         Media::Resize(m_screenToken, wPx, hPx);
     }
     if (!m_kernelToken.empty()) {
-        Media::Resize(m_kernelToken, Media::SurfaceSize{wPx, hPx, scale});
+        Media::SurfaceSize sz{wPx, hPx, scale};
+        if (sz != m_lastSurfaceSize) {
+            m_lastSurfaceSize = sz;
+            Media::Resize(m_kernelToken, sz);
+        }
     }
 }
 
@@ -983,7 +1113,21 @@ void BernVideoItem::geometryChange(QRectF const& newGeometry, QRectF const& oldG
 
 void BernVideoItem::itemChange(ItemChange change, ItemChangeData const& value) {
     QQuickItem::itemChange(change, value);
-    if (change == ItemVisibleHasChanged && value.boolValue && m_pageShown && !m_frame.isNull()) {
+    if (change == ItemSceneChange) {
+        if (m_windowScreenConn) {
+            QObject::disconnect(m_windowScreenConn);
+            m_windowScreenConn = {};
+        }
+        if (value.window) {
+            QPointer<BernVideoItem> weak(this);
+            m_windowScreenConn = QObject::connect(value.window, &QWindow::screenChanged, this, [weak](QScreen*) {
+                if (weak) weak->SyncSurfaceSize();
+            });
+            SyncSurfaceSize();
+        } else {
+            DetachKernelSurface();
+        }
+    } else if (change == ItemVisibleHasChanged && value.boolValue && m_pageShown && !m_frame.isNull()) {
         m_frameDirty = true;
         update();
     }
@@ -1100,7 +1244,7 @@ void Canvas(Parent const& p, Ctx const& c, CanvasProps props, std::function<std:
             weak->setProperty("bernFixedH", h);
             weak->setImplicitHeight(h);
         }
-        bool dark = IsDark(c.win);
+        bool dark = IsDark(c);
         weak->SetOps(ops ? ops(c) : std::vector<DrawOp>{}, dark);
     });
 
@@ -1152,7 +1296,7 @@ void Svg(Parent const& p, Ctx const& c, SvgProps props) {
             if (f == "cover") fit = 1;
             else if (f == "fill") fit = 2;
         }
-        bool dark = IsDark(c.win);
+        bool dark = IsDark(c);
         QColor textCol = ColorOf(c.win, dark, Paint("text.primary"));
         weak->Configure(playing, speed, restart, fit, props.interactive, dark, false, textCol);
     });
@@ -1169,10 +1313,6 @@ void Video(Parent const& p, Ctx const& c, VideoProps props) {
     video->setProperty("bernFillW", true);
     video->setProperty("bernFillH", true);
     video->SetFit(props.fit ? std::string(props.fit) : std::string("contain"));
-
-    if (props.player && *props.player) {
-        video->AttachPlayer(props.player, c.win ? c.win->id : std::string());
-    }
 
     QPointer<BernVideoItem> weakVideo(video);
     Reactive::Run([weakVideo, c, props] {
@@ -1232,6 +1372,13 @@ void Video(Parent const& p, Ctx const& c, VideoProps props) {
     }
 
     p.Add(layer);
+
+    if (props.player && *props.player) {
+        video->AttachPlayer(props.player, c.win ? c.win->id : std::string());
+    }
+    Reactive::OnCleanup([weakVideo] {
+        if (weakVideo) weakVideo->Detach();
+    });
 
     if (props.id && *props.id) {
         Actions act;

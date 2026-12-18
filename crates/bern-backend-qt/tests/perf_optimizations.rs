@@ -320,3 +320,150 @@ fn keep_alive_lru_aux_window_reuse_value_32b_and_idle_memory_trim() {
         );
     }
 }
+
+#[test]
+fn layers_background_isolation_wrapper_forwarding_and_frame_sink_ffi() {
+    let files = generate_showcase();
+    let base_h = find_text(&files, "app/runtime/bern_base.h");
+    let core = find_text(&files, "app/runtime/bern_qt_core.cpp");
+    let layout = find_text(&files, "app/runtime/bern_qt_layout.cpp");
+    let controls = find_text(&files, "app/runtime/bern_qt_controls.cpp");
+    let drawing = find_text(&files, "app/runtime/bern_qt_drawing.cpp");
+
+    // 1. Layers background surface is marked `bernBackground` and placed at z = -100
+    //    before parenting into the box, and `InsertOrdered` never admits it into `orderedChildren`.
+    for expected in [
+        "bgRect = new BernSurfaceItem();",
+        "bgRect->setBernBackground(true);",
+        "bgRect->setZ(-100);",
+        "bgRect->setParentItem(box);",
+        "syncBg();",
+        "if (IsInternalDecorationChild(child)) {",
+        "!PropBool(orderedChildren[i], \"bernBackground\")",
+    ] {
+        assert!(
+            layout.contains(expected),
+            "bern_qt_layout.cpp missing `{expected}`"
+        );
+    }
+    assert!(
+        !layout.contains("bgRect = new BernSurfaceItem(box);"),
+        "B::Layers must not parent BernSurfaceItem before setting bernBackground=true"
+    );
+
+    // 2. Transparent wrapper builders forward Parent flags (`window`, `isList`, `flow`, `fillRows`).
+    for expected in [
+        "Parent Parent::Wrap(QQuickItem* panel) const",
+        "child.isList = isList;",
+        "child.flow = flow;",
+        "child.window = window;",
+        "child.fillRows = fillRows;",
+    ] {
+        assert!(
+            core.contains(expected),
+            "bern_qt_core.cpp missing `{expected}`"
+        );
+    }
+    assert!(layout.contains("if (build) build(p.Wrap(wrap), innerCtx);"));
+    assert!(layout.contains("if (children) children(p.Wrap(box), c);"));
+    assert!(controls.contains("if (children) children(p.Wrap(wrap), c);"));
+    assert!(controls.contains("if (children) children(p.Wrap(wrap), c.WithTooltip());"));
+    assert!(controls.contains("if (children) children(p.Wrap(area), c);"));
+
+    // 3. C FFI FrameSink registration is declared and wired into BernVideoItem with
+    //    real registration ids, thread-safe latest-frame handoff, and scene-change sync.
+    for expected in [
+        "bern_media_frame_sink_register(",
+        "bern_media_frame_sink_unregister(",
+    ] {
+        assert!(
+            base_h.contains(expected),
+            "bern_base.h missing `{expected}`"
+        );
+        assert!(
+            drawing.contains(expected),
+            "bern_qt_drawing.cpp missing `{expected}`"
+        );
+    }
+    assert!(
+        !drawing.contains("Media::AttachFrameSink(reinterpret_cast<uint64_t>(this)"),
+        "BernVideoItem must pass a registered FrameSink id, never `reinterpret_cast<uint64_t>(this)`"
+    );
+    for expected in [
+        "QImage::Format_RGBX8888",
+        "Qt::QueuedConnection",
+        "change == ItemSceneChange",
+        "AttachKernelSurfaceIfReady()",
+        "DetachKernelSurface()",
+    ] {
+        assert!(
+            drawing.contains(expected),
+            "bern_qt_drawing.cpp missing `{expected}`"
+        );
+    }
+
+    // 4. FrameSink unlock happens strictly before `m_frameSink.reset()` (no UAF),
+    //    and failed `AttachFrameSink` rolls back registration cleanly.
+    assert!(
+        drawing.contains(
+            "{\n            std::lock_guard guard(m_frameSink->lock);\n            m_frameSink->pending = QImage();\n        }\n        m_frameSink.reset();"
+        ),
+        "DetachKernelSurface must release frameSink lock before resetting shared_ptr"
+    );
+    assert!(
+        drawing.contains("if (m_kernelToken.empty()) {"),
+        "AttachKernelSurfaceIfReady must roll back frame sink registration on empty token"
+    );
+
+    // 5. Local appearance overrides only engage when local appearance differs from window
+    //    appearance, custom-content buttons keep transparent background, QMenu icons match
+    //    window palette, and popups clamp inside window overlay bounds.
+    let popup_qml = find_text(&files, "app/qml/Bern/BernPopup.qml");
+    for expected in [
+        "bool differs = dark != IsDark(c.win);",
+        "if (differs && !isQuiet && !isAccent && !hasChildren)",
+        "ColorOf(ctx.win, IsDark(ctx.win), Paint(\"icon.primary\"))",
+        "box->LayoutNow();",
+        "syncPopupBox();",
+    ] {
+        assert!(
+            controls.contains(expected),
+            "bern_qt_controls.cpp missing `{expected}`"
+        );
+    }
+    for expected in [
+        "function clampToOverlay()",
+        "onOpened: clampToOverlay()",
+        "onImplicitWidthChanged: if (opened) clampToOverlay()",
+    ] {
+        assert!(
+            popup_qml.contains(expected),
+            "BernPopup.qml missing `{expected}`"
+        );
+    }
+
+    // 6. Element shadows render via QtQuick.Effects MultiEffect on non-background items,
+    //    and LazyRow/LazyGrid track dynamic child implicit size changes.
+    for expected in [
+        "ApplyDropShadow(",
+        "void ApplyShadow(",
+        "import QtQuick.Effects",
+        "shadowEnabled: true",
+        "QQmlEngine::setContextForObject(item, eng->rootContext());",
+    ] {
+        assert!(
+            core.contains(expected),
+            "bern_qt_core.cpp missing `{expected}`"
+        );
+    }
+    for expected in [
+        "relayoutMounted",
+        "ApplyShadow(weak, props.style);",
+        "weakSv->setImplicitHeight(ih);",
+    ] {
+        assert!(
+            layout.contains(expected),
+            "bern_qt_layout.cpp missing `{expected}`"
+        );
+    }
+}

@@ -93,6 +93,9 @@ void bern_media_surface_attach(BernApp* app, uint8_t const* bytes, size_t len);
 void bern_media_surface_resize(BernApp* app, uint8_t const* bytes, size_t len);
 void bern_media_surface_detach(BernApp* app, uint8_t const* bytes, size_t len);
 void bern_media_surface_frame(BernApp* app, uint8_t const* view, size_t len, double now, double target);
+using BernFrameSinkCallback = void (*)(void* userdata, uint32_t width, uint32_t height, uint8_t const* pixels, size_t len);
+uint64_t bern_media_frame_sink_register(BernFrameSinkCallback callback, void* userdata);
+void bern_media_frame_sink_unregister(uint64_t id);
 void bern_buffer_free(BernBuffer buffer);
 
 /// Answer the engine's platform requests, such as `copy_text`, `copy_image`,

@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <mutex>
 #if defined(__GLIBC__)
 #include <malloc.h>
@@ -558,15 +559,23 @@ bool IsDark(Win const* win) {
     return SystemIsDark();
 }
 
+bool IsDark(Ctx const& ctx) {
+    if (ctx.appearance == "dark") return true;
+    if (ctx.appearance == "light") return false;
+    return IsDark(ctx.win);
+}
+
 bool IsDark(QQuickItem* item) {
     themeTick.Get();
-    if (item) {
-        QVariant v = item->property("bernAppearance");
+    for (QQuickItem* cur = item; cur; cur = cur->parentItem()) {
+        QVariant v = cur->property("bernAppearance");
         if (v.isValid()) {
             QString mode = v.toString();
             if (mode == QStringLiteral("dark")) return true;
             if (mode == QStringLiteral("light")) return false;
         }
+    }
+    if (item) {
         if (auto* w = item->window()) {
             QVariant wv = w->property("bernDark");
             if (wv.isValid()) return wv.toBool();
@@ -679,10 +688,95 @@ void SyncApplicationPalette(Win const* win, bool dark) {
     }
 }
 
-void ApplyStyle(QQuickItem* item, Win const* win, StyleDef const* style,
+static void ApplyDropShadow(QQuickItem* item, std::optional<std::array<double, 3>> const& shadow) {
+    if (!item) return;
+    QObject* layer = item->property("layer").value<QObject*>();
+    if (!layer) return;
+    if (!shadow || (*shadow)[2] <= 0.001) {
+        if (item->property("bernShadowManaged").toBool()) {
+            layer->setProperty("effect", QVariant::fromValue<QObject*>(nullptr));
+            layer->setProperty("enabled", false);
+            item->setProperty("bernShadowManaged", false);
+            item->setProperty("bernShadowKey", QString());
+        }
+        return;
+    }
+
+    static bool s_effectsUnavailable = false;
+    if (s_effectsUnavailable) return;
+
+    double const radius = std::clamp((*shadow)[0], 0.0, 64.0);
+    double const offsetY = std::clamp((*shadow)[1], -64.0, 64.0);
+    double const opacity = std::clamp((*shadow)[2], 0.0, 1.0);
+    int const blurMax = (radius > 16.0) ? 64 : 32;
+    double const blurNorm = std::clamp(radius / (static_cast<double>(blurMax) * 0.5), 0.0, 1.0);
+
+    char keyBuf[64];
+    std::snprintf(keyBuf, sizeof(keyBuf), "%.2f_%.2f_%.2f_%d", blurNorm, offsetY, opacity, blurMax);
+    std::string key(keyBuf);
+
+    if (item->property("bernShadowManaged").toBool() &&
+        Utf8(item->property("bernShadowKey").toString()) == key) {
+        return;
+    }
+
+    auto* eng = Engine();
+    if (!eng) return;
+
+    static std::unordered_map<std::string, QPointer<QQmlComponent>> s_shadowCache;
+    QQmlComponent* comp = nullptr;
+    if (auto it = s_shadowCache.find(key); it != s_shadowCache.end() && it->second) {
+        comp = it->second.data();
+    } else {
+        QString qml = QStringLiteral(
+            "import QtQuick\n"
+            "import QtQuick.Effects\n"
+            "Component {\n"
+            "    MultiEffect {\n"
+            "        property bool bernBackground: true\n"
+            "        shadowEnabled: true\n"
+            "        shadowColor: Qt.rgba(0, 0, 0, %1)\n"
+            "        shadowBlur: %2\n"
+            "        shadowHorizontalOffset: 0\n"
+            "        shadowVerticalOffset: %3\n"
+            "        autoPaddingEnabled: true\n"
+            "        blurMax: %4\n"
+            "    }\n"
+            "}\n")
+                          .arg(opacity, 0, 'f', 3)
+                          .arg(blurNorm, 0, 'f', 3)
+                          .arg(offsetY, 0, 'f', 2)
+                          .arg(blurMax);
+        QQmlComponent loader(eng);
+        loader.setData(qml.toUtf8(), QUrl(QStringLiteral("qrc:/Bern/shadow_effect.qml")));
+        if (!loader.isError() && loader.status() == QQmlComponent::Ready) {
+            if (auto* created = qobject_cast<QQmlComponent*>(loader.create(eng->rootContext()))) {
+                created->setParent(eng);
+                s_shadowCache[key] = created;
+                comp = created;
+            } else {
+                s_effectsUnavailable = true;
+                return;
+            }
+        } else {
+            s_effectsUnavailable = true;
+            return;
+        }
+    }
+
+    if (!QQmlEngine::contextForObject(item)) {
+        QQmlEngine::setContextForObject(item, eng->rootContext());
+    }
+    layer->setProperty("smooth", true);
+    layer->setProperty("effect", QVariant::fromValue<QQmlComponent*>(comp));
+    layer->setProperty("enabled", true);
+    item->setProperty("bernShadowManaged", true);
+    item->setProperty("bernShadowKey", Wide(key));
+}
+
+static void ApplyStyleWithDark(QQuickItem* item, Win const* win, bool dark, StyleDef const* style,
     bool hovered, bool pressed, bool selected, bool focused, bool disabled) {
     if (!item || !style) return;
-    bool dark = IsDark(win);
     Look effective = style->base;
     auto merge = [&](std::optional<Look> const& layer) {
         if (!layer) return;
@@ -766,6 +860,31 @@ void ApplyStyle(QQuickItem* item, Win const* win, StyleDef const* style,
         double s = effective.scaleX.value_or(effective.scaleY.value_or(1.0));
         item->setScale(s);
     }
+    if (!item->property("bernBackground").toBool()) {
+        ApplyDropShadow(item, effective.shadow);
+    }
+}
+
+void ApplyStyle(QQuickItem* item, Win const* win, StyleDef const* style,
+    bool hovered, bool pressed, bool selected, bool focused, bool disabled) {
+    ApplyStyleWithDark(item, win, IsDark(win), style, hovered, pressed, selected, focused, disabled);
+}
+
+void ApplyStyle(QQuickItem* item, Ctx const& ctx, StyleDef const* style,
+    bool hovered, bool pressed, bool selected, bool focused, bool disabled) {
+    ApplyStyleWithDark(item, ctx.win, IsDark(ctx), style, hovered, pressed, selected, focused, disabled);
+}
+
+void ApplyShadow(QQuickItem* item, StyleDef const* style,
+    bool hovered, bool pressed, bool selected, bool focused, bool disabled) {
+    if (!item || !style) return;
+    std::optional<std::array<double, 3>> shadow = style->base.shadow;
+    if (selected && style->selected && style->selected->shadow) shadow = style->selected->shadow;
+    if (focused && style->focus && style->focus->shadow) shadow = style->focus->shadow;
+    if (hovered && style->hover && style->hover->shadow) shadow = style->hover->shadow;
+    if (pressed && style->pressed && style->pressed->shadow) shadow = style->pressed->shadow;
+    if (disabled && style->disabled && style->disabled->shadow) shadow = style->disabled->shadow;
+    ApplyDropShadow(item, shadow);
 }
 
 std::optional<std::string> ResourceUrl(char const* name) {
@@ -1779,6 +1898,15 @@ Parent Parent::Aligned(QQuickItem* panel, std::optional<Align> h, std::optional<
     p.crossH = h;
     p.crossV = v;
     return p;
+}
+
+Parent Parent::Wrap(QQuickItem* panel) const {
+    Parent child = Of(panel);
+    child.isList = isList;
+    child.flow = flow;
+    child.window = window;
+    child.fillRows = fillRows;
+    return child;
 }
 
 bool Parent::IsHorizontal() const {
