@@ -1793,6 +1793,7 @@ mod win {
     };
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::mem::ManuallyDrop;
     use std::sync::{Condvar, Mutex, OnceLock, mpsc};
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -1800,8 +1801,9 @@ mod win {
         D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
     };
     use windows::Win32::Graphics::Direct2D::{
-        D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-        D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LAYER_OPTIONS_NONE,
+        D2D1_LAYER_PARAMETERS, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
         D2D1CreateFactory, ID2D1Factory,
     };
@@ -1850,7 +1852,7 @@ mod win {
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
     use windows::core::{BOOL, Interface, PCWSTR, w};
-    use windows_numerics::Vector2;
+    use windows_numerics::{Matrix3x2, Vector2};
 
     use super::{WinOp as Message, coalesce_win_ops};
 
@@ -3655,6 +3657,14 @@ mod win {
                 },
             )?;
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            // Isolate text + shadow/outline into a Direct2D layer whenever a line
+            // renders below full opacity so overlapping black effect passes do not
+            // stack non-linearly behind translucent glyphs and bleed through them.
+            let text_layer = if window.style.effect == TextEffect::None {
+                None
+            } else {
+                Some(target.CreateLayer(None)?)
+            };
             let lights = lines.iter().any(|line| line.4.is_some());
             let pixels = (width * height) as usize;
             let (mut bright, mut faded) = (Vec::new(), Vec::new());
@@ -3738,8 +3748,8 @@ mod win {
                 let text_opacity = window.style.opacity as f32;
                 let effect_alpha = match window.style.effect {
                     TextEffect::None => 0.0,
-                    TextEffect::Shadow => 0.75 * text_opacity,
-                    TextEffect::Outline => 0.9 * text_opacity,
+                    TextEffect::Shadow => 0.75,
+                    TextEffect::Outline => 0.9,
                 };
                 let shadow = dark(effect_alpha)?;
                 let offsets: &[(f32, f32)] = match window.style.effect {
@@ -3756,62 +3766,99 @@ mod win {
                         (1.0, 1.0),
                     ],
                 };
+                let effect_pad = match window.style.effect {
+                    TextEffect::None => 0,
+                    TextEffect::Shadow | TextEffect::Outline => (1.5 * scale).ceil() as i32 + 1,
+                };
+                let half_gap = (gap * 0.5).floor() as i32;
                 let mut top = margin + bar_height;
-                for (layout, line_width, line_height, [r, g, b, a], index, readings, band) in &lines
+                for (
+                    line_idx,
+                    (layout, line_width, line_height, [r, g, b, a], index, readings, band),
+                ) in lines.iter().enumerate()
                 {
                     let left = (width as f32 - line_width) / 2.0;
-                    let alpha = text_opacity
+                    let line_opacity = (*a as f32 / 255.0
+                        * text_opacity
                         * if dim && index.is_some() {
                             super::FADED as f32
                         } else {
                             1.0
-                        };
-                    let brush = target.CreateSolidColorBrush(
-                        &D2D1_COLOR_F {
-                            r: *r as f32 / 255.0,
-                            g: *g as f32 / 255.0,
-                            b: *b as f32 / 255.0,
-                            a: *a as f32 / 255.0 * alpha,
-                        },
-                        None,
-                    )?;
-                    for &(dx, dy) in offsets {
-                        target.DrawTextLayout(
-                            Vector2 {
-                                X: left + dx * scale,
-                                Y: top + band + dy * scale,
+                        })
+                    .clamp(0.0, 1.0);
+                    if line_opacity > 0.0 {
+                        let isolated = text_layer.as_ref().filter(|_| line_opacity < 1.0);
+                        let brush = target.CreateSolidColorBrush(
+                            &D2D1_COLOR_F {
+                                r: *r as f32 / 255.0,
+                                g: *g as f32 / 255.0,
+                                b: *b as f32 / 255.0,
+                                a: if isolated.is_some() {
+                                    1.0
+                                } else {
+                                    line_opacity
+                                },
                             },
-                            layout,
-                            &shadow,
-                            D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        );
-                    }
-                    let at = Vector2 {
-                        X: left,
-                        Y: top + band,
-                    };
-                    target.DrawTextLayout(at, layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    for (reading, x, y) in readings {
+                            None,
+                        )?;
+                        if let Some(layer) = isolated {
+                            let params = D2D1_LAYER_PARAMETERS {
+                                contentBounds: D2D_RECT_F {
+                                    left: 0.0,
+                                    top: 0.0,
+                                    right: width as f32,
+                                    bottom: height as f32,
+                                },
+                                geometricMask: ManuallyDrop::new(None),
+                                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                maskTransform: Matrix3x2::identity(),
+                                opacity: line_opacity,
+                                opacityBrush: ManuallyDrop::new(None),
+                                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                            };
+                            target.PushLayer(&params, layer);
+                        }
                         for &(dx, dy) in offsets {
                             target.DrawTextLayout(
                                 Vector2 {
-                                    X: left + x + dx * scale,
-                                    Y: top + y + dy * scale,
+                                    X: left + dx * scale,
+                                    Y: top + band + dy * scale,
                                 },
-                                reading,
+                                layout,
                                 &shadow,
                                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                             );
                         }
-                        target.DrawTextLayout(
-                            Vector2 {
-                                X: left + x,
-                                Y: top + y,
-                            },
-                            reading,
-                            &brush,
-                            D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        );
+                        let at = Vector2 {
+                            X: left,
+                            Y: top + band,
+                        };
+                        target.DrawTextLayout(at, layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        for (reading, x, y) in readings {
+                            for &(dx, dy) in offsets {
+                                target.DrawTextLayout(
+                                    Vector2 {
+                                        X: left + x + dx * scale,
+                                        Y: top + y + dy * scale,
+                                    },
+                                    reading,
+                                    &shadow,
+                                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                                );
+                            }
+                            target.DrawTextLayout(
+                                Vector2 {
+                                    X: left + x,
+                                    Y: top + y,
+                                },
+                                reading,
+                                &brush,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            );
+                        }
+                        if isolated.is_some() {
+                            target.PopLayer();
+                        }
                     }
                     if let Some(index) = index {
                         let mut edges = Vec::new();
@@ -3830,10 +3877,20 @@ mod win {
                             unit += character.len_utf16() as u32;
                         }
                         edges.push(left + x + metrics.width);
+                        let pad_top = if line_idx == 0 {
+                            effect_pad
+                        } else {
+                            effect_pad.min(half_gap)
+                        };
+                        let pad_bottom = if line_idx + 1 == lines.len() {
+                            effect_pad.max(2)
+                        } else {
+                            effect_pad.min(half_gap).max(2)
+                        };
                         lit.push(LitLine {
                             index: *index,
-                            top: top.floor() as i32,
-                            bottom: ((top + line_height).ceil() as i32 + 2).min(height),
+                            top: (top.floor() as i32 - pad_top).max(0),
+                            bottom: ((top + line_height).ceil() as i32 + pad_bottom).min(height),
                             edges,
                             at: 0,
                         });
