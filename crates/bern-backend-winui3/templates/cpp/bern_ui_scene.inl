@@ -956,6 +956,97 @@ inline void RemoveModalEntry(std::shared_ptr<ModalHost> const& host, std::shared
     if (host) ScheduleModalSync(host);
 }
 
+/// Ensure `ContentDialog`'s root template elements are hit-testable outside
+/// the card: WinUI 3's `DefaultContentDialogStyle` wraps `LayoutRoot` in a
+/// `Border` named `Container`, whereas other templates may place a `Panel`
+/// directly at child 0.
+inline void MakeModalBackdropHitTestable(controls::ContentDialog const& dialog) {
+    if (!dialog || media::VisualTreeHelper::GetChildrenCount(dialog) <= 0) return;
+    auto transparent = [] {
+        return media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent());
+    };
+    auto child = media::VisualTreeHelper::GetChild(dialog, 0);
+    if (auto border = child.try_as<controls::Border>()) {
+        if (!border.Background()) border.Background(transparent());
+        if (auto inner = border.Child()) {
+            if (auto panel = inner.try_as<controls::Panel>(); panel && !panel.Background()) {
+                panel.Background(transparent());
+            }
+        }
+    } else if (auto panel = child.try_as<controls::Panel>(); panel && !panel.Background()) {
+        panel.Background(transparent());
+    }
+}
+
+/// Report whether an interactive popup (such as a `MenuFlyout`, `Flyout`,
+/// `ComboBox` dropdown, or another `ContentDialog`) is open above `dialog`
+/// on the same `XamlRoot`. `GetOpenPopupsForXamlRoot` returns popups in
+/// top-to-bottom Z-order, so traversal stops as soon as it reaches `dialog`'s
+/// own popup; passive `ToolTip` popups and `Shapes::Rectangle` smoke layers
+/// above are ignored.
+inline bool HasOverlayPopupAboveModal(xaml::FrameworkElement const& root, controls::ContentDialog const& dialog) {
+    if (!root) return false;
+    auto xamlRoot = root.XamlRoot();
+    if (!xamlRoot) return false;
+    try {
+        for (auto const& popup : media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xamlRoot)) {
+            auto child = popup.Child();
+            if (!child) continue;
+            bool isSelf = false;
+            if (dialog) {
+                for (auto node = dialog.try_as<xaml::DependencyObject>(); node; node = media::VisualTreeHelper::GetParent(node)) {
+                    if (node == child) {
+                        isSelf = true;
+                        break;
+                    }
+                }
+            }
+            if (isSelf) break;
+            if (child.try_as<xaml::Shapes::Rectangle>()) continue;
+            if (child.try_as<controls::ToolTip>()) continue;
+            return true;
+        }
+        if (auto focused = xaml::Input::FocusManager::GetFocusedElement(xamlRoot)) {
+            for (auto node = focused.try_as<xaml::DependencyObject>(); node; node = media::VisualTreeHelper::GetParent(node)) {
+                if (auto combo = node.try_as<controls::ComboBox>(); combo && combo.IsDropDownOpen()) {
+                    return true;
+                }
+            }
+        }
+    } catch (winrt::hresult_error const&) {
+    }
+    return false;
+}
+
+/// Move focus inside `dialog` once opened when nothing inside it is already
+/// focused, temporarily enabling `IsTabStop` on `dialog` itself only when no
+/// focusable child exists so empty or read-only modals still receive `Escape`
+/// without adding an extra tab stop to normal modals.
+inline void EnsureModalFocus(controls::ContentDialog const& dialog, xaml::FrameworkElement const& content) {
+    if (!dialog) return;
+    try {
+        if (auto xamlRoot = dialog.XamlRoot()) {
+            if (auto focused = xaml::Input::FocusManager::GetFocusedElement(xamlRoot)) {
+                for (auto node = focused.try_as<xaml::DependencyObject>(); node; node = media::VisualTreeHelper::GetParent(node)) {
+                    if (node == dialog) return;
+                }
+            }
+        }
+        if (content) {
+            if (auto first = xaml::Input::FocusManager::FindFirstFocusableElement(content)) {
+                if (auto ctrl = first.try_as<controls::Control>(); ctrl && ctrl.Focus(xaml::FocusState::Programmatic)) {
+                    return;
+                }
+            }
+        }
+        dialog.IsTabStop(true);
+        if (!dialog.Focus(xaml::FocusState::Programmatic)) {
+            dialog.IsTabStop(false);
+        }
+    } catch (winrt::hresult_error const&) {
+    }
+}
+
 /// `Modal`: its content in the system's content dialog over the window,
 /// which dims what lies below and takes no input there, with the dialog's
 /// own entrance and exit. The dialog is the declared size within the
@@ -1078,48 +1169,147 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
         if (!alive.expired()) WindowManager::QueueModalPopupBoundsSync(win);
     };
 #endif
+    // Shown once the window is in its XAML root, serialized through the root
+    // window's ModalHost so stacked modals never collide on ContentDialog::ShowAsync().
+    auto host = ModalHostOf(win);
+    auto entry = std::make_shared<ModalEntry>();
+    entry->dialog = winrt::make_weak(dialog);
+    entry->root = root;
+    entry->size = size;
+    entry->closing = closing;
+    entry->suspended = suspended;
+    struct ModalSmokeBinding {
+        winrt::weak_ref<xaml::Shapes::Rectangle> rect{nullptr};
+        winrt::event_token token{};
+    };
+    auto smokeBindings = std::make_shared<std::vector<ModalSmokeBinding>>();
     winrt::event_token outsideToken{};
+    winrt::event_token rootEscToken{};
+    winrt::event_token lostFocusToken{};
     if (dismiss) {
+        dialog.UseSystemFocusVisuals(false);
+        auto weakHost = std::weak_ptr<ModalHost>(host);
+        auto weakEntry = std::weak_ptr<ModalEntry>(entry);
+        auto weakDialog = winrt::make_weak(dialog);
+        auto weakContent = winrt::make_weak(content);
+        auto weakRoot = winrt::make_weak(root);
+        lostFocusToken = dialog.LostFocus([weakDialog](auto&&, auto&&) {
+            if (auto d = weakDialog.get()) d.IsTabStop(false);
+        });
         // Clicking the dimmed backdrop outside the card dismisses the modal.
         auto pressed = xaml::Input::PointerEventHandler(
-            [weakDialog = winrt::make_weak(dialog), weakContent = winrt::make_weak(content), closing, suspended, dismiss](
+            [weakDialog, weakContent, weakRoot, weakHost, weakEntry, closing, suspended, dismiss](
                 IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
                 if (*closing || *suspended) return;
-                auto dialog = weakDialog.get();
-                auto content = weakContent.get();
-                if (!dialog || !content) return;
-                auto pt = args.GetCurrentPoint(content).Position();
-                double w = content.ActualWidth(), h = content.ActualHeight();
-                if (w > 0 && h > 0 && (pt.X < 0 || pt.Y < 0 || pt.X > w || pt.Y > h)) {
-                    args.Handled(true);
-                    dismiss();
+                auto h = weakHost.lock();
+                auto e = weakEntry.lock();
+                if (!h || !e || h->showing != e) return;
+                auto d = weakDialog.get();
+                auto card = weakContent.get();
+                if (!d || !card) return;
+                if (auto r = weakRoot.get(); r && HasOverlayPopupAboveModal(r, d)) return;
+                double w = card.ActualWidth(), hCard = card.ActualHeight();
+                if (w > 0 && hCard > 0) {
+                    try {
+                        auto pt = args.GetCurrentPoint(card).Position();
+                        if (pt.X < 0 || pt.Y < 0 || pt.X > w || pt.Y > hCard) {
+                            args.Handled(true);
+                            dismiss();
+                        }
+                    } catch (winrt::hresult_error const&) {
+                    }
                 }
             });
         dialog.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(pressed), true);
-        // Make ContentDialog's full-window LayoutRoot hit-testable outside the
-        // card so clicks on the dimmed backdrop always reach PointerPressed.
-        dialog.Opened([weakDialog = winrt::make_weak(dialog)
+        // Attach a deduplicated PointerPressed handler to the sibling SmokeLayer
+        // popup's Shapes::Rectangle so clicks on the dimmed backdrop outside the
+        // ContentDialog card still dismiss when hit-testing lands on SmokeLayer.
+        auto attachSmoke = [weakDialog, weakContent, weakRoot, weakHost, weakEntry, closing, suspended, dismiss, smokeBindings] {
+            auto r = weakRoot.get();
+            auto d = weakDialog.get();
+            if (!r || !d) return;
+            auto xamlRoot = r.XamlRoot();
+            if (!xamlRoot) return;
+            std::erase_if(*smokeBindings, [](ModalSmokeBinding const& item) {
+                return !item.rect.get();
+            });
+            try {
+                for (auto const& popup : media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xamlRoot)) {
+                    auto rect = popup.Child().try_as<xaml::Shapes::Rectangle>();
+                    if (!rect) continue;
+                    bool exists = false;
+                    for (auto const& item : *smokeBindings) {
+                        if (auto bound = item.rect.get(); bound && bound == rect) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (exists) continue;
+                    auto token = rect.PointerPressed([weakDialog, weakContent, weakRoot, weakHost, weakEntry, closing, suspended, dismiss](
+                        IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
+                        if (*closing || *suspended) return;
+                        auto h = weakHost.lock();
+                        auto e = weakEntry.lock();
+                        if (!h || !e || h->showing != e) return;
+                        auto r = weakRoot.get();
+                        auto d = weakDialog.get();
+                        if (r && d && HasOverlayPopupAboveModal(r, d)) return;
+                        if (auto card = weakContent.get()) {
+                            double w = card.ActualWidth(), hCard = card.ActualHeight();
+                            if (w > 0 && hCard > 0) {
+                                try {
+                                    auto pt = args.GetCurrentPoint(card).Position();
+                                    if (pt.X >= 0 && pt.Y >= 0 && pt.X <= w && pt.Y <= hCard) return;
+                                } catch (winrt::hresult_error const&) {
+                                }
+                            }
+                        }
+                        args.Handled(true);
+                        dismiss();
+                    });
+                    smokeBindings->push_back(ModalSmokeBinding{winrt::make_weak(rect), token});
+                }
+            } catch (winrt::hresult_error const&) {
+            }
+        };
+        // Make ContentDialog's template Container/LayoutRoot hit-testable outside
+        // the card, hook the sibling SmokeLayer popup, and ensure keyboard focus
+        // lands inside the dialog so Escape works even on empty modals.
+        dialog.Opened([weakDialog, weakContent, attachSmoke
 #if !BERN_WINUI
             , syncOpened
 #endif
         ](auto&&, auto&&) {
-            if (auto dialog = weakDialog.get(); dialog && media::VisualTreeHelper::GetChildrenCount(dialog) > 0) {
-                if (auto layoutRoot = media::VisualTreeHelper::GetChild(dialog, 0).try_as<controls::Panel>(); layoutRoot && !layoutRoot.Background())
-                    layoutRoot.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+            if (auto d = weakDialog.get()) {
+                MakeModalBackdropHitTestable(d);
             }
+            attachSmoke();
 #if !BERN_WINUI
             syncOpened();
 #endif
+            if (auto d = weakDialog.get()) {
+                EnsureModalFocus(d, weakContent.get());
+            }
             Snapshot::Schedule();
         });
-        // Also capture Escape directly on the dialog root in case a focused
-        // child control (such as a ScrollViewer or segmented control) receives
-        // it before ContentDialog::Closing.
-        outsideToken = dialog.PreviewKeyDown([closing, suspended, dismiss](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
-            if (*closing || *suspended || args.Key() != winrt::Windows::System::VirtualKey::Escape) return;
+        // Capture Escape on both the dialog root and the window root so modals
+        // without focusable children dismiss cleanly while deferring to nested
+        // menus, flyouts, or open ComboBox dropdowns.
+        auto handleEscape = [weakDialog, weakRoot, weakHost, weakEntry, closing, suspended, dismiss](
+            auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
+            if (args.Handled() || shortcutRecording || *closing || *suspended || args.Key() != winrt::Windows::System::VirtualKey::Escape) return;
+            auto h = weakHost.lock();
+            auto e = weakEntry.lock();
+            if (!h || !e || h->showing != e) return;
+            auto d = weakDialog.get();
+            auto r = weakRoot.get();
+            if (!d || !r) return;
+            if (HasOverlayPopupAboveModal(r, d)) return;
             args.Handled(true);
             dismiss();
-        });
+        };
+        outsideToken = dialog.PreviewKeyDown(handleEscape);
+        rootEscToken = root.PreviewKeyDown(handleEscape);
     } else {
         dialog.Opened([
 #if !BERN_WINUI
@@ -1132,15 +1322,6 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
             Snapshot::Schedule();
         });
     }
-    // Shown once the window is in its XAML root, serialized through the root
-    // window's ModalHost so stacked modals never collide on ContentDialog::ShowAsync().
-    auto host = ModalHostOf(win);
-    auto entry = std::make_shared<ModalEntry>();
-    entry->dialog = winrt::make_weak(dialog);
-    entry->root = root;
-    entry->size = size;
-    entry->closing = closing;
-    entry->suspended = suspended;
     auto show = [host, entry] { PushModalEntry(host, entry); };
     winrt::event_token loadedToken{};
     if (root.XamlRoot() && root.IsLoaded()) show();
@@ -1152,12 +1333,21 @@ inline void Modal(Parent const&, Ctx const& ctx, ModalProps props, Build const& 
         });
         loadedToken = *token;
     }
-    Reactive::OnImmediateCleanup([dialog, host, entry, closing, root, sizeToken, themeToken, loadedToken, outsideToken] {
+    Reactive::OnImmediateCleanup([dialog, host, entry, closing, root, sizeToken, themeToken, loadedToken, outsideToken, rootEscToken, lostFocusToken, smokeBindings] {
         *closing = true;
         root.SizeChanged(sizeToken);
         root.ActualThemeChanged(themeToken);
         if (loadedToken.value) root.Loaded(loadedToken);
         if (outsideToken.value) dialog.PreviewKeyDown(outsideToken);
+        if (rootEscToken.value) root.PreviewKeyDown(rootEscToken);
+        if (lostFocusToken.value) dialog.LostFocus(lostFocusToken);
+        dialog.IsTabStop(false);
+        for (auto const& item : *smokeBindings) {
+            if (auto rect = item.rect.get(); rect && item.token.value) {
+                rect.PointerPressed(item.token);
+            }
+        }
+        smokeBindings->clear();
         RemoveModalEntry(host, entry);
     });
 }

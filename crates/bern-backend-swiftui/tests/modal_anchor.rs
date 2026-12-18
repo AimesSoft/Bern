@@ -400,6 +400,49 @@ fn modal_anchor_codegen_host_isolation_and_four_platform_typecheck() {
         "fullScreen should still apply active.presentation"
     );
 
+    // Window-level Escape monitor for macOS modals (empty / read-only / cover: compact).
+    let escape_monitor_start = style
+        .find("private struct BernModalEscapeMonitor: NSViewRepresentable")
+        .expect("BernModalEscapeMonitor definition");
+    let escape_monitor_end = style[escape_monitor_start..]
+        .find("struct BernSearchPalette")
+        .map(|o| escape_monitor_start + o)
+        .expect("end of BernModalEscapeMonitor");
+    let escape_monitor = &style[escape_monitor_start..escape_monitor_end];
+    for expected in [
+        "NSEvent.addLocalMonitorForEvents(matching: .keyDown)",
+        "guard event.keyCode == 53 else { return false }",
+        "if BernShortcuts.isRecording { return false }",
+        "guard let window, event.window === window else { return false }",
+        "if window.attachedSheet != nil { return false }",
+        "window.childWindows?.contains(where: { $0.isVisible && !$0.ignoresMouseEvents && !($0 is BernAttachedPanel) }) == true",
+        "if let input = window.firstResponder as? NSTextInputClient, input.hasMarkedText()",
+        "NSEvent.removeMonitor(monitor)",
+    ] {
+        assert!(
+            escape_monitor.contains(expected),
+            "BernModalEscapeMonitor missing `{expected}`"
+        );
+    }
+    let fullscreen_fn = host_section
+        .split("private func fullScreen(")
+        .nth(1)
+        .unwrap()
+        .split("private func floating(")
+        .next()
+        .unwrap();
+    for (name, body) in [
+        ("fullScreen", fullscreen_fn),
+        ("anchoredFloating", anchored_fn),
+        ("centeredFloating", centered_fn),
+    ] {
+        assert!(
+            body.contains("if active.dismiss != nil && !closing")
+                && body.contains("BernModalEscapeMonitor { triggerDismiss() }"),
+            "BernModalHost.{name} must mount BernModalEscapeMonitor when dismissible and not closing:\n{body}"
+        );
+    }
+
     // 2. iOS (both iOS 16 and iOS 17+ front ends).
     let ios_out = base.join("ios");
     let ios_ctx = build_context(&config, &compiled, "ios", &ios_out);

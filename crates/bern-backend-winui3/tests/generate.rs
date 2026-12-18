@@ -8887,3 +8887,62 @@ platform = "windows"
     compile(&output);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn modal_dismiss_covers_container_border_smoke_layer_and_escape_without_focusable_children() {
+    let scene = include_str!("../templates/cpp/bern_ui_scene.inl");
+
+    let helpers_start = scene
+        .find("inline void MakeModalBackdropHitTestable(")
+        .expect("MakeModalBackdropHitTestable definition");
+    let modal_end = scene[helpers_start..]
+        .find("// Alerts")
+        .map(|o| helpers_start + o)
+        .expect("end of Modal section");
+    let modal_section = &scene[helpers_start..modal_end];
+
+    for part in [
+        // Container Border + inner Panel hit-testing for WinUI 3 DefaultContentDialogStyle
+        "if (auto border = child.try_as<controls::Border>())",
+        "if (!border.Background()) border.Background(transparent());",
+        "if (auto panel = inner.try_as<controls::Panel>(); panel && !panel.Background())",
+        "else if (auto panel = child.try_as<controls::Panel>(); panel && !panel.Background())",
+        // Nested popup / ComboBox guard for Escape and outside clicks (top-to-bottom Z-order)
+        "inline bool HasOverlayPopupAboveModal(",
+        "if (isSelf) break;",
+        "if (child.try_as<xaml::Shapes::Rectangle>()) continue;",
+        "if (child.try_as<controls::ToolTip>()) continue;",
+        "if (auto combo = node.try_as<controls::ComboBox>(); combo && combo.IsDropDownOpen())",
+        // Focus fallback when Modal content has no focusable children (temporary IsTabStop + no focus ring)
+        "inline void EnsureModalFocus(",
+        "xaml::Input::FocusManager::FindFirstFocusableElement(content)",
+        "dialog.IsTabStop(true);",
+        "if (!dialog.Focus(xaml::FocusState::Programmatic))",
+        "dialog.UseSystemFocusVisuals(false);",
+        "lostFocusToken = dialog.LostFocus(",
+        "if (lostFocusToken.value) dialog.LostFocus(lostFocusToken);",
+        "dialog.IsTabStop(false);",
+        // ShortcutInput recording & handled-key guard on Escape
+        "if (args.Handled() || shortcutRecording || *closing || *suspended || args.Key() != winrt::Windows::System::VirtualKey::Escape) return;",
+        // Sibling SmokeLayer Shapes::Rectangle PointerPressed + dedup + cleanup
+        "struct ModalSmokeBinding {",
+        "winrt::weak_ref<xaml::Shapes::Rectangle> rect{nullptr};",
+        "auto rect = popup.Child().try_as<xaml::Shapes::Rectangle>();",
+        "if (auto bound = item.rect.get(); bound && bound == rect)",
+        "auto token = rect.PointerPressed(",
+        "if (!h || !e || h->showing != e) return;",
+        "MakeModalBackdropHitTestable(d);",
+        "attachSmoke();",
+        "EnsureModalFocus(d, weakContent.get());",
+        // Root PreviewKeyDown fallback + strict cleanup revocation
+        "rootEscToken = root.PreviewKeyDown(handleEscape);",
+        "if (rootEscToken.value) root.PreviewKeyDown(rootEscToken);",
+        "rect.PointerPressed(item.token);",
+        "smokeBindings->clear();",
+    ] {
+        assert!(
+            modal_section.contains(part),
+            "bern_ui_scene.inl Modal section missing `{part}`"
+        );
+    }
+}
