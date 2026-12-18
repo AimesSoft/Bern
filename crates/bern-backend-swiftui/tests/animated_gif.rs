@@ -42,7 +42,15 @@ fn animated_gif_decodes_frames_and_advances_in_bern_image() {
     let monitor =
         r#"network.start(queue: DispatchQueue(label: "dev.bern.pictures.network", qos: .utility))"#;
     assert!(runtime[start..end].contains(monitor));
-    let image_runtime = runtime[start..end].replace(monitor, "");
+    let reduce_motion = "@Environment(\\.accessibilityReduceMotion) private var reduceMotion";
+    assert!(runtime[start..end].contains(reduce_motion));
+    let image_runtime = runtime[start..end]
+        .replace(monitor, "")
+        // Headless CI macOS VMs (and hosts with Reduce Motion enabled) set
+        // accessibilityReduceMotion to true, which intentionally freezes
+        // BernImage on frame 0; pin it false here so live playback is tested
+        // deterministically, matching spin.rs.
+        .replace(reduce_motion, "private var reduceMotion: Bool { false }");
 
     let prelude = r#"
 import AppKit
