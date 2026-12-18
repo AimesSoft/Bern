@@ -396,12 +396,22 @@ JOBS="${{BERN_BUILD_JOBS:-2}}"
 
 # Query Rust's native-static-libs so any system dependency of the engine
 # (OpenSSL, SQLite, D-Bus, X11, etc.) is forwarded to the CMake link step.
+# Prefer rustc's direct file output (--print=native-static-libs=<file>) so
+# ANSI color codes (e.g. CARGO_TERM_COLOR=always in CI) can never break parsing.
+NATIVE_LIBS_FILE="$GLUE_TARGET_DIR/$PROFILE/libbern_app.native-libs"
 CARGO_ARGS=(--manifest-path "$GLUE_MANIFEST" --lib --target-dir "$GLUE_TARGET_DIR")
 if [ -n "{release_flag}" ]; then
     CARGO_ARGS+=("{release_flag}")
 fi
-NATIVE_LIBS_RAW="$(cargo rustc "${{CARGO_ARGS[@]}}" -- --print=native-static-libs 2>&1 || true)"
-NATIVE_LIBS="$(printf '%s\n' "$NATIVE_LIBS_RAW" | sed -n 's/^note: native-static-libs: //p' | tail -n 1)"
+if [ ! -s "$NATIVE_LIBS_FILE" ]; then
+    CARGO_TERM_COLOR=never cargo rustc --color=never "${{CARGO_ARGS[@]}}" -- --color=never --print=native-static-libs="$NATIVE_LIBS_FILE" >/dev/null 2>&1 || true
+fi
+if [ -s "$NATIVE_LIBS_FILE" ]; then
+    NATIVE_LIBS="$(tr '\n' ' ' < "$NATIVE_LIBS_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+else
+    NATIVE_LIBS_RAW="$(CARGO_TERM_COLOR=never cargo rustc --color=never "${{CARGO_ARGS[@]}}" -- --color=never --print=native-static-libs 2>&1 || true)"
+    NATIVE_LIBS="$(printf '%s\n' "$NATIVE_LIBS_RAW" | sed -n 's/.*native-static-libs:[[:space:]]*//p' | tail -n 1)"
+fi
 
 BUILD_DIR="$APP_DIR/build/$PROFILE"
 cmake -S "$APP_DIR" -B "$BUILD_DIR" \
@@ -447,11 +457,11 @@ if [ "$CONFIG" = "Release" ] || [ "$CONFIG" = "RelWithDebInfo" ]; then
     CARGO_ARGS+=(--release)
 fi
 
-RUSTFLAGS="${RUSTFLAGS:-} --print native-static-libs" cargo build "${CARGO_ARGS[@]}" 2>&1 | tee "$TARGET_DIR/cargo-build.log"
-NATIVE_LIBS=$(grep -E 'note: native-static-libs:' "$TARGET_DIR/cargo-build.log" | tail -n 1 | sed 's/.*native-static-libs:[[:space:]]*//' || true)
-mkdir -p "$(dirname "$OUT_LIB")"
+mkdir -p "$(dirname "$OUT_LIB")" "$TARGET_DIR/$PROFILE"
+NATIVE_LIBS_FILE="$TARGET_DIR/$PROFILE/libbern_app.native-libs"
+CARGO_TERM_COLOR=never cargo rustc --color=never "${CARGO_ARGS[@]}" -- --color=never --print=native-static-libs="$NATIVE_LIBS_FILE"
 cp -f "$TARGET_DIR/$PROFILE/libbern_app.a" "$OUT_LIB"
-printf '%s\n' "$NATIVE_LIBS" > "$(dirname "$OUT_LIB")/native-static-libs.txt"
+cp -f "$NATIVE_LIBS_FILE" "$(dirname "$OUT_LIB")/native-static-libs.txt"
 "#
     .to_string()
 }
