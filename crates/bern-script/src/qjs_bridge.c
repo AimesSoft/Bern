@@ -81,8 +81,11 @@ static int interrupt_handler(JSContext *ctx, void *opaque) {
 #ifdef BERN_AGENT_SANDBOX
     if (qjs->cancelled && qjs->cancelled(qjs->cancel_state)) return 1;
 #endif
+    if (qjs->interrupt_ticks >= qjs->max_interrupt_ticks) {
+        return 1;
+    }
     qjs->interrupt_ticks += 1;
-    return qjs->interrupt_ticks > qjs->max_interrupt_ticks ? 1 : 0;
+    return 0;
 }
 
 static char *value_to_error_string(JSContext *ctx, JSValueConst val) {
@@ -215,11 +218,14 @@ static int store_pending_promise(BernQjs *qjs, JSValue promise, uint64_t *out_id
     return 0;
 }
 
-BernQjs *bern_qjs_new(
+BernQjs *bern_qjs_new_with_limits(
     const char *bootstrap_src,
     size_t bootstrap_len,
     BernCliStartFn cli_start,
     void *cli_user_data,
+    size_t memory_limit,
+    size_t stack_limit,
+    uint32_t max_interrupt_ticks,
     char **out_err
 ) {
     if (out_err) {
@@ -238,9 +244,15 @@ BernQjs *bern_qjs_new(
         return NULL;
     }
 
-    JS_SetMemoryLimit(qjs->rt, BERN_QJS_MEMORY_LIMIT);
-    JS_SetMaxStackSize(qjs->rt, BERN_QJS_STACK_LIMIT);
-    qjs->max_interrupt_ticks = BERN_QJS_MAX_INTERRUPT_TICKS;
+    size_t effective_memory = memory_limit > 0 ? memory_limit : (size_t)BERN_QJS_MEMORY_LIMIT;
+    size_t effective_stack = stack_limit > 0 ? stack_limit : (size_t)BERN_QJS_STACK_LIMIT;
+    uint32_t effective_ticks = max_interrupt_ticks > 0
+        ? max_interrupt_ticks
+        : (uint32_t)BERN_QJS_MAX_INTERRUPT_TICKS;
+
+    JS_SetMemoryLimit(qjs->rt, effective_memory);
+    JS_SetMaxStackSize(qjs->rt, effective_stack);
+    qjs->max_interrupt_ticks = effective_ticks;
     JS_SetInterruptHandler(qjs->rt, interrupt_handler, qjs);
 
     qjs->ctx = JS_NewContext(qjs->rt);
@@ -300,6 +312,25 @@ BernQjs *bern_qjs_new(
     return qjs;
 }
 
+BernQjs *bern_qjs_new(
+    const char *bootstrap_src,
+    size_t bootstrap_len,
+    BernCliStartFn cli_start,
+    void *cli_user_data,
+    char **out_err
+) {
+    return bern_qjs_new_with_limits(
+        bootstrap_src,
+        bootstrap_len,
+        cli_start,
+        cli_user_data,
+        BERN_QJS_MEMORY_LIMIT,
+        BERN_QJS_STACK_LIMIT,
+        BERN_QJS_MAX_INTERRUPT_TICKS,
+        out_err
+    );
+}
+
 void bern_qjs_free(BernQjs *qjs) {
     if (!qjs) {
         return;
@@ -341,6 +372,7 @@ int bern_qjs_eval(
     *out_eval_id = 0;
 
     qjs->interrupt_ticks = 0;
+    JS_UpdateStackTop(qjs->rt);
     JSValue val;
 #ifdef BERN_AGENT_SANDBOX
     if (module) {
@@ -446,6 +478,7 @@ void bern_qjs_settle_cli(
     const char *err_msg
 ) {
     qjs->interrupt_ticks = 0;
+    JS_UpdateStackTop(qjs->rt);
 
     JSValue args[5];
     args[0] = JS_NewInt64(qjs->ctx, (int64_t)call_id);

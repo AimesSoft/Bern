@@ -80,6 +80,59 @@ fn next() -> String {
     NEXT.fetch_add(1, Ordering::Relaxed).to_string()
 }
 
+/// Default heap memory limit per native QuickJS-NG context (64 MiB).
+pub const DEFAULT_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
+/// Default JS call-stack limit per native QuickJS-NG context (512 KiB).
+pub const DEFAULT_STACK_LIMIT: usize = 512 * 1024;
+/// Default interrupt-tick budget per evaluation in a native QuickJS-NG context.
+pub const DEFAULT_MAX_INTERRUPT_TICKS: u32 = 200;
+
+/// Per-context execution guards enforced by the native QuickJS-NG host.
+///
+/// Any field left at `0` falls back to its corresponding `DEFAULT_*` guard so
+/// runaway allocations or loops remain bounded. On browser targets
+/// (`web_mode = "app"`), the browser's Web Worker engine manages memory and
+/// stack budgets directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptLimits {
+    /// Maximum heap bytes allocated by the context runtime.
+    pub memory_limit: usize,
+    /// Maximum JavaScript call-stack bytes for the context runtime.
+    pub stack_limit: usize,
+    /// Maximum QuickJS interrupt handler ticks allowed per evaluation step.
+    pub max_interrupt_ticks: u32,
+}
+
+impl Default for ScriptLimits {
+    fn default() -> Self {
+        Self {
+            memory_limit: DEFAULT_MEMORY_LIMIT,
+            stack_limit: DEFAULT_STACK_LIMIT,
+            max_interrupt_ticks: DEFAULT_MAX_INTERRUPT_TICKS,
+        }
+    }
+}
+
+impl ScriptLimits {
+    /// Override the heap memory limit in bytes (`0` falls back to [`DEFAULT_MEMORY_LIMIT`]).
+    pub const fn with_memory_limit(mut self, bytes: usize) -> Self {
+        self.memory_limit = bytes;
+        self
+    }
+
+    /// Override the JS stack limit in bytes (`0` falls back to [`DEFAULT_STACK_LIMIT`]).
+    pub const fn with_stack_limit(mut self, bytes: usize) -> Self {
+        self.stack_limit = bytes;
+        self
+    }
+
+    /// Override the per-evaluation interrupt tick budget (`0` falls back to [`DEFAULT_MAX_INTERRUPT_TICKS`]).
+    pub const fn with_max_interrupt_ticks(mut self, ticks: u32) -> Self {
+        self.max_interrupt_ticks = ticks;
+        self
+    }
+}
+
 /// One isolated, persistent JavaScript context.
 pub struct Context {
     policy: Arc<RwLock<CliPolicy>>,
@@ -97,18 +150,36 @@ pub(crate) enum EvalMode {
 }
 
 impl Context {
-    /// Create a context with the default [`CliPolicy::allow_all`] policy.
+    /// Create a context with the default [`CliPolicy::allow_all`] policy and [`ScriptLimits::default`].
     pub fn new() -> std::result::Result<Self, Error> {
-        Self::with_policy(CliPolicy::allow_all())
+        Self::with_policy_and_limits(CliPolicy::allow_all(), ScriptLimits::default())
+    }
+
+    /// Create a context with [`CliPolicy::allow_all`] and custom [`ScriptLimits`].
+    pub fn with_limits(limits: ScriptLimits) -> std::result::Result<Self, Error> {
+        Self::with_policy_and_limits(CliPolicy::allow_all(), limits)
     }
 
     /// Create a context whose `bern.cli(...)` calls are governed by `policy`.
     pub fn with_policy(policy: CliPolicy) -> std::result::Result<Self, Error> {
+        Self::with_policy_and_limits(policy, ScriptLimits::default())
+    }
+
+    /// Create a context governed by `policy` and bounded by `limits`.
+    pub fn with_policy_and_limits(
+        policy: CliPolicy,
+        limits: ScriptLimits,
+    ) -> std::result::Result<Self, Error> {
         let policy = Arc::new(RwLock::new(policy));
         #[cfg(feature = "quickjs")]
-        let worker = quickjs::worker(Arc::clone(&policy), quickjs::WorkerHost::Application)?;
+        let worker = quickjs::worker(
+            Arc::clone(&policy),
+            quickjs::WorkerHost::Application,
+            limits,
+        )?;
         #[cfg(not(feature = "quickjs"))]
         let id = {
+            let _ = limits;
             let mut hub = hub().lock().unwrap();
             if !hub.available {
                 return Err(Error(
@@ -529,11 +600,14 @@ mod quickjs {
     ) -> c_int;
 
     unsafe extern "C" {
-        fn bern_qjs_new(
+        fn bern_qjs_new_with_limits(
             bootstrap_src: *const c_char,
             bootstrap_len: usize,
             cli_start: BernCliStartFn,
             cli_user_data: *mut c_void,
+            memory_limit: usize,
+            stack_limit: usize,
+            max_interrupt_ticks: u32,
             out_err: *mut *mut c_char,
         ) -> *mut BernQjs;
         fn bern_qjs_free(qjs: *mut BernQjs);
@@ -704,12 +778,21 @@ mod quickjs {
     pub(crate) fn worker(
         policy: Arc<RwLock<CliPolicy>>,
         host: WorkerHost,
+        limits: ScriptLimits,
     ) -> std::result::Result<mpsc::Sender<Message>, Error> {
         let (tx, rx) = mpsc::channel::<Message>();
         let reply_tx = tx.clone();
-        std::thread::Builder::new()
-            .name("bern-js".into())
-            .spawn(move || run_worker(rx, reply_tx, policy, host))
+        let mut builder = std::thread::Builder::new().name("bern-js".into());
+        let effective_stack = if limits.stack_limit == 0 {
+            DEFAULT_STACK_LIMIT
+        } else {
+            limits.stack_limit
+        };
+        if effective_stack > DEFAULT_STACK_LIMIT {
+            builder = builder.stack_size(effective_stack.saturating_add(1024 * 1024));
+        }
+        builder
+            .spawn(move || run_worker(rx, reply_tx, policy, host, limits))
             .map_err(|e| Error(e.to_string()))?;
         Ok(tx)
     }
@@ -719,6 +802,7 @@ mod quickjs {
         reply_tx: mpsc::Sender<Message>,
         policy: Arc<RwLock<CliPolicy>>,
         host: WorkerHost,
+        limits: ScriptLimits,
     ) {
         let bridge = Box::new(CliBridgeState {
             host,
@@ -731,11 +815,14 @@ mod quickjs {
         bootstrap_nul.push(0);
         let mut init_err: *mut c_char = std::ptr::null_mut();
         let raw = unsafe {
-            bern_qjs_new(
+            bern_qjs_new_with_limits(
                 bootstrap_nul.as_ptr().cast::<c_char>(),
                 NATIVE_BOOTSTRAP.len(),
                 cli_start_trampoline,
                 (&*bridge as *const CliBridgeState) as *mut c_void,
+                limits.memory_limit,
+                limits.stack_limit,
+                limits.max_interrupt_ticks,
                 &mut init_err,
             )
         };

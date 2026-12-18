@@ -120,8 +120,8 @@ let plugin = Context::with_policy(
 
 ## 运行模型与超时
 
-- **原生目标与 `web_mode = "ui"` `<app>-host`（QuickJS-NG）**：每个上下文运行在带事件循环的轻量独立工作线程上，并限制执行中断、调用栈与内存上限。支持普通表达式、JSON、连续 `await bern.cli(...)` 链以及求值期间调度的异步回调；依赖未安装外部宿主的 Promise 返回错误。
-- **Web 端（`web_mode = "app"`）**：每个上下文使用独立 Web Worker，异步结果（含 `bern.cli` 调用）通过宿主桥回传。脚本求值超时 30 秒，`bern.cli` 超时遵循 `CliPolicy::with_timeout_ms`（默认 10 秒），释放上下文或停止宿主会取消所有待处理请求。浏览器宿主提供单调时钟，因此 WebAssembly 不依赖 `std::time::Instant`。
+- **原生目标与 `web_mode = "ui"` `<app>-host`（QuickJS-NG）**：每个上下文运行在带事件循环的轻量独立工作线程上，并限制执行中断、调用栈与内存上限（默认：64 MiB 堆内存、512 KiB JS 调用栈、单次求值 200 中断周期）。需加载较大脚本或执行密集计算的上下文可通过 `Context::with_limits(ScriptLimits)` 或 `Context::with_policy_and_limits(policy, limits)` 按上下文显式配置更高上限。支持普通表达式、JSON、连续 `await bern.cli(...)` 链以及求值期间调度的异步回调；依赖未安装外部宿主的 Promise 返回错误。
+- **Web 端（`web_mode = "app"`）**：每个上下文使用独立 Web Worker，异步结果（含 `bern.cli` 调用）通过宿主桥回传。脚本求值超时 30 秒，`bern.cli` 超时遵循 `CliPolicy::with_timeout_ms`（默认 10 秒），释放上下文或停止宿主会取消所有待处理请求。浏览器宿主提供单调时钟，因此 WebAssembly 不依赖 `std::time::Instant`。`ScriptLimits` 在该目标上保持接口一致，具体内存与栈配额由浏览器 Web Worker 引擎管理。
 
 ## 编译期 `window.webview` 分支
 
