@@ -38,6 +38,8 @@ ui = "swiftui"
 # 默认启用双前端；仅在需要限制最低系统版本或拆分打包时显式指定：
 # frontends = ["swiftui", "swiftui-16"]
 # packages = "one"           # "one"（默认，单 .ipa）或 "separate"（拆分两个 .ipa）
+# 可选：限定目标设备族（默认 ["iphone", "ipad"]；纯 iPad 应用可设为 ["ipad"]，避免 Assets.car 重复编译 iPhone 图标）：
+# devices = ["iphone", "ipad"]
 ```
 
 ### 双前端策略（`swiftui` + `swiftui-16`）

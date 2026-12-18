@@ -85,6 +85,7 @@ struct PbxSpec {
     bundle_id: String,
     version: String,
     platform: Platform,
+    ios_devices: Vec<&'static str>,
     deployment_target: String,
     default_language: String,
     languages: Vec<String>,
@@ -401,19 +402,28 @@ fn generate_pbxproj(spec: &PbxSpec) -> String {
             ],
             vec!["SwiftUI", "AppKit", "AVFoundation", "AVKit"],
         ),
-        Platform::Ios => (
-            "iphoneos",
-            "IPHONEOS_DEPLOYMENT_TARGET",
-            vec![
-                ("SUPPORTED_PLATFORMS", "\"iphoneos iphonesimulator\"".into()),
-                ("TARGETED_DEVICE_FAMILY", "\"1,2\"".into()),
-                (
-                    "LD_RUNPATH_SEARCH_PATHS",
-                    "(\"$(inherited)\", \"@executable_path/Frameworks\")".into(),
-                ),
-            ],
-            vec!["SwiftUI", "UIKit", "AVFoundation", "AVKit"],
-        ),
+        Platform::Ios => {
+            let has_iphone = spec.ios_devices.is_empty() || spec.ios_devices.contains(&"iphone");
+            let has_ipad = spec.ios_devices.is_empty() || spec.ios_devices.contains(&"ipad");
+            let targeted_device_family = match (has_iphone, has_ipad) {
+                (true, true) | (false, false) => "\"1,2\"".into(),
+                (true, false) => "1".into(),
+                (false, true) => "2".into(),
+            };
+            (
+                "iphoneos",
+                "IPHONEOS_DEPLOYMENT_TARGET",
+                vec![
+                    ("SUPPORTED_PLATFORMS", "\"iphoneos iphonesimulator\"".into()),
+                    ("TARGETED_DEVICE_FAMILY", targeted_device_family),
+                    (
+                        "LD_RUNPATH_SEARCH_PATHS",
+                        "(\"$(inherited)\", \"@executable_path/Frameworks\")".into(),
+                    ),
+                ],
+                vec!["SwiftUI", "UIKit", "AVFoundation", "AVKit"],
+            )
+        }
         Platform::Tvos => (
             "appletvos",
             "TVOS_DEPLOYMENT_TARGET",
@@ -1054,7 +1064,12 @@ pub(crate) fn eject_apple(
             icon_document(app, "macos", &context.project_dir).is_some(),
             context.progressive_tooltips,
         ),
-        Platform::Ios => resources::info_plist_ios(app, &product, &deployment_target),
+        Platform::Ios => resources::info_plist_ios_for_devices(
+            app,
+            &product,
+            &deployment_target,
+            &crate::ios::ios_devices(&context.target),
+        ),
         Platform::Tvos => resources::info_plist_tvos(app, &product, &deployment_target),
         Platform::Watchos => resources::info_plist_watchos(app, &product, &deployment_target),
     };
@@ -1352,6 +1367,11 @@ pub(crate) fn eject_apple(
         bundle_id: app.app.bundle_id.clone(),
         version: app.app.version.clone(),
         platform,
+        ios_devices: if platform == Platform::Ios {
+            crate::ios::ios_devices(&context.target)
+        } else {
+            Vec::new()
+        },
         deployment_target: deployment_target.clone(),
         default_language: app.languages.default.clone(),
         languages: app.languages.supported.clone(),

@@ -377,6 +377,7 @@ struct RawTarget {
     #[serde(default)]
     agent: bool,
     android: Option<bern_target_api::AndroidOptions>,
+    devices: Option<Vec<String>>,
     abis: Option<Vec<String>>,
     /// Windows installer format: `msi` (default) or `exe`.
     installer: Option<String>,
@@ -1411,6 +1412,7 @@ fn target_config(name: String, target: RawTarget, errors: &mut Vec<Diagnostic>) 
             "target `{name}`: `packages` needs an iOS target of both front ends"
         )));
     }
+    let devices = ios_devices(&name, &target.platform, target.devices, errors);
     let abis = android_abis(&name, &target.platform, target.abis, errors);
     let installer = target_installer(&name, &target.platform, target.installer, errors);
     for channel in &target.channels {
@@ -1434,6 +1436,7 @@ fn target_config(name: String, target: RawTarget, errors: &mut Vec<Diagnostic>) 
         webview: target.webview,
         javascript: target.javascript,
         android: target.android,
+        devices,
         abis,
         installer,
     }
@@ -1488,6 +1491,41 @@ fn check_web_mode(name: &str, target: &RawTarget, errors: &mut Vec<Diagnostic>) 
 
 /// The front ends a target builds. Windows builds both unless the target
 /// names fewer; other platforms take none.
+/// The iOS device families of `devices`: `"iphone"`, `"ipad"`, each once.
+fn ios_devices(
+    name: &str,
+    platform: &str,
+    devices: Option<Vec<String>>,
+    errors: &mut Vec<Diagnostic>,
+) -> Vec<String> {
+    let Some(devices) = devices else {
+        return Vec::new();
+    };
+    if platform != "ios" {
+        errors.push(Diagnostic::error(format!(
+            "target `{name}`: `devices` applies to iOS targets only"
+        )));
+        return Vec::new();
+    }
+    if devices.is_empty() {
+        errors.push(Diagnostic::error(format!(
+            "target `{name}`: `devices` lists none; name \"iphone\" or \"ipad\""
+        )));
+    }
+    for (index, device) in devices.iter().enumerate() {
+        if !bern_target_api::IOS_DEVICES.contains(&device.as_str()) {
+            errors.push(Diagnostic::error(format!(
+                "target `{name}`: `devices` lists `{device}`; name \"iphone\" or \"ipad\""
+            )));
+        } else if devices[..index].contains(device) {
+            errors.push(Diagnostic::error(format!(
+                "target `{name}`: `devices` lists `{device}` twice"
+            )));
+        }
+    }
+    devices
+}
+
 /// The ABIs of `abis`: Android's, each once.
 fn android_abis(
     name: &str,

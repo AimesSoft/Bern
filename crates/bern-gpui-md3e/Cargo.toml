@@ -27,14 +27,8 @@ gpui-kit-material = { version = "=0.6.0", default-features = false, features = [
     "inputs",
     "menus",
     "pickers",
-    "dialogs",
     "containment",
-    "navigation",
-    "adaptive",
-    "window-chrome",
-    "shapes",
     "dynamic-color",
-    "serde",
 ] }
 
 [features]

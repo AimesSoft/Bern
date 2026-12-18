@@ -586,6 +586,10 @@ pub struct TargetConfig {
     pub javascript: bool,
     /// Explicit Android host capabilities; absent on other platforms.
     pub android: Option<AndroidOptions>,
+    /// iOS device families this target supports: any subset of [`IOS_DEVICES`]
+    /// (`"iphone"`, `"ipad"`). Empty means both (`["iphone", "ipad"]`) on iOS
+    /// and unused on other platforms.
+    pub devices: Vec<String>,
     /// The Android ABIs a release is built for, one APK each; empty for the
     /// platform default (`arm64-v8a` on Android; `arm64-v8a` and `armeabi-v7a`
     /// on Wear OS releases), and for other platforms.
@@ -595,6 +599,9 @@ pub struct TargetConfig {
     /// Absent on other platforms.
     pub installer: Option<String>,
 }
+
+/// The iOS device families an iOS target can opt into.
+pub const IOS_DEVICES: &[&str] = &["iphone", "ipad"];
 
 /// The Android ABIs a release can be built for.
 pub const ANDROID_ABIS: &[&str] = &["arm64-v8a", "armeabi-v7a", "x86_64"];
@@ -1296,6 +1303,7 @@ mod tests {
             webview: None,
             javascript: false,
             android: None,
+            devices: Vec::new(),
             abis: Vec::new(),
             channels: vec![],
             frontends: vec![],
