@@ -1,8 +1,15 @@
 use super::*;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
+
+fn repeatable_lookup(name: &str) -> bool {
+    matches!(
+        name,
+        "describe_command" | "search_commands" | "list_skills" | "read_skill" | "list_remote_peers"
+    )
+}
 
 fn is_transient_provider_error(err: &Error) -> bool {
     match err.code.as_str() {
@@ -225,16 +232,18 @@ impl Dialogue<'_> {
             .map(str::to_owned)
             .ok_or_else(|| Error::new("invalid_response", "Expected a text response"))
     }
-    async fn compact(&self, state: &mut SessionSnapshot) -> Result<()> {
+    async fn compact(&self, state: &mut SessionSnapshot) -> Result<bool> {
         let budget = self.agent.history_bytes;
         let sizes: Vec<_> = state.messages.iter().map(|m| m.to_string().len()).collect();
         let current = state.messages.iter().rposition(|m| m["role"] == "user");
         let history_size = sizes.iter().sum::<usize>() - current.map_or(0, |i| sizes[i]);
         if state.summary.len() + history_size <= budget {
-            return Ok(());
+            return Ok(false);
         }
-        let summary_limit = (budget / 8).min(4096);
-        let recent_limit = budget - summary_limit;
+        let summary_limit = (budget / 8).min(8192);
+        // Leave roughly one third of the budget as headroom after compaction so
+        // the very next tool result does not immediately trigger another summary.
+        let recent_limit = (budget.saturating_sub(summary_limit) * 2) / 3;
         let mut tail = 0;
         let mut cut = state.messages.len();
         for (i, m) in state.messages.iter().enumerate().rev() {
@@ -250,7 +259,7 @@ impl Dialogue<'_> {
             }
         }
         if cut == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let pinned = current
             .filter(|i| *i < cut)
@@ -284,7 +293,7 @@ impl Dialogue<'_> {
             state.messages.insert(0, user);
         }
         self.run.emit(Event::ContextCompacted { messages: cut });
-        Ok(())
+        Ok(true)
     }
     fn messages(
         &self,
@@ -292,6 +301,7 @@ impl Dialogue<'_> {
         child: bool,
         pending_images: &[vision::VisualAttachment],
         vision_rejected: bool,
+        budget_notice: Option<&str>,
     ) -> Result<Vec<Value>> {
         let mut prompt = String::from(concat!(
             "You are the assistant inside this running application. For application requests, first check its skills and local commands. ",
@@ -328,6 +338,10 @@ impl Dialogue<'_> {
                 ));
             }
         }
+        if let Some(notice) = budget_notice {
+            prompt.push('\n');
+            prompt.push_str(notice);
+        }
         let mut messages = vec![json!({"role":"system","content":prompt})];
         if !child && !state.plan.steps.is_empty() {
             messages.push(
@@ -360,13 +374,30 @@ impl Dialogue<'_> {
     ) -> Result<String> {
         let mut pending_images: Vec<vision::VisualAttachment> = Vec::new();
         let mut vision_rejected = false;
+        let mut seen_lookups: HashMap<(String, String), usize> = HashMap::new();
         while *turns < limit {
             self.run.0.cancel.check()?;
-            self.compact(state).await?;
+            if self.compact(state).await? {
+                seen_lookups.clear();
+            }
             *turns += 1;
             self.run.emit(Event::Thinking { step: *turns });
+            let remaining = limit.saturating_sub(*turns);
+            let final_turn = remaining == 0 && limit > 1;
+            let budget_notice = if final_turn {
+                Some(
+                    "This is the final step in this turn's step budget. Tools are disabled for this step. Synthesize everything you have completed and discovered so far into a clear reply in the user's language, and briefly note any remaining work the user can ask you to continue. Do not output raw tool-call markup."
+                        .to_owned(),
+                )
+            } else if limit >= 4 && remaining <= 2 {
+                Some(format!(
+                    "Step budget notice: only {remaining} tool-calling step(s) remain before you must give your final reply. Avoid repeating earlier lookups, complete only essential actions, and prepare your answer."
+                ))
+            } else {
+                None
+            };
             let mut tools = self.agent.schemas(child);
-            if official_deepseek(&self.account) {
+            if !final_turn && official_deepseek(&self.account) {
                 match self.agent.provider_web_tools {
                     ProviderWeb::Hosted if self.account.model == "deepseek-flash" => tools.extend([
                         json!({"type":"deepseek_web_search"}), json!({"type":"deepseek_read_url"}),
@@ -378,12 +409,29 @@ impl Dialogue<'_> {
                     _ => {}
                 }
             }
-            let req = json!({
-                "model": self.account.model,
-                "messages": self.messages(state, child, &pending_images, vision_rejected)?,
-                "tools": tools,
-                "stream": true
-            });
+            let build_request = |messages: Vec<Value>| {
+                if final_turn {
+                    json!({
+                        "model": self.account.model,
+                        "messages": messages,
+                        "stream": true
+                    })
+                } else {
+                    json!({
+                        "model": self.account.model,
+                        "messages": messages,
+                        "tools": tools,
+                        "stream": true
+                    })
+                }
+            };
+            let req = build_request(self.messages(
+                state,
+                child,
+                &pending_images,
+                vision_rejected,
+                budget_notice.as_deref(),
+            )?);
             let msg = match self.completion(req, !child).await {
                 Ok(msg) => msg,
                 Err(err)
@@ -392,12 +440,13 @@ impl Dialogue<'_> {
                         && vision::is_vision_rejection(&err) =>
                 {
                     vision_rejected = true;
-                    let retry = json!({
-                        "model": self.account.model,
-                        "messages": self.messages(state, child, &pending_images, true)?,
-                        "tools": tools,
-                        "stream": true
-                    });
+                    let retry = build_request(self.messages(
+                        state,
+                        child,
+                        &pending_images,
+                        true,
+                        budget_notice.as_deref(),
+                    )?);
                     self.completion(retry, !child).await?
                 }
                 Err(err) => return Err(err),
@@ -428,10 +477,24 @@ impl Dialogue<'_> {
                 self.run.emit(Event::ToolStarted { name: name.into() });
                 let mut steps = Vec::new();
                 let mut attached: Option<vision::VisualAttachment> = None;
-                let result = match serde_json::from_str(
+                let result = match serde_json::from_str::<Value>(
                     call["function"]["arguments"].as_str().unwrap_or(""),
                 ) {
                     Err(_) => Err(invalid("Expected JSON arguments")),
+                    Ok(args)
+                        if repeatable_lookup(name) && {
+                            let count = seen_lookups
+                                .entry((name.to_owned(), args.to_string()))
+                                .or_insert(0);
+                            *count += 1;
+                            *count >= 3
+                        } =>
+                    {
+                        Ok(json!({
+                            "repeated": true,
+                            "notice": "This exact read-only lookup already ran earlier in this turn with the same arguments. Reuse the previous result from conversation history instead of repeating it, and continue with the next action or write your final answer."
+                        }))
+                    }
                     Ok(args) if name == "delegate_task" && !child => {
                         self.delegate(&args, turns, limit).await
                     }
