@@ -9,12 +9,14 @@
 
 #include <QBuffer>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QMessageBox>
+#include <QPixmap>
 #include <QScreen>
 #include <QStandardPaths>
 #include <QTimer>
@@ -1413,6 +1415,248 @@ namespace StatusArea {
 static QPointer<QSystemTrayIcon> trayIcon;
 static QPointer<QMenu> trayMenu;
 static Cell<bool> loginEnabled{false};
+static QString currentAppIcon;
+static std::string currentSource;
+static std::vector<uint8_t> currentSourceBytes;
+static bool currentTemplate = false;
+static bool currentDark = false;
+static bool usingDynamicSource = false;
+static QElapsedTimer lastPanelDeactivateDismiss;
+
+static bool IsStatusPanel(Win const& win) {
+    return app && app->statusItem && app->statusItem->panel && *app->statusItem->panel &&
+        win.Def().id == app->statusItem->panel;
+}
+
+static void NotePanelDeactivateDismiss() {
+    lastPanelDeactivateDismiss.restart();
+}
+
+static void HidePanelIfVisible(char const* panelId) {
+    if (!panelId || !*panelId) return;
+    for (auto const& w : WindowManager::all) {
+        if (w && !w->closed && w->Def().id == panelId && w->window && w->window->isVisible()) {
+            w->hiddenByDeactivate = false;
+            w->window->hide();
+            w->ScheduleReport();
+            break;
+        }
+    }
+}
+
+static bool StatusBarIsDark() {
+    QString desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP");
+    for (QString const& part : desktop.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+        if (part.compare(QStringLiteral("GNOME"), Qt::CaseInsensitive) == 0) {
+            return true;
+        }
+    }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    if (auto* hints = QGuiApplication::styleHints()) {
+        auto scheme = hints->colorScheme();
+        if (scheme == Qt::ColorScheme::Dark) return true;
+        if (scheme == Qt::ColorScheme::Light) return false;
+    }
+#endif
+    if (qApp) {
+        QPalette pal = QGuiApplication::palette();
+        return pal.color(QPalette::Window).lightness() < 128;
+    }
+    return false;
+}
+
+static QImage TintMonochrome(QImage const& src, bool dark) {
+    QImage img = src.convertToFormat(QImage::Format_ARGB32);
+    int shade = dark ? 255 : 0;
+    for (int y = 0; y < img.height(); ++y) {
+        QRgb* line = reinterpret_cast<QRgb*>(img.scanLine(y));
+        for (int x = 0; x < img.width(); ++x) {
+            int a = qAlpha(line[x]);
+            line[x] = qRgba(shade, shade, shade, a);
+        }
+    }
+    return img;
+}
+
+static QIcon LoadStaticStatusIcon(bool dark) {
+    QString base = QCoreApplication::applicationDirPath();
+    QIcon icon;
+    static constexpr int kSides[] = {16, 22, 24, 32, 48, 64};
+    for (int side : kSides) {
+        QString rel = QStringLiteral("/icons/status/%1.png").arg(side);
+        QString path = base + rel;
+        if (!QFileInfo::exists(path)) {
+            path = base + QStringLiteral("/resources") + rel;
+        }
+        if (!QFileInfo::exists(path)) continue;
+        QImage img(path);
+        if (img.isNull()) continue;
+        icon.addPixmap(QPixmap::fromImage(TintMonochrome(img, dark)));
+    }
+    return icon;
+}
+
+static QImage LoadSourceImage(std::string const& raw, std::vector<uint8_t>* outServedBytes) {
+    if (raw.empty()) return {};
+    if (Host::Serves(raw)) {
+        auto vec = Host::ServedBytes(raw);
+        if (outServedBytes) *outServedBytes = vec;
+        if (vec.empty()) return {};
+        return QImage::fromData(vec.data(), static_cast<int>(vec.size()));
+    }
+    if (auto fp = Host::FilePath(raw)) {
+        return QImage(*fp);
+    }
+    QString src = Wide(raw);
+    QString base = QCoreApplication::applicationDirPath();
+    QStringList candidates{
+        src,
+        base + QStringLiteral("/resources/") + src,
+        base + QStringLiteral("/assets/") + src,
+        QDir::currentPath() + QStringLiteral("/resources/") + src,
+        QDir::currentPath() + QStringLiteral("/assets/") + src,
+    };
+    for (QString const& cand : candidates) {
+        if (QFileInfo::exists(cand)) {
+            QImage img(cand);
+            if (!img.isNull()) return img;
+        }
+    }
+    return {};
+}
+
+static QIcon BuildIconFromImage(QImage const& base, bool templated, bool dark) {
+    QIcon icon;
+    if (base.isNull()) return icon;
+    static constexpr int kSides[] = {22, 32, 48};
+    for (int side : kSides) {
+        QImage scaled = base.scaled(side, side, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        if (templated) {
+            scaled = TintMonochrome(scaled, dark);
+        }
+        icon.addPixmap(QPixmap::fromImage(scaled));
+    }
+    return icon;
+}
+
+static QIcon FallbackTrayIcon(StatusItemDef const& def, bool dark) {
+    if (def.image) {
+        QIcon staticIcon = LoadStaticStatusIcon(dark);
+        if (!staticIcon.isNull()) return staticIcon;
+    }
+    return LoadAppIcon(currentAppIcon);
+}
+
+static void ApplyTrayIcon(StatusItemDef const& def, std::string const& raw, bool templated, bool dark, bool force) {
+    if (!trayIcon) return;
+    bool isServed = !raw.empty() && Host::Serves(raw);
+    std::vector<uint8_t> servedBytes;
+    QImage sourceImg;
+    bool bytesChanged = false;
+    if (isServed) {
+        sourceImg = LoadSourceImage(raw, &servedBytes);
+        bytesChanged = (servedBytes != currentSourceBytes);
+    }
+    bool sourceChanged = (raw != currentSource) || bytesChanged;
+    bool modeChanged = (templated != currentTemplate) || (dark != currentDark);
+    if (!force && !sourceChanged && !modeChanged) return;
+
+    currentSource = raw;
+    currentSourceBytes = isServed ? std::move(servedBytes) : std::vector<uint8_t>{};
+    currentTemplate = templated;
+    currentDark = dark;
+
+    if (!raw.empty()) {
+        if (!isServed) {
+            sourceImg = LoadSourceImage(raw, nullptr);
+        }
+        if (!sourceImg.isNull()) {
+            QIcon icon = BuildIconFromImage(sourceImg, templated, dark);
+            if (!icon.isNull()) {
+                usingDynamicSource = true;
+                trayIcon->setIcon(icon);
+                return;
+            }
+        }
+    }
+    usingDynamicSource = false;
+    trayIcon->setIcon(FallbackTrayIcon(def, dark));
+}
+
+static void TogglePanel(char const* panelId) {
+    if (!panelId || !*panelId) return;
+    std::string targetId(panelId);
+
+    auto findPanel = [&]() -> std::shared_ptr<Win> {
+        for (auto const& w : WindowManager::all) {
+            if (w && !w->closed && w->Def().id == targetId) return w;
+        }
+        return nullptr;
+    };
+
+    auto existing = findPanel();
+    if (existing && existing->window && existing->window->isVisible()) {
+        lastPanelDeactivateDismiss.invalidate();
+        existing->hiddenByDeactivate = false;
+        existing->window->hide();
+        existing->ScheduleReport();
+        return;
+    }
+    if (lastPanelDeactivateDismiss.isValid() && lastPanelDeactivateDismiss.elapsed() < 350) {
+        lastPanelDeactivateDismiss.invalidate();
+        return;
+    }
+    lastPanelDeactivateDismiss.invalidate();
+
+    if (!existing) {
+        try {
+            WindowManager::Open(targetId, "");
+        } catch (Fault const& f) {
+            bern::Report("cannot open status panel `" + targetId + "`: " + f.message);
+            return;
+        }
+    }
+
+    auto win = findPanel();
+    if (!win || !win->window) return;
+    win->hiddenByDeactivate = false;
+
+    QRect trayGeo = trayIcon ? trayIcon->geometry() : QRect();
+    bool hasTrayGeo = trayGeo.isValid() && !trayGeo.isEmpty();
+    QPoint anchorRef = hasTrayGeo ? trayGeo.center() : QCursor::pos();
+    QScreen* screen = QGuiApplication::screenAt(anchorRef);
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    QRect avail = screen ? screen->availableGeometry() : QRect(0, 0, 1920, 1080);
+
+    int winW = win->window->width();
+    int winH = win->window->height();
+    if (winW <= 0) winW = static_cast<int>(std::lround(win->Def().width.value_or(320.0)));
+    if (winH <= 0) winH = static_cast<int>(std::lround(win->Def().height.value_or(400.0)));
+
+    constexpr int kMargin = 8;
+    constexpr int kGap = 6;
+    int minX = avail.left() + kMargin;
+    int maxX = std::max(minX, avail.right() - winW - kMargin + 1);
+    int rawX = anchorRef.x() - winW / 2;
+    int x = std::clamp(rawX, minX, maxX);
+
+    int minY = avail.top() + kMargin;
+    int maxY = std::max(minY, avail.bottom() - winH - kMargin + 1);
+    int rawY = 0;
+    if (hasTrayGeo) {
+        if (trayGeo.center().y() < avail.center().y()) {
+            rawY = trayGeo.bottom() + kGap;
+        } else {
+            rawY = trayGeo.top() - winH - kGap;
+        }
+    } else {
+        rawY = (anchorRef.y() < avail.center().y()) ? minY : maxY;
+    }
+    int y = std::clamp(rawY, minY, maxY);
+
+    win->window->setPosition(x, y);
+    WindowManager::Show(*win);
+}
 
 void Menu::Item(Ctx const& c, QString const& label, bool enabled, bool checked, Act action) {
     if (!native) return;
@@ -1475,20 +1719,33 @@ std::function<void(Ctx const&, Value const&)> LoginChange() {
 }
 
 void SetAppIcon(QString const& file) {
-    if (trayIcon) trayIcon->setIcon(LoadAppIcon(file));
+    currentAppIcon = file;
+    if (!trayIcon || !app || !app->statusItem) return;
+    if (!usingDynamicSource && !app->statusItem->image) {
+        trayIcon->setIcon(LoadAppIcon(file));
+    }
 }
 
 void Install() {
     if (!app || !app->statusItem || !QSystemTrayIcon::isSystemTrayAvailable()) return;
     loginEnabled.Set(ReadAutostartEnabled());
 
-    trayIcon = new QSystemTrayIcon(LoadAppIcon(), qApp);
+    auto const& def = *app->statusItem;
+    currentSource.clear();
+    currentSourceBytes.clear();
+    currentTemplate = false;
+    currentDark = StatusBarIsDark();
+    usingDynamicSource = false;
+
+    trayIcon = new QSystemTrayIcon(FallbackTrayIcon(def, currentDark), qApp);
     trayMenu = new QMenu();
     trayIcon->setContextMenu(trayMenu);
 
-    auto const& def = *app->statusItem;
     QObject::connect(trayMenu, &QMenu::aboutToShow, trayMenu, [def] {
         if (!trayMenu) return;
+        if (def.panel && *def.panel) {
+            HidePanelIfVisible(def.panel);
+        }
         trayMenu->clear();
         Ctx ctx;
         if (!WindowManager::all.empty()) ctx.win = WindowManager::all.front().get();
@@ -1508,17 +1765,55 @@ void Install() {
         QObject::connect(quitAct, &QAction::triggered, qApp, &QCoreApplication::quit);
     });
 
-    QObject::connect(trayIcon, &QSystemTrayIcon::activated, trayIcon, [](QSystemTrayIcon::ActivationReason reason) {
-        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
-            if (Host::onActivate) Host::onActivate();
+    QObject::connect(trayIcon, &QSystemTrayIcon::activated, trayIcon, [def](QSystemTrayIcon::ActivationReason reason) {
+        if (def.panel && *def.panel) {
+            if (reason == QSystemTrayIcon::Trigger) {
+                TogglePanel(def.panel);
+            }
+        } else if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+            if (Host::onActivate) {
+                Host::onActivate();
+            }
         }
     });
+
+    auto onThemeChanged = [def] {
+        if (!trayIcon) return;
+        bool dark = StatusBarIsDark();
+        if (dark != currentDark) {
+            ApplyTrayIcon(def, currentSource, currentTemplate, dark, true);
+        }
+    };
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    if (auto* hints = QGuiApplication::styleHints()) {
+        QObject::connect(hints, &QStyleHints::colorSchemeChanged, trayIcon, [onThemeChanged](Qt::ColorScheme) {
+            onThemeChanged();
+        });
+    }
+#endif
+    if (qApp) {
+        QObject::connect(qApp, &QGuiApplication::paletteChanged, trayIcon, [onThemeChanged](QPalette const&) {
+            onThemeChanged();
+        });
+    }
 
     Reactive::Run([def] {
         if (!trayIcon) return;
         Ctx ctx;
         if (!WindowManager::all.empty()) ctx.win = WindowManager::all.front().get();
-        if (def.label) trayIcon->setToolTip(def.label(ctx));
+        QString labelText = def.label ? def.label(ctx) : QString();
+        QString titleText = def.title ? def.title(ctx) : QString();
+        QString tip = titleText.isEmpty()
+            ? labelText
+            : (labelText.isEmpty() ? titleText : (labelText + QStringLiteral(" · ") + titleText));
+        trayIcon->setToolTip(tip);
+
+        if (def.source) {
+            std::string raw = def.source(ctx);
+            bool tpl = def.isTemplate ? def.isTemplate(ctx) : false;
+            ApplyTrayIcon(def, raw, tpl, StatusBarIsDark(), false);
+        }
+
         bool vis = def.shown ? def.shown(ctx) : true;
         trayIcon->setVisible(vis);
     });
@@ -1534,6 +1829,11 @@ void Uninstall() {
         trayMenu->deleteLater();
         trayMenu = nullptr;
     }
+    currentSource.clear();
+    currentSourceBytes.clear();
+    currentTemplate = false;
+    usingDynamicSource = false;
+    lastPanelDeactivateDismiss.invalidate();
 }
 
 }  // namespace StatusArea
@@ -1910,8 +2210,15 @@ int Run(int argc, char** argv, AppDef appDef) {
         for (auto const& w : WindowManager::all) {
             if (!w || w->closed || !w->window || !w->hideOnDeactivateActive) continue;
             if (!active && w->window->isVisible()) {
-                w->hiddenByDeactivate = true;
-                w->window->hide();
+                if (StatusArea::IsStatusPanel(*w)) {
+                    w->hiddenByDeactivate = false;
+                    w->window->hide();
+                    w->ScheduleReport();
+                    StatusArea::NotePanelDeactivateDismiss();
+                } else {
+                    w->hiddenByDeactivate = true;
+                    w->window->hide();
+                }
             } else if (active && w->hiddenByDeactivate) {
                 w->hiddenByDeactivate = false;
                 w->window->show();

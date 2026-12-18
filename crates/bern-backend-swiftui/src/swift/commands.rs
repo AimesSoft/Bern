@@ -5,9 +5,10 @@
 //! tvOS and watchOS show neither.
 
 use super::values::{session_class, session_var};
-use super::{Ctx, Generator, Out, Platform};
-use crate::names::string;
-use bern_ir::{Element, Node};
+use super::{Ctx, Generator, Out, Platform, case_pattern};
+use crate::names::{member, string};
+use bern_ir::{Element, Node, Prop};
+use bern_protocol::Type;
 
 /// SwiftUI's `CommandsBuilder.buildBlock` accepts at most 10 child `Commands`
 /// expressions (unlike `ViewBuilder`, it does not use variadic parameter packs).
@@ -207,16 +208,31 @@ impl Generator<'_> {
         out.line("");
     }
 
-    /// `BernStatusMenu`, the menu of the `StatusItem` on macOS; whether
-    /// there is one. It opens the primary window, runs the application's
-    /// items, has “Open at Login” with `login_item`, and quits, as menu bar
-    /// extras do.
+    /// Whether the macOS `StatusItem` uses the native AppKit `NSStatusItem`
+    /// controller (`source`, `title`, or `panel` is declared) instead of the
+    /// classic SwiftUI `MenuBarExtra` scene.
+    pub(super) fn status_item_is_native(&self) -> bool {
+        self.platform == Platform::Macos
+            && self.app.windows.status_item.as_ref().is_some_and(|item| {
+                item.prop("source").is_some()
+                    || item.prop("title").is_some()
+                    || item.window_id("panel").is_some()
+            })
+    }
+
+    /// `BernStatusMenu` (for classic `MenuBarExtra`) or `BernNativeStatusItem`
+    /// (for native AppKit `NSStatusItem`), the menu/controller of `StatusItem`
+    /// on macOS; whether there is one.
     pub(super) fn status_menu(&self, out: &mut Out) -> bool {
         let Some(item) = self.app.windows.status_item.as_ref() else {
             return false;
         };
         if self.platform != Platform::Macos {
             return false;
+        }
+        if self.status_item_is_native() {
+            self.native_status_item(out, item);
+            return true;
         }
         let app = self.app;
         let title = app
@@ -252,6 +268,210 @@ impl Generator<'_> {
         out.close("}");
         out.line("");
         true
+    }
+
+    /// Generates `BernNativeStatusItem` for a macOS `StatusItem` that declares
+    /// `source`, `title`, or `panel`.
+    fn native_status_item(&self, out: &mut Out, item: &Element) {
+        let app = self.app;
+        let primary_title_key = app
+            .window(&app.windows.primary)
+            .map(|window| window.title.key.as_str())
+            .unwrap_or("");
+        let panel_arg = item
+            .window_id("panel")
+            .map(string)
+            .unwrap_or_else(|| "nil".into());
+        let fallback_image = item.resource("image").is_some();
+        let fallback_icon = item
+            .icon("icon")
+            .map(string)
+            .unwrap_or_else(|| "nil".into());
+        let (source_url, source_resource) = match item.prop("source") {
+            Some(Prop::Expr { expr }) if matches!(expr.ty, Type::Optional { .. }) => {
+                (format!("({})?.url ?? \"\"", self.expr(expr)), "nil".into())
+            }
+            Some(Prop::Expr { expr }) => (format!("({}).url", self.expr(expr)), "nil".into()),
+            Some(Prop::Resource { name }) => ("\"\"".into(), string(name)),
+            _ => ("\"\"".into(), "nil".into()),
+        };
+        let shown = item
+            .expr("shown")
+            .map(|expr| self.expr(expr))
+            .unwrap_or_else(|| "true".into());
+        let label = self
+            .text_prop(item, "label")
+            .unwrap_or_else(|| "\"\"".into());
+        let template = item
+            .expr("template")
+            .map(|expr| self.expr(expr))
+            .unwrap_or_else(|| "false".into());
+        let title = self
+            .text_prop(item, "title")
+            .unwrap_or_else(|| "\"\"".into());
+        let login_item = item.keyword("login_item") == Some("true");
+
+        out.line("// MARK: - Status item");
+        out.line("");
+        out.line("/// Configuration for the native AppKit `StatusItem` in the menu bar.");
+        out.line("@MainActor");
+        out.open("enum BernNativeStatusItem {");
+        out.line("private static var bernEngine: BernEngine { BernEngine.shared }");
+        out.line("private static var bernWindow: BernWindowContext { BernMenuBarWindow.primary }");
+        out.line("");
+        out.open("static func configuration() -> BernNativeStatusConfig {");
+        out.open("BernNativeStatusConfig(");
+        out.line(format!(
+            "primaryWindowID: {},",
+            string(&app.windows.primary)
+        ));
+        out.line(format!("primaryTitleKey: {},", string(primary_title_key)));
+        out.line(format!("panelWindowID: {panel_arg},"));
+        out.line(format!("fallbackImage: {fallback_image},"));
+        out.line(format!("fallbackIcon: {fallback_icon},"));
+        out.line(format!("sourceResource: {source_resource},"));
+        out.line(format!("loginItem: {login_item},"));
+        out.open("readState: {");
+        out.line("_ = BernLanguage.shared.current");
+        out.open("return BernNativeStatusState(");
+        out.line(format!("shown: {shown},"));
+        out.line(format!("label: {label},"));
+        out.line(format!("sourceURL: {source_url},"));
+        out.line(format!("template: {template},"));
+        out.line(format!("title: {title}"));
+        out.close(")");
+        out.close("},");
+        out.open("buildMenuEntries: {");
+        if item.children.is_empty() {
+            out.line("return []");
+        } else {
+            out.line("var entries: [BernStatusMenuEntry] = []");
+            let ctx = Ctx {
+                component: "status_item".into(),
+                ..Ctx::default()
+            };
+            self.status_menu_entries(out, &item.children, &ctx, "entries", 0);
+            out.line("return entries");
+        }
+        out.close("}");
+        out.close(")");
+        out.close("}");
+        out.close("}");
+        out.line("");
+    }
+
+    /// Emits imperative `BernStatusMenuEntry` builder statements for the
+    /// children of a native AppKit `StatusItem` (supporting `CommandItem`,
+    /// `CommandMenu`, `Divider`, `if`, `if let`, `match`, and `ForEach`).
+    fn status_menu_entries(
+        &self,
+        out: &mut Out,
+        nodes: &[Node],
+        ctx: &Ctx,
+        list_var: &str,
+        depth: usize,
+    ) {
+        for node in nodes {
+            match node {
+                Node::Element(element) => match element.kind.as_str() {
+                    "Divider" => out.line(format!("{list_var}.append(.divider)")),
+                    "CommandItem" => {
+                        let label = self.text_prop(element, "label").unwrap_or_default();
+                        let (action, _) = self.pressed(element);
+                        let enabled = element
+                            .expr("enabled")
+                            .map(|expr| self.expr(expr))
+                            .unwrap_or_else(|| "true".into());
+                        let checked = element
+                            .expr("checked")
+                            .map(|expr| self.expr(expr))
+                            .unwrap_or_else(|| "nil".into());
+                        let target = self.target(element, ctx);
+                        out.open(format!(
+                            "{list_var}.append(.item(target: {target}, label: {label}, enabled: {enabled}, checked: {checked}) {{"
+                        ));
+                        if !action.is_empty() {
+                            out.line(&action);
+                        }
+                        out.close("})");
+                    }
+                    "CommandMenu" => {
+                        let label = self.text_prop(element, "label").unwrap_or_default();
+                        let sub_var = format!("subEntries{}", depth + 1);
+                        out.open("do {");
+                        out.line(format!("var {sub_var}: [BernStatusMenuEntry] = []"));
+                        self.status_menu_entries(out, &element.children, ctx, &sub_var, depth + 1);
+                        out.line(format!(
+                            "{list_var}.append(.submenu(label: {label}, items: {sub_var}))"
+                        ));
+                        out.close("}");
+                    }
+                    "ForEach" => {
+                        if let (Some(items), Some(template)) =
+                            (element.expr("items"), &element.template)
+                        {
+                            let var = member(&template.var);
+                            out.open(format!("for {var} in {} {{", self.expr(items)));
+                            self.status_menu_entries(
+                                out,
+                                &element.children,
+                                ctx,
+                                list_var,
+                                depth + 1,
+                            );
+                            out.close("}");
+                        }
+                    }
+                    _ => {}
+                },
+                Node::If(node) => {
+                    for (index, (condition, body)) in node.branches.iter().enumerate() {
+                        if index == 0 {
+                            out.open(format!("if {} {{", self.expr(condition)));
+                        } else {
+                            out.indent = out.indent.saturating_sub(1);
+                            out.open(format!("}} else if {} {{", self.expr(condition)));
+                        }
+                        self.status_menu_entries(out, body, ctx, list_var, depth + 1);
+                    }
+                    if !node.otherwise.is_empty() {
+                        out.indent = out.indent.saturating_sub(1);
+                        out.open("} else {");
+                        self.status_menu_entries(out, &node.otherwise, ctx, list_var, depth + 1);
+                    }
+                    out.close("}");
+                }
+                Node::IfLet(node) => {
+                    out.open(format!(
+                        "if let {} = {} {{",
+                        member(&node.var),
+                        self.expr(&node.value)
+                    ));
+                    self.status_menu_entries(out, &node.then, ctx, list_var, depth + 1);
+                    if !node.otherwise.is_empty() {
+                        out.indent = out.indent.saturating_sub(1);
+                        out.open("} else {");
+                        self.status_menu_entries(out, &node.otherwise, ctx, list_var, depth + 1);
+                    }
+                    out.close("}");
+                }
+                Node::Match(node) => {
+                    let def = self.types().enum_def(&node.enum_name).expect("enum");
+                    out.open(format!("switch {} {{", self.expr(&node.value)));
+                    for arm in &node.arms {
+                        out.open(format!("{}:", case_pattern(def, arm)));
+                        if arm.body.is_empty() {
+                            out.line("break");
+                        } else {
+                            self.status_menu_entries(out, &arm.body, ctx, list_var, depth + 1);
+                        }
+                        out.indent = out.indent.saturating_sub(1);
+                    }
+                    out.close("}");
+                }
+                Node::Component(_) => {}
+            }
+        }
     }
 
     /// `BernStatusScene`, the scene that follows `StatusItem(shown:)`.

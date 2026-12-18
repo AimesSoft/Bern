@@ -590,11 +590,15 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 req("label", PropKind::LocalizedText),
                 opt("icon", PropKind::Icon),
                 opt("image", PropKind::SvgResource),
+                opt("source", PropKind::ImageResource),
+                opt("template", PropKind::Bool),
+                opt("title", PropKind::DisplayText),
+                opt("panel", PropKind::WindowId),
                 opt("login_item", PropKind::Flag),
                 opt("shown", PropKind::Bool),
             ],
             Children::Only(&["CommandItem", "CommandMenu", "Divider"]),
-            "The application's item in the system's status area, where the platform has one. With `icon` the macOS menu bar shows that symbol and the notification area of the Windows taskbar and the status icons of Linux desktops show the application icon; with `image`, a declared one-colour SVG, all three show its shape in the colour of their bar (white on a dark one, black on a light one), as status icons are. `label` is its tooltip and accessible name. Its menu opens the primary window, then has its children, then quits the application; a click on Windows and Linux opens the primary window. With it, closing the last window leaves the application running. `login_item: true` adds “Open at Login” before quitting: while it is checked the system starts the application when the user logs in, with no window, only this item. Its items run without a window: they read engine state and run commands, not drafts. Elsewhere it shows nothing",
+            "The application's item in the system's status area, where the platform has one. Its icon comes from `icon` (a symbol on macOS and the app icon on Windows and Linux), `image` (a declared one-colour SVG rendered in the bar's colour), or `source` (a runtime `MediaSource`, such as an in-memory PNG served via `bern::files::serve`; `icon` or `image` may also be supplied as a fallback while `source` is empty). When `template` holds on `source`, the image is tinted to match the system status bar (template image on macOS, dark/light monochrome tint on Windows and Linux); otherwise its colours are preserved. `title` draws short text beside the icon where the platform allows it (the macOS menu bar) and appends to the tooltip elsewhere. `panel` names a `Window` of the same `WindowSet` to toggle anchored near the status item on primary click while right-click keeps showing the menu. `label` is its tooltip and accessible name. Its menu opens the primary window, then has its children, then quits the application; without `panel`, a click on Windows and Linux opens the primary window. With it, closing the last window leaves the application running. `login_item: true` adds “Open at Login” before quitting: while it is checked the system starts the application when the user logs in, with no window, only this item. Its items run without a window: they read engine state and run commands, not drafts. Elsewhere it shows nothing",
         )
     },
     ComponentSpec {
@@ -2604,12 +2608,28 @@ pub fn check_shape(shape: &ElementShape<'_>) -> Vec<ShapeError> {
             message: "`badge_visible` controls `badge_icon`; supply a badge icon".into(),
         });
     }
-    if spec.name == "StatusItem" && shape.props.contains(&"icon") == shape.props.contains(&"image")
-    {
-        errors.push(ShapeError {
-            prop: None,
-            message: "a `StatusItem` shows a symbol (`icon:`) or its own one-colour SVG (`image:`); write one of them".into(),
-        });
+    if spec.name == "StatusItem" {
+        let has_icon = shape.props.contains(&"icon");
+        let has_image = shape.props.contains(&"image");
+        let has_source = shape.props.contains(&"source");
+        if has_icon && has_image {
+            errors.push(ShapeError {
+                prop: None,
+                message: "a `StatusItem` takes `icon:` or `image:`, not both; write one of them"
+                    .into(),
+            });
+        } else if !has_icon && !has_image && !has_source {
+            errors.push(ShapeError {
+                prop: None,
+                message: "a `StatusItem` shows a symbol (`icon:`), a one-colour SVG (`image:`), or a runtime image (`source:`); write at least one of them".into(),
+            });
+        }
+        if shape.props.contains(&"template") && !has_source {
+            errors.push(ShapeError {
+                prop: Some("template".into()),
+                message: "`template` controls how `source` is tinted; supply `source:`".into(),
+            });
+        }
     }
     if spec.name == "TextInput" {
         let current = shape.props.contains(&"current");

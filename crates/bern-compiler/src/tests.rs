@@ -5351,6 +5351,18 @@ fn the_status_item_lowers_into_the_window_catalog_and_belongs_to_no_window() {
             "icon",
         ),
         (
+            r#"StatusItem(icon: "star", template: true, label: tr! { "en" => "A", "ja" => "A" }) { Divider }"#,
+            "supply `source:`",
+        ),
+        (
+            r#"StatusItem(icon: "star", panel: missing, label: tr! { "en" => "A", "ja" => "A" }) { Divider }"#,
+            "not declared in the WindowSet",
+        ),
+        (
+            r#"Window(id: detail, title: tr! { "en" => "D", "ja" => "D" }, multi: true) { Spacer } StatusItem(icon: "star", panel: detail, label: tr! { "en" => "A", "ja" => "A" }) { Divider }"#,
+            "single-instance window",
+        ),
+        (
             r#"StatusItem(icon: "star", label: tr! { "en" => "A", "ja" => "A" }) { CommandMenu(role: file) { Divider } }"#,
             "a submenu takes `label:`",
         ),

@@ -289,8 +289,10 @@ WindowSet(handle: AppWindows, primary: main) {
 
 - `shown` 让驻留变成可选：为假时状态项不显示，关闭最后一个窗口就退出应用，macOS 也一样；为真时应用照上面驻留。它读引擎状态，运行中跟着变化，可用来做“关闭窗口时”这类设置。
 
-- `label` 是提示文字与可访问名称。图标二选一：`icon` 是 Bern 图标名，只给 macOS，菜单栏按系统颜色画这个符号，Windows 与 Linux 显示应用图标；`image` 是 `[resources]` 里的单色 SVG（只看形状、不看颜色，镂空就是挖掉的部分），三个桌面平台都显示它，深色的栏上是白色、浅色的栏上是黑色，跟随系统切换。
-- 菜单第一项打开主窗口、最后一项退出，中间是声明的 `CommandItem`、`CommandMenu` 与 `Divider`，可以写在 `if`、`if let`、`match` 与 `ForEach` 里。Windows 与 Linux 上单击图标打开主窗口，右键是菜单；macOS 上点按就是菜单。
+- `label` 是提示文字与可访问名称。图标支持三种来源：`icon` 是 Bern 图标名（macOS 画这个符号，Windows 与 Linux 显示应用图标）；`image` 是 `[resources]` 里的单色 SVG（深色栏上为白色、浅色栏上为黑色，跟随系统切换）；`source` 是运行期 `MediaSource`（例如通过 `bern::files::serve` 提供的内存 PNG，URL 变化时即时更新图标；也可同时写 `icon` 或 `image` 作为空 URL 时的兜底图标）。配合 `source` 使用 `template: true` 时，图标会按系统状态栏明暗单色着色；为假或省略时保留图像原色。
+- `title` 在支持图文并排的平台（macOS 菜单栏）把紧凑文字显示在图标旁边，在 Windows 与 Linux 上附加到悬停提示中。
+- `panel` 指定同一个 `WindowSet` 中的另一个 `Window`（通常配 `initial: closed, chrome: borderless, skip_taskbar: true, always_on_top: true, hide_on_deactivate: true`）：左键点击状态栏图标时会在图标附近锚定弹出或收起该面板，右键继续弹出菜单。
+- 菜单第一项打开主窗口、最后一项退出，中间是声明的 `CommandItem`、`CommandMenu` 与 `Divider`，可以写在 `if`、`if let`、`match` 与 `ForEach` 里。未指定 `panel` 时，Windows 与 Linux 上单击图标打开主窗口、右键是菜单；macOS 上点按就是菜单。
 - 菜单不属于任何窗口：只读引擎状态、执行命令与窗口动作，不读写草稿、不读窗口字段，菜单项不带 `pick` 与 `shortcut`。
 - `login_item: true` 在“退出”前加“登录时启动”：用户勾选后，登录时系统启动应用，只出现在状态区，不打开窗口。
 - 设置窗口里的同一开关写 `Switch(id:, label:, login_item: true)`：它显示并改变系统的登录项，与菜单里的“登录时启动”是同一项，不写 `value`、`checked` 与动作。没有登录项的平台（iOS、tvOS、Android、网页）不显示它（能力 `login_switch` 不适用）。

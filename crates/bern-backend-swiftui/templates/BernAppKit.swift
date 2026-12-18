@@ -7,11 +7,509 @@
 
 import AppKit
 import AVKit
+import Observation
 import QuartzCore
 import ServiceManagement
 import SwiftUI
 
 // MARK: - Menu bar
+
+/// Live reactive snapshot of a native AppKit `StatusItem`.
+struct BernNativeStatusState: Equatable {
+    var shown: Bool
+    var label: String
+    var sourceURL: String
+    var template: Bool
+    var title: String
+}
+
+/// Declarative entry built for a native AppKit `StatusItem`'s `NSMenu`.
+enum BernStatusMenuEntry {
+    case item(
+        target: String,
+        label: String,
+        enabled: Bool,
+        checked: Bool?,
+        action: @MainActor () -> Void
+    )
+    case submenu(label: String, items: [BernStatusMenuEntry])
+    case divider
+}
+
+/// Static + reactive configuration for a native AppKit `NSStatusItem`.
+struct BernNativeStatusConfig {
+    let primaryWindowID: String
+    let primaryTitleKey: String
+    let panelWindowID: String?
+    let fallbackImage: Bool
+    let fallbackIcon: String?
+    let sourceResource: String?
+    let loginItem: Bool
+    let readState: @MainActor () -> BernNativeStatusState
+    let buildMenuEntries: @MainActor () -> [BernStatusMenuEntry]
+}
+
+/// Retains and dispatches an `NSMenuItem`'s MainActor action closure.
+@MainActor
+private final class BernStatusMenuActionBox: NSObject {
+    let run: @MainActor () -> Void
+
+    init(_ run: @escaping @MainActor () -> Void) {
+        self.run = run
+    }
+
+    @objc func invoke(_ sender: Any?) {
+        run()
+    }
+}
+
+/// Native AppKit `NSStatusItem` controller used when `StatusItem` declares
+/// `source`, `title`, or `panel`. Tracks observable engine state and updates
+/// only the properties whose values actually changed.
+@MainActor
+final class BernNativeStatusItemController: NSObject, NSMenuDelegate {
+    let config: BernNativeStatusConfig
+    private(set) var statusItem: NSStatusItem?
+    private var started = false
+    private var syncScheduled = false
+    private var showingMenu = false
+    private var lastState: BernNativeStatusState?
+    private var showingSourceImage = false
+    private var requestedSourceKey: String?
+    private var currentImage: NSImage?
+    private var loadGeneration: UInt64 = 0
+    private var resignActiveObserver: NSObjectProtocol?
+
+    init(config: BernNativeStatusConfig) {
+        self.config = config
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        if config.panelWindowID != nil {
+            resignActiveObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleAppDidResignActive()
+                }
+            }
+        }
+        observeAndSync()
+    }
+
+    func stop() {
+        started = false
+        syncScheduled = false
+        loadGeneration &+= 1
+        if let observer = resignActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignActiveObserver = nil
+        }
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+        currentImage = nil
+        showingSourceImage = false
+        requestedSourceKey = nil
+        lastState = nil
+    }
+
+    private func handleAppDidResignActive() {
+        guard let panelID = config.panelWindowID else { return }
+        let host = BernHost.shared
+        let slot = BernHost.instanceSlot(panelID, key: "")
+        if let controller = host.platform.floatingPanels[slot],
+           let panel = controller.panel,
+           panel.hidesOnDeactivate
+        {
+            controller.close()
+        } else if let window = host.systemWindow(panelID),
+                  window.hidesOnDeactivate
+        {
+            window.orderOut(nil)
+            host.close(panelID)
+        }
+    }
+
+    private func scheduleSync() {
+        guard started, !syncScheduled else { return }
+        syncScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.started else { return }
+                self.syncScheduled = false
+                self.observeAndSync()
+            }
+        }
+    }
+
+    private func observeAndSync() {
+        guard started else { return }
+        let state = withObservationTracking {
+            let snapshot = config.readState()
+            let entries = config.buildMenuEntries()
+            Self.registerMenuItems(entries)
+            return snapshot
+        } onChange: { [weak self] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.scheduleSync()
+                }
+            }
+        }
+        apply(state)
+    }
+
+    private func apply(_ state: BernNativeStatusState) {
+        BernStatusArea.shown = state.shown
+        BernStatusArea.quits = !state.shown
+
+        guard state.shown else {
+            if let item = statusItem {
+                NSStatusBar.system.removeStatusItem(item)
+                statusItem = nil
+            }
+            loadGeneration &+= 1
+            currentImage = nil
+            showingSourceImage = false
+            requestedSourceKey = nil
+            lastState = state
+            if BernStatusArea.hasDockWindow, NSApplication.shared.activationPolicy() != .regular {
+                NSApplication.shared.setActivationPolicy(.regular)
+            }
+            return
+        }
+
+        let newlyCreated: Bool
+        if statusItem == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            if let button = item.button {
+                button.target = self
+                button.action = #selector(statusButtonClicked(_:))
+                button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            }
+            statusItem = item
+            newlyCreated = true
+            BernStatusArea.windowsChanged(anyOpen: BernStatusArea.hasDockWindow)
+        } else {
+            newlyCreated = false
+        }
+
+        guard let button = statusItem?.button else {
+            lastState = state
+            return
+        }
+
+        if newlyCreated || lastState?.label != state.label {
+            button.toolTip = state.label
+            button.setAccessibilityLabel(state.label)
+        }
+
+        if newlyCreated || lastState?.title != state.title {
+            if state.title.isEmpty {
+                button.title = ""
+                button.imagePosition = .imageOnly
+            } else {
+                button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+                button.imagePosition = .imageLeading
+                button.title = " " + state.title
+            }
+        }
+
+        let previousTemplate = lastState?.template
+        lastState = state
+
+        if !state.sourceURL.isEmpty {
+            let key = "url:\(state.sourceURL)"
+            if newlyCreated || requestedSourceKey != key {
+                if newlyCreated && currentImage == nil {
+                    let fallback = makeFallbackImage(label: state.label)
+                    currentImage = fallback
+                    showingSourceImage = false
+                    button.image = fallback
+                }
+                requestedSourceKey = key
+                loadSourceImage(url: state.sourceURL, template: state.template, label: state.label)
+            } else if showingSourceImage, previousTemplate != state.template {
+                currentImage?.isTemplate = state.template
+                button.image = currentImage
+            }
+        } else if let resource = config.sourceResource, !resource.isEmpty {
+            let key = "res:\(resource)"
+            if newlyCreated || requestedSourceKey != key {
+                loadGeneration &+= 1
+                requestedSourceKey = key
+                if let url = Bundle.main.resourceURL?.appendingPathComponent(resource),
+                   let data = try? Data(contentsOf: url),
+                   let image = Self.makeStatusImage(from: data, isTemplate: state.template)
+                {
+                    image.accessibilityDescription = state.label
+                    currentImage = image
+                    showingSourceImage = true
+                    button.image = image
+                } else {
+                    let fallback = makeFallbackImage(label: state.label)
+                    currentImage = fallback
+                    showingSourceImage = false
+                    button.image = fallback
+                }
+            } else if showingSourceImage, previousTemplate != state.template {
+                currentImage?.isTemplate = state.template
+                button.image = currentImage
+            }
+        } else if newlyCreated || showingSourceImage || requestedSourceKey != nil || currentImage == nil {
+            loadGeneration &+= 1
+            requestedSourceKey = nil
+            showingSourceImage = false
+            let fallback = makeFallbackImage(label: state.label)
+            currentImage = fallback
+            button.image = fallback
+        }
+    }
+
+    private func loadSourceImage(url: String, template: Bool, label: String) {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        DispatchQueue.global(qos: .userInitiated).async {
+            let data = Self.readSourceData(url)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { [weak self] in
+                    guard let self,
+                          self.started,
+                          self.loadGeneration == generation,
+                          let button = self.statusItem?.button
+                    else { return }
+                    let effectiveTemplate = self.lastState?.template ?? template
+                    let effectiveLabel = self.lastState?.label ?? label
+                    if let data, let image = Self.makeStatusImage(from: data, isTemplate: effectiveTemplate) {
+                        image.accessibilityDescription = effectiveLabel
+                        self.currentImage = image
+                        self.showingSourceImage = true
+                        button.image = image
+                    } else {
+                        self.showingSourceImage = false
+                        let fallback = self.makeFallbackImage(label: effectiveLabel)
+                        self.currentImage = fallback
+                        button.image = fallback
+                    }
+                }
+            }
+        }
+    }
+
+    private nonisolated static func readSourceData(_ url: String) -> Data? {
+        var address = url
+        let isServed = address.withUTF8 { bern_files_served($0.baseAddress, $0.count) } != 0
+        if isServed {
+            let buffer = address.withUTF8 { bern_files_read($0.baseAddress, $0.count) }
+            defer { bern_buffer_free(buffer) }
+            guard let ptr = buffer.ptr, buffer.len > 0 else { return nil }
+            return Data(bytes: ptr, count: buffer.len)
+        }
+        if let fileURL = URL(string: url), fileURL.isFileURL {
+            return try? Data(contentsOf: fileURL)
+        }
+        if url.hasPrefix("/") {
+            return try? Data(contentsOf: URL(fileURLWithPath: url))
+        }
+        return nil
+    }
+
+    /// Constructs a Retina-sharp status bar `NSImage` scaled to 18 pt height
+    /// while preserving original bitmap pixel representations.
+    static func makeStatusImage(from data: Data, isTemplate: Bool) -> NSImage? {
+        guard let image = NSImage(data: data), !image.representations.isEmpty else { return nil }
+        let targetHeight: CGFloat = 18
+        let targetSize: NSSize
+        if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+            if rep.pixelsWide == rep.pixelsHigh {
+                targetSize = NSSize(width: targetHeight, height: targetHeight)
+            } else {
+                let ratio = CGFloat(rep.pixelsWide) / CGFloat(rep.pixelsHigh)
+                let width = min(max(1, (targetHeight * ratio).rounded()), 72)
+                targetSize = NSSize(width: width, height: targetHeight)
+            }
+        } else {
+            targetSize = NSSize(width: targetHeight, height: targetHeight)
+        }
+        for rep in image.representations {
+            rep.size = targetSize
+        }
+        image.size = targetSize
+        image.isTemplate = isTemplate
+        return image
+    }
+
+    private func makeFallbackImage(label: String) -> NSImage {
+        if config.fallbackImage {
+            return BernStatusArea.picture
+        }
+        if let icon = config.fallbackIcon {
+            if let custom = BernAppIcons.nsTemplateImage(icon, side: 18) {
+                return custom
+            }
+            if let symbol = NSImage(
+                systemSymbolName: BernAppIcons.systemName(icon),
+                accessibilityDescription: label
+            ) {
+                symbol.isTemplate = true
+                return symbol
+            }
+        }
+        if let appIcon = NSApplication.shared.applicationIconImage?.copy() as? NSImage {
+            appIcon.size = NSSize(width: 18, height: 18)
+            appIcon.isTemplate = false
+            return appIcon
+        }
+        return NSImage(size: NSSize(width: 18, height: 18))
+    }
+
+    @objc private func statusButtonClicked(_ sender: NSStatusBarButton) {
+        guard !showingMenu else { return }
+        let event = NSApp.currentEvent
+        let isRightClick: Bool = {
+            guard let event else { return false }
+            if event.type == .rightMouseUp || event.type == .rightMouseDown {
+                return true
+            }
+            return event.type == .leftMouseUp && event.modifierFlags.contains(.control)
+        }()
+
+        if let panelID = config.panelWindowID, !isRightClick {
+            togglePanel(panelID, from: sender)
+        } else {
+            if let panelID = config.panelWindowID {
+                BernStatusArea.closePanelIfVisible(panelID)
+            }
+            showMenu(from: sender)
+        }
+    }
+
+    private func togglePanel(_ panelID: String, from button: NSStatusBarButton) {
+        if BernStatusArea.isPanelVisible(panelID) {
+            BernStatusArea.closePanel(panelID)
+            return
+        }
+        let anchorRect: NSRect
+        if let buttonWindow = button.window {
+            let rectInWindow = button.convert(button.bounds, to: nil)
+            anchorRect = buttonWindow.convertToScreen(rectInWindow)
+        } else {
+            anchorRect = .zero
+        }
+        BernStatusArea.openAnchoredPanel(panelID, below: anchorRect, buttonWindow: button.window)
+    }
+
+    private func showMenu(from button: NSStatusBarButton) {
+        guard let statusItem else { return }
+        let menu = buildMenu()
+        showingMenu = true
+        defer {
+            statusItem.menu = nil
+            showingMenu = false
+        }
+        statusItem.menu = menu
+        button.performClick(nil)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        statusItem?.menu = nil
+    }
+
+    private func buildMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.delegate = self
+
+        let primaryTitle = BernText.format(
+            "bern.window.open",
+            [BernText.string(config.primaryTitleKey)]
+        )
+        let primaryID = config.primaryWindowID
+        menu.addItem(makeMenuItem(title: primaryTitle) {
+            BernStatusArea.open(primaryID)
+        })
+
+        let entries = config.buildMenuEntries()
+        Self.registerMenuItems(entries)
+        if !entries.isEmpty {
+            menu.addItem(.separator())
+            populateMenu(menu, entries: entries)
+        }
+
+        menu.addItem(.separator())
+        if config.loginItem {
+            BernLoginItemState.shared.refresh()
+            let on = BernLoginItem.isOn
+            menu.addItem(makeMenuItem(
+                title: BernText.string("bern.app.open_at_login"),
+                state: on ? .on : .off
+            ) {
+                BernLoginItem.set(!BernLoginItem.isOn)
+            })
+        }
+        menu.addItem(makeMenuItem(title: BernText.string("bern.app.quit")) {
+            NSApplication.shared.terminate(nil)
+        })
+        return menu
+    }
+
+    private func makeMenuItem(
+        title: String,
+        enabled: Bool = true,
+        state: NSControl.StateValue = .off,
+        action: @escaping @MainActor () -> Void
+    ) -> NSMenuItem {
+        let box = BernStatusMenuActionBox(action)
+        let item = NSMenuItem(
+            title: title,
+            action: #selector(BernStatusMenuActionBox.invoke(_:)),
+            keyEquivalent: ""
+        )
+        item.target = box
+        item.representedObject = box
+        item.isEnabled = enabled
+        item.state = state
+        return item
+    }
+
+    private func populateMenu(_ menu: NSMenu, entries: [BernStatusMenuEntry]) {
+        for entry in entries {
+            switch entry {
+            case let .item(_, label, enabled, checked, action):
+                let state: NSControl.StateValue = checked == true ? .on : .off
+                menu.addItem(makeMenuItem(title: label, enabled: enabled, state: state, action: action))
+            case let .submenu(label, items):
+                let parent = NSMenuItem(title: label, action: nil, keyEquivalent: "")
+                let sub = NSMenu(title: label)
+                sub.autoenablesItems = false
+                populateMenu(sub, entries: items)
+                parent.submenu = sub
+                menu.addItem(parent)
+            case .divider:
+                menu.addItem(.separator())
+            }
+        }
+    }
+
+    private static func registerMenuItems(_ entries: [BernStatusMenuEntry]) {
+        for entry in entries {
+            switch entry {
+            case let .item(target, label, enabled, _, action):
+                _ = BernMenuItems.register(target, label: label, enabled: enabled, activate: action)
+            case let .submenu(_, items):
+                registerMenuItems(items)
+            case .divider:
+                break
+            }
+        }
+    }
+}
 
 /// The application's `StatusItem` in the menu bar. With one, closing the
 /// last window leaves the application running there, without a Dock icon
@@ -22,6 +520,142 @@ enum BernStatusArea {
     /// `StatusItem(shown:)` said no: the application ends with its last
     /// window, as there is nowhere it stays.
     static var quits = false
+    /// Optional `StatusItem(panel:)` window ID anchored beneath the status icon.
+    static var panelWindowID: String? = nil
+    private static var didFinishLaunching = false
+    private(set) static var nativeController: BernNativeStatusItemController? = nil
+    private static var pendingAnchor: (windowID: String, rect: NSRect)? = nil
+
+    /// Whether any regular Dock-visible window is currently open.
+    /// Excludes attached strips, `skip_taskbar: true` windows, and the status item's `panel`.
+    static var hasDockWindow: Bool {
+        BernHost.shared.windows.values.contains { ctx in
+            if let panelID = panelWindowID, ctx.kindID == panelID {
+                return false
+            }
+            guard let kind = BernHost.shared.kinds.first(where: { $0.id == ctx.kindID }) else {
+                return true
+            }
+            return !kind.skipTaskbar && !kind.isAttached
+        }
+    }
+
+    /// Install the native AppKit `NSStatusItem` controller for a `StatusItem`
+    /// using `source`, `title`, or `panel`.
+    static func installNative(_ config: BernNativeStatusConfig) {
+        nativeController?.stop()
+        panelWindowID = config.panelWindowID
+        let initial = config.readState()
+        shown = initial.shown
+        quits = !initial.shown
+        let controller = BernNativeStatusItemController(config: config)
+        nativeController = controller
+        if didFinishLaunching {
+            controller.start()
+        }
+    }
+
+    /// Computes a panel frame centered horizontally beneath `anchorRect`,
+    /// clamped within `visibleFrame` with 8 pt horizontal padding and placed
+    /// 4 pt below the menu bar.
+    static func anchoredFrame(size: NSSize, anchorRect: NSRect, visibleFrame: NSRect) -> NSRect {
+        let edgeInset: CGFloat = 8
+        let topGap: CGFloat = 4
+        let minX = visibleFrame.minX + edgeInset
+        let maxX = max(minX, visibleFrame.maxX - edgeInset - size.width)
+        let x = min(max(anchorRect.midX - size.width / 2, minX), maxX)
+        let topY = min(anchorRect.minY, visibleFrame.maxY) - topGap
+        let minY = visibleFrame.minY + edgeInset
+        let y = max(minY, topY - size.height)
+        return NSRect(x: x, y: y, width: size.width, height: size.height)
+    }
+
+    static func screenForAnchor(_ anchorRect: NSRect, fallbackWindow: NSWindow?) -> NSScreen? {
+        let center = NSPoint(x: anchorRect.midX, y: anchorRect.midY)
+        return NSScreen.screens.first(where: { $0.frame.contains(center) })
+            ?? NSScreen.screens.first(where: { $0.frame.intersects(anchorRect) })
+            ?? fallbackWindow?.screen
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+    }
+
+    static func isPanelVisible(_ panelID: String) -> Bool {
+        let host = BernHost.shared
+        let slot = BernHost.instanceSlot(panelID, key: "")
+        if let panel = host.platform.floatingPanels[slot]?.panel {
+            return panel.isVisible
+        }
+        return host.systemWindow(panelID)?.isVisible ?? false
+    }
+
+    static func closePanel(_ panelID: String) {
+        let host = BernHost.shared
+        let slot = BernHost.instanceSlot(panelID, key: "")
+        if let controller = host.platform.floatingPanels[slot] {
+            controller.close()
+            return
+        }
+        if let window = host.systemWindow(panelID), window.isVisible {
+            host.close(panelID)
+        }
+    }
+
+    static func closePanelIfVisible(_ panelID: String) {
+        guard isPanelVisible(panelID) else { return }
+        closePanel(panelID)
+    }
+
+    static func openAnchoredPanel(_ panelID: String, below anchorRect: NSRect, buttonWindow: NSWindow?) {
+        hidingAtLaunch = false
+        let host = BernHost.shared
+        let slot = BernHost.instanceSlot(panelID, key: "")
+        let screen = screenForAnchor(anchorRect, fallbackWindow: buttonWindow)
+        if let factory = host.platform.panelFactories[panelID] {
+            if let existing = host.platform.floatingPanels[slot], let panel = existing.panel {
+                let visible = (screen ?? panel.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+                    ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+                let frame = anchoredFrame(size: panel.frame.size, anchorRect: anchorRect, visibleFrame: visible)
+                panel.setFrame(frame, display: false)
+                host.windowOpened(existing.context)
+                if !existing.spec.noActivate || panel.hidesOnDeactivate {
+                    NSApplication.shared.activate()
+                    panel.makeKeyAndOrderFront(nil)
+                } else {
+                    panel.orderFront(nil)
+                }
+                return
+            }
+            let controller = factory("")
+            host.platform.floatingPanels[slot] = controller
+            controller.show(
+                cascadeIndex: 0,
+                anchorBelow: anchorRect,
+                anchorScreen: screen,
+                activateForStatusPanel: true
+            )
+            return
+        }
+        if let window = host.systemWindow(panelID) {
+            let visible = (screen ?? window.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let frame = anchoredFrame(size: window.frame.size, anchorRect: anchorRect, visibleFrame: visible)
+            window.setFrame(frame, display: false)
+            NSApplication.shared.activate()
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        pendingAnchor = (windowID: panelID, rect: anchorRect)
+        open(panelID)
+    }
+
+    static func applyPendingAnchorIfNeeded(to window: NSWindow, kindID: String) {
+        guard let pending = pendingAnchor, pending.windowID == kindID else { return }
+        pendingAnchor = nil
+        let screen = screenForAnchor(pending.rect, fallbackWindow: window)
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = anchoredFrame(size: window.frame.size, anchorRect: pending.rect, visibleFrame: visible)
+        window.setFrame(frame, display: false)
+    }
 
     /// What `StatusItem(shown:)` says now, for the scene.
     static func follow(_ now: Bool) -> SwiftUI.Binding<Bool> {
@@ -41,7 +675,7 @@ enum BernStatusArea {
     /// until the user opens one.
     static var hidingAtLaunch = false
 
-    /// The Dock icon follows whether any window is open.
+    /// The Dock icon follows whether any regular window is open.
     static func windowsChanged(anyOpen: Bool) {
         guard shown else { return }
         let policy: NSApplication.ActivationPolicy = anyOpen && !hidingAtLaunch ? .regular : .accessory
@@ -53,13 +687,16 @@ enum BernStatusArea {
     /// The system opened the application at login (“Open at Login”): only
     /// the menu bar item shows.
     static func launched() {
-        guard shown, let event = NSAppleEventManager.shared().currentAppleEvent,
-              event.eventID == AEEventID(kAEOpenApplication),
-              event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
-        else { return }
-        hidingAtLaunch = true
-        for context in BernHost.shared.windows.values { context.nsWindow?.close() }
-        windowsChanged(anyOpen: false)
+        didFinishLaunching = true
+        if shown, let event = NSAppleEventManager.shared().currentAppleEvent,
+           event.eventID == AEEventID(kAEOpenApplication),
+           event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+        {
+            hidingAtLaunch = true
+            for context in BernHost.shared.windows.values { context.nsWindow?.close() }
+            windowsChanged(anyOpen: false)
+        }
+        nativeController?.start()
     }
 
     /// A window the launch opened while hiding closes once it appears.
@@ -71,6 +708,14 @@ enum BernStatusArea {
     /// The user opens a window: the launch is over.
     static func open(_ kindID: String) {
         hidingAtLaunch = false
+        let isDockWindow: Bool = {
+            if let panelID = panelWindowID, kindID == panelID { return false }
+            guard let kind = BernHost.shared.kinds.first(where: { $0.id == kindID }) else { return true }
+            return !kind.skipTaskbar && !kind.isAttached
+        }()
+        if isDockWindow {
+            windowsChanged(anyOpen: true)
+        }
         BernHost.shared.open(kindID)
     }
 }
@@ -485,6 +1130,7 @@ extension BernWindowContext {
         guard !isAttached, let window, window !== platform.nsWindow else { return }
         platform.nsWindow = window
         BernStatusArea.appeared(window)
+        BernStatusArea.applyPendingAnchorIfNeeded(to: window, kindID: kindID)
         if platform.floatingPanel == nil,
            let kind = BernHost.shared.kinds.first(where: { $0.id == kindID }), kind.isUtility
         {
@@ -3182,11 +3828,39 @@ final class BernFloatingPanelController {
             : [.titled, .closable, .resizable]
     }
 
-    func show(cascadeIndex: Int = 0) {
-        let panel = ensurePanel(cascadeIndex: cascadeIndex)
+    func show(
+        cascadeIndex: Int = 0,
+        anchorBelow: NSRect? = nil,
+        anchorScreen: NSScreen? = nil,
+        activateForStatusPanel: Bool = false
+    ) {
+        let panel = ensurePanel(
+            cascadeIndex: cascadeIndex,
+            anchorBelow: anchorBelow,
+            anchorScreen: anchorScreen
+        )
         applyConfiguration(on: panel, animateHeight: false)
+        if let anchorBelow {
+            let visible = (anchorScreen ?? panel.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let anchored = BernStatusArea.anchoredFrame(
+                size: panel.frame.size,
+                anchorRect: anchorBelow,
+                visibleFrame: visible
+            )
+            panel.setFrame(anchored, display: false)
+        }
         BernHost.shared.windowOpened(context)
-        bringToFront()
+        if activateForStatusPanel {
+            if !spec.noActivate || panel.hidesOnDeactivate {
+                NSApplication.shared.activate()
+                panel.makeKeyAndOrderFront(nil)
+            } else {
+                panel.orderFront(nil)
+            }
+        } else {
+            bringToFront()
+        }
     }
 
     func bringToFront() {
@@ -3244,19 +3918,32 @@ final class BernFloatingPanelController {
         return NSSize(width: max(1, w), height: max(1, h))
     }
 
-    private func ensurePanel(cascadeIndex: Int) -> BernFloatingPanel {
+    private func ensurePanel(
+        cascadeIndex: Int,
+        anchorBelow: NSRect? = nil,
+        anchorScreen: NSScreen? = nil
+    ) -> BernFloatingPanel {
         if let panel { return panel }
         let initialSize = defaultSize()
         let anchorWindow = BernHost.shared.windows[BernHost.shared.primary]?.nsWindow
             ?? NSApplication.shared.mainWindow
-        let screen = anchorWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let screen = anchorScreen ?? anchorWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let frame = Self.initialFrame(
-            size: initialSize,
-            anchorFrame: anchorWindow?.frame,
-            visibleFrame: visible,
-            cascadeIndex: cascadeIndex
-        )
+        let frame: NSRect
+        if let anchorBelow {
+            frame = BernStatusArea.anchoredFrame(
+                size: initialSize,
+                anchorRect: anchorBelow,
+                visibleFrame: visible
+            )
+        } else {
+            frame = Self.initialFrame(
+                size: initialSize,
+                anchorFrame: anchorWindow?.frame,
+                visibleFrame: visible,
+                cascadeIndex: cascadeIndex
+            )
+        }
         let created = BernFloatingPanel(
             contentRect: frame,
             styleMask: Self.styleMask(borderless: spec.borderless, noActivate: spec.noActivate),
@@ -3326,14 +4013,16 @@ final class BernFloatingPanelController {
 
         context.found(created)
 
-        let restored = context.platform.restorePersistedFrameIfNeeded(
+        let restored = anchorBelow == nil && context.platform.restorePersistedFrameIfNeeded(
             on: created,
             kindID: context.persistFrameID,
             targetFrameHeight: frame.height
         )
         if !restored {
             created.setFrame(frame, display: false)
-            if let overlay = BernHost.shared.kinds.first(where: { $0.id == spec.kindID })?.overlay {
+            if anchorBelow == nil,
+               let overlay = BernHost.shared.kinds.first(where: { $0.id == spec.kindID })?.overlay
+            {
                 BernHost.shared.placeBesideOverlay(created, overlay: overlay)
             }
         }

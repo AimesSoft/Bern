@@ -11,7 +11,8 @@ use gpui::App;
 use std::cell::{Cell, RefCell};
 
 /// The `StatusItem` of the declaration: tooltip, menu builder, login-item toggle,
-/// visibility predicate, and optional custom monochrome PNG icon sizes.
+/// visibility predicate, optional custom monochrome PNG icon sizes, and optional
+/// dynamic `source`, `template`, `title`, and anchored `panel` window.
 pub struct StatusItemDef {
     pub label: fn(&Ctx) -> String,
     pub menu: fn(&Ctx, &mut StatusMenu),
@@ -19,6 +20,157 @@ pub struct StatusItemDef {
     pub shown: Option<fn(&Ctx) -> bool>,
     /// `StatusItem(image:)`: black-on-transparent PNGs at `[16, 22, 24, 32, 48, 64]`.
     pub image: &'static [(i32, &'static [u8])],
+    /// `StatusItem(source:)`: runtime `MediaSource` URL or declared image resource
+    /// path; empty falls back to `image:` or the application icon.
+    pub source: Option<fn(&Ctx) -> String>,
+    /// `StatusItem(template:)`: when true, tint `source:` in the status bar's colour.
+    pub template: Option<fn(&Ctx) -> bool>,
+    /// `StatusItem(title:)`: compact text beside the icon on macOS, or appended
+    /// to the tooltip on Windows and Linux.
+    pub title: Option<fn(&Ctx) -> String>,
+    /// `StatusItem(panel:)`: window kind id toggled anchored near the status item
+    /// on primary click while right-click keeps showing the menu.
+    pub panel: Option<&'static str>,
+}
+
+/// Screen-space anchor geometry used to place a `StatusItem(panel:)` window
+/// beside the status icon without overflowing the display work area.
+///
+/// On Windows this stores raw physical virtual-screen pixel coordinates and the
+/// tray monitor's effective DPI so placement stays accurate across mixed-DPI
+/// multi-monitor setups; on other platforms it stores logical top-left screen
+/// coordinates.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StatusAnchor {
+    pub icon_left: i32,
+    pub icon_top: i32,
+    pub icon_right: i32,
+    pub icon_bottom: i32,
+    pub work_left: i32,
+    pub work_top: i32,
+    pub work_right: i32,
+    pub work_bottom: i32,
+    pub mon_dpi: u32,
+}
+
+#[cfg(target_os = "windows")]
+impl StatusAnchor {
+    /// Compute the clamped top-left physical virtual-screen pixel origin for a
+    /// panel of `(win_w_px, win_h_px)` anchored beside this status icon.
+    pub(crate) fn place_physical(self, win_w_px: i32, win_h_px: i32) -> (i32, i32) {
+        let scale = f64::from(self.mon_dpi.max(96)) / 96.0;
+        let margin = (8.0 * scale).round() as i32;
+        let gap = (6.0 * scale).round() as i32;
+        let icon_w = (self.icon_right - self.icon_left).max(1);
+        let icon_h = (self.icon_bottom - self.icon_top).max(1);
+
+        let anchor_cx = f64::from(self.icon_left) + f64::from(icon_w) * 0.5;
+        let min_x = self.work_left.saturating_add(margin);
+        let max_x = self
+            .work_right
+            .saturating_sub(win_w_px)
+            .saturating_sub(margin)
+            .max(min_x);
+        let x = ((anchor_cx - f64::from(win_w_px) * 0.5).round() as i32).clamp(min_x, max_x);
+
+        let anchor_cy = f64::from(self.icon_top) + f64::from(icon_h) * 0.5;
+        let work_cy = f64::from(self.work_top) + f64::from(self.work_bottom - self.work_top) * 0.5;
+        let raw_y = if anchor_cy < work_cy {
+            self.icon_bottom.saturating_add(gap)
+        } else {
+            self.icon_top.saturating_sub(win_h_px).saturating_sub(gap)
+        };
+        let min_y = self.work_top.saturating_add(margin);
+        let max_y = self
+            .work_bottom
+            .saturating_sub(win_h_px)
+            .saturating_sub(margin)
+            .max(min_y);
+        let y = raw_y.clamp(min_y, max_y);
+        (x, y)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StatusAnchor {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub screen_x: f64,
+    pub screen_y: f64,
+    pub screen_w: f64,
+    pub screen_h: f64,
+}
+
+#[cfg(not(target_os = "windows"))]
+impl StatusAnchor {
+    /// Compute the clamped top-left logical screen origin for a panel of
+    /// `(win_w, win_h)` anchored beside this status icon.
+    pub(crate) fn place(self, win_w: f64, win_h: f64) -> (f64, f64) {
+        const MARGIN: f64 = 8.0;
+        const GAP: f64 = 6.0;
+        let anchor_cx = self.x + self.width * 0.5;
+        let min_x = self.screen_x + MARGIN;
+        let max_x = (self.screen_x + self.screen_w - win_w - MARGIN).max(min_x);
+        let x = (anchor_cx - win_w * 0.5).clamp(min_x, max_x);
+
+        let anchor_cy = self.y + self.height * 0.5;
+        let screen_cy = self.screen_y + self.screen_h * 0.5;
+        let raw_y = if anchor_cy < screen_cy {
+            self.y + self.height + GAP
+        } else {
+            self.y - win_h - GAP
+        };
+        let min_y = self.screen_y + MARGIN;
+        let max_y = (self.screen_y + self.screen_h - win_h - MARGIN).max(min_y);
+        let y = raw_y.clamp(min_y, max_y);
+        (x, y)
+    }
+}
+
+#[allow(dead_code)]
+fn compose_tooltip(label: &str, title: &str) -> String {
+    if title.is_empty() {
+        label.to_string()
+    } else if label.is_empty() {
+        title.to_string()
+    } else {
+        format!("{label} · {title}")
+    }
+}
+
+/// Read raw image bytes for `StatusItem(source:)` from an engine-served URL,
+/// a `file://` URL, an absolute path, or a declared resource under `resources_dir()`.
+fn read_source_bytes(raw: &str) -> Option<Vec<u8>> {
+    if raw.is_empty() {
+        return None;
+    }
+    if bern_ffi::files::served(raw) {
+        return bern_ffi::files::read_served(raw);
+    }
+    if raw.starts_with("file://") {
+        if let Ok(parsed) = url::Url::parse(raw)
+            && let Ok(path) = parsed.to_file_path()
+        {
+            return std::fs::read(path).ok();
+        }
+        return std::fs::read(raw.trim_start_matches("file://")).ok();
+    }
+    let path = std::path::Path::new(raw);
+    if path.is_absolute() {
+        return std::fs::read(path).ok();
+    }
+    let res_dir = crate::host::resources_dir();
+    if !res_dir.is_empty() {
+        let candidate = std::path::Path::new(&res_dir).join(raw);
+        if let Ok(bytes) = std::fs::read(&candidate) {
+            return Some(bytes);
+        }
+    }
+    std::fs::read(path).ok()
 }
 
 #[derive(Clone)]
@@ -114,6 +266,17 @@ pub(crate) fn keeps_running() -> bool {
     host().def.status_item.is_some() && SHOWN.get()
 }
 
+/// The window kind id declared as `StatusItem(panel:)`, if any.
+pub(crate) fn panel_kind() -> Option<&'static str> {
+    host().def.status_item.as_ref().and_then(|item| item.panel)
+}
+
+/// Present the native status context menu after any visible `StatusItem(panel:)`
+/// window has been dismissed on GPUI's main thread.
+pub(crate) fn show_context_menu(x: i32, y: i32) {
+    platform::show_context_menu(x, y);
+}
+
 /// Build the full status menu entries (Open primary, app items, Open at Login, Quit)
 /// and store their executable actions indexed by 1-based action IDs.
 fn build_full_menu(def: &'static StatusItemDef) -> Vec<MenuEntry> {
@@ -198,7 +361,7 @@ pub(crate) fn init(def: &'static AppDef, cx: &mut App) {
     }
 }
 
-/// Refresh visibility, tooltip, and menu state of the native status item.
+/// Refresh visibility, tooltip, icon, title, and menu state of the native status item.
 pub(crate) fn sync(_cx: &mut App) {
     let Some(def) = host().def.status_item.as_ref() else {
         SHOWN.set(false);
@@ -207,8 +370,11 @@ pub(crate) fn sync(_cx: &mut App) {
     let c = Ctx::detached("status_item");
     let visible = def.shown.is_none_or(|pred| pred(&c));
     SHOWN.set(visible);
-    let tooltip = (def.label)(&c);
-    platform::sync(def, visible, &tooltip);
+    let label = (def.label)(&c);
+    let title = def.title.map(|f| f(&c)).unwrap_or_default();
+    let source = def.source.map(|f| f(&c)).unwrap_or_default();
+    let template = def.template.is_some_and(|f| f(&c));
+    platform::sync(def, visible, &label, &title, &source, template);
 }
 
 /// Tear down the native status item before the process exits.
@@ -219,13 +385,16 @@ pub(crate) fn remove() {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{ACTIONS, EntryKind, MenuEntry, StatusItemDef, build_full_menu};
+    use super::{
+        ACTIONS, EntryKind, MenuEntry, StatusAnchor, StatusItemDef, build_full_menu,
+        read_source_bytes,
+    };
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject};
     use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
-        NSApplication, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
-        NSVariableStatusItemLength,
+        NSApplication, NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSMenu, NSMenuItem,
+        NSScreen, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
     };
     use objc2_foundation::{NSData, NSSize, NSString};
     use std::cell::RefCell;
@@ -250,13 +419,81 @@ mod platform {
                     crate::host::send_status_action(tag as usize);
                 }
             }
+
+            #[unsafe(method(bernStatusButtonClicked:))]
+            fn button_clicked(&self, _sender: &AnyObject) {
+                handle_button_click();
+            }
+
+            #[unsafe(method(bernAppDidResignActive:))]
+            fn app_did_resign_active(&self, _notification: &AnyObject) {
+                let has_panel = STATE.with(|slot| {
+                    slot.borrow()
+                        .as_ref()
+                        .is_some_and(|s| s.panel.is_some())
+                });
+                if has_panel {
+                    crate::host::send_status_app_deactivated();
+                }
+            }
         }
     );
 
     struct State {
         item: Option<Retained<NSStatusItem>>,
+        menu: Option<Retained<NSMenu>>,
         target: Retained<MenuTarget>,
+        panel: Option<&'static str>,
+        showing_menu: bool,
+        resign_observer_installed: bool,
+        has_image: bool,
         last_tooltip: String,
+        last_title: String,
+        last_source: String,
+        last_source_bytes: Option<Vec<u8>>,
+        last_template: bool,
+    }
+
+    impl Drop for State {
+        fn drop(&mut self) {
+            if self.resign_observer_installed {
+                remove_resign_observer(&self.target);
+                self.resign_observer_installed = false;
+            }
+        }
+    }
+
+    fn install_resign_observer(target: &MenuTarget) {
+        let target_ptr: *const AnyObject = (target as *const MenuTarget).cast::<AnyObject>();
+        let name = NSString::from_str("NSApplicationDidResignActiveNotification");
+        let nil: *const AnyObject = std::ptr::null();
+        // SAFETY: standard Foundation notification observer registration; `State`
+        // unregisters `target` before dropping.
+        unsafe {
+            let center: *mut AnyObject =
+                msg_send![objc2::class!(NSNotificationCenter), defaultCenter];
+            if !center.is_null() {
+                let _: () = msg_send![
+                    center,
+                    addObserver: target_ptr,
+                    selector: sel!(bernAppDidResignActive:),
+                    name: &*name,
+                    object: nil
+                ];
+            }
+        }
+    }
+
+    fn remove_resign_observer(target: &MenuTarget) {
+        let target_ptr: *const AnyObject = (target as *const MenuTarget).cast::<AnyObject>();
+        // SAFETY: paired with `install_resign_observer`.
+        unsafe {
+            let center: *mut AnyObject =
+                msg_send![objc2::class!(NSNotificationCenter), defaultCenter];
+            if !center.is_null() {
+                let _: () = msg_send![center, removeObserver: target_ptr];
+            }
+        }
     }
 
     thread_local! {
@@ -267,6 +504,120 @@ mod platform {
         let this = MenuTarget::alloc(mtm).set_ivars(());
         // SAFETY: standard `NSObject.init`.
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn primary_screen_height(mtm: MainThreadMarker) -> f64 {
+        NSScreen::screens(mtm)
+            .firstObject()
+            .map(|screen| screen.frame().size.height)
+            .unwrap_or(0.0)
+    }
+
+    fn anchor_for_item(item: &NSStatusItem, mtm: MainThreadMarker) -> Option<StatusAnchor> {
+        let button = item.button(mtm)?;
+        let win = button.window()?;
+        let frame = win.frame();
+        let primary_h = primary_screen_height(mtm);
+        if primary_h <= 0.0 {
+            return None;
+        }
+        let vis = win
+            .screen()
+            .or_else(|| NSScreen::mainScreen(mtm))
+            .map(|screen| screen.visibleFrame())
+            .unwrap_or_else(|| {
+                objc2_foundation::NSRect::new(
+                    objc2_foundation::NSPoint::new(0.0, 0.0),
+                    NSSize::new(1440.0, primary_h),
+                )
+            });
+        Some(StatusAnchor {
+            x: frame.origin.x,
+            y: primary_h - (frame.origin.y + frame.size.height),
+            width: frame.size.width,
+            height: frame.size.height,
+            screen_x: vis.origin.x,
+            screen_y: primary_h - (vis.origin.y + vis.size.height),
+            screen_w: vis.size.width,
+            screen_h: vis.size.height,
+        })
+    }
+
+    fn handle_button_click() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let is_right_click = app.currentEvent().is_some_and(|event| {
+            let ty = event.r#type();
+            ty == NSEventType::RightMouseUp
+                || ty == NSEventType::RightMouseDown
+                || event.modifierFlags().contains(NSEventModifierFlags::Control)
+        });
+        let snapshot = STATE.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .filter(|s| !s.showing_menu)
+                .map(|s| (s.item.clone(), s.menu.clone(), s.panel))
+        });
+        let Some((Some(item), menu, panel)) = snapshot else {
+            return;
+        };
+        if is_right_click || panel.is_none() {
+            if let Some(panel_id) = panel {
+                crate::host::send_status_context_menu(panel_id, 0, 0);
+                return;
+            }
+            if let Some(menu) = menu {
+                item.setMenu(Some(&menu));
+                if let Some(button) = item.button(mtm) {
+                    // SAFETY: standard AppKit pattern to pop up the menu from a status button.
+                    unsafe {
+                        button.performClick(None);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(panel_id) = panel {
+            let anchor = anchor_for_item(&item, mtm);
+            crate::host::send_status_toggle_panel(panel_id, anchor);
+        }
+    }
+
+    pub(super) fn show_context_menu(_x: i32, _y: i32) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let snapshot = STATE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let state = slot.as_mut()?;
+            if state.showing_menu {
+                return None;
+            }
+            let item = state.item.clone()?;
+            let menu = state.menu.clone()?;
+            state.showing_menu = true;
+            Some((item, menu, state.panel.is_some()))
+        });
+        let Some((item, menu, has_panel)) = snapshot else {
+            return;
+        };
+        item.setMenu(Some(&menu));
+        if let Some(button) = item.button(mtm) {
+            // SAFETY: standard AppKit pattern to pop up the menu from a status button.
+            unsafe {
+                button.performClick(None);
+            }
+        }
+        if has_panel {
+            item.setMenu(None);
+        }
+        STATE.with(|slot| {
+            if let Some(state) = slot.borrow_mut().as_mut() {
+                state.showing_menu = false;
+            }
+        });
     }
 
     fn populate_menu(menu: &NSMenu, target: &MenuTarget) {
@@ -335,6 +686,21 @@ mod platform {
         }
     }
 
+    fn source_image(bytes: &[u8], template: bool) -> Option<Retained<NSImage>> {
+        let data = NSData::with_bytes(bytes);
+        let img = NSImage::initWithData(NSImage::alloc(), &data)?;
+        let orig = img.size();
+        let h = 18.0;
+        let w = if orig.height > 0.0 && orig.width > 0.0 {
+            (orig.width * h / orig.height).clamp(1.0, 64.0)
+        } else {
+            18.0
+        };
+        img.setSize(NSSize::new(w, h));
+        img.setTemplate(template);
+        Some(img)
+    }
+
     fn status_image(def: &'static StatusItemDef) -> Option<Retained<NSImage>> {
         if let Some((_, bytes)) = def
             .image
@@ -362,7 +728,14 @@ mod platform {
         None
     }
 
-    pub(super) fn sync(def: &'static StatusItemDef, visible: bool, tooltip: &str) {
+    pub(super) fn sync(
+        def: &'static StatusItemDef,
+        visible: bool,
+        label: &str,
+        title: &str,
+        source: &str,
+        template: bool,
+    ) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
@@ -370,27 +743,43 @@ mod platform {
             let mut slot = slot.borrow_mut();
             let state = slot.get_or_insert_with(|| State {
                 item: None,
+                menu: None,
                 target: new_target(mtm),
+                panel: def.panel,
+                showing_menu: false,
+                resign_observer_installed: false,
+                has_image: false,
                 last_tooltip: String::new(),
+                last_title: String::new(),
+                last_source: String::new(),
+                last_source_bytes: None,
+                last_template: false,
             });
+            state.panel = def.panel;
             if !visible {
+                if state.resign_observer_installed {
+                    remove_resign_observer(&state.target);
+                    state.resign_observer_installed = false;
+                }
                 if let Some(item) = state.item.take() {
                     NSStatusBar::systemStatusBar().removeStatusItem(&item);
                 }
+                state.menu = None;
                 return;
             }
+            let want_observer = def.panel.is_some();
+            if want_observer && !state.resign_observer_installed {
+                install_resign_observer(&state.target);
+                state.resign_observer_installed = true;
+            } else if !want_observer && state.resign_observer_installed {
+                remove_resign_observer(&state.target);
+                state.resign_observer_installed = false;
+            }
+            let mut created = false;
             if state.item.is_none() {
+                created = true;
                 let item =
                     NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
-                if let Some(button) = item.button(mtm) {
-                    if let Some(img) = status_image(def) {
-                        button.setImage(Some(&img));
-                    } else {
-                        let fallback =
-                            NSString::from_str(&crate::text::tr(crate::host::host().def.name));
-                        button.setTitle(&fallback);
-                    }
-                }
                 let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(""));
                 menu.setAutoenablesItems(false);
                 // SAFETY: `MenuTarget` implements `menuNeedsUpdate:`.
@@ -399,17 +788,87 @@ mod platform {
                 unsafe {
                     let _: () = msg_send![&menu, setDelegate: delegate_ptr];
                 }
-                item.setMenu(Some(&menu));
+                if def.panel.is_some() {
+                    if let Some(button) = item.button(mtm) {
+                        unsafe {
+                            button.setTarget(Some(&state.target));
+                            button.setAction(Some(sel!(bernStatusButtonClicked:)));
+                        }
+                        let _ = button
+                            .sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
+                    }
+                } else {
+                    item.setMenu(Some(&menu));
+                }
+                state.menu = Some(menu);
                 state.item = Some(item);
                 state.last_tooltip.clear();
+                state.last_title.clear();
             }
-            if state.last_tooltip != tooltip
+
+            let is_served = !source.is_empty() && bern_ffi::files::served(source);
+            let served_bytes = if is_served {
+                read_source_bytes(source)
+            } else {
+                None
+            };
+            let source_changed = state.last_source != source
+                || (is_served && state.last_source_bytes != served_bytes);
+            let icon_needs_update =
+                created || source_changed || state.last_template != template;
+            if icon_needs_update {
+                let bytes = if source.is_empty() {
+                    None
+                } else if is_served {
+                    served_bytes
+                } else if source_changed || created {
+                    read_source_bytes(source)
+                } else {
+                    state.last_source_bytes.clone()
+                };
+                state.last_source = source.to_string();
+                state.last_source_bytes = bytes;
+                state.last_template = template;
+                if let Some(item) = &state.item
+                    && let Some(button) = item.button(mtm)
+                {
+                    let img = state
+                        .last_source_bytes
+                        .as_deref()
+                        .and_then(|raw| source_image(raw, template))
+                        .or_else(|| status_image(def));
+                    if let Some(img) = img {
+                        button.setImage(Some(&img));
+                        state.has_image = true;
+                    } else {
+                        button.setImage(None);
+                        state.has_image = false;
+                    }
+                }
+            }
+
+            if (created || icon_needs_update || state.last_title != title)
                 && let Some(item) = &state.item
                 && let Some(button) = item.button(mtm)
             {
-                let tip = NSString::from_str(tooltip);
+                let shown_title = if !title.is_empty() {
+                    title.to_string()
+                } else if state.has_image {
+                    String::new()
+                } else {
+                    crate::text::tr(crate::host::host().def.name)
+                };
+                button.setTitle(&NSString::from_str(&shown_title));
+                state.last_title = title.to_string();
+            }
+
+            if (created || state.last_tooltip != label)
+                && let Some(item) = &state.item
+                && let Some(button) = item.button(mtm)
+            {
+                let tip = NSString::from_str(label);
                 button.setToolTip(Some(&tip));
-                state.last_tooltip = tooltip.to_string();
+                state.last_tooltip = label.to_string();
             }
         });
     }
@@ -427,21 +886,27 @@ mod platform {
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{ACTIONS, EntryKind, MenuEntry, StatusItemDef, build_full_menu};
+    use super::{
+        ACTIONS, EntryKind, MenuEntry, StatusAnchor, StatusItemDef, build_full_menu,
+        compose_tooltip, read_source_bytes,
+    };
     use std::cell::RefCell;
     use std::ffi::c_void;
-    use win32::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use win32::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use win32::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
-        DeleteObject, GetDC, ReleaseDC,
+        DeleteObject, GetDC, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+        MonitorFromRect, ReleaseDC,
     };
     use win32::Win32::System::LibraryLoader::GetModuleHandleW;
     use win32::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    use win32::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
+    use win32::Win32::UI::HiDpi::{
+        GetDpiForMonitor, GetDpiForSystem, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI,
+    };
     use win32::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
         NIM_SETVERSION, NIN_SELECT, NOTIFY_ICON_DATA_FLAGS, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-        Shell_NotifyIconW,
+        NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
     };
     use win32::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -452,7 +917,7 @@ mod platform {
         TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU,
         WM_NULL, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
-    use win32::core::PCWSTR;
+    use win32::core::{GUID, PCWSTR};
 
     const ICON_ID: u32 = 1;
     const CALLBACK_MSG: u32 = WM_APP + 1;
@@ -465,6 +930,10 @@ mod platform {
         shown: bool,
         tooltip: String,
         custom_icon: Option<HICON>,
+        last_source: String,
+        last_source_bytes: Option<Vec<u8>>,
+        last_template: bool,
+        panel: Option<&'static str>,
     }
 
     thread_local! {
@@ -494,16 +963,27 @@ mod platform {
         status.is_ok() && light != 0
     }
 
-    fn hicon_from_png(png: &[u8], tint: (u8, u8, u8), side: u32) -> Option<HICON> {
-        let img = image::load_from_memory(png)
+    fn hicon_from_png(png: &[u8], tint: Option<(u8, u8, u8)>, side: u32) -> Option<HICON> {
+        let resized = image::load_from_memory(png)
             .ok()?
-            .resize_exact(side, side, image::imageops::FilterType::Lanczos3)
+            .resize(side, side, image::imageops::FilterType::Lanczos3)
             .to_rgba8();
-        let (w, h) = img.dimensions();
+        let (rw, rh) = resized.dimensions();
+        let ox = (side.saturating_sub(rw)) / 2;
+        let oy = (side.saturating_sub(rh)) / 2;
+        let mut canvas = vec![0u8; (side * side * 4) as usize];
+        let src_raw = resized.as_raw();
+        for y in 0..rh {
+            for x in 0..rw {
+                let si = ((y * rw + x) * 4) as usize;
+                let di = (((y + oy) * side + (x + ox)) * 4) as usize;
+                canvas[di..di + 4].copy_from_slice(&src_raw[si..si + 4]);
+            }
+        }
         let mut bmi: BITMAPINFO = unsafe { std::mem::zeroed() };
         bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        bmi.bmiHeader.biWidth = w as i32;
-        bmi.bmiHeader.biHeight = -(h as i32);
+        bmi.bmiHeader.biWidth = side as i32;
+        bmi.bmiHeader.biHeight = -(side as i32);
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB.0;
@@ -517,21 +997,41 @@ mod platform {
                 let _ = DeleteObject(color_bmp.into());
                 return None;
             }
-            let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-            for (src, out) in img
-                .as_raw()
+            let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (side * side * 4) as usize);
+            for (src, out) in canvas
                 .as_chunks::<4>()
                 .0
                 .iter()
                 .zip(dst.as_chunks_mut::<4>().0.iter_mut())
             {
                 let a = src[3];
-                out[0] = tint.2;
-                out[1] = tint.1;
-                out[2] = tint.0;
+                if let Some((tr, tg, tb)) = tint {
+                    out[0] = tb;
+                    out[1] = tg;
+                    out[2] = tr;
+                } else {
+                    out[0] = src[2];
+                    out[1] = src[1];
+                    out[2] = src[0];
+                }
                 out[3] = a;
             }
-            let mask_bmp = CreateBitmap(w as i32, h as i32, 1, 1, None);
+            let mask_stride = (side as usize).div_ceil(16) * 2;
+            let mut mask = vec![0u8; mask_stride * side as usize];
+            for y in 0..side as usize {
+                for x in 0..side as usize {
+                    if canvas[(y * side as usize + x) * 4 + 3] == 0 {
+                        mask[y * mask_stride + (x / 8)] |= 0x80u8 >> (x & 7);
+                    }
+                }
+            }
+            let mask_bmp = CreateBitmap(
+                side as i32,
+                side as i32,
+                1,
+                1,
+                Some(mask.as_ptr().cast::<c_void>()),
+            );
             let info = ICONINFO {
                 fIcon: true.into(),
                 xHotspot: 0,
@@ -546,8 +1046,30 @@ mod platform {
         }
     }
 
-    fn resolve_icon(def: &'static StatusItemDef, prev: &mut Option<HICON>) -> HICON {
+    fn resolve_icon(
+        def: &'static StatusItemDef,
+        source_bytes: Option<&[u8]>,
+        template: bool,
+        prev: &mut Option<HICON>,
+    ) -> HICON {
         let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(16) as u32;
+        if let Some(png) = source_bytes {
+            let tint = template.then(|| {
+                if system_uses_light_theme() {
+                    (0, 0, 0)
+                } else {
+                    (255, 255, 255)
+                }
+            });
+            if let Some(icon) = hicon_from_png(png, tint, side) {
+                if let Some(old) = prev.replace(icon) {
+                    unsafe {
+                        let _ = DestroyIcon(old);
+                    }
+                }
+                return icon;
+            }
+        }
         if !def.image.is_empty() {
             let best = def
                 .image
@@ -560,7 +1082,7 @@ mod platform {
                 } else {
                     (255, 255, 255)
                 };
-                if let Some(icon) = hicon_from_png(png, tint, side) {
+                if let Some(icon) = hicon_from_png(png, Some(tint), side) {
                     if let Some(old) = prev.replace(icon) {
                         unsafe {
                             let _ = DestroyIcon(old);
@@ -568,6 +1090,11 @@ mod platform {
                     }
                     return icon;
                 }
+            }
+        }
+        if let Some(old) = prev.take() {
+            unsafe {
+                let _ = DestroyIcon(old);
             }
         }
         unsafe {
@@ -586,6 +1113,57 @@ mod platform {
             .map(|h| HICON(h.0))
             .unwrap_or_default()
         }
+    }
+
+    fn monitor_dpi(monitor: HMONITOR) -> u32 {
+        if !monitor.0.is_null() {
+            let mut dpi_x = 0u32;
+            let mut dpi_y = 0u32;
+            if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }
+                .is_ok()
+                && dpi_x > 0
+            {
+                return dpi_x.max(96);
+            }
+        }
+        unsafe { GetDpiForSystem() }.max(96)
+    }
+
+    fn anchor_for_icon(hwnd: HWND) -> Option<StatusAnchor> {
+        let ident = NOTIFYICONIDENTIFIER {
+            cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: hwnd,
+            uID: ICON_ID,
+            guidItem: GUID::zeroed(),
+        };
+        let rect: RECT = unsafe { Shell_NotifyIconGetRect(&ident) }.ok()?;
+        let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let work = if unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() } {
+            info.rcWork
+        } else {
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            }
+        };
+        let mon_dpi = monitor_dpi(monitor);
+        Some(StatusAnchor {
+            icon_left: rect.left,
+            icon_top: rect.top,
+            icon_right: rect.right,
+            icon_bottom: rect.bottom,
+            work_left: work.left,
+            work_top: work.top,
+            work_right: work.right,
+            work_bottom: work.bottom,
+            mon_dpi,
+        })
     }
 
     fn notify_data(hwnd: HWND, flags: NOTIFY_ICON_DATA_FLAGS) -> NOTIFYICONDATAW {
@@ -608,7 +1186,12 @@ mod platform {
     fn add_icon(state: &mut State, def: &'static StatusItemDef) {
         let mut data = notify_data(state.hwnd, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
         data.uCallbackMessage = CALLBACK_MSG;
-        data.hIcon = resolve_icon(def, &mut state.custom_icon);
+        data.hIcon = resolve_icon(
+            def,
+            state.last_source_bytes.as_deref(),
+            state.last_template,
+            &mut state.custom_icon,
+        );
         set_tip(&mut data, &state.tooltip);
         unsafe {
             if Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
@@ -702,11 +1285,22 @@ mod platform {
         if msg == CALLBACK_MSG {
             let ev = (lparam.0 & 0xffff) as u32;
             if ev == NIN_SELECT || ev == NIN_KEYSELECT {
-                crate::host::send_status_reopen();
+                let panel = STATE.with(|slot| slot.borrow().as_ref().and_then(|s| s.panel));
+                if let Some(panel_id) = panel {
+                    let anchor = anchor_for_icon(hwnd);
+                    crate::host::send_status_toggle_panel(panel_id, anchor);
+                } else {
+                    crate::host::send_status_reopen();
+                }
             } else if ev == WM_CONTEXTMENU {
                 let x = (wparam.0 & 0xffff) as i16 as i32;
                 let y = ((wparam.0 >> 16) & 0xffff) as i16 as i32;
-                popup_menu(hwnd, x, y);
+                let panel = STATE.with(|slot| slot.borrow().as_ref().and_then(|s| s.panel));
+                if let Some(panel_id) = panel {
+                    crate::host::send_status_context_menu(panel_id, x, y);
+                } else {
+                    popup_menu(hwnd, x, y);
+                }
             }
             return LRESULT(0);
         }
@@ -726,10 +1320,16 @@ mod platform {
             } else if msg == WM_SETTINGCHANGE
                 && state.shown
                 && let Some(def) = crate::host::host().def.status_item.as_ref()
-                && !def.image.is_empty()
+                && (!def.image.is_empty()
+                    || (state.last_template && state.last_source_bytes.is_some()))
             {
                 let mut data = notify_data(hwnd, NIF_ICON);
-                data.hIcon = resolve_icon(def, &mut state.custom_icon);
+                data.hIcon = resolve_icon(
+                    def,
+                    state.last_source_bytes.as_deref(),
+                    state.last_template,
+                    &mut state.custom_icon,
+                );
                 unsafe {
                     let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
                 }
@@ -741,7 +1341,15 @@ mod platform {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
-    pub(super) fn sync(def: &'static StatusItemDef, visible: bool, tooltip: &str) {
+    pub(super) fn sync(
+        def: &'static StatusItemDef,
+        visible: bool,
+        label: &str,
+        title: &str,
+        source: &str,
+        template: bool,
+    ) {
+        let tooltip = compose_tooltip(label, title);
         STATE.with(|slot| {
             let mut slot = slot.borrow_mut();
             if slot.is_none() {
@@ -783,13 +1391,43 @@ mod platform {
                     shown: false,
                     tooltip: String::new(),
                     custom_icon: None,
+                    last_source: String::new(),
+                    last_source_bytes: None,
+                    last_template: false,
+                    panel: def.panel,
                 });
             }
             let Some(state) = slot.as_mut() else {
                 return;
             };
+            state.panel = def.panel;
             let tip_changed = state.tooltip != tooltip;
-            state.tooltip = tooltip.to_string();
+            state.tooltip = tooltip;
+
+            let is_served = !source.is_empty() && bern_ffi::files::served(source);
+            let served_bytes = if is_served {
+                read_source_bytes(source)
+            } else {
+                None
+            };
+            let source_changed = state.last_source != source
+                || (is_served && state.last_source_bytes != served_bytes);
+            let icon_changed = source_changed || state.last_template != template;
+            if icon_changed {
+                let bytes = if source.is_empty() {
+                    None
+                } else if is_served {
+                    served_bytes
+                } else if source_changed {
+                    read_source_bytes(source)
+                } else {
+                    state.last_source_bytes.clone()
+                };
+                state.last_source = source.to_string();
+                state.last_source_bytes = bytes;
+                state.last_template = template;
+            }
+
             if visible && !state.shown {
                 state.shown = true;
                 add_icon(state, def);
@@ -799,9 +1437,26 @@ mod platform {
                 unsafe {
                     let _ = Shell_NotifyIconW(NIM_DELETE, &data);
                 }
-            } else if visible && tip_changed {
-                let mut data = notify_data(state.hwnd, NIF_TIP | NIF_SHOWTIP);
-                set_tip(&mut data, tooltip);
+            } else if visible && (tip_changed || icon_changed) {
+                let mut flags = NOTIFY_ICON_DATA_FLAGS(0);
+                if tip_changed {
+                    flags |= NIF_TIP | NIF_SHOWTIP;
+                }
+                if icon_changed {
+                    flags |= NIF_ICON;
+                }
+                let mut data = notify_data(state.hwnd, flags);
+                if tip_changed {
+                    set_tip(&mut data, &state.tooltip);
+                }
+                if icon_changed {
+                    data.hIcon = resolve_icon(
+                        def,
+                        state.last_source_bytes.as_deref(),
+                        state.last_template,
+                        &mut state.custom_icon,
+                    );
+                }
                 unsafe {
                     if !Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() {
                         add_icon(state, def);
@@ -809,6 +1464,13 @@ mod platform {
                 }
             }
         });
+    }
+
+    pub(super) fn show_context_menu(x: i32, y: i32) {
+        let hwnd = STATE.with(|slot| slot.borrow().as_ref().map(|s| s.hwnd));
+        if let Some(hwnd) = hwnd {
+            popup_menu(hwnd, x, y);
+        }
     }
 
     pub(super) fn remove() {
@@ -835,7 +1497,10 @@ mod platform {
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod platform {
-    use super::{ACTIONS, EntryKind, MenuEntry, StatusItemDef, build_full_menu};
+    use super::{
+        ACTIONS, EntryKind, MenuEntry, StatusItemDef, build_full_menu, compose_tooltip,
+        read_source_bytes,
+    };
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
@@ -859,8 +1524,14 @@ mod platform {
         title: String,
         shown: bool,
         pixmaps: Vec<(i32, i32, Vec<u8>)>,
+        icon_rev: u64,
         menu: Vec<DbusEntry>,
         revision: u32,
+        dark: bool,
+        source_bytes: Option<Vec<u8>>,
+        template: bool,
+        def_image: &'static [(i32, &'static [u8])],
+        app_icon_bytes: Option<Vec<u8>>,
     }
 
     type MenuLayout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
@@ -938,17 +1609,26 @@ mod platform {
 
     struct SniService {
         state: Arc<Mutex<Snapshot>>,
+        panel: Option<&'static str>,
     }
 
     #[interface(name = "org.kde.StatusNotifierItem")]
     impl SniService {
         fn activate(&self, _x: i32, _y: i32) {
-            crate::host::send_status_reopen();
+            if let Some(panel_id) = self.panel {
+                crate::host::send_status_toggle_panel(panel_id, None);
+            } else {
+                crate::host::send_status_reopen();
+            }
         }
         fn secondary_activate(&self, _x: i32, _y: i32) {
             crate::host::send_status_reopen();
         }
-        fn context_menu(&self, _x: i32, _y: i32) {}
+        fn context_menu(&self, _x: i32, _y: i32) {
+            if let Some(panel_id) = self.panel {
+                crate::host::send_status_dismiss_panel(panel_id);
+            }
+        }
         fn scroll(&self, _delta: i32, _orientation: &str) {}
         fn provide_xdg_activation_token(&self, _token: &str) {}
 
@@ -1037,6 +1717,7 @@ mod platform {
 
     struct DbusMenuService {
         state: Arc<Mutex<Snapshot>>,
+        panel: Option<&'static str>,
     }
 
     #[interface(name = "com.canonical.dbusmenu")]
@@ -1105,10 +1786,16 @@ mod platform {
         }
 
         fn about_to_show(&self, _id: i32) -> bool {
+            if let Some(panel_id) = self.panel {
+                crate::host::send_status_dismiss_panel(panel_id);
+            }
             false
         }
 
         fn about_to_show_group(&self, _ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
+            if let Some(panel_id) = self.panel {
+                crate::host::send_status_dismiss_panel(panel_id);
+            }
             (Vec::new(), Vec::new())
         }
 
@@ -1137,36 +1824,82 @@ mod platform {
         ) -> zbus::Result<()>;
     }
 
-    fn png_to_argb_pixmap(bytes: &[u8], recolor_white: bool) -> Option<(i32, i32, Vec<u8>)> {
-        let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    fn bar_is_dark(scheme: u32) -> bool {
+        let gnome = std::env::var("XDG_CURRENT_DESKTOP")
+            .map(|desktop| {
+                desktop
+                    .split(':')
+                    .any(|part| part.eq_ignore_ascii_case("GNOME"))
+            })
+            .unwrap_or(false);
+        gnome || scheme == 1
+    }
+
+    fn rgba_to_argb_pixmap(
+        img: &image::RgbaImage,
+        tint: Option<u8>,
+    ) -> (i32, i32, Vec<u8>) {
         let (w, h) = img.dimensions();
         let mut argb = Vec::with_capacity((w * h * 4) as usize);
         for px in img.as_raw().as_chunks::<4>().0 {
-            let (r, g, b, a) = if recolor_white {
-                (255u8, 255u8, 255u8, px[3])
-            } else {
-                (px[0], px[1], px[2], px[3])
+            let (r, g, b, a) = match tint {
+                Some(shade) => (shade, shade, shade, px[3]),
+                None => (px[0], px[1], px[2], px[3]),
             };
             argb.extend_from_slice(&[a, r, g, b]);
         }
-        Some((w as i32, h as i32, argb))
+        (w as i32, h as i32, argb)
     }
 
-    fn build_pixmaps(def: &'static StatusItemDef) -> Vec<(i32, i32, Vec<u8>)> {
-        if !def.image.is_empty() {
-            return def
-                .image
+    fn png_to_argb_pixmap(bytes: &[u8], tint: Option<u8>) -> Option<(i32, i32, Vec<u8>)> {
+        let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+        Some(rgba_to_argb_pixmap(&img, tint))
+    }
+
+    fn decode_source_pixmaps(
+        bytes: &[u8],
+        template: bool,
+        dark: bool,
+    ) -> Vec<(i32, i32, Vec<u8>)> {
+        let Ok(base) = image::load_from_memory(bytes) else {
+            return Vec::new();
+        };
+        let tint = template.then_some(if dark { 255u8 } else { 0u8 });
+        [22u32, 32, 48]
+            .into_iter()
+            .map(|side| {
+                let scaled = base
+                    .resize(side, side, image::imageops::FilterType::Lanczos3)
+                    .to_rgba8();
+                rgba_to_argb_pixmap(&scaled, tint)
+            })
+            .collect()
+    }
+
+    fn build_pixmaps_from_parts(
+        def_image: &'static [(i32, &'static [u8])],
+        app_icon_bytes: Option<&[u8]>,
+        source_bytes: Option<&[u8]>,
+        template: bool,
+        dark: bool,
+    ) -> Vec<(i32, i32, Vec<u8>)> {
+        if let Some(bytes) = source_bytes {
+            let decoded = decode_source_pixmaps(bytes, template, dark);
+            if !decoded.is_empty() {
+                return decoded;
+            }
+        }
+        if !def_image.is_empty() {
+            let shade = if dark { 255u8 } else { 0u8 };
+            return def_image
                 .iter()
-                .filter_map(|(_, bytes)| png_to_argb_pixmap(bytes, true))
+                .filter_map(|(_, bytes)| png_to_argb_pixmap(bytes, Some(shade)))
                 .collect();
         }
-        if let Some(rel) = crate::host::host().def.app_icon {
-            let path = std::path::Path::new(&crate::host::resources_dir()).join(rel);
-            if let Ok(bytes) = std::fs::read(&path)
-                && let Some(px) = png_to_argb_pixmap(&bytes, false)
-            {
-                return vec![px];
-            }
+        if let Some(bytes) = app_icon_bytes
+            && let Some(px) = png_to_argb_pixmap(bytes, None)
+        {
+            return vec![px];
         }
         Vec::new()
     }
@@ -1213,13 +1946,26 @@ mod platform {
     struct Handle {
         state: Arc<Mutex<Snapshot>>,
         notify: futures::channel::mpsc::UnboundedSender<bool>,
+        last_source: String,
+        last_source_bytes: Option<Vec<u8>>,
+        last_template: bool,
     }
 
     thread_local! {
         static HANDLE: RefCell<Option<Handle>> = const { RefCell::new(None) };
     }
 
-    fn start_dbus(initial: Snapshot) -> Handle {
+    fn unpack_u32_variant(val: &Value<'_>) -> Option<u32> {
+        match val {
+            Value::U32(n) => Some(*n),
+            Value::Value(inner) => unpack_u32_variant(inner),
+            _ => None,
+        }
+    }
+
+    fn start_dbus(initial: Snapshot, panel: Option<&'static str>) -> Handle {
+        let initial_source_bytes = initial.source_bytes.clone();
+        let initial_template = initial.template;
         let state = Arc::new(Mutex::new(initial));
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<bool>();
         let shared = Arc::clone(&state);
@@ -1235,6 +1981,7 @@ mod platform {
                         "/StatusNotifierItem",
                         SniService {
                             state: Arc::clone(&shared),
+                            panel,
                         },
                     )
                     .ok()?
@@ -1242,6 +1989,7 @@ mod platform {
                         "/MenuBar",
                         DbusMenuService {
                             state: Arc::clone(&shared),
+                            panel,
                         },
                     )
                     .ok()?
@@ -1257,14 +2005,62 @@ mod platform {
                         &(bus_name.as_str(),),
                     )
                     .await;
+                let mut last_icon_rev = shared.lock().map(|s| s.icon_rev).unwrap_or(0);
+                // Read desktop colour scheme from portal so monochrome icons follow light/dark bar.
+                if let Ok(reply) = conn
+                    .call_method(
+                        Some("org.freedesktop.portal.Desktop"),
+                        "/org/freedesktop/portal/desktop",
+                        Some("org.freedesktop.portal.Settings"),
+                        "Read",
+                        &("org.freedesktop.appearance", "color-scheme"),
+                    )
+                    .await
+                    && let Ok(val) = reply.body().deserialize::<OwnedValue>()
+                    && let Some(scheme) = unpack_u32_variant(&Value::from(val))
+                {
+                    let dark = bar_is_dark(scheme);
+                    let icon_changed = if let Ok(mut snap) = shared.lock() {
+                        if snap.dark != dark {
+                            snap.dark = dark;
+                            let next = build_pixmaps_from_parts(
+                                snap.def_image,
+                                snap.app_icon_bytes.as_deref(),
+                                snap.source_bytes.as_deref(),
+                                snap.template,
+                                dark,
+                            );
+                            if snap.pixmaps != next {
+                                snap.pixmaps = next;
+                                snap.icon_rev = snap.icon_rev.wrapping_add(1);
+                                last_icon_rev = snap.icon_rev;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if icon_changed
+                        && let Ok(iface) = conn
+                            .object_server()
+                            .interface::<_, SniService>("/StatusNotifierItem")
+                            .await
+                    {
+                        let _ = SniService::new_icon(iface.signal_emitter()).await;
+                    }
+                }
                 while let Some(keep) = rx.next().await {
                     if !keep {
                         break;
                     }
-                    let (shown, rev) = shared
+                    let (shown, rev, icon_rev) = shared
                         .lock()
-                        .map(|s| (s.shown, s.revision))
-                        .unwrap_or((false, 1));
+                        .map(|s| (s.shown, s.revision, s.icon_rev))
+                        .unwrap_or((false, 1, last_icon_rev));
                     if let Ok(iface) = conn
                         .object_server()
                         .interface::<_, SniService>("/StatusNotifierItem")
@@ -1273,6 +2069,10 @@ mod platform {
                         let emitter = iface.signal_emitter();
                         let _ = SniService::new_title(emitter).await;
                         let _ = SniService::new_tool_tip(emitter).await;
+                        if icon_rev != last_icon_rev {
+                            last_icon_rev = icon_rev;
+                            let _ = SniService::new_icon(emitter).await;
+                        }
                         let _ = SniService::new_status(
                             emitter,
                             if shown { "Active" } else { "Passive" },
@@ -1291,10 +2091,24 @@ mod platform {
                 Some(())
             });
         });
-        Handle { state, notify: tx }
+        Handle {
+            state,
+            notify: tx,
+            last_source: String::new(),
+            last_source_bytes: initial_source_bytes,
+            last_template: initial_template,
+        }
     }
 
-    pub(super) fn sync(def: &'static StatusItemDef, visible: bool, tooltip: &str) {
+    pub(super) fn sync(
+        def: &'static StatusItemDef,
+        visible: bool,
+        label: &str,
+        title: &str,
+        source: &str,
+        template: bool,
+    ) {
+        let tooltip = compose_tooltip(label, title);
         let entries = build_full_menu(def);
         let mut table = Vec::new();
         let dbus_entries = to_dbus_entries(&entries, &mut table);
@@ -1302,28 +2116,89 @@ mod platform {
         HANDLE.with(|slot| {
             let mut slot = slot.borrow_mut();
             if slot.is_none() {
+                let dark = bar_is_dark(1);
+                let app_icon_bytes = crate::host::host().def.app_icon.and_then(|rel| {
+                    let path = std::path::Path::new(&crate::host::resources_dir()).join(rel);
+                    std::fs::read(&path).ok()
+                });
+                let source_bytes = read_source_bytes(source);
+                let pixmaps = build_pixmaps_from_parts(
+                    def.image,
+                    app_icon_bytes.as_deref(),
+                    source_bytes.as_deref(),
+                    template,
+                    dark,
+                );
                 let snap = Snapshot {
                     id: crate::host::host().def.bundle_id.to_string(),
-                    title: tooltip.to_string(),
+                    title: tooltip,
                     shown: visible,
-                    pixmaps: build_pixmaps(def),
+                    pixmaps,
+                    icon_rev: 1,
                     menu: dbus_entries,
                     revision: 1,
+                    dark,
+                    source_bytes,
+                    template,
+                    def_image: def.image,
+                    app_icon_bytes,
                 };
-                *slot = Some(start_dbus(snap));
+                let mut handle = start_dbus(snap, def.panel);
+                handle.last_source = source.to_string();
+                *slot = Some(handle);
                 return;
             }
-            if let Some(handle) = slot.as_ref()
-                && let Ok(mut snap) = handle.state.lock()
-            {
-                snap.title = tooltip.to_string();
-                snap.shown = visible;
-                snap.menu = dbus_entries;
-                snap.revision = snap.revision.wrapping_add(1).max(1);
-                let _ = handle.notify.unbounded_send(true);
+            if let Some(handle) = slot.as_mut() {
+                let is_served = !source.is_empty() && bern_ffi::files::served(source);
+                let served_bytes = if is_served {
+                    read_source_bytes(source)
+                } else {
+                    None
+                };
+                let source_changed = handle.last_source != source
+                    || (is_served && handle.last_source_bytes != served_bytes);
+                let icon_needs_update = source_changed || handle.last_template != template;
+                if icon_needs_update {
+                    let bytes = if source.is_empty() {
+                        None
+                    } else if is_served {
+                        served_bytes
+                    } else if source_changed {
+                        read_source_bytes(source)
+                    } else {
+                        handle.last_source_bytes.clone()
+                    };
+                    handle.last_source = source.to_string();
+                    handle.last_source_bytes = bytes;
+                    handle.last_template = template;
+                }
+                if let Ok(mut snap) = handle.state.lock() {
+                    snap.title = tooltip;
+                    snap.shown = visible;
+                    snap.menu = dbus_entries;
+                    snap.revision = snap.revision.wrapping_add(1).max(1);
+                    if icon_needs_update {
+                        snap.source_bytes = handle.last_source_bytes.clone();
+                        snap.template = template;
+                        let next = build_pixmaps_from_parts(
+                            snap.def_image,
+                            snap.app_icon_bytes.as_deref(),
+                            snap.source_bytes.as_deref(),
+                            snap.template,
+                            snap.dark,
+                        );
+                        if snap.pixmaps != next {
+                            snap.pixmaps = next;
+                            snap.icon_rev = snap.icon_rev.wrapping_add(1);
+                        }
+                    }
+                    let _ = handle.notify.unbounded_send(true);
+                }
             }
         });
     }
+
+    pub(super) fn show_context_menu(_x: i32, _y: i32) {}
 
     pub(super) fn remove() {
         HANDLE.with(|slot| {

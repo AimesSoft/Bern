@@ -325,6 +325,31 @@ pub(crate) fn move_window(window: &mut gpui::Window, x: f64, y: f64) -> Result<(
     }
 }
 
+/// Place a `StatusItem(panel:)` window anchored beside the system status icon.
+///
+/// On Windows this computes and applies physical virtual-screen pixel
+/// coordinates directly via `SetWindowPos` (followed by a post-move
+/// `GetWindowRect` re-clamp in case crossing onto a different-DPI monitor
+/// triggers `WM_DPICHANGED`), avoiding mixed-DPI coordinate mismatch. On macOS
+/// and Linux this delegates to logical-coordinate `StatusAnchor::place` and
+/// `move_window`.
+pub(crate) fn place_status_panel(
+    window: &mut gpui::Window,
+    anchor: crate::status::StatusAnchor,
+    logical_w: f64,
+    logical_h: f64,
+) -> Result<(), crate::Failure> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_os::place_status_panel(window, anchor, logical_w, logical_h)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let (x, y) = anchor.place(logical_w, logical_h);
+        move_window(window, x, y)
+    }
+}
+
 pub(crate) fn resize_window(
     window: &mut gpui::Window,
     width: f64,
@@ -1080,6 +1105,98 @@ mod windows_os {
             )
         }
         .map_err(|error| crate::Failure::new("window_failed", error.to_string()))
+    }
+
+    pub(super) fn place_status_panel(
+        window: &gpui::Window,
+        anchor: crate::status::StatusAnchor,
+        logical_w: f64,
+        logical_h: f64,
+    ) -> Result<(), crate::Failure> {
+        let Some(hwnd) = hwnd(window) else {
+            return Err(crate::Failure::new(
+                "target_unavailable",
+                "window has no HWND",
+            ));
+        };
+        let target_scale = f64::from(anchor.mon_dpi.max(96)) / 96.0;
+        let mut rect = RECT::default();
+        // SAFETY: valid live HWND and RECT pointer.
+        let has_rect = unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok()
+            && rect.right > rect.left
+            && rect.bottom > rect.top;
+        // SAFETY: valid live HWND.
+        let cur_dpi = unsafe { GetDpiForWindow(hwnd) };
+        let (est_w, est_h) = if has_rect && cur_dpi == anchor.mon_dpi {
+            (rect.right - rect.left, rect.bottom - rect.top)
+        } else if logical_w.is_finite()
+            && logical_h.is_finite()
+            && logical_w > 0.0
+            && logical_h > 0.0
+        {
+            (
+                (logical_w * target_scale).round().max(1.0) as i32,
+                (logical_h * target_scale).round().max(1.0) as i32,
+            )
+        } else if has_rect && cur_dpi > 0 {
+            let ratio = f64::from(anchor.mon_dpi.max(96)) / f64::from(cur_dpi);
+            (
+                (f64::from(rect.right - rect.left) * ratio)
+                    .round()
+                    .max(1.0) as i32,
+                (f64::from(rect.bottom - rect.top) * ratio)
+                    .round()
+                    .max(1.0) as i32,
+            )
+        } else {
+            (
+                (300.0 * target_scale).round().max(1.0) as i32,
+                (360.0 * target_scale).round().max(1.0) as i32,
+            )
+        };
+        let (px_x, px_y) = anchor.place_physical(est_w, est_h);
+        // SAFETY: valid live HWND.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                px_x,
+                px_y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .map_err(|error| crate::Failure::new("window_failed", error.to_string()))?;
+
+        // Re-check physical bounds after the move: crossing onto a monitor with
+        // a different DPI can trigger WM_DPICHANGED synchronously and resize or
+        // reposition the window, so clamp again with the real physical size.
+        let mut actual = RECT::default();
+        // SAFETY: valid live HWND and RECT pointer.
+        if unsafe { GetWindowRect(hwnd, &mut actual) }.is_ok() {
+            let actual_w = actual.right - actual.left;
+            let actual_h = actual.bottom - actual.top;
+            if actual_w > 0 && actual_h > 0 {
+                let (final_x, final_y) = anchor.place_physical(actual_w, actual_h);
+                if actual.left != final_x || actual.top != final_y {
+                    // SAFETY: valid live HWND.
+                    unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            None,
+                            final_x,
+                            final_y,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        )
+                    }
+                    .map_err(|error| crate::Failure::new("window_failed", error.to_string()))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn resize_window(window: &gpui::Window, width: f64, height: f64) {

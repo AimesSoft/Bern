@@ -112,6 +112,9 @@ struct PendingOpen {
     waiters: Vec<OpenCallback>,
 }
 
+const PANEL_DEACTIVATE_REOPEN_GUARD: std::time::Duration =
+    std::time::Duration::from_millis(350);
+
 thread_local! {
     /// The root views of the open windows.
     static VIEWS: RefCell<Vec<WeakEntity<WindowView>>> = const { RefCell::new(Vec::new()) };
@@ -119,6 +122,18 @@ thread_local! {
     static OPEN_DIALOGS: RefCell<Vec<Rc<str>>> = const { RefCell::new(Vec::new()) };
     /// Window instances currently being created asynchronously by `App::open_window`.
     static PENDING_OPENS: RefCell<Vec<PendingOpen>> = const { RefCell::new(Vec::new()) };
+    /// Monotonic timestamp when a `StatusItem(panel:)` window was dismissed by
+    /// application deactivation, used to swallow a tray click that caused that
+    /// deactivation instead of immediately reopening the panel.
+    static LAST_PANEL_DEACTIVATE_DISMISS: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn swallow_recent_panel_deactivate_dismiss() -> bool {
+    LAST_PANEL_DEACTIVATE_DISMISS.with(|ts| {
+        ts.take()
+            .is_some_and(|at| at.elapsed() < PANEL_DEACTIVATE_REOPEN_GUARD)
+    })
 }
 
 /// Whether `window_id` is currently blocked by an open modal dialog window
@@ -756,7 +771,11 @@ impl Render for WindowView {
             self.win.hide_on_deactivate.set(on);
             if self.win.applied_hides_on_deactivate.get() != Some(on) {
                 self.win.applied_hides_on_deactivate.set(Some(on));
-                crate::native::set_hides_on_deactivate(window, on);
+                // For `StatusItem(panel:)` windows we actively close on
+                // deactivation instead of letting AppKit's `hidesOnDeactivate`
+                // silently resurrect the panel when the main window activates.
+                let is_status_panel = crate::status::panel_kind() == Some(self.def.id);
+                crate::native::set_hides_on_deactivate(window, on && !is_status_panel);
                 if !on && self.win.hidden_by_deactivate.replace(false) {
                     crate::native::set_window_visible_no_activate(window, true);
                 }
@@ -1094,6 +1113,149 @@ pub(crate) fn force_close_id(window_id: &str, cx: &mut App) {
 pub(crate) fn reopen_primary(cx: &mut App) {
     let primary = host().def.primary;
     let _ = open_kind(primary, cx);
+}
+
+/// Dismiss a `StatusItem(panel:)` window if currently visible (for example
+/// right before presenting the status item's native context menu).
+pub(crate) fn dismiss_status_panel(kind_id: &'static str, cx: &mut App) {
+    let host = host();
+    let Some(kind) = host.def.windows.iter().position(|def| def.id == kind_id) else {
+        return;
+    };
+    let existing = cx.windows().into_iter().find(|handle| {
+        handle
+            .update(cx, |root, _, cx| {
+                root.downcast::<gpui_base::Root>()
+                    .ok()
+                    .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
+                    .is_some_and(|view| {
+                        let win = &view.read(cx).win;
+                        win.kind == kind && win.key.as_ref().is_empty()
+                    })
+            })
+            .unwrap_or(false)
+    });
+    let Some(handle) = existing else {
+        return;
+    };
+    let is_visible = handle
+        .update(cx, |root, window, cx| {
+            let hidden_flag = root
+                .downcast::<gpui_base::Root>()
+                .ok()
+                .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
+                .is_some_and(|view| view.read(cx).win.hidden_by_deactivate.get());
+            let facts = crate::native::window_facts(window, false);
+            !hidden_flag && facts.visibility == 0
+        })
+        .unwrap_or(false);
+    if is_visible && let Some((def, win)) = view_info(handle, cx) {
+        LAST_PANEL_DEACTIVATE_DISMISS.with(|ts| ts.set(None));
+        let _ = request_close_inner(def, &win, Some((handle, cx)));
+    }
+}
+
+/// Handle an application-level deactivation signal (macOS `didResignActive`)
+/// by dismissing any visible `StatusItem(panel:)` with `hide_on_deactivate`.
+pub(crate) fn handle_app_deactivated(cx: &mut App) {
+    hide_if_app_inactive(cx);
+}
+
+/// Toggle a `StatusItem(panel:)` window: close it when currently visible,
+/// or open/show it anchored near the status item.
+pub(crate) fn toggle_status_panel(
+    kind_id: &'static str,
+    anchor: Option<crate::status::StatusAnchor>,
+    cx: &mut App,
+) {
+    let host = host();
+    let Some(kind) = host.def.windows.iter().position(|def| def.id == kind_id) else {
+        return;
+    };
+    let def = &host.def.windows[kind];
+    let existing = cx.windows().into_iter().find(|handle| {
+        handle
+            .update(cx, |root, _, cx| {
+                root.downcast::<gpui_base::Root>()
+                    .ok()
+                    .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
+                    .is_some_and(|view| {
+                        let win = &view.read(cx).win;
+                        win.kind == kind && win.key.as_ref().is_empty()
+                    })
+            })
+            .unwrap_or(false)
+    });
+    if let Some(handle) = existing {
+        let mut is_visible = false;
+        let mut win_size = (0.0f64, 0.0f64);
+        let _ = handle.update(cx, |root, window, cx| {
+            let hidden_flag = root
+                .downcast::<gpui_base::Root>()
+                .ok()
+                .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
+                .is_some_and(|view| view.read(cx).win.hidden_by_deactivate.get());
+            let facts = crate::native::window_facts(window, false);
+            is_visible = !hidden_flag && facts.visibility == 0;
+            win_size = (facts.width, facts.height);
+        });
+        if is_visible {
+            LAST_PANEL_DEACTIVATE_DISMISS.with(|ts| ts.set(None));
+            if let Some((def, win)) = view_info(handle, cx) {
+                let _ = request_close_inner(def, &win, Some((handle, cx)));
+            }
+            return;
+        }
+        if swallow_recent_panel_deactivate_dismiss() {
+            return;
+        }
+        let _ = handle.update(cx, |root, window, cx| {
+            if let Some(anchor) = anchor {
+                let w = if win_size.0 > 0.0 {
+                    win_size.0
+                } else {
+                    def.width.unwrap_or(if def.utility { 300.0 } else { 420.0 })
+                };
+                let h = if win_size.1 > 0.0 {
+                    win_size.1
+                } else {
+                    def.height.unwrap_or(if def.utility { 360.0 } else { 480.0 })
+                };
+                let _ = crate::native::place_status_panel(window, anchor, w, h);
+            }
+            if let Some(win) = root
+                .downcast::<gpui_base::Root>()
+                .ok()
+                .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
+                .map(|view| Rc::clone(&view.read(cx).win))
+            {
+                win.hidden_by_deactivate.set(false);
+                crate::native::set_window_visible_no_activate(window, true);
+            }
+            if !def.no_activate {
+                window.activate_window();
+            }
+        });
+        if !def.no_activate {
+            cx.activate(true);
+        }
+        return;
+    }
+    if swallow_recent_panel_deactivate_dismiss() {
+        return;
+    }
+    if find_pending_open(kind, "").is_some() {
+        return;
+    }
+    if !def.no_activate {
+        cx.activate(true);
+    }
+    if let Err(failure) = open_with_anchor(kind, def, "", cx, None, anchor) {
+        eprintln!(
+            "bern: status panel `{kind_id}` did not open: {}",
+            failure.message
+        );
+    }
 }
 
 /// Open (or bring forward) the application's settings window, if declared.
@@ -1486,9 +1648,8 @@ fn restore_hidden_on_deactivate(cx: &mut App) {
     }
 }
 
-/// Hide windows with `hide_on_deactivate` enabled only once no GPUI window of
-/// this application remains active (Windows GPUI).
-#[cfg(target_os = "windows")]
+/// Hide (or for `StatusItem(panel:)`, dismiss) windows with `hide_on_deactivate`
+/// enabled once no GPUI window of this application remains active.
 fn hide_if_app_inactive(cx: &mut App) {
     let windows = cx.windows();
     let any_active = windows.iter().copied().any(|handle| {
@@ -1499,25 +1660,51 @@ fn hide_if_app_inactive(cx: &mut App) {
     if any_active {
         return;
     }
+    let status_panel = crate::status::panel_kind();
+    let mut panels_to_close: Vec<(AnyWindowHandle, &'static WindowDef, Rc<Win>)> = Vec::new();
     for handle in windows {
+        let mut close_panel = None;
         let _ = handle.update(cx, |root, window, cx| {
-            let Some(win) = root
+            let Some(view) = root
                 .downcast::<gpui_base::Root>()
                 .ok()
                 .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
-                .map(|view| Rc::clone(&view.read(cx).win))
             else {
                 return;
             };
-            if win.hide_on_deactivate.get()
-                && !win.hidden_by_deactivate.get()
-                && win.pending_close.borrow().is_none()
-                && !crate::overlay::any_open()
-                && crate::native::set_window_visible_no_activate(window, false)
+            let (def, win) = {
+                let read = view.read(cx);
+                (read.def, Rc::clone(&read.win))
+            };
+            if !win.hide_on_deactivate.get()
+                || win.hidden_by_deactivate.get()
+                || win.pending_close.borrow().is_some()
+                || crate::overlay::any_open()
             {
-                win.hidden_by_deactivate.set(true);
+                return;
+            }
+            if status_panel == Some(def.id) {
+                let facts = crate::native::window_facts(window, false);
+                if facts.visibility == 0 {
+                    close_panel = Some((def, win));
+                }
+            } else {
+                #[cfg(target_os = "windows")]
+                if crate::native::set_window_visible_no_activate(window, false) {
+                    win.hidden_by_deactivate.set(true);
+                }
             }
         });
+        if let Some((def, win)) = close_panel {
+            panels_to_close.push((handle, def, win));
+        }
+    }
+    for (handle, def, win) in panels_to_close {
+        if let Ok(result) = request_close_inner(def, &win, Some((handle, cx)))
+            && result.outcome == CLOSED
+        {
+            LAST_PANEL_DEACTIVATE_DISMISS.with(|ts| ts.set(Some(std::time::Instant::now())));
+        }
     }
 }
 
@@ -1573,6 +1760,17 @@ fn open(
     cx: &mut App,
     on_done: Option<OpenCallback>,
 ) -> Result<String, Failure> {
+    open_with_anchor(kind, def, key, cx, on_done, None)
+}
+
+fn open_with_anchor(
+    kind: usize,
+    def: &'static WindowDef,
+    key: &str,
+    cx: &mut App,
+    on_done: Option<OpenCallback>,
+    anchor: Option<crate::status::StatusAnchor>,
+) -> Result<String, Failure> {
     let _ = crate::login_item::refresh();
     let host = host();
     let bytes = if key.is_empty() {
@@ -1598,6 +1796,10 @@ fn open(
         600.0
     }) as f32;
     let mut bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    #[cfg(not(target_os = "windows"))]
+    if let Some((ax, ay)) = anchor.map(|a| a.place(f64::from(width), f64::from(height))) {
+        bounds.origin = point(px(ax as f32), px(ay as f32));
+    }
     let offscreen = offscreen();
     // Windows would give a window outside every display a size of its own:
     // it opens on the display and moves out.
@@ -1671,6 +1873,13 @@ fn open(
     let open_task = cx.open_window(options, move |window, cx| {
         if offscreen {
             crate::native::move_offscreen(window);
+        } else if let Some(anchor) = anchor {
+            let _ = crate::native::place_status_panel(
+                window,
+                anchor,
+                f64::from(width),
+                f64::from(height),
+            );
         }
         crate::native::apply_window_icon(window);
         report_facts(&facts_win, def, window, 1, true);
@@ -1725,8 +1934,7 @@ fn open(
                     cx.defer(|cx| restore_hidden_on_deactivate(cx));
                 } else {
                     crate::controls::cancel_hold();
-                    #[cfg(target_os = "windows")]
-                    cx.defer(|cx| hide_if_app_inactive(cx));
+                    cx.defer(hide_if_app_inactive);
                 }
                 let _ = cx;
             })

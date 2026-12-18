@@ -884,7 +884,7 @@ fn window_catalog(
     }
     let status_item = items.first().map(|item| (*item).clone());
     if let Some(item) = &status_item {
-        check_status_item(item, diagnostics);
+        check_status_item(item, &windows, diagnostics);
     }
     Some(ir::WindowCatalog {
         handle,
@@ -903,7 +903,40 @@ fn window_catalog(
 /// The `StatusItem`'s menu runs while no window is open: it reads engine
 /// state and runs commands, and takes nothing that needs a window: drafts,
 /// the window's own fields, files asked for in its open panel, shortcuts.
-fn check_status_item(item: &ir::Element, diagnostics: &mut Vec<Diagnostic>) {
+fn check_status_item(
+    item: &ir::Element,
+    windows: &[ir::WindowDef],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if let Some(panel_id) = item.window_id("panel") {
+        match windows.iter().find(|window| window.id == panel_id) {
+            None => {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "`StatusItem`: `panel:` names `{panel_id}`, which is not declared in the WindowSet"
+                    ))
+                    .at(item.source.clone()),
+                );
+            }
+            Some(window) if window.attach_to.is_some() => {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "`StatusItem`: `panel:` target `{panel_id}` cannot also use `attach_to:`"
+                    ))
+                    .at(item.source.clone()),
+                );
+            }
+            Some(window) if window.multi => {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "`StatusItem`: `panel:` target `{panel_id}` must be a single-instance window (without `multi: true`)"
+                    ))
+                    .at(item.source.clone()),
+                );
+            }
+            Some(_) => {}
+        }
+    }
     let node = ir::Node::Element(item.clone());
     if let Some(session) = read_sessions(&node).first() {
         diagnostics.push(

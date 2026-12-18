@@ -17,7 +17,7 @@ use adw::prelude::*;
 use std::cell::{Cell as StdCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A close confirmation waiting for a decision.
 #[derive(Clone, Debug, PartialEq)]
@@ -1039,9 +1039,22 @@ struct Manager {
     windows: RefCell<Vec<Rc<Win>>>,
 }
 
+const PANEL_DEACTIVATE_REOPEN_GUARD: Duration = Duration::from_millis(350);
+
 thread_local! {
     static MANAGER: Manager = const { Manager { windows: RefCell::new(Vec::new()) } };
     static DEACTIVATE_CHECK_QUEUED: StdCell<bool> = const { StdCell::new(false) };
+    /// Monotonic timestamp when a `StatusItem(panel:)` window was hidden by
+    /// application deactivation, used to swallow a tray click that caused that
+    /// deactivation instead of immediately reopening the panel.
+    static LAST_PANEL_DEACTIVATE_DISMISS: StdCell<Option<Instant>> = const { StdCell::new(None) };
+}
+
+fn swallow_recent_panel_deactivate_dismiss() -> bool {
+    LAST_PANEL_DEACTIVATE_DISMISS.with(|ts| {
+        ts.take()
+            .is_some_and(|at| at.elapsed() < PANEL_DEACTIVATE_REOPEN_GUARD)
+    })
 }
 
 /// Restore any windows hidden when the application deactivated, without
@@ -1070,6 +1083,7 @@ fn schedule_deactivate_check() {
         if any_active {
             return;
         }
+        let status_panel = crate::status::panel_kind();
         for candidate in windows {
             if !candidate.closed.get()
                 && candidate.hide_on_deactivate.get()
@@ -1077,8 +1091,14 @@ fn schedule_deactivate_check() {
                 && !candidate.is_blocked()
                 && candidate.window.is_visible()
             {
-                candidate.hidden_by_deactivate.set(true);
-                candidate.window.set_visible(false);
+                if status_panel == Some(candidate.kind_id()) {
+                    candidate.window.set_visible(false);
+                    candidate.schedule_report();
+                    LAST_PANEL_DEACTIVATE_DISMISS.with(|ts| ts.set(Some(Instant::now())));
+                } else {
+                    candidate.hidden_by_deactivate.set(true);
+                    candidate.window.set_visible(false);
+                }
             }
         }
     });
@@ -3358,6 +3378,67 @@ pub(crate) fn reopen_primary() {
     let primary = host().def.primary;
     if let Err(failure) = open(primary) {
         eprintln!("bern: cannot open `{primary}`: {}", failure.message);
+    }
+}
+
+/// Dismiss the `StatusItem(panel:)` window if currently visible (for example
+/// right before the status area presents its context menu).
+pub(crate) fn dismiss_panel_if_visible() {
+    let Some(kind_id) = crate::status::panel_kind() else {
+        return;
+    };
+    if let Some(win) = find_by_kind_and_key(kind_id, "")
+        && !win.closed.get()
+        && win.window.is_visible()
+        && !win.hidden_by_deactivate.get()
+    {
+        LAST_PANEL_DEACTIVATE_DISMISS.with(|ts| ts.set(None));
+        win.window.set_visible(false);
+        win.schedule_report();
+    }
+}
+
+/// Toggle a `StatusItem(panel:)` window: hide it when currently visible,
+/// otherwise open or present it (applying an optional Wayland activation token).
+pub(crate) fn toggle_panel(kind_id: &str, token: Option<String>) {
+    if let Some(win) = find_by_kind_and_key(kind_id, "") {
+        if win.window.is_visible() && !win.hidden_by_deactivate.get() {
+            LAST_PANEL_DEACTIVATE_DISMISS.with(|ts| ts.set(None));
+            win.window.set_visible(false);
+            win.schedule_report();
+            return;
+        }
+        if swallow_recent_panel_deactivate_dismiss() {
+            return;
+        }
+        if let Some(token) = token {
+            win.window.set_startup_id(&token);
+        }
+        win.hidden_by_deactivate.set(false);
+        win.window.set_visible(true);
+        if !win.def().no_activate {
+            win.window.present();
+        }
+        win.schedule_report();
+        return;
+    }
+    if swallow_recent_panel_deactivate_dismiss() {
+        return;
+    }
+    match open(kind_id) {
+        Ok(_) => {
+            if let Some(token) = token
+                && let Some(win) = find_by_kind_and_key(kind_id, "")
+            {
+                win.window.set_startup_id(&token);
+                if !win.def().no_activate {
+                    win.window.present();
+                }
+            }
+        }
+        Err(failure) => {
+            eprintln!("bern: cannot open panel `{kind_id}`: {}", failure.message);
+        }
     }
 }
 

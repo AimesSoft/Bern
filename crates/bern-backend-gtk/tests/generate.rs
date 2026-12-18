@@ -1560,7 +1560,7 @@ fn a_status_item_builds_its_menu() {
         "let c = &c.with_local(\"entry\", Rc::new(move || row.clone()));",
         "let tag = rt::tag(&value);",
         "status_item: Some(b::StatusItemDef { label: b::str(|c| ",
-        "menu: status_menu, login_item: true, shown: None, image: &[] }),",
+        "menu: status_menu, login_item: true, shown: None, image: &[], source: None, template: None, title: None, panel: None }),",
     ] {
         assert!(ui.contains(expected), "missing `{expected}`:\n{ui}");
     }

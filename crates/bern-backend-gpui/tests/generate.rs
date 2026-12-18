@@ -1853,6 +1853,7 @@ channels = ["ipc"]
             "fn window_palette(c: &b::Ctx) -> String",
             "fn status_menu(c: &b::Ctx, m: &mut b::StatusMenu)",
             "status_item: Some(b::StatusItemDef {",
+            "source: None, template: None, title: None, panel: None",
             "b::login_model()",
             "b::web_page(c,",
             "b::WebPageProps {",

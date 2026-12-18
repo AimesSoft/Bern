@@ -33,6 +33,15 @@ pub struct StatusItemDef {
     /// `StatusItem(image:)`: its shape at each size the build drew, as PNG
     /// in black on clear; empty for the application icon.
     pub image: &'static [(i32, &'static [u8])],
+    /// `StatusItem(source:)`: runtime `MediaSource` URL or declared image
+    /// resource path; empty falls back to `image:` or the application icon.
+    pub source: Option<fn(&Ctx) -> String>,
+    /// `StatusItem(template:)`: when true, tint `source:` in the bar's colour.
+    pub template: Option<fn(&Ctx) -> bool>,
+    /// `StatusItem(title:)`: compact status text appended to the tooltip.
+    pub title: Option<fn(&Ctx) -> String>,
+    /// `StatusItem(panel:)`: window kind id toggled on primary click.
+    pub panel: Option<&'static str>,
 }
 
 /// An item of the menu: a command, a divider or a submenu.
@@ -214,14 +223,32 @@ struct Item {
     owned: bool,
     watcher: Option<String>,
     registered: Option<String>,
-    /// With `StatusItem(image:)`, the subscription to the desktop's colour
-    /// scheme the picture's colour follows.
+    /// With `StatusItem(image:)` or `StatusItem(source:)`, the subscription to
+    /// the desktop's colour scheme the picture's colour follows.
     scheme: Option<gio::SignalSubscription>,
+    /// Whether the status bar is currently dark.
+    dark: bool,
+    /// Latest `StatusItem(source:)` URL / path.
+    source_url: String,
+    /// Latest `StatusItem(template:)` flag.
+    source_template: bool,
+    /// Raw bytes decoded for the current `source_url`, retained so colour
+    /// scheme or `template` changes can re-tint without re-fetching.
+    source_bytes: Option<Vec<u8>>,
+    /// Generation counter to discard stale async image loads.
+    source_generation: u64,
+    /// Active async task loading `StatusItem(source:)`.
+    source_task: Option<glib::JoinHandle<()>>,
 }
 
 /// The item stands in the status area now, keeping the application there.
 pub(crate) fn shown() -> bool {
     SHOWN.get()
+}
+
+/// The window kind id declared as `StatusItem(panel:)`, if any.
+pub(crate) fn panel_kind() -> Option<&'static str> {
+    ITEM.with(|item| item.borrow().as_ref().and_then(|item| item.def.panel))
 }
 
 thread_local! {
@@ -250,17 +277,14 @@ fn context() -> Ctx {
 pub(crate) fn show(def: &'static StatusItemDef) {
     let host = host();
     let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+    let initial_dark = bar_is_dark(0);
     ITEM.with(|item| {
         *item.borrow_mut() = Some(Item {
             def,
             connection: None,
             name: name.clone(),
             title: String::new(),
-            pixmaps: if def.image.is_empty() {
-                app_pixmaps(host.def.bundle_id, bar_is_dark(0))
-            } else {
-                picture(def.image, bar_is_dark(0))
-            },
+            pixmaps: fallback_pixmaps(def, host.def.bundle_id, initial_dark),
             menu: Vec::new(),
             revision: 0,
             activation: None,
@@ -268,14 +292,23 @@ pub(crate) fn show(def: &'static StatusItemDef) {
             watcher: None,
             registered: None,
             scheme: None,
+            dark: initial_dark,
+            source_url: String::new(),
+            source_template: false,
+            source_bytes: None,
+            source_generation: 0,
+            source_task: None,
         })
     });
     let scope = Scope::detached();
     scope.run(|| {
-        // The title and tooltip follow the label: the state it reads, the
-        // language.
+        // The title and tooltip follow the label and optional status title:
+        // the state they read, the language.
         effect(move || {
-            let title = (def.label)(&context());
+            let ctx = context();
+            let label = (def.label)(&ctx);
+            let extra = def.title.map(|f| f(&ctx)).unwrap_or_default();
+            let title = compose_tooltip(&label, &extra);
             let changed = with_item(|item| {
                 let changed = item.title != title;
                 item.title = title;
@@ -294,6 +327,15 @@ pub(crate) fn show(def: &'static StatusItemDef) {
                 }
             }
         });
+        // Dynamic icon from `source:` and `template:`.
+        if def.source.is_some() {
+            effect(move || {
+                let ctx = context();
+                let raw = def.source.map(|f| f(&ctx)).unwrap_or_default();
+                let template = def.template.is_some_and(|f| f(&ctx));
+                update_source(def, raw, template);
+            });
+        }
         // The menu follows the state its items read.
         effect(|| {
             rebuild();
@@ -427,9 +469,23 @@ fn emit(
 
 fn item_call(method: &str, params: &Variant) -> Option<Variant> {
     match method {
-        "Activate" | "SecondaryActivate" => {
+        "Activate" => {
+            let (token, panel) = with_item(|item| (item.activation.take(), item.def.panel))
+                .unwrap_or((None, None));
+            if let Some(panel_id) = panel {
+                windows::toggle_panel(panel_id, token);
+            } else {
+                open_primary(token);
+            }
+        }
+        "SecondaryActivate" => {
             let token = with_item(|item| item.activation.take()).flatten();
             open_primary(token);
+        }
+        "ContextMenu" => {
+            if panel_kind().is_some() {
+                windows::dismiss_panel_if_visible();
+            }
         }
         "ProvideXdgActivationToken" => {
             if let Some((token,)) = params.get::<(String,)>() {
@@ -870,8 +926,16 @@ fn menu_call(method: &str, params: &Variant) -> Option<Variant> {
             }
             Some((Vec::<i32>::new(),).to_variant())
         }
-        "AboutToShow" => Some((untrack(rebuild),).to_variant()),
+        "AboutToShow" => {
+            if panel_kind().is_some() {
+                windows::dismiss_panel_if_visible();
+            }
+            Some((untrack(rebuild),).to_variant())
+        }
         "AboutToShowGroup" => {
+            if panel_kind().is_some() {
+                windows::dismiss_panel_if_visible();
+            }
             let updated = if untrack(rebuild) {
                 vec![0]
             } else {
@@ -915,28 +979,28 @@ fn bar_is_dark(scheme: u32) -> bool {
     gnome || scheme == 1
 }
 
-/// Draw `StatusItem(image:)` or a dark-aware application icon in the colour
-/// of the bar now and whenever the desktop's colour scheme changes.
+/// Draw `StatusItem(image:)`, `StatusItem(source:)` or a dark-aware
+/// application icon in the colour of the bar now and whenever the desktop's
+/// colour scheme changes.
 fn follow_color_scheme(connection: &gio::DBusConnection) {
     let def = with_item(|item| item.def);
     let bundle_id = host().def.bundle_id;
-    let Some(def) = def.filter(|def| !def.image.is_empty() || has_dark_app_icon(bundle_id)) else {
+    let Some(def) = def.filter(|def| {
+        !def.image.is_empty() || def.source.is_some() || has_dark_app_icon(bundle_id)
+    }) else {
         return;
     };
     let apply = move |scheme: u32| {
         let dark = bar_is_dark(scheme);
-        let pixmaps = if def.image.is_empty() {
-            app_pixmaps(bundle_id, dark)
-        } else {
-            picture(def.image, dark)
-        };
-        let changed = with_item(|item| {
+        let connection = with_item(|item| {
+            item.dark = dark;
+            let pixmaps = current_pixmaps(item, def, bundle_id);
             let changed = item.pixmaps != pixmaps;
             item.pixmaps = pixmaps;
             changed.then(|| item.connection.clone()).flatten()
         })
         .flatten();
-        if let Some(connection) = changed {
+        if let Some(connection) = connection {
             emit(
                 &connection,
                 ITEM_PATH,
@@ -995,6 +1059,185 @@ fn follow_color_scheme(connection: &gio::DBusConnection) {
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+
+fn compose_tooltip(label: &str, title: &str) -> String {
+    if title.is_empty() {
+        label.to_string()
+    } else if label.is_empty() {
+        title.to_string()
+    } else {
+        format!("{label} · {title}")
+    }
+}
+
+fn fallback_pixmaps(
+    def: &'static StatusItemDef,
+    bundle_id: &str,
+    dark: bool,
+) -> Vec<(i32, i32, Vec<u8>)> {
+    if def.image.is_empty() {
+        app_pixmaps(bundle_id, dark)
+    } else {
+        picture(def.image, dark)
+    }
+}
+
+fn current_pixmaps(
+    item: &Item,
+    def: &'static StatusItemDef,
+    bundle_id: &str,
+) -> Vec<(i32, i32, Vec<u8>)> {
+    if let Some(bytes) = &item.source_bytes {
+        let decoded = decode_source_pixmaps(bytes, item.source_template, item.dark);
+        if !decoded.is_empty() {
+            return decoded;
+        }
+    }
+    fallback_pixmaps(def, bundle_id, item.dark)
+}
+
+fn resolve_source_url(raw: &str) -> String {
+    if raw.is_empty()
+        || bern_ffi::files::served(raw)
+        || raw.contains("://")
+        || std::path::Path::new(raw).is_absolute()
+    {
+        return raw.to_string();
+    }
+    let dir = crate::host::resources_dir();
+    if !dir.is_empty() {
+        let candidate = std::path::Path::new(&dir).join(raw);
+        if candidate.is_file() {
+            return candidate.display().to_string();
+        }
+    }
+    raw.to_string()
+}
+
+fn apply_pixmaps_and_notify(def: &'static StatusItemDef) {
+    let bundle_id = host().def.bundle_id;
+    let connection = with_item(|item| {
+        let pixmaps = current_pixmaps(item, def, bundle_id);
+        let changed = item.pixmaps != pixmaps;
+        item.pixmaps = pixmaps;
+        changed.then(|| item.connection.clone()).flatten()
+    })
+    .flatten();
+    if let Some(connection) = connection {
+        emit(
+            &connection,
+            ITEM_PATH,
+            "org.kde.StatusNotifierItem",
+            "NewIcon",
+            None,
+        );
+    }
+}
+
+fn update_source(def: &'static StatusItemDef, raw: String, template: bool) {
+    let resolved = resolve_source_url(&raw);
+    let is_served = !resolved.is_empty() && bern_ffi::files::served(&resolved);
+    let action = with_item(|item| {
+        let url_changed = item.source_url != resolved;
+        let template_changed = item.source_template != template;
+        item.source_template = template;
+        if resolved.is_empty() {
+            if let Some(task) = item.source_task.take() {
+                task.abort();
+            }
+            item.source_generation = item.source_generation.wrapping_add(1);
+            item.source_url.clear();
+            item.source_bytes = None;
+            return Some((0u64, String::new()));
+        }
+        if !url_changed && !is_served {
+            if template_changed {
+                return Some((0u64, String::new()));
+            }
+            return None;
+        }
+        if let Some(task) = item.source_task.take() {
+            task.abort();
+        }
+        item.source_url = resolved.clone();
+        item.source_generation = item.source_generation.wrapping_add(1);
+        Some((item.source_generation, resolved))
+    })
+    .flatten();
+
+    let Some((generation, url)) = action else {
+        return;
+    };
+    if generation == 0 {
+        apply_pixmaps_and_notify(def);
+        return;
+    }
+
+    let handle = glib::MainContext::default().spawn_local(async move {
+        let loaded = crate::pictures::picture(&url, async |bytes| Some(bytes.to_vec())).await;
+        let still_current = with_item(|item| {
+            if item.source_generation != generation {
+                return false;
+            }
+            item.source_task = None;
+            item.source_bytes = loaded;
+            true
+        })
+        .unwrap_or(false);
+        if still_current {
+            apply_pixmaps_and_notify(def);
+        }
+    });
+    with_item(|item| {
+        if item.source_generation == generation {
+            item.source_task = Some(handle);
+        }
+    });
+}
+
+/// Decode `StatusItem(source:)` bytes and scale to 22/32/48px ARGB32 pixmaps,
+/// optionally tinting to the bar's monochrome colour when `template` holds.
+fn decode_source_pixmaps(bytes: &[u8], template: bool, dark: bool) -> Vec<(i32, i32, Vec<u8>)> {
+    let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from(bytes));
+    let Ok(base) = Pixbuf::from_stream(&stream, None::<&gio::Cancellable>) else {
+        return Vec::new();
+    };
+    let bw = base.width().max(1);
+    let bh = base.height().max(1);
+    let shade = if dark { 255 } else { 0 };
+    [22i32, 32, 48]
+        .into_iter()
+        .filter_map(|side| {
+            let (tw, th) = if bw >= bh {
+                (
+                    side,
+                    ((f64::from(bh) * f64::from(side)) / f64::from(bw))
+                        .round()
+                        .max(1.0) as i32,
+                )
+            } else {
+                (
+                    ((f64::from(bw) * f64::from(side)) / f64::from(bh))
+                        .round()
+                        .max(1.0) as i32,
+                    side,
+                )
+            };
+            let scaled = if bw == tw && bh == th {
+                base.clone()
+            } else {
+                base.scale_simple(tw, th, gtk::gdk_pixbuf::InterpType::Bilinear)?
+            };
+            let mut pixels = argb(&scaled);
+            if template {
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    pixel[1..].fill(shade);
+                }
+            }
+            Some((scaled.width(), scaled.height(), pixels))
+        })
+        .collect()
+}
 
 /// `StatusItem(image:)`'s shape at each size the build drew it, white on a
 /// dark bar and black on a light one.

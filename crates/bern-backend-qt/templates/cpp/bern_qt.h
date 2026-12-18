@@ -322,6 +322,10 @@ struct StatusItemDef {
     bool loginItem = false;
     bool image = false;
     bool (*shown)(Ctx const&) = nullptr;
+    std::function<std::string(Ctx const&)> source;
+    bool (*isTemplate)(Ctx const&) = nullptr;
+    Str title;
+    char const* panel = nullptr;
 };
 
 struct MenuBarDef {

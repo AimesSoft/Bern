@@ -651,8 +651,30 @@ impl<'a> Generator<'a> {
                 || "None".to_string(),
                 |shown| format!("Some(|c: &b::Ctx| {})", self.condition(shown)),
             );
+            let source = if let Some(expr) = item.expr("source") {
+                format!(
+                    "Some(|c: &b::Ctx| b::url(&{}).unwrap_or_default())",
+                    self.expr(expr)
+                )
+            } else if let Some(resource) = item.resource("source") {
+                format!("Some(|_: &b::Ctx| {}.to_string())", string(resource))
+            } else {
+                "None".to_string()
+            };
+            let template = item.expr("template").map_or_else(
+                || "None".to_string(),
+                |expr| format!("Some(|c: &b::Ctx| {})", self.condition(expr)),
+            );
+            let title = item.text("title").map_or_else(
+                || "None".to_string(),
+                |text| format!("Some(|c: &b::Ctx| {})", self.text(text)),
+            );
+            let panel = match item.prop("panel") {
+                Some(bern_ir::Prop::Window { id }) => format!("Some({})", string(id)),
+                _ => "None".to_string(),
+            };
             format!(
-                "b::StatusItemDef {{ label: {}, menu: status_menu, login_item: {}, shown: {shown}, image: &[{}] }}",
+                "b::StatusItemDef {{ label: {}, menu: status_menu, login_item: {}, shown: {shown}, image: &[{}], source: {source}, template: {template}, title: {title}, panel: {panel} }}",
                 self.text_prop(item, "label")
                     .unwrap_or_else(|| "b::str(|_| String::new())".into()),
                 item.keyword("login_item") == Some("true"),
