@@ -80,3 +80,23 @@ ssh HOST /path/to/my_app state
 ## 6. 进程内脚本（`bern.cli`）
 
 如果需要让应用内的用户脚本或插件在 Rust 侧黑白名单控权下调用同一套命令目录，请参阅[JavaScript 与 `bern.cli`](../Topics/JavaScript.md)。
+
+## 7. 交给外部 AI（`bern::external_ai`）
+
+当桌面端或本地 `web_ui` 构建开启了 `channels = ["ipc"]` 时，应用可以在关于页或设置页提供一个一键复制入口，让用户把当前运行中软件的控制方法直接交给任意外部 AI 助手：
+
+```rust
+if bern::external_ai::available() {
+    // 返回多语言提示词，告知外部 AI 本次构建生成的 SKILL.md 绝对路径。
+    if let Some(prompt) = bern::external_ai::prompt() {
+        bern::platform::copy_text(&prompt)?;
+    }
+    // 或一步直接复制到剪贴板：
+    bern::external_ai::copy_prompt()?;
+}
+```
+
+- `bern::external_ai::available()` 仅在当前构建开启了 `channels = ["ipc"]` 且运行实例旁存在生成的 `SKILL.md` 时返回 `true`（移动端沙盒、纯静态 Web 包以及未开启 IPC 的构建均返回 `false`）。
+- `bern::external_ai::skill_path()` 返回当前运行构建的 `SKILL.md` 在本地磁盘上的绝对路径。
+- `bern::external_ai::prompt()` 与 `bern::external_ai::prompt_for(language)` 会按 `bern::platform::ui_language()`（回退到应用默认语言及英语）生成包含本地化软件名与 `SKILL.md` 绝对路径的多语言提示词。在引擎运行于独立宿主进程的 `web_ui` 模式下，`prompt()` 默认按应用默认语言生成，需要特定语种时可显式调用 `prompt_for(language)`。
+- `bern::external_ai::copy_prompt()` 与 `bern::external_ai::copy_prompt_for(language)` 直接将提示词写入系统剪贴板；若当前构建无本地 `SKILL.md`，返回 `skill_unavailable` 错误。

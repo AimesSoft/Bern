@@ -44,7 +44,7 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-pub use bern_command::{files, overlay, platform};
+pub use bern_command::{external_ai, files, overlay, platform};
 pub use bern_media as media_contract;
 pub use bern_protocol as protocol;
 pub use bern_runtime as runtime;

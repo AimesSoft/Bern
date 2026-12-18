@@ -397,6 +397,7 @@ function setLanguage(tag) {
       } catch {}
       stringsCell.set(allStrings[resolved] ?? allStrings[defaultLanguage] ?? {});
     });
+    host.setLanguage(resolved);
     return;
   }
   if (!supportedLanguages.includes(tag)) {
@@ -410,6 +411,7 @@ function setLanguage(tag) {
     } catch {}
     stringsCell.set(allStrings[tag] ?? {});
   });
+  host.setLanguage(tag);
 }
 
 /// A language's own name for itself, such as “简体中文” or “English”.
@@ -959,6 +961,12 @@ class Host {
   remote(name, text) {
     const bytes = new TextEncoder().encode(text ?? "");
     this.withBytes(bytes, (ptr, len) => this.exports[name](this.app, ptr, len));
+  }
+
+  setLanguage(tag) {
+    if (!this.exports?.bern_platform_language) return;
+    const bytes = new TextEncoder().encode(tag ?? "");
+    this.withBytes(bytes, (ptr, len) => this.exports.bern_platform_language(ptr, len));
   }
 
   start(fingerprint, resources) {
@@ -7805,6 +7813,7 @@ export async function start(app) {
       await connected;
     } else {
       host.start(app.fingerprint, app.resources);
+      host.setLanguage(languageCell.get());
     }
     media.attach();
     await webExtension?.start?.();

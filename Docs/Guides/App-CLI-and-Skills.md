@@ -80,3 +80,23 @@ ssh HOST /path/to/my_app state
 ## 6. In-process scripting (`bern.cli`)
 
 If you want user scripts or plugins inside the application process to call the same command catalog with host-enforced allowlists and denylists, see [JavaScript & `bern.cli`](../Topics/JavaScript.md).
+
+## 7. Handing off to an external AI (`bern::external_ai`)
+
+When a desktop or local `web_ui` build enables `channels = ["ipc"]`, application code can expose a one-click copy action (for example in an About dialog or settings page) so users can hand control of the running app to any external AI assistant:
+
+```rust
+if bern::external_ai::available() {
+    // Returns a localized prompt pointing the assistant to this build's absolute SKILL.md path.
+    if let Some(prompt) = bern::external_ai::prompt() {
+        bern::platform::copy_text(&prompt)?;
+    }
+    // Or copy directly in one call:
+    bern::external_ai::copy_prompt()?;
+}
+```
+
+- `bern::external_ai::available()` returns `true` only when this build enabled `channels = ["ipc"]` and the generated `SKILL.md` exists beside the running application (returns `false` on mobile sandboxes, static web bundles, and builds without IPC).
+- `bern::external_ai::skill_path()` resolves the absolute on-disk path of the running build's `SKILL.md`.
+- `bern::external_ai::prompt()` and `bern::external_ai::prompt_for(language)` generate a localized prompt following `bern::platform::ui_language()` (falling back to the app's default language and then English) with the localized application name and absolute `SKILL.md` path. In `web_ui` mode where the engine runs in a separate host process, `prompt()` uses the app's default language unless you call `prompt_for(language)`.
+- `bern::external_ai::copy_prompt()` and `bern::external_ai::copy_prompt_for(language)` copy the prompt to the system clipboard and return `skill_unavailable` when no local `SKILL.md` is present.
