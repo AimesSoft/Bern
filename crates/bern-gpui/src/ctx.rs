@@ -214,6 +214,19 @@ impl Win {
             .unwrap_or(Value::Unit)
     }
 
+    pub(crate) fn read_at(&self, field: Field, path: &[usize]) -> Value {
+        if path.is_empty() {
+            return self.read(field);
+        }
+        self.drafts
+            .borrow()
+            .get(field.session)
+            .and_then(|fields| fields.as_ref())
+            .and_then(|fields| fields.get(field.field))
+            .map(|value| crate::value::at_ref(value, path))
+            .unwrap_or(Value::Unit)
+    }
+
     /// Write a draft: the session runtime first, then the window's copy,
     /// which every window then shows. False when the runtime refused it.
     pub(crate) fn write(&self, field: Field, value: Value) -> bool {
@@ -480,9 +493,20 @@ impl Ctx {
         crate::host::state(field)
     }
 
+    /// The value at `path` inside engine state field `field`, without cloning
+    /// the whole record along the way.
+    pub fn engine_at(&self, field: usize, path: &[usize]) -> Value {
+        crate::host::state_at(field, path)
+    }
+
     /// A field of the window's drafts.
     pub fn session(&self, session: usize, field: usize) -> Value {
         self.read(Field { session, field })
+    }
+
+    /// The value at `path` inside one of the window's draft fields.
+    pub fn session_at(&self, session: usize, field: usize, path: &[usize]) -> Value {
+        self.0.win.read_at(Field { session, field }, path)
     }
 
     /// A local variable: a component parameter, row variable or pattern
@@ -492,6 +516,23 @@ impl Ctx {
         while let Some(current) = local {
             if current.name == name {
                 return current.value.clone();
+            }
+            local = current.next.as_deref();
+        }
+        Value::Unit
+    }
+
+    /// The value at `path` inside a local variable, without cloning the whole
+    /// record along the way.
+    pub fn local_at(&self, name: &str, path: &[usize]) -> Value {
+        let mut local = self.0.locals.as_deref();
+        while let Some(current) = local {
+            if current.name == name {
+                return if path.is_empty() {
+                    current.value.clone()
+                } else {
+                    crate::value::at_ref(&current.value, path)
+                };
             }
             local = current.next.as_deref();
         }

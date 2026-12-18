@@ -212,6 +212,24 @@ pub fn state(field: usize) -> Value {
     })
 }
 
+/// The value at `path` inside engine state field `field`, cloning only that
+/// value instead of the whole field.
+pub fn state_at(field: usize, path: &[usize]) -> Value {
+    if path.is_empty() {
+        return state(field);
+    }
+    HOST.with(|host| {
+        host.get()
+            .and_then(|host| {
+                host.engine
+                    .borrow()
+                    .get(field)
+                    .map(|value| crate::value::at_ref(value, path))
+            })
+            .unwrap_or(Value::Unit)
+    })
+}
+
 /// Copy and release a buffer returned by the runtime.
 pub(crate) fn take(buffer: BernBuffer) -> Vec<u8> {
     let bytes = if buffer.ptr.is_null() || buffer.len == 0 {

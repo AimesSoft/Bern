@@ -19,6 +19,20 @@ pub fn at(value: Value, path: &[usize]) -> Value {
     value
 }
 
+/// Clone only the value at a record path, leaving the rest of the record
+/// borrowed. Generated state reads use this so a single scalar or text field
+/// does not copy an entire engine record.
+pub fn at_ref(value: &Value, path: &[usize]) -> Value {
+    let mut value = value;
+    for index in path {
+        value = match value {
+            Value::Record(fields) if *index < fields.len() => &fields[*index],
+            _ => return Value::Unit,
+        };
+    }
+    value.clone()
+}
+
 pub fn truthy(value: &Value) -> bool {
     matches!(value, Value::Bool(true))
 }
