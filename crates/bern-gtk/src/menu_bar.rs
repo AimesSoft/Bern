@@ -409,8 +409,13 @@ fn build_menu_update(menus: Vec<TopMenu>) -> MenuUpdate {
     let mut shortcuts = Vec::new();
     let mut key = Vec::with_capacity(menus.len());
     for top in menus {
-        let (sub, sections) =
-            populate_menu(top.entries, &group, &mut next_id, &mut accels, &mut shortcuts);
+        let (sub, sections) = populate_menu(
+            top.entries,
+            &group,
+            &mut next_id,
+            &mut accels,
+            &mut shortcuts,
+        );
         root.append_submenu(Some(&top.title), &sub);
         key.push(TopMenuKey {
             title: top.title,
@@ -592,7 +597,11 @@ fn apply_menu_update(
                             bar.set_menu_model(Some(&next.model));
                             let app = app_weak.as_ref().and_then(glib::WeakRef::upgrade);
                             commit_accels(&state_poll, app.as_ref(), next.accels);
-                            let win = state_poll.borrow().win.as_ref().and_then(std::rc::Weak::upgrade);
+                            let win = state_poll
+                                .borrow()
+                                .win
+                                .as_ref()
+                                .and_then(std::rc::Weak::upgrade);
                             if let Some(win) = win {
                                 win.set_menu_bar_shortcuts(next.shortcuts);
                             }
