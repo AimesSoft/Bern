@@ -51,12 +51,29 @@ struct BernBuffer { var ptr: UnsafeMutablePointer<UInt8>! = nil; var len = 0 }
 final class MockServedStore: @unchecked Sendable {
     static let shared = MockServedStore()
     let lock = NSLock()
-    var entries: [String: (data: Data, delayMs: UInt32)] = [:]
+    final class Gate: @unchecked Sendable {
+        var started = false
+        let release = DispatchSemaphore(value: 0)
+    }
+    var entries: [String: (data: Data, gate: Gate?)] = [:]
 
-    func set(_ url: String, data: Data, delayMs: UInt32 = 0) {
+    func set(_ url: String, data: Data, gated: Bool = false) {
         lock.lock()
-        entries[url] = (data, delayMs)
+        entries[url] = (data, gated ? Gate() : nil)
         lock.unlock()
+    }
+
+    func hasReadStarted(_ url: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[url]?.gate?.started == true
+    }
+
+    func release(_ url: String) {
+        lock.lock()
+        let gate = entries[url]?.gate
+        lock.unlock()
+        gate?.release.signal()
     }
 
     func contains(_ url: String) -> Bool {
@@ -68,10 +85,11 @@ final class MockServedStore: @unchecked Sendable {
     func read(_ url: String) -> Data? {
         lock.lock()
         let entry = entries[url]
+        entry?.gate?.started = true
         lock.unlock()
         guard let entry else { return nil }
-        if entry.delayMs > 0 {
-            usleep(entry.delayMs * 1000)
+        if let gate = entry.gate {
+            _ = gate.release.wait(timeout: .now() + 10)
         }
         return entry.data
     }
@@ -149,9 +167,9 @@ struct HostView: View {
         let redPNG = makePNG(r: 255, g: 0, b: 0)
         let bluePNG = makePNG(r: 0, g: 0, b: 255)
         let greenPNG = makePNG(r: 0, g: 255, b: 0)
-        MockServedStore.shared.set("bern-test://v1.png", data: redPNG, delayMs: 0)
-        MockServedStore.shared.set("bern-test://v2.png", data: bluePNG, delayMs: 180)
-        MockServedStore.shared.set("bern-test://v3.png", data: greenPNG, delayMs: 0)
+        MockServedStore.shared.set("bern-test://v1.png", data: redPNG)
+        MockServedStore.shared.set("bern-test://v2.png", data: bluePNG, gated: true)
+        MockServedStore.shared.set("bern-test://v3.png", data: greenPNG)
 
         let model = Model()
         let window = NSWindow(
@@ -174,14 +192,19 @@ struct HostView: View {
         let afterV1 = captureCenter(host)
         precondition(afterV1.r > 0.85 && afterV1.g < 0.2 && afterV1.b < 0.2, "v1 should render red, got \(afterV1)")
 
-        // Switch to delayed v2 (blue): during the 180ms decode window, screen MUST stay red (zero flash to yellow placeholder or black).
+        // Switch to gated v2 (blue): while v2 is blocked mid-read off-thread, screen MUST stay red (zero flash to yellow placeholder or black).
         model.url = "bern-test://v2.png"
-        await pump(0.02)
+        for _ in 0..<200 {
+            if MockServedStore.shared.hasReadStarted("bern-test://v2.png") { break }
+            await pump(0.01)
+        }
+        precondition(MockServedStore.shared.hasReadStarted("bern-test://v2.png"), "v2 read should start off-thread")
         let midSwap1 = captureCenter(host)
         precondition(midSwap1.r > 0.85 && midSwap1.g < 0.2 && midSwap1.b < 0.2, "mid-swap must retain red frame without placeholder/blank flash, got \(midSwap1)")
         await pump(0.04)
         let midSwap2 = captureCenter(host)
         precondition(midSwap2.r > 0.85 && midSwap2.g < 0.2 && midSwap2.b < 0.2, "mid-swap must still retain red frame, got \(midSwap2)")
+        MockServedStore.shared.release("bern-test://v2.png")
 
         // Wait for v2 (blue) to complete and swap atomically.
         for _ in 0..<40 {
@@ -222,7 +245,7 @@ struct HostView: View {
         // Verify averages cache stays bounded across > 512 unique versioned URLs.
         for i in 0..<560 {
             let url = "bern-test://version-\(i).png"
-            MockServedStore.shared.set(url, data: redPNG, delayMs: 0)
+            MockServedStore.shared.set(url, data: redPNG)
             _ = await BernPictures.shared.load(BernPictures.Request(url: url))
         }
         precondition(BernPictures.shared.averages.count <= 512, "averages cache must stay bounded <= 512, got \(BernPictures.shared.averages.count)")

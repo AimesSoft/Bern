@@ -61,7 +61,7 @@ fn focus_region_consumes_dismissal_but_keeps_inside_actions() {
     fs::write(
         &source,
         format!(
-            "import AppKit\nimport SwiftUI\n{}\n{tests}",
+            "import AppKit\nimport SwiftUI\nenum BernWindowPlatform {{\n    @MainActor static func performTitlebarDoubleClick(on window: NSWindow) {{}}\n}}\n{}\n{tests}",
             &runtime[start..end]
         ),
     )

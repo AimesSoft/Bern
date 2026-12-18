@@ -52,7 +52,7 @@ fn composer_outside_press_preserves_draft_and_other_fields() {
     fs::write(
         &source,
         format!(
-            "import AppKit\nimport SwiftUI\n{}\n{tests}",
+            "import AppKit\nimport SwiftUI\nenum BernWindowPlatform {{\n    @MainActor static func performTitlebarDoubleClick(on window: NSWindow) {{}}\n}}\n{}\n{tests}",
             &runtime[start..end]
         ),
     )
