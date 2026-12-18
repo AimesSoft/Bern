@@ -183,6 +183,7 @@ final class BernNativeStatusItemController: NSObject, NSMenuDelegate {
             lastState = state
             if BernStatusArea.hasDockWindow, NSApplication.shared.activationPolicy() != .regular {
                 NSApplication.shared.setActivationPolicy(.regular)
+                NSApplication.shared.dockTile.display()
             }
             return
         }
@@ -726,13 +727,38 @@ enum BernStatusArea {
     /// Opened at login: the windows the launch opens close as they appear,
     /// until the user opens one.
     static var hidingAtLaunch = false
+    /// Whether at least one regular Dock-visible window has attached during
+    /// this launch. Prevents demoting a normal launch to `.accessory` before
+    /// the initial primary window finishes mounting.
+    private static var hasObservedDockWindow = false
+
+    private static var expectsInitialDockWindow: Bool {
+        let primaryID = BernHost.shared.primary
+        guard !primaryID.isEmpty else { return false }
+        if let panelID = panelWindowID, primaryID == panelID { return false }
+        guard let kind = BernHost.shared.kinds.first(where: { $0.id == primaryID }) else { return true }
+        return !kind.skipTaskbar && !kind.isAttached
+    }
 
     /// The Dock icon follows whether any regular window is open.
     static func windowsChanged(anyOpen: Bool) {
+        if anyOpen {
+            hasObservedDockWindow = true
+        }
         guard shown else { return }
+        // On a normal launch whose primary window is Dock-visible, keep the
+        // initial `.regular` policy until that window has mounted and later
+        // closed. Rapid `.regular -> .accessory -> .regular` transitions during
+        // startup leave macOS Dock with a blank tile and only its running dot.
+        if !anyOpen && !hidingAtLaunch && !hasObservedDockWindow && expectsInitialDockWindow {
+            return
+        }
         let policy: NSApplication.ActivationPolicy = anyOpen && !hidingAtLaunch ? .regular : .accessory
         if NSApplication.shared.activationPolicy() != policy {
             NSApplication.shared.setActivationPolicy(policy)
+            if policy == .regular {
+                NSApplication.shared.dockTile.display()
+            }
         }
     }
 
