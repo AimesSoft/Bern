@@ -883,6 +883,8 @@ impl Target for SwiftUiMacos {
                     vec![
                         "--output-partial-info-plist".into(),
                         output.join("AssetCatalog.plist").display().to_string(),
+                        "--optimization".into(),
+                        "space".into(),
                         "--output-format".into(),
                         "human-readable-text".into(),
                         "--errors".into(),

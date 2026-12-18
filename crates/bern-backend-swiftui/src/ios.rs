@@ -1332,6 +1332,8 @@ fn actool(
             "iphone".into(),
             "--target-device".into(),
             "ipad".into(),
+            "--optimization".into(),
+            "space".into(),
             "--output-format".into(),
             "human-readable-text".into(),
             "--errors".into(),

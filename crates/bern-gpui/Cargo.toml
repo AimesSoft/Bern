@@ -24,7 +24,9 @@ gpui-base = { version = "=0.13.0", default-features = false, features = ["gpui-p
 # change of its own and reruns this target's checks.
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 # Pictures from http(s) addresses in state, fetched by GPUI's image loader.
-reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.16" }
+# Uses `ureq` + system TLS instead of `reqwest`/`tokio`/`rustls`/`ring` to keep
+# packaged desktop binaries lean.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip", "win-system-proxy"] }
 http_client = { package = "gpui-pre-http-client", version = "=0.3.16" }
 # When to try a failed picture again: the waits, and the network changing.
 futures-timer = "3"

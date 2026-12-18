@@ -272,7 +272,7 @@ call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" {arch} >nul || goto failed
 /// The compiler options of every source, the precompiled header's included.
 pub fn compile_options(release: bool, frontends: Frontends) -> String {
     let opt = if release {
-        "/O2 /Z7 /GR- /D_HAS_STATIC_RTTI=0 /DNDEBUG"
+        "/O1 /GF /Z7 /GR- /D_HAS_STATIC_RTTI=0 /DNDEBUG"
     } else {
         "/Od /Z7"
     };

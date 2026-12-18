@@ -84,18 +84,11 @@ package = "gpui-pre-util"
 version = "0.25.1"
 features = [
     "bmp",
-    "dds",
-    "exr",
-    "ff",
     "gif",
-    "hdr",
     "ico",
     "jpeg",
     "png",
     "pnm",
-    "qoi",
-    "rayon",
-    "tga",
     "tiff",
     "webp",
 ]
@@ -144,16 +137,26 @@ version = "1.10"
 version = "30.0.1"
 features = [
     "std",
-    "metal",
     "gles",
     "vulkan",
     "wgsl",
-    "webgpu",
 ]
 default-features = false
 package = "wgpu"
 
-[target.'cfg(not(any(target_os = "linux", target_os = "freebsd")))'.dependencies.wgpu]
+[target.'cfg(target_os = "windows")'.dependencies.wgpu]
+version = "30.0.1"
+features = [
+    "std",
+    "dx12",
+    "gles",
+    "vulkan",
+    "wgsl",
+]
+default-features = false
+package = "wgpu"
+
+[target.'cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "windows")))'.dependencies.wgpu]
 version = "30.0.1"
 default-features = true
 package = "wgpu"

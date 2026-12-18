@@ -13,6 +13,7 @@ pub(crate) mod extra;
 pub(crate) mod form;
 pub(crate) mod icons;
 pub(crate) mod layout;
+pub(crate) mod material_svgs;
 pub(crate) mod menus;
 pub(crate) mod misc;
 pub(crate) mod navigation;
@@ -43,8 +44,10 @@ use gpui::{App, AssetSource, Div, Rgba, SharedString, Stateful, Window, WindowBu
 use std::borrow::Cow;
 
 /// Composite asset source for Material 3 Expressive applications: resolves
-/// Bern's application-owned icons first (`icons/<name>.svg`), then falls back
-/// to `gpui-kit-material`'s embedded Material Symbols (`material-symbols/...`).
+/// Bern's application-owned icons first (`icons/<name>.svg`), then serves the
+/// compact bundled Rounded Material Symbols SVG table, and finally falls back
+/// to `gpui-kit-material`'s asset source (for opt-in `embedded-symbols` or
+/// runtime-provided packs).
 pub struct CompositeAssets {
     bern: bern_gpui::host_kit::Assets,
     material: gpui_kit_material::icons::Assets<()>,
@@ -64,11 +67,15 @@ impl AssetSource for CompositeAssets {
         if let Some(bytes) = self.bern.load(path)? {
             return Ok(Some(bytes));
         }
+        if let Some(bytes) = icons::load_bundled_material_svg(path) {
+            return Ok(Some(bytes));
+        }
         self.material.load(path)
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         let mut items = self.bern.list(path)?;
+        items.extend(icons::list_bundled_material_svgs(path));
         if let Ok(material) = self.material.list(path) {
             items.extend(material);
         }

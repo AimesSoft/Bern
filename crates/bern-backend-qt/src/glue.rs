@@ -293,6 +293,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set(CMAKE_CXX_FLAGS_DEBUG "-O0 -g1")
+    set(CMAKE_CXX_FLAGS_RELEASE "-Os -DNDEBUG -ffunction-sections -fdata-sections")
 endif()
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
@@ -325,6 +326,9 @@ add_executable({exe}
     {ui_src}{extra_ui_entries}
     qml/bern_qml.qrc{native_qrc_entry}
 )
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_link_options({exe} PRIVATE $<$<CONFIG:Release>:-Wl,--gc-sections>)
+endif()
 {engine_post}
 target_include_directories({exe} PRIVATE {include_dirs})
 
@@ -427,6 +431,9 @@ fi
 
 mkdir -p "$BUNDLE"
 cp -f "$BUILD_DIR/$EXE" "$BUNDLE/$EXE"
+if [ "$BUILD_TYPE" = "Release" ] && command -v strip >/dev/null 2>&1; then
+    strip --strip-all "$BUNDLE/$EXE"
+fi
 chmod 755 "$BUNDLE/$EXE"
 "#,
         bundle = path(script.bundle),

@@ -12,13 +12,11 @@
 //! address the server answered without a picture is not asked again on the
 //! same network.
 
-use futures::AsyncReadExt;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use http_client::{AsyncBody, HttpClient, Response, StatusCode, http};
-use reqwest_client::ReqwestClient;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Once};
@@ -568,7 +566,7 @@ impl Drop for WaiterGuard {
     }
 }
 
-static CLIENT: LazyLock<Mutex<Arc<ReqwestClient>>> = LazyLock::new(|| Mutex::new(new_client()));
+static CLIENT: LazyLock<Mutex<Arc<ureq::Agent>>> = LazyLock::new(|| Mutex::new(new_client()));
 /// Addresses the server refused on this network.
 static REFUSED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 static VIEWS: LazyLock<Mutex<HashMap<String, Views>>> = LazyLock::new(Mutex::default);
@@ -582,11 +580,20 @@ static DISK_CACHE: LazyLock<Option<DiskCache>> =
 static IN_FLIGHT: LazyLock<Mutex<HashMap<String, Arc<InFlight>>>> = LazyLock::new(Mutex::default);
 static DOWNLOAD_SEMAPHORE: Semaphore = Semaphore::new(MAX_CONCURRENT_REQUESTS);
 
-fn new_client() -> Arc<ReqwestClient> {
-    Arc::new(
-        ReqwestClient::proxy_user_agent_and_read_timeout(None, "Bern", Some(SILENCE))
-            .expect("Failed to initialize HTTP client"),
-    )
+fn new_client() -> Arc<ureq::Agent> {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    let config = ureq::Agent::config_builder()
+        .user_agent("Bern")
+        .tls_config(tls)
+        .timeout_connect(Some(SILENCE))
+        .timeout_recv_response(Some(SILENCE))
+        .timeout_per_read(Some(SILENCE))
+        .http_status_as_error(false)
+        .build();
+    Arc::new(config.into())
 }
 
 /// The client GPUI's image loader asks, for pictures alone: nothing else in
@@ -616,27 +623,30 @@ impl HttpClient for Patient {
     }
 }
 
-/// One try at `url`, on the client's runtime: its read timeout runs on
-/// that runtime's timers.
-async fn read(client: Arc<ReqwestClient>, url: String) -> Reading {
+/// One try at `url`, using blocking `ureq` with read/connect silence timeouts
+/// on the dedicated picture fetch thread (bounded by `DOWNLOAD_SEMAPHORE`).
+async fn read(client: Arc<ureq::Agent>, url: String) -> Reading {
     let priority = priority_of(&url).unwrap_or_default();
     let _permit = DOWNLOAD_SEMAPHORE.acquire(&url, priority).await;
-    let reading = reqwest_client::runtime().spawn(async move {
-        let Ok(mut response) = client.get(&url, AsyncBody::empty(), true).await else {
-            return Reading::Unreachable;
-        };
-        let mut bytes = Vec::new();
-        if response.body_mut().read_to_end(&mut bytes).await.is_err() {
-            return Reading::Unreachable;
-        }
-        let status = response.status();
-        match status.as_u16() {
-            200..=299 => Reading::Picture(bytes),
-            408 | 429 | 500.. => Reading::Retry,
-            _ => Reading::Refused(status, bytes),
-        }
-    });
-    reading.await.unwrap_or(Reading::Unreachable)
+    let Ok(mut response) = client.get(&url).call() else {
+        return Reading::Unreachable;
+    };
+    let status_u16 = response.status().as_u16();
+    let mut bytes = Vec::new();
+    if response
+        .body_mut()
+        .as_reader()
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Reading::Unreachable;
+    }
+    let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    match status_u16 {
+        200..=299 => Reading::Picture(bytes),
+        408 | 429 | 500.. => Reading::Retry,
+        _ => Reading::Refused(status, bytes),
+    }
 }
 
 fn cache_get(url: &str) -> Option<Vec<u8>> {
@@ -696,9 +706,11 @@ async fn fetch(url: &str, for_views: bool) -> (StatusCode, Vec<u8>) {
     if is_leader {
         let url_owned = url.to_string();
         let entry_cloned = entry.clone();
-        drop(reqwest_client::runtime().spawn(async move {
-            drive_fetch(url_owned, entry_cloned).await;
-        }));
+        let _ = std::thread::Builder::new()
+            .name("bern-picture-fetch".into())
+            .spawn(move || {
+                futures::executor::block_on(drive_fetch(url_owned, entry_cloned));
+            });
     } else if !for_views {
         wake_url(url);
     }
@@ -821,7 +833,7 @@ fn finish_in_flight(url: &str, entry: &Arc<InFlight>, result: FetchResult) {
 
 /// Requests to one server share a connection, and the next try would join
 /// one that stalled. A client shares nothing with another.
-fn renew(used: &Arc<ReqwestClient>) {
+fn renew(used: &Arc<ureq::Agent>) {
     let mut current = CLIENT.lock().unwrap();
     if Arc::ptr_eq(&current, used) {
         *current = new_client();
@@ -1118,6 +1130,27 @@ mod tests {
         while !paused(url) {
             sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn https_client_uses_native_tls_with_platform_verifier() {
+        let client = new_client();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(b"not-tls\r\n");
+            }
+        });
+        let err = client
+            .get(&format!("https://127.0.0.1:{port}/picture"))
+            .call()
+            .expect_err("non-TLS response must fail TLS handshake");
+        let _ = server.join();
+        assert!(
+            !matches!(err, ureq::Error::TlsRequired),
+            "HTTPS client must have NativeTls configured instead of TlsRequired: {err:?}"
+        );
     }
 
     #[test]
