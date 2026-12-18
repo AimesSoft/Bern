@@ -78,6 +78,7 @@ fn strings_of(table: StringTable, language: &str) -> HashMap<&'static str, &'sta
 pub(crate) fn install(table: StringTable, supported: &'static [&'static str], fallback: &str) {
     let wanted: Vec<String> = sys_locale::get_locales().collect();
     let current = best(supported, &wanted, fallback);
+    bern_ffi::platform::set_ui_language(&current);
     LANGUAGE.with(|cell| {
         *cell.borrow_mut() = Some(Language {
             strings: strings_of(table, &current),
@@ -121,6 +122,7 @@ pub fn set_language(tag: &str) -> bool {
         if tag == "system" {
             let wanted: Vec<String> = sys_locale::get_locales().collect();
             let resolved = best(&language.supported, &wanted, &language.fallback);
+            bern_ffi::platform::set_ui_language(&resolved);
             language.follows_system = true;
             language.current = resolved.clone();
             language.strings = strings_of(language.table, &resolved);
@@ -129,6 +131,7 @@ pub fn set_language(tag: &str) -> bool {
         if !language.supported.contains(&tag) {
             return false;
         }
+        bern_ffi::platform::set_ui_language(tag);
         language.follows_system = false;
         language.current = tag.to_string();
         language.strings = strings_of(language.table, tag);

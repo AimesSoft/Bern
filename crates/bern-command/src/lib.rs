@@ -19,6 +19,7 @@
 
 pub mod audio_output;
 mod composite;
+pub mod external_ai;
 pub mod files;
 pub mod now_playing;
 pub mod outbox;

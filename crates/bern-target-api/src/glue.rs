@@ -220,30 +220,67 @@ pub fn engine_expr(context: &crate::BuildContext) -> String {
 
 /// Generate the same glue with the selected target's engine integrations.
 pub fn engine_expr_with(context: &crate::BuildRequest<'_>) -> String {
-    configured_engine(context, None)
+    configured_engine(context, None, "::bern_ffi::external_ai")
 }
 
 /// Register the target-specific application information before constructing the engine.
+/// Uses `::bern_ffi::external_ai` for FFI-backed glue crates.
 pub fn engine_expr_for(context: &crate::BuildRequest<'_>, app: &Application) -> String {
-    configured_engine(context, Some(app))
+    configured_engine(context, Some(app), "::bern_ffi::external_ai")
 }
 
-fn configured_engine(context: &crate::BuildRequest<'_>, app: Option<&Application>) -> String {
+/// Same as [`engine_expr_for`], for native hosts that depend directly on
+/// `bern-command` instead of `bern-ffi` (such as the `web_ui` engine host).
+pub fn engine_expr_for_command(context: &crate::BuildRequest<'_>, app: &Application) -> String {
+    configured_engine(context, Some(app), "::bern_command::external_ai")
+}
+
+fn configured_engine(
+    context: &crate::BuildRequest<'_>,
+    app: Option<&Application>,
+    external_ai_root: &str,
+) -> String {
     let engine = unconfigured_engine(context);
-    let Some(a) = context.agent else {
-        return engine;
-    };
-    let config = format!(
-        "::bern::agent::Config {{ base_url: {:?}.into(), model: {:?}.into(), api_key_secret: {:?}.into(), max_steps: {}, step_timeout_ms: {} }}",
-        a.base_url, a.model, a.api_key_secret, a.max_steps, a.step_timeout_ms
-    );
-    let install = if let Some(app) = app {
-        let data = crate::agent_skills::expression(app, &context.project_dir);
-        format!("configure_application({config}, {data})")
+    let mut setup = Vec::new();
+    if let Some(app) = app {
+        let program_name = program(app);
+        let default_name = app
+            .app
+            .name
+            .get(&app.languages.default)
+            .unwrap_or(&app.app.id);
+        let mut names: Vec<(&str, &str)> = app
+            .app
+            .name
+            .translations
+            .iter()
+            .map(|(tag, text)| (tag.as_str(), text.as_str()))
+            .collect();
+        names.sort_by(|a, b| a.0.cmp(b.0));
+        let ipc_enabled = crate::skill::listens(&context.target.channels);
+        setup.push(format!(
+            "{external_ai_root}::install({external_ai_root}::AppInfo {{ program: {program_name:?}, default_name: {default_name:?}, default_language: {:?}, names: &{names:?}, ipc_enabled: {ipc_enabled} }});",
+            app.languages.default,
+        ));
+    }
+    if let Some(a) = context.agent {
+        let config = format!(
+            "::bern::agent::Config {{ base_url: {:?}.into(), model: {:?}.into(), api_key_secret: {:?}.into(), max_steps: {}, step_timeout_ms: {} }}",
+            a.base_url, a.model, a.api_key_secret, a.max_steps, a.step_timeout_ms
+        );
+        let install = if let Some(app) = app {
+            let data = crate::agent_skills::expression(app, &context.project_dir);
+            format!("configure_application({config}, {data})")
+        } else {
+            format!("configure({config})")
+        };
+        setup.push(format!("::bern::agent::{install};"));
+    }
+    if setup.is_empty() {
+        engine
     } else {
-        format!("configure({config})")
-    };
-    format!("{{ ::bern::agent::{install}; {engine} }}")
+        format!("{{ {} {engine} }}", setup.join(" "))
+    }
 }
 fn unconfigured_engine(context: &crate::BuildContext) -> String {
     let adapter = |protocol: &str, engine: &str| {
