@@ -5749,6 +5749,9 @@ struct BernMarquee<Content: View>: View {
     let phase: Double
     let paused: Bool
     let opacity: Double
+    var mode: BernMarqueeMode = .ticker
+    var align: BernMarqueeAlign = .leading
+    var resetKey: String = ""
     @ViewBuilder var content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.bernReduceMotion) private var reduceMotion
@@ -5756,51 +5759,152 @@ struct BernMarquee<Content: View>: View {
     @State private var elapsed = 0.0
     @State private var containerWidth: CGFloat = 0
     @State private var textWidth: CGFloat = 240
+    @State private var contentSize: CGSize = .zero
     @State private var isVisible = true
+
+    private func overflowOffset(time: Double, overflow: CGFloat) -> CGFloat {
+        let d = max(1.0, duration)
+        let hold = min(1.2, max(0.45, d * 0.16))
+        let budget = max(0.6, d - 2.0 * hold)
+        let travel = max(0.5, min(budget, Double(overflow) / 28.0))
+        let cycle = 2.0 * hold + 2.0 * travel
+        var pos = time.truncatingRemainder(dividingBy: cycle)
+        if pos < 0 { pos += cycle }
+        let u: Double
+        if pos < hold {
+            u = 0.0
+        } else if pos < hold + travel {
+            u = (pos - hold) / travel
+        } else if pos < 2.0 * hold + travel {
+            u = 1.0
+        } else {
+            u = 1.0 - (pos - 2.0 * hold - travel) / travel
+        }
+        let eased = u * u * (3.0 - 2.0 * u)
+        return CGFloat(-Double(overflow) * eased)
+    }
 
     var body: some View {
         let reduced = reduceMotion || systemReduceMotion
-        let stopClock = paused || reduced || !isVisible || containerWidth <= 0
-        // Measure width via `.onGeometryChange` and composite the shadow once
-        // outside the 120Hz `TimelineView` loop so each animation tick only
-        // computes a single horizontal translation.
-        let measured = content()
-            .fixedSize()
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                if width > 0, abs(textWidth - width) > 0.5 {
-                    textWidth = width
+        if mode == .overflow {
+            let measuredWidth = contentSize.width
+            let textHeight = contentSize.height
+            let overflow = measuredWidth - containerWidth
+            let overflows = containerWidth > 1 && overflow > 1
+            let stopClock = paused || reduced || !isVisible || !overflows
+            let slack = max(0, containerWidth - measuredWidth)
+            let staticX: CGFloat = {
+                switch align {
+                case .leading: return 0
+                case .center: return slack * 0.5
+                case .trailing: return slack
                 }
-            }
-            .shadow(color: .black, radius: 1, y: 1)
-            .compositingGroup()
-        Color.clear
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                if abs(containerWidth - width) > 0.5 {
-                    containerWidth = width
-                }
-            }
-            .overlay(alignment: .topLeading) {
-                if reduced {
-                    measured
-                        .offset(x: containerWidth * 0.28)
-                } else {
-                    SwiftUI.TimelineView(.animation(paused: stopClock)) { clock in
-                        let time = elapsed + (paused ? 0 : clock.date.timeIntervalSince(start))
-                        let progress = (phase + time / max(1, duration)).truncatingRemainder(dividingBy: 1)
-                        measured
-                            .offset(x: containerWidth - (containerWidth + textWidth) * progress)
+            }()
+            let measured = content()
+                .fixedSize()
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                    if abs(contentSize.width - size.width) > 0.5 || abs(contentSize.height - size.height) > 0.5 {
+                        contentSize = size
                     }
                 }
-            }
-            .opacity(min(1, max(0, opacity)))
-            .clipped()
-            .onAppear { isVisible = true }
-            .onDisappear { isVisible = false }
-            .onChange(of: paused) { _, nowPaused in
-                if nowPaused { elapsed += Date().timeIntervalSince(start) }
-                else { start = Date() }
-            }
+            Color.clear
+                .frame(height: max(1, textHeight + 4))
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    if abs(containerWidth - width) > 0.5 {
+                        containerWidth = width
+                    }
+                }
+                .overlay(alignment: .leading) {
+                    if !overflows {
+                        measured
+                            .offset(x: staticX)
+                    } else if reduced {
+                        measured
+                    } else {
+                        SwiftUI.TimelineView(.animation(paused: stopClock)) { clock in
+                            let time = elapsed + (paused ? 0 : clock.date.timeIntervalSince(start))
+                            measured
+                                .offset(x: overflowOffset(time: time, overflow: overflow))
+                        }
+                    }
+                }
+                .opacity(min(1, max(0, opacity)))
+                .clipped()
+                .onAppear { isVisible = true }
+                .onDisappear { isVisible = false }
+                .onChange(of: paused) { _, nowPaused in
+                    if nowPaused {
+                        if overflows { elapsed += Date().timeIntervalSince(start) }
+                    } else {
+                        start = Date()
+                    }
+                }
+                .onChange(of: resetKey) { _, _ in
+                    elapsed = 0
+                    start = Date()
+                }
+                .onChange(of: overflows) { _, _ in
+                    elapsed = 0
+                    start = Date()
+                }
+        } else {
+            let stopClock = paused || reduced || !isVisible || containerWidth <= 0
+            // Measure width via `.onGeometryChange` and composite the shadow once
+            // outside the 120Hz `TimelineView` loop so each animation tick only
+            // computes a single horizontal translation.
+            let measured = content()
+                .fixedSize()
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    if width > 0, abs(textWidth - width) > 0.5 {
+                        textWidth = width
+                    }
+                }
+                .shadow(color: .black, radius: 1, y: 1)
+                .compositingGroup()
+            Color.clear
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    if abs(containerWidth - width) > 0.5 {
+                        containerWidth = width
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if reduced {
+                        measured
+                            .offset(x: containerWidth * 0.28)
+                    } else {
+                        SwiftUI.TimelineView(.animation(paused: stopClock)) { clock in
+                            let time = elapsed + (paused ? 0 : clock.date.timeIntervalSince(start))
+                            let progress = (phase + time / max(1, duration)).truncatingRemainder(dividingBy: 1)
+                            measured
+                                .offset(x: containerWidth - (containerWidth + textWidth) * progress)
+                        }
+                    }
+                }
+                .opacity(min(1, max(0, opacity)))
+                .clipped()
+                .onAppear { isVisible = true }
+                .onDisappear { isVisible = false }
+                .onChange(of: paused) { _, nowPaused in
+                    if nowPaused { elapsed += Date().timeIntervalSince(start) }
+                    else { start = Date() }
+                }
+                .onChange(of: resetKey) { _, _ in
+                    elapsed = 0
+                    start = Date()
+                }
+        }
     }
+}
+
+enum BernMarqueeMode {
+    case ticker
+    case overflow
+}
+
+enum BernMarqueeAlign {
+    case leading
+    case center
+    case trailing
 }
 
 // MARK: - Masonry and inline Markdown

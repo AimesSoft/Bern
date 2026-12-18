@@ -199,11 +199,14 @@ impl Generator<'_> {
         self.children(
             out,
             &format!(
-                "b::Marquee(p, c, b::MarqueeProps {{ duration: {}, phase: {}, paused: {}, opacity: {} }}, ",
+                "b::Marquee(p, c, b::MarqueeProps {{ duration: {}, phase: {}, paused: {}, opacity: {}, mode: {}, align: {}, reset_key: {} }}, ",
                 some(self.num(element, "duration")),
                 float(element.number("phase").unwrap_or(0.0)),
                 self.value(element, "paused"),
                 some(self.num(element, "opacity")),
+                Self::keyword(element, "mode"),
+                Self::keyword(element, "align"),
+                self.value(element, "reset_key"),
             ),
             &element.children,
             ");",

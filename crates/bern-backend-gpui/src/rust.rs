@@ -360,7 +360,18 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     ("TableColumn", &["title", "width", "sorted", "descending"]),
     ("TableMenu", &[]),
     ("Inspector", &["presented", "width"]),
-    ("Marquee", &["duration", "phase", "paused", "opacity"]),
+    (
+        "Marquee",
+        &[
+            "duration",
+            "phase",
+            "paused",
+            "opacity",
+            "mode",
+            "align",
+            "reset_key",
+        ],
+    ),
     (
         "Skeleton",
         &[
@@ -3759,23 +3770,56 @@ pub fn app() -> b::AppDef {{
                     self.action(element),
                 )
             }
-            "Marquee" => format!(
-                "b::marquee(c, {}, b::MarqueeProps {{ duration: {}, phase: {}, paused: {}, opacity: {} }}, {})",
-                id(),
-                self.length_value(element, "duration")
-                    .unwrap_or_else(|| "12.0".into()),
-                float(element.number("phase").unwrap_or(0.0)),
-                element
-                    .expr("paused")
-                    .map(|e| self.condition(e))
-                    .unwrap_or_else(|| "false".into()),
-                element
-                    .expr("opacity")
-                    .map(|e| format!("(rt::as_f64(&{}) as f32)", self.expr(e, at)))
-                    .or_else(|| element.number("opacity").map(float))
-                    .unwrap_or_else(|| "1.0".into()),
-                self.children(&element.children, Axis::Row),
-            ),
+            "Marquee" => {
+                let mut extra = String::new();
+                let mut omitted = false;
+                match element.keyword("mode") {
+                    Some("overflow") => extra.push_str(", mode: b::MarqueeProps::MODE_OVERFLOW"),
+                    Some("ticker") => extra.push_str(", mode: b::MarqueeProps::MODE_TICKER"),
+                    Some(other) => {
+                        self.unsupported(format!("`Marquee(mode: {other})`"), at);
+                        omitted = true;
+                    }
+                    None => omitted = true,
+                }
+                match element.keyword("align") {
+                    Some("leading") => extra.push_str(", align: b::MarqueeProps::ALIGN_LEADING"),
+                    Some("center") => extra.push_str(", align: b::MarqueeProps::ALIGN_CENTER"),
+                    Some("trailing") => extra.push_str(", align: b::MarqueeProps::ALIGN_TRAILING"),
+                    Some(other) => {
+                        self.unsupported(format!("`Marquee(align: {other})`"), at);
+                        omitted = true;
+                    }
+                    None => omitted = true,
+                }
+                match element.expr("reset_key") {
+                    Some(expr) => extra.push_str(&format!(
+                        ", reset_key: Some(rt::key_text(&{}))",
+                        self.expr(expr, at)
+                    )),
+                    None => omitted = true,
+                }
+                if omitted {
+                    extra.push_str(", ..Default::default()");
+                }
+                format!(
+                    "b::marquee(c, {}, b::MarqueeProps {{ duration: {}, phase: {}, paused: {}, opacity: {}{extra} }}, {})",
+                    id(),
+                    self.length_value(element, "duration")
+                        .unwrap_or_else(|| "12.0".into()),
+                    float(element.number("phase").unwrap_or(0.0)),
+                    element
+                        .expr("paused")
+                        .map(|e| self.condition(e))
+                        .unwrap_or_else(|| "false".into()),
+                    element
+                        .expr("opacity")
+                        .map(|e| format!("(rt::as_f64(&{}) as f32)", self.expr(e, at)))
+                        .or_else(|| element.number("opacity").map(float))
+                        .unwrap_or_else(|| "1.0".into()),
+                    self.children(&element.children, Axis::Row),
+                )
+            }
             "Text" => {
                 let streaming = match element.expr("streaming") {
                     Some(streaming) => format!(

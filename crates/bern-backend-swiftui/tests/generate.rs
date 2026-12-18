@@ -5890,3 +5890,146 @@ fn text_lines_zero_is_unlimited_while_positive_lines_keep_limit() {
         "BernRubyText with lines: 0 must pass lines: nil:\n{ruby_slice}"
     );
 }
+
+#[test]
+fn marquee_overflow_mode_generates_and_typechecks() {
+    let protocol = r#"
+#[bern::protocol(namespace = "banner", version = 1)]
+pub mod banner {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub title: String,
+        pub track_key: String,
+        pub paused: bool,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn noop(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use banner_protocol::banner;
+
+#[component]
+pub fn main_view(app: banner::Client) -> impl View {
+    ui! {
+        Column(gap: 8) {
+            Marquee(duration: 8) {
+                Text(content: tr! { "en" => "Ticker line" })
+            }
+            Marquee(duration: 10, paused: app.paused, mode: overflow, align: center, reset_key: app.track_key) {
+                Text(content: app.title)
+            }
+        }
+    }
+}
+
+#[component]
+pub fn app(app: banner::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Banner" }, initial: open) {
+                main_view(app: app)
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!(
+        "bern-swiftui-marquee-overflow-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("banner-protocol", protocol),
+        ("banner-ui", ui),
+        ("banner-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"banner\"\nbundle_id = \"dev.bern.banner\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Banner\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"banner-protocol\"\nsource = \"banner-protocol/src/lib.rs\"\n[engine]\npackage = \"banner-core\"\ntype = \"banner_core::Engine\"\n[ui]\npackage = \"banner-ui\"\nsources = [\"banner-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let target = config.targets.first().unwrap().clone();
+    let problems = SwiftUiMacos.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = dir.join("out");
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
+    for file in &files {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &file.contents).unwrap();
+    }
+    let sources = output.join("Sources");
+    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    for expected in [
+        "BernMarquee(duration: 8.0, phase: 0.0, paused: false, opacity: 1.0) {",
+        ", mode: .overflow, align: .center, resetKey: String(describing: ",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "missing `{expected}`:\n{generated}"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let result = Command::new("xcrun")
+            .args([
+                "swiftc",
+                "-typecheck",
+                "-swift-version",
+                "6",
+                "-parse-as-library",
+            ])
+            .arg("-target")
+            .arg(format!("arm64-apple-macos{MINIMUM_MACOS}"))
+            .arg("-module-cache-path")
+            .arg(cache::module_cache(&root))
+            .arg("-import-objc-header")
+            .arg(sources.join("bern.h"))
+            .arg(sources.join("BernRuntime.swift"))
+            .arg(sources.join("BernMedia.swift"))
+            .arg(sources.join("BernStyle.swift"))
+            .arg(sources.join("BernAppKit.swift"))
+            .arg(sources.join("BernGenerated.swift"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "swiftc rejected generated Marquee overflow Swift:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

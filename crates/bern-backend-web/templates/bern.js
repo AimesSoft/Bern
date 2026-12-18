@@ -8666,12 +8666,157 @@ export function Positioned(p, ctx, props, children) {
   p.append(node); children(node, { ...ctx, scene: undefined });
 }
 
-export function Marquee(p, ctx, { duration, phase = 0, paused, opacity }, children) {
+export function Marquee(p, ctx, { duration, phase = 0, paused, opacity, mode = "ticker", align = "leading", resetKey }, children) {
+  if (mode === "overflow") {
+    const host = el("div", { class: "bern-marquee bern-marquee-overflow bern-fill-width" });
+    const line = el("div", { class: "bern-marquee-line" });
+    host.append(line); p.append(host); children(line, ctx);
+    let elapsed = 0;
+    let raf = null;
+    let lastTs = null;
+    let hasResetKey = false;
+    let prevResetKey = undefined;
+    let viewportWidth = 0;
+    let contentWidth = 0;
+    let currentDuration = 12;
+    let currentPaused = false;
+    let currentReduced = false;
+    let disposed = false;
+
+    const stop = () => {
+      if (raf !== null) {
+        cancelAnimationFrame(raf);
+        raf = null;
+      }
+      lastTs = null;
+    };
+
+    const computeX = () => {
+      const ov = contentWidth - viewportWidth;
+      if (ov <= 1 || viewportWidth <= 1) {
+        const slack = Math.max(0, viewportWidth - contentWidth);
+        if (align === "center") return slack * 0.5;
+        if (align === "trailing") return slack;
+        return 0;
+      }
+      if (currentReduced) return 0;
+      const d = Math.max(1, currentDuration);
+      const hold = Math.min(1.2, Math.max(0.45, d * 0.16));
+      const budget = Math.max(0.6, d - 2 * hold);
+      const travel = Math.max(0.5, Math.min(budget, ov / 28));
+      const cycle = 2 * hold + 2 * travel;
+      let pos = elapsed % cycle;
+      if (pos < 0) pos += cycle;
+      let u;
+      if (pos < hold) u = 0;
+      else if (pos < hold + travel) u = (pos - hold) / travel;
+      else if (pos < 2 * hold + travel) u = 1;
+      else u = 1 - (pos - 2 * hold - travel) / travel;
+      const eased = u * u * (3 - 2 * u);
+      return -ov * eased;
+    };
+
+    const apply = () => {
+      line.style.transform = `translateX(${computeX()}px)`;
+    };
+
+    const tick = (ts) => {
+      if (disposed) {
+        stop();
+        return;
+      }
+      const ov = contentWidth - viewportWidth;
+      if (ov <= 1 || viewportWidth <= 1 || currentPaused || currentReduced) {
+        stop();
+        apply();
+        return;
+      }
+      if (lastTs !== null) {
+        const dt = Math.min(0.1, Math.max(0, (ts - lastTs) / 1000));
+        elapsed += dt;
+      }
+      lastTs = ts;
+      apply();
+      raf = requestAnimationFrame(tick);
+    };
+
+    const sync = () => {
+      if (disposed) return;
+      const ov = contentWidth - viewportWidth;
+      if (ov <= 1 || viewportWidth <= 1) {
+        elapsed = 0;
+        stop();
+        apply();
+        return;
+      }
+      apply();
+      if (!currentPaused && !currentReduced) {
+        if (raf === null) {
+          lastTs = null;
+          raf = requestAnimationFrame(tick);
+        }
+      } else {
+        stop();
+      }
+    };
+
+    const measure = () => {
+      viewportWidth = host.clientWidth || host.getBoundingClientRect().width;
+      contentWidth = line.scrollWidth || line.getBoundingClientRect().width;
+      sync();
+    };
+
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target === host) viewportWidth = entry.contentRect.width;
+        else if (entry.target === line) contentWidth = entry.contentRect.width;
+      }
+      sync();
+    });
+    observer.observe(host);
+    observer.observe(line);
+
+    const reducedQuery = typeof matchMedia === "function"
+      ? matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+    const onReducedChange = () => {
+      currentReduced = Boolean(hooks.reduced?.()) || Boolean(reducedQuery?.matches);
+      sync();
+    };
+    reducedQuery?.addEventListener?.("change", onReducedChange);
+
+    onCleanup(() => {
+      disposed = true;
+      stop();
+      observer.disconnect();
+      reducedQuery?.removeEventListener?.("change", onReducedChange);
+    });
+
+    effect(() => {
+      const rawDuration = Number(readValue(duration));
+      currentDuration = Number.isFinite(rawDuration) ? Math.max(1, rawDuration) : 12;
+      currentPaused = Boolean(readValue(paused));
+      currentReduced = Boolean(hooks.reduced?.()) || Boolean(reducedQuery?.matches);
+      line.style.opacity = opacity === undefined ? 1 : Math.min(1, Math.max(0, Number(readValue(opacity))));
+      const nextResetKey = resetKey === undefined ? undefined : readValue(resetKey);
+      if (hasResetKey && nextResetKey !== prevResetKey) {
+        elapsed = 0;
+        lastTs = null;
+      }
+      hasResetKey = true;
+      prevResetKey = nextResetKey;
+      sync();
+    });
+    measure();
+    return;
+  }
   const host = el("div", { class: "bern-marquee bern-fill-width bern-fill-height" });
   const line = el("div", { class: "bern-marquee-line" });
   host.append(line); p.append(host); children(line, ctx);
   const observer = new ResizeObserver(([e]) => host.style.setProperty("--marquee-width", `${e.contentRect.width}px`));
   observer.observe(host); onCleanup(() => observer.disconnect());
+  let hasTickerKey = false;
+  let prevTickerKey;
   effect(() => {
     const seconds = Math.max(1, Number(readValue(duration)) || 12);
     line.style.animationDuration = `${seconds}s`;
@@ -8679,6 +8824,14 @@ export function Marquee(p, ctx, { duration, phase = 0, paused, opacity }, childr
     line.style.animationPlayState = readValue(paused) ? "paused" : "running";
     line.classList.toggle("bern-marquee-reduced", hooks.reduced?.() ?? false);
     line.style.opacity = opacity === undefined ? 1 : Math.min(1, Math.max(0, Number(readValue(opacity))));
+    const nextKey = resetKey === undefined ? undefined : readValue(resetKey);
+    if (hasTickerKey && nextKey !== prevTickerKey) {
+      line.style.animationName = "none";
+      void line.offsetWidth;
+      line.style.animationName = "";
+    }
+    hasTickerKey = true;
+    prevTickerKey = nextKey;
   });
 }
 

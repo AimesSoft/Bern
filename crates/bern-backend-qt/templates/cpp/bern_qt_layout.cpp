@@ -1656,28 +1656,179 @@ void Positioned(Parent const& p, Ctx const& c, PositionedProps props, Build chil
 }
 
 void Marquee(Parent const& p, Ctx const& c, MarqueeProps props, Build children) {
+    bool const overflowMode = props.mode && std::string_view(props.mode) == "overflow";
     auto* clip = new BernBoxItem(BoxMode::Free);
     clip->clipChildren = true;
     clip->fillWidth = true;
     auto* track = new BernBoxItem(BoxMode::Row, clip);
-    track->gap = 24.0;
+    track->gap = overflowMode ? 8.0 : 24.0;
+    if (overflowMode) {
+        track->crossV = Align::Center;
+    }
     p.Add(clip);
     if (children) children(Parent::Of(track), c);
 
     auto* timer = new QTimer(clip);
     timer->setInterval(16);
+    QPointer<BernBoxItem> weakClip(clip);
+    QPointer<BernBoxItem> weakTrack(track);
+    QPointer<QTimer> weakTimer(timer);
+
+    if (overflowMode) {
+        struct OverflowState {
+            double duration = 12.0;
+            bool paused = false;
+            bool shown = true;
+            bool overflowing = false;
+            bool syncing = false;
+            double elapsed = 0.0;
+            double lastMs = -1.0;
+            Align align = Align::Leading;
+            bool hasResetKey = false;
+            std::string lastResetKey;
+        };
+        auto st = std::make_shared<OverflowState>();
+        st->align = ParseAlign(props.align, Align::Leading);
+
+        auto syncOverflow = [weakClip, weakTrack, weakTimer, st](bool fromTick) {
+            if (!weakClip || !weakTrack || st->syncing) return;
+            st->syncing = true;
+            struct SyncGuard {
+                bool& flag;
+                ~SyncGuard() { flag = false; }
+            } guard{st->syncing};
+
+            double tw = weakTrack->implicitWidth();
+            double th = weakTrack->implicitHeight();
+            if (std::abs(weakClip->implicitHeight() - th) >= 0.5) {
+                weakClip->setImplicitHeight(th);
+            }
+            if (std::abs(weakTrack->width() - tw) >= 0.5) weakTrack->setWidth(tw);
+            if (std::abs(weakTrack->height() - th) >= 0.5) weakTrack->setHeight(th);
+            double vh = weakClip->height();
+            double ty = (vh > th) ? (vh - th) * 0.5 : 0.0;
+            if (std::abs(weakTrack->y() - ty) >= 0.5) weakTrack->setY(ty);
+
+            double v = weakClip->width();
+            double ov = tw - v;
+            bool nowOverflow = (ov > 1.0 && v > 1.0);
+            if (nowOverflow != st->overflowing) {
+                st->overflowing = nowOverflow;
+                st->elapsed = 0.0;
+                st->lastMs = -1.0;
+            }
+
+            bool reduced = qEnvironmentVariable("BERN_MOTION") == QLatin1String("reduce");
+            bool shouldRun = st->shown && !st->paused && !reduced && nowOverflow;
+            if (weakTimer) {
+                if (shouldRun && !weakTimer->isActive()) {
+                    st->lastMs = MonotonicMillis();
+                    weakTimer->start();
+                } else if (!shouldRun && weakTimer->isActive()) {
+                    weakTimer->stop();
+                    st->lastMs = -1.0;
+                }
+            }
+
+            if (!nowOverflow) {
+                st->elapsed = 0.0;
+                st->lastMs = -1.0;
+                double slack = std::max(0.0, v - tw);
+                double x = 0.0;
+                if (st->align == Align::Center) x = slack * 0.5;
+                else if (st->align == Align::Trailing) x = slack;
+                weakTrack->setX(x);
+                return;
+            }
+
+            if (reduced) {
+                weakTrack->setX(0.0);
+                return;
+            }
+
+            if (fromTick && shouldRun) {
+                double nowMs = MonotonicMillis();
+                if (st->lastMs >= 0.0) {
+                    double dt = std::clamp((nowMs - st->lastMs) / 1000.0, 0.0, 0.1);
+                    st->elapsed += dt;
+                }
+                st->lastMs = nowMs;
+            }
+
+            double d = std::max(1.0, st->duration);
+            double hold = std::clamp(d * 0.16, 0.45, 1.2);
+            double budget = std::max(0.6, d - 2.0 * hold);
+            double travel = std::max(0.5, std::min(budget, ov / 28.0));
+            double cycle = 2.0 * hold + 2.0 * travel;
+            double pos = std::fmod(st->elapsed, cycle);
+            if (pos < 0.0) pos += cycle;
+            double u = 0.0;
+            if (pos < hold) {
+                u = 0.0;
+            } else if (pos < hold + travel) {
+                u = (pos - hold) / travel;
+            } else if (pos < 2.0 * hold + travel) {
+                u = 1.0;
+            } else {
+                u = 1.0 - (pos - 2.0 * hold - travel) / travel;
+            }
+            double eased = u * u * (3.0 - 2.0 * u);
+            weakTrack->setX(-ov * eased);
+        };
+
+        QObject::connect(clip, &QQuickItem::widthChanged, clip, [syncOverflow] { syncOverflow(false); });
+        QObject::connect(clip, &QQuickItem::heightChanged, clip, [syncOverflow] { syncOverflow(false); });
+        QObject::connect(track, &QQuickItem::implicitWidthChanged, clip, [syncOverflow] { syncOverflow(false); });
+        QObject::connect(track, &QQuickItem::implicitHeightChanged, clip, [syncOverflow] { syncOverflow(false); });
+        QObject::connect(timer, &QTimer::timeout, clip, [syncOverflow] { syncOverflow(true); });
+
+        Reactive::Run([weakClip, st, syncOverflow, c, props] {
+            if (!weakClip) return;
+            st->duration = std::max(1.0, props.duration.Given() ? props.duration.Now(c) : 12.0);
+            st->paused = props.paused ? R::Truthy(props.paused(c)) : false;
+            st->shown = c.Shown();
+            if (props.opacity.Given()) weakClip->setOpacity(std::clamp(props.opacity.Now(c), 0.0, 1.0));
+            if (props.resetKey) {
+                std::string key = R::KeyText(props.resetKey(c));
+                if (!st->hasResetKey) {
+                    st->hasResetKey = true;
+                    st->lastResetKey = std::move(key);
+                } else if (st->lastResetKey != key) {
+                    st->lastResetKey = std::move(key);
+                    st->elapsed = 0.0;
+                    st->lastMs = -1.0;
+                }
+            }
+            syncOverflow(false);
+        });
+
+        Reactive::OnCleanup([weakTimer] {
+            if (weakTimer) weakTimer->stop();
+        });
+        return;
+    }
+
     auto offset = std::make_shared<double>(props.phase.value_or(0.0));
     auto durationSec = std::make_shared<double>(12.0);
     auto paused = std::make_shared<bool>(false);
-    QPointer<BernBoxItem> weakClip(clip);
-    QPointer<BernBoxItem> weakTrack(track);
+    auto hasResetKey = std::make_shared<bool>(false);
+    auto lastResetKey = std::make_shared<std::string>();
 
-    QPointer<QTimer> weakTimer(timer);
-    Reactive::Run([weakClip, weakTimer, durationSec, paused, c, props] {
+    Reactive::Run([weakClip, weakTimer, offset, durationSec, paused, hasResetKey, lastResetKey, c, props] {
         if (!weakClip) return;
         *durationSec = std::max(0.5, props.duration.Given() ? props.duration.Now(c) : 12.0);
         *paused = props.paused ? R::Truthy(props.paused(c)) : false;
         if (props.opacity.Given()) weakClip->setOpacity(std::clamp(props.opacity.Now(c), 0.0, 1.0));
+        if (props.resetKey) {
+            std::string key = R::KeyText(props.resetKey(c));
+            if (!*hasResetKey) {
+                *hasResetKey = true;
+                *lastResetKey = std::move(key);
+            } else if (*lastResetKey != key) {
+                *lastResetKey = std::move(key);
+                *offset = props.phase.value_or(0.0);
+            }
+        }
         bool active = c.Shown() && !*paused;
         if (weakTimer) {
             if (active && !weakTimer->isActive()) weakTimer->start();

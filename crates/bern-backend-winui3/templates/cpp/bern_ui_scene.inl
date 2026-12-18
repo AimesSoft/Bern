@@ -296,13 +296,21 @@ inline void ShadowTexts(controls::Grid const& holder, controls::Canvas const& ho
     holder.SizeChanged([refresh](auto&&, auto&&) { refresh(); });
 }
 
-/// `Marquee`: its content at its natural width runs from beyond the right
-/// edge to beyond the left one every `duration` seconds, starting `phase`
-/// of the way; `paused` holds it where it is. With reduced motion it stands
-/// still at 28% of the width.
+/// `Marquee`: in default `ticker` mode, its content at its natural width runs
+/// from beyond the right edge to beyond the left one every `duration` seconds,
+/// starting `phase` of the way; `paused` holds it where it is, and with reduced
+/// motion it stands still at 28% of the width. In `overflow` mode, content that
+/// fits stays static aligned by `align` with the frame clock stopped, while
+/// overflowing content eases smoothly back and forth between the leading and
+/// trailing edges.
 struct MarqueePanel : controls::PanelT<MarqueePanel> {
     double duration = 8, phase = 0, elapsed = 0;
     float shift = 0;
+    bool overflow = false;
+    /// 0 = leading, 1 = center, 2 = trailing.
+    int align = 0;
+    bool overflowing = false;
+    std::function<void(bool)> onOverflowChanged;
 
     Size MeasureOverride(Size available) {
         Size content{0, 0};
@@ -314,14 +322,59 @@ struct MarqueePanel : controls::PanelT<MarqueePanel> {
     }
 
     Size ArrangeOverride(Size final) {
+        if (!overflow) {
+            for (auto child : Children()) {
+                auto size = child.DesiredSize();
+                float progress = static_cast<float>(std::fmod(phase + elapsed / (std::max)(0.001, duration), 1.0));
+                float x = Reduced() ? final.Width * 0.28f : final.Width - (final.Width + size.Width) * progress;
+                child.Arrange(Rect{x, 0, size.Width, (std::max)(size.Height, final.Height)});
+            }
+            media::RectangleGeometry clip;
+            clip.Rect(Rect{0, 0, final.Width, final.Height});
+            Clip(clip);
+            return final;
+        }
+        bool nowOverflow = false;
         for (auto child : Children()) {
             auto size = child.DesiredSize();
-            float progress = static_cast<float>(std::fmod(phase + elapsed / (std::max)(0.001, duration), 1.0));
-            float x = Reduced() ? final.Width * 0.28f : final.Width - (final.Width + size.Width) * progress;
-            child.Arrange(Rect{x, 0, size.Width, (std::max)(size.Height, final.Height)});
+            float C = size.Width;
+            float V = final.Width;
+            float ov = C - V;
+            nowOverflow = ov > 1.0f && V > 1.0f;
+            float x = 0.0f;
+            if (!nowOverflow) {
+                float slack = (std::max)(0.0f, V - C);
+                if (align == 1) x = slack * 0.5f;
+                else if (align == 2) x = slack;
+                else x = 0.0f;
+            } else if (Reduced()) {
+                x = 0.0f;
+            } else {
+                double d = (std::max)(1.0, duration);
+                double hold = (std::clamp)(d * 0.16, 0.45, 1.2);
+                double budget = (std::max)(0.6, d - 2.0 * hold);
+                double travel = (std::max)(0.5, (std::min)(budget, static_cast<double>(ov) / 28.0));
+                double cycle = 2.0 * hold + 2.0 * travel;
+                double pos = std::fmod(elapsed, cycle);
+                if (pos < 0.0) pos += cycle;
+                double u = 0.0;
+                if (pos < hold) u = 0.0;
+                else if (pos < hold + travel) u = (pos - hold) / travel;
+                else if (pos < 2.0 * hold + travel) u = 1.0;
+                else u = 1.0 - (pos - 2.0 * hold - travel) / travel;
+                double eased = u * u * (3.0 - 2.0 * u);
+                x = static_cast<float>(-static_cast<double>(ov) * eased);
+            }
+            float y = (std::max)(0.0f, (final.Height - size.Height) * 0.5f);
+            child.Arrange(Rect{x, y, size.Width, size.Height});
+        }
+        if (nowOverflow != overflowing) {
+            overflowing = nowOverflow;
+            if (!nowOverflow) elapsed = 0.0;
+            if (onOverflowChanged) onOverflowChanged(nowOverflow);
         }
         media::RectangleGeometry clip;
-        clip.Rect(Rect{0, 0, final.Width, final.Height});
+        clip.Rect(Rect{0.0f, -4.0f, final.Width, final.Height + 8.0f});
         Clip(clip);
         return final;
     }
@@ -332,31 +385,51 @@ struct MarqueeProps {
     std::optional<double> phase;
     Get paused;
     Len opacity;
+    char const* mode = nullptr;
+    char const* align = nullptr;
+    Get resetKey;
 };
 
 inline void Marquee(Parent const& p, Ctx const& ctx, MarqueeProps props, Build const& children) {
     auto impl = winrt::make_self<MarqueePanel>();
+    bool isOverflow = props.mode && std::string_view(props.mode) == "overflow";
+    impl->overflow = isOverflow;
+    if (props.align) {
+        std::string_view a = props.align;
+        if (a == "center") impl->align = 1;
+        else if (a == "trailing") impl->align = 2;
+        else impl->align = 0;
+    }
     impl->phase = props.phase.value_or(0);
     controls::Panel panel = impl.as<controls::Panel>();
     SetRole(panel, L"bern-fill-width");
     MarqueePanel* marquee = impl.get();
-    BindLen(ctx, props.duration, nullptr, [marquee](double v) { marquee->duration = (std::max)(0.05, v); });
+    auto keep = winrt::make_weak(panel);
+    BindLen(ctx, props.duration, nullptr, [marquee, keep](double v) {
+        if (keep.get()) marquee->duration = (std::max)(0.05, v);
+    });
     BindLen(ctx, props.opacity, nullptr, [panel](double v) { panel.Opacity((std::clamp)(v, 0.0, 1.0)); });
-    // The content and the shadows of its text move together.
-    controls::Grid mover;
-    controls::Canvas host;
-    host.IsHitTestVisible(false);
-    controls::Grid holder;
-    children(Parent::Of(holder), ctx);
-    mover.Children().Append(host);
-    mover.Children().Append(holder);
-    ShadowTexts(holder, host);
-    panel.Children().Append(mover);
+    if (isOverflow) {
+        controls::Grid holder;
+        children(Parent::Of(holder), ctx);
+        panel.Children().Append(holder);
+    } else {
+        // The content and the shadows of its text move together.
+        controls::Grid mover;
+        controls::Canvas host;
+        host.IsHitTestVisible(false);
+        controls::Grid holder;
+        children(Parent::Of(holder), ctx);
+        mover.Children().Append(host);
+        mover.Children().Append(holder);
+        ShadowTexts(holder, host);
+        panel.Children().Append(mover);
+    }
     // Each frame while running moves the content.
     auto running = std::make_shared<bool>(false);
     auto token = std::make_shared<winrt::event_token>();
     auto last = std::make_shared<std::optional<std::chrono::steady_clock::time_point>>();
-    auto keep = winrt::make_weak(panel);
+    auto holdState = std::make_shared<bool>(false);
     auto stop = [running, token] {
         if (!*running) return;
         *running = false;
@@ -377,16 +450,44 @@ inline void Marquee(Parent const& p, Ctx const& ctx, MarqueeProps props, Build c
             panel.InvalidateArrange();
         });
     };
+    auto syncClock = [keep, holdState, marquee, isOverflow, start, stop] {
+        if (!keep.get() || *holdState || Reduced() || (isOverflow && !marquee->overflowing)) stop();
+        else start();
+    };
+    if (isOverflow) {
+        marquee->onOverflowChanged = [syncClock](bool) { syncClock(); };
+    }
     auto paused = props.paused;
-    Reactive::Run([ctx, paused, start, stop] {
+    Reactive::Run([ctx, paused, holdState, syncClock] {
         bool hold = paused && R::Truthy(paused(ctx));
         Reactive::Untrack([&] {
-            if (hold || Reduced()) stop();
-            else start();
+            *holdState = hold;
+            syncClock();
             return 0;
         });
     });
-    Reactive::OnImmediateCleanup(stop);
+    if (props.resetKey) {
+        auto resetKey = props.resetKey;
+        auto prevKey = std::make_shared<std::optional<std::string>>();
+        Reactive::Run([ctx, resetKey, prevKey, marquee, last, keep] {
+            std::string current = R::KeyText(resetKey(ctx));
+            Reactive::Untrack([&] {
+                if (*prevKey && **prevKey != current) {
+                    if (auto panel = keep.get()) {
+                        marquee->elapsed = 0.0;
+                        last->reset();
+                        panel.InvalidateArrange();
+                    }
+                }
+                *prevKey = std::move(current);
+                return 0;
+            });
+        });
+    }
+    Reactive::OnImmediateCleanup([keep, marquee, stop] {
+        if (keep.get()) marquee->onOverflowChanged = nullptr;
+        stop();
+    });
     p.Add(panel);
 }
 

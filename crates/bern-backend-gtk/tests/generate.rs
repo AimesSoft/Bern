@@ -800,7 +800,7 @@ fn layout_features_generate_for_gtk() {
         // stays in the scene.
         "b::Positioned(p, c, b::PositionedProps { x: Some(b::Num::Fixed(0.0)), y: Some(b::Num::Fixed(0.0)), width: Some(b::Num::Fixed(400.0)), height: Some(b::Num::Fixed(300.0)), animate: None, bleed: Some(b::get(|c| V::Bool(true))) }",
         "b::Positioned(p, c, b::PositionedProps { x: Some(b::Num::Fixed(10.0)), y: Some(b::Num::Fixed(20.0)), width: Some(b::Num::Fixed(100.0)), height: Some(b::Num::Fixed(40.0)), animate: Some(M_SMOOTH), bleed: None }",
-        "b::Marquee(p, c, b::MarqueeProps { duration: Some(b::Num::Fixed(8.0)), phase: 0.2, paused: None, opacity: None }",
+        "b::Marquee(p, c, b::MarqueeProps { duration: Some(b::Num::Fixed(8.0)), phase: 0.2, paused: None, opacity: None, mode: None, align: None, reset_key: None }",
         "lines: Some(2.0), font_size: Some(b::Num::Fixed(12.0)), line_height: Some(b::Num::Fixed(16.0))",
         "b::Accordion(p, c, b::AccordionProps { count: Some(b::Num::Fixed(3.0)), selected: Some(b::Num::Fixed(1.0))",
         "b::Flow(p, c, b::FlowProps { gap: Some(b::Num::Fixed(4.0)), align: 0.0 }",
