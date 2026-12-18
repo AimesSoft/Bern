@@ -292,7 +292,7 @@ struct Local {
 pub(crate) type Seeds = (Option<(u8, u8, u8)>, Option<(u8, u8, u8)>);
 
 #[derive(Clone)]
-struct Inner {
+pub struct Ctx {
     theme: Rc<Theme>,
     /// Whether the root window itself is dark (preserved across `with_appearance`).
     window_dark: bool,
@@ -382,10 +382,6 @@ impl Fade {
 /// bottom-left.
 pub type Corners = [f32; 4];
 
-/// The context content builds in.
-#[derive(Clone)]
-pub struct Ctx(Rc<Inner>);
-
 impl Ctx {
     /// A context detached from any open window, used by background surfaces
     /// such as `StatusItem` when all windows are closed.
@@ -418,7 +414,7 @@ impl Ctx {
         controls: Option<Rc<RefCell<Vec<Control>>>>,
     ) -> Self {
         let window_dark = theme.dark;
-        Ctx(Rc::new(Inner {
+        Ctx {
             theme,
             window_dark,
             seeds,
@@ -449,14 +445,14 @@ impl Ctx {
             fade: None,
             blur: 0.0,
             blur_own: false,
-        }))
+        }
     }
 
-    fn with(&self, change: impl FnOnce(&mut Inner)) -> Self {
-        let mut inner = (*self.0).clone();
+    fn with(&self, change: impl FnOnce(&mut Ctx)) -> Self {
+        let mut inner = self.clone();
         inner.fade = None;
         change(&mut inner);
-        Ctx(Rc::new(inner))
+        inner
     }
 
     /// The context of an element shown at `opacity` while it moves; whether
@@ -474,12 +470,12 @@ impl Ctx {
     /// motion has it.
     pub fn faded<E: gpui::Styled>(&self, element: E) -> E {
         // What a blurred container draws stays within its box.
-        let element = if self.0.blur_own {
+        let element = if self.blur_own {
             element.overflow_hidden()
         } else {
             element
         };
-        match &self.0.fade {
+        match &self.fade {
             Some(fade) => {
                 fade.taken.set(true);
                 element.opacity(fade.opacity)
@@ -506,13 +502,13 @@ impl Ctx {
 
     /// The value at `path` inside one of the window's draft fields.
     pub fn session_at(&self, session: usize, field: usize, path: &[usize]) -> Value {
-        self.0.win.read_at(Field { session, field }, path)
+        self.win.read_at(Field { session, field }, path)
     }
 
     /// A local variable: a component parameter, row variable or pattern
     /// binding.
     pub fn local(&self, name: &str) -> Value {
-        let mut local = self.0.locals.as_deref();
+        let mut local = self.locals.as_deref();
         while let Some(current) = local {
             if current.name == name {
                 return current.value.clone();
@@ -525,7 +521,7 @@ impl Ctx {
     /// The value at `path` inside a local variable, without cloning the whole
     /// record along the way.
     pub fn local_at(&self, name: &str, path: &[usize]) -> Value {
-        let mut local = self.0.locals.as_deref();
+        let mut local = self.locals.as_deref();
         while let Some(current) = local {
             if current.name == name {
                 return if path.is_empty() {
@@ -543,11 +539,11 @@ impl Ctx {
     /// `expanded`, `large`), `short`; `idle` and `tv` never hold here.
     pub fn window(&self, field: &str) -> Value {
         if field == "key" {
-            return Value::Text(self.0.win.key.to_string());
+            return Value::Text(self.win.key.to_string());
         }
         let def = host().def;
-        let width = f64::from(self.0.win.width.get());
-        let height = f64::from(self.0.win.height.get());
+        let width = f64::from(self.win.width.get());
+        let height = f64::from(self.win.height.get());
         let compact = def.compact_below.unwrap_or(600.0);
         let below = |limit: Option<f64>| limit.is_some_and(|limit| width < limit);
         let size = if width < compact {
@@ -565,9 +561,9 @@ impl Ctx {
             "keyboard" => true,
             "touch" => crate::native::touchscreen(),
             "low_ram" => false,
-            "idle" => self.0.win.idle(),
-            "hovered" => self.0.win.pointer_inside.get(),
-            "fullscreen" => self.0.win.fullscreen.get(),
+            "idle" => self.win.idle(),
+            "hovered" => self.win.pointer_inside.get(),
+            "fullscreen" => self.win.fullscreen.get(),
             "menu_bar" => true,
             _ => false,
         })
@@ -576,7 +572,7 @@ impl Ctx {
     /// Playback state of an application player: one of the fields a
     /// declaration reads, such as `players.preview.position`.
     pub fn player(&self, player: &str, field: &str) -> Value {
-        crate::media::player_field_for_window(&self.0.win.id, player, field)
+        crate::media::player_field_for_window(&self.win.id, player, field)
     }
 
     /// The context of a referenced component: its own name and parameters.
@@ -599,7 +595,7 @@ impl Ctx {
     /// The context with a local variable: a row variable or a binding of a
     /// pattern.
     pub fn with_local(&self, name: &'static str, value: Value) -> Self {
-        let next = self.0.locals.clone();
+        let next = self.locals.clone();
         self.with(|inner| {
             inner.locals = Some(Rc::new(Local { name, value, next }));
         })
@@ -633,7 +629,7 @@ impl Ctx {
     }
 
     pub(crate) fn scroller(&self) -> Option<(Rc<str>, bool)> {
-        self.0.scroller.clone()
+        self.scroller.clone()
     }
 
     /// The context of the layers of a `Stack(under_bars:)`.
@@ -643,28 +639,28 @@ impl Ctx {
 
     /// Whether this content reaches under the title bar.
     pub fn is_under_bars(&self) -> bool {
-        self.0.under_bars
+        self.under_bars
     }
 
     pub(crate) fn item_of(&self) -> Option<Rc<str>> {
-        self.0.item_of.clone()
+        self.item_of.clone()
     }
 
     /// The scroll view whose items the rows of a list here are.
     pub(crate) fn scroll_of(&self) -> Option<Rc<str>> {
-        self.0.scroll.clone()
+        self.scroll.clone()
     }
 
     /// Whether the enclosing window itself is in dark appearance, ignoring
     /// local `appearance: dark` / `light` overrides.
     pub fn window_dark(&self) -> bool {
-        self.0.window_dark
+        self.window_dark
     }
 
     /// The context of content shown in the light or dark appearance
     /// whatever the window's (`appearance: dark`).
     pub fn with_appearance(&self, dark: bool) -> Self {
-        let seed = if dark { self.0.seeds.1 } else { self.0.seeds.0 };
+        let seed = if dark { self.seeds.1 } else { self.seeds.0 };
         self.with(|inner| {
             inner.theme = crate::theme::of(dark, seed);
             inner.foreground = None;
@@ -692,8 +688,7 @@ impl Ctx {
 
     /// The color of text and icons that name none.
     pub fn foreground(&self) -> gpui::Rgba {
-        self.0
-            .foreground
+        self.foreground
             .unwrap_or_else(|| self.color("text.primary"))
     }
 
@@ -703,7 +698,7 @@ impl Ctx {
     }
 
     pub fn enabled(&self) -> bool {
-        self.0.enabled
+        self.enabled
     }
 
     /// The context of a form's sections.
@@ -712,7 +707,7 @@ impl Ctx {
     }
 
     pub fn form(&self) -> crate::form::FormProps {
-        self.0.form
+        self.form
     }
 
     /// Whether rows built in this context already receive grouped `Section` insets.
@@ -721,7 +716,7 @@ impl Ctx {
     }
 
     pub fn in_section_row(&self) -> bool {
-        self.0.section_row
+        self.section_row
     }
 
     /// The context inside a `Navigation` whose path is `path`.
@@ -733,7 +728,7 @@ impl Ctx {
     }
 
     pub fn nav(&self) -> Option<Field> {
-        self.0.nav
+        self.nav
     }
 
     /// The context of a sidebar's items, which set `selection`.
@@ -742,7 +737,7 @@ impl Ctx {
     }
 
     pub fn sidebar(&self) -> Option<Field> {
-        self.0.sidebar
+        self.sidebar
     }
 
     pub fn in_toolbar(&self, inside: bool) -> Self {
@@ -750,7 +745,7 @@ impl Ctx {
     }
 
     pub fn toolbar(&self) -> bool {
-        self.0.toolbar
+        self.toolbar
     }
 
     /// The context of a container with content shown only while the
@@ -760,7 +755,7 @@ impl Ctx {
     }
 
     pub fn reveals(&self) -> bool {
-        self.0.reveal
+        self.reveal
     }
 
     /// The context of one element, with how it takes its container's
@@ -771,10 +766,10 @@ impl Ctx {
         let mut round = [0.0; 4];
         for (corner, radius) in round.iter_mut().enumerate() {
             if mask & (1 << corner) != 0 {
-                *radius = self.0.inner[corner];
+                *radius = self.inner[corner];
             }
         }
-        if round == self.0.round && round == self.0.inner && self.0.fade.is_none() {
+        if round == self.round && round == self.inner && self.fade.is_none() {
             return self.clone();
         }
         self.with(|inner| {
@@ -792,8 +787,8 @@ impl Ctx {
     /// past its border.
     pub fn effective_corners(&self, own: Option<f32>) -> Corners {
         match own {
-            Some(radius) => self.0.round.map(|outer| outer.max(radius)),
-            None => self.0.round,
+            Some(radius) => self.round.map(|outer| outer.max(radius)),
+            None => self.round,
         }
     }
 
@@ -810,7 +805,7 @@ impl Ctx {
                 corners[corner] = 0.0;
             }
         }
-        if corners == self.0.inner && self.0.fade.is_none() {
+        if corners == self.inner && self.fade.is_none() {
             return self.clone();
         }
         self.with(|inner| inner.inner = corners)
@@ -841,16 +836,16 @@ impl Ctx {
 
     /// Whether the content is in a `Modal`.
     pub fn in_modal_content(&self) -> bool {
-        self.0.modal
+        self.modal
     }
 
     /// The corners of the element's box that lie on rounded corners.
     pub fn round(&self) -> Corners {
-        self.0.round
+        self.round
     }
 
     pub fn grown(&self, grow: Grow) -> Self {
-        if self.0.grow == grow && !self.0.in_row && self.0.fade.is_none() && !self.0.blur_own {
+        if self.grow == grow && !self.in_row && self.fade.is_none() && !self.blur_own {
             return self.clone();
         }
         self.with(|inner| {
@@ -861,7 +856,7 @@ impl Ctx {
     }
 
     pub fn in_row(&self) -> Self {
-        if self.0.in_row {
+        if self.in_row {
             return self.clone();
         }
         self.with(|inner| {
@@ -870,14 +865,14 @@ impl Ctx {
     }
 
     pub fn is_in_row(&self) -> bool {
-        self.0.in_row
+        self.in_row
     }
 
     /// The context of an element blurred with `radius` points (`blur`),
     /// blurred as much as it already was too.
     pub fn blurred(&self, radius: f32) -> Self {
         let radius = radius.max(0.0);
-        let fade = self.0.fade.clone();
+        let fade = self.fade.clone();
         self.with(|inner| {
             inner.blur = (inner.blur * inner.blur + radius * radius).sqrt();
             inner.blur_own = true;
@@ -887,26 +882,26 @@ impl Ctx {
 
     /// How blurred what is built here is, in points.
     pub fn blur(&self) -> f32 {
-        self.0.blur
+        self.blur
     }
 
     pub fn grow(&self) -> Grow {
-        self.0.grow
+        self.grow
     }
 
     pub fn theme(&self) -> &Rc<Theme> {
-        &self.0.theme
+        &self.theme
     }
 
     pub fn win(&self) -> &Rc<Win> {
-        &self.0.win
+        &self.win
     }
 
     /// The control target of `id` here: `component.id`, with the row keys
     /// inside lists.
     pub fn target(&self, id: &str) -> String {
-        let mut target = format!("{}.{id}", self.0.scope);
-        for key in &self.0.keys {
+        let mut target = format!("{}.{id}", self.scope);
+        for key in &self.keys {
             target.push_str(&format!("[{key}]"));
         }
         target
@@ -916,7 +911,7 @@ impl Ctx {
     /// id, whether it is open, under the pointer, scrolled): its target,
     /// apart for each place its component is called.
     pub fn key(&self, id: &str) -> String {
-        format!("{}|{}", self.0.instance, self.target(id))
+        format!("{}|{}", self.instance, self.target(id))
     }
 
     /// An element id unique in the window for the control `id`.
@@ -925,41 +920,41 @@ impl Ctx {
     }
 
     pub fn read(&self, field: Field) -> Value {
-        self.0.win.read(field)
+        self.win.read(field)
     }
 
     pub fn write(&self, field: Field, value: Value) -> bool {
-        self.0.win.write(field, value)
+        self.win.write(field, value)
     }
 
     pub fn color(&self, role: &str) -> Rgba {
-        if let Some(tint) = self.0.tint {
+        if let Some(tint) = self.tint {
             match role {
                 "accent" | "accent.text" | "focus.indicator" | "selection.background" => {
-                    return self.0.theme.color(tint);
+                    return self.theme.color(tint);
                 }
                 "button.prominent.hover" => {
-                    let mut c = self.0.theme.color(tint);
+                    let mut c = self.theme.color(tint);
                     c.a *= 0.9;
                     return c;
                 }
                 "button.prominent.pressed" => {
-                    let mut c = self.0.theme.color(tint);
+                    let mut c = self.theme.color(tint);
                     c.a *= 0.8;
                     return c;
                 }
                 "on_accent" | "selection.foreground" => {
-                    return self.0.theme.color("surface.canvas");
+                    return self.theme.color("surface.canvas");
                 }
                 _ => {}
             }
         }
-        self.0.theme.color(role)
+        self.theme.color(role)
     }
 
     /// Whether the hosting window currently uses a dark appearance.
     pub fn theme_is_dark(&self) -> bool {
-        self.0.theme.dark
+        self.theme.dark
     }
 
     /// Resolve a Bern semantic color role in the hosting window's theme.
@@ -969,8 +964,8 @@ impl Ctx {
 
     /// Resolve a theme role to light and dark RGB byte tuples for `WindowSet(accent:)`.
     pub fn role_accent(&self, role: &str) -> ((u8, u8, u8), (u8, u8, u8)) {
-        let light = crate::theme::of(false, self.0.seeds.0).role_rgb(role);
-        let dark = crate::theme::of(true, self.0.seeds.1).role_rgb(role);
+        let light = crate::theme::of(false, self.seeds.0).role_rgb(role);
+        let dark = crate::theme::of(true, self.seeds.1).role_rgb(role);
         (light, dark)
     }
 
@@ -983,13 +978,13 @@ impl Ctx {
 
     /// List a control for external entries, while they look.
     pub fn list(&self, control: Control) {
-        if let Some(controls) = &self.0.controls {
+        if let Some(controls) = &self.controls {
             controls.borrow_mut().push(control);
         }
     }
 
     pub fn listing(&self) -> bool {
-        self.0.controls.is_some()
+        self.controls.is_some()
     }
 }
 
