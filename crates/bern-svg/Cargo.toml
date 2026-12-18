@@ -19,4 +19,4 @@ svg = ["dep:roxmltree"]
 
 [dependencies]
 roxmltree = { version = "0.21", optional = true }
-tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }

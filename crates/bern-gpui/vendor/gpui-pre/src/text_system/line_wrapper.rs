@@ -512,9 +512,12 @@ impl LineWrapper {
     }
 
     /// The byte offsets in `text` at which a line break is allowed.
-    pub(crate) fn break_indices(text: &str) -> impl Iterator<Item = usize> {
-        icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
-            .segment_str(text)
+    pub(crate) fn break_indices(text: &str) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(0).chain(
+            unicode_linebreak::linebreaks(text)
+                .map(|(ix, _)| ix)
+                .filter(|&ix| ix > 0),
+        )
     }
 
     #[inline(always)]

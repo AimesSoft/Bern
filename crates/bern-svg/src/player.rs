@@ -1680,6 +1680,7 @@ impl Player {
                     )?,
                     GradientKind::Radial { cx, cy, r, fx, fy } => RadialGradient::new(
                         Point::from_xy(fx, fy),
+                        0.0,
                         Point::from_xy(cx, cy),
                         r.max(1e-5),
                         sk_stops,

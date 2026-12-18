@@ -38,6 +38,8 @@ ui = "swiftui"
 # Default dual frontends; omit unless you want to restrict versions or split packages:
 # frontends = ["swiftui", "swiftui-16"]
 # packages = "one"           # "one" (default, single .ipa) or "separate"
+# Optional: restrict device families (`["iphone", "ipad"]` by default; e.g. `["ipad"]` for iPad-only apps and smaller Assets.car):
+# devices = ["iphone", "ipad"]
 ```
 
 ### Dual frontends (`swiftui` + `swiftui-16`)

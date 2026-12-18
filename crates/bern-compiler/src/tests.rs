@@ -795,6 +795,7 @@ mod independent_target {
                     web_ui: None,
                     page_only: false,
                     separate_packages: false,
+                    devices: Vec::new(),
                     abis: vec![],
                     installer: None,
                 },
@@ -831,6 +832,7 @@ mod independent_target {
                 web_ui: None,
                 page_only: false,
                 separate_packages: false,
+                devices: Vec::new(),
                 abis: vec![],
                 installer: None,
             })

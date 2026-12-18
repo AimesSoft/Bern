@@ -248,6 +248,7 @@ impl Target for SwiftUiIos {
         let bundle = PathBuf::from(format!("{product}.app"));
         let frontends = FrontEnds::of(&context.target);
         let app_icons = crate::app_icon_contours(app, context)?;
+        let devices = ios_devices(&context.target);
         let mut files = swift_sources(app, frontends, app_icons);
         files.extend([
             GeneratedFile::text("Sources/bern.h", HEADER),
@@ -257,7 +258,7 @@ impl Target for SwiftUiIos {
             GeneratedFile::text("tools/src/cli.rs", glue::cli_rs(context, app)),
             GeneratedFile::text(
                 bundle.join("Info.plist"),
-                resources::info_plist_ios(app, &product, frontends.minimum()),
+                resources::info_plist_ios_for_devices(app, &product, frontends.minimum(), &devices),
             ),
         ]);
         files.extend(resources::simulator_keychain_file(app, context));
@@ -1290,6 +1291,27 @@ fn swiftc(
 /// `platform` (`iphonesimulator` or `iphoneos`). A declared Icon Composer
 /// document is compiled with the catalog: Liquid Glass layers for iOS 26,
 /// and flat images drawn from them for earlier systems.
+/// Effective iOS device families for a target (`["iphone", "ipad"]` when
+/// omitted in `Bern.toml`).
+pub(crate) fn ios_devices(target: &TargetConfig) -> Vec<&'static str> {
+    if target.devices.is_empty() {
+        return vec!["iphone", "ipad"];
+    }
+    let mut out = Vec::with_capacity(target.devices.len());
+    for device in &target.devices {
+        match device.as_str() {
+            "iphone" => out.push("iphone"),
+            "ipad" => out.push("ipad"),
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        vec!["iphone", "ipad"]
+    } else {
+        out
+    }
+}
+
 fn actool(
     app: &Application,
     context: &BuildContext,
@@ -1311,6 +1333,11 @@ fn actool(
         }
         alternates.extend(["--alternate-app-icon".to_string(), asset]);
     }
+    let mut target_devices = Vec::new();
+    for device in ios_devices(&context.target) {
+        target_devices.push("--target-device".to_string());
+        target_devices.push(device.to_string());
+    }
     Ok([
         vec!["actool".into()],
         catalogs,
@@ -1328,10 +1355,9 @@ fn actool(
         vec![
             "--output-partial-info-plist".into(),
             path(&output.join("AssetCatalog.plist")),
-            "--target-device".into(),
-            "iphone".into(),
-            "--target-device".into(),
-            "ipad".into(),
+        ],
+        target_devices,
+        vec![
             "--optimization".into(),
             "space".into(),
             "--output-format".into(),

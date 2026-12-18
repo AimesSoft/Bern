@@ -635,11 +635,31 @@ fn document_entries(kinds: &[String], bundle_id: &str, ios: bool) -> String {
     out
 }
 
-/// The Info.plist of an iOS app for the simulator: several scenes, which
-/// iPad opens as windows (iPhone keeps one); a launch screen and every
-/// orientation on iPad, as resizable iPad windows need; the icon from the
-/// compiled asset catalog.
+/// The Info.plist of an iOS app for both iPhone and iPad.
+#[cfg(test)]
 pub fn info_plist_ios(app: &Application, executable: &str, minimum_ios: &str) -> String {
+    info_plist_ios_for_devices(app, executable, minimum_ios, &["iphone", "ipad"])
+}
+
+/// The Info.plist of an iOS app tailored to the target's `devices` families
+/// (`"iphone"`, `"ipad"`, or both): several scenes when iPad is included; a
+/// launch screen and appropriate orientations; the icon from the compiled
+/// asset catalog.
+pub fn info_plist_ios_for_devices(
+    app: &Application,
+    executable: &str,
+    minimum_ios: &str,
+    devices: &[&str],
+) -> String {
+    let has_iphone = devices.is_empty() || devices.contains(&"iphone");
+    let has_ipad = devices.is_empty() || devices.contains(&"ipad");
+    let device_family: String = [
+        has_iphone.then_some("\n        <integer>1</integer>"),
+        has_ipad.then_some("\n        <integer>2</integer>"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let name = translation(
         &app.app.name,
         &app.languages.default,
@@ -679,6 +699,23 @@ pub fn info_plist_ios(app: &Application, executable: &str, minimum_ios: &str) ->
     </dict>"#,
         icon = crate::ios::ICON_NAME
     );
+    let ipad_icons = if has_ipad {
+        format!("\n    <key>CFBundleIcons~ipad</key>\n    {icons}")
+    } else {
+        String::new()
+    };
+    let ipad_orientations = if has_ipad {
+        r#"
+    <key>UISupportedInterfaceOrientations~ipad</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationPortraitUpsideDown</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>"#
+    } else {
+        ""
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -693,9 +730,7 @@ pub fn info_plist_ios(app: &Application, executable: &str, minimum_ios: &str) ->
     <key>CFBundleExecutable</key>
     <string>{executable}</string>
     <key>CFBundleIcons</key>
-    {icons}
-    <key>CFBundleIcons~ipad</key>
-    {icons}
+    {icons}{ipad_icons}
     <key>CFBundleIdentifier</key>
     <string>{bundle}</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -725,9 +760,7 @@ pub fn info_plist_ios(app: &Application, executable: &str, minimum_ios: &str) ->
         <true/>
     </dict>
     <key>UIDeviceFamily</key>
-    <array>
-        <integer>1</integer>
-        <integer>2</integer>
+    <array>{device_family}
     </array>
     <key>UILaunchScreen</key>
     <dict/>
@@ -736,14 +769,7 @@ pub fn info_plist_ios(app: &Application, executable: &str, minimum_ios: &str) ->
         <string>UIInterfaceOrientationPortrait</string>
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
-    </array>
-    <key>UISupportedInterfaceOrientations~ipad</key>
-    <array>
-        <string>UIInterfaceOrientationPortrait</string>
-        <string>UIInterfaceOrientationPortraitUpsideDown</string>
-        <string>UIInterfaceOrientationLandscapeLeft</string>
-        <string>UIInterfaceOrientationLandscapeRight</string>
-    </array>{documents}{files}{audio}{photos}{local_network}{cleartext}
+    </array>{ipad_orientations}{documents}{files}{audio}{photos}{local_network}{cleartext}
 </dict>
 </plist>
 "#,
@@ -1271,5 +1297,21 @@ mod tests {
                 "{language}"
             );
         }
+    }
+
+    #[test]
+    fn ios_info_plist_respects_devices_filter() {
+        let hello = app("hello");
+        let ipad_only = info_plist_ios_for_devices(&hello, "Hello", "17.0", &["ipad"]);
+        assert!(ipad_only.contains("<integer>2</integer>"));
+        assert!(!ipad_only.contains("<integer>1</integer>"));
+        assert!(ipad_only.contains("CFBundleIcons~ipad"));
+        assert!(ipad_only.contains("UISupportedInterfaceOrientations~ipad"));
+
+        let iphone_only = info_plist_ios_for_devices(&hello, "Hello", "17.0", &["iphone"]);
+        assert!(iphone_only.contains("<integer>1</integer>"));
+        assert!(!iphone_only.contains("<integer>2</integer>"));
+        assert!(!iphone_only.contains("CFBundleIcons~ipad"));
+        assert!(!iphone_only.contains("UISupportedInterfaceOrientations~ipad"));
     }
 }
