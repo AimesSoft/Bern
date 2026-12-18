@@ -1301,7 +1301,8 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
         auto port = static_cast<float>(viewer.ViewportWidth());
         if (port <= 0) return;
         try {
-            auto content = viewer.Content().as<xaml::UIElement>();
+            auto content = viewer.Content().try_as<xaml::UIElement>();
+            if (!content) return;
             auto origin = panel.TransformToVisual(content).TransformPoint({0, 0});
             row->sight = Rect{static_cast<float>(viewer.HorizontalOffset()) - origin.X, 0, port, static_cast<float>(panel.ActualHeight())};
         } catch (winrt::hresult_error const&) {
@@ -1339,12 +1340,14 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
             float port = static_cast<float>(viewer.ViewportWidth());
             float x = static_cast<float>(row->padding.Left) + row->starts[idx];
             try {
-                auto content = viewer.Content().as<xaml::UIElement>();
-                auto origin = panel.TransformToVisual(content).TransformPoint({0, 0});
-                viewer.ChangeView(static_cast<double>(origin.X + x), nullptr, nullptr, true);
+                auto content = viewer.Content().try_as<xaml::UIElement>();
+                if (content) {
+                    auto origin = panel.TransformToVisual(content).TransformPoint({0, 0});
+                    viewer.ChangeView(static_cast<double>(origin.X + x), nullptr, nullptr, true);
+                }
             } catch (winrt::hresult_error const&) {
             }
-            row->sight = Rect{x, 0, port, static_cast<float>(panel.ActualHeight())};
+            if (port > 0) row->sight = Rect{x, 0, port, static_cast<float>(panel.ActualHeight())};
             row->trimmedWhileHidden = false;
             row->Update(false, &key);
             auto found = row->built.find(key);
@@ -1352,8 +1355,13 @@ inline void LazyRow(Parent const& p, Ctx const& ctx, StackProps props, EachProps
             return found->second->host.Children().GetAt(0);
         });
     }
-    auto loadedToken = panel.Loaded([keep, row, hook, attachViewer](auto&&, auto&&) {
-        if (row->disposed || hook->viewer.get()) return;
+    auto loadedToken = panel.Loaded([keep, row, hook, look, attachViewer](auto&&, auto&&) {
+        if (row->disposed) return;
+        if (hook->viewer.get()) {
+            look();
+            if (!row->Current()) row->Later();
+            return;
+        }
         auto panel = keep.get();
         if (!panel) return;
         for (xaml::DependencyObject at = media::VisualTreeHelper::GetParent(panel); at; at = media::VisualTreeHelper::GetParent(at)) {

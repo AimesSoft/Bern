@@ -8405,6 +8405,36 @@ fn winui3_lazy_grid_tracks_scrollviewer_viewport_through_ancestor_transitions() 
 }
 
 #[test]
+fn winui3_lazy_row_tracks_scrollviewer_viewport_through_ancestor_transitions() {
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    let lazy_row_start = features
+        .find("inline void LazyRow(")
+        .expect("LazyRow definition");
+    let lazy_row_end = features[lazy_row_start..]
+        .find("struct WheelTarget")
+        .map(|o| lazy_row_start + o)
+        .expect("end of LazyRow");
+    let lazy_row = &features[lazy_row_start..lazy_row_end];
+
+    for part in [
+        "auto content = viewer.Content().try_as<xaml::UIElement>();",
+        "if (port > 0) row->sight = Rect{x, 0, port, static_cast<float>(panel.ActualHeight())};",
+        "if (hook->viewer.get()) {\n            look();\n            if (!row->Current()) row->Later();\n            return;\n        }",
+        "if (row->blind || hook->viewer.get()) look();",
+    ] {
+        assert!(lazy_row.contains(part), "LazyRow missing `{part}`");
+    }
+    assert!(
+        !lazy_row.contains("if (row->disposed || hook->viewer.get()) return;"),
+        "LazyRow Loaded handler must still refresh viewport and schedule update when ScrollViewer is already attached"
+    );
+    assert!(
+        !lazy_row.contains("viewer.Content().as<xaml::UIElement>()"),
+        "LazyRow must use try_as<xaml::UIElement>() instead of throwing as<>()"
+    );
+}
+
+#[test]
 fn status_item_source_template_title_and_panel_generate_for_winui3() {
     let protocol = r#"
 #[bern::protocol(namespace = "statuspanel", version = 1)]
