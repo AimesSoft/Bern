@@ -51,9 +51,10 @@ fn capture_all() {
     let Some(directory) = directory() else { return };
     let _ = std::fs::create_dir_all(&directory);
     for win in windows::all() {
-        let path = directory.join(format!("{}.png", win.id.replace('#', "-")));
+        let id = win.id_string();
+        let path = directory.join(format!("{}.png", id.replace('#', "-")));
         if let Err(problem) = capture(&win.window, &path) {
-            eprintln!("bern: snapshot of {}: {problem}", win.id);
+            eprintln!("bern: snapshot of {id}: {problem}");
         }
     }
 }

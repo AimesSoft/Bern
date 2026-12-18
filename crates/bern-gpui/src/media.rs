@@ -21,7 +21,7 @@ use bern_ffi::media_contract::kernel::{self, FrameSink, SurfaceHandle, SurfaceKi
 use bern_ffi::media_contract::{MediaCommand, Observation, PLAYER_FIELDS, Phase, media_catalog};
 use gpui::{Bounds, IntoElement, ParentElement, Pixels, RenderImage, Styled, div};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -78,20 +78,31 @@ thread_local! {
     /// fields of its `MediaPlayer` record.
     static PLAYERS: RefCell<HashMap<String, Vec<Value>>> = RefCell::new(HashMap::new());
     static PLAYERS_REVISION: Cell<u64> = const { Cell::new(0) };
-    /// A declaration read a player's state, so its changes redraw.
-    static PLAYERS_READ: Cell<bool> = const { Cell::new(false) };
+    /// Windows that read a player's state during their latest frame.
+    static PLAYER_READERS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// Fallback flag when `player_field` is called without a window id.
+    static PLAYERS_READ_GLOBAL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Which windows need a redraw after a media state update.
+pub(crate) enum MediaUpdate {
+    /// No visible change or no window reads player state.
+    None,
+    /// Only these specific windows read player state or host a video.
+    Windows(HashSet<String>),
+    /// Broadcast to all windows (e.g. a detached caller read player state).
+    All,
 }
 
 /// Take the media hub's state (`on_media_state`, `bern_media_snapshot`):
-/// its revision, then every player. Whether the windows should render
-/// again.
-pub(crate) fn receive_state(bytes: &[u8]) -> bool {
+/// its revision, then every player. Returns which windows should render again.
+pub(crate) fn receive_state(bytes: &[u8]) -> MediaUpdate {
     let mut reader = Reader::new(bytes);
     let (Ok(revision), Ok(count)) = (reader.u64(), reader.u32()) else {
-        return false;
+        return MediaUpdate::None;
     };
     if revision < PLAYERS_REVISION.with(Cell::get) {
-        return false;
+        return MediaUpdate::None;
     }
     let (types, _) = media_catalog();
     let record = Type::Record {
@@ -100,22 +111,63 @@ pub(crate) fn receive_state(bytes: &[u8]) -> bool {
     let mut players = HashMap::new();
     for _ in 0..count {
         let Ok(Value::Record(fields)) = decode(&record, &types, &mut reader) else {
-            return false;
+            return MediaUpdate::None;
         };
         if let Some(Value::Text(id)) = fields.first() {
             players.insert(id.clone(), fields);
         }
     }
+    let changed = PLAYERS.with(|current| {
+        let mut current = current.borrow_mut();
+        let changed = *current != players;
+        *current = players;
+        changed
+    });
     PLAYERS_REVISION.with(|current| current.set(revision));
-    PLAYERS.with(|current| *current.borrow_mut() = players);
-    PLAYERS_READ.with(Cell::get)
+    if !changed {
+        return MediaUpdate::None;
+    }
+    if PLAYERS_READ_GLOBAL.with(Cell::get) {
+        return MediaUpdate::All;
+    }
+    let mut targets = PLAYER_READERS.with(|readers| readers.borrow().clone());
+    VIEWS.with(|views| {
+        for view in views.borrow().values() {
+            targets.insert(view.window.clone());
+        }
+    });
+    if targets.is_empty() {
+        MediaUpdate::None
+    } else {
+        MediaUpdate::Windows(targets)
+    }
+}
+
+/// `players.<player>.<field>` in a declaration, tracked for `window_id` so
+/// media updates redraw only windows that actually read player state.
+pub(crate) fn player_field_for_window(window_id: &str, player: &str, field: &str) -> Value {
+    if !window_id.is_empty() {
+        PLAYER_READERS.with(|readers| {
+            let mut readers = readers.borrow_mut();
+            if !readers.contains(window_id) {
+                readers.insert(window_id.to_string());
+            }
+        });
+    } else {
+        PLAYERS_READ_GLOBAL.with(|read| read.set(true));
+    }
+    player_field_inner(player, field)
 }
 
 /// `players.<player>.<field>` in a declaration, from the player's last
 /// reported state; before any, the state of a player that has loaded
 /// nothing.
 pub fn player_field(player: &str, field: &str) -> Value {
-    PLAYERS_READ.with(|read| read.set(true));
+    PLAYERS_READ_GLOBAL.with(|read| read.set(true));
+    player_field_inner(player, field)
+}
+
+fn player_field_inner(player: &str, field: &str) -> Value {
     PLAYERS.with(|players| {
         let players = players.borrow();
         let fields = players.get(player);
@@ -211,7 +263,7 @@ impl Surface {
         not(any(target_os = "macos", target_os = "windows")),
         allow(unused_variables)
     )]
-    fn new(kind: SurfaceKind, window: &mut gpui::Window) -> Option<Self> {
+    fn new(kind: SurfaceKind, window: &mut gpui::Window, window_id: &str) -> Option<Self> {
         // A native surface shows through where the window paints nothing.
         let _under = |window: &mut gpui::Window| {
             window.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent)
@@ -231,7 +283,10 @@ impl Surface {
             }
             SurfaceKind::FrameSink => {
                 let latest = Arc::new(Latest::default());
-                let handle = kernel::register_frame_sink(Arc::new(Sink(Arc::clone(&latest))));
+                let handle = kernel::register_frame_sink(Arc::new(Sink {
+                    latest: Arc::clone(&latest),
+                    window_id: window_id.to_string(),
+                }));
                 Some(Surface::Pictures(Pictures {
                     handle,
                     latest,
@@ -300,15 +355,22 @@ struct Latest {
 }
 
 /// The sink a kernel hands a view's pictures to, from its own threads.
-struct Sink(Arc<Latest>);
+struct Sink {
+    latest: Arc<Latest>,
+    window_id: String,
+}
 
 impl FrameSink for Sink {
     fn present(&self, frame: VideoFrame) {
-        if let Ok(mut latest) = self.0.frame.lock() {
+        if let Ok(mut latest) = self.latest.frame.lock() {
             *latest = Some(frame);
         }
-        if !self.0.asked.swap(true, Ordering::AcqRel) {
-            crate::host::redraw();
+        if !self.latest.asked.swap(true, Ordering::AcqRel) {
+            if self.window_id.is_empty() {
+                crate::host::redraw();
+            } else {
+                crate::host::redraw_window(self.window_id.clone());
+            }
         }
     }
 }
@@ -427,6 +489,9 @@ pub(crate) fn has_video(window: &str) -> bool {
 
 /// Mark the videos of `window` as not yet drawn in this frame.
 pub(crate) fn begin(window: &str) {
+    PLAYER_READERS.with(|readers| {
+        readers.borrow_mut().remove(window);
+    });
     VIEWS.with(|views| {
         for view in views.borrow_mut().values_mut() {
             if view.window == window {
@@ -435,6 +500,16 @@ pub(crate) fn begin(window: &str) {
         }
     });
     HOLES.with(|holes| holes.borrow_mut().remove(window));
+}
+
+/// Drop per-window media reader state when a window closes.
+pub(crate) fn forget_window(window: &str) {
+    PLAYER_READERS.with(|readers| {
+        readers.borrow_mut().remove(window);
+    });
+    HOLES.with(|holes| {
+        holes.borrow_mut().remove(window);
+    });
 }
 
 /// Take back the surfaces of `window` its frame did not draw; all of them
@@ -930,7 +1005,7 @@ fn place(
         let mut views = views.borrow_mut();
         let view = views.get_mut(token)?;
         if view.surface.is_none() {
-            view.surface = Surface::new(kind, window);
+            view.surface = Surface::new(kind, window, window_id);
             log(|| format!("{token}: {kind:?} surface {}", view.surface.is_some()));
         }
         let surface = view.surface.as_ref()?;

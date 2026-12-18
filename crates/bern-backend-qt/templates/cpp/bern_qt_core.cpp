@@ -8,13 +8,19 @@
 #include <QBuffer>
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QImageReader>
 #include <QNetworkRequest>
+#include <QPixmapCache>
+#include <QThread>
 #include <QThreadPool>
 #include <QUrlQuery>
 
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 namespace bern::qt {
 
@@ -36,7 +42,7 @@ void Register(Ctx const& ctx, std::string_view id, std::string role, TextFn labe
         std::move(actions),
         ctx.shown,
     };
-    Reactive::OnCleanup([token] { entries.erase(token); });
+    Reactive::OnImmediateCleanup([token] { entries.erase(token); });
 }
 }  // namespace Controls
 
@@ -45,6 +51,197 @@ Cell<uint64_t> themeTick{0};
 Cell<QString> globalFontFamily{};
 bool hasGlobalFontFamily = false;
 }  // namespace B
+
+// ---------------------------------------------------------------------------
+// Frame-sliced DeferredDispose queue & idle memory reclamation
+
+namespace {
+bool s_engineInitialized = false;
+}  // namespace
+
+namespace DeferredDispose {
+
+namespace {
+
+struct Task {
+    std::unique_ptr<Scope> scope;
+    std::vector<QPointer<QQuickItem>> items;
+    size_t itemIndex = 0;
+};
+
+struct State {
+    std::deque<Task> queue;
+    QPointer<QTimer> timer;
+    bool draining = false;
+};
+
+State& Queue() {
+    static State state;
+    return state;
+}
+
+void DrainSlice();
+
+void ScheduleNextSlice() {
+    auto& state = Queue();
+    if (state.queue.empty() || !qApp) return;
+    if (!state.timer) {
+        state.timer = new QTimer(qApp);
+        state.timer->setSingleShot(true);
+        state.timer->setInterval(16);
+        QObject::connect(state.timer, &QTimer::timeout, qApp, [] { DrainSlice(); });
+    }
+    if (!state.timer->isActive()) {
+        state.timer->start(16);
+    }
+}
+
+void DrainSlice() {
+    auto& state = Queue();
+    if (state.draining) return;
+    state.draining = true;
+    struct Guard {
+        bool& flag;
+        ~Guard() { flag = false; }
+    } guard{state.draining};
+
+    double const startMs = MonotonicMillis();
+    size_t units = 0;
+    while (!state.queue.empty()) {
+        if (units > 0 && (MonotonicMillis() - startMs) >= kBudgetMs) break;
+        auto& front = state.queue.front();
+        if (front.scope) {
+            bool done = front.scope->DisposeSome(8);
+            ++units;
+            if (done) {
+                front.scope.reset();
+            }
+            continue;
+        }
+        size_t batch = 0;
+        while (front.itemIndex < front.items.size() && batch < 8) {
+            QPointer<QQuickItem> item = front.items[front.itemIndex++];
+            if (item) {
+                item->setParentItem(nullptr);
+                item->setVisible(false);
+                item->deleteLater();
+            }
+            ++batch;
+            ++units;
+        }
+        if (front.itemIndex >= front.items.size()) {
+            state.queue.pop_front();
+        }
+    }
+
+    if (!state.queue.empty()) {
+        ScheduleNextSlice();
+    } else {
+        MemoryTrim::ScheduleIdleTrim(250);
+    }
+}
+
+}  // namespace
+
+void Enqueue(std::unique_ptr<Scope> scope, std::vector<QPointer<QQuickItem>> items) {
+    // Phase 1 (synchronous): silence effects/immediate cleanups and detach items.
+    if (scope) scope->Silence();
+    for (auto const& item : items) {
+        if (item) {
+            item->setParentItem(nullptr);
+            item->setVisible(false);
+        }
+    }
+    if (!scope && items.empty()) return;
+    if (!qApp) {
+        if (scope) scope->Dispose();
+        for (auto const& item : items) {
+            if (item) item->deleteLater();
+        }
+        return;
+    }
+    Queue().queue.push_back(Task{std::move(scope), std::move(items), 0});
+    ScheduleNextSlice();
+}
+
+void EnqueueItem(QQuickItem* item) {
+    if (!item) return;
+    Enqueue(nullptr, {QPointer<QQuickItem>(item)});
+}
+
+void EnqueueScope(std::unique_ptr<Scope> scope) {
+    if (!scope) return;
+    Enqueue(std::move(scope), {});
+}
+
+void FlushAll() {
+    auto& state = Queue();
+    if (state.timer) state.timer->stop();
+    while (!state.queue.empty()) {
+        Task task = std::move(state.queue.front());
+        state.queue.pop_front();
+        if (task.scope) {
+            task.scope->Dispose();
+            task.scope.reset();
+        }
+        while (task.itemIndex < task.items.size()) {
+            QPointer<QQuickItem> item = task.items[task.itemIndex++];
+            if (item) {
+                item->setParentItem(nullptr);
+                item->setVisible(false);
+                item->deleteLater();
+            }
+        }
+    }
+}
+
+bool Pending() {
+    return !Queue().queue.empty();
+}
+
+}  // namespace DeferredDispose
+
+namespace MemoryTrim {
+
+namespace {
+QPointer<QTimer> s_idleTrimTimer;
+}  // namespace
+
+void TrimNow(bool aggressive) {
+    if (s_engineInitialized) {
+        if (auto* eng = Engine()) {
+            eng->trimComponentCache();
+        }
+    }
+    QPixmapCache::clear();
+#if __has_include("bern_pictures.h")
+    bern::pictures::TrimCaches(!aggressive);
+#endif
+    TrimAverageImageColorCache(aggressive ? 0 : 64);
+    TrimIconImageCache(aggressive ? 0 : 64);
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+}
+
+void ScheduleIdleTrim(int delayMs) {
+    if (!qApp) return;
+    int waitMs = std::max(50, delayMs);
+    if (!s_idleTrimTimer) {
+        s_idleTrimTimer = new QTimer(qApp);
+        s_idleTrimTimer->setSingleShot(true);
+        QObject::connect(s_idleTrimTimer, &QTimer::timeout, qApp, [] {
+            if (DeferredDispose::Pending()) {
+                ScheduleIdleTrim(250);
+                return;
+            }
+            TrimNow(false);
+        });
+    }
+    s_idleTrimTimer->start(waitMs);
+}
+
+}  // namespace MemoryTrim
 
 // ---------------------------------------------------------------------------
 // Scope attachment & safe lifecycle disposal
@@ -641,10 +838,66 @@ QString ResolveImageUrl(std::string const& raw, bool dark, bool templated, QColo
 }  // namespace B
 
 // ---------------------------------------------------------------------------
-// BernImageProvider (`image://bern/`): icons, resources, served URLs, HTTP(S),
-// SVG rasterization, HDR tone-mapping, and animated WebP first-frame decode.
+// BernImageProvider (`image://bern/`): backed by `bern_pictures.h` (disk +
+// bounded memory/decoded caches, concurrency cap 4, QThreadPool decoding &
+// icon rasterization, 1x physical scaling capped at 1920px, immediate cancel).
 
 namespace {
+
+constexpr size_t kMaxIconCacheEntries = 256;
+
+struct IconImageLru {
+    using Entry = std::pair<std::string, QImage>;
+    std::mutex lock;
+    std::list<Entry> lru;
+    std::unordered_map<std::string, std::list<Entry>::iterator> index;
+};
+
+IconImageLru& IconCache() {
+    static IconImageLru cache;
+    return cache;
+}
+
+std::optional<QImage> FindCachedIcon(std::string const& key) {
+    auto& cache = IconCache();
+    std::lock_guard held(cache.lock);
+    auto found = cache.index.find(key);
+    if (found == cache.index.end()) return std::nullopt;
+    cache.lru.splice(cache.lru.end(), cache.lru, found->second);
+    return found->second->second;
+}
+
+void StoreCachedIcon(std::string const& key, QImage const& img) {
+    if (key.empty() || img.isNull()) return;
+    auto& cache = IconCache();
+    std::lock_guard held(cache.lock);
+    if (auto found = cache.index.find(key); found != cache.index.end()) {
+        found->second->second = img;
+        cache.lru.splice(cache.lru.end(), cache.lru, found->second);
+        return;
+    }
+    cache.lru.emplace_back(key, img);
+    auto inserted = std::prev(cache.lru.end());
+    cache.index.emplace(key, inserted);
+    while (cache.lru.size() > kMaxIconCacheEntries) {
+        auto oldest = cache.lru.begin();
+        cache.index.erase(oldest->first);
+        cache.lru.pop_front();
+    }
+}
+
+std::string MakeIconCacheKey(std::string_view name, QColor const& color, int px, QString const& theme) {
+    std::string key;
+    key.reserve(name.size() + 32);
+    key.append(name);
+    key.push_back('|');
+    key.append(std::to_string(px));
+    key.push_back('|');
+    key.append(color.isValid() ? std::to_string(static_cast<uint32_t>(color.rgba())) : "none");
+    key.push_back('|');
+    key.append(Utf8(theme));
+    return key;
+}
 
 QImage TintAlphaMask(QImage const& src, QColor const& color) {
     if (src.isNull() || !color.isValid()) return src;
@@ -683,12 +936,102 @@ QImage RenderSvgPathData(char const* pathData, int sizePx, QColor const& color) 
     return img;
 }
 
-}  // namespace
+/// Thread-safe freedesktop icon file lookup (avoids `QPixmap` on worker threads).
+QString FindThemeIconFileOnDisk(QString const& iconName, QString const& theme, QString const& fallbackTheme) {
+    static std::mutex lock;
+    static std::unordered_map<std::string, QString> pathCache;
+    std::string key = Utf8(theme) + ":" + Utf8(fallbackTheme) + ":" + Utf8(iconName);
+    {
+        std::lock_guard held(lock);
+        if (auto it = pathCache.find(key); it != pathCache.end()) return it->second;
+    }
 
-namespace B {
+    QStringList themes;
+    if (!theme.isEmpty()) themes << theme;
+    if (!fallbackTheme.isEmpty() && !themes.contains(fallbackTheme)) themes << fallbackTheme;
+    for (QString const& t : {QStringLiteral("breeze"), QStringLiteral("Adwaita"), QStringLiteral("hicolor")}) {
+        if (!themes.contains(t)) themes << t;
+    }
 
-QImage RenderIconImage(std::string_view name, QColor const& color, int sizePx) {
-    int px = std::max(16, sizePx * 2);  // HiDPI crispness
+    QStringList roots;
+    QString home = QDir::homePath();
+    if (!home.isEmpty()) roots << (home + QStringLiteral("/.local/share/icons"));
+    roots << QStringLiteral("/usr/share/icons") << QStringLiteral("/usr/local/share/icons");
+
+    static char const* const kSubdirs[] = {
+        "actions/symbolic", "actions/24", "actions/22", "actions/16", "actions/32",
+        "status/symbolic", "status/24", "status/22", "status/16",
+        "places/symbolic", "places/24", "places/22", "places/16",
+        "devices/symbolic", "devices/24", "devices/16",
+        "apps/symbolic", "apps/24", "apps/32",
+        "categories/symbolic", "mimetypes/symbolic", "emblems/symbolic",
+        "scalable/actions", "scalable/status", "scalable/places", "scalable/devices",
+        "scalable/apps", "scalable/categories", "scalable/mimetypes", "scalable/ui",
+        "symbolic/actions", "symbolic/status", "symbolic/places", "symbolic/devices",
+        "symbolic/apps", "symbolic/categories", "symbolic/mimetypes", "symbolic/ui",
+    };
+
+    QString found;
+    for (QString const& t : themes) {
+        for (QString const& root : roots) {
+            QString base = root + QLatin1Char('/') + t;
+            if (!QFileInfo::exists(base)) continue;
+            for (char const* sub : kSubdirs) {
+                QString svgCand = base + QLatin1Char('/') + QString::fromLatin1(sub) + QLatin1Char('/') + iconName + QStringLiteral(".svg");
+                if (QFileInfo::exists(svgCand)) { found = svgCand; break; }
+                QString pngCand = base + QLatin1Char('/') + QString::fromLatin1(sub) + QLatin1Char('/') + iconName + QStringLiteral(".png");
+                if (QFileInfo::exists(pngCand)) { found = pngCand; break; }
+            }
+            if (!found.isEmpty()) break;
+        }
+        if (!found.isEmpty()) break;
+    }
+
+    {
+        std::lock_guard held(lock);
+        if (pathCache.size() > 1024) pathCache.clear();
+        pathCache.emplace(std::move(key), found);
+    }
+    return found;
+}
+
+QImage LoadThemeIconImageWorker(QString const& iconName, QString const& theme, QString const& fallbackTheme, int px, QColor const& color) {
+    QString path = FindThemeIconFileOnDisk(iconName, theme, fallbackTheme);
+    if (path.isEmpty()) return {};
+    QImage img;
+    if (path.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive)) {
+        QSvgRenderer renderer(path);
+        if (renderer.isValid()) {
+            img = QImage(px, px, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            renderer.render(&p);
+            p.end();
+        }
+    } else {
+        QImageReader reader(path);
+        reader.setAutoTransform(true);
+        QSize orig = reader.size();
+        if (orig.isValid() && (orig.width() > px || orig.height() > px)) {
+            reader.setScaledSize(orig.scaled(px, px, Qt::KeepAspectRatio));
+        }
+        img = reader.read();
+    }
+    if (!img.isNull() && color.isValid()) {
+        img = TintAlphaMask(img, color);
+    }
+    return img;
+}
+
+QImage RenderIconImageImpl(std::string_view name, QColor const& color, int sizePx, QString const& theme, QString const& fallbackTheme, bool allowQIconPixmap) {
+    int px = std::clamp(std::max(16, sizePx * 2), 16, 256);
+    std::string cacheKey = MakeIconCacheKey(name, color, px, theme);
+    if (auto cached = FindCachedIcon(cacheKey)) {
+        return *cached;
+    }
+
     std::string nameUtf8(name);
     char const* themeName = bern::IconThemeName(nameUtf8);
     char const* svgPath = bern::IconPath(nameUtf8);
@@ -712,40 +1055,42 @@ QImage RenderIconImage(std::string_view name, QColor const& color, int sizePx) {
     }
 
     QImage iconImg;
-    // Application-bundled .svg icons (no freedesktop mapping) render directly via SVG path.
     if ((!themeName || !*themeName) && svgPath && *svgPath) {
         iconImg = RenderSvgPathData(svgPath, px, color);
     }
 
-    // Standard Bern symbols: try exact symbolic theme icon first.
-    // Note: KDE Breeze's `list-remove-symbolic` draws a cross (`×`) instead of a minus bar,
-    // so prefer the built-in vector minus outline when Breeze is active.
     bool skipThemeForBreezeMinus = (nameUtf8 == "minus" &&
-        QIcon::themeName().startsWith(QStringLiteral("breeze"), Qt::CaseInsensitive));
+        theme.startsWith(QStringLiteral("breeze"), Qt::CaseInsensitive));
     if (iconImg.isNull() && themeName && *themeName && !skipThemeForBreezeMinus) {
         QString qName = QString::fromUtf8(themeName);
-        QIcon themeIcon = QIcon::fromTheme(qName);
-        if (!themeIcon.isNull()) {
-            QPixmap pm = themeIcon.pixmap(QSize(px, px));
-            if (!pm.isNull()) {
-                iconImg = pm.toImage();
-                if (color.isValid()) iconImg = TintAlphaMask(iconImg, color);
+        if (allowQIconPixmap) {
+            QIcon themeIcon = QIcon::fromTheme(qName);
+            if (!themeIcon.isNull()) {
+                QPixmap pm = themeIcon.pixmap(QSize(px, px));
+                if (!pm.isNull()) {
+                    iconImg = pm.toImage();
+                    if (color.isValid()) iconImg = TintAlphaMask(iconImg, color);
+                }
             }
+        } else {
+            iconImg = LoadThemeIconImageWorker(qName, theme, fallbackTheme, px, color);
         }
-        // Prefer crisp built-in vector fallback over stripping `-symbolic`
-        // (avoids non-symbolic icon-theme mismatches like `list-remove` rendering as `×`).
         if (iconImg.isNull() && svgPath && *svgPath) {
             iconImg = RenderSvgPathData(svgPath, px, color);
         }
         if (iconImg.isNull() && qName.endsWith(QStringLiteral("-symbolic"))) {
             QString stripped = qName.left(qName.size() - 9);
-            QIcon strippedIcon = QIcon::fromTheme(stripped);
-            if (!strippedIcon.isNull()) {
-                QPixmap pm = strippedIcon.pixmap(QSize(px, px));
-                if (!pm.isNull()) {
-                    iconImg = pm.toImage();
-                    if (color.isValid()) iconImg = TintAlphaMask(iconImg, color);
+            if (allowQIconPixmap) {
+                QIcon strippedIcon = QIcon::fromTheme(stripped);
+                if (!strippedIcon.isNull()) {
+                    QPixmap pm = strippedIcon.pixmap(QSize(px, px));
+                    if (!pm.isNull()) {
+                        iconImg = pm.toImage();
+                        if (color.isValid()) iconImg = TintAlphaMask(iconImg, color);
+                    }
                 }
+            } else {
+                iconImg = LoadThemeIconImageWorker(stripped, theme, fallbackTheme, px, color);
             }
         }
     }
@@ -755,7 +1100,6 @@ QImage RenderIconImage(std::string_view name, QColor const& color, int sizePx) {
     }
 
     if (iconImg.isNull()) {
-        // Minimal neutral glyph fallback when neither system theme nor SVG path supplies it.
         iconImg = QImage(px, px, QImage::Format_ARGB32_Premultiplied);
         iconImg.fill(Qt::transparent);
         QPainter p(&iconImg);
@@ -764,107 +1108,62 @@ QImage RenderIconImage(std::string_view name, QColor const& color, int sizePx) {
         p.drawEllipse(QRectF(px * 0.25, px * 0.25, px * 0.5, px * 0.5));
         p.end();
     }
+
+    StoreCachedIcon(cacheKey, iconImg);
     return iconImg;
+}
+
+}  // namespace
+
+void TrimIconImageCache(size_t maxEntries) {
+    auto& cache = IconCache();
+    std::lock_guard held(cache.lock);
+    while (cache.lru.size() > maxEntries) {
+        auto oldest = cache.lru.begin();
+        cache.index.erase(oldest->first);
+        cache.lru.pop_front();
+    }
+}
+
+namespace B {
+
+QImage RenderIconImage(std::string_view name, QColor const& color, int sizePx) {
+    bool onGuiThread = qApp && QThread::currentThread() == qApp->thread();
+    return RenderIconImageImpl(name, color, sizePx, QIcon::themeName(), QIcon::fallbackThemeName(), onGuiThread);
 }
 
 }  // namespace B
 
 namespace {
 
-QImage DecodeBytesToImage(QByteArray const& data, QSize const& requestedSize, int maxSide, bool templated, QColor const& tint) {
-    if (data.isEmpty()) return {};
-    auto const* bytes = reinterpret_cast<uint8_t const*>(data.constData());
-    size_t len = static_cast<size_t>(data.size());
-
-    QImage img;
-
-    // 1. SVG detection
-    QByteArray head = data.left(256).trimmed();
-    if (head.startsWith("<svg") || head.contains("<svg")) {
-        QSvgRenderer renderer(data);
-        if (renderer.isValid()) {
-            QSize target = requestedSize.isValid() ? requestedSize : renderer.defaultSize();
-            if (!target.isValid() || target.isEmpty()) target = QSize(64, 64);
-            if (maxSide > 0 && (target.width() > maxSide || target.height() > maxSide)) {
-                target.scale(maxSide, maxSide, Qt::KeepAspectRatio);
-            }
-            img = QImage(target, QImage::Format_ARGB32_Premultiplied);
-            img.fill(Qt::transparent);
-            QPainter p(&img);
-            p.setRenderHint(QPainter::Antialiasing, true);
-            renderer.render(&p);
-            p.end();
-        }
+std::string MakeDecodedCacheKey(std::string const& raw, QSize const& targetSize, int maxSide, bool templated, QColor const& tint) {
+    std::string key;
+    key.reserve(raw.size() + 48);
+    key.append(raw);
+    key.push_back('|');
+    key.append(std::to_string(targetSize.isValid() ? targetSize.width() : 0));
+    key.push_back('x');
+    key.append(std::to_string(targetSize.isValid() ? targetSize.height() : 0));
+    key.push_back('|');
+    key.append(std::to_string(maxSide));
+    key.push_back('|');
+    key.push_back(templated ? '1' : '0');
+    if (templated && tint.isValid()) {
+        key.push_back('|');
+        key.append(std::to_string(static_cast<uint32_t>(tint.rgba())));
     }
-
-    // 2. HDR picture decode via Rust (`bern_picture_decode`)
-    if (img.isNull() && bern_picture_kind(bytes, len) != 0) {
-        BernPicture pic{};
-        if (bern_picture_decode(bytes, len, 1.0f, &pic) && pic.pixels && pic.width > 0 && pic.height > 0) {
-            img = QImage(static_cast<int>(pic.width), static_cast<int>(pic.height), QImage::Format_RGBA8888);
-            auto toSrgb = [](float v) -> uint8_t {
-                float mapped = v <= 0.0f ? 0.0f : (v / (1.0f + v * 0.25f));
-                mapped = std::clamp(mapped, 0.0f, 1.0f);
-                float gamma = mapped <= 0.0031308f ? mapped * 12.92f : 1.055f * std::pow(mapped, 1.0f / 2.4f) - 0.055f;
-                return static_cast<uint8_t>(std::lround(std::clamp(gamma, 0.0f, 1.0f) * 255.0f));
-            };
-            for (uint32_t y = 0; y < pic.height; ++y) {
-                uint8_t* dst = img.scanLine(static_cast<int>(y));
-                float const* src = pic.pixels + static_cast<size_t>(y) * pic.width * 4;
-                for (uint32_t x = 0; x < pic.width; ++x) {
-                    dst[x * 4 + 0] = toSrgb(src[x * 4 + 0]);
-                    dst[x * 4 + 1] = toSrgb(src[x * 4 + 1]);
-                    dst[x * 4 + 2] = toSrgb(src[x * 4 + 2]);
-                    dst[x * 4 + 3] = static_cast<uint8_t>(std::lround(std::clamp(src[x * 4 + 3], 0.0f, 1.0f) * 255.0f));
-                }
-            }
-            bern_picture_free(pic);
-        }
-    }
-
-    // 3. Animated WebP decode via Rust (`bern_animated_webp_decode`)
-    if (img.isNull() && bern_animated_webp_is(bytes, len)) {
-        BernAnimatedPicture anim{};
-        uint32_t cap = maxSide > 0 ? static_cast<uint32_t>(maxSide) : 0u;
-        if (bern_animated_webp_decode(bytes, len, cap, &anim) && anim.pixels && anim.width > 0 && anim.height > 0) {
-            size_t frameBytes = static_cast<size_t>(anim.width) * anim.height * 4;
-            if (anim.pixels_len >= frameBytes) {
-                QImage view(anim.pixels, static_cast<int>(anim.width), static_cast<int>(anim.height),
-                    static_cast<int>(anim.width * 4), QImage::Format_ARGB32_Premultiplied);
-                img = view.copy();
-            }
-            bern_animated_webp_free(anim);
-        }
-    }
-
-    // 4. Standard QImage decode
-    if (img.isNull()) {
-        img.loadFromData(data);
-    }
-
-    if (!img.isNull()) {
-        if (maxSide > 0 && (img.width() > maxSide || img.height() > maxSide)) {
-            img = img.scaled(maxSide, maxSide, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        }
-        if (requestedSize.isValid() && !requestedSize.isEmpty() &&
-            (img.width() > requestedSize.width() * 2 || img.height() > requestedSize.height() * 2)) {
-            img = img.scaled(requestedSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        }
-        if (templated && tint.isValid()) {
-            img = TintAlphaMask(img, tint);
-        }
-    }
-    return img;
+    return key;
 }
 
 class BernImageResponse : public QQuickImageResponse {
 public:
-    BernImageResponse(QString const& id, QSize const& requestedSize, QNetworkAccessManager* nam)
-        : m_requestedSize(requestedSize) {
+    BernImageResponse(QString const& id, QSize const& requestedSize)
+        : m_requestedSize(requestedSize), m_waiter(std::make_shared<bern::pictures::Waiter>()) {
         QUrl parsed(QStringLiteral("image://bern/") + id);
         QUrlQuery q(parsed);
         QString path = parsed.path();
 
+        // 1. Icon requests: fast LRU cache hit, otherwise QThreadPool rasterization.
         if (path.startsWith(QStringLiteral("/icon")) || id.startsWith(QStringLiteral("icon"))) {
             QString name;
             QColor color;
@@ -886,91 +1185,155 @@ public:
                 sz = q.queryItemValue(QStringLiteral("size")).toInt();
             }
             if (sz <= 0) sz = requestedSize.isValid() ? std::max(requestedSize.width(), requestedSize.height()) : 20;
-            m_image = B::RenderIconImage(Utf8(name), color, sz);
-            QMetaObject::invokeMethod(this, [this] { emit finished(); }, Qt::QueuedConnection);
-            return;
-        }
 
-        QString src = q.queryItemValue(QStringLiteral("src"));
-        if (src.isEmpty()) src = id;
-        bool templated = q.queryItemValue(QStringLiteral("tpl")) == QStringLiteral("1");
-        QColor tint(q.queryItemValue(QStringLiteral("tint")));
-        int maxSide = q.queryItemValue(QStringLiteral("max")).toInt();
-        std::string raw = Utf8(src);
+            std::string nameUtf8 = Utf8(name);
+            QString theme = QIcon::themeName();
+            QString fallbackTheme = QIcon::fallbackThemeName();
+            int px = std::clamp(std::max(16, sz * 2), 16, 256);
+            if (auto cached = FindCachedIcon(MakeIconCacheKey(nameUtf8, color, px, theme))) {
+                m_image = std::move(*cached);
+                FinishQueued();
+                return;
+            }
 
-        // 1. Engine-served custom scheme (`bern_files_served` / `bern_files_read`)
-        if (Host::Serves(raw)) {
             QPointer<BernImageResponse> self(this);
-            QThreadPool::globalInstance()->start([self, raw, requestedSize, maxSide, templated, tint] {
-                auto vec = Host::ServedBytes(raw);
-                QImage decoded;
-                if (!vec.empty()) {
-                    QByteArray ba(reinterpret_cast<char const*>(vec.data()), static_cast<qsizetype>(vec.size()));
-                    decoded = DecodeBytesToImage(ba, requestedSize, maxSide, templated, tint);
-                }
-                QMetaObject::invokeMethod(qApp, [self, decoded = std::move(decoded)]() mutable {
-                    if (!self) return;
-                    self->m_image = std::move(decoded);
-                    emit self->finished();
+            auto waiter = m_waiter;
+            QThreadPool::globalInstance()->start([self, waiter, nameUtf8 = std::move(nameUtf8), color, sz, theme, fallbackTheme] {
+                if (waiter->Ended()) return;
+                QImage rendered = RenderIconImageImpl(nameUtf8, color, sz, theme, fallbackTheme, false);
+                if (waiter->Ended()) return;
+                QMetaObject::invokeMethod(qApp, [self, waiter, rendered = std::move(rendered)]() mutable {
+                    if (!self || waiter->Ended() || self->m_cancelled.load(std::memory_order_acquire)) return;
+                    self->m_image = std::move(rendered);
+                    self->EmitFinishedOnce();
                 }, Qt::QueuedConnection);
             });
             return;
         }
 
-        // 2. HTTP / HTTPS remote URLs (asynchronous QNetworkAccessManager)
-        if (src.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) ||
-            src.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) {
-            if (!nam) {
-                QMetaObject::invokeMethod(this, [this] { emit finished(); }, Qt::QueuedConnection);
-                return;
-            }
-            QNetworkRequest req{QUrl(src)};
-            req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-            QNetworkReply* reply = nam->get(req);
-            QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, maxSide, templated, tint] {
-                QByteArray data;
-                if (reply->error() == QNetworkReply::NoError) {
-                    data = reply->readAll();
-                } else {
-                    m_error = reply->errorString();
-                }
-                reply->deleteLater();
-                if (!data.isEmpty()) {
-                    m_image = DecodeBytesToImage(data, m_requestedSize, maxSide, templated, tint);
-                }
-                emit finished();
-            });
+        // 2. Media / asset / remote image requests routed through `bern_pictures.h`.
+        QString src = q.queryItemValue(QStringLiteral("src"));
+        if (src.isEmpty()) src = id;
+        bool templated = q.queryItemValue(QStringLiteral("tpl")) == QStringLiteral("1");
+        QColor tint(q.queryItemValue(QStringLiteral("tint")));
+        int requestedMax = q.queryItemValue(QStringLiteral("max")).toInt();
+        int effectiveMax = (requestedMax > 0)
+                               ? std::min(requestedMax, bern::pictures::kMaxDecodeSidePx)
+                               : bern::pictures::kMaxDecodeSidePx;
+
+        QSize targetSize;
+        if (requestedSize.isValid() && !requestedSize.isEmpty()) {
+            targetSize = QSize(
+                std::min(requestedSize.width(), effectiveMax),
+                std::min(requestedSize.height(), effectiveMax));
+        }
+
+        std::string raw = Utf8(src);
+        std::optional<QColor> tintOpt = (templated && tint.isValid()) ? std::optional<QColor>(tint) : std::nullopt;
+        std::string decodedKey = MakeDecodedCacheKey(raw, targetSize, effectiveMax, templated, tint);
+
+        if (auto cached = bern::pictures::DecodedFind(decodedKey)) {
+            m_image = std::move(*cached);
+            FinishQueued();
             return;
         }
 
-        // 3. Local file:// URL or asset/resource path
-        QString localPath;
-        if (auto fp = Host::FilePath(raw)) {
-            localPath = *fp;
-        } else {
-            QString base = QCoreApplication::applicationDirPath();
-            QStringList candidates{
-                src,
-                base + QStringLiteral("/resources/") + src,
-                base + QStringLiteral("/assets/") + src,
-                QDir::currentPath() + QStringLiteral("/resources/") + src,
-                QDir::currentPath() + QStringLiteral("/assets/") + src,
-            };
-            for (QString const& cand : candidates) {
-                if (QFileInfo::exists(cand)) {
-                    localPath = cand;
-                    break;
-                }
-            }
+        bool isDirectScheme =
+            raw.starts_with("http://") || raw.starts_with("https://") ||
+            raw.starts_with("HTTP://") || raw.starts_with("HTTPS://") ||
+            raw.starts_with("file:") || raw.starts_with(":/") ||
+            raw.starts_with("qrc:/") || raw.starts_with("/") ||
+            Host::Serves(raw);
+
+        QPointer<BernImageResponse> self(this);
+        auto waiter = m_waiter;
+
+        if (!isDirectScheme) {
+            // Relative local resource/asset name: probe & read + decode entirely on QThreadPool.
+            QString appDir = QCoreApplication::applicationDirPath();
+            QString cwd = QDir::currentPath();
+            QThreadPool::globalInstance()->start(
+                [self, waiter, src, appDir, cwd, decodedKey = std::move(decodedKey), targetSize, effectiveMax, tintOpt] {
+                    if (waiter->Ended()) return;
+                    QString localPath;
+                    QStringList candidates{
+                        src,
+                        appDir + QStringLiteral("/resources/") + src,
+                        appDir + QStringLiteral("/assets/") + src,
+                        cwd + QStringLiteral("/resources/") + src,
+                        cwd + QStringLiteral("/assets/") + src,
+                    };
+                    for (QString const& cand : candidates) {
+                        if (QFileInfo::exists(cand)) {
+                            localPath = cand;
+                            break;
+                        }
+                    }
+                    QImage decoded;
+                    if (!localPath.isEmpty()) {
+                        QFile file(localPath);
+                        if (file.open(QIODevice::ReadOnly)) {
+                            QByteArray bytes = file.readAll();
+                            if (!bytes.isEmpty() && !waiter->Ended()) {
+                                decoded = bern::pictures::DecodeImage(bytes, targetSize, 1.0, tintOpt, effectiveMax);
+                            }
+                        }
+                    }
+                    if (!decoded.isNull()) {
+                        bern::pictures::DecodedKeep(decodedKey, decoded);
+                    }
+                    if (waiter->Ended()) return;
+                    QMetaObject::invokeMethod(qApp, [self, waiter, decoded = std::move(decoded)]() mutable {
+                        if (!self || waiter->Ended() || self->m_cancelled.load(std::memory_order_acquire)) return;
+                        self->m_image = std::move(decoded);
+                        self->EmitFinishedOnce();
+                    }, Qt::QueuedConnection);
+                });
+            return;
         }
 
-        if (!localPath.isEmpty()) {
-            QFile file(localPath);
-            if (file.open(QIODevice::ReadOnly)) {
-                m_image = DecodeBytesToImage(file.readAll(), m_requestedSize, maxSide, templated, tint);
-            }
+        // Route file://, qrc:/, :/, /..., engine-served, and http(s):// through `bern_pictures.h`
+        // (unified 256 MiB disk cache, bounded 1 MiB byte cache, concurrency cap 4, dedup & retry).
+        bern::pictures::FetchAsync(
+            raw,
+            waiter,
+            [self, waiter, decodedKey = std::move(decodedKey), targetSize, effectiveMax, tintOpt](QByteArray const& bytes) mutable {
+                if (!self || waiter->Ended() || self->m_cancelled.load(std::memory_order_acquire)) return;
+                if (bytes.isEmpty()) {
+                    self->EmitFinishedOnce();
+                    return;
+                }
+                QByteArray copy = bytes;
+                QThreadPool::globalInstance()->start(
+                    [self, waiter, copy = std::move(copy), decodedKey = std::move(decodedKey), targetSize, effectiveMax, tintOpt] {
+                        if (waiter->Ended()) return;
+                        QImage decoded = bern::pictures::DecodeImage(copy, targetSize, 1.0, tintOpt, effectiveMax);
+                        if (!decoded.isNull()) {
+                            bern::pictures::DecodedKeep(decodedKey, decoded);
+                        }
+                        if (waiter->Ended()) return;
+                        QMetaObject::invokeMethod(qApp, [self, waiter, decoded = std::move(decoded)]() mutable {
+                            if (!self || waiter->Ended() || self->m_cancelled.load(std::memory_order_acquire)) return;
+                            self->m_image = std::move(decoded);
+                            self->EmitFinishedOnce();
+                        }, Qt::QueuedConnection);
+                    });
+            });
+    }
+
+    ~BernImageResponse() override {
+        m_cancelled.store(true, std::memory_order_release);
+        if (m_waiter && !m_waiter->Ended()) {
+            bern::pictures::Cancel(m_waiter);
         }
-        QMetaObject::invokeMethod(this, [this] { emit finished(); }, Qt::QueuedConnection);
+    }
+
+    void cancel() override {
+        m_cancelled.store(true, std::memory_order_release);
+        if (m_waiter) {
+            bern::pictures::Cancel(m_waiter);
+        }
+        EmitFinishedOnce();
     }
 
     QQuickTextureFactory* textureFactory() const override {
@@ -980,31 +1343,44 @@ public:
     QString errorString() const override { return m_error; }
 
 private:
+    void EmitFinishedOnce() {
+        if (m_finishedEmitted.exchange(true, std::memory_order_acq_rel)) return;
+        emit finished();
+    }
+
+    void FinishQueued() {
+        QPointer<BernImageResponse> self(this);
+        QMetaObject::invokeMethod(this, [self] {
+            if (self) self->EmitFinishedOnce();
+        }, Qt::QueuedConnection);
+    }
+
     QSize m_requestedSize;
+    std::shared_ptr<bern::pictures::Waiter> m_waiter;
+    std::atomic<bool> m_cancelled{false};
+    std::atomic<bool> m_finishedEmitted{false};
     QImage m_image;
     QString m_error;
 };
 
 class BernImageProvider : public QQuickAsyncImageProvider {
 public:
-    BernImageProvider() : m_nam(new QNetworkAccessManager()) {}
-    ~BernImageProvider() override { delete m_nam; }
+    BernImageProvider() = default;
+    ~BernImageProvider() override = default;
 
     QQuickImageResponse* requestImageResponse(QString const& id, QSize const& requestedSize) override {
-        return new BernImageResponse(id, requestedSize, m_nam);
+        return new BernImageResponse(id, requestedSize);
     }
-
-private:
-    QNetworkAccessManager* m_nam = nullptr;
 };
 
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// QQmlEngine singleton & cached QQmlComponent factory
+// QQmlEngine singleton & hashed QQmlComponent template pool
 
 QQmlEngine* Engine() {
     static QQmlEngine* engine = [] {
+        s_engineInitialized = true;
         auto* e = new QQmlEngine();
         e->addImageProvider(QStringLiteral("bern"), new BernImageProvider());
         if (qApp) {
@@ -1033,44 +1409,111 @@ QQmlEngine* Engine() {
     return engine;
 }
 
-QObject* CreateQmlObject(char const* qrcPath, char const* fallbackQml, QObject* parent) {
-    static std::unordered_map<std::string, QQmlComponent*> cache;
-    auto* eng = Engine();
-    std::string key = qrcPath ? std::string(qrcPath) : std::string();
-    if (key.empty() && fallbackQml) key = std::string("inline:") + fallbackQml;
+namespace {
 
-    QQmlComponent* comp = nullptr;
-    if (!key.empty()) {
-        if (auto it = cache.find(key); it != cache.end()) {
-            comp = it->second;
+uint64_t HashQmlKey(std::string_view text) {
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char ch : text) {
+        h ^= ch;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+struct QmlPoolEntry {
+    std::string source;
+    QQmlComponent* component = nullptr;
+};
+
+using QmlComponentPool = std::unordered_map<uint64_t, std::vector<QmlPoolEntry>>;
+
+QmlComponentPool& ComponentPool() {
+    static QmlComponentPool pool;
+    return pool;
+}
+
+QQmlComponent* PoolFind(std::string_view key, uint64_t hash) {
+    auto& pool = ComponentPool();
+    auto it = pool.find(hash);
+    if (it == pool.end()) return nullptr;
+    for (auto const& entry : it->second) {
+        if (entry.source == key) return entry.component;
+    }
+    return nullptr;
+}
+
+void PoolStore(std::string_view key, uint64_t hash, QQmlComponent* comp) {
+    auto& bucket = ComponentPool()[hash];
+    for (auto& entry : bucket) {
+        if (entry.source == key) {
+            entry.component = comp;
+            return;
         }
     }
-    if (!comp && qrcPath && *qrcPath) {
+    bucket.push_back(QmlPoolEntry{std::string(key), comp});
+}
+
+}  // namespace
+
+QQmlComponent* GetOrCompileQmlComponent(char const* qrcPath, char const* fallbackQml) {
+    auto* eng = Engine();
+    if (qrcPath && *qrcPath) {
+        std::string_view key(qrcPath);
+        uint64_t hash = HashQmlKey(key);
+        if (auto* cached = PoolFind(key, hash)) return cached;
         auto* candidate = new QQmlComponent(eng, QUrl(QString::fromUtf8(qrcPath)), QQmlComponent::PreferSynchronous);
         if (!candidate->isError() && candidate->status() == QQmlComponent::Ready) {
-            comp = candidate;
-            cache.emplace(key, comp);
-        } else {
-            delete candidate;
+            PoolStore(key, hash, candidate);
+            return candidate;
         }
+        delete candidate;
     }
-    if (!comp && fallbackQml && *fallbackQml) {
-        std::string fbKey = std::string("inline:") + fallbackQml;
-        if (auto it = cache.find(fbKey); it != cache.end()) {
-            comp = it->second;
-        } else {
-            auto* fb = new QQmlComponent(eng);
-            fb->setData(QByteArray(fallbackQml), QUrl(QStringLiteral("qrc:/Bern/inline.qml")));
-            if (!fb->isError() && fb->status() == QQmlComponent::Ready) {
-                comp = fb;
-                cache.emplace(std::move(fbKey), comp);
-            } else {
-                Report("qml component error: " + Utf8(fb->errorString()));
-                delete fb;
-            }
+    if (fallbackQml && *fallbackQml) {
+        std::string_view key(fallbackQml);
+        uint64_t hash = HashQmlKey(key) ^ 0x9e3779b97f4a7c15ULL;
+        if (auto* cached = PoolFind(key, hash)) return cached;
+        auto* fb = new QQmlComponent(eng);
+        fb->setData(QByteArray(fallbackQml), QUrl(QStringLiteral("qrc:/Bern/inline.qml")));
+        if (!fb->isError() && fb->status() == QQmlComponent::Ready) {
+            PoolStore(key, hash, fb);
+            return fb;
         }
+        Report("qml component error: " + Utf8(fb->errorString()));
+        delete fb;
     }
+    return nullptr;
+}
 
+QQmlComponent* GetOrCompileQmlSource(QString const& sourceOrUrl) {
+    if (sourceOrUrl.isEmpty()) return nullptr;
+    std::string utf8 = Utf8(sourceOrUrl);
+    uint64_t hash = HashQmlKey(utf8) ^ 0x517cc1b727220a95ULL;
+    if (auto* cached = PoolFind(utf8, hash)) return cached;
+
+    auto* eng = Engine();
+    auto* comp = new QQmlComponent(eng);
+    if (sourceOrUrl.startsWith(QStringLiteral("qrc:")) ||
+        sourceOrUrl.startsWith(QStringLiteral("file:")) ||
+        QFileInfo::exists(sourceOrUrl)) {
+        QUrl url = (sourceOrUrl.startsWith(QStringLiteral("qrc:")) || sourceOrUrl.startsWith(QStringLiteral("file:")))
+                       ? QUrl(sourceOrUrl)
+                       : QUrl::fromLocalFile(sourceOrUrl);
+        comp->loadUrl(url, QQmlComponent::PreferSynchronous);
+    } else {
+        comp->setData(sourceOrUrl.toUtf8(), QUrl(QStringLiteral("qrc:/Bern/native_view.qml")));
+    }
+    if (!comp->isError() && comp->status() == QQmlComponent::Ready) {
+        PoolStore(utf8, hash, comp);
+        return comp;
+    }
+    Report("native qml error: " + Utf8(comp->errorString()));
+    delete comp;
+    return nullptr;
+}
+
+QObject* CreateQmlObject(char const* qrcPath, char const* fallbackQml, QObject* parent) {
+    auto* eng = Engine();
+    QQmlComponent* comp = GetOrCompileQmlComponent(qrcPath, fallbackQml);
     if (!comp) return nullptr;
     QObject* obj = comp->create(eng->rootContext());
     if (!obj) {
@@ -1107,10 +1550,36 @@ QColor QmlNativeBridge::textPrimary() const { return ColorOf(m_win, IsDark(m_win
 QColor QmlNativeBridge::textSecondary() const { return ColorOf(m_win, IsDark(m_win), Paint("text.secondary")); }
 QColor QmlNativeBridge::border() const { return ColorOf(m_win, IsDark(m_win), Paint("control.border")); }
 
+void QmlNativeBridge::BeginPropsBatch() {
+    ++m_batchDepth;
+}
+
+void QmlNativeBridge::EndPropsBatch() {
+    if (m_batchDepth <= 0) return;
+    --m_batchDepth;
+    if (m_batchDepth == 0 && m_propsDirty) {
+        m_propsDirty = false;
+        emit propsChanged();
+    }
+}
+
 void QmlNativeBridge::SetProp(QString const& key, QVariant const& val) {
-    if (m_props.value(key) == val) return;
+    auto it = m_props.constFind(key);
+    if (it != m_props.constEnd() && it.value() == val) return;
     m_props.insert(key, val);
-    emit propsChanged();
+    if (m_batchDepth > 0) {
+        m_propsDirty = true;
+    } else {
+        emit propsChanged();
+    }
+}
+
+void QmlNativeBridge::SetProps(QVariantMap const& updates) {
+    BeginPropsBatch();
+    for (auto it = updates.constBegin(); it != updates.constEnd(); ++it) {
+        SetProp(it.key(), it.value());
+    }
+    EndPropsBatch();
 }
 
 void QmlNativeBridge::RegisterAction(QString const& name, std::function<void(QVariant const&)> fn) {
@@ -1359,11 +1828,29 @@ void Parent::Detach(QQuickItem* item) const {
     item->deleteLater();
 }
 
-void Parent::Clear(bool /*immediate*/) const {
+void Parent::Clear(bool immediate) const {
     if (!region) return;
     std::vector<QQuickItem*> elements;
     region->Elements(elements);
     region->items.clear();
+    if (!immediate && elements.size() > 8) {
+        std::vector<QPointer<QQuickItem>> deferred;
+        deferred.reserve(elements.size());
+        for (QQuickItem* el : elements) {
+            if (!el) continue;
+            if (removeFn) {
+                removeFn(el);
+            } else if (auto* box = qobject_cast<BernBoxItem*>(container.data())) {
+                box->RemoveOrdered(el);
+            } else {
+                el->setParentItem(nullptr);
+            }
+            el->setVisible(false);
+            deferred.emplace_back(el);
+        }
+        DeferredDispose::Enqueue(nullptr, std::move(deferred));
+        return;
+    }
     for (QQuickItem* el : elements) {
         Detach(el);
     }

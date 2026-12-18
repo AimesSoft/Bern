@@ -16,8 +16,16 @@ async function harness() {
     cloneNode() { const copy = new Picture(this.rect); copy.style = { ...this.style }; return copy; }
     getBoundingClientRect() {
       if (this.style.position !== 'fixed') return this.rect;
-      return { left: parseFloat(this.style.left), top: parseFloat(this.style.top),
-        width: parseFloat(this.style.width), height: parseFloat(this.style.height) };
+      let left = parseFloat(this.style.left);
+      let top = parseFloat(this.style.top);
+      let width = parseFloat(this.style.width);
+      let height = parseFloat(this.style.height);
+      const t = this.style.transform ?? '';
+      const tr = t.match(/translate3d\(\s*([-\d.e+]+)px,\s*([-\d.e+]+)px/);
+      const sc = t.match(/scale\(\s*([-\d.e+]+),\s*([-\d.e+]+)\)/);
+      if (tr) { left += parseFloat(tr[1]); top += parseFloat(tr[2]); }
+      if (sc) { width *= parseFloat(sc[1]); height *= parseFloat(sc[2]); }
+      return { left, top, width, height };
     }
     remove() { this.isConnected = false; const i = ghosts.indexOf(this); if (i >= 0) ghosts.splice(i, 1); }
   }
@@ -49,7 +57,12 @@ test('image hero waits for scaled scene layout and flies outside clipped parents
   assert.equal(h.ghosts.length, 2);
   assert.equal(source.style.visibility, 'hidden');
   assert.equal(destination.style.transform, undefined, 'the scaled real node is never translated in viewport units');
+  const fixedLeft = h.ghosts[1].style.left;
+  const fixedWidth = h.ghosts[1].style.width;
   h.step(0.1);
+  assert.equal(h.ghosts[1].style.left, fixedLeft, 'FLIP flight keeps left constant');
+  assert.equal(h.ghosts[1].style.width, fixedWidth, 'FLIP flight keeps width constant');
+  assert.match(h.ghosts[1].style.transform, /^translate3d\(/, 'FLIP flight animates via compositor transform');
   const rect = h.ghosts[1].getBoundingClientRect();
   assert.ok(rect.width > 208 && rect.width < 604);
   assert.ok(rect.top < 600 && rect.top > 36);

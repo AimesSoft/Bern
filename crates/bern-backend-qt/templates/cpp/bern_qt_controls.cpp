@@ -347,6 +347,7 @@ Image {
     asynchronous: true
     mipmap: true
     smooth: true
+    cache: true
     fillMode: Image.PreserveAspectFit
 }
 )QML";
@@ -380,28 +381,67 @@ Image {
         });
     }
 
-    if (props.aspect && *props.aspect > 0.0 && !props.height.Given()) {
-        double aspect = *props.aspect;
-        host->fillWidth = true;
-        host->fixedHeight = 120.0;
-        QPointer<BernBoxItem> wh(host);
-        host->onGeometry = [wh, aspect](QRectF const& geo) {
-            if (!wh || geo.width() <= 0.0) return;
-            double targetH = geo.width() / aspect;
-            if (!wh->fixedHeight || std::abs(*wh->fixedHeight - targetH) >= 0.5) {
-                wh->fixedHeight = targetH;
-                wh->MarkDirty();
-            }
-        };
-    }
-
-    Parent::Of(host).Add(img);
+    struct ImageState {
+        QString activeUrl;
+        QSize lastSourceSize;
+        bool pageShown = true;
+        bool trimmed = false;
+        double decodeMax = 0.0;
+        QPointer<QTimer> trimTimer;
+    };
+    auto imgState = std::make_shared<ImageState>();
+    imgState->decodeMax = props.decodeMax.value_or(0.0);
 
     QPointer<BernBoxItem> weakHost(host);
     QPointer<QQuickItem> weakImg(img);
     QPointer<QQuickItem> weakPh(placeholderWrap);
 
-    Reactive::Run([weakHost, weakImg, weakPh, c, props] {
+    auto syncSourceSize = [weakHost, weakImg, imgState, win = c.win] {
+        if (!weakHost || !weakImg) return;
+        double dpr = (weakHost->window() ? weakHost->window()->effectiveDevicePixelRatio() : (win ? win->Scale() : 1.0));
+        if (!std::isfinite(dpr) || dpr <= 0.0) dpr = 1.0;
+        int cap = imgState->decodeMax > 0.0
+                      ? std::min<int>(static_cast<int>(std::lround(imgState->decodeMax)), bern::pictures::kMaxDecodeSidePx)
+                      : bern::pictures::kMaxDecodeSidePx;
+        double lw = weakHost->width() > 0.5 ? weakHost->width() : weakHost->fixedWidth.value_or(0.0);
+        double lh = weakHost->height() > 0.5 ? weakHost->height() : weakHost->fixedHeight.value_or(0.0);
+        QSize nextSize;
+        if (lw > 0.5 && lh > 0.5) {
+            int pw = std::clamp(static_cast<int>(std::lround(lw * dpr)), 1, cap);
+            int ph = std::clamp(static_cast<int>(std::lround(lh * dpr)), 1, cap);
+            nextSize = QSize(pw, ph);
+        } else {
+            nextSize = QSize(cap, cap);
+        }
+        bool changed = !imgState->lastSourceSize.isValid() ||
+                       std::abs(imgState->lastSourceSize.width() - nextSize.width()) >= 8 ||
+                       std::abs(imgState->lastSourceSize.height() - nextSize.height()) >= 8;
+        if (changed) {
+            imgState->lastSourceSize = nextSize;
+            weakImg->setProperty("sourceSize", nextSize);
+        }
+    };
+
+    if (props.aspect && *props.aspect > 0.0 && !props.height.Given()) {
+        double aspect = *props.aspect;
+        host->fillWidth = true;
+        host->fixedHeight = 120.0;
+        host->onGeometry = [weakHost, aspect, syncSourceSize](QRectF const& geo) {
+            if (!weakHost || geo.width() <= 0.0) return;
+            double targetH = geo.width() / aspect;
+            if (!weakHost->fixedHeight || std::abs(*weakHost->fixedHeight - targetH) >= 0.5) {
+                weakHost->fixedHeight = targetH;
+                weakHost->MarkDirty();
+            }
+            syncSourceSize();
+        };
+    } else {
+        host->onGeometry = [syncSourceSize](QRectF const&) { syncSourceSize(); };
+    }
+
+    Parent::Of(host).Add(img);
+
+    Reactive::Run([weakHost, weakImg, weakPh, imgState, syncSourceSize, c, props] {
         if (!weakHost || !weakImg) return;
         bool dark = IsDark(c.win);
         if (props.width.Given()) {
@@ -427,27 +467,74 @@ Image {
 
         QColor tint = props.templated ? ColorOf(c.win, dark, Paint("text.primary")) : QColor();
         double maxSide = props.decodeMax.value_or(0.0);
+        imgState->decodeMax = maxSide;
+        syncSourceSize();
+
         QString resolved = ResolveImageUrl(raw, dark, props.templated, tint, maxSide);
-        weakImg->setProperty("source", resolved);
-        if (weakPh && resolved.isEmpty()) weakPh->setVisible(true);
+        imgState->activeUrl = resolved;
+
+        bool shown = c.Shown();
+        imgState->pageShown = shown;
+        if (!shown) {
+            if (!imgState->trimTimer && weakHost) {
+                imgState->trimTimer = new QTimer(weakHost);
+                imgState->trimTimer->setSingleShot(true);
+                QObject::connect(imgState->trimTimer, &QTimer::timeout, weakHost, [weakImg, weakPh, imgState] {
+                    if (!weakImg || imgState->pageShown) return;
+                    imgState->trimmed = true;
+                    weakImg->setProperty("source", QString());
+                    if (weakPh) weakPh->setVisible(true);
+                });
+            }
+            if (imgState->trimTimer && !imgState->trimmed) {
+                imgState->trimTimer->start(180);
+            }
+        } else {
+            if (imgState->trimTimer) imgState->trimTimer->stop();
+            bool needApply = imgState->trimmed || weakImg->property("source").toString() != resolved;
+            imgState->trimmed = false;
+            if (needApply) {
+                weakImg->setProperty("source", resolved);
+            }
+            if (weakPh && resolved.isEmpty()) weakPh->setVisible(true);
+        }
         weakHost->MarkDirty();
+    });
+
+    Reactive::OnCleanup([weakImg, imgState] {
+        if (imgState->trimTimer) imgState->trimTimer->stop();
+        if (weakImg) weakImg->setProperty("source", QString());
     });
 
     p.Add(host);
 }
 
 void Skeleton(Parent const& p, Ctx const& c, SkeletonProps props) {
-    QQuickItem* rect = CreateQmlItem(nullptr, "import QtQuick; Rectangle { implicitWidth: 120; implicitHeight: 16; radius: 6; }");
-    if (!rect) return;
+    auto* rect = new BernSurfaceItem();
+    rect->setImplicitWidth(120.0);
+    rect->setImplicitHeight(16.0);
+    rect->setRadius(6.0);
     if (!props.width.Given() && !props.fraction) rect->setProperty("bernFillW", true);
 
-    QPointer<QQuickItem> weak(rect);
-    Reactive::Run([weak, c, props] {
+    QPointer<QPropertyAnimation> weakAnim;
+    if (props.pulse) {
+        auto* anim = new QPropertyAnimation(rect, "opacity", rect);
+        anim->setDuration(900);
+        anim->setStartValue(0.55);
+        anim->setKeyValueAt(0.5, 1.0);
+        anim->setEndValue(0.55);
+        anim->setLoopCount(-1);
+        anim->start();
+        weakAnim = anim;
+    }
+
+    QPointer<BernSurfaceItem> weak(rect);
+    Reactive::Run([weak, weakAnim, c, props] {
         if (!weak) return;
         bool dark = IsDark(c.win);
         QColor base = ColorOf(c.win, dark, Paint("text.primary"));
         base.setAlphaF(std::clamp(props.baseOpacity, 0.03, 0.4));
-        weak->setProperty("color", base);
+        weak->setColor(base);
         if (props.width.Given()) {
             double w = props.width.Now(c);
             weak->setProperty("bernFixedW", w);
@@ -458,21 +545,19 @@ void Skeleton(Parent const& p, Ctx const& c, SkeletonProps props) {
             weak->setProperty("bernFixedH", h);
             weak->setImplicitHeight(h);
         }
-        if (props.corner.Given()) weak->setProperty("radius", props.corner.Now(c));
+        if (props.corner.Given()) weak->setRadius(props.corner.Now(c));
         if (props.shape && (std::string_view(props.shape) == "circle" || std::string_view(props.shape) == "capsule")) {
-            weak->setProperty("radius", weak->implicitHeight() * 0.5);
+            weak->setRadius(weak->implicitHeight() * 0.5);
+        }
+        if (weakAnim) {
+            bool shown = c.Shown();
+            if (shown && weakAnim->state() != QAbstractAnimation::Running) {
+                weakAnim->start();
+            } else if (!shown && weakAnim->state() == QAbstractAnimation::Running) {
+                weakAnim->pause();
+            }
         }
     });
-
-    if (props.pulse) {
-        auto* anim = new QPropertyAnimation(rect, "opacity", rect);
-        anim->setDuration(900);
-        anim->setStartValue(0.55);
-        anim->setKeyValueAt(0.5, 1.0);
-        anim->setEndValue(0.55);
-        anim->setLoopCount(-1);
-        anim->start();
-    }
 
     p.Add(rect);
 }
@@ -2083,8 +2168,8 @@ void EmptyState(Parent const& p, Ctx const& c, EmptyStateProps props, Build acti
 }
 
 void Badge(Parent const& p, Ctx const& c, BadgeProps props) {
-    QQuickItem* pill = CreateQmlItem(nullptr, "import QtQuick; Rectangle { radius: 10; }");
-    if (!pill) return;
+    auto* pill = new BernSurfaceItem();
+    pill->setRadius(10.0);
 
     auto* row = new BernBoxItem(BoxMode::Row, pill);
     row->gap = 4.0;
@@ -2115,13 +2200,13 @@ void Badge(Parent const& p, Ctx const& c, BadgeProps props) {
         Text(Parent::Of(row), c, std::move(tp));
     }
 
-    QPointer<QQuickItem> weakPill(pill);
+    QPointer<BernSurfaceItem> weakPill(pill);
     QPointer<BernBoxItem> weakRow(row);
     Reactive::Run([weakPill, c, role] {
         if (!weakPill) return;
         QColor col = ColorOf(c.win, IsDark(c.win), Paint(role));
         if (std::string_view(role) != "fill.subtle") col.setAlphaF(0.2);
-        weakPill->setProperty("color", col);
+        weakPill->setColor(col);
     });
     auto sync = [weakPill, weakRow] {
         if (!weakPill || !weakRow) return;
@@ -2225,17 +2310,84 @@ void Table(Parent const& p, Ctx const& c, TableProps props, std::vector<TableCol
     Parent::Of(root).Add(hdr);
     Divider(Parent::Of(root), c);
 
-    // Scrollable rows
+    // Scrollable viewport-virtualized rows with delegate pooling & frame-sliced creation.
     ScrollView(Parent::Of(root), c, ScrollProps{}, [props, columns, menu](Parent const& sp, Ctx const& sc) {
-        EachProps ep;
-        ep.items = props.items;
-        ep.key = props.key;
-        ep.variable = props.variable;
-        Each(sp, sc, ep, [props, columns, menu](Parent const& rp, Ctx const& rc) {
-            QQuickItem* rowBg = CreateQmlItem(nullptr, "import QtQuick; Rectangle { color: 'transparent'; }");
-            if (!rowBg) return;
-            rowBg->setProperty("bernFillW", true);
+        auto* host = new BernBoxItem(BoxMode::Free);
+        host->fillWidth = true;
+        sp.Add(host);
+
+        struct RowDelegate {
+            int boundIndex = -1;
+            std::string key;
+            Cell<Value> value;
+            QPointer<BernSurfaceItem> rowBg;
+            QPointer<BernBoxItem> rowBox;
+            std::unique_ptr<Scope> scope;
+        };
+
+        struct TableVirtState {
+            QPointer<BernBoxItem> host;
+            std::shared_ptr<ScrollInfo> scroll;
+            std::vector<Value> items;
+            std::vector<std::string> keys;
+            std::unordered_map<int, std::shared_ptr<RowDelegate>> activeByIndex;
+            std::vector<std::shared_ptr<RowDelegate>> freePool;
+            std::deque<int> buildQueue;
+            std::unordered_set<int> queuedSet;
+            QPointer<QTimer> sliceTimer;
+            QPointer<QTimer> hideTrimTimer;
+            double rowHeight = 36.0;
+            bool measuredRowH = false;
+            int rangeStart = 0;
+            int rangeEnd = -1;
+            bool pageShown = true;
+            bool firstBuildDone = false;
+            bool disposed = false;
+            TableProps props;
+            std::vector<TableColumnDef> columns;
+            std::vector<std::optional<MenuItemDef>> menu;
+            Ctx ctx;
+        };
+
+        auto st = std::make_shared<TableVirtState>();
+        st->host = host;
+        st->scroll = sc.scroll;
+        st->props = props;
+        st->columns = columns;
+        st->menu = menu;
+        st->ctx = sc;
+
+        auto destroyDelegate = [](std::shared_ptr<RowDelegate> const& d) {
+            if (!d) return;
+            std::vector<QPointer<QQuickItem>> items;
+            if (d->rowBg) items.push_back(d->rowBg.data());
+            DeferredDispose::Enqueue(std::move(d->scope), std::move(items));
+        };
+
+        auto positionDelegate = [st](RowDelegate& d, int idx) {
+            if (!d.rowBg || !st->host) return;
+            double w = st->host->width() > 0.0 ? st->host->width() : 640.0;
+            double y = static_cast<double>(idx) * st->rowHeight;
+            if (std::abs(d.rowBg->x()) >= 0.5) d.rowBg->setX(0.0);
+            if (std::abs(d.rowBg->y() - y) >= 0.5) d.rowBg->setY(y);
+            if (std::abs(d.rowBg->width() - w) >= 0.5) d.rowBg->setWidth(w);
+            if (std::abs(d.rowBg->height() - st->rowHeight) >= 0.5) d.rowBg->setHeight(st->rowHeight);
+            if (d.rowBox) {
+                if (std::abs(d.rowBox->width() - w) >= 0.5) d.rowBox->setWidth(w);
+                if (std::abs(d.rowBox->height() - st->rowHeight) >= 0.5) d.rowBox->setHeight(st->rowHeight);
+            }
+        };
+
+        auto createDelegate = [st](int idx) -> std::shared_ptr<RowDelegate> {
+            auto d = std::make_shared<RowDelegate>();
+            d->boundIndex = idx;
+            d->key = st->keys[static_cast<size_t>(idx)];
+            d->value = Cell<Value>(st->items[static_cast<size_t>(idx)]);
+
+            auto* rowBg = new BernSurfaceItem(st->host);
+            rowBg->setColor(Qt::transparent);
             rowBg->setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+            d->rowBg = rowBg;
 
             auto* row = new BernBoxItem(BoxMode::Row, rowBg);
             row->fillWidth = true;
@@ -2243,39 +2395,42 @@ void Table(Parent const& p, Ctx const& c, TableProps props, std::vector<TableCol
             row->padLeft = row->padRight = 12.0;
             row->padTop = row->padBottom = 6.0;
             row->crossV = Align::Center;
+            d->rowBox = row;
 
-            for (auto const& col : columns) {
-                auto* cell = new BernBoxItem(BoxMode::Layers);
-                if (col.width) cell->fixedWidth = *col.width;
-                else cell->fillWidth = true;
-                if (col.cell) col.cell(Parent::Of(cell), rc);
-                Parent::Of(row).Add(cell);
-            }
+            d->scope = std::make_unique<Scope>();
+            auto valCell = d->value;
+            std::weak_ptr<RowDelegate> weakDel(d);
+            Ctx rc = st->ctx.WithLocal(st->props.variable ? st->props.variable : "item",
+                                [valCell] { return valCell.Get(); })
+                           .WithKey([weakDel] {
+                               auto locked = weakDel.lock();
+                               return locked ? locked->key : std::string();
+                           });
 
-            QPointer<QQuickItem> weakBg(rowBg);
-            QPointer<BernBoxItem> weakRow(row);
-            auto sync = [weakBg, weakRow] {
-                if (!weakBg || !weakRow) return;
-                if (weakBg->width() > 0.0) weakRow->setWidth(weakBg->width());
-                weakBg->setImplicitHeight(weakRow->implicitHeight());
-            };
-            QObject::connect(rowBg, &QQuickItem::widthChanged, rowBg, sync);
-            QObject::connect(row, &QQuickItem::implicitHeightChanged, rowBg, sync);
+            d->scope->Run([&] {
+                for (auto const& col : st->columns) {
+                    auto* cell = new BernBoxItem(BoxMode::Layers);
+                    if (col.width) cell->fixedWidth = *col.width;
+                    else cell->fillWidth = true;
+                    if (col.cell) col.cell(Parent::Of(cell), rc);
+                    Parent::Of(row).Add(cell);
+                }
 
-            // Row selection highlight & click/double-click/context-menu handling.
-            Reactive::Run([weakBg, rc, props] {
-                if (!weakBg || !props.selection) return;
-                Value rowVal = rc.Local(props.variable ? props.variable : "item");
-                Value rowKey = R::At(rowVal, {props.key});
-                auto const& selList = R::AsList(rc.Read(*props.selection));
-                bool isSel = std::any_of(selList.begin(), selList.end(), [&](Value const& v) { return v == rowKey; });
-                QColor col = isSel ? ColorOf(rc.win, IsDark(rc.win), Paint("selection.background")) : QColor(Qt::transparent);
-                if (isSel) col.setAlphaF(0.22);
-                weakBg->setProperty("color", col);
+                QPointer<BernSurfaceItem> weakBg(rowBg);
+                Reactive::Run([weakBg, rc, props = st->props] {
+                    if (!weakBg || !props.selection) return;
+                    Value rowVal = rc.Local(props.variable ? props.variable : "item");
+                    Value rowKey = R::At(rowVal, {props.key});
+                    auto const& selList = R::AsList(rc.Read(*props.selection));
+                    bool isSel = std::any_of(selList.begin(), selList.end(), [&](Value const& v) { return v == rowKey; });
+                    QColor col = isSel ? ColorOf(rc.win, IsDark(rc.win), Paint("selection.background")) : QColor(Qt::transparent);
+                    if (isSel) col.setAlphaF(0.22);
+                    weakBg->setColor(col);
+                });
             });
 
             auto* filter = new BernInteractionFilter(rowBg);
-            filter->handler = [rc, props, menu](QObject*, QEvent* ev) -> bool {
+            filter->handler = [rc, props = st->props, menu = st->menu](QObject*, QEvent* ev) -> bool {
                 if (ev->type() == QEvent::MouseButtonPress) {
                     auto* me = static_cast<QMouseEvent*>(ev);
                     if (props.selection) {
@@ -2296,9 +2451,217 @@ void Table(Parent const& p, Ctx const& c, TableProps props, std::vector<TableCol
                 return false;
             };
             rowBg->installEventFilter(filter);
+            return d;
+        };
 
-            rp.Add(rowBg);
-            sync();
+        auto updateExtent = [st] {
+            if (!st->host || st->disposed) return;
+            double totalH = static_cast<double>(st->items.size()) * st->rowHeight;
+            double w = st->host->width() > 0.0 ? st->host->width() : 640.0;
+            if (std::abs(st->host->implicitHeight() - totalH) >= 0.5) {
+                st->host->setImplicitHeight(totalH);
+            }
+            if (std::abs(st->host->implicitWidth() - w) >= 0.5) {
+                st->host->setImplicitWidth(w);
+            }
+            st->host->fixedHeight = totalH;
+        };
+
+        auto computeRange = [st]() -> std::pair<int, int> {
+            int count = static_cast<int>(st->items.size());
+            if (count <= 0 || !st->host) return {0, -1};
+            double viewY = 0.0;
+            double viewH = 600.0;
+            if (QQuickItem* flick = ScrollFlickableOf(st->scroll)) {
+                double cy = flick->property("contentY").toDouble();
+                double fh = flick->height();
+                if (fh > 0.0) viewH = fh;
+                QQuickItem* contentItem = qobject_cast<QQuickItem*>(flick->property("contentItem").value<QObject*>());
+                double originY = contentItem ? st->host->mapToItem(contentItem, QPointF(0.0, 0.0)).y() : st->host->y();
+                viewY = cy - originY;
+            }
+            double bufTop = viewY - 0.15 * viewH;
+            double bufBottom = viewY + 1.10 * viewH;
+            int first = std::clamp(static_cast<int>(std::floor(bufTop / st->rowHeight)), 0, count - 1);
+            int last = std::clamp(static_cast<int>(std::ceil(bufBottom / st->rowHeight)), first, count - 1);
+            return {first, last};
+        };
+
+        auto pumpBuild = std::make_shared<std::function<void(bool)>>();
+        auto syncViewport = std::make_shared<std::function<void()>>();
+
+        *pumpBuild = [st, pumpBuild, createDelegate, positionDelegate, updateExtent](bool firstPass) {
+            if (st->disposed || !st->host || !st->pageShown) return;
+            double const startMs = MonotonicMillis();
+            size_t const maxRows = firstPass ? static_cast<size_t>(8) : static_cast<size_t>(16);
+            size_t built = 0;
+            bool rowHChanged = false;
+
+            while (!st->buildQueue.empty() && built < maxRows) {
+                if (built > 0 && (MonotonicMillis() - startMs) >= 1.2) break;
+                int idx = st->buildQueue.front();
+                st->buildQueue.pop_front();
+                st->queuedSet.erase(idx);
+                if (idx < st->rangeStart || idx > st->rangeEnd || idx < 0 || static_cast<size_t>(idx) >= st->items.size()) {
+                    continue;
+                }
+                if (st->activeByIndex.contains(idx)) continue;
+
+                std::shared_ptr<RowDelegate> d;
+                if (!st->freePool.empty()) {
+                    d = std::move(st->freePool.back());
+                    st->freePool.pop_back();
+                    d->boundIndex = idx;
+                    d->key = st->keys[static_cast<size_t>(idx)];
+                    d->value.Set(st->items[static_cast<size_t>(idx)]);
+                    if (d->rowBg) d->rowBg->setVisible(true);
+                } else {
+                    d = createDelegate(idx);
+                    if (!st->measuredRowH && d->rowBox) {
+                        d->rowBox->setWidth(st->host->width() > 0.0 ? st->host->width() : 640.0);
+                        d->rowBox->LayoutNow();
+                        double mh = std::max(28.0, d->rowBox->implicitHeight());
+                        if (std::abs(mh - st->rowHeight) >= 1.0) {
+                            st->rowHeight = mh;
+                            rowHChanged = true;
+                        }
+                        st->measuredRowH = true;
+                    }
+                    ++built;
+                }
+                positionDelegate(*d, idx);
+                st->activeByIndex.emplace(idx, std::move(d));
+            }
+            st->firstBuildDone = true;
+
+            if (rowHChanged) {
+                updateExtent();
+                for (auto& [idx, d] : st->activeByIndex) {
+                    if (d) positionDelegate(*d, idx);
+                }
+            }
+
+            if (!st->buildQueue.empty() && st->host) {
+                if (!st->sliceTimer) {
+                    st->sliceTimer = new QTimer(st->host);
+                    st->sliceTimer->setSingleShot(true);
+                    QObject::connect(st->sliceTimer, &QTimer::timeout, st->host, [pumpBuild] { (*pumpBuild)(false); });
+                }
+                if (!st->sliceTimer->isActive()) st->sliceTimer->start(16);
+            }
+        };
+
+        *syncViewport = [st, updateExtent, computeRange, positionDelegate, pumpBuild, destroyDelegate] {
+            if (st->disposed || !st->host || !st->pageShown) return;
+            updateExtent();
+            auto [first, last] = computeRange();
+            st->rangeStart = first;
+            st->rangeEnd = last;
+
+            // Recycle off-screen row delegates into freePool.
+            for (auto it = st->activeByIndex.begin(); it != st->activeByIndex.end();) {
+                if (it->first < first || it->first > last) {
+                    auto d = std::move(it->second);
+                    if (d && d->rowBg) d->rowBg->setVisible(false);
+                    if (d) {
+                        d->boundIndex = -1;
+                        st->freePool.push_back(std::move(d));
+                    }
+                    it = st->activeByIndex.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+
+            st->buildQueue.clear();
+            st->queuedSet.clear();
+            if (last >= first) {
+                for (int i = first; i <= last; ++i) {
+                    if (auto it = st->activeByIndex.find(i); it != st->activeByIndex.end()) {
+                        auto& d = it->second;
+                        d->key = st->keys[static_cast<size_t>(i)];
+                        d->value.Set(st->items[static_cast<size_t>(i)]);
+                        if (d->rowBg) d->rowBg->setVisible(true);
+                        positionDelegate(*d, i);
+                    } else if (!st->freePool.empty()) {
+                        // Reuse pooled delegate immediately with zero allocation.
+                        auto d = std::move(st->freePool.back());
+                        st->freePool.pop_back();
+                        d->boundIndex = i;
+                        d->key = st->keys[static_cast<size_t>(i)];
+                        d->value.Set(st->items[static_cast<size_t>(i)]);
+                        if (d->rowBg) d->rowBg->setVisible(true);
+                        positionDelegate(*d, i);
+                        st->activeByIndex.emplace(i, std::move(d));
+                    } else if (st->queuedSet.insert(i).second) {
+                        st->buildQueue.push_back(i);
+                    }
+                }
+            }
+
+            // Cap freePool to 12 recycled rows, deferring excess teardown.
+            constexpr size_t kMaxFreeTableRows = 12;
+            while (st->freePool.size() > kMaxFreeTableRows) {
+                auto excess = std::move(st->freePool.back());
+                st->freePool.pop_back();
+                destroyDelegate(excess);
+            }
+
+            if (!st->buildQueue.empty()) {
+                (*pumpBuild)(!st->firstBuildDone);
+            }
+        };
+
+        host->onGeometry = [syncViewport](QRectF const&) { (*syncViewport)(); };
+        WatchScrollViewport(sc.scroll, [syncViewport] { (*syncViewport)(); });
+
+        Reactive::Run([st, syncViewport, destroyDelegate] {
+            if (st->disposed || !st->host) return;
+            bool shown = st->ctx.Shown();
+            if (!shown) {
+                st->pageShown = false;
+                if (st->sliceTimer) st->sliceTimer->stop();
+                if (!st->hideTrimTimer && st->host) {
+                    st->hideTrimTimer = new QTimer(st->host);
+                    st->hideTrimTimer->setSingleShot(true);
+                    QObject::connect(st->hideTrimTimer, &QTimer::timeout, st->host, [st, destroyDelegate] {
+                        if (st->disposed || st->pageShown) return;
+                        for (auto& [_, d] : st->activeByIndex) destroyDelegate(d);
+                        st->activeByIndex.clear();
+                        for (auto& d : st->freePool) destroyDelegate(d);
+                        st->freePool.clear();
+                        st->buildQueue.clear();
+                        st->queuedSet.clear();
+                    });
+                }
+                if (st->hideTrimTimer) st->hideTrimTimer->start(180);
+                return;
+            }
+            st->pageShown = true;
+            if (st->hideTrimTimer) st->hideTrimTimer->stop();
+
+            auto const& list = R::AsList(st->props.items ? st->props.items(st->ctx) : Value::List({}));
+            st->items.clear();
+            st->keys.clear();
+            st->items.reserve(list.size());
+            st->keys.reserve(list.size());
+            for (auto const& row : list) {
+                st->items.push_back(row);
+                st->keys.push_back(R::KeyText(R::At(row, {st->props.key})));
+            }
+            (*syncViewport)();
+        });
+
+        Reactive::OnCleanup([st, destroyDelegate] {
+            st->disposed = true;
+            if (st->sliceTimer) st->sliceTimer->stop();
+            if (st->hideTrimTimer) st->hideTrimTimer->stop();
+            for (auto& [_, d] : st->activeByIndex) destroyDelegate(d);
+            st->activeByIndex.clear();
+            for (auto& d : st->freePool) destroyDelegate(d);
+            st->freePool.clear();
+            st->buildQueue.clear();
+            st->queuedSet.clear();
         });
     });
 

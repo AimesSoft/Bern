@@ -787,6 +787,30 @@ impl<'a> Generator<'a> {
         out.close("}");
     }
 
+    pub(super) fn keep_alive_match_node(
+        &self,
+        out: &mut Out,
+        node: &MatchNode,
+        body: &dyn Fn(&mut Out, &[Node]),
+    ) {
+        let def = self.types().enum_def(&node.enum_name).expect("enum");
+        out.open(format!(
+            "BernKeepAlivePages(activeKey = {}) {{ bernValue ->",
+            self.expr(&node.value)
+        ));
+        out.open("when (bernValue) {");
+        for arm in &node.arms {
+            out.open(format!("{} -> {{", case_pattern(def, arm)));
+            for line in arm_bindings(def, arm) {
+                out.line(line);
+            }
+            body(out, &arm.body);
+            out.close("}");
+        }
+        out.close("}");
+        out.close("}");
+    }
+
     fn element(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
         // A button realizes its own; the others stand inside theirs.
         if element.kind != "Button" && element.has_pointer_events() {

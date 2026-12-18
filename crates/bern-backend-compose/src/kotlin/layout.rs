@@ -843,6 +843,18 @@ impl Generator<'_> {
     }
 
     pub(super) fn stack(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
+        self.stack_with(out, element, ctx, &|out, el, layers| {
+            self.children(out, el, layers);
+        });
+    }
+
+    pub(super) fn stack_with(
+        &self,
+        out: &mut Out,
+        element: &Element,
+        ctx: &Ctx,
+        render_children: &dyn Fn(&mut Out, &Element, &Ctx),
+    ) {
         let alignment = stack_alignment(element.keyword("align"));
         // A styled stack draws its surface; a disabled one takes no
         // input.
@@ -908,7 +920,7 @@ impl Generator<'_> {
                 "CompositionLocalProvider(LocalBernBarsPadding provides androidx.compose.foundation.layout.PaddingValues()) {",
             );
         }
-        self.children(out, element, &layers);
+        render_children(out, element, &layers);
         if under {
             out.close("}");
         }
@@ -1648,13 +1660,18 @@ impl Generator<'_> {
                 if lazy {
                     if self.watch {
                         out.open("BernLazyList {");
+                        out.open(format!(
+                            "items({}, key = {{ {var} -> BernKey.of({key}) }}) {{ {var} ->",
+                            self.expr(items)
+                        ));
                     } else {
                         out.open("LazyColumn(Modifier.fillMaxSize()) {");
+                        let content_type = self.list_content_type(element, &items.ty, &var);
+                        out.open(format!(
+                            "items({}, key = {{ {var} -> BernKey.of({key}) }}, contentType = {content_type}) {{ {var} ->",
+                            self.expr(items)
+                        ));
                     }
-                    out.open(format!(
-                        "items({}, key = {{ {var} -> BernKey.of({key}) }}) {{ {var} ->",
-                        self.expr(items)
-                    ));
                     out.open(format!(
                         "CompositionLocalProvider(LocalBernItemKeys provides LocalBernItemKeys.current + \"[${{{key}}}]\") {{"
                     ));
@@ -1884,6 +1901,36 @@ impl Generator<'_> {
             out.line(format!("modifier = Modifier{flex},"));
         }
         out.close(")");
+    }
+
+    /// Derive a stable `LazyColumn` `contentType` lambda for a `List` item
+    /// template so Compose reuses matching slot subtrees in heterogeneous lists.
+    fn list_content_type(&self, element: &Element, list_ty: &Type, var: &str) -> String {
+        if let Some(Node::Match(choice)) = element
+            .children
+            .iter()
+            .find(|node| matches!(node, Node::Match(_)))
+        {
+            return format!("{{ {var} -> ({}).bernName }}", self.expr(&choice.value));
+        }
+        if let Some(Node::If(branch)) = element
+            .children
+            .iter()
+            .find(|node| matches!(node, Node::If(_)))
+        {
+            let mut expr = String::new();
+            for (index, (cond, _)) in branch.branches.iter().enumerate() {
+                expr.push_str(&format!("if ({}) {index} else ", self.expr(cond)));
+            }
+            expr.push_str(&branch.branches.len().to_string());
+            return format!("{{ {var} -> {expr} }}");
+        }
+        if let Type::List { inner } = list_ty
+            && matches!(inner.as_ref(), Type::Enum { .. })
+        {
+            return format!("{{ {var} -> {var}.bernName }}");
+        }
+        "{ _ -> \"bern_list_item\" }".into()
     }
 }
 

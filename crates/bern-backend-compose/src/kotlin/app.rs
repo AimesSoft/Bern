@@ -164,10 +164,25 @@ impl Generator<'_> {
             );
             out.close("} finally {");
             out.indent += 1;
+            out.line(
+                "BernHost.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)",
+            );
             out.line("super.onStop()");
             out.close("}");
             out.close("}");
+        } else {
+            out.open("override fun onStop() {");
+            out.line(
+                "BernHost.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)",
+            );
+            out.line("super.onStop()");
+            out.close("}");
         }
+        out.line("");
+        out.open("override fun onTrimMemory(level: Int) {");
+        out.line("super.onTrimMemory(level)");
+        out.line("BernHost.onTrimMemory(level)");
+        out.close("}");
         out.open("override fun onCreate(savedInstanceState: Bundle?) {");
         out.line("super.onCreate(savedInstanceState)");
         out.line("enableEdgeToEdge()");
@@ -473,7 +488,9 @@ const IMPORTS: &[&str] = &[
     "androidx.compose.material3.VerticalDivider",
     "androidx.compose.runtime.Composable",
     "androidx.compose.runtime.CompositionLocalProvider",
+    "androidx.compose.runtime.Immutable",
     "androidx.compose.runtime.LaunchedEffect",
+    "androidx.compose.runtime.Stable",
     "androidx.compose.runtime.getValue",
     "androidx.compose.runtime.key",
     "androidx.compose.runtime.mutableStateOf",
@@ -536,7 +553,9 @@ const WEAR_IMPORTS: &[&str] = &[
     "androidx.wear.compose.material3.Text",
     "androidx.compose.runtime.Composable",
     "androidx.compose.runtime.CompositionLocalProvider",
+    "androidx.compose.runtime.Immutable",
     "androidx.compose.runtime.LaunchedEffect",
+    "androidx.compose.runtime.Stable",
     "androidx.compose.runtime.getValue",
     "androidx.compose.runtime.key",
     "androidx.compose.runtime.mutableStateOf",

@@ -253,13 +253,13 @@ pub(crate) fn default_menu(
     } else {
         button
     };
-    let list = entry_list(c, &target, entries, props.hide_disabled);
     div()
         .relative()
         .flex_none()
         .child(button)
         .child(crate::overlay::opener_place(&target))
         .when(open, |element| {
+            let list = entry_list(c, &target, entries, props.hide_disabled);
             element.child(crate::overlay::panel_placed(
                 c,
                 &target,
@@ -426,4 +426,27 @@ pub(crate) fn default_control_group(c: &Ctx, height: Option<f32>, children: Vec<
     crate::surface::GpuiRenderer::new(c)
         .slot("content", children)
         .render(&ir)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_menu_builds_entry_list_lazily_inside_when_open() {
+        // Verify source invariant: `default_menu` must not eagerly call
+        // `entry_list` before `.when(open, ...)`.
+        let src = include_str!("menus.rs");
+        let start = src
+            .find("pub(crate) fn default_menu(")
+            .expect("default_menu exists");
+        let end = src[start..]
+            .find("pub fn context_menu(")
+            .expect("context_menu follows default_menu");
+        let body = &src[start..start + end];
+        let when_pos = body.find(".when(open,").expect(".when(open) guard");
+        let entry_pos = body.find("entry_list(").expect("entry_list call");
+        assert!(
+            entry_pos > when_pos,
+            "entry_list must only be built inside .when(open, ...)"
+        );
+    }
 }

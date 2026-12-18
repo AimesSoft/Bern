@@ -3209,3 +3209,59 @@ ui = "gpui-md3e"
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gpui_runtime_optimization_surfaces_preserve_three_desktop_targets() {
+    let root = workspace();
+    let (config, compiled) = compile("gallery");
+    for (target, platform) in [
+        (&Gpui::MACOS, "macos"),
+        (&Gpui::WINDOWS, "windows"),
+        (&Gpui::LINUX, "linux"),
+    ] {
+        let cfg = TargetConfig {
+            name: format!("gpui_perf_{platform}"),
+            platform: platform.into(),
+            ui: Some("gpui".into()),
+            channels: vec!["ipc".into()],
+            ..TargetConfig::default()
+        };
+        let problems = target.check(&compiled.app, &cfg);
+        assert!(problems.is_empty(), "{platform}: {problems:?}");
+        let context = BuildContext {
+            project_dir: config.dir.clone(),
+            workspace_dir: root.clone(),
+            output_dir: root
+                .join("target/bern-test")
+                .join(format!("gpui-perf-{platform}")),
+            target: cfg,
+            protocol_package: config.protocol_package.name.clone(),
+            protocol_path: config.protocol_package.dir.clone(),
+            protocol_module: compiled.protocol_module.clone(),
+            engine_package: config.engine_package.name.clone(),
+            engine_path: config.engine_package.dir.clone(),
+            engine_type: config.engine_type.clone(),
+            modules: Vec::new(),
+            framework: Framework::Path(root.join("crates")),
+            release: false,
+        };
+        let files = target.generate(&compiled.app, &context).unwrap();
+        let cargo = files
+            .iter()
+            .find(|f| f.path == Path::new("app/Cargo.toml"))
+            .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+            .expect("app/Cargo.toml generated");
+        assert!(
+            cargo.contains(&format!("features = [\"{platform}\"]")),
+            "{platform}: {cargo}"
+        );
+        let ui = files
+            .iter()
+            .find(|f| f.path == Path::new("app/src/ui.rs"))
+            .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+            .expect("app/src/ui.rs generated");
+        assert!(ui.contains("b::menu("), "{platform}: missing b::menu");
+        assert!(ui.contains("b::table("), "{platform}: missing b::table");
+        assert!(ui.contains("b::canvas("), "{platform}: missing b::canvas");
+    }
+}

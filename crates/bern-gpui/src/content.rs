@@ -312,8 +312,10 @@ pub fn render_text_with(
                     props.lit_since.unwrap_or(0.0),
                 )
             });
+        let view_key = format!("{}/lit:{}:{:.32}", c.win().id, c.key("lit"), content);
         return element
-            .child(LitText {
+            .child(LitTextHost {
+                key: view_key,
                 text: content,
                 color,
                 lit: lit_val,
@@ -322,62 +324,44 @@ pub fn render_text_with(
             .into_any_element();
     }
     if let Some(stream_key) = props.stream_key {
-        let now = crate::motion::now();
         let reduced = crate::motion::reduced(c);
         let listing = c.listing();
-        if let Some(inline) = inline {
-            let fade_ranges = stream_fade_ranges(
-                &c.win().id,
-                &stream_key,
-                &inline.text,
-                props.streaming,
-                reduced,
-                listing,
-                now,
-            );
-            if !fade_ranges.is_empty() {
-                let base_highlights = markdown_highlights(c, &inline.marks);
-                let highlights = merge_stream_highlights(
-                    inline.text.len(),
-                    &base_highlights,
-                    &fade_ranges,
-                    color,
-                );
+        if listing {
+            if let Some(inline) = inline {
                 return element
-                    .child(StreamFadeText {
-                        text: inline.text,
-                        highlights,
-                        links: inline.links,
-                        link_id: format!("md-{content:.32}"),
-                    })
-                    .into_any_element();
-            }
-            return element
-                .child(markdown_element(inline, c, &content))
-                .into_any_element();
-        } else {
-            let fade_ranges = stream_fade_ranges(
-                &c.win().id,
-                &stream_key,
-                &content,
-                props.streaming,
-                reduced,
-                listing,
-                now,
-            );
-            if !fade_ranges.is_empty() {
-                let highlights = merge_stream_highlights(content.len(), &[], &fade_ranges, color);
-                return element
-                    .child(StreamFadeText {
-                        text: content,
-                        highlights,
-                        links: Vec::new(),
-                        link_id: String::new(),
-                    })
+                    .child(markdown_element(inline, c, &content))
                     .into_any_element();
             }
             return element.child(content).into_any_element();
         }
+        let view_key = format!("{}/stream:{stream_key}", c.win().id);
+        if let Some(inline) = inline {
+            let base_highlights = markdown_highlights(c, &inline.marks);
+            return element
+                .child(StreamFadeHost {
+                    key: view_key,
+                    text: inline.text,
+                    base_highlights,
+                    links: inline.links,
+                    link_id: format!("md-{content:.32}"),
+                    color,
+                    streaming: props.streaming,
+                    reduced,
+                })
+                .into_any_element();
+        }
+        return element
+            .child(StreamFadeHost {
+                key: view_key,
+                text: content,
+                base_highlights: Vec::new(),
+                links: Vec::new(),
+                link_id: String::new(),
+                color,
+                streaming: props.streaming,
+                reduced,
+            })
+            .into_any_element();
     }
     if !props.markdown {
         return element.child(content).into_any_element();
@@ -511,71 +495,14 @@ impl StreamFadeTracker {
     }
 }
 
-struct StreamFadeEntry {
-    window: String,
-    seen: bool,
-    tracker: StreamFadeTracker,
-}
+/// No-op hook kept for frame lifecycle symmetry: streaming fade animations are
+/// now owned by isolated `Entity<StreamFadeView>` sub-views so they drive their
+/// own frame notifications without rebuilding the whole window tree.
+pub(crate) fn begin_streaming(_window: &str) {}
 
-thread_local! {
-    static STREAM_STATES: std::cell::RefCell<std::collections::HashMap<String, StreamFadeEntry>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-pub(crate) fn begin_streaming(window: &str) {
-    STREAM_STATES.with(|states| {
-        for entry in states.borrow_mut().values_mut() {
-            if entry.window == window {
-                entry.seen = false;
-            }
-        }
-    });
-}
-
-/// Sweep unseen streaming text entries for `window` and return whether another
-/// animation frame is needed for active fade-in slices.
-pub(crate) fn end_streaming(window: &str, closed: bool) -> bool {
-    let mut animate = false;
-    STREAM_STATES.with(|states| {
-        let mut states = states.borrow_mut();
-        states.retain(|_, entry| entry.window != window || (entry.seen && !closed));
-        if !closed {
-            for entry in states.values() {
-                if entry.window == window && entry.tracker.is_active() {
-                    animate = true;
-                    break;
-                }
-            }
-        }
-    });
-    animate
-}
-
-fn stream_fade_ranges(
-    window: &str,
-    stream_key: &str,
-    display_text: &str,
-    streaming: bool,
-    reduced: bool,
-    listing: bool,
-    now: std::time::Instant,
-) -> Vec<(std::ops::Range<usize>, f32)> {
-    if listing {
-        return Vec::new();
-    }
-    let key = format!("{window}/stream:{stream_key}");
-    let char_count = display_text.chars().count();
-    STREAM_STATES.with(|states| {
-        let mut states = states.borrow_mut();
-        let entry = states.entry(key).or_insert_with(|| StreamFadeEntry {
-            window: window.to_string(),
-            seen: true,
-            tracker: StreamFadeTracker::default(),
-        });
-        entry.seen = true;
-        entry.tracker.update(char_count, streaming, reduced, now);
-        entry.tracker.active_byte_ranges(display_text, now)
-    })
+/// No-op hook kept for frame lifecycle symmetry (see [`begin_streaming`]).
+pub(crate) fn end_streaming(_window: &str, _closed: bool) -> bool {
+    false
 }
 
 /// Merge base Markdown highlights and streaming fade-in alpha ranges into a
@@ -682,25 +609,57 @@ fn merge_stream_highlights(
     merged
 }
 
-/// Streaming text with active fade-in slices (`Text(streaming:)`).
-#[derive(gpui::IntoElement)]
-struct StreamFadeText {
+/// Isolated GPUI sub-view for streaming text fade-in (`Text(streaming:)`).
+/// Animation frame requests notify this `Entity` rather than driving a full
+/// window-level streaming poll loop.
+#[derive(Default)]
+struct StreamFadeView {
     text: String,
-    highlights: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>,
+    base_highlights: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>,
     links: Vec<(std::ops::Range<usize>, String)>,
     link_id: String,
+    color: gpui::Rgba,
+    streaming: bool,
+    reduced: bool,
+    tracker: StreamFadeTracker,
 }
 
-impl gpui::RenderOnce for StreamFadeText {
-    fn render(self, window: &mut gpui::Window, _cx: &mut gpui::App) -> impl IntoElement {
-        window.request_animation_frame();
-        let styled = gpui::StyledText::new(self.text).with_highlights(self.highlights);
+impl gpui::Render for StreamFadeView {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        let now = crate::motion::now();
+        let fade_ranges = self.tracker.active_byte_ranges(&self.text, now);
+        if self.tracker.is_active() {
+            window.request_animation_frame();
+        }
+        let highlights = if fade_ranges.is_empty() {
+            self.base_highlights.clone()
+        } else {
+            merge_stream_highlights(
+                self.text.len(),
+                &self.base_highlights,
+                &fade_ranges,
+                self.color,
+            )
+        };
+        let styled = if highlights.is_empty() {
+            gpui::StyledText::new(self.text.clone())
+        } else {
+            gpui::StyledText::new(self.text.clone()).with_highlights(highlights)
+        };
         if self.links.is_empty() {
             return styled.into_any_element();
         }
         let ranges: Vec<_> = self.links.iter().map(|(range, _)| range.clone()).collect();
-        let addresses: Vec<String> = self.links.into_iter().map(|(_, address)| address).collect();
-        gpui::InteractiveText::new(gpui::ElementId::Name(self.link_id.into()), styled)
+        let addresses: Vec<String> = self
+            .links
+            .iter()
+            .map(|(_, address)| address.clone())
+            .collect();
+        gpui::InteractiveText::new(gpui::ElementId::Name(self.link_id.clone().into()), styled)
             .on_click(ranges, move |index, _, cx| {
                 if let Some(address) = addresses.get(index) {
                     cx.open_url(address);
@@ -710,17 +669,93 @@ impl gpui::RenderOnce for StreamFadeText {
     }
 }
 
-/// Karaoke-style progressively lit text (`Text(lit:, lit_path:, lit_clock:, lit_since:)`).
+const SUBVIEW_CACHE_LIMIT: usize = 256;
+
+thread_local! {
+    static STREAM_VIEWS: std::cell::RefCell<
+        std::collections::HashMap<String, gpui::Entity<StreamFadeView>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+    static LIT_VIEWS: std::cell::RefCell<
+        std::collections::HashMap<String, gpui::Entity<LitTextView>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Drop isolated sub-view entities owned by `window_id` when that window closes.
+pub(crate) fn forget_window(window_id: &str) {
+    let prefix = format!("{window_id}/");
+    STREAM_VIEWS.with(|views| views.borrow_mut().retain(|k, _| !k.starts_with(&prefix)));
+    LIT_VIEWS.with(|views| views.borrow_mut().retain(|k, _| !k.starts_with(&prefix)));
+}
+
 #[derive(gpui::IntoElement)]
-struct LitText {
+struct StreamFadeHost {
+    key: String,
+    text: String,
+    base_highlights: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>,
+    links: Vec<(std::ops::Range<usize>, String)>,
+    link_id: String,
+    color: gpui::Rgba,
+    streaming: bool,
+    reduced: bool,
+}
+
+impl gpui::RenderOnce for StreamFadeHost {
+    fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        use gpui::AppContext as _;
+        let view = STREAM_VIEWS.with(|views| {
+            let mut views = views.borrow_mut();
+            if let Some(existing) = views.get(&self.key) {
+                return existing.clone();
+            }
+            if views.len() >= SUBVIEW_CACHE_LIMIT {
+                views.clear();
+            }
+            let created = cx.new(|_| StreamFadeView::default());
+            views.insert(self.key.clone(), created.clone());
+            created
+        });
+        let now = crate::motion::now();
+        view.update(cx, |v, cx| {
+            let changed = v.text != self.text
+                || v.streaming != self.streaming
+                || v.reduced != self.reduced
+                || v.color != self.color
+                || v.link_id != self.link_id
+                || v.links != self.links
+                || v.base_highlights != self.base_highlights;
+            if changed {
+                let char_count = self.text.chars().count();
+                v.text = self.text;
+                v.base_highlights = self.base_highlights;
+                v.links = self.links;
+                v.link_id = self.link_id;
+                v.color = self.color;
+                v.streaming = self.streaming;
+                v.reduced = self.reduced;
+                v.tracker.update(char_count, v.streaming, v.reduced, now);
+                cx.notify();
+            }
+        });
+        view.into_any_element()
+    }
+}
+
+/// Isolated GPUI sub-view for karaoke-style progressively lit text
+/// (`Text(lit:, lit_path:, lit_clock:, lit_since:)`).
+#[derive(Default)]
+struct LitTextView {
     text: String,
     color: gpui::Rgba,
     lit: f64,
     route: Option<bern_ffi::overlay::Route>,
 }
 
-impl gpui::RenderOnce for LitText {
-    fn render(self, window: &mut gpui::Window, _cx: &mut gpui::App) -> impl IntoElement {
+impl gpui::Render for LitTextView {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
         const FADED: f32 = 0.4;
         let place = if self.lit < 0.0 {
             self.lit
@@ -737,7 +772,7 @@ impl gpui::RenderOnce for LitText {
             self.lit
         };
         if place < 0.0 {
-            return gpui::StyledText::new(self.text).into_any_element();
+            return gpui::StyledText::new(self.text.clone()).into_any_element();
         }
         let offsets: Vec<usize> = self
             .text
@@ -782,9 +817,59 @@ impl gpui::RenderOnce for LitText {
                 ));
             }
         }
-        gpui::StyledText::new(self.text)
+        gpui::StyledText::new(self.text.clone())
             .with_highlights(highlights)
             .into_any_element()
+    }
+}
+
+#[derive(gpui::IntoElement)]
+struct LitTextHost {
+    key: String,
+    text: String,
+    color: gpui::Rgba,
+    lit: f64,
+    route: Option<bern_ffi::overlay::Route>,
+}
+
+impl gpui::RenderOnce for LitTextHost {
+    fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        use gpui::AppContext as _;
+        let view = LIT_VIEWS.with(|views| {
+            let mut views = views.borrow_mut();
+            if let Some(existing) = views.get(&self.key) {
+                return existing.clone();
+            }
+            if views.len() >= SUBVIEW_CACHE_LIMIT {
+                views.clear();
+            }
+            let created = cx.new(|_| LitTextView::default());
+            views.insert(self.key.clone(), created.clone());
+            created
+        });
+        view.update(cx, |v, cx| {
+            let route_changed = match (&v.route, &self.route) {
+                (None, None) => false,
+                (Some(a), Some(b)) => {
+                    a.points != b.points
+                        || a.clock.to_bits() != b.clock.to_bits()
+                        || a.since.to_bits() != b.since.to_bits()
+                }
+                _ => true,
+            };
+            if v.text != self.text
+                || v.color != self.color
+                || v.lit.to_bits() != self.lit.to_bits()
+                || route_changed
+            {
+                v.text = self.text;
+                v.color = self.color;
+                v.lit = self.lit;
+                v.route = self.route;
+                cx.notify();
+            }
+        });
+        view.into_any_element()
     }
 }
 
@@ -1261,62 +1346,116 @@ pub fn image(
         };
     }
     // A template's shape in the text color.
-    let (source, picture): (gpui::ImageSource, crate::filters::Picture) = match template
-        .then(|| tinted(&path, c.color("text.primary")))
-        .flatten()
-    {
-        Some(rendered) => (
-            rendered.clone().into(),
-            crate::filters::Picture::Rendered(rendered),
-        ),
-        None => (
-            path.clone().into(),
-            crate::filters::Picture::Source(gpui::Resource::Path(path.clone().into())),
-        ),
-    };
-    let element = img(source).object_fit(match fit {
-        Fit::Contain => ObjectFit::Contain,
-        Fit::Cover => ObjectFit::Cover,
-        Fit::Fill => ObjectFit::Fill,
-    });
-    let element = match placeholder {
-        Some(placeholder) => element.with_loading(move || render_placeholder(&*placeholder)),
-        None => element,
-    };
-    let element = match width {
-        Some(width) => element.w(px(width)),
-        None => element,
-    };
-    let element = match height {
-        Some(height) => element.h(px(height)),
-        None => element,
-    };
-    let element = crate::look::round_corners(element, c.effective_corners(corner));
-    // With one side given, the other follows the shape; with neither, it
-    // is as wide as its container.
-    let element = match aspect {
-        Some(aspect) if width.is_none() && height.is_none() => {
-            element.aspect_ratio(aspect).w_full().min_w(px(0.0))
-        }
-        Some(aspect) => element.aspect_ratio(aspect),
-        None => element,
-    };
-    let img_id = (!crate::motion::reduced(c))
-        .then(|| gpui::ElementId::Name(format!("{}#{name}#img", c.key(element_id)).into()));
-    framed(
-        c,
-        element,
+    let win_size = (c.win().width.get(), c.win().height.get());
+    let static_max_px = compute_decode_max_px(width, height, aspect, covers, win_size, 2.0);
+    if template && let Some(rendered) = tinted(&path, c.color("text.primary"), static_max_px) {
+        let source: gpui::ImageSource = rendered.clone().into();
+        let picture = crate::filters::Picture::Rendered(rendered);
+        let element = img(source).object_fit(match fit {
+            Fit::Contain => ObjectFit::Contain,
+            Fit::Cover => ObjectFit::Cover,
+            Fit::Fill => ObjectFit::Fill,
+        });
+        let element = match placeholder {
+            Some(placeholder) => element.with_loading(move || render_placeholder(&*placeholder)),
+            None => element,
+        };
+        let element = match width {
+            Some(width) => element.w(px(width)),
+            None => element,
+        };
+        let element = match height {
+            Some(height) => element.h(px(height)),
+            None => element,
+        };
+        let element = crate::look::round_corners(element, c.effective_corners(corner));
+        let element = match aspect {
+            Some(aspect) if width.is_none() && height.is_none() => {
+                element.aspect_ratio(aspect).w_full().min_w(px(0.0))
+            }
+            Some(aspect) => element.aspect_ratio(aspect),
+            None => element,
+        };
+        let img_id = (!crate::motion::reduced(c))
+            .then(|| gpui::ElementId::Name(format!("{}#{name}#img", c.key(element_id)).into()));
+        return framed(
+            c,
+            element,
+            covers,
+            Filtered {
+                key: resource,
+                picture,
+                fit,
+                corner,
+                saturation: saturation.unwrap_or(1.0).clamp(0.0, 1.0),
+            },
+            None,
+            img_id,
+        );
+    }
+    let resource_path = gpui::Resource::Path(path.into());
+    let c_owned = c.clone();
+    let reduced = crate::motion::reduced(c);
+    let saturation = saturation.unwrap_or(1.0).clamp(0.0, 1.0);
+    let filter_key = resource;
+    let element_id_owned = element_id.to_string();
+    ResourceImageSlot {
+        resource: resource_path,
+        width,
+        height,
+        aspect,
         covers,
-        Filtered {
-            key: resource,
-            picture,
-            fit,
-            corner,
-            saturation: saturation.unwrap_or(1.0).clamp(0.0, 1.0),
-        },
-        None,
-        img_id,
-    )
+        win_size,
+        build: Box::new(move |source, picture| {
+            let element = img(source).object_fit(match fit {
+                Fit::Contain => ObjectFit::Contain,
+                Fit::Cover => ObjectFit::Cover,
+                Fit::Fill => ObjectFit::Fill,
+            });
+            let element = match placeholder {
+                Some(placeholder) => {
+                    element.with_loading(move || render_placeholder(&*placeholder))
+                }
+                None => element,
+            };
+            let element = match width {
+                Some(width) => element.w(px(width)),
+                None => element,
+            };
+            let element = match height {
+                Some(height) => element.h(px(height)),
+                None => element,
+            };
+            let element = crate::look::round_corners(element, c_owned.effective_corners(corner));
+            let element = match aspect {
+                Some(aspect) if width.is_none() && height.is_none() => {
+                    element.aspect_ratio(aspect).w_full().min_w(px(0.0))
+                }
+                Some(aspect) => element.aspect_ratio(aspect),
+                None => element,
+            };
+            let img_id = (!reduced).then(|| {
+                gpui::ElementId::Name(
+                    format!("{}#{name}#img", c_owned.key(&element_id_owned)).into(),
+                )
+            });
+            framed(
+                &c_owned,
+                element,
+                covers,
+                Filtered {
+                    key: filter_key,
+                    picture,
+                    fit,
+                    corner,
+                    saturation,
+                },
+                None,
+                img_id,
+            )
+        }),
+    }
+    .into_any_element()
 }
 
 /// What a picture is drawn from when it is blurred or desaturated.
@@ -1342,7 +1481,7 @@ fn framed(
     let blur = c.blur();
     if blur > 0.05 || filtered.saturation < 0.999 {
         let corners = c.effective_corners(filtered.corner);
-        let key = format!("{}/{}", c.key(filtered.key), filtered.key);
+        let key = format!("{}/{}/{}", c.win().id, c.key(filtered.key), filtered.key);
         let painted = crate::filters::filtered_picture(
             key,
             filtered.picture,
@@ -1404,15 +1543,504 @@ fn framed(
     }
 }
 
-const IMAGE_CACHE_LIMIT: usize = 128;
+/// Hard cap on any decoded image dimension (1× physical downsampling).
+pub(crate) const MAX_DECODE_SIDE_PX: u32 = 1920;
+
+const TINTED_MAX_ENTRIES: usize = 48;
+const TINTED_MAX_BYTES: usize = 2 * 1024 * 1024;
+const TINTED_IDLE_ENTRIES: usize = 12;
+const TINTED_IDLE_BYTES: usize = 512 * 1024;
+
+const DECODED_MAX_ENTRIES: usize = 48;
+const DECODED_MAX_BYTES: usize = 4 * 1024 * 1024;
+const DECODED_IDLE_ENTRIES: usize = 12;
+const DECODED_IDLE_BYTES: usize = 1024 * 1024;
+
+const ASSET_MAX_ENTRIES: usize = 48;
+const ASSET_MAX_BYTES: usize = 6 * 1024 * 1024;
+const ASSET_IDLE_ENTRIES: usize = 12;
+const ASSET_IDLE_BYTES: usize = 1024 * 1024;
+
+/// Compute the 1× physical pixel decoding cap for an image slot, clamped to
+/// [`MAX_DECODE_SIDE_PX`] and lightly quantized to avoid re-decoding on
+/// sub-pixel window resize jitter.
+pub(crate) fn compute_decode_max_px(
+    width_pt: Option<f32>,
+    height_pt: Option<f32>,
+    aspect: Option<f32>,
+    covers: bool,
+    win_size_pt: (f32, f32),
+    scale_factor: f32,
+) -> u32 {
+    let win_max = win_size_pt.0.max(win_size_pt.1);
+    let fallback = if win_max > 1.0 { win_max } else { 1280.0 };
+    let logical = if covers {
+        fallback
+    } else {
+        match (
+            width_pt,
+            height_pt,
+            aspect.filter(|a| a.is_finite() && *a > 0.0),
+        ) {
+            (Some(w), Some(h), _) => w.max(h),
+            (Some(w), None, Some(a)) => w.max(w / a),
+            (None, Some(h), Some(a)) => h.max(h * a),
+            (Some(w), None, None) => w,
+            (None, Some(h), None) => h,
+            (None, None, _) => fallback,
+        }
+    };
+    let raw = (logical.max(1.0) * scale_factor.max(1.0)).ceil() as u32;
+    let bucket = if raw <= 256 {
+        32
+    } else if raw <= 1024 {
+        64
+    } else {
+        128
+    };
+    let quantized = raw.div_ceil(bucket).saturating_mul(bucket);
+    quantized.clamp(32, MAX_DECODE_SIDE_PX)
+}
+
+/// Strict downsample-only target dimensions: never upscales images smaller than
+/// `max_px`, and preserves aspect ratio with `dst_w.max(dst_h) <= max_px`.
+pub(crate) fn downsample_dimensions(src_w: u32, src_h: u32, max_px: u32) -> (u32, u32) {
+    let cap = max_px.clamp(1, MAX_DECODE_SIDE_PX);
+    if src_w == 0 || src_h == 0 || (src_w <= cap && src_h <= cap) {
+        return (src_w, src_h);
+    }
+    let scale = cap as f32 / src_w.max(src_h) as f32;
+    let dst_w = ((src_w as f32 * scale).round() as u32).clamp(1, cap.min(src_w));
+    let dst_h = ((src_h as f32 * scale).round() as u32).clamp(1, cap.min(src_h));
+    (dst_w, dst_h)
+}
+
+fn decode_rgba_downsampled(bytes: &[u8], max_px: u32) -> Option<image::RgbaImage> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let (sw, sh) = (img.width(), img.height());
+    let (dw, dh) = downsample_dimensions(sw, sh, max_px);
+    if (dw, dh) != (sw, sh) {
+        Some(
+            img.resize_exact(dw, dh, image::imageops::FilterType::Triangle)
+                .into_rgba8(),
+        )
+    } else {
+        Some(img.into_rgba8())
+    }
+}
+
+fn rgba_to_bgra_frame(mut rgba: image::RgbaImage) -> image::Frame {
+    for pixel in rgba.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    image::Frame::new(rgba)
+}
+
+fn decode_downsampled_render_image(
+    bytes: &[u8],
+    max_px: u32,
+) -> Result<std::sync::Arc<gpui::RenderImage>, gpui::ImageCacheError> {
+    use image::{AnimationDecoder, ImageFormat};
+    use std::io::Cursor;
+
+    let cap = max_px.clamp(1, MAX_DECODE_SIDE_PX);
+    let format = image::guess_format(bytes)?;
+    let frames: smallvec::SmallVec<[image::Frame; 1]> = match format {
+        ImageFormat::Gif => {
+            let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?;
+            let mut out = smallvec::SmallVec::new();
+            for frame in decoder.into_frames() {
+                let frame = frame?;
+                let left = frame.left();
+                let top = frame.top();
+                let delay = frame.delay();
+                let mut buf = frame.into_buffer();
+                let (sw, sh) = (buf.width(), buf.height());
+                let (dw, dh) = downsample_dimensions(sw, sh, cap);
+                if (dw, dh) != (sw, sh) {
+                    buf = image::imageops::resize(
+                        &buf,
+                        dw,
+                        dh,
+                        image::imageops::FilterType::Triangle,
+                    );
+                }
+                for pixel in buf.pixels_mut() {
+                    pixel.0.swap(0, 2);
+                }
+                out.push(image::Frame::from_parts(buf, left, top, delay));
+            }
+            out
+        }
+        ImageFormat::WebP => {
+            let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))?;
+            if decoder.has_animation() {
+                let mut out = smallvec::SmallVec::new();
+                for frame in decoder.into_frames() {
+                    let frame = frame?;
+                    let left = frame.left();
+                    let top = frame.top();
+                    let delay = frame.delay();
+                    let mut buf = frame.into_buffer();
+                    let (sw, sh) = (buf.width(), buf.height());
+                    let (dw, dh) = downsample_dimensions(sw, sh, cap);
+                    if (dw, dh) != (sw, sh) {
+                        buf = image::imageops::resize(
+                            &buf,
+                            dw,
+                            dh,
+                            image::imageops::FilterType::Triangle,
+                        );
+                    }
+                    for pixel in buf.pixels_mut() {
+                        pixel.0.swap(0, 2);
+                    }
+                    out.push(image::Frame::from_parts(buf, left, top, delay));
+                }
+                out
+            } else {
+                let mut img = image::load_from_memory_with_format(bytes, ImageFormat::WebP)?;
+                let (sw, sh) = (img.width(), img.height());
+                let (dw, dh) = downsample_dimensions(sw, sh, cap);
+                if (dw, dh) != (sw, sh) {
+                    img = img.resize_exact(dw, dh, image::imageops::FilterType::Triangle);
+                }
+                smallvec::smallvec![rgba_to_bgra_frame(img.into_rgba8())]
+            }
+        }
+        _ => {
+            let mut img = image::load_from_memory_with_format(bytes, format)?;
+            let (sw, sh) = (img.width(), img.height());
+            let (dw, dh) = downsample_dimensions(sw, sh, cap);
+            if (dw, dh) != (sw, sh) {
+                img = img.resize_exact(dw, dh, image::imageops::FilterType::Triangle);
+            }
+            smallvec::smallvec![rgba_to_bgra_frame(img.into_rgba8())]
+        }
+    };
+    Ok(std::sync::Arc::new(gpui::RenderImage::new(frames)))
+}
+
+/// Asset key pairing a GPUI [`gpui::Resource`] with its 1× physical pixel cap.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DownsampledResource {
+    pub(crate) resource: gpui::Resource,
+    pub(crate) max_px: u32,
+}
+
+/// GPUI [`gpui::Asset`] loader that decodes remote/local/embedded images at 1×
+/// physical display resolution (strictly downsample-only, capped at 1920 px).
+#[derive(Clone)]
+pub(crate) enum DownsampledImageLoader {}
+
+impl gpui::Asset for DownsampledImageLoader {
+    type Source = DownsampledResource;
+    type Output = Result<std::sync::Arc<gpui::RenderImage>, gpui::ImageCacheError>;
+
+    fn load(
+        source: Self::Source,
+        cx: &mut gpui::App,
+    ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
+        let client = cx.http_client();
+        let svg_renderer = cx.svg_renderer();
+        let asset_source = cx.asset_source().clone();
+        async move {
+            let bytes = match source.resource.clone() {
+                gpui::Resource::Path(uri) => std::fs::read(uri.as_ref())?,
+                gpui::Resource::Uri(uri) => {
+                    use futures::AsyncReadExt as _;
+                    let mut response = client
+                        .get(uri.as_ref(), ().into(), true)
+                        .await
+                        .map_err(|err| gpui::ImageCacheError::Other(std::sync::Arc::new(err)))?;
+                    let mut body = Vec::new();
+                    response.body_mut().read_to_end(&mut body).await?;
+                    if !response.status().is_success() {
+                        let mut body = String::from_utf8_lossy(&body).into_owned();
+                        let first_line = body.lines().next().unwrap_or("").trim_end();
+                        body.truncate(first_line.len());
+                        return Err(gpui::ImageCacheError::BadStatus {
+                            uri,
+                            status: response.status(),
+                            body,
+                        });
+                    }
+                    body
+                }
+                gpui::Resource::Embedded(path) => {
+                    let data = asset_source.load(&path).ok().flatten();
+                    if let Some(data) = data {
+                        data.to_vec()
+                    } else {
+                        return Err(gpui::ImageCacheError::Asset(
+                            format!("Embedded resource not found: {path}").into(),
+                        ));
+                    }
+                }
+            };
+            if image::guess_format(&bytes).is_ok() {
+                decode_downsampled_render_image(&bytes, source.max_px)
+            } else {
+                svg_renderer
+                    .render_single_frame(&bytes, 1.0)
+                    .map_err(Into::into)
+            }
+        }
+    }
+}
+
+struct AssetLruEntry {
+    image: std::sync::Arc<gpui::RenderImage>,
+    bytes: usize,
+    last_used: u64,
+}
+
+/// Byte- and entry-bounded LRU index mirroring loaded [`DownsampledImageLoader`]
+/// entries so GPUI's `App::loading_assets` and GPU sprite atlas stay bounded.
+struct AssetLru {
+    entries: std::collections::HashMap<DownsampledResource, AssetLruEntry>,
+    order: std::collections::VecDeque<(DownsampledResource, u64)>,
+    total_bytes: usize,
+    clock: u64,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl AssetLru {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            total_bytes: 0,
+            clock: 0,
+            max_entries: max_entries.max(1),
+            max_bytes: max_bytes.max(1),
+        }
+    }
+
+    fn touch_or_insert(
+        &mut self,
+        key: DownsampledResource,
+        image: std::sync::Arc<gpui::RenderImage>,
+    ) -> Vec<(DownsampledResource, std::sync::Arc<gpui::RenderImage>)> {
+        let mut evicted = Vec::new();
+        if let Some(existing) = self.entries.get_mut(&key) {
+            self.clock = self.clock.wrapping_add(1);
+            existing.last_used = self.clock;
+            if !std::sync::Arc::ptr_eq(&existing.image, &image) {
+                let bytes = crate::filters::render_image_bytes(&image);
+                self.total_bytes = self
+                    .total_bytes
+                    .saturating_sub(existing.bytes)
+                    .saturating_add(bytes);
+                let old = std::mem::replace(&mut existing.image, image);
+                existing.bytes = bytes;
+                evicted.push((key.clone(), old));
+            }
+            self.order.push_back((key, self.clock));
+            self.compact();
+            return evicted;
+        }
+        let bytes = crate::filters::render_image_bytes(&image);
+        self.clock = self.clock.wrapping_add(1);
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.insert(
+            key.clone(),
+            AssetLruEntry {
+                image,
+                bytes,
+                last_used: self.clock,
+            },
+        );
+        self.order.push_back((key, self.clock));
+        self.evict_to(self.max_entries, self.max_bytes, &mut evicted);
+        self.compact();
+        evicted
+    }
+
+    fn trim_to(
+        &mut self,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> Vec<(DownsampledResource, std::sync::Arc<gpui::RenderImage>)> {
+        let mut evicted = Vec::new();
+        self.evict_to(max_entries, max_bytes, &mut evicted);
+        self.compact();
+        evicted
+    }
+
+    fn remove_uri(
+        &mut self,
+        uri: &str,
+    ) -> Vec<(DownsampledResource, std::sync::Arc<gpui::RenderImage>)> {
+        let mut evicted = Vec::new();
+        self.entries.retain(|k, entry| {
+            let matches = matches!(&k.resource, gpui::Resource::Uri(u) if u.as_ref() == uri);
+            if matches {
+                self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
+                evicted.push((k.clone(), entry.image.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        self.compact();
+        evicted
+    }
+
+    fn evict_to(
+        &mut self,
+        target_entries: usize,
+        target_bytes: usize,
+        evicted: &mut Vec<(DownsampledResource, std::sync::Arc<gpui::RenderImage>)>,
+    ) {
+        while (self.entries.len() > target_entries || self.total_bytes > target_bytes)
+            && self.entries.len() > usize::from(target_entries > 0 && target_bytes > 0)
+        {
+            let Some((key, stamp)) = self.order.pop_front() else {
+                break;
+            };
+            if self
+                .entries
+                .get(&key)
+                .is_some_and(|entry| entry.last_used == stamp)
+                && let Some(removed) = self.entries.remove(&key)
+            {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+                evicted.push((key, removed.image));
+            }
+        }
+    }
+
+    fn compact(&mut self) {
+        let threshold = self.entries.len().max(32) * 2;
+        if self.order.len() <= threshold {
+            return;
+        }
+        let entries = &self.entries;
+        self.order
+            .retain(|(k, stamp)| entries.get(k).is_some_and(|e| e.last_used == *stamp));
+    }
+}
 
 thread_local! {
-    /// Template pictures recolored, by cache key and color.
-    static TINTED: std::cell::RefCell<std::collections::HashMap<(String, u32), std::sync::Arc<gpui::RenderImage>>> =
+    /// Template pictures recolored, by `(cache_key, color, max_px)` in a byte-bounded LRU.
+    static TINTED: std::cell::RefCell<crate::filters::ImageLru<(String, u32, u32)>> =
+        std::cell::RefCell::new(crate::filters::ImageLru::new(TINTED_MAX_ENTRIES, TINTED_MAX_BYTES));
+    /// In-memory decoded pictures (e.g. `bern::files::serve`), by `(cache_key, max_px)` in a byte-bounded LRU.
+    static DECODED: std::cell::RefCell<crate::filters::ImageLru<(String, u32)>> =
+        std::cell::RefCell::new(crate::filters::ImageLru::new(DECODED_MAX_ENTRIES, DECODED_MAX_BYTES));
+    /// Loaded `DownsampledImageLoader` entries tracked for byte-bounded LRU eviction.
+    static ASSET_INDEX: std::cell::RefCell<AssetLru> =
+        std::cell::RefCell::new(AssetLru::new(ASSET_MAX_ENTRIES, ASSET_MAX_BYTES));
+    /// All requested `max_px` caps per remote URI (including failed/refused loads)
+    /// so `forget_refused` can purge them from GPUI's `loading_assets`.
+    static URI_ASSET_CAPS: std::cell::RefCell<std::collections::HashMap<String, Vec<u32>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
-    /// In-memory decoded pictures (e.g. `bern::files::serve`), by cache key.
-    static DECODED: std::cell::RefCell<std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// Evicted `RenderImage`s waiting to be dropped from GPU sprite atlases.
+    static PENDING_DROPS: std::cell::RefCell<Vec<std::sync::Arc<gpui::RenderImage>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn queue_drops(images: Vec<std::sync::Arc<gpui::RenderImage>>) {
+    if images.is_empty() {
+        return;
+    }
+    PENDING_DROPS.with(|drops| drops.borrow_mut().extend(images));
+}
+
+/// Flush any queued GPU texture drops on `window`.
+pub(crate) fn flush_pending_drops(window: &mut gpui::Window) {
+    let drops = PENDING_DROPS.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+    for image in drops {
+        let _ = window.drop_image(image);
+    }
+}
+
+/// Load `resource` via [`DownsampledImageLoader`] capped at `max_px`, tracking
+/// loaded textures in the bounded [`ASSET_INDEX`] and releasing evicted GPU
+/// textures immediately.
+pub(crate) fn use_downsampled_asset(
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+    resource: &gpui::Resource,
+    max_px: u32,
+) -> Option<Result<std::sync::Arc<gpui::RenderImage>, gpui::ImageCacheError>> {
+    flush_pending_drops(window);
+    let cap = max_px.clamp(32, MAX_DECODE_SIDE_PX);
+    if let gpui::Resource::Uri(uri) = resource {
+        URI_ASSET_CAPS.with(|caps| {
+            let mut caps = caps.borrow_mut();
+            if caps.len() >= 256 && !caps.contains_key(uri.as_ref()) {
+                caps.clear();
+            }
+            let list = caps.entry(uri.to_string()).or_default();
+            if !list.contains(&cap) {
+                list.push(cap);
+            }
+        });
+    }
+    let key = DownsampledResource {
+        resource: resource.clone(),
+        max_px: cap,
+    };
+    let result = window.use_asset::<DownsampledImageLoader>(&key, cx);
+    if let Some(Ok(ref image)) = result {
+        let evicted =
+            ASSET_INDEX.with(|index| index.borrow_mut().touch_or_insert(key, image.clone()));
+        for (old_key, old_image) in evicted {
+            cx.remove_asset::<DownsampledImageLoader>(&old_key);
+            let _ = window.drop_image(old_image);
+        }
+    }
+    result
+}
+
+/// Remove all cached downsampled asset entries for `uri` (called when network
+/// changes and refused URIs may now succeed).
+pub(crate) fn remove_downsampled_assets_for_uri(cx: &mut gpui::App, uri: &str) {
+    let caps = URI_ASSET_CAPS
+        .with(|map| map.borrow_mut().remove(uri))
+        .unwrap_or_default();
+    for cap in caps {
+        cx.remove_asset::<DownsampledImageLoader>(&DownsampledResource {
+            resource: gpui::Resource::Uri(uri.to_string().into()),
+            max_px: cap,
+        });
+    }
+    let evicted = ASSET_INDEX.with(|index| index.borrow_mut().remove_uri(uri));
+    for (old_key, old_image) in evicted {
+        cx.remove_asset::<DownsampledImageLoader>(&old_key);
+        cx.drop_image(old_image, None);
+    }
+}
+
+/// Trim decoded, tinted, and downsampled asset caches on idle/background and
+/// release evicted GPU textures across windows.
+pub(crate) fn trim_idle(cx: &mut gpui::App) {
+    let mut dropped = PENDING_DROPS.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+    dropped.extend(TINTED.with(|cache| {
+        cache
+            .borrow_mut()
+            .trim_to(TINTED_IDLE_ENTRIES, TINTED_IDLE_BYTES)
+    }));
+    dropped.extend(DECODED.with(|cache| {
+        cache
+            .borrow_mut()
+            .trim_to(DECODED_IDLE_ENTRIES, DECODED_IDLE_BYTES)
+    }));
+    let evicted_assets = ASSET_INDEX.with(|index| {
+        index
+            .borrow_mut()
+            .trim_to(ASSET_IDLE_ENTRIES, ASSET_IDLE_BYTES)
+    });
+    for (old_key, old_image) in evicted_assets {
+        cx.remove_asset::<DownsampledImageLoader>(&old_key);
+        dropped.push(old_image);
+    }
+    for image in dropped {
+        cx.drop_image(image, None);
+    }
 }
 
 fn rgba_key(color: gpui::Rgba) -> u32 {
@@ -1424,27 +2052,34 @@ fn rgba_key(color: gpui::Rgba) -> u32 {
     ])
 }
 
-fn tinted_cached(cache_key: &str, color: gpui::Rgba) -> Option<std::sync::Arc<gpui::RenderImage>> {
-    let key = (cache_key.to_string(), rgba_key(color));
-    TINTED.with(|tinted| tinted.borrow().get(&key).cloned())
+fn tinted_cached(
+    cache_key: &str,
+    color: gpui::Rgba,
+    max_px: u32,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let key = (cache_key.to_string(), rgba_key(color), max_px);
+    TINTED.with(|tinted| tinted.borrow_mut().get(&key).map(|(img, _)| img))
 }
 
-fn decoded_cached(cache_key: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
-    DECODED.with(|decoded| decoded.borrow().get(cache_key).cloned())
+fn decoded_cached(cache_key: &str, max_px: u32) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let key = (cache_key.to_string(), max_px);
+    DECODED.with(|decoded| decoded.borrow_mut().get(&key).map(|(img, _)| img))
 }
 
-/// Decode encoded image `bytes` and tint its alpha mask to `color`, caching
-/// under `(cache_key, color)` with a bounded capacity.
-fn tinted_bytes(
+/// Decode encoded image `bytes` (downsampled to `max_px`) and tint its alpha
+/// mask to `color`, caching under `(cache_key, color, max_px)` in a byte-bounded LRU.
+fn tinted_bytes_max(
     cache_key: &str,
     bytes: &[u8],
     color: gpui::Rgba,
+    max_px: u32,
 ) -> Option<std::sync::Arc<gpui::RenderImage>> {
-    let key = (cache_key.to_string(), rgba_key(color));
-    if let Some(found) = TINTED.with(|tinted| tinted.borrow().get(&key).cloned()) {
+    let cap = max_px.clamp(1, MAX_DECODE_SIDE_PX);
+    let key = (cache_key.to_string(), rgba_key(color), cap);
+    if let Some(found) = TINTED.with(|tinted| tinted.borrow_mut().get(&key).map(|(img, _)| img)) {
         return Some(found);
     }
-    let mut picture = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let mut picture = decode_rgba_downsampled(bytes, cap)?;
     let [r, g, b] =
         [color.r, color.g, color.b].map(|channel| (channel.clamp(0.0, 1.0) * 255.0) as u8);
     let a = color.a.clamp(0.0, 1.0);
@@ -1455,37 +2090,48 @@ fn tinted_bytes(
     }
     let frame = image::Frame::new(picture);
     let rendered = std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![frame]));
-    TINTED.with(|tinted| {
-        let mut cache = tinted.borrow_mut();
-        if cache.len() >= IMAGE_CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(key, rendered.clone());
-    });
+    let evicted = TINTED.with(|tinted| tinted.borrow_mut().insert(key, rendered.clone(), ()));
+    queue_drops(evicted);
     Some(rendered)
 }
 
-/// Decode encoded image `bytes` directly into a GPUI BGRA [`gpui::RenderImage`],
-/// caching under `cache_key` with a bounded capacity.
-fn decoded_bytes(cache_key: &str, bytes: &[u8]) -> Option<std::sync::Arc<gpui::RenderImage>> {
-    if let Some(found) = DECODED.with(|decoded| decoded.borrow().get(cache_key).cloned()) {
+#[cfg(test)]
+fn tinted_bytes(
+    cache_key: &str,
+    bytes: &[u8],
+    color: gpui::Rgba,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    tinted_bytes_max(cache_key, bytes, color, MAX_DECODE_SIDE_PX)
+}
+
+/// Decode encoded image `bytes` (downsampled to `max_px`) directly into a GPUI
+/// BGRA [`gpui::RenderImage`], caching under `(cache_key, max_px)` in a byte-bounded LRU.
+fn decoded_bytes_max(
+    cache_key: &str,
+    bytes: &[u8],
+    max_px: u32,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let cap = max_px.clamp(1, MAX_DECODE_SIDE_PX);
+    let key = (cache_key.to_string(), cap);
+    if let Some(found) = DECODED.with(|decoded| decoded.borrow_mut().get(&key).map(|(img, _)| img))
+    {
         return Some(found);
     }
-    let mut picture = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let mut picture = decode_rgba_downsampled(bytes, cap)?;
     for pixel in picture.pixels_mut() {
         // BGRA, as GPUI keeps pictures.
         pixel.0.swap(0, 2);
     }
     let frame = image::Frame::new(picture);
     let rendered = std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![frame]));
-    DECODED.with(|decoded| {
-        let mut cache = decoded.borrow_mut();
-        if cache.len() >= IMAGE_CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(cache_key.to_string(), rendered.clone());
-    });
+    let evicted = DECODED.with(|decoded| decoded.borrow_mut().insert(key, rendered.clone(), ()));
+    queue_drops(evicted);
     Some(rendered)
+}
+
+#[cfg(test)]
+fn decoded_bytes(cache_key: &str, bytes: &[u8]) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    decoded_bytes_max(cache_key, bytes, MAX_DECODE_SIDE_PX)
 }
 
 /// Tint an already-decoded GPUI BGRA [`gpui::RenderImage`] by its alpha channel
@@ -1495,14 +2141,15 @@ fn tint_bgra_image(
     source: &gpui::RenderImage,
     color: gpui::Rgba,
 ) -> Option<std::sync::Arc<gpui::RenderImage>> {
-    let key = (cache_key.to_string(), rgba_key(color));
-    if let Some(found) = TINTED.with(|tinted| tinted.borrow().get(&key).cloned()) {
-        return Some(found);
-    }
-    let raw = source.as_bytes(0)?;
     let size = source.size(0);
     let width = u32::try_from(i32::from(size.width)).ok()?;
     let height = u32::try_from(i32::from(size.height)).ok()?;
+    let max_dim = width.max(height).clamp(1, MAX_DECODE_SIDE_PX);
+    let key = (cache_key.to_string(), rgba_key(color), max_dim);
+    if let Some(found) = TINTED.with(|tinted| tinted.borrow_mut().get(&key).map(|(img, _)| img)) {
+        return Some(found);
+    }
+    let raw = source.as_bytes(0)?;
     let expected = usize::try_from(width)
         .ok()?
         .checked_mul(usize::try_from(height).ok()?)?
@@ -1529,24 +2176,64 @@ fn tint_bgra_image(
     let buffer = image::RgbaImage::from_raw(width, height, out)?;
     let frame = image::Frame::new(buffer);
     let rendered = std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![frame]));
-    TINTED.with(|tinted| {
-        let mut cache = tinted.borrow_mut();
-        if cache.len() >= IMAGE_CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(key, rendered.clone());
-    });
+    let evicted = TINTED.with(|tinted| tinted.borrow_mut().insert(key, rendered.clone(), ()));
+    queue_drops(evicted);
     Some(rendered)
 }
 
 /// A picture's alpha in one color, as a template image draws.
-fn tinted(path: &std::path::Path, color: gpui::Rgba) -> Option<std::sync::Arc<gpui::RenderImage>> {
+fn tinted(
+    path: &std::path::Path,
+    color: gpui::Rgba,
+    max_px: u32,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
     let cache_key = path.to_string_lossy();
-    if let Some(found) = tinted_cached(&cache_key, color) {
+    let cap = max_px.clamp(1, MAX_DECODE_SIDE_PX);
+    if let Some(found) = tinted_cached(&cache_key, color, cap) {
         return Some(found);
     }
     let bytes = std::fs::read(path).ok()?;
-    tinted_bytes(&cache_key, &bytes, color)
+    tinted_bytes_max(&cache_key, &bytes, color, cap)
+}
+
+#[derive(gpui::IntoElement)]
+struct ResourceImageSlot {
+    resource: gpui::Resource,
+    width: Option<f32>,
+    height: Option<f32>,
+    aspect: Option<f32>,
+    covers: bool,
+    win_size: (f32, f32),
+    build: Box<dyn FnOnce(gpui::ImageSource, crate::filters::Picture) -> El>,
+}
+
+impl gpui::RenderOnce for ResourceImageSlot {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let decode_max = compute_decode_max_px(
+            self.width,
+            self.height,
+            self.aspect,
+            self.covers,
+            self.win_size,
+            window.scale_factor(),
+        );
+        let loaded = use_downsampled_asset(window, cx, &self.resource, decode_max);
+        let (source, picture) = match loaded {
+            Some(Ok(image)) => (
+                gpui::ImageSource::Render(image.clone()),
+                crate::filters::Picture::Rendered(image),
+            ),
+            None => (
+                gpui::ImageSource::Custom(std::sync::Arc::new(|_, _| None)),
+                crate::filters::Picture::Source(self.resource),
+            ),
+            Some(Err(err)) => (
+                gpui::ImageSource::Custom(std::sync::Arc::new(move |_, _| Some(Err(err.clone())))),
+                crate::filters::Picture::Source(self.resource),
+            ),
+        };
+        (self.build)(source, picture)
+    }
 }
 
 #[derive(Default)]
@@ -1568,16 +2255,21 @@ struct ClearImageSlot {
 
 impl gpui::RenderOnce for ClearImageSlot {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        flush_pending_drops(window);
         let state = window.use_keyed_state(self.key, cx, |_, _| ImageSlotState::default());
-        state.update(cx, |s, _| {
+        let old = state.update(cx, |s, _| {
             s.current_url.clear();
-            s.shown = None;
+            let old = s.shown.take();
             s.shown_url.clear();
             s.shown_tint = None;
             s.pending_fade = false;
             s.fade_since = None;
             s.watch = None;
+            old
         });
+        if let Some(old) = old {
+            let _ = window.drop_image(old);
+        }
         self.child
     }
 }
@@ -1585,11 +2277,17 @@ impl gpui::RenderOnce for ClearImageSlot {
 #[derive(gpui::IntoElement)]
 struct ImageSlot {
     key: gpui::ElementId,
+    window_id: String,
     url: String,
     is_remote: bool,
     resource: Option<gpui::Resource>,
     tinted: Option<std::sync::Arc<gpui::RenderImage>>,
     template_color: Option<gpui::Rgba>,
+    width: Option<f32>,
+    height: Option<f32>,
+    aspect: Option<f32>,
+    covers: bool,
+    win_size: (f32, f32),
     reduced: bool,
     build: Box<dyn FnOnce(gpui::ImageSource, crate::filters::Picture, Option<f32>) -> El>,
 }
@@ -1597,13 +2295,14 @@ struct ImageSlot {
 impl gpui::RenderOnce for ImageSlot {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
         const FADE_DURATION: f32 = 0.25;
+        flush_pending_drops(window);
         let state = window.use_keyed_state(self.key, cx, |_, _| ImageSlotState::default());
         state.update(cx, |s, _| {
             if s.current_url != self.url {
                 s.current_url = self.url.clone();
                 s.watch = self
                     .is_remote
-                    .then(|| crate::pictures::Watch::new(&self.url));
+                    .then(|| crate::pictures::Watch::new_for_window(&self.url, &self.window_id));
                 if s.shown.is_none() {
                     let mem_hit = self.is_remote && crate::pictures::is_memory_cached(&self.url);
                     s.pending_fade = self.is_remote && !mem_hit && !self.reduced;
@@ -1613,11 +2312,18 @@ impl gpui::RenderOnce for ImageSlot {
                 }
             }
         });
+        let decode_max = compute_decode_max_px(
+            self.width,
+            self.height,
+            self.aspect,
+            self.covers,
+            self.win_size,
+            window.scale_factor(),
+        );
         let loaded = match (self.tinted, &self.resource) {
             (Some(rendered), _) => Some(Ok(rendered)),
-            (None, Some(resource)) => window
-                .use_asset::<gpui::ImgResourceLoader>(resource, cx)
-                .map(|result| {
+            (None, Some(resource)) => {
+                use_downsampled_asset(window, cx, resource, decode_max).map(|result| {
                     result.map(|image| match self.template_color {
                         Some(color) => {
                             let key = format!("{}#id:{}", self.url, image.id.0);
@@ -1625,13 +2331,15 @@ impl gpui::RenderOnce for ImageSlot {
                         }
                         None => image,
                     })
-                }),
+                })
+            }
             (None, None) => None,
         };
         let tint_key = self.template_color.map(rgba_key);
         let (source, picture, opacity) = match loaded {
             Some(Ok(image)) => {
                 let mut elapsed = None;
+                let mut replaced_old = None;
                 state.update(cx, |s, _| {
                     if s.shown_url != self.url || s.shown_tint != tint_key {
                         if s.shown_url != self.url {
@@ -1642,7 +2350,11 @@ impl gpui::RenderOnce for ImageSlot {
                             }
                             s.pending_fade = false;
                         }
-                        s.shown = Some(image.clone());
+                        if let Some(old) = s.shown.replace(image.clone())
+                            && !std::sync::Arc::ptr_eq(&old, &image)
+                        {
+                            replaced_old = Some(old);
+                        }
                         s.shown_url = self.url.clone();
                         s.shown_tint = tint_key;
                     }
@@ -1655,6 +2367,9 @@ impl gpui::RenderOnce for ImageSlot {
                         }
                     }
                 });
+                if let Some(old) = replaced_old {
+                    let _ = window.drop_image(old);
+                }
                 let opacity = elapsed.map(|secs| {
                     window.request_animation_frame();
                     (secs / FADE_DURATION).clamp(0.0, 1.0)
@@ -1692,13 +2407,17 @@ impl gpui::RenderOnce for ImageSlot {
                 }
             }
             Some(Err(err)) => {
-                state.update(cx, |s, _| {
-                    s.shown = None;
+                let old = state.update(cx, |s, _| {
+                    let old = s.shown.take();
                     s.shown_url.clear();
                     s.shown_tint = None;
                     s.pending_fade = false;
                     s.fade_since = None;
+                    old
                 });
+                if let Some(old) = old {
+                    let _ = window.drop_image(old);
+                }
                 let picture = self
                     .resource
                     .map(crate::filters::Picture::Source)
@@ -1784,17 +2503,19 @@ pub fn image_url(
         .filter(|parsed| parsed.scheme() == "file")
         .and_then(|parsed| parsed.to_file_path().ok());
     let fg = c.color("text.primary");
+    let win_size = (c.win().width.get(), c.win().height.get());
+    let served_max_px = compute_decode_max_px(width, height, aspect, covers, win_size, 2.0);
     let is_served = file.is_none() && bern_ffi::files::served(&url);
     let served_image = if is_served {
         if template {
-            tinted_cached(&url, fg).or_else(|| {
+            tinted_cached(&url, fg, served_max_px).or_else(|| {
                 let bytes = bern_ffi::files::read_served(&url)?;
-                tinted_bytes(&url, &bytes, fg)
+                tinted_bytes_max(&url, &bytes, fg, served_max_px)
             })
         } else {
-            decoded_cached(&url).or_else(|| {
+            decoded_cached(&url, served_max_px).or_else(|| {
                 let bytes = bern_ffi::files::read_served(&url)?;
-                decoded_bytes(&url, &bytes)
+                decoded_bytes_max(&url, &bytes, served_max_px)
             })
         }
     } else {
@@ -1812,7 +2533,7 @@ pub fn image_url(
     let tinted = served_image.or_else(|| {
         file.as_ref()
             .filter(|_| template)
-            .and_then(|path| tinted(path, fg))
+            .and_then(|path| tinted(path, fg, served_max_px))
     });
     let resource = if tinted.is_some() || is_served {
         None
@@ -1822,17 +2543,24 @@ pub fn image_url(
         Some(gpui::Resource::Uri(url.clone().into()))
     };
     let c_owned = c.clone();
+    let window_id = c.win().id.to_string();
     let reduced = crate::motion::reduced(c);
     let template_color = (template && tinted.is_none()).then_some(fg);
     let saturation = saturation.unwrap_or(1.0).clamp(0.0, 1.0);
     let filter_key = element_id.to_string();
     ImageSlot {
         key: slot_key,
+        window_id,
         url,
         is_remote: is_remote && tinted.is_none(),
         resource,
         tinted,
         template_color,
+        width,
+        height,
+        aspect,
+        covers,
+        win_size,
         reduced,
         build: Box::new(move |source, picture, opacity| {
             let element = img(source).object_fit(match fit {
@@ -2165,5 +2893,64 @@ mod ruby_tests {
         let retinted =
             tint_bgra_image("http://127.0.0.1/icon.png#id:1", &decoded, tint).expect("bgra tint");
         assert_eq!(retinted.as_bytes(0).unwrap(), tbytes);
+    }
+
+    #[test]
+    fn decode_max_and_downsampling_enforce_1x_physical_cap_without_upscaling() {
+        use super::{
+            AssetLru, DownsampledResource, MAX_DECODE_SIDE_PX, compute_decode_max_px,
+            decoded_bytes_max, downsample_dimensions,
+        };
+        use image::{ImageEncoder, codecs::png::PngEncoder};
+
+        // 48pt avatar @ 2x -> 96px; 4K window cover @ 2x -> hard-capped at 1920px.
+        assert_eq!(
+            compute_decode_max_px(Some(48.0), Some(48.0), None, false, (1440.0, 900.0), 2.0),
+            96
+        );
+        assert_eq!(
+            compute_decode_max_px(None, None, None, true, (2560.0, 1440.0), 2.0),
+            MAX_DECODE_SIDE_PX
+        );
+
+        // Downsample-only invariant: never upscales smaller images, preserves aspect ratio.
+        assert_eq!(downsample_dimensions(64, 32, 256), (64, 32));
+        assert_eq!(downsample_dimensions(3840, 2160, 1920), (1920, 1080));
+        assert_eq!(downsample_dimensions(1000, 500, 200), (200, 100));
+
+        // Actual PNG decode downsamples oversized inputs and keeps small inputs intact.
+        let big_rgba = vec![128u8; 240 * 120 * 4];
+        let mut big_png = Vec::new();
+        PngEncoder::new(&mut big_png)
+            .write_image(&big_rgba, 240, 120, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let down = decoded_bytes_max("mem:big-downsample", &big_png, 64).expect("downsampled");
+        assert_eq!(down.size(0).width.0, 64);
+        assert_eq!(down.size(0).height.0, 32);
+
+        let small_rgba = vec![200u8; 8 * 4 * 4];
+        let mut small_png = Vec::new();
+        PngEncoder::new(&mut small_png)
+            .write_image(&small_rgba, 8, 4, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let kept = decoded_bytes_max("mem:small-no-upscale", &small_png, 128).expect("kept");
+        assert_eq!(kept.size(0).width.0, 8);
+        assert_eq!(kept.size(0).height.0, 4);
+
+        // AssetLru evicts oldest loaded asset by byte budget for remove_asset + drop_image.
+        let mut index = AssetLru::new(8, 12_000);
+        let k1 = DownsampledResource {
+            resource: gpui::Resource::Uri("https://example.com/1.png".into()),
+            max_px: 64,
+        };
+        let k2 = DownsampledResource {
+            resource: gpui::Resource::Uri("https://example.com/2.png".into()),
+            max_px: 64,
+        };
+        // `down` is 64*32*4 = 8192 bytes; inserting two exceeds 12_000 bytes -> evicts k1.
+        assert!(index.touch_or_insert(k1.clone(), down.clone()).is_empty());
+        let evicted = index.touch_or_insert(k2, down);
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].0, k1);
     }
 }

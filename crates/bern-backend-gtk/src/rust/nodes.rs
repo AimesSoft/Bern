@@ -41,9 +41,22 @@ impl Generator<'_> {
 
     /// A children builder: `b::build(|p, c| { … })`.
     pub(super) fn children(&self, out: &mut Out, prefix: &str, nodes: &[Node], suffix: &str) {
+        let prev = self.in_detail_top_level.replace(false);
         out.open(format!("{prefix}b::build(|p, c| {{"));
         self.nodes(out, nodes);
         out.close(format!("}}){suffix}"));
+        self.in_detail_top_level.set(prev);
+    }
+
+    /// Top-level `SplitView` detail children builder: preserves `in_detail_top_level`
+    /// only for direct children so top-level non-transition `Match` nodes lower to
+    /// bounded LRU `b::KeepAliveMatch`.
+    pub(super) fn detail_children(&self, out: &mut Out, nodes: &[Node]) {
+        let prev = self.in_detail_top_level.replace(true);
+        out.open("b::build(|p, c| {");
+        self.nodes(out, nodes);
+        out.close("})");
+        self.in_detail_top_level.set(prev);
     }
 
     /// A container's children builder; with `stagger`, its children take
@@ -57,11 +70,13 @@ impl Generator<'_> {
     ) {
         match element.number("stagger") {
             Some(step) => {
+                let prev = self.in_detail_top_level.replace(false);
                 out.open(format!("{prefix}b::build(|p, c| {{"));
                 out.open(format!("b::staggered({}, || {{", float(step)));
                 self.nodes(out, &element.children);
                 out.close("});");
                 out.close(format!("}}){suffix}"));
+                self.in_detail_top_level.set(prev);
             }
             None => self.children(out, prefix, &element.children, suffix),
         }
@@ -192,23 +207,90 @@ impl Generator<'_> {
         out.close(");");
     }
 
+    fn has_transition_branch(
+        &self,
+        nodes: &[Node],
+        seen: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Element(element) => {
+                element.prop("appear").is_some()
+                    || element.prop("disappear").is_some()
+                    || element.prop("hero").is_some()
+                    || self.has_transition_branch(&element.children, seen)
+            }
+            Node::Component(reference) => {
+                seen.insert(reference.component.clone())
+                    && self
+                        .app
+                        .component(&reference.component)
+                        .is_some_and(|component| {
+                            let found = self
+                                .has_transition_branch(std::slice::from_ref(&component.body), seen);
+                            seen.remove(&reference.component);
+                            found
+                        })
+            }
+            Node::If(branch) => {
+                branch
+                    .branches
+                    .iter()
+                    .any(|(_, body)| self.has_transition_branch(body, seen))
+                    || self.has_transition_branch(&branch.otherwise, seen)
+            }
+            Node::IfLet(branch) => {
+                self.has_transition_branch(&branch.then, seen)
+                    || self.has_transition_branch(&branch.otherwise, seen)
+            }
+            Node::Match(choice) => choice
+                .arms
+                .iter()
+                .any(|arm| self.has_transition_branch(&arm.body, seen)),
+        })
+    }
+
+    fn is_keep_alive_match(&self, node: &MatchNode) -> bool {
+        if node.arms.len() < 2 {
+            return false;
+        }
+        !node
+            .arms
+            .iter()
+            .any(|arm| self.has_transition_branch(&arm.body, &mut std::collections::HashSet::new()))
+    }
+
     fn match_node(&self, out: &mut Out, node: &MatchNode) {
-        out.open(format!(
-            "b::Match(p, c, {}, vec![",
-            self.getter(&node.value)
-        ));
+        let keep_alive = self.in_detail_top_level.get() && self.is_keep_alive_match(node);
+        let ctor = if keep_alive {
+            "b::KeepAliveMatch"
+        } else {
+            "b::Match"
+        };
+        out.open(format!("{ctor}(p, c, {}, vec![", self.getter(&node.value)));
         for arm in &node.arms {
             let bindings: Vec<_> = arm
                 .bindings
                 .iter()
                 .map(|binding| format!("({}, {})", string(&binding.name), binding.field))
                 .collect();
+            let delegate_keep_alive = keep_alive
+                && arm.variant.is_none()
+                && arm.body.len() == 1
+                && matches!(&arm.body[0], Node::Match(inner) if self.is_keep_alive_match(inner));
             out.open(format!(
                 "b::MatchArm {{ variant: {}, bindings: vec![{}], build:",
                 some(arm.variant.map(|variant| variant.to_string())),
                 bindings.join(", ")
             ));
-            self.children(out, "", &arm.body, ",");
+            if delegate_keep_alive {
+                let prev = self.in_detail_top_level.replace(true);
+                out.open("b::build(|p, c| {");
+                self.nodes(out, &arm.body);
+                out.close("}),");
+                self.in_detail_top_level.set(prev);
+            } else {
+                self.children(out, "", &arm.body, ",");
+            }
             out.close("},");
         }
         out.close("]);");

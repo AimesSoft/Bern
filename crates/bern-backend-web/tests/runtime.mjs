@@ -252,7 +252,7 @@ test("WASM storage survives a fresh host and probes length before reading", asyn
   assert.equal(first.imports.storage_read(32, 5, 64, 8, 128, 0), -1);
   first.bytes.set([0, 128, 255, 42], 128);
   assert.equal(first.imports.storage_write(32, 5, 64, 8, 128, 4), 0);
-  assert.deepEqual(JSON.parse(values.get("bern:media:settings")), [0, 128, 255, 42]);
+  assert.equal(values.get("bern:media:settings"), "b64:AID/Kg==");
   const second = await storageHarness(storage);
   assert.equal(second.imports.storage_read(32, 5, 64, 8, 128, 0), 4);
   assert.deepEqual([...second.bytes.slice(128, 132)], [0, 0, 0, 0]);
@@ -283,7 +283,7 @@ test("WASM storage isolates application namespaces and value keys", async () => 
   const fresh = await storageHarness(storage, "com.example.media", "welcome-v1");
   assert.equal(fresh.imports.storage_read(...fresh.names, 128, 2), 2);
   assert.deepEqual([...fresh.bytes.slice(128, 130)], [1, 2]);
-  assert.equal(values.get("bern:com.example.player:welcome-v1"), "[3]");
+  assert.equal(values.get("bern:com.example.player:welcome-v1"), "b64:Aw==");
   assert.equal(values.get("other-page"), "untouched");
 });
 
@@ -293,7 +293,7 @@ test("WASM storage preserves empty bytes separately from missing values", async 
   const first = await storageHarness(storage);
   assert.equal(first.imports.storage_read(...first.names, 0, 0), -1);
   assert.equal(first.imports.storage_write(...first.names, 0, 0), 0);
-  assert.equal(values.get("bern:media:settings"), "[]");
+  assert.equal(values.get("bern:media:settings"), "b64:");
   const fresh = await storageHarness(storage);
   assert.equal(fresh.imports.storage_read(...fresh.names, 0, 0), 0);
 });

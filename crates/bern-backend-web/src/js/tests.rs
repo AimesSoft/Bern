@@ -2593,3 +2593,84 @@ fn web_runtime_treats_non_positive_text_lines_as_unlimited() {
         "bern.js must clear --bern-text-lines when lines <= 0"
     );
 }
+
+#[test]
+fn split_view_detail_top_level_when_opts_into_keep_alive_only_without_transitions() {
+    let make_split = |with_transition: bool| {
+        let mut application = app();
+        application.sessions.push(SessionDef {
+            name: "nav".into(),
+            fields: vec![SessionFieldDef {
+                name: "flag".into(),
+                ty: Type::Bool,
+                initial: Value::Bool(false),
+            }],
+        });
+        let flag_expr = Expr {
+            kind: ExprKind::Literal {
+                value: Value::Bool(true),
+            },
+            ty: Type::Bool,
+        };
+        let nested_if = Node::If(IfNode {
+            branches: vec![(flag_expr.clone(), vec![Node::Element(element("Text"))])],
+            otherwise: Vec::new(),
+        });
+        let mut branch_el = element("Column");
+        branch_el.children.push(nested_if);
+
+        let mut second_el = element("Text");
+        if with_transition {
+            second_el.props.insert(
+                "appear".into(),
+                Prop::Keyword {
+                    value: "fade".into(),
+                },
+            );
+        }
+
+        let top_if = Node::If(IfNode {
+            branches: vec![(flag_expr, vec![Node::Element(branch_el)])],
+            otherwise: vec![Node::Element(second_el)],
+        });
+
+        let mut sidebar = element("Sidebar");
+        sidebar.props.insert(
+            "selection".into(),
+            Prop::Field {
+                field: FieldRef {
+                    session: "nav".into(),
+                    field: 0,
+                    ty: Type::Bool,
+                },
+            },
+        );
+        let mut detail = element("Detail");
+        detail.children.push(top_if);
+
+        let mut split = element("SplitView");
+        split.children.push(Node::Element(sidebar));
+        split.children.push(Node::Element(detail));
+
+        let mut out = Out::default();
+        Generator::new(&application).nodes(&mut out, &[Node::Element(split)]);
+        out.finish()
+    };
+
+    let plain = make_split(false);
+    assert!(
+        plain.contains("], { keepAlive: true });"),
+        "top-level SplitView Detail switch should enable keepAlive:\n{plain}"
+    );
+    assert_eq!(
+        plain.matches("keepAlive: true").count(),
+        1,
+        "nested non-page branch inside Detail must not enable keepAlive:\n{plain}"
+    );
+
+    let animated = make_split(true);
+    assert!(
+        !animated.contains("keepAlive: true"),
+        "SplitView Detail switch with appear/disappear transition must not enable keepAlive:\n{animated}"
+    );
+}

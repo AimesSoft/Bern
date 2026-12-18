@@ -113,6 +113,7 @@ struct PendingOpen {
 }
 
 const PANEL_DEACTIVATE_REOPEN_GUARD: std::time::Duration = std::time::Duration::from_millis(350);
+const IDLE_TRIM_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
 
 thread_local! {
     /// The root views of the open windows.
@@ -126,6 +127,91 @@ thread_local! {
     /// deactivation instead of immediately reopening the panel.
     static LAST_PANEL_DEACTIVATE_DISMISS: std::cell::Cell<Option<std::time::Instant>> =
         const { std::cell::Cell::new(None) };
+    /// Monotonic timestamp of the last idle/background memory trim.
+    static LAST_IDLE_TRIM: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+    /// Monotonic timestamp of the last UI redraw/activity, used to debounce
+    /// post-interaction idle memory trimming without spawning per-frame tasks.
+    static LAST_UI_ACTIVITY: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+    /// Whether a single debounced post-interaction idle trim task is armed.
+    static IDLE_TRIM_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+const POST_INTERACTION_IDLE_TRIM_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn release_system_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        unsafe {
+            let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        unsafe {
+            let _ = malloc_trim(0);
+        }
+    }
+}
+
+fn trim_memory_now(cx: &mut App) {
+    LAST_IDLE_TRIM.with(|ts| ts.set(Some(std::time::Instant::now())));
+    crate::pictures::trim_idle();
+    crate::content::trim_idle(cx);
+    crate::filters::trim_idle(cx);
+    crate::canvas::trim_idle();
+    release_system_memory();
+}
+
+fn trim_memory_on_idle(cx: &mut App) {
+    let recent =
+        LAST_IDLE_TRIM.with(|ts| ts.get().is_some_and(|at| at.elapsed() < IDLE_TRIM_DEBOUNCE));
+    if recent {
+        return;
+    }
+    trim_memory_now(cx);
+}
+
+/// Record UI activity and ensure a single debounced idle memory trim runs
+/// once activity stays quiet for `POST_INTERACTION_IDLE_TRIM_DELAY`.
+pub(crate) fn schedule_idle_trim(cx: &mut App) {
+    LAST_UI_ACTIVITY.with(|ts| ts.set(Some(std::time::Instant::now())));
+    let already_armed = IDLE_TRIM_ARMED.with(|armed| {
+        if armed.get() {
+            true
+        } else {
+            armed.set(true);
+            false
+        }
+    });
+    if already_armed {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            let wait = LAST_UI_ACTIVITY.with(|ts| {
+                ts.get().map_or(std::time::Duration::ZERO, |at| {
+                    POST_INTERACTION_IDLE_TRIM_DELAY.saturating_sub(at.elapsed())
+                })
+            });
+            if wait.is_zero() {
+                break;
+            }
+            cx.background_executor().timer(wait).await;
+        }
+        cx.update(|cx| {
+            IDLE_TRIM_ARMED.with(|armed| armed.set(false));
+            trim_memory_on_idle(cx);
+        });
+    })
+    .detach();
 }
 
 fn swallow_recent_panel_deactivate_dismiss() -> bool {
@@ -258,6 +344,31 @@ fn report_facts(win: &Win, def: &WindowDef, window: &Window, source: u8, force: 
 pub(crate) fn changed(cx: &mut App) {
     for view in views() {
         let _ = view.update(cx, |_, cx| cx.notify());
+    }
+}
+
+/// Redraw only the single window matching `window_id`.
+pub(crate) fn changed_window(cx: &mut App, window_id: &str) {
+    for view in views() {
+        let _ = view.update(cx, |window, cx| {
+            if window.win.id.as_ref() == window_id {
+                cx.notify();
+            }
+        });
+    }
+}
+
+/// Redraw only the windows whose ids are in `window_ids`.
+pub(crate) fn changed_windows(cx: &mut App, window_ids: &std::collections::HashSet<String>) {
+    if window_ids.is_empty() {
+        return;
+    }
+    for view in views() {
+        let _ = view.update(cx, |window, cx| {
+            if window_ids.contains(window.win.id.as_ref()) {
+                cx.notify();
+            }
+        });
     }
 }
 
@@ -395,7 +506,7 @@ fn evaluate_close(def: &'static WindowDef, win: &Rc<Win>) -> Option<CloseCheck> 
     Some(check(&ctx))
 }
 
-fn cleanup_closed(win: &Win) {
+fn cleanup_closed(win: &Win, cx: &mut App) {
     OPEN_DIALOGS.with(|dialogs| {
         dialogs
             .borrow_mut()
@@ -403,10 +514,17 @@ fn cleanup_closed(win: &Win) {
     });
     crate::query::end(&win.id, true);
     crate::media::end(&win.id, true);
+    crate::media::forget_window(&win.id);
     crate::webpage::end(&win.id, true);
     crate::skeleton::end(&win.id, true);
     crate::content::end_streaming(&win.id, true);
     crate::motion::forget(&win.id);
+    crate::layout::forget_window(&win.id);
+    crate::table::forget_window(&win.id);
+    crate::content::forget_window(&win.id);
+    crate::filters::forget_window(&win.id, cx);
+    crate::svg::forget_window(&win.id, cx);
+    trim_memory_now(cx);
     // SAFETY: the handle is live while windows are open.
     unsafe { bern_ffi::bern_window_closed(host().app(), win.kind as u32, win.generation) };
 }
@@ -446,7 +564,7 @@ fn request_close_inner(
         draft_revision: reader.u64().map_err(malformed)?,
     };
     *win.pending_close.borrow_mut() = Some(pending.clone());
-    crate::host::redraw();
+    crate::host::redraw_window(win.id.as_ref());
     Ok(CloseResult {
         outcome: CONFIRMATION_REQUIRED,
         window: win.id.to_string(),
@@ -501,7 +619,7 @@ fn confirm_close_inner(
                     .is_some_and(|pending| pending.id == confirmation)
             {
                 win.pending_close.borrow_mut().take();
-                changed(cx);
+                changed_window(cx, &win.id);
             }
             completion(Err(failure));
             return;
@@ -509,7 +627,7 @@ fn confirm_close_inner(
     };
     let step = reader.u8().unwrap_or(2);
     win.pending_close.borrow_mut().take();
-    changed(cx);
+    changed_window(cx, &win.id);
     match step {
         0 => {
             win.allow_close.set(true);
@@ -710,6 +828,7 @@ pub(crate) fn default_close_dialog_overlay(
 impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame_t0 = crate::trace::enabled().then(crate::trace::now);
+        crate::content::flush_pending_drops(window);
         self.win
             .frame_seq
             .set(self.win.frame_seq.get().wrapping_add(1));
@@ -750,6 +869,7 @@ impl Render for WindowView {
             .height
             .set(f32::from(viewport.height) - top - 2.0 * frame.inset);
         crate::controls::clear_shortcuts();
+        crate::media::begin(&self.win.id);
         let ctx = self.ctx(window.appearance(), None);
         {
             let theme = ctx.theme();
@@ -815,7 +935,6 @@ impl Render for WindowView {
             frame.inline_menu = inline_menu;
         }
         crate::query::begin(&self.win.id);
-        crate::media::begin(&self.win.id);
         crate::webpage::begin(&self.win.id);
         crate::motion::begin(&self.win.id);
         crate::skeleton::begin(&self.win.id);
@@ -1008,7 +1127,7 @@ fn woke(win: &Rc<Win>) {
     let was_idle = win.idle();
     win.last_input.set(std::time::Instant::now());
     if was_idle {
-        crate::host::redraw();
+        crate::host::redraw_window(win.id.as_ref());
     }
 }
 
@@ -1491,6 +1610,9 @@ pub(crate) fn minimize_instance(window_id: &str, cx: &mut App) -> Result<(), Fai
             report_facts(&win, def, window, 0, true);
         }
     });
+    if outcome.is_ok() {
+        trim_memory_on_idle(cx);
+    }
     outcome
 }
 
@@ -1660,6 +1782,7 @@ fn hide_if_app_inactive(cx: &mut App) {
     if any_active {
         return;
     }
+    trim_memory_on_idle(cx);
     let status_panel = crate::status::panel_kind();
     let mut panels_to_close: Vec<(AnyWindowHandle, &'static WindowDef, Rc<Win>)> = Vec::new();
     for handle in windows {
@@ -1881,18 +2004,25 @@ fn open_with_anchor(
                 f64::from(height),
             );
         }
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(3))
+                .await;
+            cx.update(trim_memory_on_idle);
+        })
+        .detach();
         crate::native::apply_window_icon(window);
         report_facts(&facts_win, def, window, 1, true);
         // The close handler evaluates declared close checks before letting
         // the window close; once approved, cleans up and notifies bern-ffi.
-        window.on_window_should_close(cx, move |_, _| {
+        window.on_window_should_close(cx, move |_, cx| {
             if !close_win.allow_close.get() && def.close.is_some() {
                 match request_close_inner(def, &close_win, None) {
                     Ok(result) if result.outcome == CLOSED => {}
                     _ => return false,
                 }
             }
-            cleanup_closed(&close_win);
+            cleanup_closed(&close_win, cx);
             true
         });
         // The window goes idle when its `idle_after` passes without input.
@@ -1913,7 +2043,13 @@ fn open_with_anchor(
                         if idle && win.immersive.get() {
                             crate::native::hide_pointer();
                         }
-                        cx.update(|_| crate::host::redraw());
+                        let win_id = win.id.to_string();
+                        cx.update(|cx| {
+                            if idle {
+                                trim_memory_on_idle(cx);
+                            }
+                            crate::host::redraw_window(win_id);
+                        });
                     }
                 }
             })
@@ -1927,7 +2063,12 @@ fn open_with_anchor(
             // refreshes reported facts, and releases any held shortcut on blur.
             let act_win = Rc::clone(&win);
             cx.observe_window_activation(window, move |_, window, cx| {
+                let prev_vis = act_win.last_facts.get().map(|f| f.visibility);
                 report_facts(&act_win, def, window, 1, false);
+                let now_vis = act_win.last_facts.get().map(|f| f.visibility);
+                if prev_vis == Some(0) && now_vis.is_some_and(|v| v != 0) {
+                    cx.defer(trim_memory_on_idle);
+                }
                 if window.is_window_active() {
                     crate::pictures::try_again();
                     #[cfg(target_os = "windows")]
@@ -1936,13 +2077,17 @@ fn open_with_anchor(
                     crate::controls::cancel_hold();
                     cx.defer(hide_if_app_inactive);
                 }
-                let _ = cx;
             })
             .detach();
             // Keep reported facts in sync when the user resizes or moves.
             let bnd_win = Rc::clone(&win);
-            cx.observe_window_bounds(window, move |_, window, _| {
+            cx.observe_window_bounds(window, move |_, window, cx| {
+                let prev_vis = bnd_win.last_facts.get().map(|f| f.visibility);
                 report_facts(&bnd_win, def, window, 1, false);
+                let now_vis = bnd_win.last_facts.get().map(|f| f.visibility);
+                if prev_vis == Some(0) && now_vis.is_some_and(|v| v != 0) {
+                    cx.defer(trim_memory_on_idle);
+                }
             })
             .detach();
             WindowView { def, win }
@@ -1951,7 +2096,7 @@ fn open_with_anchor(
         cx.new(|cx| gpui_base::Root::new(view, window, cx))
     });
     let win_id = returned.clone();
-    cx.spawn(async move |_cx| match open_task.await {
+    cx.spawn(async move |cx| match open_task.await {
         Ok(_) => {
             for done in take_pending_open_waiters(&win_id) {
                 done(Ok(win_id.clone()));
@@ -1959,7 +2104,7 @@ fn open_with_anchor(
         }
         Err(error) => {
             let waiters = take_pending_open_waiters(&win_id);
-            cleanup_closed(&fail_win);
+            cx.update(|cx| cleanup_closed(&fail_win, cx));
             let failure = Failure::new("window_failed", error.to_string());
             if waiters.is_empty() {
                 eprintln!(

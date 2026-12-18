@@ -238,7 +238,7 @@ impl Generator<'_> {
             .collect();
         out.close("}, detail = {");
         out.indent += 1;
-        self.nodes(out, &detail_content, &ctx.within(Scope::Other));
+        self.split_detail_nodes(out, &detail_content, &ctx.within(Scope::Other));
         if let Some(detail_footer) = detail_footer {
             out.close("}, detailFooter = {");
             out.indent += 1;
@@ -349,15 +349,32 @@ impl Generator<'_> {
             ""
         };
         out.open(format!("BernTabs({floating}content = {{"));
-        self.nav_walk(out, &element.children, &|out, tab| {
-            if tab.kind != "Tab" {
-                return;
-            }
-            let value = tab.expr("value").map(|v| self.expr(v)).unwrap_or_default();
-            out.open(format!("if ({selection} == {value}) {{"));
-            self.nodes(out, &tab.children, &ctx.within(Scope::Other));
+        let keep_alive = !self.tabs_have_transitions(&element.children);
+        if keep_alive {
+            out.open(format!(
+                "BernKeepAlivePages(activeKey = {selection}, visibleKeys = bernVisible) {{ bernTab ->"
+            ));
+            self.nav_walk(out, &element.children, &|out, tab| {
+                if tab.kind != "Tab" {
+                    return;
+                }
+                let value = tab.expr("value").map(|v| self.expr(v)).unwrap_or_default();
+                out.open(format!("if (bernTab == {value}) {{"));
+                self.nodes(out, &tab.children, &ctx.within(Scope::Other));
+                out.close("}");
+            });
             out.close("}");
-        });
+        } else {
+            self.nav_walk(out, &element.children, &|out, tab| {
+                if tab.kind != "Tab" {
+                    return;
+                }
+                let value = tab.expr("value").map(|v| self.expr(v)).unwrap_or_default();
+                out.open(format!("if ({selection} == {value}) {{"));
+                self.nodes(out, &tab.children, &ctx.within(Scope::Other));
+                out.close("}");
+            });
+        }
         // A `TabAccessory`: the bar above the navigation bar while shown.
         let accessory = element.children.iter().find_map(|node| match node {
             Node::Element(child) if child.kind == "TabAccessory" => Some(child),
@@ -426,6 +443,142 @@ impl Generator<'_> {
                 _ => self.row_label(&element.children),
             },
             _ => None,
+        })
+    }
+
+    /// Render a `SplitView` detail pane: wrap a single top-level `Match`
+    /// (directly or inside a single transparent `Stack`) without explicit
+    /// `appear`/`disappear`/`hero` branch transitions in bounded LRU
+    /// `BernKeepAlivePages`.
+    fn split_detail_nodes(&self, out: &mut Out, nodes: &[Node], ctx: &Ctx) {
+        let top_matches = nodes
+            .iter()
+            .filter(|node| matches!(node, Node::Match(_)))
+            .count();
+        if top_matches == 0 {
+            let transparent_stacks = nodes
+                .iter()
+                .filter(|node| {
+                    matches!(
+                        node,
+                        Node::Element(el)
+                            if el.kind == "Stack"
+                                && el.skeleton.is_none()
+                                && el.number("stagger").is_none()
+                                && el.keyword("appear").is_none()
+                                && el.keyword("disappear").is_none()
+                                && el.keyword("hero").is_none()
+                                && !el.has_pointer_events()
+                    )
+                })
+                .count();
+            if transparent_stacks == 1 {
+                for node in nodes {
+                    if let Node::Element(el) = node
+                        && el.kind == "Stack"
+                        && el.skeleton.is_none()
+                        && el.number("stagger").is_none()
+                        && el.keyword("appear").is_none()
+                        && el.keyword("disappear").is_none()
+                        && el.keyword("hero").is_none()
+                        && !el.has_pointer_events()
+                    {
+                        self.stack_with(out, el, ctx, &|out, stack_el, layers| {
+                            self.split_detail_nodes(out, &stack_el.children, layers);
+                        });
+                        continue;
+                    }
+                    self.node(out, node, ctx);
+                }
+                return;
+            }
+        }
+        if top_matches != 1 {
+            self.nodes(out, nodes, ctx);
+            return;
+        }
+        for node in nodes {
+            if let Node::Match(choice) = node {
+                let transitions = choice.arms.iter().any(|arm| {
+                    self.has_transition_branch(&arm.body, &mut std::collections::HashSet::new())
+                });
+                if !transitions {
+                    self.keep_alive_match_node(out, choice, &|out, body| {
+                        self.nodes(out, body, ctx)
+                    });
+                    continue;
+                }
+            }
+            self.node(out, node, ctx);
+        }
+    }
+
+    /// Whether any `Tab` child declares an explicit `appear`, `disappear` or
+    /// `hero` transition at its root.
+    fn tabs_have_transitions(&self, nodes: &[Node]) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Element(element) if element.kind == "Tab" => {
+                self.has_transition_branch(&element.children, &mut std::collections::HashSet::new())
+            }
+            Node::Element(element) if element.kind == "ForEach" => {
+                self.tabs_have_transitions(&element.children)
+            }
+            Node::If(branch) => {
+                branch
+                    .branches
+                    .iter()
+                    .any(|(_, body)| self.tabs_have_transitions(body))
+                    || self.tabs_have_transitions(&branch.otherwise)
+            }
+            Node::IfLet(branch) => {
+                self.tabs_have_transitions(&branch.then)
+                    || self.tabs_have_transitions(&branch.otherwise)
+            }
+            Node::Match(choice) => choice
+                .arms
+                .iter()
+                .any(|arm| self.tabs_have_transitions(&arm.body)),
+            _ => false,
+        })
+    }
+
+    /// Whether the top-level root nodes of a page branch declare `appear`,
+    /// `disappear`, or `hero` transitions.
+    fn has_transition_branch(
+        &self,
+        nodes: &[Node],
+        seen: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Element(element) => {
+                element.keyword("appear").is_some()
+                    || element.keyword("disappear").is_some()
+                    || element.keyword("hero").is_some()
+            }
+            Node::Component(reference) => {
+                seen.insert(reference.component.clone())
+                    && self
+                        .app
+                        .component(&reference.component)
+                        .is_some_and(|component| {
+                            self.has_transition_branch(std::slice::from_ref(&component.body), seen)
+                        })
+            }
+            Node::If(branch) => {
+                branch
+                    .branches
+                    .iter()
+                    .any(|(_, body)| self.has_transition_branch(body, seen))
+                    || self.has_transition_branch(&branch.otherwise, seen)
+            }
+            Node::IfLet(branch) => {
+                self.has_transition_branch(&branch.then, seen)
+                    || self.has_transition_branch(&branch.otherwise, seen)
+            }
+            Node::Match(choice) => choice
+                .arms
+                .iter()
+                .any(|arm| self.has_transition_branch(&arm.body, seen)),
         })
     }
 }

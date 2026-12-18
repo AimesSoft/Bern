@@ -1305,6 +1305,8 @@ pub fn run(def: AppDef, start: StartEngine) -> glib::ExitCode {
     });
     application.connect_shutdown(|_| {
         let host = host();
+        windows::destroy_warm_pool();
+        crate::lazy::flush_deferred_disposes();
         media::detach_executor();
         #[cfg(feature = "script")]
         crate::script::stop();

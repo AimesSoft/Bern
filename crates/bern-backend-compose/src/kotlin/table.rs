@@ -110,12 +110,15 @@ impl Generator<'_> {
         out.line("HorizontalDivider()");
         if self.watch {
             out.open("BernLazyList(Modifier.fillMaxWidth().weight(1f), androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {");
+            out.open(format!(
+                "items(tableRows, key = {{ {var} -> BernKey.of({var}.{key}) }}) {{ {var} ->"
+            ));
         } else {
             out.open("LazyColumn(Modifier.fillMaxWidth().weight(1f)) {");
+            out.open(format!(
+                "items(tableRows, key = {{ {var} -> BernKey.of({var}.{key}) }}, contentType = {{ _ -> \"bern_table_row\" }}) {{ {var} ->"
+            ));
         }
-        out.open(format!(
-            "items(tableRows, key = {{ {var} -> BernKey.of({var}.{key}) }}) {{ {var} ->"
-        ));
         let row_key = format!("{var}.{key}");
         out.open(format!(
             "CompositionLocalProvider(LocalBernItemKeys provides LocalBernItemKeys.current + \"[${{{row_key}}}]\") {{"

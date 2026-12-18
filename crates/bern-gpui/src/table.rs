@@ -46,9 +46,68 @@ pub struct TableRowData {
     pub item: Value,
 }
 
+const TABLE_CACHE_LIMIT: usize = 128;
+const TABLE_DEFAULT_ROW_HEIGHT: f32 = 32.0;
+const TABLE_INITIAL_ROWS: usize = 40;
+const TABLE_OVERSCAN_ROWS: usize = 6;
+
+#[derive(Clone, Copy, Debug)]
+struct TableViewport {
+    sight: Option<(f32, f32)>,
+    row_height: f32,
+}
+
+impl Default for TableViewport {
+    fn default() -> Self {
+        Self {
+            sight: None,
+            row_height: TABLE_DEFAULT_ROW_HEIGHT,
+        }
+    }
+}
+
 thread_local! {
     /// Anchor row index for Shift+click range selection, keyed by table target.
     static ANCHOR: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
+    /// Virtualized viewport state per table, keyed by `"{window_id}/{table_key}"`.
+    static TABLE_VIEWS: RefCell<HashMap<String, TableViewport>> = RefCell::new(HashMap::new());
+}
+
+/// Compute the `[start, end)` row range to instantiate for a virtualized table.
+pub(crate) fn visible_row_range(
+    row_count: usize,
+    row_height: f32,
+    sight: Option<(f32, f32)>,
+    overscan: usize,
+) -> std::ops::Range<usize> {
+    if row_count == 0 {
+        return 0..0;
+    }
+    let Some((top, bottom)) = sight else {
+        return 0..row_count.min(TABLE_INITIAL_ROWS);
+    };
+    if !row_height.is_finite() || row_height <= 0.0 || !top.is_finite() || !bottom.is_finite() {
+        return 0..row_count.min(TABLE_INITIAL_ROWS);
+    }
+    let first_visible = (top.max(0.0) / row_height).floor() as usize;
+    let last_visible = (bottom.max(0.0) / row_height).ceil() as usize;
+    let start = first_visible.saturating_sub(overscan).min(row_count);
+    let end = last_visible
+        .saturating_add(overscan)
+        .min(row_count)
+        .max(start);
+    start..end
+}
+
+/// Remove per-window table viewport and selection anchor state when a window closes.
+pub(crate) fn forget_window(window_id: &str) {
+    let prefix = format!("{window_id}/");
+    TABLE_VIEWS.with(|views| {
+        views.borrow_mut().retain(|k, _| !k.starts_with(&prefix));
+    });
+    ANCHOR.with(|anchors| {
+        anchors.borrow_mut().retain(|k, _| !k.starts_with(&prefix));
+    });
 }
 
 pub fn read_selection(c: &Ctx, selection: Option<Field>) -> Vec<Value> {
@@ -66,7 +125,13 @@ pub fn get_anchor(table_key: &str) -> Option<usize> {
 }
 
 pub fn set_anchor(table_key: String, row_idx: usize) {
-    ANCHOR.with(|a| a.borrow_mut().insert(table_key, row_idx));
+    ANCHOR.with(|a| {
+        let mut map = a.borrow_mut();
+        if map.len() >= TABLE_CACHE_LIMIT && !map.contains_key(&table_key) {
+            map.clear();
+        }
+        map.insert(table_key, row_idx);
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -98,7 +163,8 @@ pub(crate) fn default_table(
     menu: Option<TableMenuFn>,
 ) -> El {
     let enabled = c.enabled();
-    let table_key = c.key(id);
+    let table_key = format!("{}/{}", c.win().id, c.key(id));
+    let win_id = c.win().id.to_string();
     let selected = read_selection(c, props.selection);
     let selected_summary = selected
         .iter()
@@ -190,10 +256,29 @@ pub(crate) fn default_table(
     let menu_target = format!("{table_key}#table-menu");
     let menu_open = crate::overlay::is_open(&menu_target);
 
-    // Body rows.
+    // Virtualized body rows: instantiate only the visible viewport +/- overscan.
+    let scale = crate::units::scale();
+    let total_rows = rows.len();
+    let viewport = TABLE_VIEWS.with(|views| {
+        let mut views = views.borrow_mut();
+        if views.len() >= TABLE_CACHE_LIMIT && !views.contains_key(&table_key) {
+            views.clear();
+        }
+        *views.entry(table_key.clone()).or_default()
+    });
+    let row_height = viewport.row_height.max(1.0);
+    let visible_range =
+        visible_row_range(total_rows, row_height, viewport.sight, TABLE_OVERSCAN_ROWS);
     let all_keys: Rc<Vec<Value>> = Rc::new(rows.iter().map(|r| r.key_value.clone()).collect());
-    let mut body = div().flex().flex_col().w_full();
-    for (row_idx, row) in rows.iter().enumerate() {
+    let top_spacer_h = visible_range.start as f32 * row_height;
+    let bottom_spacer_h = (total_rows.saturating_sub(visible_range.end)) as f32 * row_height;
+    let mut visible_body = div().flex().flex_col().w_full();
+    for (row_idx, row) in rows
+        .iter()
+        .enumerate()
+        .skip(visible_range.start)
+        .take(visible_range.end.saturating_sub(visible_range.start))
+    {
         let is_selected = selected.iter().any(|k| key_matches(k, &row.key_value));
         let row_ctx = c
             .with_key(row.key_text.clone())
@@ -205,6 +290,7 @@ pub(crate) fn default_table(
         let mut row_el = crate::surface::as_box(&row_ir)
             .map(|b| crate::surface::apply_box(c, div(), b))
             .unwrap_or_else(div)
+            .relative()
             .id(c.element_id(&format!("{id}.row.{}", row.key_text)));
 
         for col in &columns {
@@ -222,6 +308,37 @@ pub(crate) fn default_table(
                 })
                 .child(cell_el);
             row_el = row_el.child(cell_wrap);
+        }
+
+        if row_idx == visible_range.start {
+            let measure_key = table_key.clone();
+            let measure_win = win_id.clone();
+            row_el = row_el.child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        let h = f32::from(bounds.size.height) / scale;
+                        if !h.is_finite() || h <= 1.0 {
+                            return;
+                        }
+                        let changed = TABLE_VIEWS.with(|views| {
+                            let mut views = views.borrow_mut();
+                            let entry = views.entry(measure_key.clone()).or_default();
+                            if (entry.row_height - h).abs() > 0.5 {
+                                entry.row_height = h;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if changed {
+                            crate::host::redraw_window(measure_win.clone());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
         }
 
         if enabled {
@@ -257,10 +374,10 @@ pub(crate) fn default_table(
                         } else {
                             next.push(key_value.clone());
                         }
-                        ANCHOR.with(|a| a.borrow_mut().insert(table_key_click.clone(), row_idx));
+                        set_anchor(table_key_click.clone(), row_idx);
                     } else {
                         next = vec![key_value.clone()];
-                        ANCHOR.with(|a| a.borrow_mut().insert(table_key_click.clone(), row_idx));
+                        set_anchor(table_key_click.clone(), row_idx);
                     }
                     c_click.write(field, Value::List(next));
                 }
@@ -288,8 +405,53 @@ pub(crate) fn default_table(
                 });
             }
         }
-        body = body.child(row_el);
+        visible_body = visible_body.child(row_el);
     }
+
+    let rendered_span = (top_spacer_h, visible_range.end as f32 * row_height);
+    let total_height = total_rows as f32 * row_height;
+    let probe_key = table_key.clone();
+    let probe_win = win_id;
+    let range_start = visible_range.start;
+    let range_end = visible_range.end;
+    let viewport_probe = gpui::canvas(
+        move |bounds, window, _| {
+            let mask = window.content_mask().bounds;
+            let top = (f32::from(mask.origin.y) - f32::from(bounds.origin.y)) / scale;
+            let page = f32::from(mask.size.height) / scale;
+            if !page.is_finite() || page <= 0.0 || !top.is_finite() {
+                return;
+            }
+            let bottom = top + page;
+            let margin = row_height * 2.0;
+            let moved = TABLE_VIEWS.with(|views| {
+                let mut views = views.borrow_mut();
+                let entry = views.entry(probe_key.clone()).or_default();
+                let before = entry.sight.replace((top, bottom));
+                let covered = (rendered_span.0 <= (top - margin).max(0.0) + 0.5
+                    || range_start == 0)
+                    && (rendered_span.1 >= (bottom + margin).min(total_height) - 0.5
+                        || range_end >= total_rows);
+                before.is_none() || !covered
+            });
+            if moved {
+                crate::host::redraw_window(probe_win.clone());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full();
+
+    let body = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .w_full()
+        .child(div().flex_none().h(px(top_spacer_h)))
+        .child(visible_body)
+        .child(div().flex_none().h(px(bottom_spacer_h)))
+        .child(viewport_probe);
 
     let menu_panel = if menu_open && let Some(build_menu) = &menu {
         let entries = build_menu(c);
@@ -329,4 +491,27 @@ pub(crate) fn default_table(
         .children(menu_panel);
 
     c.grow().apply(container).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_virtualization_limits_rendered_rows_to_viewport_and_overscan() {
+        assert_eq!(visible_row_range(0, 32.0, None, 6), 0..0);
+        // Unmeasured initial frame caps rows instead of instantiating all 5000.
+        assert_eq!(
+            visible_row_range(5000, 32.0, None, 6),
+            0..TABLE_INITIAL_ROWS
+        );
+        // Viewport [3200, 3840) at 32pt/row -> rows 100..120 +/- 6 = 94..126.
+        assert_eq!(
+            visible_row_range(5000, 32.0, Some((3200.0, 3840.0)), 6),
+            94..126
+        );
+        // Clamps cleanly at start and end of table.
+        assert_eq!(visible_row_range(20, 32.0, Some((0.0, 160.0)), 6), 0..11);
+        assert_eq!(visible_row_range(20, 32.0, Some((500.0, 800.0)), 6), 9..20);
+    }
 }

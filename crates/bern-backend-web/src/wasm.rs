@@ -58,15 +58,56 @@ fn needs_bindgen(bytes: &[u8]) -> Result<bool, String> {
 /// replace the previously usable artifact with an unprocessed module.
 pub fn prepare(from: &Path, dir: &Path) -> Result<(), String> {
     let tool = std::env::var_os("BERN_WASM_BINDGEN").unwrap_or_else(|| "wasm-bindgen".into());
-    prepare_with(from, dir, &tool)
+    let opt = match std::env::var_os("BERN_WASM_OPT") {
+        Some(value) if value.is_empty() || value == "0" || value == "off" => None,
+        Some(value) => Some(value),
+        None => Some("wasm-opt".into()),
+    };
+    prepare_with_opt(from, dir, &tool, opt.as_deref())
 }
 
+/// Optimize a WebAssembly module with `wasm-opt -Oz` when available.
+/// Missing or failing `wasm-opt` is skipped gracefully so builds never fail.
+fn optimize_wasm(bytes: Vec<u8>, dir: &Path, opt_tool: Option<&OsStr>) -> Vec<u8> {
+    let Some(tool) = opt_tool else {
+        return bytes;
+    };
+    let in_path = dir.join(".wasm-opt-in.wasm");
+    let out_path = dir.join(".wasm-opt-out.wasm");
+    if std::fs::write(&in_path, &bytes).is_err() {
+        return bytes;
+    }
+    let optimized = Command::new(tool)
+        .args(["-Oz", "--all-features", "-o"])
+        .arg(&out_path)
+        .arg(&in_path)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|_| std::fs::read(&out_path).ok())
+        .filter(|out| out.starts_with(HEADER));
+    let _ = std::fs::remove_file(&in_path);
+    let _ = std::fs::remove_file(&out_path);
+    optimized.unwrap_or(bytes)
+}
+
+#[cfg(test)]
 fn prepare_with(from: &Path, dir: &Path, tool: &OsStr) -> Result<(), String> {
+    prepare_with_opt(from, dir, tool, None)
+}
+
+fn prepare_with_opt(
+    from: &Path,
+    dir: &Path,
+    tool: &OsStr,
+    opt_tool: Option<&OsStr>,
+) -> Result<(), String> {
     let bytes = std::fs::read(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
     let bindgen = needs_bindgen(&bytes)?;
     let bindings = dir.join("bindgen");
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     if !bindgen {
+        let bytes = optimize_wasm(bytes, dir, opt_tool);
         std::fs::write(dir.join("app.wasm"), bytes).map_err(|e| e.to_string())?;
         if bindings.exists() {
             std::fs::remove_dir_all(bindings).map_err(|e| e.to_string())?;
@@ -94,7 +135,7 @@ fn prepare_with(from: &Path, dir: &Path, tool: &OsStr) -> Result<(), String> {
             ));
         }
         let module = payload.join("bern_bindgen_bg.wasm");
-        let mut bytes = std::fs::read(&module).map_err(|e| e.to_string())?;
+        let bytes = std::fs::read(&module).map_err(|e| e.to_string())?;
         if needs_bindgen(&bytes)? || !payload.join("bern_bindgen_bg.js").is_file() {
             return Err(
                 "wasm-bindgen did not produce a processed module and its JavaScript bindings"
@@ -105,6 +146,9 @@ fn prepare_with(from: &Path, dir: &Path, tool: &OsStr) -> Result<(), String> {
         // runtime's loader, combining these bindings with the Bern C ABI.
         std::fs::remove_file(payload.join("bern_bindgen.js")).map_err(|e| e.to_string())?;
         std::fs::remove_file(module).map_err(|e| e.to_string())?;
+        // Run optional `wasm-opt -Oz` before appending the `bern.bindgen`
+        // custom section so the optimizer never strips the binding metadata.
+        let mut bytes = optimize_wasm(bytes, dir, opt_tool);
         // Inline snippet names encode the crate version, not their contents.
         // Version the whole tree so their relative imports cannot use stale JS.
         let mut hash = DefaultHasher::new();
@@ -295,6 +339,61 @@ printf 'export {};\n' > "$7/snippets/local/inline0.js"
         assert!(error.contains("BERN_WASM_BINDGEN"));
         assert_eq!(std::fs::read(root.join("page/app.wasm")).unwrap(), HEADER);
         assert!(!root.join("page/.bindgen-new").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_wasm_opt_is_skipped_gracefully() {
+        let root =
+            std::env::temp_dir().join(format!("bern-wasm-opt-missing-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("source.wasm"), HEADER).unwrap();
+        prepare_with_opt(
+            &root.join("source.wasm"),
+            &root.join("page"),
+            OsStr::new("not-a-tool"),
+            Some(root.join("no-such-wasm-opt").as_os_str()),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(root.join("page/app.wasm")).unwrap(), HEADER);
+        assert!(!root.join("page/.wasm-opt-in.wasm").exists());
+        assert!(!root.join("page/.wasm-opt-out.wasm").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wasm_opt_runs_with_oz_and_falls_back_on_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("bern-wasm-opt-ok-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = with_section(0, b"\x04note");
+        std::fs::write(root.join("source.wasm"), &source).unwrap();
+        let opt = root.join("fake-wasm-opt");
+        std::fs::write(
+            &opt,
+            "#!/bin/sh\nset -eu\n[ \"$1\" = \"-Oz\" ] && [ \"$2\" = \"--all-features\" ] && [ \"$3\" = \"-o\" ]\nprintf '\\000asm\\001\\000\\000\\000' > \"$4\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&opt, std::fs::Permissions::from_mode(0o700)).unwrap();
+        prepare_with_opt(
+            &root.join("source.wasm"),
+            &root.join("page"),
+            OsStr::new("not-a-tool"),
+            Some(opt.as_os_str()),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(root.join("page/app.wasm")).unwrap(), HEADER);
+        // A failing wasm-opt keeps the original bytes instead of failing the build.
+        std::fs::write(&opt, "#!/bin/sh\nexit 1\n").unwrap();
+        prepare_with_opt(
+            &root.join("source.wasm"),
+            &root.join("page"),
+            OsStr::new("not-a-tool"),
+            Some(opt.as_os_str()),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(root.join("page/app.wasm")).unwrap(), source);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

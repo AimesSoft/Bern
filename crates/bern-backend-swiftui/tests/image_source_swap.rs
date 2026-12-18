@@ -40,7 +40,7 @@ struct BernSkeletonPulse: ViewModifier {
 }
 struct BernPictureHero: ViewModifier {
     let id: String?
-    let picture: BernImage.Picture?
+    let picture: BernPicture?
     let fit: BernImageFit
     let corner: CGFloat
     let motion: BernMotion

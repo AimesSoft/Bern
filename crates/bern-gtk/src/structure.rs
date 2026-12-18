@@ -2,18 +2,71 @@
 //! the sidebar split view, push navigation, tabs and adaptive layouts.
 
 use crate::controls::{self, Actions};
-use crate::ctx::{Field, Page};
+use crate::ctx::{Field, Page, PageScope};
 use crate::host::host;
 use crate::protocol::Value;
-use crate::reactive::{Cell, Scope, effect, on_cleanup, untrack};
+use crate::reactive::{Cell, Scope, batch, effect, on_cleanup, untrack};
 use crate::text::tr;
 use crate::value::{as_list, at, key_text, payload, some, tag};
 use crate::widgets::SearchProps;
 use crate::{Act, Branch, Build, Ctx, Get, Parent, Str, icons, motion, windows};
 use adw::prelude::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::time::Duration;
+
+/// Bounded LRU page keep-alive limits for `Tabs` and top-level `SplitView` detail `Match`.
+const TABS_KEEP_ALIVE_LIMIT: usize = 3;
+const MATCH_KEEP_ALIVE_LIMIT: usize = 2;
+/// Delay before trimming hidden kept-alive pages' image textures and virtualized list rows.
+const HIDDEN_PAGE_TRIM_DELAY_MS: u64 = 180;
+
+/// Bounded LRU tracker for kept-alive page keys.
+struct KeepAliveLru<K> {
+    limit: usize,
+    order: VecDeque<K>,
+}
+
+impl<K: PartialEq> KeepAliveLru<K> {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn touch(&mut self, key: K) -> Option<K> {
+        if let Some(pos) = self.order.iter().position(|k| *k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key);
+        if self.order.len() > self.limit {
+            self.order.pop_front()
+        } else {
+            None
+        }
+    }
+
+    fn remove(&mut self, key: &K) {
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.order.len()
+    }
+}
+
+fn clear_focus_within(win: &crate::windows::Win, container: &impl IsA<gtk::Widget>) {
+    if let Some(focus) = gtk::prelude::RootExt::focus(&win.window)
+        && focus.is_ancestor(container.as_ref())
+    {
+        gtk::prelude::RootExt::set_focus(&win.window, None::<&gtk::Widget>);
+    }
+}
 
 /// An editing region consumes the first outside pointer gesture at the window
 /// capture phase, before a button or slider can act on it.
@@ -186,6 +239,16 @@ impl Slot {
             self.region.clear();
         });
     }
+
+    fn clear_deferred(&self) {
+        untrack(|| {
+            let owner = self.owner.borrow_mut().take();
+            self.region.clear();
+            if let Some(owner) = owner {
+                crate::lazy::defer_dispose(owner, None);
+            }
+        });
+    }
 }
 
 /// Conditional content: `branch` picks an arm, or none. Only a change of
@@ -278,13 +341,18 @@ pub fn Match(p: &Parent, ctx: &Ctx, value: Get, arms: Vec<MatchArm>) {
     let builders: Vec<Build> = arms
         .into_iter()
         .map(|arm| {
-            let mut inner = ctx.clone();
-            for (name, field) in arm.bindings {
-                let read = Rc::clone(&value);
-                let at = ctx.clone();
-                inner = inner.with_local(name, Rc::new(move || payload(read(&at), field)));
-            }
-            build_in(arm.build, inner)
+            let bindings = arm.bindings;
+            let build = arm.build;
+            let value = Rc::clone(&value);
+            Rc::new(move |p: &Parent, arm_ctx: &Ctx| {
+                let mut inner = arm_ctx.clone();
+                for &(name, field) in &bindings {
+                    let read = Rc::clone(&value);
+                    let at = arm_ctx.clone();
+                    inner = inner.with_local(name, Rc::new(move || payload(read(&at), field)));
+                }
+                build(p, &inner);
+            }) as Build
         })
         .collect();
     When(
@@ -299,6 +367,174 @@ pub fn Match(p: &Parent, ctx: &Ctx, value: Get, arms: Vec<MatchArm>) {
         }),
         builders,
     );
+}
+
+/// Kept-alive `Match` for top-level non-transition `SplitView` detail routing:
+/// keeps up to `MATCH_KEEP_ALIVE_LIMIT` (2) recently visited arms mounted in a
+/// native `gtk::Stack`, isolating focus, shortcuts, timers, `Svg`, `Marquee`,
+/// `Video`, and `WebPage` immediately on hide and trimming hidden textures and
+/// virtualized list rows after 180 ms.
+#[allow(non_snake_case)]
+pub fn KeepAliveMatch(p: &Parent, ctx: &Ctx, value: Get, arms: Vec<MatchArm>) {
+    struct KeptArm {
+        holder: gtk::Box,
+        owner: Scope,
+        page_scope: Rc<PageScope>,
+        arm_value: Cell<Value>,
+        trim_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    }
+
+    impl KeptArm {
+        fn cancel_trim(&self) {
+            if let Some(source) = self.trim_timer.borrow_mut().take() {
+                source.remove();
+            }
+        }
+    }
+
+    type KeepAliveArmBuild = Rc<dyn Fn(&Parent, &Ctx, Cell<Value>)>;
+
+    let variants: Vec<Option<u32>> = arms.iter().map(|arm| arm.variant).collect();
+    let builders: Vec<KeepAliveArmBuild> = arms
+        .into_iter()
+        .map(|arm| {
+            let bindings = arm.bindings;
+            let build = arm.build;
+            Rc::new(move |p: &Parent, arm_ctx: &Ctx, arm_value: Cell<Value>| {
+                let mut inner = arm_ctx.clone();
+                for &(name, field) in &bindings {
+                    let slot = arm_value.clone();
+                    inner = inner.with_local(name, Rc::new(move || payload(slot.get(), field)));
+                }
+                build(p, &inner);
+            }) as KeepAliveArmBuild
+        })
+        .collect();
+
+    let stack = gtk::Stack::new();
+    stack.set_transition_type(gtk::StackTransitionType::None);
+    stack.set_hexpand(true);
+    stack.set_vexpand(true);
+    stack.set_hhomogeneous(false);
+    stack.set_vhomogeneous(false);
+
+    let cached: Rc<RefCell<HashMap<usize, KeptArm>>> = Rc::new(RefCell::new(HashMap::new()));
+    let lru: Rc<RefCell<KeepAliveLru<usize>>> =
+        Rc::new(RefCell::new(KeepAliveLru::new(MATCH_KEEP_ALIVE_LIMIT)));
+    let current: Rc<std::cell::Cell<Option<usize>>> = Rc::new(std::cell::Cell::new(None));
+
+    {
+        let cached = Rc::clone(&cached);
+        let stack = stack.clone();
+        on_cleanup(move || {
+            for (_, arm) in cached.borrow_mut().drain() {
+                arm.cancel_trim();
+                arm.page_scope.set_shown(false);
+                stack.remove(&arm.holder);
+                crate::lazy::defer_dispose(arm.owner, None);
+            }
+        });
+    }
+
+    let at = ctx.clone();
+    let shown_stack = stack.clone();
+    effect(move || {
+        let current_val = value(&at);
+        let tag = tag(&current_val);
+        let next = variants
+            .iter()
+            .position(|variant| variant.is_some() && *variant == tag)
+            .or_else(|| variants.iter().position(Option::is_none));
+        if current.get() == next && (next.is_none() || cached.borrow().contains_key(&next.unwrap()))
+        {
+            if let Some(idx) = next
+                && let Some(arm) = cached.borrow().get(&idx)
+            {
+                let slot = arm.arm_value.clone();
+                untrack(|| slot.set(current_val));
+            }
+            return;
+        }
+        let prev = current.replace(next);
+        untrack(|| {
+            batch(|| {
+                if let Some(prev_idx) = prev
+                    && Some(prev_idx) != next
+                    && let Some(prev_arm) = cached.borrow().get(&prev_idx)
+                {
+                    prev_arm.cancel_trim();
+                    prev_arm.page_scope.set_shown(false);
+                    clear_focus_within(at.win(), &prev_arm.holder);
+                    prev_arm.holder.set_can_focus(false);
+                    prev_arm.holder.set_can_target(false);
+                    let scope_trim = Rc::clone(&prev_arm.page_scope);
+                    let timer_slot = Rc::clone(&prev_arm.trim_timer);
+                    *prev_arm.trim_timer.borrow_mut() = Some(glib::timeout_add_local_once(
+                        Duration::from_millis(HIDDEN_PAGE_TRIM_DELAY_MS),
+                        move || {
+                            timer_slot.borrow_mut().take();
+                            if !scope_trim.shown.peek() {
+                                scope_trim.trim();
+                                crate::lazy::schedule_idle_memory_trim();
+                            }
+                        },
+                    ));
+                }
+
+                let Some(idx) = next else {
+                    shown_stack.set_visible(false);
+                    return;
+                };
+                if let Some(evicted_idx) = lru.borrow_mut().touch(idx)
+                    && evicted_idx != idx
+                    && let Some(evicted) = cached.borrow_mut().remove(&evicted_idx)
+                {
+                    evicted.cancel_trim();
+                    evicted.page_scope.set_shown(false);
+                    shown_stack.remove(&evicted.holder);
+                    crate::lazy::defer_dispose(evicted.owner, None);
+                }
+
+                let name = format!("m{idx}");
+                let already_mounted = cached.borrow().contains_key(&idx);
+                if already_mounted {
+                    if let Some(arm) = cached.borrow().get(&idx) {
+                        arm.cancel_trim();
+                        arm.arm_value.set(current_val);
+                        arm.holder.set_can_focus(true);
+                        arm.holder.set_can_target(true);
+                        arm.page_scope.set_shown(true);
+                        arm.page_scope.restore();
+                    }
+                    shown_stack.set_visible(true);
+                    shown_stack.set_visible_child_name(&name);
+                } else if let Some(builder) = builders.get(idx) {
+                    let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                    holder.set_hexpand(true);
+                    holder.set_vexpand(true);
+                    shown_stack.add_named(&holder, Some(&name));
+                    let page_scope = PageScope::new(true);
+                    let arm_value = Cell::new(current_val);
+                    let owner = Scope::detached();
+                    let arm_ctx = at.with_page_scope(Rc::clone(&page_scope));
+                    owner.run(|| builder(&Parent::of_box(&holder), &arm_ctx, arm_value.clone()));
+                    cached.borrow_mut().insert(
+                        idx,
+                        KeptArm {
+                            holder,
+                            owner,
+                            page_scope,
+                            arm_value,
+                            trim_timer: Rc::new(RefCell::new(None)),
+                        },
+                    );
+                    shown_stack.set_visible(true);
+                    shown_stack.set_visible_child_name(&name);
+                }
+            });
+        });
+    });
+    p.add(&stack);
 }
 
 /// A preview list's rows: each one's height, the gap between them, and the
@@ -972,7 +1208,7 @@ pub struct SplitSpec {
 #[allow(non_snake_case)]
 pub fn SplitView(p: &Parent, ctx: &Ctx, spec: SplitSpec, sidebar: Build, detail: Build) {
     if let Some(page) = ctx.page() {
-        page.hide_header();
+        page.hide_header(ctx.shown_cells());
     }
     let host_split = match spec.collapsed {
         Some(_) => {
@@ -1671,9 +1907,12 @@ pub fn Navigation(
         let inner = inner.with_local(var, Rc::new(move || route.clone()));
         slot.fill(false, |region| {
             if let Some(page) = &page {
-                page.push_back(Rc::new(move || {
-                    pop();
-                }));
+                page.push_back(
+                    inner.shown_cells(),
+                    Rc::new(move || {
+                        pop();
+                    }),
+                );
             }
             destination(region, &inner);
         });
@@ -1767,11 +2006,23 @@ pub(crate) struct TabEntry {
     page: String,
     /// The page's content in the stack.
     holder: gtk::Box,
+    /// Lifecycle scope isolating hidden kept-alive tab content and trimming surfaces.
+    page_scope: Rc<PageScope>,
+    mounted: std::cell::Cell<bool>,
+    trim_timer: Rc<RefCell<Option<glib::SourceId>>>,
     /// The stack's page, which carries the title and icon; a new one each
     /// time the page comes back.
     titled: Rc<RefCell<adw::ViewStackPage>>,
     /// The tab's place among those declared.
     marker: gtk::Widget,
+}
+
+impl TabEntry {
+    fn cancel_trim(&self) {
+        if let Some(source) = self.trim_timer.borrow_mut().take() {
+            source.remove();
+        }
+    }
 }
 
 /// The stack's new page order from `places`, the declared place of each
@@ -1805,6 +2056,8 @@ pub struct TabRegistry {
     icon_only: RefCell<std::collections::HashSet<String>>,
     /// The view switchers of the pages: the header's and the bottom bar's.
     switchers: RefCell<Vec<adw::ViewSwitcher>>,
+    /// Bounded LRU of mounted kept-alive tab page names (limit = 3).
+    lru: RefCell<KeepAliveLru<String>>,
     updating: std::cell::Cell<bool>,
     arranging: std::cell::Cell<bool>,
 }
@@ -2030,6 +2283,9 @@ pub fn Tab(p: &Parent, ctx: &Ctx, props: TabProps, build: Build) {
         ctx: ctx.clone(),
         page: name,
         holder,
+        page_scope: PageScope::new(false),
+        mounted: std::cell::Cell::new(false),
+        trim_timer: Rc::new(RefCell::new(None)),
         titled,
         marker: marker.upcast(),
     });
@@ -2038,11 +2294,14 @@ pub fn Tab(p: &Parent, ctx: &Ctx, props: TabProps, build: Build) {
     registry.version.bump();
     let weak = Rc::downgrade(&registry);
     on_cleanup(move || {
+        entry.cancel_trim();
+        entry.page_scope.set_shown(false);
         if let Some(registry) = weak.upgrade() {
             registry
                 .entries
                 .borrow_mut()
                 .retain(|kept| !Rc::ptr_eq(kept, &entry));
+            registry.lru.borrow_mut().remove(&entry.page);
             registry.icon_only.borrow_mut().remove(&entry.page);
             registry.quietly(|| registry.stack.remove(&entry.holder));
             registry.version.bump();
@@ -2085,6 +2344,7 @@ pub fn Tabs(
         next: std::cell::Cell::new(0),
         icon_only: RefCell::new(std::collections::HashSet::new()),
         switchers: RefCell::new(Vec::new()),
+        lru: RefCell::new(KeepAliveLru::new(TABS_KEEP_ALIVE_LIMIT)),
         updating: std::cell::Cell::new(false),
         arranging: std::cell::Cell::new(false),
     });
@@ -2093,7 +2353,7 @@ pub fn Tabs(
     switcher.set_stack(Some(&stack));
     switcher.set_policy(adw::ViewSwitcherPolicy::Wide);
     match ctx.page() {
-        Some(page) => page.push_title_widget(switcher.clone().upcast()),
+        Some(page) => page.push_title_widget(ctx.shown_cells(), switcher.clone().upcast()),
         None => {
             let bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
             bar.set_hexpand(true);
@@ -2150,14 +2410,58 @@ pub fn Tabs(
             {
                 return;
             }
-            if let Some(previous) = previous {
-                previous.slot.clear();
-            }
-            *shown.borrow_mut() = Some(Rc::clone(&entry));
-            let build = Rc::clone(&entry.build);
-            let inner = entry.ctx.clone();
-            entry.slot.fill(false, |region| build(region, &inner));
-            registry.quietly(|| registry.stack.set_visible_child_name(&entry.page));
+            untrack(|| {
+                batch(|| {
+                    if let Some(previous) = previous {
+                        previous.cancel_trim();
+                        previous.page_scope.set_shown(false);
+                        clear_focus_within(at.win(), &previous.holder);
+                        previous.holder.set_can_focus(false);
+                        previous.holder.set_can_target(false);
+                        let scope_trim = Rc::clone(&previous.page_scope);
+                        let timer_slot = Rc::clone(&previous.trim_timer);
+                        *previous.trim_timer.borrow_mut() = Some(glib::timeout_add_local_once(
+                            Duration::from_millis(HIDDEN_PAGE_TRIM_DELAY_MS),
+                            move || {
+                                timer_slot.borrow_mut().take();
+                                if !scope_trim.shown.peek() {
+                                    scope_trim.trim();
+                                    crate::lazy::schedule_idle_memory_trim();
+                                }
+                            },
+                        ));
+                    }
+                    if let Some(evicted_name) = registry.lru.borrow_mut().touch(entry.page.clone())
+                        && evicted_name != entry.page
+                    {
+                        let evicted = registry
+                            .entries
+                            .borrow()
+                            .iter()
+                            .find(|candidate| candidate.page == evicted_name)
+                            .cloned();
+                        if let Some(evicted) = evicted {
+                            evicted.cancel_trim();
+                            evicted.page_scope.set_shown(false);
+                            evicted.mounted.set(false);
+                            evicted.slot.clear_deferred();
+                        }
+                    }
+                    *shown.borrow_mut() = Some(Rc::clone(&entry));
+                    entry.cancel_trim();
+                    entry.holder.set_can_focus(true);
+                    entry.holder.set_can_target(true);
+                    entry.page_scope.set_shown(true);
+                    if !entry.mounted.replace(true) {
+                        let build = Rc::clone(&entry.build);
+                        let inner = entry.ctx.with_page_scope(Rc::clone(&entry.page_scope));
+                        entry.slot.fill(false, |region| build(region, &inner));
+                    } else {
+                        entry.page_scope.restore();
+                    }
+                    registry.quietly(|| registry.stack.set_visible_child_name(&entry.page));
+                });
+            });
         });
     }
     // A selection without a mounted tab moves on, once the update that
@@ -2519,5 +2823,31 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keep_alive_lru_enforces_tabs_and_match_bounds() {
+        assert_eq!(TABS_KEEP_ALIVE_LIMIT, 3);
+        assert_eq!(MATCH_KEEP_ALIVE_LIMIT, 2);
+        assert_eq!(HIDDEN_PAGE_TRIM_DELAY_MS, 180);
+
+        // Tabs LRU (limit 3): visiting 4th tab evicts least recently used.
+        let mut tabs = KeepAliveLru::new(TABS_KEEP_ALIVE_LIMIT);
+        assert_eq!(tabs.touch("t0"), None);
+        assert_eq!(tabs.touch("t1"), None);
+        assert_eq!(tabs.touch("t2"), None);
+        assert_eq!(tabs.touch("t0"), None); // promote t0
+        assert_eq!(tabs.touch("t3"), Some("t1"));
+        assert_eq!(tabs.len(), 3);
+        tabs.remove(&"t2");
+        assert_eq!(tabs.len(), 2);
+
+        // Match LRU (limit 2): visiting 3rd arm evicts oldest arm.
+        let mut arms = KeepAliveLru::new(MATCH_KEEP_ALIVE_LIMIT);
+        assert_eq!(arms.touch(0usize), None);
+        assert_eq!(arms.touch(1usize), None);
+        assert_eq!(arms.touch(0usize), None); // promote arm 0
+        assert_eq!(arms.touch(2usize), Some(1usize));
+        assert_eq!(arms.len(), 2);
     }
 }

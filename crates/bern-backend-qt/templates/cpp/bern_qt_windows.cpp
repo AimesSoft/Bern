@@ -518,6 +518,18 @@ namespace WindowManager {
 using Complete = std::function<void(std::optional<Failure> const&)>;
 
 std::vector<std::shared_ptr<Win>> all;
+std::vector<std::shared_ptr<Win>> parkedPool;
+constexpr size_t kMaxParkedAuxWindows = 2;
+constexpr int kAuxSurfaceTrimMs = 300;
+
+static bool IsReusableAuxiliary(Win const& win) {
+    if (!app || win.attachedHost || !win.key.empty()) return false;
+    auto const& def = win.Def();
+    if (!def.reusable || def.id == app->catalog.primary) return false;
+    if (def.dialog || def.multi || !def.overlay.empty() || !win.attachedChildren.empty()) return false;
+    if (StatusArea::IsStatusPanel(win)) return false;
+    return true;
+}
 
 static WindowDef const* FindDef(std::string const& kindId, int& outIdx) {
     if (!app) return nullptr;
@@ -616,13 +628,72 @@ void Show(Win& win) {
     win.ScheduleReport();
 }
 
-static void FinishClose(std::shared_ptr<Win> const& win) {
+static void FinishClose(std::shared_ptr<Win> const& win, bool forceDestroy = false);
+
+static void DestroyParkedPool() {
+    auto parked = std::move(parkedPool);
+    parkedPool.clear();
+    for (auto const& w : parked) {
+        FinishClose(w, true);
+    }
+}
+
+static void FinishClose(std::shared_ptr<Win> const& win, bool forceDestroy) {
     if (!win || win->closed) return;
-    SavePersistedFrame(*win);
+    bool wasParked = win->parked;
+
+    // Warm-reuse eligible auxiliary windows: hide, report closed to engine,
+    // trim GPU surface after 300ms, and keep QML/item tree warm for instant reopen.
+    if (!forceDestroy && !wasParked && IsReusableAuxiliary(*win) && win->window) {
+        SavePersistedFrame(*win);
+        win->pending.Set(std::nullopt);
+        if (Host::handle && !win->attachedHost) {
+            bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
+        }
+        std::erase_if(all, [&](std::shared_ptr<Win> const& item) { return item.get() == win.get(); });
+        win->parked = true;
+        win->focused = false;
+        win->allowClose = false;
+        win->windowShown.Set(false);
+        if (win->root) {
+            B::IsolateSubtreeVisibility({win->root.data()}, false, win.get());
+        }
+        win->window->hide();
+
+        if (!win->surfaceTrimTimer) {
+            win->surfaceTrimTimer = new QTimer(win->window.data());
+            win->surfaceTrimTimer->setSingleShot(true);
+            std::weak_ptr<Win> weakWin(win);
+            QObject::connect(win->surfaceTrimTimer, &QTimer::timeout, win->window.data(), [weakWin] {
+                auto w = weakWin.lock();
+                if (!w || w->closed || !w->parked || !w->window) return;
+                w->window->releaseResources();
+                MemoryTrim::ScheduleIdleTrim(250);
+            });
+        }
+        win->surfaceTrimTimer->start(kAuxSurfaceTrimMs);
+
+        parkedPool.push_back(win);
+        while (parkedPool.size() > kMaxParkedAuxWindows) {
+            auto oldest = parkedPool.front();
+            parkedPool.erase(parkedPool.begin());
+            FinishClose(oldest, true);
+        }
+        return;
+    }
+
+    if (win->surfaceTrimTimer) {
+        win->surfaceTrimTimer->stop();
+    }
+    if (!wasParked) {
+        SavePersistedFrame(*win);
+    }
     win->closed = true;
+    win->parked = false;
     win->allowClose = true;
+    win->windowShown.Set(false);
     for (auto const& ch : win->attachedChildren) {
-        if (ch && !ch->closed) FinishClose(ch);
+        if (ch && !ch->closed) FinishClose(ch, true);
     }
     win->attachedChildren.clear();
     if (win->scope) win->scope->Dispose();
@@ -630,14 +701,19 @@ static void FinishClose(std::shared_ptr<Win> const& win) {
         win->menuBar->deleteLater();
         win->menuBar = nullptr;
     }
-    if (Host::handle && !win->attachedHost) {
+    if (!wasParked && Host::handle && !win->attachedHost) {
         bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
     }
     std::erase_if(all, [&](std::shared_ptr<Win> const& item) { return item.get() == win.get(); });
+    std::erase_if(parkedPool, [&](std::shared_ptr<Win> const& item) { return item.get() == win.get(); });
     if (win->window) {
         win->window->close();
         win->window->deleteLater();
         win->window = nullptr;
+    }
+    if (app && win->Def().id == app->catalog.primary) {
+        DestroyParkedPool();
+        DeferredDispose::FlushAll();
     }
 }
 
@@ -803,6 +879,58 @@ std::string Open(std::string const& kindId, std::string const& key, Win* attache
             if (existing->kind == kindIdx && existing->key == key) {
                 Show(*existing);
                 return existing->id;
+            }
+        }
+    }
+
+    // Warm-reuse a parked auxiliary window if available (zero QML/QQuickWindow cold start).
+    if (!attachedTo && !def->multi) {
+        for (auto it = parkedPool.begin(); it != parkedPool.end(); ++it) {
+            auto& cached = *it;
+            if (cached && !cached->closed && cached->kind == kindIdx && cached->key == key && cached->window) {
+                auto win = cached;
+                parkedPool.erase(it);
+                if (win->surfaceTrimTimer) win->surfaceTrimTimer->stop();
+
+                if (Host::handle) {
+                    Bytes reply = key.empty()
+                                      ? Host::Take(bern_window_opened(Host::handle, static_cast<uint32_t>(kindIdx)))
+                                      : Host::Take(bern_window_opened_keyed(Host::handle, static_cast<uint32_t>(kindIdx),
+                                            reinterpret_cast<uint8_t const*>(key.data()), key.size()));
+                    Reader r(reply);
+                    if (auto fail = Host::Status(reply, r)) {
+                        parkedPool.push_back(win);
+                        throw Fault{fail->code, fail->message};
+                    }
+                    win->generation = r.U64();
+                    win->id = r.Text();
+                    uint32_t slotCount = r.AtEnd() ? 0 : r.U32();
+                    Reactive::Batch([&] {
+                        for (uint32_t i = 0; i < slotCount; ++i) {
+                            int sessIdx = static_cast<int>(r.U32());
+                            if (sessIdx < 0 || static_cast<size_t>(sessIdx) >= app->catalog.sessions.size()) break;
+                            auto const& sdef = app->catalog.sessions[static_cast<size_t>(sessIdx)];
+                            auto& vec = win->cells[sessIdx];
+                            if (vec.size() < sdef.fields.size()) vec.resize(sdef.fields.size());
+                            for (size_t fi = 0; fi < sdef.fields.size(); ++fi) {
+                                Value initial = r.AtEnd() ? Value::Unit() : Codec::Decode(sdef.fields[fi].second, app->catalog.types, r);
+                                vec[fi].Set(std::move(initial));
+                            }
+                        }
+                    });
+                }
+
+                win->parked = false;
+                win->allowClose = false;
+                all.push_back(win);
+                win->windowShown.Set(true);
+                if (win->root) {
+                    B::IsolateSubtreeVisibility({win->root.data()}, true, win.get());
+                }
+                RestorePersistedFrame(*win);
+                Show(*win);
+                Snapshot::Schedule();
+                return win->id;
             }
         }
     }
@@ -1149,6 +1277,7 @@ Window {
         Ctx rootCtx;
         rootCtx.win = win.get();
         rootCtx.comp = def->id;
+        rootCtx = rootCtx.WithShown(win->windowShown);
 
         auto page = std::make_shared<Page>();
         page->win = win.get();
@@ -1423,7 +1552,7 @@ static bool currentDark = false;
 static bool usingDynamicSource = false;
 static QElapsedTimer lastPanelDeactivateDismiss;
 
-static bool IsStatusPanel(Win const& win) {
+bool IsStatusPanel(Win const& win) {
     return app && app->statusItem && app->statusItem->panel && *app->statusItem->panel &&
         win.Def().id == app->statusItem->panel;
 }
@@ -2176,6 +2305,9 @@ int Run(int argc, char** argv, AppDef appDef) {
 
     app = &appDef;
     Text::Install(appDef.catalog);
+#if __has_include("bern_pictures.h")
+    bern::pictures::SetBundleId(appDef.catalog.bundleId);
+#endif
     qapp.setApplicationName(Text::Tr(appDef.catalog.name));
     qapp.setApplicationVersion(Wide(appDef.catalog.version));
     qapp.setDesktopFileName(Wide(appDef.catalog.bundleId));
@@ -2224,6 +2356,9 @@ int Run(int argc, char** argv, AppDef appDef) {
                 w->window->show();
             }
         }
+        if (!active) {
+            MemoryTrim::ScheduleIdleTrim(250);
+        }
     });
 
     std::string resDir = Utf8(QCoreApplication::applicationDirPath() + QStringLiteral("/resources"));
@@ -2234,6 +2369,7 @@ int Run(int argc, char** argv, AppDef appDef) {
 
     Media::AttachExecutor();
     StatusArea::Install();
+    MemoryTrim::ScheduleIdleTrim(3000);
 
     if (!Host::atLogin) {
         for (auto const& wdef : appDef.windows) {
@@ -2253,11 +2389,13 @@ int Run(int argc, char** argv, AppDef appDef) {
 
     int code = qapp.exec();
 
-    // Clean teardown order: windows -> tray -> media -> engine.
+    // Clean teardown order: windows -> parked pool -> deferred dispose -> tray -> media -> engine.
     auto remaining = WindowManager::all;
     for (auto const& w : remaining) {
-        WindowManager::FinishClose(w);
+        WindowManager::FinishClose(w, true);
     }
+    WindowManager::DestroyParkedPool();
+    DeferredDispose::FlushAll();
     StatusArea::Uninstall();
     Media::DetachExecutor();
     Host::Stop();

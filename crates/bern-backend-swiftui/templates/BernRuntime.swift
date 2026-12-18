@@ -9,6 +9,9 @@
 // lifecycle, snapshots and the video view — is in BernAppKit.swift and
 // BernUIKit.swift, of which a build compiles the one for its platform.
 
+#if canImport(Darwin)
+import Darwin
+#endif
 #if canImport(CoreImage)
 import CoreImage
 #endif
@@ -27,7 +30,7 @@ import WatchKit
 #endif
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif canImport(UIKit) && !os(watchOS)
 import UIKit
 #endif
 
@@ -2970,223 +2973,279 @@ enum BernImageFit {
     case contain, cover, fill
 }
 
-/// A picture from a declared resource in Contents/Resources. With one side
-/// given, the other follows the picture's aspect ratio. A label makes it an
-/// image for assistive technologies; without one it is decorative.
-///
-/// HDR pictures show in high dynamic range where the display has headroom:
-/// a JPEG or HEIC with a gain map decodes to HDR (macOS 15 and iOS 18 and
-/// later), a PQ or HLG PNG keeps its range; elsewhere they are tone mapped.
-struct BernImage: View {
-    /// A declared resource, or
-    var name: String? = nil
-    /// a file or http(s) URL from a `MediaSource`.
-    var url: String? = nil
-    /// The declared resource shown in place of `name` where the image is
-    /// dark: the system's, the application's or its part's appearance.
-    var darkName: String? = nil
-    let label: String?
-    let width: CGFloat?
-    let height: CGFloat?
-    let fit: BernImageFit
-    var rendering: SwiftUI.Image.TemplateRenderingMode = .original
-    /// An explicit width/height ratio fills the proposed grid column.
-    var aspect: CGFloat? = nil
-    var hero: String? = nil
-    var heroMotion = BernMotion(period: 0.48, damping: 0.86)
-    var heroCorner: CGFloat = 0
-    /// Its sides never change: the picture, declared or from a URL, is
-    /// decoded at twice the pixels it covers, which the compositor halves.
-    /// Squeezed down from a much larger picture by the compositor alone, its
-    /// edges would break up.
-    var oneSize = false
-    /// Without a size, it covers the room its container gives, cropped.
-    var covers = false
-    /// Upper bound in points on the longer side needed when decoded, such as
-    /// a heavily blurred backdrop or an aspect card inside a bounded grid.
-    var decodeMax: CGFloat? = nil
-    /// Static blur radius >= 4 baked into the downsampled bitmap instead of
-    /// running a live full-viewport GPU blur every frame.
-    var blur: Double = 0
-    private let hasPlaceholder: Bool
-    private let placeholder: () -> AnyView
-    /// The picture loaded last, with what it was loaded for: retained on screen
-    /// while a new non-empty URL decodes so switching sources never flashes.
-    @State private var fetched: (request: BernPictures.Request, picture: Picture)?
-    /// The latest URL request currently being loaded by `.task(id:)`, used to
-    /// discard out-of-order completions.
-    @State private var activeRequest: BernPictures.Request?
-    /// The last URL request whose async fetch completed (whether it yielded
-    /// an image or failed), so failed URLs do not pulse forever.
-    @State private var finishedRequest: BernPictures.Request?
-    /// Tracks which async request missed synchronously and fades from 0 -> 1.
-    @State private var fadingRequest: BernPictures.Request?
-    @State private var fadeOpacity: Double = 1
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(BernWindowContext.self) private var window: BernWindowContext?
+/// Decoded image payload shared across declared resources, URL pictures, and hero flights.
+struct BernPicture: @unchecked Sendable {
+    let image: CGImage
+    let orientation: SwiftUI.Image.Orientation
+    /// Width over height as shown, after the orientation.
+    let ratio: CGFloat
+    /// Decoded animation frames and per-frame delays in seconds (`nil` for static images).
+    let frames: [(image: CGImage, delay: Double)]?
+    #if canImport(UIKit) && !os(watchOS)
+    /// Display-ready pre-decoded image produced off-thread via `UIImage.preparingForDisplay()`.
+    let displayImage: UIImage?
+    #endif
 
-    init<Placeholder: View>(
-        name: String? = nil,
-        url: String? = nil,
-        darkName: String? = nil,
-        label: String?,
-        width: CGFloat?,
-        height: CGFloat?,
-        fit: BernImageFit,
-        rendering: SwiftUI.Image.TemplateRenderingMode = .original,
-        aspect: CGFloat? = nil,
-        hero: String? = nil,
-        heroMotion: BernMotion = BernMotion(period: 0.48, damping: 0.86),
-        heroCorner: CGFloat = 0,
-        oneSize: Bool = false,
-        covers: Bool = false,
-        decodeMax: CGFloat? = nil,
-        blur: Double = 0,
-        @ViewBuilder placeholder: @escaping () -> Placeholder
-    ) {
-        self.name = name
-        self.url = url
-        self.darkName = darkName
-        self.label = label
-        self.width = width
-        self.height = height
-        self.fit = fit
-        self.rendering = rendering
-        self.aspect = aspect
-        self.hero = hero
-        self.heroMotion = heroMotion
-        self.heroCorner = heroCorner
-        self.oneSize = oneSize
-        self.covers = covers
-        self.decodeMax = decodeMax
-        self.blur = blur
-        self.hasPlaceholder = true
-        self.placeholder = { AnyView(placeholder()) }
-    }
-
+    #if canImport(UIKit) && !os(watchOS)
     init(
-        name: String? = nil,
-        url: String? = nil,
-        darkName: String? = nil,
-        label: String?,
-        width: CGFloat?,
-        height: CGFloat?,
-        fit: BernImageFit,
-        rendering: SwiftUI.Image.TemplateRenderingMode = .original,
-        aspect: CGFloat? = nil,
-        hero: String? = nil,
-        heroMotion: BernMotion = BernMotion(period: 0.48, damping: 0.86),
-        heroCorner: CGFloat = 0,
-        oneSize: Bool = false,
-        covers: Bool = false,
-        decodeMax: CGFloat? = nil,
-        blur: Double = 0
+        image: CGImage,
+        orientation: SwiftUI.Image.Orientation,
+        ratio: CGFloat,
+        frames: [(image: CGImage, delay: Double)]? = nil,
+        displayImage: UIImage? = nil
     ) {
-        self.name = name
-        self.url = url
-        self.darkName = darkName
-        self.label = label
-        self.width = width
-        self.height = height
-        self.fit = fit
-        self.rendering = rendering
-        self.aspect = aspect
-        self.hero = hero
-        self.heroMotion = heroMotion
-        self.heroCorner = heroCorner
-        self.oneSize = oneSize
-        self.covers = covers
-        self.decodeMax = decodeMax
-        self.blur = blur
-        self.hasPlaceholder = false
-        self.placeholder = { AnyView(EmptyView()) }
+        self.image = image
+        self.orientation = orientation
+        self.ratio = ratio
+        self.frames = frames
+        self.displayImage = displayImage
     }
+    #else
+    init(
+        image: CGImage,
+        orientation: SwiftUI.Image.Orientation,
+        ratio: CGFloat,
+        frames: [(image: CGImage, delay: Double)]? = nil
+    ) {
+        self.image = image
+        self.orientation = orientation
+        self.ratio = ratio
+        self.frames = frames
+    }
+    #endif
+}
 
-    struct Picture: @unchecked Sendable {
-        let image: CGImage
-        let orientation: SwiftUI.Image.Orientation
-        /// Width over height as shown, after the orientation.
-        let ratio: CGFloat
-        /// Decoded animation frames and per-frame delays in seconds (`nil` for static images).
-        let frames: [(image: CGImage, delay: Double)]?
+/// Pure image decoding, 1× physical pixel sizing, and bounded LRU caches for declared
+/// bundle resources and static CoreImage pre-blurred bitmaps.
+enum BernImageCodec {
+    /// Hard upper bound in physical pixels on the longer decoded side (strictly downsample-only).
+    nonisolated static let maxDecodedSide: Int = 1920
+
+    #if os(macOS)
+    static let maxResourceBytes = 4 * 1024 * 1024
+    static let maxResourceEntries = 96
+    private nonisolated static let maxAnimatedBytes = 8 * 1024 * 1024
+    #elseif os(watchOS)
+    static let maxResourceBytes = 1 * 1024 * 1024
+    static let maxResourceEntries = 24
+    private nonisolated static let maxAnimatedBytes = 2 * 1024 * 1024
+    #else
+    static let maxResourceBytes = 4 * 1024 * 1024
+    static let maxResourceEntries = 64
+    private nonisolated static let maxAnimatedBytes = 6 * 1024 * 1024
+    #endif
+    private nonisolated static let maxAnimatedFrames = 160
+
+    struct ResourceKey: Hashable, Sendable {
+        let name: String
+        let widthHalfPt: Int
+        let heightHalfPt: Int
+        let fit: BernImageFit
+        let scaleTenths: Int
+        let prepareForDisplay: Bool
 
         init(
-            image: CGImage,
-            orientation: SwiftUI.Image.Orientation,
-            ratio: CGFloat,
-            frames: [(image: CGImage, delay: Double)]? = nil
+            name: String,
+            width: CGFloat?,
+            height: CGFloat?,
+            fit: BernImageFit,
+            scale: CGFloat,
+            prepareForDisplay: Bool = true
         ) {
-            self.image = image
-            self.orientation = orientation
-            self.ratio = ratio
-            self.frames = frames
+            self.name = name
+            self.widthHalfPt = width.flatMap { $0.isFinite && $0 > 0 ? max(1, Int(($0 * 2).rounded())) : nil } ?? 0
+            self.heightHalfPt = height.flatMap { $0.isFinite && $0 > 0 ? max(1, Int(($0 * 2).rounded())) : nil } ?? 0
+            self.fit = fit
+            self.scaleTenths = scale.isFinite && scale > 0 ? max(1, Int((scale * 10).rounded())) : 0
+            self.prepareForDisplay = prepareForDisplay
         }
     }
 
-    @MainActor private static var loaded: [String: Picture] = [:]
+    @MainActor private static var resourceCache: [ResourceKey: BernPicture] = [:]
+    @MainActor private static var resourceOrder: [ResourceKey] = []
+    @MainActor private static var resourceBytes: Int = 0
+    @MainActor private static var resourceLoading: [ResourceKey: Task<BernPicture?, Never>] = [:]
 
-    @MainActor static func picture(_ name: String) -> Picture? {
-        if let picture = loaded[name] { return picture }
+    @MainActor static var cachedResourceBytes: Int { resourceBytes }
+    @MainActor static var cachedResourceCount: Int { resourceCache.count }
+
+    nonisolated static func bytesOf(_ picture: BernPicture) -> Int {
+        if let frames = picture.frames, !frames.isEmpty {
+            let total = frames.reduce(0) { $0 + max(1, $1.image.bytesPerRow * $1.image.height) }
+            return max(1, total)
+        }
+        return max(1, picture.image.bytesPerRow * picture.image.height)
+    }
+
+    /// Pure O(1) in-memory cache hit for declared resources — performs zero disk I/O
+    /// or `CGImageSource` header inspection on `@MainActor`.
+    @MainActor static func cachedResource(_ key: ResourceKey) -> BernPicture? {
+        resourceCache[key]
+    }
+
+    @MainActor static func rememberResource(_ key: ResourceKey, _ picture: BernPicture) {
+        let size = bytesOf(picture)
+        guard size <= maxResourceBytes else { return }
+        if let existing = resourceCache.removeValue(forKey: key) {
+            resourceBytes -= bytesOf(existing)
+            resourceOrder.removeAll { $0 == key }
+        }
+        resourceCache[key] = picture
+        resourceOrder.append(key)
+        resourceBytes += size
+        while (resourceBytes > maxResourceBytes || resourceOrder.count > maxResourceEntries) && !resourceOrder.isEmpty {
+            let oldest = resourceOrder.removeFirst()
+            if let evicted = resourceCache.removeValue(forKey: oldest) {
+                resourceBytes -= bytesOf(evicted)
+            }
+        }
+    }
+
+    @MainActor private static func touchResource(_ key: ResourceKey) {
+        guard resourceOrder.last != key else { return }
+        resourceOrder.removeAll { $0 == key }
+        resourceOrder.append(key)
+    }
+
+    /// Loads and decodes a declared bundle resource off `@MainActor`, deduplicating
+    /// concurrent requests for the same `ResourceKey` and storing results in the bounded LRU.
+    @MainActor static func loadResource(
+        _ key: ResourceKey,
+        width: CGFloat?,
+        height: CGFloat?,
+        fit: BernImageFit,
+        scale: CGFloat
+    ) async -> BernPicture? {
+        if let hit = resourceCache[key] {
+            touchResource(key)
+            return hit
+        }
+        let task = resourceLoading[key] ?? Task.detached(priority: .userInitiated) { () -> BernPicture? in
+            let noCache = [kCGImageSourceShouldCache: false] as CFDictionary
+            guard let url = Bundle.main.resourceURL?.appendingPathComponent(key.name),
+                  let source = CGImageSourceCreateWithURL(url as CFURL, noCache)
+            else { return nil }
+            let pixels = sampledPixels(source, width: width, height: height, fit: fit, scale: scale)
+            return decode(source, pixels: pixels, prepareForDisplay: key.prepareForDisplay)
+        }
+        resourceLoading[key] = task
+        let result = await task.value
+        if resourceLoading[key] == task {
+            resourceLoading.removeValue(forKey: key)
+        }
+        if let picture = result {
+            rememberResource(key, picture)
+        }
+        return result
+    }
+
+    /// Synchronous lookup/fallback for non-view callers; checks the O(1) memory cache
+    /// before touching disk and obeys the bounded LRU cap.
+    @MainActor static func picture(
+        _ name: String,
+        width: CGFloat? = nil,
+        height: CGFloat? = nil,
+        fit: BernImageFit = .contain,
+        scale: CGFloat = 0
+    ) -> BernPicture? {
+        let key = ResourceKey(name: name, width: width, height: height, fit: fit, scale: scale)
+        if let hit = resourceCache[key] {
+            touchResource(key)
+            return hit
+        }
         let noCache = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let url = Bundle.main.resourceURL?.appendingPathComponent(name),
-              let source = CGImageSourceCreateWithURL(url as CFURL, noCache),
-              let picture = decode(source) else { return nil }
-        loaded[name] = picture
+              let source = CGImageSourceCreateWithURL(url as CFURL, noCache)
+        else { return nil }
+        let pixels = sampledPixels(source, width: width, height: height, fit: fit, scale: scale)
+        guard let picture = decode(source, pixels: pixels) else { return nil }
+        rememberResource(key, picture)
         return picture
     }
 
-    /// The declared picture `name` shown `width` × `height` points (nil
-    /// for a side that follows the picture) on a display of `scale` pixels
-    /// per point: decoded at twice the pixels it covers when it has more.
-    @MainActor static func picture(_ name: String, width: CGFloat?, height: CGFloat?, fit: BernImageFit, scale: CGFloat) -> Picture? {
-        let noCache = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let url = Bundle.main.resourceURL?.appendingPathComponent(name),
-              let source = CGImageSourceCreateWithURL(url as CFURL, noCache),
-              let pixels = sampledPixels(source, width: width, height: height, fit: fit, scale: scale) else { return picture(name) }
-        let key = "\(name)@\(pixels)"
-        if let sampled = loaded[key] { return sampled }
-        guard let sampled = decode(source, pixels: pixels) else { return picture(name) }
-        loaded[key] = sampled
-        return sampled
+    @MainActor static func trimMemory(aggressive: Bool) {
+        if aggressive {
+            resourceCache.removeAll(keepingCapacity: false)
+            resourceOrder.removeAll(keepingCapacity: false)
+            resourceBytes = 0
+            #if canImport(CoreImage)
+            blurCache.removeAll(keepingCapacity: false)
+            blurOrder.removeAll(keepingCapacity: false)
+            #endif
+        } else {
+            let targetBytes = maxResourceBytes / 2
+            while resourceBytes > targetBytes && !resourceOrder.isEmpty {
+                let oldest = resourceOrder.removeFirst()
+                if let evicted = resourceCache.removeValue(forKey: oldest) {
+                    resourceBytes -= bytesOf(evicted)
+                }
+            }
+            #if canImport(CoreImage)
+            while blurOrder.count > 4 {
+                let oldest = blurOrder.removeFirst()
+                blurCache.removeValue(forKey: oldest)
+            }
+            #endif
+        }
     }
 
-    /// The pixels of the longer side to decode `source`'s picture at when it
-    /// shows `width` × `height` points (nil for a side that follows it) on a
-    /// display of `scale` pixels per point: twice what it covers, or nil when
-    /// the picture has no more than that.
-    nonisolated static func sampledPixels(_ source: CGImageSource, width: CGFloat?, height: CGFloat?, fit: BernImageFit, scale: CGFloat) -> Int? {
-        guard scale > 0, width != nil || height != nil,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
+    /// Computes the 1× physical pixel target on the longer side for `source` when displayed
+    /// at `width` × `height` points on a display of `scale` pixels per point.
+    /// Strictly downsample-only (never upscales) and enforces `maxSide` (default 1920 px).
+    nonisolated static func sampledPixels(
+        _ source: CGImageSource,
+        width: CGFloat?,
+        height: CGFloat?,
+        fit: BernImageFit,
+        scale: CGFloat,
+        maxSide: Int = maxDecodedSide
+    ) -> Int? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
+            return nil
+        }
         let pixelsWide = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
         let pixelsTall = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
         guard pixelsWide > 0, pixelsTall > 0 else { return nil }
         let exif = (properties[kCGImagePropertyOrientation] as? UInt32) ?? 1
         let turned = (5...8).contains(exif)
-        let w = turned ? pixelsTall : pixelsWide, h = turned ? pixelsWide : pixelsTall
-        // The points it shows at, as the frame fits it.
-        let shown: CGSize
-        switch (width, height) {
-        case let (width?, height?):
-            if fit == .fill {
-                shown = CGSize(width: width, height: height)
-            } else {
-                let fx = width / w, fy = height / h
-                let s = fit == .cover ? max(fx, fy) : min(fx, fy)
-                shown = CGSize(width: w * s, height: h * s)
+        let w = turned ? pixelsTall : pixelsWide
+        let h = turned ? pixelsWide : pixelsTall
+        let longestSource = max(w, h)
+        let hardCap = max(64, maxSide)
+        var targetPixels: Double? = nil
+        if scale > 0, width != nil || height != nil {
+            let shown: CGSize
+            switch (width, height) {
+            case let (width?, height?):
+                if fit == .fill {
+                    shown = CGSize(width: width, height: height)
+                } else {
+                    let fx = width / w, fy = height / h
+                    let s = fit == .cover ? max(fx, fy) : min(fx, fy)
+                    shown = CGSize(width: w * s, height: h * s)
+                }
+            case let (width?, nil): shown = CGSize(width: width, height: width * h / w)
+            case let (nil, height?): shown = CGSize(width: height * w / h, height: height)
+            default: shown = .zero
             }
-        case let (width?, nil): shown = CGSize(width: width, height: width * h / w)
-        case let (nil, height?): shown = CGSize(width: height * w / h, height: height)
-        default: return nil
+            if shown.width > 0, shown.height > 0 {
+                // 1× physical pixels (no 2× oversampling); strictly downsample-only.
+                let factor = max(shown.width * scale / w, shown.height * scale / h)
+                if factor < 1 {
+                    targetPixels = longestSource * factor
+                }
+            }
         }
-        let factor = max(2 * shown.width * scale / w, 2 * shown.height * scale / h)
-        guard factor < 1 else { return nil }
-        return Int((max(w, h) * factor).rounded(.up))
+        let cap = Double(hardCap)
+        if let target = targetPixels {
+            let clamped = min(target, cap)
+            guard clamped < longestSource else { return nil }
+            return max(1, Int(clamped.rounded(.up)))
+        } else if longestSource > cap {
+            return hardCap
+        }
+        return nil
     }
-
-    private nonisolated static let maxAnimatedFrames = 160
-    private nonisolated static let maxAnimatedBytes = 32 * 1024 * 1024
 
     private nonisolated static func detachFrame(_ image: CGImage) -> CGImage {
         guard image.bitsPerComponent <= 8 else { return image }
@@ -3224,12 +3283,31 @@ struct BernImage: View {
         return raw
     }
 
+    #if canImport(UIKit) && !os(watchOS)
+    private nonisolated static func uiImageOrientation(_ orientation: SwiftUI.Image.Orientation) -> UIImage.Orientation {
+        switch orientation {
+        case .up: .up
+        case .upMirrored: .upMirrored
+        case .down: .down
+        case .downMirrored: .downMirrored
+        case .left: .left
+        case .leftMirrored: .leftMirrored
+        case .right: .right
+        case .rightMirrored: .rightMirrored
+        }
+    }
+    #endif
+
     /// The first picture of `source`, in HDR where the system can show it,
     /// with its EXIF orientation; with `pixels`, its longer side that many
     /// pixels, drawn down by ImageIO. Decoded here, on the caller's thread:
     /// ImageIO would otherwise decode it when it is first drawn, on the
     /// interface thread.
-    nonisolated static func decode(_ source: CGImageSource, pixels: Int? = nil) -> Picture? {
+    nonisolated static func decode(
+        _ source: CGImageSource,
+        pixels: Int? = nil,
+        prepareForDisplay: Bool = true
+    ) -> BernPicture? {
         let count = CGImageSourceGetCount(source)
         let sourceType = CGImageSourceGetType(source)
         let isAnimatedFormat = sourceType == ("com.compuserve.gif" as CFString)
@@ -3285,7 +3363,7 @@ struct BernImage: View {
             if let first = decodedFrames.first {
                 let w = CGFloat(first.image.width), h = CGFloat(first.image.height)
                 let ratio: CGFloat = w > 0 && h > 0 ? w / h : 1
-                return Picture(
+                return BernPicture(
                     image: first.image,
                     orientation: .up,
                     ratio: ratio,
@@ -3335,7 +3413,26 @@ struct BernImage: View {
         }
         let turned = (5...8).contains(exif)
         let w = CGFloat(turned ? image.height : image.width), h = CGFloat(turned ? image.width : image.height)
-        return Picture(image: image, orientation: orientation, ratio: w > 0 && h > 0 ? w / h : 1)
+        let ratio: CGFloat = w > 0 && h > 0 ? w / h : 1
+        #if canImport(UIKit) && !os(watchOS)
+        var preparedDisplay: UIImage? = nil
+        if prepareForDisplay && image.bitsPerComponent <= 8 {
+            preparedDisplay = UIImage(
+                cgImage: image,
+                scale: 1,
+                orientation: uiImageOrientation(orientation)
+            ).preparingForDisplay()
+        }
+        return BernPicture(
+            image: image,
+            orientation: orientation,
+            ratio: ratio,
+            frames: nil,
+            displayImage: preparedDisplay
+        )
+        #else
+        return BernPicture(image: image, orientation: orientation, ratio: ratio)
+        #endif
     }
 
     #if canImport(CoreImage)
@@ -3345,10 +3442,10 @@ struct BernImage: View {
     }
 
     @MainActor private static let blurCIContext = CIContext(options: [.cacheIntermediates: false])
-    @MainActor private static var blurCache: [BlurKey: (source: CGImage, picture: Picture)] = [:]
+    @MainActor private static var blurCache: [BlurKey: (source: CGImage, picture: BernPicture)] = [:]
     @MainActor private static var blurOrder: [BlurKey] = []
 
-    @MainActor static func blurred(_ picture: Picture, radius: CGFloat, in size: CGSize, fit: BernImageFit) -> Picture {
+    @MainActor static func blurred(_ picture: BernPicture, radius: CGFloat, in size: CGSize, fit: BernImageFit) -> BernPicture {
         guard radius >= 4, size.width > 0, size.height > 0 else { return picture }
         let pw = CGFloat(picture.image.width), ph = CGFloat(picture.image.height)
         guard pw > 0, ph > 0 else { return picture }
@@ -3377,7 +3474,7 @@ struct BernImage: View {
         guard let output = filter.outputImage?.cropped(to: extent),
               let cg = blurCIContext.createCGImage(output, from: extent, format: format, colorSpace: space)
         else { return picture }
-        let result = Picture(image: cg, orientation: picture.orientation, ratio: picture.ratio)
+        let result = BernPicture(image: cg, orientation: picture.orientation, ratio: picture.ratio)
         if blurCache[key] == nil {
             blurOrder.append(key)
         }
@@ -3389,6 +3486,109 @@ struct BernImage: View {
         return result
     }
     #endif
+}
+
+/// A picture from a declared resource in Contents/Resources. With one side
+/// given, the other follows the picture's aspect ratio. A label makes it an
+/// image for assistive technologies; without one it is decorative.
+///
+/// HDR pictures show in high dynamic range where the display has headroom:
+/// a JPEG or HEIC with a gain map decodes to HDR (macOS 15 and iOS 18 and
+/// later), a PQ or HLG PNG keeps its range; elsewhere they are tone mapped.
+struct BernImage<Placeholder: View>: View {
+    typealias Picture = BernPicture
+
+    /// A declared resource, or
+    var name: String? = nil
+    /// a file or http(s) URL from a `MediaSource`.
+    var url: String? = nil
+    /// The declared resource shown in place of `name` where the image is
+    /// dark: the system's, the application's or its part's appearance.
+    var darkName: String? = nil
+    let label: String?
+    let width: CGFloat?
+    let height: CGFloat?
+    let fit: BernImageFit
+    var rendering: SwiftUI.Image.TemplateRenderingMode = .original
+    /// An explicit width/height ratio fills the proposed grid column.
+    var aspect: CGFloat? = nil
+    var hero: String? = nil
+    var heroMotion = BernMotion(period: 0.48, damping: 0.86)
+    var heroCorner: CGFloat = 0
+    /// Its sides never change: the picture, declared or from a URL, is
+    /// decoded at 1× physical pixels (downsampled only).
+    var oneSize = false
+    /// Without a size, it covers the room its container gives, cropped.
+    var covers = false
+    /// Upper bound in points on the longer side needed when decoded, such as
+    /// a heavily blurred backdrop or an aspect card inside a bounded grid.
+    var decodeMax: CGFloat? = nil
+    /// Static blur radius >= 4 baked into the downsampled bitmap instead of
+    /// running a live full-viewport GPU blur every frame.
+    var blur: Double = 0
+    private let hasPlaceholder: Bool
+    private let placeholder: () -> Placeholder
+    /// The picture loaded last for a URL: retained on screen while a new
+    /// non-empty URL decodes so switching sources never flashes.
+    @State private var fetched: (request: BernPictures.Request, picture: BernPicture)?
+    /// The declared resource picture loaded off-thread on cache miss.
+    @State private var declaredFetched: (key: BernImageCodec.ResourceKey, picture: BernPicture)?
+    /// The latest URL request currently being loaded by `.task(id:)`, used to
+    /// discard out-of-order completions.
+    @State private var activeRequest: BernPictures.Request?
+    /// The last URL request whose async fetch completed (whether it yielded
+    /// an image or failed), so failed URLs do not pulse forever.
+    @State private var finishedRequest: BernPictures.Request?
+    /// Tracks which async request missed synchronously and fades from 0 -> 1.
+    @State private var fadingRequest: BernPictures.Request?
+    @State private var fadeOpacity: Double = 1
+    /// Tracks viewport presence so hidden/off-screen views can release large
+    /// decoded pixel references after a short grace period.
+    @State private var isVisible = false
+    @State private var releaseTask: Task<Void, Never>?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(BernWindowContext.self) private var window: BernWindowContext?
+
+    init(
+        name: String? = nil,
+        url: String? = nil,
+        darkName: String? = nil,
+        label: String?,
+        width: CGFloat?,
+        height: CGFloat?,
+        fit: BernImageFit,
+        rendering: SwiftUI.Image.TemplateRenderingMode = .original,
+        aspect: CGFloat? = nil,
+        hero: String? = nil,
+        heroMotion: BernMotion = BernMotion(period: 0.48, damping: 0.86),
+        heroCorner: CGFloat = 0,
+        oneSize: Bool = false,
+        covers: Bool = false,
+        decodeMax: CGFloat? = nil,
+        blur: Double = 0,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) {
+        self.name = name
+        self.url = url
+        self.darkName = darkName
+        self.label = label
+        self.width = width
+        self.height = height
+        self.fit = fit
+        self.rendering = rendering
+        self.aspect = aspect
+        self.hero = hero
+        self.heroMotion = heroMotion
+        self.heroCorner = heroCorner
+        self.oneSize = oneSize
+        self.covers = covers
+        self.decodeMax = decodeMax
+        self.blur = blur
+        self.hasPlaceholder = true
+        self.placeholder = placeholder
+    }
 
     private var viewportSize: CGSize? {
         if let window {
@@ -3444,12 +3644,12 @@ struct BernImage: View {
         }
     }
 
-    @ViewBuilder private func rendered(_ picture: Picture?, in boxSize: CGSize?, loading: Bool, fading: Bool) -> some View {
-        let resolved: Picture? = {
+    @ViewBuilder private func rendered(_ picture: BernPicture?, in boxSize: CGSize?, loading: Bool, fading: Bool) -> some View {
+        let resolved: BernPicture? = {
             guard let picture else { return nil }
             #if canImport(CoreImage)
             if blur >= 4, let boxSize {
-                return Self.blurred(picture, radius: CGFloat(blur), in: boxSize, fit: fit)
+                return BernImageCodec.blurred(picture, radius: CGFloat(blur), in: boxSize, fit: fit)
             }
             #endif
             return picture
@@ -3465,8 +3665,17 @@ struct BernImage: View {
                             rendering: rendering
                         )
                     } else {
+                        #if canImport(UIKit) && !os(watchOS)
+                        let image: SwiftUI.Image = if let prepared = resolved.displayImage, blur < 4 {
+                            SwiftUI.Image(uiImage: prepared).renderingMode(rendering)
+                        } else {
+                            SwiftUI.Image(decorative: resolved.image, scale: 1, orientation: resolved.orientation)
+                                .renderingMode(rendering)
+                        }
+                        #else
                         let image = SwiftUI.Image(decorative: resolved.image, scale: 1, orientation: resolved.orientation)
                             .renderingMode(rendering)
+                        #endif
                         switch fit {
                         case .contain: image.resizable().aspectRatio(contentMode: .fit)
                         case .cover: image.resizable().aspectRatio(contentMode: .fill)
@@ -3524,7 +3733,8 @@ struct BernImage: View {
             ? min(max(max(width ?? 0, height ?? 0) * 2.5, 512), 512)
             : nil
         let samples = oneSize || decodeMax != nil || heroMax != nil || viewportBound != nil
-        let decodeScale = (oneSize || decodeMax != nil || heroMax != nil) ? displayScale : (viewportBound != nil ? displayScale * 0.5 : 0)
+        // 1× physical pixel decoding across all bounded sizes (no 2× oversampling).
+        let decodeScale: CGFloat = samples ? displayScale : 0
         let heroScaled: (width: CGFloat?, height: CGFloat?) = {
             guard let heroMax else { return (nil, nil) }
             switch (width, height) {
@@ -3557,13 +3767,35 @@ struct BernImage: View {
         case let (nil, nil, nil, v?): v.height
         case (nil, nil, nil, nil): nil
         }
-        let declared = resource.flatMap {
-            samples ? Self.picture($0, width: decodeWidth, height: decodeHeight, fit: fit, scale: decodeScale) : Self.picture($0)
+        let shouldPrepare = blur < 4
+        let resourceKey: BernImageCodec.ResourceKey? = resource.flatMap { name in
+            name.isEmpty ? nil : BernImageCodec.ResourceKey(
+                name: name,
+                width: samples ? decodeWidth : nil,
+                height: samples ? decodeHeight : nil,
+                fit: fit,
+                scale: samples ? decodeScale : 0,
+                prepareForDisplay: shouldPrepare
+            )
         }
+        // Fast O(1) memory cache lookup; cache misses decode asynchronously in `.task`.
+        let cachedDeclared = resourceKey.flatMap { BernImageCodec.cachedResource($0) }
+        let matchedDeclared = resourceKey.flatMap { key in
+            declaredFetched.flatMap { $0.key == key ? $0.picture : nil }
+        }
+        let declared = cachedDeclared ?? matchedDeclared
+
         // A picture from a URL with sides that never change (or a known blur,
-        // grid or viewport bound) is decoded at its size, as a declared one is.
+        // grid or viewport bound) is decoded at its 1× physical size.
         let request = url.map {
-            BernPictures.Request(url: $0, width: decodeWidth, height: decodeHeight, fit: fit, scale: samples ? decodeScale : 0)
+            BernPictures.Request(
+                url: $0,
+                width: decodeWidth,
+                height: decodeHeight,
+                fit: fit,
+                scale: samples ? decodeScale : 0,
+                prepareForDisplay: shouldPrepare
+            )
         }
         let activeURL = request.flatMap { $0.url.isEmpty ? nil : $0 }
         let cachedPicture = activeURL.flatMap { BernPictures.shared.cached($0) }
@@ -3573,7 +3805,7 @@ struct BernImage: View {
         // Stale-while-revalidate: keep the last decoded picture visible while
         // a new non-empty URL decodes off-thread so updates swap atomically
         // without flashing a placeholder or blank frame.
-        let staleFetched: Picture? = (activeURL != nil && finishedRequest != activeURL)
+        let staleFetched: BernPicture? = (activeURL != nil && finishedRequest != activeURL)
             ? fetched?.picture
             : nil
         let picture = declared
@@ -3624,6 +3856,26 @@ struct BernImage: View {
                 rendered(picture, in: box, loading: isLoading, fading: fading).frame(width: w, height: h).clipped()
             }
         }
+        .task(id: resourceKey) {
+            guard let key = resourceKey else {
+                declaredFetched = nil
+                return
+            }
+            if let hit = BernImageCodec.cachedResource(key) {
+                declaredFetched = (key, hit)
+                return
+            }
+            let loaded = await BernImageCodec.loadResource(
+                key,
+                width: samples ? decodeWidth : nil,
+                height: samples ? decodeHeight : nil,
+                fit: fit,
+                scale: samples ? decodeScale : 0
+            )
+            if !Task.isCancelled {
+                declaredFetched = loaded.map { (key, $0) }
+            }
+        }
         .task(id: request) {
             guard let request, !request.url.isEmpty else {
                 activeRequest = nil
@@ -3657,12 +3909,73 @@ struct BernImage: View {
                 }
             }
         }
+        .onAppear {
+            releaseTask?.cancel()
+            releaseTask = nil
+            isVisible = true
+        }
+        .onDisappear {
+            isVisible = false
+            releaseTask?.cancel()
+            guard fetched != nil || declaredFetched != nil else { return }
+            releaseTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.5))
+                guard !Task.isCancelled, !isVisible else { return }
+                if fetched != nil {
+                    fetched = nil
+                    finishedRequest = nil
+                }
+                if declaredFetched != nil {
+                    declaredFetched = nil
+                }
+            }
+        }
         .modifier(BernPictureHero(id: hero, picture: picture, fit: fit, corner: heroCorner, motion: heroMotion))
         if let label {
             shown.accessibilityElement().accessibilityLabel(Text(verbatim: label)).accessibilityAddTraits(.isImage)
         } else {
             shown.accessibilityHidden(true)
         }
+    }
+}
+
+extension BernImage where Placeholder == EmptyView {
+    init(
+        name: String? = nil,
+        url: String? = nil,
+        darkName: String? = nil,
+        label: String?,
+        width: CGFloat?,
+        height: CGFloat?,
+        fit: BernImageFit,
+        rendering: SwiftUI.Image.TemplateRenderingMode = .original,
+        aspect: CGFloat? = nil,
+        hero: String? = nil,
+        heroMotion: BernMotion = BernMotion(period: 0.48, damping: 0.86),
+        heroCorner: CGFloat = 0,
+        oneSize: Bool = false,
+        covers: Bool = false,
+        decodeMax: CGFloat? = nil,
+        blur: Double = 0
+    ) {
+        self.name = name
+        self.url = url
+        self.darkName = darkName
+        self.label = label
+        self.width = width
+        self.height = height
+        self.fit = fit
+        self.rendering = rendering
+        self.aspect = aspect
+        self.hero = hero
+        self.heroMotion = heroMotion
+        self.heroCorner = heroCorner
+        self.oneSize = oneSize
+        self.covers = covers
+        self.decodeMax = decodeMax
+        self.blur = blur
+        self.hasPlaceholder = false
+        self.placeholder = { EmptyView() }
     }
 }
 
@@ -3698,19 +4011,20 @@ final class BernPictures {
         .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
     ]
 
-    /// A picture from `url`, decoded at twice the pixels of `width` ×
-    /// `height` points on a display of `scale` (`0`: as it is).
+    /// A picture from `url`, decoded at 1× physical pixels of `width` ×
+    /// `height` points on a display of `scale` (`0`: source size up to max side cap).
     struct Request: Hashable, Sendable {
         let url: String
         var width: CGFloat? = nil
         var height: CGFloat? = nil
         var fit: BernImageFit = .contain
         var scale: CGFloat = 0
+        var prepareForDisplay: Bool = true
     }
 
     /// What one try at decoding a request gave.
     private enum DecodeReading: Sendable {
-        case picture(BernImage.Picture, average: UInt32?)
+        case picture(BernPicture, average: UInt32?)
         case unreachable
         case silent(URLSession)
         case refused
@@ -3926,18 +4240,25 @@ final class BernPictures {
         }
     }
 
-    /// Decoded pixel cache cap (96 MiB), evicting least-recently-used entries.
-    private static let maxPictureBytes = 96 * 1024 * 1024
-    /// In-memory encoded byte cache cap (32 MiB), evicting least-recently-used entries.
-    private static let maxRawBytes = 32 * 1024 * 1024
+    /// Platform-tuned decoded pixel and encoded raw-byte cache caps.
+    #if os(macOS)
+    static let maxPictureBytes = 6 * 1024 * 1024
+    static let maxRawBytes = 1 * 1024 * 1024
+    #elseif os(watchOS)
+    static let maxPictureBytes = 2 * 1024 * 1024
+    static let maxRawBytes = 512 * 1024
+    #else
+    static let maxPictureBytes = 6 * 1024 * 1024
+    static let maxRawBytes = 1 * 1024 * 1024
+    #endif
     /// Cap on cached per-URL average colors so versioned URLs never grow unboundedly.
-    private static let maxAverages = 512
+    private static let maxAverages = 256
     /// Cap on refused URL entries per network session.
-    private static let maxRefused = 1024
-    private nonisolated static let remoteGate = RemoteGate(limit: 8)
+    private static let maxRefused = 512
+    private nonisolated static let remoteGate = RemoteGate(limit: 4)
     private nonisolated static let disk = DiskCache()
 
-    @ObservationIgnored private var pictures: [Request: BernImage.Picture] = [:]
+    @ObservationIgnored private var pictures: [Request: BernPicture] = [:]
     @ObservationIgnored private var pictureOrder: [Request] = []
     @ObservationIgnored private var pictureBytes = 0
     @ObservationIgnored private var rawBytes: [String: Data] = [:]
@@ -3956,9 +4277,17 @@ final class BernPictures {
     @ObservationIgnored private var pauses: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// Whether the network was there when last heard of; nil before that.
     @ObservationIgnored private var online: Bool?
+    @ObservationIgnored private var lastCacheActivity: TimeInterval = ProcessInfo.processInfo.systemUptime
+    @ObservationIgnored private var idleTrimTimer: DispatchSourceTimer?
+    #if os(macOS)
+    @ObservationIgnored private var memoryPressureSource: DispatchSourceMemoryPressure?
+    #endif
     private let network = NWPathMonitor()
     /// Average colors as 0xRRGGBB, by URL; observed, so fills follow.
     private(set) var averages: [String: UInt32] = [:]
+
+    var cachedPictureBytes: Int { pictureBytes }
+    var cachedRawBytes: Int { rawByteCount }
 
     private init() {
         network.pathUpdateHandler = { path in
@@ -3968,47 +4297,155 @@ final class BernPictures {
         network.start(queue: DispatchQueue(label: "dev.bern.pictures.network", qos: .utility))
         #if os(macOS)
         let front = NSApplication.didBecomeActiveNotification
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        pressure.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let critical = pressure.data.contains(.critical)
+                self.handleMemoryPressure(critical: critical)
+            }
+        }
+        pressure.resume()
+        self.memoryPressureSource = pressure
         #elseif os(watchOS)
         let front = WKApplication.didBecomeActiveNotification
         #else
         let front = UIApplication.didBecomeActiveNotification
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { BernPictures.shared.handleMemoryPressure(critical: true) }
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { BernPictures.shared.handleDidEnterBackground() }
+        }
         #endif
         NotificationCenter.default.addObserver(forName: front, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { BernPictures.shared.tryAgain() }
         }
     }
 
-    private static func bytesOf(_ picture: BernImage.Picture) -> Int {
-        if let frames = picture.frames, !frames.isEmpty {
-            let total = frames.reduce(0) { $0 + max(1, $1.image.bytesPerRow * $1.image.height) }
-            return max(1, total)
-        }
-        return max(1, picture.image.bytesPerRow * picture.image.height)
+    private static func bytesOf(_ picture: BernPicture) -> Int {
+        BernImageCodec.bytesOf(picture)
     }
 
-    private func remember(_ request: Request, _ picture: BernImage.Picture) {
+    private static func releaseSystemMemory() {
+        #if canImport(Darwin)
+        DispatchQueue.global(qos: .utility).async {
+            _ = malloc_zone_pressure_relief(nil, 0)
+        }
+        #endif
+    }
+
+    private func scheduleIdleTrimIfNeeded() {
+        guard idleTrimTimer == nil, pictureBytes > 0 || rawByteCount > 0 else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 3, repeating: 3, leeway: .milliseconds(500))
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                self?.performIdleTrim()
+            }
+        }
+        timer.resume()
+        idleTrimTimer = timer
+    }
+
+    private func stopIdleTrimTimer() {
+        idleTrimTimer?.cancel()
+        idleTrimTimer = nil
+    }
+
+    private func performIdleTrim() {
+        let idleSeconds = ProcessInfo.processInfo.systemUptime - lastCacheActivity
+        guard idleSeconds >= 3 else { return }
+        // Drop in-memory encoded bytes once idle, trim decoded pixels to 25%, and return free heap pages.
+        trimCaches(pictureBudget: Self.maxPictureBytes / 4, rawBudget: 0)
+        BernImageCodec.trimMemory(aggressive: false)
+        Self.releaseSystemMemory()
+        if pictureBytes <= Self.maxPictureBytes / 4 && rawByteCount == 0 {
+            stopIdleTrimTimer()
+        }
+    }
+
+    /// Trims decoded pixel and raw-byte caches down to the requested byte budgets.
+    func trimCaches(pictureBudget: Int, rawBudget: Int) {
+        let targetPictures = max(0, pictureBudget)
+        let targetRaw = max(0, rawBudget)
+        while pictureBytes > targetPictures && !pictureOrder.isEmpty {
+            let oldest = pictureOrder.removeFirst()
+            if let evicted = pictures.removeValue(forKey: oldest) {
+                pictureBytes -= Self.bytesOf(evicted)
+            }
+        }
+        if targetPictures == 0 {
+            pictures.removeAll(keepingCapacity: false)
+            pictureOrder.removeAll(keepingCapacity: false)
+            pictureBytes = 0
+        }
+        while rawByteCount > targetRaw && !rawByteOrder.isEmpty {
+            let oldest = rawByteOrder.removeFirst()
+            if let evicted = rawBytes.removeValue(forKey: oldest) {
+                rawByteCount -= evicted.count
+            }
+        }
+        if targetRaw == 0 {
+            rawBytes.removeAll(keepingCapacity: false)
+            rawByteOrder.removeAll(keepingCapacity: false)
+            rawByteCount = 0
+        }
+        if pictureBytes == 0 && rawByteCount == 0 {
+            stopIdleTrimTimer()
+        }
+    }
+
+    func handleMemoryPressure(critical: Bool) {
+        if critical {
+            trimCaches(pictureBudget: 0, rawBudget: 0)
+            BernImageCodec.trimMemory(aggressive: true)
+        } else {
+            trimCaches(pictureBudget: Self.maxPictureBytes / 4, rawBudget: 0)
+            BernImageCodec.trimMemory(aggressive: false)
+        }
+        Self.releaseSystemMemory()
+    }
+
+    func handleDidEnterBackground() {
+        trimCaches(pictureBudget: Self.maxPictureBytes / 4, rawBudget: 0)
+        BernImageCodec.trimMemory(aggressive: false)
+        Self.releaseSystemMemory()
+    }
+
+    private func remember(_ request: Request, _ picture: BernPicture) {
+        lastCacheActivity = ProcessInfo.processInfo.systemUptime
+        let size = Self.bytesOf(picture)
+        guard size <= Self.maxPictureBytes else { return }
         if let existing = pictures.removeValue(forKey: request) {
             pictureBytes -= Self.bytesOf(existing)
             pictureOrder.removeAll { $0 == request }
         }
         pictures[request] = picture
         pictureOrder.append(request)
-        pictureBytes += Self.bytesOf(picture)
-        while pictureBytes > Self.maxPictureBytes && pictureOrder.count > 1 {
+        pictureBytes += size
+        while pictureBytes > Self.maxPictureBytes && !pictureOrder.isEmpty {
             let oldest = pictureOrder.removeFirst()
             if let evicted = pictures.removeValue(forKey: oldest) {
                 pictureBytes -= Self.bytesOf(evicted)
             }
         }
+        scheduleIdleTrimIfNeeded()
     }
 
     private func touchPicture(_ request: Request) {
+        lastCacheActivity = ProcessInfo.processInfo.systemUptime
         guard pictureOrder.last != request else { return }
         pictureOrder.removeAll { $0 == request }
         pictureOrder.append(request)
     }
 
     private func rememberRawBytes(_ url: String, _ data: Data) {
+        lastCacheActivity = ProcessInfo.processInfo.systemUptime
         guard data.count <= Self.maxRawBytes else { return }
         if let existing = rawBytes.removeValue(forKey: url) {
             rawByteCount -= existing.count
@@ -4017,15 +4454,17 @@ final class BernPictures {
         rawBytes[url] = data
         rawByteOrder.append(url)
         rawByteCount += data.count
-        while rawByteCount > Self.maxRawBytes && rawByteOrder.count > 1 {
+        while rawByteCount > Self.maxRawBytes && !rawByteOrder.isEmpty {
             let oldest = rawByteOrder.removeFirst()
             if let evicted = rawBytes.removeValue(forKey: oldest) {
                 rawByteCount -= evicted.count
             }
         }
+        scheduleIdleTrimIfNeeded()
     }
 
     private func touchRawBytes(_ url: String) {
+        lastCacheActivity = ProcessInfo.processInfo.systemUptime
         guard rawByteOrder.last != url else { return }
         rawByteOrder.removeAll { $0 == url }
         rawByteOrder.append(url)
@@ -4057,24 +4496,24 @@ final class BernPictures {
         refused.insert(url)
     }
 
-    func cached(_ request: Request) -> BernImage.Picture? { pictures[request] }
+    func cached(_ request: Request) -> BernPicture? { pictures[request] }
 
     /// A picture from a file on this device of no more than 2 MB, read and
     /// decoded now, on the interface thread, unless it is kept already;
     /// pictures from the network and larger files load in the background.
-    func local(_ request: Request) -> BernImage.Picture? {
+    func local(_ request: Request) -> BernPicture? {
         if let picture = pictures[request] { return picture }
         let noCache = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let location = URL(string: request.url), location.isFileURL,
               let size = (try? location.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= 2_000_000,
               let source = CGImageSourceCreateWithURL(location as CFURL, noCache) else { return nil }
-        let pixels = BernImage.sampledPixels(source, width: request.width, height: request.height, fit: request.fit, scale: request.scale)
-        guard let picture = BernImage.decode(source, pixels: pixels) else { return nil }
+        let pixels = BernImageCodec.sampledPixels(source, width: request.width, height: request.height, fit: request.fit, scale: request.scale)
+        guard let picture = BernImageCodec.decode(source, pixels: pixels, prepareForDisplay: request.prepareForDisplay) else { return nil }
         remember(request, picture)
         return picture
     }
 
-    func load(_ url: String, priority: Priority = .normal) async -> BernImage.Picture? {
+    func load(_ url: String, priority: Priority = .normal) async -> BernPicture? {
         await load(Request(url: url), priority: priority)
     }
 
@@ -4122,7 +4561,7 @@ final class BernPictures {
     /// The picture of `request`, when it has come; nil when there is no such
     /// file or the caller stopped waiting. A view's task ends with the view,
     /// and a view that appears again starts over.
-    func load(_ request: Request, priority: Priority = .normal) async -> BernImage.Picture? {
+    func load(_ request: Request, priority: Priority = .normal) async -> BernPicture? {
         var tries = 0
         while !Task.isCancelled {
             if let picture = pictures[request] {
@@ -4291,8 +4730,13 @@ final class BernPictures {
             return .absent
         }
         guard let source,
-              let picture = BernImage.decode(source, pixels: BernImage.sampledPixels(
-                source, width: request.width, height: request.height, fit: request.fit, scale: request.scale))
+              let picture = BernImageCodec.decode(
+                source,
+                pixels: BernImageCodec.sampledPixels(
+                    source, width: request.width, height: request.height, fit: request.fit, scale: request.scale
+                ),
+                prepareForDisplay: request.prepareForDisplay
+              )
         else { return .absent }
         let avg = computeAverage ? average(picture.image) : nil
         return .picture(picture, average: avg)
@@ -4335,8 +4779,13 @@ final class BernPictures {
     private nonisolated static func decodeData(_ data: Data, request: Request, computeAverage: Bool) -> DecodeReading {
         let noCache = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, noCache),
-              let picture = BernImage.decode(source, pixels: BernImage.sampledPixels(
-                source, width: request.width, height: request.height, fit: request.fit, scale: request.scale))
+              let picture = BernImageCodec.decode(
+                source,
+                pixels: BernImageCodec.sampledPixels(
+                    source, width: request.width, height: request.height, fit: request.fit, scale: request.scale
+                ),
+                prepareForDisplay: request.prepareForDisplay
+              )
         else { return .refused }
         let avg = computeAverage ? average(picture.image) : nil
         return .picture(picture, average: avg)
@@ -5305,24 +5754,52 @@ struct BernMarquee<Content: View>: View {
     @Environment(\.bernReduceMotion) private var reduceMotion
     @State private var start = Date()
     @State private var elapsed = 0.0
+    @State private var containerWidth: CGFloat = 0
     @State private var textWidth: CGFloat = 240
+    @State private var isVisible = true
+
     var body: some View {
-        GeometryReader { geometry in
-            SwiftUI.TimelineView(.animation(paused: paused || reduceMotion || systemReduceMotion)) { clock in
-                let time = elapsed + (paused ? 0 : clock.date.timeIntervalSince(start))
-                let progress = (phase + time / max(1, duration)).truncatingRemainder(dividingBy: 1)
-                content().fixedSize()
-                    .background(GeometryReader { size in Color.clear.onAppear { textWidth = size.size.width }.onChange(of: size.size.width) { _, width in textWidth = width } })
-                    .shadow(color: .black, radius: 1, y: 1)
-                    .offset(x: (reduceMotion || systemReduceMotion) ? geometry.size.width * 0.28 : geometry.size.width - (geometry.size.width + textWidth) * progress)
+        let reduced = reduceMotion || systemReduceMotion
+        let stopClock = paused || reduced || !isVisible || containerWidth <= 0
+        // Measure width via `.onGeometryChange` and composite the shadow once
+        // outside the 120Hz `TimelineView` loop so each animation tick only
+        // computes a single horizontal translation.
+        let measured = content()
+            .fixedSize()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                if width > 0, abs(textWidth - width) > 0.5 {
+                    textWidth = width
+                }
             }
-        }
-        .opacity(min(1, max(0, opacity)))
-        .clipped()
-        .onChange(of: paused) { _, nowPaused in
-            if nowPaused { elapsed += Date().timeIntervalSince(start) }
-            else { start = Date() }
-        }
+            .shadow(color: .black, radius: 1, y: 1)
+            .compositingGroup()
+        Color.clear
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                if abs(containerWidth - width) > 0.5 {
+                    containerWidth = width
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if reduced {
+                    measured
+                        .offset(x: containerWidth * 0.28)
+                } else {
+                    SwiftUI.TimelineView(.animation(paused: stopClock)) { clock in
+                        let time = elapsed + (paused ? 0 : clock.date.timeIntervalSince(start))
+                        let progress = (phase + time / max(1, duration)).truncatingRemainder(dividingBy: 1)
+                        measured
+                            .offset(x: containerWidth - (containerWidth + textWidth) * progress)
+                    }
+                }
+            }
+            .opacity(min(1, max(0, opacity)))
+            .clipped()
+            .onAppear { isVisible = true }
+            .onDisappear { isVisible = false }
+            .onChange(of: paused) { _, nowPaused in
+                if nowPaused { elapsed += Date().timeIntervalSince(start) }
+                else { start = Date() }
+            }
     }
 }
 
@@ -5330,47 +5807,92 @@ struct BernMarquee<Content: View>: View {
 
 /// A `Grid` with `masonry`: as many columns as fit at `minimum` wide, each
 /// item as tall as it is, under the column that ends highest so far, the
-/// leftmost of those that tie.
+/// leftmost of those that tie. Caches computed geometry across `sizeThatFits`
+/// and `placeSubviews` passes for the same width and subview set.
 struct BernMasonry: Layout {
     let minimum: CGFloat
     let gap: CGFloat
     let rowGap: CGFloat
+
+    struct Cache {
+        var width: CGFloat = -1
+        var columnWidth: CGFloat = 0
+        var totalHeight: CGFloat = 0
+        var origins: [CGPoint] = []
+        var itemHeights: [CGFloat] = []
+        var count: Int = 0
+        var valid: Bool = false
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache()
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.valid = false
+    }
 
     private func columns(_ width: CGFloat) -> (count: Int, width: CGFloat) {
         let count = max(1, Int((width + gap) / max(1, minimum + gap)))
         return (count, max(0, (width - gap * CGFloat(count - 1)) / CGFloat(count)))
     }
 
-    /// Where each item stands, the columns' width, and how tall the
-    /// tallest column is.
-    private func arrange(_ width: CGFloat, _ subviews: Subviews) -> (origins: [CGPoint], column: CGFloat, height: CGFloat) {
-        let (count, column) = columns(width)
-        var ends = Array(repeating: CGFloat(0), count: count)
-        var filled = Array(repeating: false, count: count)
-        var origins: [CGPoint] = []
-        for subview in subviews {
-            let height = subview.sizeThatFits(ProposedViewSize(width: column, height: nil)).height
-            let index = ends.indices.min { ends[$0] < ends[$1] } ?? 0
-            let top = filled[index] ? ends[index] + rowGap : 0
-            origins.append(CGPoint(x: CGFloat(index) * (column + gap), y: top))
-            ends[index] = top + height
-            filled[index] = true
+    private func ensureArranged(_ width: CGFloat, _ subviews: Subviews, cache: inout Cache) {
+        if cache.valid && abs(cache.width - width) < 0.25 && cache.count == subviews.count {
+            return
         }
-        return (origins, column, ends.max() ?? 0)
+        let (colCount, colWidth) = columns(width)
+        var ends = Array(repeating: CGFloat(0), count: colCount)
+        var filled = Array(repeating: false, count: colCount)
+        var origins: [CGPoint] = []
+        var heights: [CGFloat] = []
+        origins.reserveCapacity(subviews.count)
+        heights.reserveCapacity(subviews.count)
+        let proposal = ProposedViewSize(width: colWidth, height: nil)
+        for subview in subviews {
+            let height = subview.sizeThatFits(proposal).height
+            var minIndex = 0
+            var minEnd = ends[0]
+            if colCount > 1 {
+                for index in 1..<colCount where ends[index] < minEnd {
+                    minEnd = ends[index]
+                    minIndex = index
+                }
+            }
+            let top = filled[minIndex] ? ends[minIndex] + rowGap : 0
+            origins.append(CGPoint(x: CGFloat(minIndex) * (colWidth + gap), y: top))
+            heights.append(height)
+            ends[minIndex] = top + height
+            filled[minIndex] = true
+        }
+        cache.width = width
+        cache.columnWidth = colWidth
+        cache.totalHeight = ends.max() ?? 0
+        cache.origins = origins
+        cache.itemHeights = heights
+        cache.count = subviews.count
+        cache.valid = true
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? minimum
-        return CGSize(width: width, height: arrange(width, subviews).height)
+        ensureArranged(width, subviews, cache: &cache)
+        return CGSize(width: width, height: cache.totalHeight)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let arranged = arrange(bounds.width, subviews)
-        for (subview, origin) in zip(subviews, arranged.origins) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        ensureArranged(bounds.width, subviews, cache: &cache)
+        let fallbackProposal = ProposedViewSize(width: cache.columnWidth, height: nil)
+        for (index, subview) in subviews.enumerated() {
+            guard index < cache.origins.count else { break }
+            let origin = cache.origins[index]
+            let proposal = index < cache.itemHeights.count
+                ? ProposedViewSize(width: cache.columnWidth, height: cache.itemHeights[index])
+                : fallbackProposal
             subview.place(
                 at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
                 anchor: .topLeading,
-                proposal: ProposedViewSize(width: arranged.column, height: nil))
+                proposal: proposal)
         }
     }
 }

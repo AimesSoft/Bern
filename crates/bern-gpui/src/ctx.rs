@@ -249,7 +249,7 @@ impl Win {
         match status(&bytes) {
             Ok(_) => {
                 self.set(field, value);
-                crate::host::redraw();
+                crate::host::redraw_window(self.id.as_ref());
                 true
             }
             Err(failure) => {
@@ -535,7 +535,7 @@ impl Ctx {
     /// Playback state of an application player: one of the fields a
     /// declaration reads, such as `players.preview.position`.
     pub fn player(&self, player: &str, field: &str) -> Value {
-        crate::media::player_field(player, field)
+        crate::media::player_field_for_window(&self.0.win.id, player, field)
     }
 
     /// The context of a referenced component: its own name and parameters.

@@ -85,13 +85,21 @@ pub fn with_popover_scope<R>(target: &str, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+const OVERLAY_OPENERS_LIMIT: usize = 256;
+
 /// Notes where the button of the popover or menu `target` is, for its
 /// panel to stand by it; laid over the button, as large as it.
 pub fn opener_place(target: &str) -> impl IntoElement {
     let target = target.to_string();
     gpui::canvas(
         move |bounds, _, _| {
-            OPENERS.with(|openers| openers.borrow_mut().insert(target, bounds));
+            OPENERS.with(|openers| {
+                let mut map = openers.borrow_mut();
+                if map.len() >= OVERLAY_OPENERS_LIMIT && !map.contains_key(&target) {
+                    map.clear();
+                }
+                map.insert(target, bounds);
+            });
         },
         |_, _, _, _| {},
     )
@@ -648,50 +656,50 @@ pub(crate) fn default_menu_button(
     } else {
         button.opacity(0.5)
     };
-    let hover = c.slot("menu", "hover", "background");
-    let check = c.slot("menu", "selected", "check");
-    let list = div()
-        .id(gpui::ElementId::Name(format!("{target}.list").into()))
-        .flex()
-        .flex_col()
-        .min_w(px(180.0))
-        .min_h(px(0.0))
-        .overflow_y_scroll()
-        .p(px(4.0))
-        .children(
-            items
-                .into_iter()
-                .enumerate()
-                .map(|(index, (text, checked, choose))| {
-                    let close = target.clone();
-                    div()
-                        .id(gpui::ElementId::Name(format!("{target}.{index}").into()))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .h(px(32.0))
-                        .px(px(8.0))
-                        .rounded(px(6.0))
-                        .text_size(px(14.0))
-                        .hover(move |style| style.bg(hover))
-                        .child(div().size(px(14.0)).flex_none().when(checked, |mark| {
-                            mark.child(icons::icon("checkmark", 14.0, check))
-                        }))
-                        .child(text)
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            set_open(&close, false);
-                            choose();
-                        })
-                }),
-        );
     div()
         .relative()
         .flex_none()
         .child(button)
         .child(opener_place(&target))
-        .when(open, |element| element.child(panel(c, &target, list)))
+        .when(open, |element| {
+            let hover = c.slot("menu", "hover", "background");
+            let check = c.slot("menu", "selected", "check");
+            let list =
+                div()
+                    .id(gpui::ElementId::Name(format!("{target}.list").into()))
+                    .flex()
+                    .flex_col()
+                    .min_w(px(180.0))
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .p(px(4.0))
+                    .children(items.into_iter().enumerate().map(
+                        |(index, (text, checked, choose))| {
+                            let close = target.clone();
+                            div()
+                                .id(gpui::ElementId::Name(format!("{target}.{index}").into()))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .h(px(32.0))
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .text_size(px(14.0))
+                                .hover(move |style| style.bg(hover))
+                                .child(div().size(px(14.0)).flex_none().when(checked, |mark| {
+                                    mark.child(icons::icon("checkmark", 14.0, check))
+                                }))
+                                .child(text)
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    set_open(&close, false);
+                                    choose();
+                                })
+                        },
+                    ));
+            element.child(panel(c, &target, list))
+        })
         .into_any_element()
 }
 

@@ -47,18 +47,7 @@ bool ItemFillsWidth(QQuickItem const* item) {
     if (!item) return false;
     if (HasProp(item, "bernFixedW")) return false;
     if (auto const* box = qobject_cast<BernBoxItem const*>(item)) {
-        if (box->fixedWidth) return false;
-        if (box->fillWidth || box->isSpacer) return true;
-        if (box->mode == BoxMode::Grid || box->mode == BoxMode::Rail ||
-            box->mode == BoxMode::ScaleBox) {
-            return true;
-        }
-        for (auto const& ch : box->orderedChildren) {
-            if (!ch || !ch->isVisible()) continue;
-            if (box->mode == BoxMode::Column && IsSpacerItem(ch)) continue;
-            if (ItemFillsWidth(ch)) return true;
-        }
-        return false;
+        return box->CachedFillsWidth();
     }
     return PropBool(item, "bernFillW") || PropBool(item, "bernSpacer");
 }
@@ -67,15 +56,7 @@ bool ItemFillsHeight(QQuickItem const* item) {
     if (!item) return false;
     if (HasProp(item, "bernFixedH")) return false;
     if (auto const* box = qobject_cast<BernBoxItem const*>(item)) {
-        if (box->fixedHeight) return false;
-        if (box->fillHeight || box->isSpacer) return true;
-        if (box->mode == BoxMode::ScaleBox) return true;
-        for (auto const& ch : box->orderedChildren) {
-            if (!ch || !ch->isVisible()) continue;
-            if (box->mode == BoxMode::Row && IsSpacerItem(ch)) continue;
-            if (ItemFillsHeight(ch)) return true;
-        }
-        return false;
+        return box->CachedFillsHeight();
     }
     return PropBool(item, "bernFillH") || PropBool(item, "bernSpacer");
 }
@@ -83,12 +64,7 @@ bool ItemFillsHeight(QQuickItem const* item) {
 bool ItemYieldsWidth(QQuickItem const* item) {
     if (!item || HasProp(item, "bernFixedW")) return false;
     if (auto const* box = qobject_cast<BernBoxItem const*>(item)) {
-        if (box->fixedWidth) return false;
-        if (box->yieldsWidth) return true;
-        for (auto const& ch : box->orderedChildren) {
-            if (ch && ch->isVisible() && ItemYieldsWidth(ch)) return true;
-        }
-        return false;
+        return box->CachedYieldsWidth();
     }
     return PropBool(item, "bernYields");
 }
@@ -175,7 +151,77 @@ BernBoxItem::BernBoxItem(BoxMode m, QQuickItem* parent) : QQuickItem(parent), mo
     setFlag(ItemHasContents, false);
 }
 
+void BernBoxItem::InvalidateFillCache() {
+    m_fillCacheValid = false;
+    for (QQuickItem* p = parentItem(); p; p = p->parentItem()) {
+        if (auto* parentBox = qobject_cast<BernBoxItem*>(p)) {
+            if (!parentBox->m_fillCacheValid) break;
+            parentBox->m_fillCacheValid = false;
+        }
+    }
+}
+
+void BernBoxItem::ComputeFillCache() const {
+    bool fw = false;
+    if (!fixedWidth) {
+        if (fillWidth || isSpacer || mode == BoxMode::Grid || mode == BoxMode::Rail || mode == BoxMode::ScaleBox) {
+            fw = true;
+        } else {
+            for (auto const& ch : orderedChildren) {
+                if (!ch || !ch->isVisible()) continue;
+                if (mode == BoxMode::Column && IsSpacerItem(ch)) continue;
+                if (ItemFillsWidth(ch)) { fw = true; break; }
+            }
+        }
+    }
+
+    bool fh = false;
+    if (!fixedHeight) {
+        if (fillHeight || isSpacer || mode == BoxMode::ScaleBox) {
+            fh = true;
+        } else {
+            for (auto const& ch : orderedChildren) {
+                if (!ch || !ch->isVisible()) continue;
+                if (mode == BoxMode::Row && IsSpacerItem(ch)) continue;
+                if (ItemFillsHeight(ch)) { fh = true; break; }
+            }
+        }
+    }
+
+    bool yw = false;
+    if (!fixedWidth) {
+        if (yieldsWidth) {
+            yw = true;
+        } else {
+            for (auto const& ch : orderedChildren) {
+                if (ch && ch->isVisible() && ItemYieldsWidth(ch)) { yw = true; break; }
+            }
+        }
+    }
+
+    m_cachedFillsW = fw;
+    m_cachedFillsH = fh;
+    m_cachedYieldsW = yw;
+    m_fillCacheValid = true;
+}
+
+bool BernBoxItem::CachedFillsWidth() const {
+    if (!m_fillCacheValid) ComputeFillCache();
+    return m_cachedFillsW;
+}
+
+bool BernBoxItem::CachedFillsHeight() const {
+    if (!m_fillCacheValid) ComputeFillCache();
+    return m_cachedFillsH;
+}
+
+bool BernBoxItem::CachedYieldsWidth() const {
+    if (!m_fillCacheValid) ComputeFillCache();
+    return m_cachedYieldsW;
+}
+
 void BernBoxItem::MarkDirty() {
+    InvalidateFillCache();
     setProperty("bernDirty", true);
     polish();
     for (QQuickItem* p = parentItem(); p; p = p->parentItem()) {
@@ -254,6 +300,8 @@ void BernBoxItem::itemChange(ItemChange change, ItemChangeData const& value) {
     } else if (change == ItemChildRemovedChange && value.item) {
         std::erase_if(orderedChildren, [&](QPointer<QQuickItem> const& p) { return !p || p.data() == value.item; });
         if (!m_layouting) MarkDirty();
+    } else if (change == ItemVisibleHasChanged) {
+        InvalidateFillCache();
     }
 }
 
@@ -673,7 +721,76 @@ struct ScrollInfo {
     QPointer<QQuickItem> flickable;
     bool horizontal = false;
     std::unordered_map<std::string, QPointer<QQuickItem>> keyedItems;
+    std::vector<std::pair<int64_t, std::function<void()>>> viewportListeners;
+    int64_t nextListenerId = 1;
+
+    void NotifyViewport() {
+        auto copy = viewportListeners;
+        for (auto const& [_, fn] : copy) {
+            if (fn) fn();
+        }
+    }
 };
+
+void WatchScrollViewport(std::shared_ptr<ScrollInfo> const& info, std::function<void()> onViewport) {
+    if (!info || !onViewport) return;
+    int64_t id = info->nextListenerId++;
+    info->viewportListeners.emplace_back(id, std::move(onViewport));
+    std::weak_ptr<ScrollInfo> weak(info);
+    Reactive::OnImmediateCleanup([weak, id] {
+        if (auto locked = weak.lock()) {
+            std::erase_if(locked->viewportListeners, [id](auto const& entry) { return entry.first == id; });
+        }
+    });
+}
+
+QQuickItem* ScrollFlickableOf(std::shared_ptr<ScrollInfo> const& info) {
+    return info ? info->flickable.data() : nullptr;
+}
+
+namespace {
+
+bool IsDescendantItem(QQuickItem const* candidate, QQuickItem const* ancestor) {
+    if (!candidate || !ancestor) return false;
+    for (QQuickItem const* cur = candidate; cur; cur = cur->parentItem()) {
+        if (cur == ancestor) return true;
+    }
+    return false;
+}
+
+void ApplySubtreeVisibility(QQuickItem* item, bool visible) {
+    if (!item) return;
+    if (auto* svg = qobject_cast<BernSvgItem*>(item)) {
+        svg->SetPageShown(visible);
+    } else if (auto* vid = qobject_cast<BernVideoItem*>(item)) {
+        vid->SetPageShown(visible);
+    } else if (item->property("bernWebPage").toBool()) {
+        item->setVisible(visible);
+    }
+    for (QQuickItem* child : item->childItems()) {
+        ApplySubtreeVisibility(child, visible);
+    }
+}
+
+}  // namespace
+
+void IsolateSubtreeVisibility(std::vector<QQuickItem*> const& roots, bool visible, Win* win) {
+    if (!visible && win && win->window) {
+        if (QQuickItem* focused = win->window->activeFocusItem()) {
+            for (QQuickItem* root : roots) {
+                if (IsDescendantItem(focused, root)) {
+                    focused->setFocus(false);
+                    break;
+                }
+            }
+        }
+    }
+    for (QQuickItem* root : roots) {
+        if (!root) continue;
+        root->setVisible(visible);
+        ApplySubtreeVisibility(root, visible);
+    }
+}
 
 struct SceneRoom {
     double width = 0.0;
@@ -727,10 +844,343 @@ void Stack(Parent const& p, Ctx const& c, StackProps props, Build children) {
     if (children) children(childParent, childCtx);
 }
 
+namespace {
+
+constexpr double kVirtualBufferBefore = 0.15;
+constexpr double kVirtualBufferAfter = 1.10;
+constexpr size_t kMaxFirstFrameVirtualItems = 8;
+constexpr double kVirtualFrameBudgetMs = 1.2;
+constexpr int kVirtualOffscreenEvictMs = 180;
+constexpr size_t kVirtualOffscreenSlack = 16;
+
+struct VirtualSlot {
+    std::string key;
+    int index = -1;
+    Cell<Value> value;
+    QPointer<BernBoxItem> wrapper;
+    std::unique_ptr<Scope> scope;
+    bool inRange = false;
+    double hiddenSinceMs = 0.0;
+};
+
+}  // namespace
+
 void LazyRow(Parent const& p, Ctx const& c, StackProps props, EachProps each, Build item) {
-    props.axis = "row";
-    Stack(p, c, std::move(props), [each = std::move(each), item = std::move(item)](Parent const& rowP, Ctx const& rowC) {
-        Each(rowP, rowC, each, item);
+    auto* host = new BernBoxItem(BoxMode::Free);
+    host->clipChildren = false;
+    if (props.height.Given()) host->fixedHeight = props.height.Now(c);
+    p.Add(host);
+
+    struct RowVirtState {
+        QPointer<BernBoxItem> host;
+        std::shared_ptr<ScrollInfo> scroll;
+        std::vector<Value> items;
+        std::vector<std::string> keys;
+        std::unordered_map<std::string, std::shared_ptr<VirtualSlot>> mountedSlots;
+        std::deque<int> buildQueue;
+        std::unordered_set<int> queuedSet;
+        QPointer<QTimer> sliceTimer;
+        QPointer<QTimer> evictTimer;
+        QPointer<QTimer> hideTrimTimer;
+        double gap = 8.0;
+        double padX = 0.0;
+        double padY = 0.0;
+        double estItemW = 180.0;
+        double estItemH = 0.0;
+        bool hasMeasuredW = false;
+        bool pageShown = true;
+        bool firstBuildDone = false;
+        int rangeStart = 0;
+        int rangeEnd = -1;
+        bool disposed = false;
+        Build itemBuild;
+        EachProps each;
+        Ctx ctx;
+    };
+
+    auto st = std::make_shared<RowVirtState>();
+    st->host = host;
+    st->scroll = c.scroll;
+    st->itemBuild = std::move(item);
+    st->each = std::move(each);
+    st->ctx = c;
+    if (props.width.Given()) {
+        st->estItemW = std::max(24.0, props.width.Now(c));
+    }
+
+    auto evictSlot = [](std::shared_ptr<VirtualSlot> const& slot) {
+        if (!slot) return;
+        std::vector<QPointer<QQuickItem>> items;
+        if (slot->wrapper) items.push_back(slot->wrapper.data());
+        DeferredDispose::Enqueue(std::move(slot->scope), std::move(items));
+    };
+
+    auto updateExtent = [st, props] {
+        if (!st->host || st->disposed) return;
+        size_t n = st->items.size();
+        double stride = std::max(24.0, st->estItemW) + st->gap;
+        double totalW = st->padX * 2.0 + (n > 0 ? (static_cast<double>(n) * stride - st->gap) : 0.0);
+        double totalH = props.height.Given() ? props.height.Now(st->ctx) : (st->estItemH + st->padY * 2.0);
+        if (totalH <= 0.0) totalH = 40.0;
+        SetImplicitEpsilon(st->host, totalW, totalH);
+        st->host->fixedWidth = totalW;
+        if (props.height.Given()) st->host->fixedHeight = totalH;
+    };
+
+    auto computeRange = [st]() -> std::pair<int, int> {
+        int count = static_cast<int>(st->items.size());
+        if (count <= 0 || !st->host) return {0, -1};
+        double stride = std::max(24.0, st->estItemW) + st->gap;
+        double viewX = 0.0;
+        double viewW = 960.0;
+        if (st->scroll && st->scroll->flickable && st->scroll->horizontal) {
+            auto* flick = st->scroll->flickable.data();
+            double cx = flick->property("contentX").toDouble();
+            double fw = flick->width();
+            if (fw > 0.0) viewW = fw;
+            QQuickItem* contentItem = qobject_cast<QQuickItem*>(flick->property("contentItem").value<QObject*>());
+            double originX = contentItem ? st->host->mapToItem(contentItem, QPointF(0.0, 0.0)).x() : st->host->x();
+            viewX = cx - originX;
+        } else if (st->host->width() > 0.0) {
+            viewW = st->host->width();
+        }
+        double bufLeft = viewX - kVirtualBufferBefore * viewW - st->padX;
+        double bufRight = viewX + kVirtualBufferAfter * viewW - st->padX;
+        int first = std::clamp(static_cast<int>(std::floor(bufLeft / stride)), 0, count - 1);
+        int last = std::clamp(static_cast<int>(std::ceil(bufRight / stride)), first, count - 1);
+        return {first, last};
+    };
+
+    auto pumpBuild = std::make_shared<std::function<void(bool)>>();
+    auto syncViewport = std::make_shared<std::function<void()>>();
+
+    *pumpBuild = [st, pumpBuild, updateExtent](bool firstPass) {
+        if (st->disposed || !st->host || !st->pageShown) return;
+        double const startMs = MonotonicMillis();
+        size_t const maxItems = firstPass ? kMaxFirstFrameVirtualItems : static_cast<size_t>(16);
+        size_t built = 0;
+        double const stride = std::max(24.0, st->estItemW) + st->gap;
+        bool measuredChanged = false;
+
+        while (!st->buildQueue.empty() && built < maxItems) {
+            if (built > 0 && (MonotonicMillis() - startMs) >= kVirtualFrameBudgetMs) break;
+            int idx = st->buildQueue.front();
+            st->buildQueue.pop_front();
+            st->queuedSet.erase(idx);
+            if (idx < st->rangeStart || idx > st->rangeEnd || idx < 0 || static_cast<size_t>(idx) >= st->items.size()) {
+                continue;
+            }
+            std::string const& k = st->keys[static_cast<size_t>(idx)];
+            if (st->mountedSlots.contains(k)) continue;
+
+            auto slot = std::make_shared<VirtualSlot>();
+            slot->key = k;
+            slot->index = idx;
+            slot->value = Cell<Value>(st->items[static_cast<size_t>(idx)]);
+            slot->inRange = true;
+            auto* wrap = new BernBoxItem(BoxMode::Layers, st->host);
+            slot->wrapper = wrap;
+            slot->scope = std::make_unique<Scope>();
+            auto valCell = slot->value;
+            Ctx rowCtx = st->ctx.WithLocal(st->each.variable ? st->each.variable : "item",
+                                      [valCell] { return valCell.Get(); })
+                                .WithKey([k] { return k; });
+            slot->scope->Run([&] {
+                if (st->itemBuild) st->itemBuild(Parent::Of(wrap), rowCtx);
+            });
+            wrap->LayoutNow();
+            double iw = DesiredWidth(wrap);
+            double ih = DesiredHeight(wrap);
+            if (iw > 12.0 && !st->hasMeasuredW) {
+                st->estItemW = iw;
+                st->hasMeasuredW = true;
+                measuredChanged = true;
+            }
+            if (ih > st->estItemH) {
+                st->estItemH = ih;
+                measuredChanged = true;
+            }
+            double x = st->padX + static_cast<double>(idx) * (std::max(24.0, st->estItemW) + st->gap);
+            SetGeomEpsilon(wrap, x, st->padY, iw > 0.0 ? iw : st->estItemW, ih > 0.0 ? ih : st->estItemH);
+            st->mountedSlots.emplace(k, std::move(slot));
+            ++built;
+        }
+        st->firstBuildDone = true;
+
+        if (measuredChanged) {
+            updateExtent();
+            double newStride = std::max(24.0, st->estItemW) + st->gap;
+            for (auto const& [_, slot] : st->mountedSlots) {
+                if (slot && slot->wrapper && slot->inRange) {
+                    double x = st->padX + static_cast<double>(slot->index) * newStride;
+                    double w = DesiredWidth(slot->wrapper);
+                    double h = DesiredHeight(slot->wrapper);
+                    SetGeomEpsilon(slot->wrapper, x, st->padY, w > 0.0 ? w : st->estItemW, h > 0.0 ? h : st->estItemH);
+                }
+            }
+        }
+
+        if (!st->buildQueue.empty() && st->host) {
+            if (!st->sliceTimer) {
+                st->sliceTimer = new QTimer(st->host);
+                st->sliceTimer->setSingleShot(true);
+                QObject::connect(st->sliceTimer, &QTimer::timeout, st->host, [pumpBuild] { (*pumpBuild)(false); });
+            }
+            if (!st->sliceTimer->isActive()) st->sliceTimer->start(16);
+        }
+        (void)stride;
+    };
+
+    *syncViewport = [st, computeRange, updateExtent, pumpBuild, evictSlot] {
+        if (st->disposed || !st->host || !st->pageShown) return;
+        updateExtent();
+        auto [first, last] = computeRange();
+        st->rangeStart = first;
+        st->rangeEnd = last;
+        double const nowMs = MonotonicMillis();
+        double const stride = std::max(24.0, st->estItemW) + st->gap;
+
+        std::unordered_set<std::string> liveKeys;
+        if (last >= first) {
+            liveKeys.reserve(static_cast<size_t>(last - first + 1));
+            for (int i = first; i <= last; ++i) {
+                liveKeys.insert(st->keys[static_cast<size_t>(i)]);
+            }
+        }
+
+        size_t offscreenCount = 0;
+        for (auto it = st->mountedSlots.begin(); it != st->mountedSlots.end();) {
+            auto& slot = it->second;
+            if (!liveKeys.contains(it->first)) {
+                slot->inRange = false;
+                if (slot->wrapper) slot->wrapper->setVisible(false);
+                if (slot->hiddenSinceMs <= 0.0) slot->hiddenSinceMs = nowMs;
+                ++offscreenCount;
+                if (offscreenCount > kVirtualOffscreenSlack || (nowMs - slot->hiddenSinceMs) >= kVirtualOffscreenEvictMs) {
+                    evictSlot(slot);
+                    it = st->mountedSlots.erase(it);
+                    continue;
+                }
+            }
+            ++it;
+        }
+
+        st->buildQueue.clear();
+        st->queuedSet.clear();
+        if (last >= first) {
+            for (int i = first; i <= last; ++i) {
+                std::string const& k = st->keys[static_cast<size_t>(i)];
+                if (auto it = st->mountedSlots.find(k); it != st->mountedSlots.end()) {
+                    auto& slot = it->second;
+                    slot->index = i;
+                    slot->inRange = true;
+                    slot->hiddenSinceMs = 0.0;
+                    slot->value.Set(st->items[static_cast<size_t>(i)]);
+                    if (slot->wrapper) {
+                        slot->wrapper->setVisible(true);
+                        double x = st->padX + static_cast<double>(i) * stride;
+                        double w = DesiredWidth(slot->wrapper);
+                        double h = DesiredHeight(slot->wrapper);
+                        SetGeomEpsilon(slot->wrapper, x, st->padY, w > 0.0 ? w : st->estItemW, h > 0.0 ? h : st->estItemH);
+                    }
+                } else if (st->queuedSet.insert(i).second) {
+                    st->buildQueue.push_back(i);
+                }
+            }
+        }
+
+        if (!st->buildQueue.empty()) {
+            (*pumpBuild)(!st->firstBuildDone);
+        }
+
+        if (offscreenCount > 0 && st->host) {
+            if (!st->evictTimer) {
+                st->evictTimer = new QTimer(st->host);
+                st->evictTimer->setSingleShot(true);
+                QObject::connect(st->evictTimer, &QTimer::timeout, st->host, [st, evictSlot] {
+                    if (st->disposed) return;
+                    double now = MonotonicMillis();
+                    for (auto it = st->mountedSlots.begin(); it != st->mountedSlots.end();) {
+                        if (!it->second->inRange && (now - it->second->hiddenSinceMs) >= kVirtualOffscreenEvictMs) {
+                            evictSlot(it->second);
+                            it = st->mountedSlots.erase(it);
+                        } else {
+                            ++it;
+                        }
+                    }
+                });
+            }
+            st->evictTimer->start(kVirtualOffscreenEvictMs);
+        }
+    };
+
+    host->onGeometry = [syncViewport](QRectF const&) { (*syncViewport)(); };
+    WatchScrollViewport(c.scroll, [syncViewport] { (*syncViewport)(); });
+
+    Reactive::Run([st, props, syncViewport, evictSlot] {
+        if (st->disposed || !st->host) return;
+        st->gap = props.gap.Given() ? props.gap.Now(st->ctx) : 8.0;
+        double pad = props.padding.Given() ? props.padding.Now(st->ctx) : 0.0;
+        st->padX = props.paddingX.Given() ? props.paddingX.Now(st->ctx) : pad;
+        st->padY = props.paddingY.Given() ? props.paddingY.Now(st->ctx) : pad;
+
+        bool shown = st->ctx.Shown();
+        if (!shown) {
+            st->pageShown = false;
+            if (st->sliceTimer) st->sliceTimer->stop();
+            if (!st->hideTrimTimer && st->host) {
+                st->hideTrimTimer = new QTimer(st->host);
+                st->hideTrimTimer->setSingleShot(true);
+                QObject::connect(st->hideTrimTimer, &QTimer::timeout, st->host, [st, evictSlot] {
+                    if (st->disposed || st->pageShown) return;
+                    for (auto& [_, slot] : st->mountedSlots) evictSlot(slot);
+                    st->mountedSlots.clear();
+                    st->buildQueue.clear();
+                    st->queuedSet.clear();
+                });
+            }
+            if (st->hideTrimTimer) st->hideTrimTimer->start(kVirtualOffscreenEvictMs);
+            return;
+        }
+        st->pageShown = true;
+        if (st->hideTrimTimer) st->hideTrimTimer->stop();
+
+        auto const& list = R::AsList(st->each.items ? st->each.items(st->ctx) : Value::List({}));
+        std::vector<Value> nextItems;
+        std::vector<std::string> nextKeys;
+        nextItems.reserve(list.size());
+        nextKeys.reserve(list.size());
+        std::unordered_set<std::string> seen;
+        for (auto const& row : list) {
+            std::string k = R::KeyText(R::At(row, {st->each.key}));
+            if (!seen.insert(k).second) continue;
+            nextItems.push_back(row);
+            nextKeys.push_back(std::move(k));
+        }
+
+        // Immediately evict deleted keys.
+        for (auto it = st->mountedSlots.begin(); it != st->mountedSlots.end();) {
+            if (!seen.contains(it->first)) {
+                evictSlot(it->second);
+                it = st->mountedSlots.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        st->items = std::move(nextItems);
+        st->keys = std::move(nextKeys);
+        (*syncViewport)();
+    });
+
+    Reactive::OnCleanup([st, evictSlot] {
+        st->disposed = true;
+        if (st->sliceTimer) st->sliceTimer->stop();
+        if (st->evictTimer) st->evictTimer->stop();
+        if (st->hideTrimTimer) st->hideTrimTimer->stop();
+        for (auto& [_, slot] : st->mountedSlots) evictSlot(slot);
+        st->mountedSlots.clear();
+        st->buildQueue.clear();
+        st->queuedSet.clear();
     });
 }
 
@@ -755,8 +1205,327 @@ void Grid(Parent const& p, Ctx const& c, GridProps props, Build children) {
 }
 
 void LazyGrid(Parent const& p, Ctx const& c, GridProps props, EachProps each, Build item) {
-    Grid(p, c, std::move(props), [each = std::move(each), item = std::move(item)](Parent const& gridP, Ctx const& gridC) {
-        Each(gridP, gridC, each, item);
+    auto* host = new BernBoxItem(BoxMode::Free);
+    host->fillWidth = true;
+    p.Add(host);
+
+    struct GridVirtState {
+        QPointer<BernBoxItem> host;
+        std::shared_ptr<ScrollInfo> scroll;
+        std::vector<Value> items;
+        std::vector<std::string> keys;
+        std::unordered_map<std::string, std::shared_ptr<VirtualSlot>> mountedSlots;
+        std::deque<int> buildQueue;
+        std::unordered_set<int> queuedSet;
+        QPointer<QTimer> sliceTimer;
+        QPointer<QTimer> evictTimer;
+        QPointer<QTimer> hideTrimTimer;
+        double minCellW = 180.0;
+        double gap = 12.0;
+        double rowGap = 12.0;
+        double padX = 0.0;
+        double padY = 0.0;
+        double cellRatio = 0.0;
+        double cellExtra = 0.0;
+        double estRowH = 200.0;
+        bool hasMeasuredRowH = false;
+        int cols = 1;
+        double cellW = 180.0;
+        double rowH = 200.0;
+        int rangeStart = 0;
+        int rangeEnd = -1;
+        bool pageShown = true;
+        bool firstBuildDone = false;
+        bool disposed = false;
+        Build itemBuild;
+        EachProps each;
+        Ctx ctx;
+    };
+
+    auto st = std::make_shared<GridVirtState>();
+    st->host = host;
+    st->scroll = c.scroll;
+    st->itemBuild = std::move(item);
+    st->each = std::move(each);
+    st->ctx = c;
+
+    auto evictSlot = [](std::shared_ptr<VirtualSlot> const& slot) {
+        if (!slot) return;
+        std::vector<QPointer<QQuickItem>> items;
+        if (slot->wrapper) items.push_back(slot->wrapper.data());
+        DeferredDispose::Enqueue(std::move(slot->scope), std::move(items));
+    };
+
+    auto updateMetrics = [st] {
+        if (!st->host || st->disposed) return;
+        double availW = std::max(0.0, (st->host->width() > 0.0 ? st->host->width() : 640.0) - st->padX * 2.0);
+        double minW = std::max(24.0, st->minCellW);
+        st->cols = std::max(1, static_cast<int>(std::floor((availW + st->gap) / (minW + st->gap))));
+        st->cellW = std::max(24.0, (availW - st->gap * static_cast<double>(st->cols - 1)) / static_cast<double>(st->cols));
+        if (st->cellRatio > 0.0) {
+            st->rowH = std::max(24.0, st->cellW / st->cellRatio + st->cellExtra);
+        } else {
+            st->rowH = std::max(32.0, st->hasMeasuredRowH ? st->estRowH : std::max(120.0, st->cellW));
+        }
+        size_t n = st->items.size();
+        size_t rows = (n + static_cast<size_t>(st->cols) - 1) / static_cast<size_t>(st->cols);
+        double totalH = st->padY * 2.0 + (rows > 0 ? (static_cast<double>(rows) * st->rowH + static_cast<double>(rows - 1) * st->rowGap) : 0.0);
+        SetImplicitEpsilon(st->host, availW + st->padX * 2.0, totalH);
+        st->host->fixedHeight = totalH;
+    };
+
+    auto computeRange = [st]() -> std::pair<int, int> {
+        int count = static_cast<int>(st->items.size());
+        if (count <= 0 || !st->host) return {0, -1};
+        double rowStride = std::max(16.0, st->rowH + st->rowGap);
+        int totalRows = (count + st->cols - 1) / st->cols;
+        double viewY = 0.0;
+        double viewH = 720.0;
+        if (st->scroll && st->scroll->flickable && !st->scroll->horizontal) {
+            auto* flick = st->scroll->flickable.data();
+            double cy = flick->property("contentY").toDouble();
+            double fh = flick->height();
+            if (fh > 0.0) viewH = fh;
+            QQuickItem* contentItem = qobject_cast<QQuickItem*>(flick->property("contentItem").value<QObject*>());
+            double originY = contentItem ? st->host->mapToItem(contentItem, QPointF(0.0, 0.0)).y() : st->host->y();
+            viewY = cy - originY;
+        } else if (st->host->window() && st->host->window()->height() > 0) {
+            viewH = static_cast<double>(st->host->window()->height());
+        }
+        double bufTop = viewY - kVirtualBufferBefore * viewH - st->padY;
+        double bufBottom = viewY + kVirtualBufferAfter * viewH - st->padY;
+        int firstRow = std::clamp(static_cast<int>(std::floor(bufTop / rowStride)), 0, totalRows - 1);
+        int lastRow = std::clamp(static_cast<int>(std::ceil(bufBottom / rowStride)), firstRow, totalRows - 1);
+        int firstIdx = firstRow * st->cols;
+        int lastIdx = std::min(count - 1, (lastRow + 1) * st->cols - 1);
+        return {firstIdx, lastIdx};
+    };
+
+    auto positionSlot = [st](VirtualSlot& slot) {
+        if (!slot.wrapper) return;
+        int row = slot.index / st->cols;
+        int col = slot.index % st->cols;
+        double x = st->padX + static_cast<double>(col) * (st->cellW + st->gap);
+        double y = st->padY + static_cast<double>(row) * (st->rowH + st->rowGap);
+        SetGeomEpsilon(slot.wrapper, x, y, st->cellW, st->rowH);
+    };
+
+    auto pumpBuild = std::make_shared<std::function<void(bool)>>();
+    auto syncViewport = std::make_shared<std::function<void()>>();
+
+    *pumpBuild = [st, pumpBuild, updateMetrics, positionSlot](bool firstPass) {
+        if (st->disposed || !st->host || !st->pageShown) return;
+        double const startMs = MonotonicMillis();
+        size_t const maxItems = firstPass ? kMaxFirstFrameVirtualItems : static_cast<size_t>(16);
+        size_t built = 0;
+        bool rowHChanged = false;
+
+        while (!st->buildQueue.empty() && built < maxItems) {
+            if (built > 0 && (MonotonicMillis() - startMs) >= kVirtualFrameBudgetMs) break;
+            int idx = st->buildQueue.front();
+            st->buildQueue.pop_front();
+            st->queuedSet.erase(idx);
+            if (idx < st->rangeStart || idx > st->rangeEnd || idx < 0 || static_cast<size_t>(idx) >= st->items.size()) {
+                continue;
+            }
+            std::string const& k = st->keys[static_cast<size_t>(idx)];
+            if (st->mountedSlots.contains(k)) continue;
+
+            auto slot = std::make_shared<VirtualSlot>();
+            slot->key = k;
+            slot->index = idx;
+            slot->value = Cell<Value>(st->items[static_cast<size_t>(idx)]);
+            slot->inRange = true;
+            auto* wrap = new BernBoxItem(BoxMode::Layers, st->host);
+            slot->wrapper = wrap;
+            slot->scope = std::make_unique<Scope>();
+            auto valCell = slot->value;
+            Ctx rowCtx = st->ctx.WithLocal(st->each.variable ? st->each.variable : "item",
+                                      [valCell] { return valCell.Get(); })
+                                .WithKey([k] { return k; });
+            slot->scope->Run([&] {
+                if (st->itemBuild) st->itemBuild(Parent::Of(wrap), rowCtx);
+            });
+            wrap->setWidth(st->cellW);
+            wrap->LayoutNow();
+            if (st->cellRatio <= 0.0 && !st->hasMeasuredRowH) {
+                double measured = DesiredHeight(wrap);
+                if (measured > 16.0) {
+                    st->estRowH = measured;
+                    st->hasMeasuredRowH = true;
+                    rowHChanged = true;
+                }
+            }
+            positionSlot(*slot);
+            st->mountedSlots.emplace(k, std::move(slot));
+            ++built;
+        }
+        st->firstBuildDone = true;
+
+        if (rowHChanged) {
+            updateMetrics();
+            for (auto& [_, slot] : st->mountedSlots) {
+                if (slot && slot->inRange) positionSlot(*slot);
+            }
+        }
+
+        if (!st->buildQueue.empty() && st->host) {
+            if (!st->sliceTimer) {
+                st->sliceTimer = new QTimer(st->host);
+                st->sliceTimer->setSingleShot(true);
+                QObject::connect(st->sliceTimer, &QTimer::timeout, st->host, [pumpBuild] { (*pumpBuild)(false); });
+            }
+            if (!st->sliceTimer->isActive()) st->sliceTimer->start(16);
+        }
+    };
+
+    *syncViewport = [st, updateMetrics, computeRange, positionSlot, pumpBuild, evictSlot] {
+        if (st->disposed || !st->host || !st->pageShown) return;
+        updateMetrics();
+        auto [first, last] = computeRange();
+        st->rangeStart = first;
+        st->rangeEnd = last;
+        double const nowMs = MonotonicMillis();
+
+        std::unordered_set<std::string> liveKeys;
+        if (last >= first) {
+            liveKeys.reserve(static_cast<size_t>(last - first + 1));
+            for (int i = first; i <= last; ++i) {
+                liveKeys.insert(st->keys[static_cast<size_t>(i)]);
+            }
+        }
+
+        size_t offscreenCount = 0;
+        for (auto it = st->mountedSlots.begin(); it != st->mountedSlots.end();) {
+            auto& slot = it->second;
+            if (!liveKeys.contains(it->first)) {
+                slot->inRange = false;
+                if (slot->wrapper) slot->wrapper->setVisible(false);
+                if (slot->hiddenSinceMs <= 0.0) slot->hiddenSinceMs = nowMs;
+                ++offscreenCount;
+                if (offscreenCount > kVirtualOffscreenSlack || (nowMs - slot->hiddenSinceMs) >= kVirtualOffscreenEvictMs) {
+                    evictSlot(slot);
+                    it = st->mountedSlots.erase(it);
+                    continue;
+                }
+            }
+            ++it;
+        }
+
+        st->buildQueue.clear();
+        st->queuedSet.clear();
+        if (last >= first) {
+            for (int i = first; i <= last; ++i) {
+                std::string const& k = st->keys[static_cast<size_t>(i)];
+                if (auto it = st->mountedSlots.find(k); it != st->mountedSlots.end()) {
+                    auto& slot = it->second;
+                    slot->index = i;
+                    slot->inRange = true;
+                    slot->hiddenSinceMs = 0.0;
+                    slot->value.Set(st->items[static_cast<size_t>(i)]);
+                    if (slot->wrapper) slot->wrapper->setVisible(true);
+                    positionSlot(*slot);
+                } else if (st->queuedSet.insert(i).second) {
+                    st->buildQueue.push_back(i);
+                }
+            }
+        }
+
+        if (!st->buildQueue.empty()) {
+            (*pumpBuild)(!st->firstBuildDone);
+        }
+
+        if (offscreenCount > 0 && st->host) {
+            if (!st->evictTimer) {
+                st->evictTimer = new QTimer(st->host);
+                st->evictTimer->setSingleShot(true);
+                QObject::connect(st->evictTimer, &QTimer::timeout, st->host, [st, evictSlot] {
+                    if (st->disposed) return;
+                    double now = MonotonicMillis();
+                    for (auto it = st->mountedSlots.begin(); it != st->mountedSlots.end();) {
+                        if (!it->second->inRange && (now - it->second->hiddenSinceMs) >= kVirtualOffscreenEvictMs) {
+                            evictSlot(it->second);
+                            it = st->mountedSlots.erase(it);
+                        } else {
+                            ++it;
+                        }
+                    }
+                });
+            }
+            st->evictTimer->start(kVirtualOffscreenEvictMs);
+        }
+    };
+
+    host->onGeometry = [syncViewport](QRectF const&) { (*syncViewport)(); };
+    WatchScrollViewport(c.scroll, [syncViewport] { (*syncViewport)(); });
+
+    Reactive::Run([st, props, syncViewport, evictSlot] {
+        if (st->disposed || !st->host) return;
+        st->minCellW = props.minWidth.Given() ? props.minWidth.Now(st->ctx) : 180.0;
+        st->gap = props.gap.Given() ? props.gap.Now(st->ctx) : 12.0;
+        st->rowGap = props.rowGap.Given() ? props.rowGap.Now(st->ctx) : st->gap;
+        double pad = props.padding.Given() ? props.padding.Now(st->ctx) : 0.0;
+        st->padX = props.paddingX.Given() ? props.paddingX.Now(st->ctx) : pad;
+        st->padY = props.paddingY.Given() ? props.paddingY.Now(st->ctx) : pad;
+        st->cellRatio = props.cellRatio.value_or(0.0);
+        st->cellExtra = props.cellExtra.Given() ? props.cellExtra.Now(st->ctx) : 0.0;
+
+        bool shown = st->ctx.Shown();
+        if (!shown) {
+            st->pageShown = false;
+            if (st->sliceTimer) st->sliceTimer->stop();
+            if (!st->hideTrimTimer && st->host) {
+                st->hideTrimTimer = new QTimer(st->host);
+                st->hideTrimTimer->setSingleShot(true);
+                QObject::connect(st->hideTrimTimer, &QTimer::timeout, st->host, [st, evictSlot] {
+                    if (st->disposed || st->pageShown) return;
+                    for (auto& [_, slot] : st->mountedSlots) evictSlot(slot);
+                    st->mountedSlots.clear();
+                    st->buildQueue.clear();
+                    st->queuedSet.clear();
+                });
+            }
+            if (st->hideTrimTimer) st->hideTrimTimer->start(kVirtualOffscreenEvictMs);
+            return;
+        }
+        st->pageShown = true;
+        if (st->hideTrimTimer) st->hideTrimTimer->stop();
+
+        auto const& list = R::AsList(st->each.items ? st->each.items(st->ctx) : Value::List({}));
+        std::vector<Value> nextItems;
+        std::vector<std::string> nextKeys;
+        nextItems.reserve(list.size());
+        nextKeys.reserve(list.size());
+        std::unordered_set<std::string> seen;
+        for (auto const& row : list) {
+            std::string k = R::KeyText(R::At(row, {st->each.key}));
+            if (!seen.insert(k).second) continue;
+            nextItems.push_back(row);
+            nextKeys.push_back(std::move(k));
+        }
+
+        for (auto it = st->mountedSlots.begin(); it != st->mountedSlots.end();) {
+            if (!seen.contains(it->first)) {
+                evictSlot(it->second);
+                it = st->mountedSlots.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        st->items = std::move(nextItems);
+        st->keys = std::move(nextKeys);
+        (*syncViewport)();
+    });
+
+    Reactive::OnCleanup([st, evictSlot] {
+        st->disposed = true;
+        if (st->sliceTimer) st->sliceTimer->stop();
+        if (st->evictTimer) st->evictTimer->stop();
+        if (st->hideTrimTimer) st->hideTrimTimer->stop();
+        for (auto& [_, slot] : st->mountedSlots) evictSlot(slot);
+        st->mountedSlots.clear();
+        st->buildQueue.clear();
+        st->queuedSet.clear();
     });
 }
 
@@ -770,15 +1539,22 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
     box->fillWidth = fills && !props.width.Given();
     box->fillHeight = fills && !props.height.Given();
 
-    QQuickItem* bgRect = nullptr;
+    BernSurfaceItem* bgRect = nullptr;
     if (props.style && props.style->draws) {
-        bgRect = CreateQmlItem(nullptr,
-            "import QtQuick; Rectangle { property bool bernBackground: true; anchors.fill: parent; color: 'transparent'; border.width: 0; border.color: 'transparent'; }");
-        if (bgRect) {
-            bgRect->setZ(-100);
-            bgRect->setParentItem(box);
-            box->clipChildren = props.style->corner.has_value();
-        }
+        bgRect = new BernSurfaceItem(box);
+        bgRect->setBernBackground(true);
+        bgRect->setZ(-100);
+        box->clipChildren = props.style->corner.has_value();
+        QPointer<BernSurfaceItem> weakBgSync(bgRect);
+        QPointer<BernBoxItem> weakBoxSync(box);
+        auto syncBg = [weakBgSync, weakBoxSync] {
+            if (weakBgSync && weakBoxSync) {
+                weakBgSync->setWidth(weakBoxSync->width());
+                weakBgSync->setHeight(weakBoxSync->height());
+            }
+        };
+        QObject::connect(box, &QQuickItem::widthChanged, bgRect, syncBg);
+        QObject::connect(box, &QQuickItem::heightChanged, bgRect, syncBg);
     }
 
     QPointer<BernBoxItem> weak(box);
@@ -896,11 +1672,17 @@ void Marquee(Parent const& p, Ctx const& c, MarqueeProps props, Build children) 
     QPointer<BernBoxItem> weakClip(clip);
     QPointer<BernBoxItem> weakTrack(track);
 
-    Reactive::Run([weakClip, durationSec, paused, c, props] {
+    QPointer<QTimer> weakTimer(timer);
+    Reactive::Run([weakClip, weakTimer, durationSec, paused, c, props] {
         if (!weakClip) return;
         *durationSec = std::max(0.5, props.duration.Given() ? props.duration.Now(c) : 12.0);
         *paused = props.paused ? R::Truthy(props.paused(c)) : false;
         if (props.opacity.Given()) weakClip->setOpacity(std::clamp(props.opacity.Now(c), 0.0, 1.0));
+        bool active = c.Shown() && !*paused;
+        if (weakTimer) {
+            if (active && !weakTimer->isActive()) weakTimer->start();
+            else if (!active && weakTimer->isActive()) weakTimer->stop();
+        }
     });
 
     QObject::connect(timer, &QTimer::timeout, clip, [weakClip, weakTrack, offset, durationSec, paused] {
@@ -1169,6 +1951,19 @@ Flickable {
     auto info = std::make_shared<ScrollInfo>();
     info->flickable = flick;
     info->horizontal = horizontal;
+
+    std::weak_ptr<ScrollInfo> weakInfo(info);
+    auto notifyScroll = [weakInfo] {
+        if (auto locked = weakInfo.lock()) locked->NotifyViewport();
+    };
+    if (flick->metaObject()->indexOfSignal("contentXChanged()") >= 0) {
+        ConnectQml(flick, SIGNAL(contentXChanged()), sv, notifyScroll);
+    }
+    if (flick->metaObject()->indexOfSignal("contentYChanged()") >= 0) {
+        ConnectQml(flick, SIGNAL(contentYChanged()), sv, notifyScroll);
+    }
+    QObject::connect(flick, &QQuickItem::widthChanged, sv, notifyScroll);
+    QObject::connect(flick, &QQuickItem::heightChanged, sv, notifyScroll);
 
     if (props.scrollKey && props.scrollTo) {
         auto mounted = std::make_shared<bool>(false);
@@ -1769,18 +2564,17 @@ void SplitView(Parent const& p, Ctx const& c, SplitViewProps props, Build search
     if (detail) detail(Parent::Of(detailContent), detailCtx);
     if (detailFooter) detailFooter(Parent::Of(detailCol), detailCtx);
 
-    // Subtle 1px divider between sidebar and detail.
-    auto* sep = CreateQmlItem("qrc:/Bern/BernDivider.qml", "import QtQuick; Rectangle { implicitWidth: 1; }");
-    if (sep) {
-        sep->setProperty("bernFixedW", 1.0);
-        sep->setProperty("bernFillH", true);
-        QPointer<QQuickItem> weakSep(sep);
-        Reactive::Run([weakSep, c, props] {
-            if (!weakSep) return;
-            weakSep->setProperty("color", ColorOf(c.win, IsDark(c.win), Paint("control.border")));
-            if (props.collapsed) weakSep->setVisible(!R::Truthy(c.Read(*props.collapsed)));
-        });
-    }
+    // Subtle 1px divider between sidebar and detail (pure Scene Graph item).
+    auto* sep = new BernSurfaceItem();
+    sep->setImplicitWidth(1.0);
+    sep->setProperty("bernFixedW", 1.0);
+    sep->setProperty("bernFillH", true);
+    QPointer<BernSurfaceItem> weakSep(sep);
+    Reactive::Run([weakSep, c, props] {
+        if (!weakSep) return;
+        weakSep->setColor(ColorOf(c.win, IsDark(c.win), Paint("control.border")));
+        if (props.collapsed) weakSep->setVisible(!R::Truthy(c.Read(*props.collapsed)));
+    });
 
     if (sidebarPanel) Parent::Of(root).Add(sidebarPanel);
     else Parent::Of(root).Add(sidebarCol);
@@ -1906,9 +2700,7 @@ void Navigation(Parent const& p, Ctx const& c, char const* id, Field path, Build
         rootShown.Set(!hasDest);
         std::vector<QQuickItem*> rootEls;
         if (rootRegion.region) rootRegion.region->Elements(rootEls);
-        for (QQuickItem* el : rootEls) {
-            if (el) el->setVisible(!hasDest);
-        }
+        IsolateSubtreeVisibility(rootEls, !hasDest, c.win);
 
         if (*destScope) (*destScope)->Dispose();
         destRegion.Clear(true);
@@ -2061,12 +2853,44 @@ TabBar {
         });
     }
 
+    constexpr size_t kMaxKeepAliveTabPages = 3;
+    struct KeptTab {
+        int64_t id = -1;
+        Cell<bool> shown{false};
+        Parent sub;
+        std::unique_ptr<Scope> scope;
+    };
+
     QPointer<QQuickItem> weakBar(tabBar);
     Parent contentRegion = Parent::Of(contentHost).Sub();
-    auto contentScope = std::make_shared<std::unique_ptr<Scope>>();
+    auto keptTabs = std::make_shared<std::unordered_map<int64_t, std::shared_ptr<KeptTab>>>();
+    auto tabLru = std::make_shared<std::list<int64_t>>();
     auto currentTabId = std::make_shared<int64_t>(-1);
 
-    Reactive::Run([weakBar, reg, contentRegion, contentScope, currentTabId, tabsCtx, props] {
+    auto evictTab = [contentRegion](std::shared_ptr<KeptTab> const& entry) {
+        if (!entry) return;
+        entry->shown.Set(false);
+        std::vector<QQuickItem*> els;
+        if (entry->sub.region) entry->sub.region->Elements(els);
+        std::vector<QPointer<QQuickItem>> items;
+        items.reserve(els.size());
+        for (QQuickItem* el : els) {
+            if (el) {
+                el->setParentItem(nullptr);
+                el->setVisible(false);
+                items.emplace_back(el);
+            }
+        }
+        if (entry->sub.region) entry->sub.region->items.clear();
+        if (contentRegion.region && entry->sub.region) {
+            std::erase_if(contentRegion.region->items, [&](Region::Entry const& e) {
+                return e.region.get() == entry->sub.region.get();
+            });
+        }
+        DeferredDispose::Enqueue(std::move(entry->scope), std::move(items));
+    };
+
+    Reactive::Run([weakBar, reg, contentRegion, keptTabs, tabLru, currentTabId, tabsCtx, props, evictTab] {
         reg->version.Track();
         Value sel = tabsCtx.Read(props.selection);
 
@@ -2074,9 +2898,12 @@ TabBar {
         int activeIndex = -1;
         int64_t matchedId = -1;
         TabEntry const* matchedEntry = nullptr;
+        std::unordered_set<int64_t> liveTabIds;
+        liveTabIds.reserve(reg->entries.size());
 
         for (size_t i = 0; i < reg->entries.size(); ++i) {
             auto const& entry = reg->entries[i];
+            liveTabIds.insert(entry.id);
             bool isSel = (entry.value == sel);
             if (isSel) {
                 activeIndex = static_cast<int>(i);
@@ -2098,19 +2925,62 @@ TabBar {
             if (activeIndex >= 0) weakBar->setProperty("currentIndex", activeIndex);
         }
 
+        // Evict any kept tabs whose declaration was removed.
+        for (auto it = keptTabs->begin(); it != keptTabs->end();) {
+            if (!liveTabIds.contains(it->first)) {
+                tabLru->remove(it->first);
+                evictTab(it->second);
+                it = keptTabs->erase(it);
+            } else {
+                ++it;
+            }
+        }
+
         if (matchedId != *currentTabId) {
+            if (*currentTabId >= 0) {
+                if (auto prevIt = keptTabs->find(*currentTabId); prevIt != keptTabs->end()) {
+                    prevIt->second->shown.Set(false);
+                    std::vector<QQuickItem*> els;
+                    if (prevIt->second->sub.region) prevIt->second->sub.region->Elements(els);
+                    IsolateSubtreeVisibility(els, false, tabsCtx.win);
+                }
+            }
             *currentTabId = matchedId;
-            if (*contentScope) (*contentScope)->Dispose();
-            contentRegion.Clear(true);
-            if (matchedEntry && matchedEntry->spec.build) {
-                *contentScope = std::make_unique<Scope>();
-                (*contentScope)->Run([&] { matchedEntry->spec.build(contentRegion, tabsCtx); });
+            if (matchedId >= 0 && matchedEntry) {
+                tabLru->remove(matchedId);
+                tabLru->push_back(matchedId);
+                if (auto it = keptTabs->find(matchedId); it != keptTabs->end()) {
+                    it->second->shown.Set(true);
+                    std::vector<QQuickItem*> els;
+                    if (it->second->sub.region) it->second->sub.region->Elements(els);
+                    IsolateSubtreeVisibility(els, true, tabsCtx.win);
+                } else if (matchedEntry->spec.build) {
+                    auto entry = std::make_shared<KeptTab>();
+                    entry->id = matchedId;
+                    entry->shown = Cell<bool>(true);
+                    entry->sub = contentRegion.Sub();
+                    entry->scope = std::make_unique<Scope>();
+                    Ctx tabPageCtx = tabsCtx.WithShown(entry->shown);
+                    entry->scope->Run([&] { matchedEntry->spec.build(entry->sub, tabPageCtx); });
+                    (*keptTabs)[matchedId] = std::move(entry);
+                }
+                while (tabLru->size() > kMaxKeepAliveTabPages) {
+                    int64_t oldestId = tabLru->front();
+                    if (oldestId == matchedId) break;
+                    tabLru->pop_front();
+                    if (auto oldIt = keptTabs->find(oldestId); oldIt != keptTabs->end()) {
+                        evictTab(oldIt->second);
+                        keptTabs->erase(oldIt);
+                    }
+                }
             }
         }
     });
 
-    Reactive::OnCleanup([contentScope] {
-        if (*contentScope) (*contentScope)->Dispose();
+    Reactive::OnCleanup([keptTabs, tabLru, evictTab] {
+        for (auto& [_, e] : *keptTabs) evictTab(e);
+        keptTabs->clear();
+        tabLru->clear();
     });
 
     if (props.id) {
@@ -2201,9 +3071,9 @@ void Spacer(Parent const& p) {
 
 void Divider(Parent const& p, Ctx const& c) {
     bool inRow = p.IsHorizontal();
-    QQuickItem* line = CreateQmlItem("qrc:/Bern/BernDivider.qml",
-        "import QtQuick; Rectangle { implicitWidth: 1; implicitHeight: 1; }");
-    if (!line) return;
+    auto* line = new BernSurfaceItem();
+    line->setImplicitWidth(1.0);
+    line->setImplicitHeight(1.0);
     if (inRow) {
         line->setProperty("bernFixedW", 1.0);
         line->setProperty("bernFillH", true);
@@ -2211,10 +3081,10 @@ void Divider(Parent const& p, Ctx const& c) {
         line->setProperty("bernFillW", true);
         line->setProperty("bernFixedH", 1.0);
     }
-    QPointer<QQuickItem> weak(line);
+    QPointer<BernSurfaceItem> weak(line);
     Reactive::Run([weak, c] {
         if (!weak) return;
-        weak->setProperty("color", ColorOf(c.win, IsDark(c.win), Paint("control.border")));
+        weak->setColor(ColorOf(c.win, IsDark(c.win), Paint("control.border")));
     });
     p.Add(line);
 }
@@ -2511,7 +3381,7 @@ void Decorate(Parent const& p, Ctx const& c, DecorateProps props, Build build) {
         QPointer<QTimer> weakTimer(spinTimer);
         Reactive::Run([weakTimer, innerCtx, spin = props.spin] {
             if (!weakTimer) return;
-            if (R::Truthy(spin(innerCtx))) {
+            if (innerCtx.Shown() && R::Truthy(spin(innerCtx))) {
                 if (!weakTimer->isActive()) weakTimer->start();
             } else {
                 weakTimer->stop();
@@ -2674,7 +3544,8 @@ void Match(Parent const& p, Ctx const& c, Get value, std::vector<MatchArm> arms,
     Parent region = p.Sub();
 
     if (keepAlive) {
-        // LRU kept-alive pages for top-level SplitView detail routing.
+        // Bounded LRU kept-alive pages (Match=2) with full hidden isolation & DeferredDispose.
+        constexpr size_t kMaxKeepAliveMatchPages = 2;
         struct KeptArm {
             int index = -1;
             Cell<Value> val;
@@ -2683,9 +3554,33 @@ void Match(Parent const& p, Ctx const& c, Get value, std::vector<MatchArm> arms,
             std::unique_ptr<Scope> scope;
         };
         auto kept = std::make_shared<std::unordered_map<int, std::shared_ptr<KeptArm>>>();
+        auto lruOrder = std::make_shared<std::list<int>>();
         auto activeIdx = std::make_shared<int>(-1);
 
-        Reactive::Run([region, kept, activeIdx, c, value, arms] {
+        auto evictArm = [region](std::shared_ptr<KeptArm> const& entry) {
+            if (!entry) return;
+            entry->shown.Set(false);
+            std::vector<QQuickItem*> els;
+            if (entry->sub.region) entry->sub.region->Elements(els);
+            std::vector<QPointer<QQuickItem>> items;
+            items.reserve(els.size());
+            for (QQuickItem* el : els) {
+                if (el) {
+                    el->setParentItem(nullptr);
+                    el->setVisible(false);
+                    items.emplace_back(el);
+                }
+            }
+            if (entry->sub.region) entry->sub.region->items.clear();
+            if (region.region && entry->sub.region) {
+                std::erase_if(region.region->items, [&](Region::Entry const& e) {
+                    return e.region.get() == entry->sub.region.get();
+                });
+            }
+            DeferredDispose::Enqueue(std::move(entry->scope), std::move(items));
+        };
+
+        Reactive::Run([region, kept, lruOrder, activeIdx, c, value, arms, evictArm] {
             Value cur = value ? value(c) : Value::Unit();
             auto tag = R::Tag(cur);
             int matched = -1;
@@ -2710,18 +3605,21 @@ void Match(Parent const& p, Ctx const& c, Get value, std::vector<MatchArm> arms,
                     it->second->shown.Set(false);
                     std::vector<QQuickItem*> els;
                     if (it->second->sub.region) it->second->sub.region->Elements(els);
-                    for (QQuickItem* el : els) if (el) el->setVisible(false);
+                    IsolateSubtreeVisibility(els, false, c.win);
                 }
             }
             *activeIdx = matched;
             if (matched < 0) return;
+
+            lruOrder->remove(matched);
+            lruOrder->push_back(matched);
 
             if (auto it = kept->find(matched); it != kept->end()) {
                 it->second->val.Set(cur);
                 it->second->shown.Set(true);
                 std::vector<QQuickItem*> els;
                 if (it->second->sub.region) it->second->sub.region->Elements(els);
-                for (QQuickItem* el : els) if (el) el->setVisible(true);
+                IsolateSubtreeVisibility(els, true, c.win);
             } else {
                 auto entry = std::make_shared<KeptArm>();
                 entry->index = matched;
@@ -2741,16 +3639,24 @@ void Match(Parent const& p, Ctx const& c, Get value, std::vector<MatchArm> arms,
                         arms[static_cast<size_t>(matched)].build(entry->sub, armCtx);
                     }
                 });
-                (*kept)[matched] = entry;
+                (*kept)[matched] = std::move(entry);
+            }
+
+            while (lruOrder->size() > kMaxKeepAliveMatchPages) {
+                int oldest = lruOrder->front();
+                if (oldest == matched) break;
+                lruOrder->pop_front();
+                if (auto oldIt = kept->find(oldest); oldIt != kept->end()) {
+                    evictArm(oldIt->second);
+                    kept->erase(oldIt);
+                }
             }
         });
 
-        Reactive::OnCleanup([kept, region] {
-            for (auto& [_, e] : *kept) {
-                if (e->scope) e->scope->Dispose();
-            }
+        Reactive::OnCleanup([kept, lruOrder, evictArm] {
+            for (auto& [_, e] : *kept) evictArm(e);
             kept->clear();
-            region.Clear(true);
+            lruOrder->clear();
         });
         return;
     }
@@ -2888,10 +3794,15 @@ void MountQmlNativeView(Parent const& p, Ctx const& c, QmlNativeHost host) {
     }
 
     QPointer<QmlNativeBridge> weakBridge(bridge);
-    Reactive::Run([weakBridge, sharedHost] {
+    auto lastThemeTick = std::make_shared<uint64_t>(UINT64_MAX);
+    Reactive::Run([weakBridge, sharedHost, lastThemeTick] {
         if (!weakBridge) return;
-        B::themeTick.Get();
-        weakBridge->NotifyTheme();
+        uint64_t tick = B::themeTick.Get();
+        if (*lastThemeTick != tick) {
+            *lastThemeTick = tick;
+            weakBridge->NotifyTheme();
+        }
+        weakBridge->BeginPropsBatch();
         for (auto const& v : sharedHost->values) {
             if (v.get) weakBridge->SetProp(Wide(v.name), ValueToVariant(v.get()));
         }
@@ -2910,28 +3821,16 @@ void MountQmlNativeView(Parent const& p, Ctx const& c, QmlNativeHost host) {
         for (auto const& inp : sharedHost->inputs) {
             if (inp.get) weakBridge->SetProp(Wide(inp.id), inp.get());
         }
+        weakBridge->EndPropsBatch();
     });
 
-    auto* comp = new QQmlComponent(eng);
-    QString const& src = sharedHost->url;
-    if (src.startsWith(QStringLiteral("qrc:")) || src.startsWith(QStringLiteral("file:")) || QFileInfo::exists(src)) {
-        QUrl url = (src.startsWith(QStringLiteral("qrc:")) || src.startsWith(QStringLiteral("file:")))
-                       ? QUrl(src)
-                       : QUrl::fromLocalFile(src);
-        comp->loadUrl(url, QQmlComponent::PreferSynchronous);
-    } else {
-        comp->setData(src.toUtf8(), QUrl(QStringLiteral("qrc:/Bern/native_view.qml")));
-    }
-
+    QQmlComponent* comp = GetOrCompileQmlSource(sharedHost->url);
     QQuickItem* item = nullptr;
-    if (!comp->isError() && comp->status() == QQmlComponent::Ready) {
+    if (comp) {
         QObject* obj = comp->create(qmlCtx);
         item = qobject_cast<QQuickItem*>(obj);
         if (!item && obj) delete obj;
-    } else {
-        Report("native qml error: " + Utf8(comp->errorString()));
     }
-    delete comp;
 
     if (item) {
         qmlCtx->setParent(item);

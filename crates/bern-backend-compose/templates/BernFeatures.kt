@@ -46,7 +46,16 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.SubcomposeLayoutState
+import androidx.compose.ui.layout.SubcomposeSlotReusePolicy
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.toSize
@@ -222,6 +231,7 @@ import androidx.compose.ui.unit.Dp
 /// The accent, appearance and default font family the application chose at
 /// run time (`WindowSet(accent:, appearance:, font_family:)`); unset, the
 /// system's.
+@Stable
 object BernThemeState {
     var accent by mutableStateOf<BernColor?>(null)
     var appearance by mutableStateOf<String?>(null)
@@ -234,6 +244,7 @@ val LocalBernFontFamily = compositionLocalOf { "" }
 /// Runtime semantic palette (`WindowSet(palette:)`), parsed from a JSON object
 /// mapping semantic roles to `{ "light": "#RRGGBB", "dark": "#RRGGBB" }`.
 /// Reading `roles` inside a Composable subscribes it to live updates.
+@Stable
 object BernRuntimePalette {
     var roles by mutableStateOf<Map<String, BernColor.Fixed>>(emptyMap())
         private set
@@ -810,6 +821,7 @@ fun BernShortcut(
     holdAfter: Double = 0.3,
     action: () -> Unit,
 ) {
+    if (!LocalBernPageVisible.current) return
     val token = remember { Any() }
     SideEffect { BernShortcuts.register(token, shortcut, action, active, quiet, hold, holdAfter) }
     DisposableEffect(token) { onDispose { BernShortcuts.remove(token) } }
@@ -828,7 +840,9 @@ fun BernShortcut(
 @Composable
 fun bernDefaultFocus(): Modifier {
     val requester = remember { FocusRequester() }
-    LaunchedEffect(requester) {
+    val pageVisible = LocalBernPageVisible.current
+    LaunchedEffect(requester, pageVisible) {
+        if (!pageVisible) return@LaunchedEffect
         // A control waiting for what it acts on cannot take the focus yet.
         repeat(50) {
             if (runCatching { requester.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
@@ -840,47 +854,88 @@ fun bernDefaultFocus(): Modifier {
 
 // MARK: - Lengths
 
+/// State-backed animated length for callers that defer reads to layout or
+/// layer phases (`Modifier.layout`, `Modifier.offset`, `Modifier.graphicsLayer`).
+@Composable
+fun bernLengthState(value: Dp, motion: BernMotion): State<Dp> {
+    val clamped = value.coerceAtLeast(0.dp)
+    if (bernReduceMotion()) return rememberUpdatedState(clamped)
+    return animateDpAsState(clamped, motion.spec(), label = "length")
+}
+
+/// State-backed animated float for callers that defer reads to draw or layer
+/// phases (`Modifier.graphicsLayer`, `Modifier.drawBehind`).
+@Composable
+fun bernFloatState(value: Float, motion: BernMotion): State<Float> {
+    if (bernReduceMotion()) return rememberUpdatedState(value)
+    return animateFloatAsState(value, motion.spec(), label = "float")
+}
+
+/// Deferred layout modifier reading animated width in the layout phase.
+fun Modifier.bernAnimatedWidth(width: State<Dp>): Modifier = layout { measurable, constraints ->
+    val w = width.value.coerceAtLeast(0.dp).roundToPx().coerceIn(constraints.minWidth, constraints.maxWidth)
+    val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+    layout(w, placeable.height) { placeable.placeRelative(0, 0) }
+}
+
+/// Deferred layout modifier reading animated height in the layout phase.
+fun Modifier.bernAnimatedHeight(height: State<Dp>): Modifier = layout { measurable, constraints ->
+    val h = height.value.coerceAtLeast(0.dp).roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
+    val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+    layout(placeable.width, h) { placeable.placeRelative(0, 0) }
+}
+
+/// Deferred offset modifier reading animated coordinates in the placement phase.
+fun Modifier.bernAnimatedOffset(x: State<Dp>, y: State<Dp>): Modifier = offset {
+    IntOffset(x.value.roundToPx(), y.value.roundToPx())
+}
+
 /// A length that follows state, moving to each new value with `motion`;
 /// at once when the system turned animations off. A spring that overshoots
 /// zero stops there, since lengths are never negative.
 @Composable
-fun bernLength(value: Dp, motion: BernMotion): Dp {
-    if (bernReduceMotion()) return value
-    val moving by animateDpAsState(value, motion.spec(), label = "length")
-    return moving.coerceAtLeast(0.dp)
-}
+fun bernLength(value: Dp, motion: BernMotion): Dp =
+    bernLengthState(value, motion).value.coerceAtLeast(0.dp)
 
 @Composable
-fun bernFloat(value: Float, motion: BernMotion): Float {
-    if (bernReduceMotion()) return value
-    val moving by androidx.compose.animation.core.animateFloatAsState(value, motion.spec(), label = "float")
-    return moving
-}
+fun bernFloat(value: Float, motion: BernMotion): Float =
+    bernFloatState(value, motion).value
 
 @Composable
 fun Modifier.bernOpacity(value: Float, motion: BernMotion? = null): Modifier {
     val clamped = value.coerceIn(0f, 1f)
-    val shown = if (motion != null) bernFloat(clamped, motion).coerceIn(0f, 1f) else clamped
-    return this.graphicsLayer { alpha = shown }
+    if (motion == null || bernReduceMotion()) {
+        return this.graphicsLayer { alpha = clamped }
+    }
+    val moving = bernFloatState(clamped, motion)
+    return this.graphicsLayer { alpha = moving.value.coerceIn(0f, 1f) }
 }
 
 // MARK: - Shadows
 
 /// The look's shadow, as if lifted off the page, growing and settling with
-/// the state's spring; the spring runs only while the shadow changes, as
-/// in `bernTransform`.
+/// the state's spring; the spring runs only while the shadow changes, and
+/// reads are deferred into `graphicsLayer` so animation frames never recompose
+/// the parent composable.
 @Composable
 fun Modifier.bernShadow(look: BernLook, motion: BernMotion, shape: Shape): Modifier {
     if (bernReduceMotion()) return this
-    val radius = (look.shadowRadius ?: 0.0).toFloat()
+    val radius = (look.shadowRadius ?: 0.0).toFloat().coerceAtLeast(0f)
     val lifting = remember { androidx.compose.animation.core.Animatable(radius) }
-    if (lifting.isRunning || lifting.targetValue != radius) {
+    val animating = lifting.isRunning || lifting.targetValue != radius
+    if (animating) {
         LaunchedEffect(radius) { lifting.animateTo(radius, motion.spec()) }
     }
-    val elevation = lifting.value.dp
-    if (elevation.value <= 0f) return this
+    if (!animating && radius <= 0f) return this
     val shade = Color.Black.copy(alpha = (look.shadowOpacity ?: 0.2).toFloat())
-    return shadow(elevation, shape, clip = false, ambientColor = shade, spotColor = shade)
+    return graphicsLayer {
+        val elevation = lifting.value.coerceAtLeast(0f)
+        shadowElevation = elevation * density
+        this.shape = shape
+        clip = false
+        ambientShadowColor = shade
+        spotShadowColor = shade
+    }
 }
 
 // @bern:wear-skip-start
@@ -993,6 +1048,8 @@ fun BernToolbarSearch(
     results: @Composable ColumnScope.() -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    val pageVisible = LocalBernPageVisible.current
+    LaunchedEffect(pageVisible) { if (!pageVisible) open = false }
     BernControl(
         target, "search", prompt,
         actions = BernControlActions(edit = onText, submit = submit, value = { text }, focus = { open = true }),
@@ -1000,7 +1057,7 @@ fun BernToolbarSearch(
     IconButton(onClick = { open = true }, modifier = Modifier.testTag(target)) {
         Icon(Icons.Filled.Search, contentDescription = prompt)
     }
-    if (open) {
+    if (open && pageVisible) {
         Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             val focus = remember { FocusRequester() }
             Surface(Modifier.fillMaxSize()) {
@@ -1049,7 +1106,7 @@ fun BernToolbarSearch(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BernInspector(presented: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    if (!presented) return
+    if (!presented || !LocalBernPageVisible.current) return
     ModalBottomSheet(onDismissRequest = onDismiss) {
         BernPopupContent {
             Column(
@@ -1114,6 +1171,8 @@ fun BernSplitButton(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var showing by remember { mutableStateOf(false) }
+    val pageVisible = LocalBernPageVisible.current
+    LaunchedEffect(pageVisible) { if (!pageVisible) showing = false }
     BernControl(
         target, "split_button", label,
         actions = BernControlActions(activate = { showing = true }, setBool = onChange, value = { if (checked) "true" else "false" }),
@@ -1124,7 +1183,7 @@ fun BernSplitButton(
             IconButton(onClick = { showing = true }, modifier = shape?.height?.let { Modifier.size(it) } ?: Modifier) {
                 Icon(Icons.Filled.ArrowDropDown, contentDescription = more)
             }
-            DropdownMenu(expanded = showing, onDismissRequest = { showing = false }) {
+            DropdownMenu(expanded = showing && pageVisible, onDismissRequest = { showing = false }) {
                 BernPopupContent {
                     Column(
                         Modifier.padding(16.dp).widthIn(min = 240.dp),
@@ -1149,8 +1208,9 @@ fun BernSplitButton(
 /// pictures read are kept, so a picture shown again appears at once, and a
 /// read under way is shared. `BernPictureTries` says when to try again.
 object BernPictures {
-    private const val KEPT_DEFAULT_LIMIT = 64 shl 20
-    private const val RAW_CACHE_LIMIT = 24 shl 20
+    private const val KEPT_DEFAULT_LIMIT = 16 shl 20
+    private const val RAW_CACHE_LIMIT = 4 shl 20
+    private const val MAX_DECODE_SIDE = 1920
     private const val DISK_FILE_LIMIT = 16 shl 20
     private const val DISK_CACHE_LIMIT = 256L shl 20
     private const val DISK_TRIM_TARGET = 192L shl 20
@@ -1188,7 +1248,10 @@ object BernPictures {
                 val h = animated.intrinsicHeight.coerceAtLeast(value.height).coerceAtLeast(1)
                 return (w.toLong() * h.toLong() * 8L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
             }
-            return value.bitmap?.asAndroidBitmap()?.allocationByteCount?.coerceAtLeast(1) ?: 1
+            val bmp = value.bitmap?.asAndroidBitmap() ?: return 1
+            return runCatching { bmp.allocationByteCount }
+                .getOrElse { (bmp.width.toLong() * bmp.height.toLong() * 4L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt() }
+                .coerceAtLeast(1)
         }
     }
     private val rawBytes = object : LruCache<String, ByteArray>(RAW_CACHE_LIMIT) {
@@ -1316,6 +1379,27 @@ object BernPictures {
         }
     }
 
+    /// Trims decoded bitmap and encoded byte caches according to Android's
+    /// `ComponentCallbacks2` trim level (including background / UI-hidden).
+    @Suppress("DEPRECATION")
+    fun trimMemory(level: Int) {
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                kept.evictAll()
+                rawBytes.evictAll()
+            }
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                kept.trimToSize((keptCapacity / 4).coerceAtLeast(1))
+                rawBytes.evictAll()
+            }
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
+                kept.trimToSize((keptCapacity / 2).coerceAtLeast(1))
+                rawBytes.trimToSize((rawCapacity / 2).coerceAtLeast(1))
+            }
+        }
+    }
+
     private fun applyBudget() {
         val maxHeap = if (BernHost.memoryClassMb > 0) {
             BernHost.memoryClassMb.toLong() shl 20
@@ -1324,14 +1408,14 @@ object BernPictures {
         }
         val low = isConstrained()
         val keptBytes = if (low) {
-            (maxHeap / 8L).coerceIn(8L shl 20, 16L shl 20).toInt()
+            (maxHeap / 16L).coerceIn(6L shl 20, 10L shl 20).toInt()
         } else {
-            (maxHeap / 6L).coerceIn(16L shl 20, 64L shl 20).toInt()
+            (maxHeap / 12L).coerceIn(10L shl 20, 16L shl 20).toInt()
         }
         val rawBytesCap = if (low) {
-            (maxHeap / 24L).coerceIn(2L shl 20, 4L shl 20).toInt()
+            (maxHeap / 64L).coerceIn(1L shl 20, 2L shl 20).toInt()
         } else {
-            (maxHeap / 16L).coerceIn(4L shl 20, 24L shl 20).toInt()
+            (maxHeap / 48L).coerceIn(2L shl 20, 4L shl 20).toInt()
         }
         synchronized(budgetLock) {
             if (keptBytes != keptCapacity) {
@@ -1452,6 +1536,9 @@ object BernPictures {
         return loadPicture(app, url, wide, tall, keep = true, blur = blur, priority = priority)
     }
 
+    private fun isHardware(bitmap: Bitmap): Boolean =
+        Build.VERSION.SDK_INT >= 26 && bitmap.config == Bitmap.Config.HARDWARE
+
     fun average(context: Context, url: String?): BernColor? {
         if (url.isNullOrEmpty()) return null
         averages[url]?.let { return BernColor.Fixed(it, it) }
@@ -1459,8 +1546,22 @@ object BernPictures {
             listen(context, url)
             val app = context.applicationContext
             scope.launch {
-                val picture = kept.get(url)?.takeIf { it.bitmap != null }
-                    ?: loadPicture(app, url, 32, 32, keep = false, priority = Priority.LOW, allowAnimated = false)
+                // Never sample pixels directly from a HARDWARE bitmap; reuse an
+                // existing software bitmap or decode a tiny 32x32 software thumb.
+                val picture = kept.get(url)?.takeIf { candidate ->
+                    val bmp = candidate.bitmap?.asAndroidBitmap()
+                    bmp != null && !isHardware(bmp)
+                }
+                    ?: loadPicture(
+                        app,
+                        url,
+                        32,
+                        32,
+                        keep = false,
+                        priority = Priority.LOW,
+                        allowAnimated = false,
+                        allowHardware = false,
+                    )
                     ?: return@launch
                 val bmp = picture.bitmap?.asAndroidBitmap() ?: return@launch
                 val average = mean(bmp)
@@ -1691,13 +1792,14 @@ object BernPictures {
         blur: Float = 0f,
         priority: Priority = Priority.NORMAL,
         allowAnimated: Boolean = true,
+        allowHardware: Boolean = true,
     ): Picture? {
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase()
         if (scheme == "file" || scheme == "content") {
             return decodeGate.withPermit(url, priority) {
                 withContext(Dispatchers.IO) {
-                    runCatching { decodeLocal(app, uri, url, scheme, wide, tall, keep, twice, blur, allowAnimated) }.getOrNull()
+                    runCatching { decodeLocal(app, uri, url, scheme, wide, tall, keep, twice, blur, allowAnimated, allowHardware) }.getOrNull()
                 }
             }
         }
@@ -1705,7 +1807,7 @@ object BernPictures {
             val bytes = fetchBytes(app, url, priority) ?: return null
             val picture = decodeGate.withPermit(url, priority) {
                 withContext(Dispatchers.Default) {
-                    runCatching { decodeBytes(url, bytes, wide, tall, keep, twice, blur, allowAnimated) }.getOrNull()
+                    runCatching { decodeBytes(url, bytes, wide, tall, keep, twice, blur, allowAnimated, allowHardware) }.getOrNull()
                 }
             }
             if (picture != null) return picture
@@ -1735,9 +1837,19 @@ object BernPictures {
     }
 
     /// The mean color over the whole picture: a single scaled pixel would
-    /// sample only its middle.
+    /// sample only its middle. Always converts HARDWARE bitmaps safely to a
+    /// temporary software bitmap before pixel access.
     private fun mean(bitmap: Bitmap): Long {
-        val small = Bitmap.createScaledBitmap(bitmap, 32, 32, true)
+        val source = if (isHardware(bitmap)) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return 0L
+        } else {
+            bitmap
+        }
+        val small = try {
+            Bitmap.createScaledBitmap(source, 32, 32, true)
+        } finally {
+            if (source !== bitmap) source.recycle()
+        }
         try {
             var red = 0L
             var green = 0L
@@ -1751,19 +1863,20 @@ object BernPictures {
             val count = 32 * 32
             return ((red / count) shl 16) or ((green / count) shl 8) or (blue / count)
         } finally {
-            if (small !== bitmap) small.recycle()
+            if (small !== source) small.recycle()
         }
     }
 
     /// `multiplier` times the pixels a `width` × `height` picture covers drawn
     /// in a `wide` × `tall` frame as `fit` places it; null when it has no more.
+    /// Defaults to 1x physical pixels (strictly downsample-only, never upscaling).
     private fun twiceCovered(
         width: Int,
         height: Int,
         wide: Int,
         tall: Int,
         fit: ContentScale,
-        multiplier: Int = 2,
+        multiplier: Int = 1,
     ): Pair<Int, Int>? {
         val w = width.toFloat()
         val h = height.toFloat()
@@ -1782,6 +1895,20 @@ object BernPictures {
         val factor = maxOf(multiplier * shownWide / w, multiplier * shownTall / h)
         if (factor >= 1f) return null
         return maxOf(1, kotlin.math.ceil(w * factor).toInt()) to maxOf(1, kotlin.math.ceil(h * factor).toInt())
+    }
+
+    /// Enforces `MAX_DECODE_SIDE` cap on top of an optional downsample target
+    /// without ever upscaling beyond `(width, height)`.
+    private fun cappedTarget(width: Int, height: Int, target: Pair<Int, Int>?): Pair<Int, Int>? {
+        var tw = target?.first?.coerceIn(1, width) ?: width
+        var th = target?.second?.coerceIn(1, height) ?: height
+        val maxSide = maxOf(tw, th)
+        if (maxSide > MAX_DECODE_SIDE) {
+            val scale = MAX_DECODE_SIDE.toFloat() / maxSide.toFloat()
+            tw = maxOf(1, (tw * scale).roundToInt())
+            th = maxOf(1, (th * scale).roundToInt())
+        }
+        return if (tw < width || th < height) tw to th else null
     }
 
     private fun boxBlur3Pass(bitmap: Bitmap, radius: Int) {
@@ -1838,6 +1965,7 @@ object BernPictures {
         keep: Boolean,
         twice: ContentScale?,
         blur: Float = 0f,
+        allowHardware: Boolean = true,
         pixels: (BitmapFactory.Options) -> Bitmap?,
     ): Picture? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1848,26 +1976,34 @@ object BernPictures {
         ratios.put(url, width.toFloat() / height)
         val constrainedMode = isConstrained()
         val blurCap = if (constrainedMode) 64 else 96
-        val target = if (blur > 0f) {
+        val rawTarget = if (blur > 0f) {
             null
         } else {
-            twice?.let { twiceCovered(width, height, wide, tall, it, if (constrainedMode) 1 else 2) }
+            twice?.let { twiceCovered(width, height, wide, tall, it, 1) }
         }
+        val target = if (blur > 0f) null else cappedTarget(width, height, rawTarget)
         val sample = when {
             blur > 0f -> if (width >= height) sample(width, height, blurCap, 0) else sample(width, height, 0, blurCap)
             target != null -> sample(width, height, target.first, target.second)
-            else -> sample(width, height, wide, tall)
+            else -> sample(width, height, wide.coerceAtMost(MAX_DECODE_SIDE), tall.coerceAtMost(MAX_DECODE_SIDE))
         }
         val opaqueJpeg = bounds.outMimeType.equals("image/jpeg", ignoreCase = true) ||
             bounds.outMimeType.equals("image/jpg", ignoreCase = true)
+        val sampledW = maxOf(1, width / sample)
+        val sampledH = maxOf(1, height / sample)
+        val needsScale = target != null && (sampledW > target.first || sampledH > target.second)
+        val directHardware = allowHardware && blur <= 0f && !needsScale && Build.VERSION.SDK_INT >= 26
         val decodeOptions = BitmapFactory.Options().apply {
             inSampleSize = sample
-            if (constrainedMode && blur <= 0f && opaqueJpeg) {
+            if (directHardware) {
+                inPreferredConfig = Bitmap.Config.HARDWARE
+                inMutable = false
+            } else if (constrainedMode && blur <= 0f && opaqueJpeg) {
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
         }
         var bitmap = pixels(decodeOptions) ?: return null
-        if (target != null && (bitmap.width > target.first || bitmap.height > target.second)) {
+        if (target != null && !isHardware(bitmap) && (bitmap.width > target.first || bitmap.height > target.second)) {
             val scaled = Bitmap.createScaledBitmap(bitmap, target.first, target.second, true)
             if (scaled !== bitmap) {
                 bitmap.recycle()
@@ -1909,14 +2045,71 @@ object BernPictures {
             } else {
                 boxBlur3Pass(bitmap, radius)
             }
+        } else if (allowHardware && blur <= 0f && Build.VERSION.SDK_INT >= 26 && !isHardware(bitmap)) {
+            // Upload downscaled static bitmap directly into GPU-backed HARDWARE
+            // memory and recycle the CPU ashmem copy.
+            val hw = runCatching { bitmap.copy(Bitmap.Config.HARDWARE, false) }.getOrNull()
+            if (hw != null && hw !== bitmap) {
+                bitmap.recycle()
+                bitmap = hw
+            }
         }
-        // Hands it to the GPU before it is first drawn.
-        bitmap.prepareToDraw()
+        // Only prepare software bitmaps; HARDWARE bitmaps already live in GPU memory.
+        if (!isHardware(bitmap)) bitmap.prepareToDraw()
         val picture = Picture(bitmap.asImageBitmap(), width, height, sample)
         if (keep) {
             val key = cacheKey(url, blur)
             synchronized(kept) {
                 if (blur > 0f || kept.get(key)?.let { it.sample < sample } != true) kept.put(key, picture)
+            }
+        }
+        return picture
+    }
+
+    @androidx.annotation.RequiresApi(28)
+    private fun decodeStaticHardwareApi28(
+        url: String,
+        source: android.graphics.ImageDecoder.Source,
+        wide: Int,
+        tall: Int,
+        keep: Boolean,
+        twice: ContentScale?,
+    ): Picture? {
+        var width = 0
+        var height = 0
+        var computedSample = 1
+        val bitmap = runCatching {
+            android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                width = info.size.width
+                height = info.size.height
+                decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_HARDWARE
+                decoder.isMutableRequired = false
+                if (isConstrained()) {
+                    decoder.memorySizePolicy = android.graphics.ImageDecoder.MEMORY_POLICY_LOW_RAM
+                }
+                val rawTarget = twice?.let { twiceCovered(width, height, wide, tall, it, 1) }
+                    ?: if (wide > 0 || tall > 0) {
+                        val s = sample(width, height, wide.coerceAtMost(MAX_DECODE_SIDE), tall.coerceAtMost(MAX_DECODE_SIDE))
+                        computedSample = s
+                        if (s > 1) maxOf(1, width / s) to maxOf(1, height / s) else null
+                    } else null
+                val target = cappedTarget(width, height, rawTarget)
+                if (target != null && (width > target.first || height > target.second)) {
+                    computedSample = sample(width, height, target.first, target.second)
+                    decoder.setTargetSize(target.first, target.second)
+                }
+            }
+        }.getOrNull() ?: return null
+        if (width <= 0 || height <= 0) {
+            bitmap.recycle()
+            return null
+        }
+        ratios.put(url, width.toFloat() / height)
+        val picture = Picture(bitmap.asImageBitmap(), width, height, computedSample)
+        if (keep) {
+            val key = cacheKey(url, 0f)
+            synchronized(kept) {
+                if (kept.get(key)?.let { it.sample < computedSample } != true) kept.put(key, picture)
             }
         }
         return picture
@@ -2015,9 +2208,11 @@ object BernPictures {
             android.graphics.ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
                 width = info.size.width
                 height = info.size.height
-                val target = twice?.let {
-                    twiceCovered(width, height, wide, tall, it, if (isConstrained()) 1 else 2)
-                }
+                val target = cappedTarget(
+                    width,
+                    height,
+                    twice?.let { twiceCovered(width, height, wide, tall, it, 1) },
+                )
                 if (target != null && (width > target.first || height > target.second)) {
                     decoder.setTargetSize(target.first, target.second)
                 }
@@ -2071,11 +2266,16 @@ object BernPictures {
         twice: ContentScale? = null,
         blur: Float = 0f,
         allowAnimated: Boolean = true,
+        allowHardware: Boolean = true,
     ): Picture? {
         if (allowAnimated && blur <= 0f && Build.VERSION.SDK_INT >= 28 && isAnimatedHeader(bytes)) {
             decodeAnimatedGifBytesApi28(url, bytes, wide, tall, twice)?.let { return it }
         }
-        return decodeWith(url, wide, tall, keep, twice, blur) { options ->
+        if (allowHardware && blur <= 0f && Build.VERSION.SDK_INT >= 28) {
+            val source = android.graphics.ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+            decodeStaticHardwareApi28(url, source, wide, tall, keep, twice)?.let { return it }
+        }
+        return decodeWith(url, wide, tall, keep, twice, blur, allowHardware) { options ->
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         }
     }
@@ -2091,11 +2291,22 @@ object BernPictures {
         twice: ContentScale? = null,
         blur: Float = 0f,
         allowAnimated: Boolean = true,
+        allowHardware: Boolean = true,
     ): Picture? {
         if (allowAnimated && blur <= 0f && Build.VERSION.SDK_INT >= 28 && isLocalAnimated(context, uri, scheme)) {
             decodeAnimatedGifLocalApi28(context, uri, url, scheme, wide, tall, twice)?.let { return it }
         }
-        return decodeWith(url, wide, tall, keep, twice, blur) { options ->
+        if (allowHardware && blur <= 0f && Build.VERSION.SDK_INT >= 28) {
+            val source = if (scheme == "file") {
+                uri.path?.let { android.graphics.ImageDecoder.createSource(File(it)) }
+            } else {
+                android.graphics.ImageDecoder.createSource(context.contentResolver, uri)
+            }
+            if (source != null) {
+                decodeStaticHardwareApi28(url, source, wide, tall, keep, twice)?.let { return it }
+            }
+        }
+        return decodeWith(url, wide, tall, keep, twice, blur, allowHardware) { options ->
             if (scheme == "file") {
                 BitmapFactory.decodeFile(uri.path, options)
             } else {
@@ -2151,20 +2362,20 @@ fun BernImageURL(
         else -> 0
     })
     val reducedMotion = bernReduceMotion()
-    val constrained = BernHost.lowRam || reducedMotion
-    val doubleSample = (twice || maxSide != null) && !constrained
-    // Double-sampled (`twice`), it is read for the size it is drawn at.
+    val pageVisible = LocalBernPageVisible.current
+    val doubleSample = twice || maxSide != null
+    // Exact-size 1x physical pixel decode (`doubleSample`), strictly downsample-only.
     // Retain the previously decoded bitmap while a new non-empty URL decodes
     // (stale-while-revalidate) so switching sources never flashes blank.
     val activeUrl = url?.takeIf { it.isNotEmpty() }
     val key = if (activeUrl == null) null else if (doubleSample) BernPictures.twiceKey(activeUrl, wide, tall, blur) else BernPictures.cacheKey(activeUrl, blur)
-    val syncCached = key?.let(BernPictures::cached)
+    val syncCached = if (pageVisible) key?.let(BernPictures::cached) else null
     var picture by remember { mutableStateOf(syncCached) }
     var pictureUrl by remember { mutableStateOf(if (syncCached != null) activeUrl else null) }
     var finishedUrl by remember { mutableStateOf<String?>(if (syncCached != null) activeUrl else null) }
     var fading by remember { mutableStateOf(false) }
     val alpha = remember { Animatable(1f) }
-    val shown = if (activeUrl == null) null else syncCached ?: picture
+    val shown = if (activeUrl == null || !pageVisible) null else syncCached ?: picture
     val activeFade = fading && !reducedMotion && pictureUrl == activeUrl
     val finished = finishedUrl == activeUrl
     val proportion = aspect ?: shown?.ratio ?: ratio ?: activeUrl?.let(BernPictures::known)
@@ -2172,7 +2383,18 @@ fun BernImageURL(
     val modifier = if (fills) frame.onSizeChanged { laid = it.width } else frame
     val priority = if (covers || (width != null && width >= 180.dp)) BernPictures.Priority.HIGH else BernPictures.Priority.NORMAL
     val context = LocalContext.current
-    LaunchedEffect(activeUrl, wide, tall, doubleSample, blur.toInt()) {
+    LaunchedEffect(activeUrl, wide, tall, doubleSample, blur.toInt(), pageVisible) {
+        if (!pageVisible) {
+            // Release strong reference to decoded surface while this KeepAlive
+            // page is hidden; returning hits BernPictures.cached synchronously
+            // when still warm or re-decodes cleanly if evicted.
+            fading = false
+            alpha.snapTo(1f)
+            picture = null
+            pictureUrl = null
+            finishedUrl = null
+            return@LaunchedEffect
+        }
         if (activeUrl == null) {
             fading = false
             alpha.snapTo(1f)
@@ -2299,11 +2521,12 @@ fun BernImageURL(
             modifier.semantics { if (label != null) contentDescription = label },
             contentAlignment = Alignment.Center,
         ) { placeholder() }
-    } else if (activeUrl != null && !finished && !covers) {
-        val skeletonAlpha = bernSkeletonAlpha(0.07f, true)
+    } else if (activeUrl != null && !finished && !covers && pageVisible) {
+        val skeletonAlphaState = bernSkeletonAlphaState(0.07f, true)
+        val skeletonColor = LocalContentColor.current
         Box(
             modifier
-                .background(LocalContentColor.current.copy(alpha = skeletonAlpha))
+                .drawBehind { drawRect(skeletonColor.copy(alpha = skeletonAlphaState.value)) }
                 .semantics { if (label != null) contentDescription = label }
         )
     } else {
@@ -2681,6 +2904,7 @@ fun BernDrop(
 /// report their bounds; a fling comes to rest with the item nearest the
 /// anchor (the start or the center) at it, and `position` follows the item
 /// there.
+@Stable
 class BernScrollState(val horizontal: Boolean, val center: Boolean, val anchor: Float = 0f, initialScroll: Int = 0) {
     val scroll = ScrollState(initialScroll)
     /// The visible area, in the window.
@@ -3140,6 +3364,7 @@ val LocalBernArrival = compositionLocalOf<BernMotion?> { null }
 
 /// The visible part of the vertical scroll view around, in the window:
 /// grids in it compose only the rows near it.
+@Stable
 class BernViewport {
     var bounds by mutableStateOf(Rect.Zero)
 }
@@ -3187,6 +3412,7 @@ fun BernScrollColumn(modifier: Modifier, state: ScrollState, content: @Composabl
 /// edge, under the status bar, and keeps that much room around what it
 /// scrolls, which stays where it was. A canvas at the very top of the
 /// content fills the room above it.
+@Stable
 class BernScrollRoom {
     internal var bleeding by mutableIntStateOf(0)
     internal var place by mutableStateOf(BernReach.None)
@@ -3213,7 +3439,7 @@ fun Modifier.bernScrollRoom(room: BernScrollRoom, state: ScrollState): Modifier 
     val statusBar = WindowInsets.statusBars.getTop(density)
     val background = MaterialTheme.colorScheme.background
     val scrolled by remember(state) { derivedStateOf { state.value > 0 } }
-    val shown by animateFloatAsState(if (scrolled) 1f else 0f, tween(200), label = "protection")
+    val shownState = animateFloatAsState(if (scrolled) 1f else 0f, tween(200), label = "protection")
     return onGloballyPositioned { room.place = safe.reach(it, slack) }
         .layout { measurable, constraints ->
             val reach = room.reach
@@ -3234,6 +3460,7 @@ fun Modifier.bernScrollRoom(room: BernScrollRoom, state: ScrollState): Modifier 
         }
         .drawWithContent {
             drawContent()
+            val shown = shownState.value
             if (room.top > 0f && statusBar > 0 && shown > 0f) {
                 val end = statusBar * 1.2f
                 drawRect(
@@ -3262,6 +3489,37 @@ fun Modifier.bernScrollRoomContent(room: BernScrollRoom): Modifier =
         }
     }.onPlaced { room.content = it }
 
+/// Slot reuse policy for `BernLazyGrid` and `BernLazyRow`: retains a bounded
+/// pool of offscreen deactivated subcompositions matched by content type so
+/// scrolling reuses existing node trees instead of destroying and rebuilding
+/// them, and drops all retained slots when the page is hidden.
+internal class BernSlotReusePolicy(
+    private val maxRetained: () -> Int,
+    private val contentTypeOf: (Any?) -> Any? = { null },
+) : SubcomposeSlotReusePolicy {
+    override fun getSlotsToRetain(slotIds: SubcomposeSlotReusePolicy.SlotIdsSet) {
+        val limit = maxRetained().coerceAtLeast(0)
+        if (limit == 0) {
+            slotIds.clear()
+            return
+        }
+        if (slotIds.size <= limit) return
+        val iterator = slotIds.iterator()
+        var kept = 0
+        while (iterator.hasNext()) {
+            iterator.next()
+            if (kept < limit) {
+                kept++
+            } else {
+                iterator.remove()
+            }
+        }
+    }
+
+    override fun areCompatible(slotId: Any?, reusableSlotId: Any?): Boolean =
+        contentTypeOf(slotId) == contentTypeOf(reusableSlotId)
+}
+
 /// Where a lazy grid's rows are, kept from its last layout for the
 /// estimates a scroll view's position asks for.
 private class BernLazyGeometry {
@@ -3279,17 +3537,13 @@ private class BernLazyGeometry {
     var composedTopPx = 0f
     var composedBottomPx = 0f
     var totalRows = 0
+    var needsMore = false
 }
 
 /// A grid of keyed items that, in a vertical scroll view, composes only the
-/// rows near what is in sight: one view's height before and after it. Rows
-/// out of sight take the height they had when last composed, or that of
-/// the first item composed; outside a scroll view every row is composed.
-/// Laid out as `BernGrid`: `columns` as many as fit at `minWidth`, `gap`
-/// apart, rows `rowGap` apart, and with `cellRatio` every row as tall as
-/// the column width ÷ `cellRatio` + `cellExtra`. With `align` (a list from
-/// a column) each item keeps its own width and stands across the cell as
-/// that says; without, it fills the cell.
+/// rows near what is in sight (`[-0.15, +1.10]` of the viewport), reuses
+/// scrolled-out slots via `BernSlotReusePolicy`, time-slices first-frame
+/// subcomposition to 6-8 items, and releases slots when hidden by KeepAlive.
 @Composable
 fun <T> BernLazyGrid(
     items: List<T>,
@@ -3301,15 +3555,34 @@ fun <T> BernLazyGrid(
     cellExtra: Dp = 0.dp,
     align: Alignment.Horizontal? = null,
     modifier: Modifier = Modifier,
+    contentType: ((T) -> Any?)? = null,
     item: @Composable (T) -> Unit,
 ) {
     val viewport = LocalBernViewport.current
     val scroll = LocalBernScroll.current
+    val pageVisible = LocalBernPageVisible.current
     val constrained = BernHost.lowRam || bernReduceMotion()
-    val bufferScreens = if (constrained) 0.7f else 1.0f
+    val leadingBuffer = 0.15f
+    val trailingBuffer = 0.10f
+    val leadingMargin = 0.05f
+    val trailingMargin = 0.04f
+    val initialBatch = if (constrained) 6 else 8
     val keys = remember(items) { items.map(key) }
     var windowVersion by remember { mutableIntStateOf(0) }
+    var composedBudget by remember { mutableIntStateOf(initialBatch) }
     val geometry = remember { BernLazyGeometry() }
+    val slotTypes = remember { HashMap<Any, Any?>() }
+    val visibleRef = rememberUpdatedState(pageVisible)
+    val subcomposeState = remember {
+        SubcomposeLayoutState(
+            BernSlotReusePolicy(
+                maxRetained = {
+                    if (!visibleRef.value) 0 else maxOf(6, geometry.columns * 2)
+                },
+                contentTypeOf = { slotId -> slotTypes[slotId] },
+            )
+        )
+    }
     // Heights of composed items by key, at the width they were measured
     // at; the guess for the rest.
     val heights = remember { HashMap<Any, Int>() }
@@ -3317,6 +3590,23 @@ fun <T> BernLazyGrid(
     // Each item's content, kept while its value stays, so scrolling does
     // not compose items again.
     val contents = remember { HashMap<Any, Pair<T, @Composable () -> Unit>>() }
+    LaunchedEffect(pageVisible) {
+        if (!pageVisible) {
+            contents.clear()
+            composedBudget = initialBatch
+            windowVersion++
+        } else {
+            composedBudget = initialBatch
+            windowVersion++
+        }
+    }
+    LaunchedEffect(windowVersion, items.size, pageVisible) {
+        if (pageVisible && geometry.needsMore) {
+            withFrameNanos { }
+            composedBudget = if (composedBudget >= items.size) Int.MAX_VALUE else composedBudget + initialBatch
+            windowVersion++
+        }
+    }
     DisposableEffect(scroll) {
         val estimate: (Any) -> Rect? = estimate@{ wanted ->
             val content = scroll?.content?.takeIf { it.isAttached } ?: return@estimate null
@@ -3332,27 +3622,30 @@ fun <T> BernLazyGrid(
         scroll?.estimates?.add(estimate)
         onDispose { scroll?.estimates?.remove(estimate) }
     }
-    SubcomposeLayout(modifier.fillMaxWidth().onGloballyPositioned { coords ->
-        geometry.coordinates = coords
-        val newTop = coords.positionInRoot().y
-        geometry.top = newTop
-        val view = viewport?.bounds ?: return@onGloballyPositioned
-        val viewHeight = view.height
-        if (viewHeight <= 0f || !newTop.isFinite()) return@onGloballyPositioned
-        if (!geometry.hasMeasured) {
-            windowVersion++
-            return@onGloballyPositioned
-        }
-        if (geometry.totalRows <= 0) return@onGloballyPositioned
-        val visibleTop = view.top - newTop
-        val visibleBottom = view.bottom - newTop
-        val margin = viewHeight * 0.35f
-        val needEarlier = geometry.composedFromRow > 0 && visibleTop < geometry.composedTopPx + margin
-        val needLater = geometry.composedToRow < geometry.totalRows && visibleBottom > geometry.composedBottomPx - margin
-        if (needEarlier || needLater) {
-            windowVersion++
-        }
-    }) { constraints ->
+    SubcomposeLayout(
+        state = subcomposeState,
+        modifier = modifier.fillMaxWidth().onGloballyPositioned { coords ->
+            geometry.coordinates = coords
+            val newTop = coords.positionInRoot().y
+            geometry.top = newTop
+            if (!pageVisible || geometry.needsMore) return@onGloballyPositioned
+            val view = viewport?.bounds ?: return@onGloballyPositioned
+            val viewHeight = view.height
+            if (viewHeight <= 0f || !newTop.isFinite()) return@onGloballyPositioned
+            if (!geometry.hasMeasured) {
+                windowVersion++
+                return@onGloballyPositioned
+            }
+            if (geometry.totalRows <= 0) return@onGloballyPositioned
+            val visibleTop = view.top - newTop
+            val visibleBottom = view.bottom - newTop
+            val needEarlier = geometry.composedFromRow > 0 && visibleTop < geometry.composedTopPx + viewHeight * leadingMargin
+            val needLater = geometry.composedToRow < geometry.totalRows && visibleBottom > geometry.composedBottomPx - viewHeight * trailingMargin
+            if (needEarlier || needLater) {
+                windowVersion++
+            }
+        },
+    ) { constraints ->
         // Read discrete window version so SubcomposeLayout remeasures only
         // when crossing hysteresis bounds (not on every pixel scrolled).
         @Suppress("UNUSED_EXPRESSION")
@@ -3401,21 +3694,31 @@ fun <T> BernLazyGrid(
         val view = viewport?.bounds
         val currentTop = geometry.top
         val hasWindow = viewport != null && !currentTop.isNaN() && known && view != null && view.height > 0f
-        val (from, to) = when {
+        val (from, targetTo) = when {
+            !pageVisible -> 0 to 0
             viewport == null -> 0 to rows
-            !hasWindow -> 0 to minOf(rows, (24 + columns - 1) / columns)
+            !hasWindow -> 0 to minOf(rows, (initialBatch + columns - 1) / columns)
             else -> {
-                val buffer = view!!.height * bufferScreens
-                val start = view.top - currentTop - buffer
-                val end = view.bottom - currentTop + buffer
+                val start = view!!.top - currentTop - view.height * leadingBuffer
+                val end = view.bottom - currentTop + view.height * trailingBuffer
                 val first = rowAt(maxOf(0f, start)).coerceAtMost(rows)
                 first to maxOf(first, minOf(rows, rowAt(maxOf(0f, end)) + 1))
             }
         }
-        val composed = ArrayList<Pair<Int, List<Placeable>>>()
-        for (i in from * columns until minOf(count, to * columns)) {
+        val startIndex = from * columns
+        val targetEndIndex = minOf(count, targetTo * columns)
+        val endIndex = if (pageVisible && composedBudget < Int.MAX_VALUE) {
+            minOf(targetEndIndex, startIndex + composedBudget)
+        } else {
+            targetEndIndex
+        }
+        val to = if (endIndex <= startIndex) from else minOf(rows, (endIndex + columns - 1) / columns)
+        geometry.needsMore = pageVisible && endIndex < targetEndIndex
+        val composed = ArrayList<Pair<Int, List<Placeable>>>((endIndex - startIndex).coerceAtLeast(0))
+        for (i in startIndex until endIndex) {
             val id = keys[i]
             val value = items[i]
+            if (contentType != null) slotTypes[id] = contentType(value)
             val content = contents[id]?.takeIf { it.first == value }?.second ?: run {
                 val made: @Composable () -> Unit = { item(value) }
                 contents[id] = value to made
@@ -3430,7 +3733,11 @@ fun <T> BernLazyGrid(
             composed.add(i to placeables)
         }
         // Items no longer here leave the content kept for them.
-        if (contents.size > count) contents.keys.retainAll(keys.toHashSet())
+        if (contents.size > count || slotTypes.size > count) {
+            val activeKeys = keys.toHashSet()
+            if (contents.size > count) contents.keys.retainAll(activeKeys)
+            if (slotTypes.size > count) slotTypes.keys.retainAll(activeKeys)
+        }
         lay()
         val total = if (rows > 0) starts[rows] - rowSpacing else 0
         geometry.keys = keys
@@ -3444,7 +3751,7 @@ fun <T> BernLazyGrid(
         geometry.composedToRow = to
         geometry.composedTopPx = if (from < rows) starts[from].toFloat() else total.toFloat()
         geometry.composedBottomPx = if (to > 0) (starts[to] - rowSpacing).coerceAtLeast(0).toFloat() else 0f
-        geometry.hasMeasured = rows == 0 || viewport == null || hasWindow ||
+        geometry.hasMeasured = !pageVisible || rows == 0 || viewport == null || hasWindow ||
             (from == 0 && to == rows && !currentTop.isNaN() && view != null && view.height > 0f)
         layout(width, total) {
             for ((i, placeables) in composed) {
@@ -3472,13 +3779,13 @@ private class BernLazyRowGeometry {
     var composedLeftPx = 0f
     var composedRightPx = 0f
     var totalItems = 0
+    var needsMore = false
 }
 
 /// A row of keyed items that, in a horizontal scroll view, composes only the
-/// items near what is in sight: one view's width before and after it. Items
-/// out of sight take the width they had when last composed, or that of the
-/// first item composed; outside a horizontal scroll view every item is
-/// composed.
+/// items near what is in sight (`[-0.15, +1.10]` of the viewport), reuses
+/// scrolled-out slots via `BernSlotReusePolicy`, caps first-frame synchronous
+/// subcomposition, and releases slots when hidden by KeepAlive.
 @Composable
 fun <T> BernLazyRow(
     items: List<T>,
@@ -3486,19 +3793,53 @@ fun <T> BernLazyRow(
     gap: Dp,
     verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
     modifier: Modifier = Modifier,
+    contentType: ((T) -> Any?)? = null,
     item: @Composable (T) -> Unit,
 ) {
     val viewport = LocalBernHorizontalViewport.current
     val scroll = LocalBernScroll.current
+    val pageVisible = LocalBernPageVisible.current
     val constrained = BernHost.lowRam || bernReduceMotion()
-    val bufferScreens = if (constrained) 0.7f else 1.0f
+    val leadingBuffer = 0.15f
+    val trailingBuffer = 0.10f
+    val leadingMargin = 0.05f
+    val trailingMargin = 0.04f
+    val initialBatch = if (constrained) 4 else 6
     val keys = remember(items) { items.map(key) }
     var windowVersion by remember { mutableIntStateOf(0) }
+    var composedBudget by remember { mutableIntStateOf(initialBatch) }
     val geometry = remember { BernLazyRowGeometry() }
+    val slotTypes = remember { HashMap<Any, Any?>() }
+    val visibleRef = rememberUpdatedState(pageVisible)
+    val subcomposeState = remember {
+        SubcomposeLayoutState(
+            BernSlotReusePolicy(
+                maxRetained = { if (!visibleRef.value) 0 else 4 },
+                contentTypeOf = { slotId -> slotTypes[slotId] },
+            )
+        )
+    }
     val widths = remember { HashMap<Any, Int>() }
     val heights = remember { HashMap<Any, Int>() }
     val guess = remember { intArrayOf(0, 0, -1) }
     val contents = remember { HashMap<Any, Pair<T, @Composable () -> Unit>>() }
+    LaunchedEffect(pageVisible) {
+        if (!pageVisible) {
+            contents.clear()
+            composedBudget = initialBatch
+            windowVersion++
+        } else {
+            composedBudget = initialBatch
+            windowVersion++
+        }
+    }
+    LaunchedEffect(windowVersion, items.size, pageVisible) {
+        if (pageVisible && geometry.needsMore) {
+            withFrameNanos { }
+            composedBudget = if (composedBudget >= items.size) Int.MAX_VALUE else composedBudget + initialBatch
+            windowVersion++
+        }
+    }
     DisposableEffect(scroll) {
         val estimate: (Any) -> Rect? = estimate@{ wanted ->
             val content = scroll?.content?.takeIf { it.isAttached } ?: return@estimate null
@@ -3512,27 +3853,30 @@ fun <T> BernLazyRow(
         scroll?.estimates?.add(estimate)
         onDispose { scroll?.estimates?.remove(estimate) }
     }
-    SubcomposeLayout(modifier.onGloballyPositioned { coords ->
-        geometry.coordinates = coords
-        val newLeft = coords.positionInRoot().x
-        geometry.left = newLeft
-        val view = viewport?.bounds ?: return@onGloballyPositioned
-        val viewWidth = view.width
-        if (viewWidth <= 0f || !newLeft.isFinite()) return@onGloballyPositioned
-        if (!geometry.hasMeasured) {
-            windowVersion++
-            return@onGloballyPositioned
-        }
-        if (geometry.totalItems <= 0) return@onGloballyPositioned
-        val visibleLeft = view.left - newLeft
-        val visibleRight = view.right - newLeft
-        val margin = viewWidth * 0.35f
-        val needEarlier = geometry.composedFrom > 0 && visibleLeft < geometry.composedLeftPx + margin
-        val needLater = geometry.composedTo < geometry.totalItems && visibleRight > geometry.composedRightPx - margin
-        if (needEarlier || needLater) {
-            windowVersion++
-        }
-    }) { constraints ->
+    SubcomposeLayout(
+        state = subcomposeState,
+        modifier = modifier.onGloballyPositioned { coords ->
+            geometry.coordinates = coords
+            val newLeft = coords.positionInRoot().x
+            geometry.left = newLeft
+            if (!pageVisible || geometry.needsMore) return@onGloballyPositioned
+            val view = viewport?.bounds ?: return@onGloballyPositioned
+            val viewWidth = view.width
+            if (viewWidth <= 0f || !newLeft.isFinite()) return@onGloballyPositioned
+            if (!geometry.hasMeasured) {
+                windowVersion++
+                return@onGloballyPositioned
+            }
+            if (geometry.totalItems <= 0) return@onGloballyPositioned
+            val visibleLeft = view.left - newLeft
+            val visibleRight = view.right - newLeft
+            val needEarlier = geometry.composedFrom > 0 && visibleLeft < geometry.composedLeftPx + viewWidth * leadingMargin
+            val needLater = geometry.composedTo < geometry.totalItems && visibleRight > geometry.composedRightPx - viewWidth * trailingMargin
+            if (needEarlier || needLater) {
+                windowVersion++
+            }
+        },
+    ) { constraints ->
         @Suppress("UNUSED_EXPRESSION")
         windowVersion
         val spacing = gap.roundToPx()
@@ -3548,6 +3892,7 @@ fun <T> BernLazyRow(
             geometry.composedLeftPx = 0f
             geometry.composedRightPx = 0f
             geometry.hasMeasured = true
+            geometry.needsMore = false
             return@SubcomposeLayout layout(constraints.constrainWidth(0), constraints.constrainHeight(0)) {}
         }
         if (constraints.maxHeight != guess[2]) {
@@ -3579,28 +3924,35 @@ fun <T> BernLazyRow(
         val view = viewport?.bounds
         val currentLeft = geometry.left
         val hasWindow = viewport != null && !currentLeft.isNaN() && guess[0] > 0 && view != null && view.width > 0f
-        val (from, to) = when {
+        val (from, targetTo) = when {
+            !pageVisible -> 0 to 0
             viewport == null -> 0 to count
-            !hasWindow -> 0 to minOf(count, 16)
+            !hasWindow -> 0 to minOf(count, initialBatch)
             else -> {
-                val buffer = view!!.width * bufferScreens
-                val start = view.left - currentLeft - buffer
-                val end = view.right - currentLeft + buffer
+                val start = view!!.left - currentLeft - view.width * leadingBuffer
+                val end = view.right - currentLeft + view.width * trailingBuffer
                 val first = itemAt(maxOf(0f, start)).coerceAtMost(count)
                 first to maxOf(first, minOf(count, itemAt(maxOf(0f, end)) + 1))
             }
         }
+        val to = if (pageVisible && composedBudget < Int.MAX_VALUE) {
+            minOf(targetTo, from + composedBudget)
+        } else {
+            targetTo
+        }
+        geometry.needsMore = pageVisible && to < targetTo
         val childConstraints = Constraints(
             minWidth = 0,
             maxWidth = Constraints.Infinity,
             minHeight = 0,
             maxHeight = constraints.maxHeight,
         )
-        val composed = ArrayList<Pair<Int, List<Placeable>>>()
+        val composed = ArrayList<Pair<Int, List<Placeable>>>((to - from).coerceAtLeast(0))
         var composedHeight = guess[1]
         for (i in from until to) {
             val id = keys[i]
             val value = items[i]
+            if (contentType != null) slotTypes[id] = contentType(value)
             val content = contents[id]?.takeIf { it.first == value }?.second ?: run {
                 val made: @Composable () -> Unit = { item(value) }
                 contents[id] = value to made
@@ -3616,7 +3968,11 @@ fun <T> BernLazyRow(
             if (h > composedHeight) composedHeight = h
             composed.add(i to placeables)
         }
-        if (contents.size > count) contents.keys.retainAll(keys.toHashSet())
+        if (contents.size > count || slotTypes.size > count) {
+            val activeKeys = keys.toHashSet()
+            if (contents.size > count) contents.keys.retainAll(activeKeys)
+            if (slotTypes.size > count) slotTypes.keys.retainAll(activeKeys)
+        }
         lay()
         val rawTotalWidth = (starts[count] - spacing).coerceAtLeast(0)
         val totalWidth = constraints.constrainWidth(rawTotalWidth)
@@ -3630,7 +3986,7 @@ fun <T> BernLazyRow(
         geometry.composedTo = to
         geometry.composedLeftPx = if (from < count) starts[from].toFloat() else rawTotalWidth.toFloat()
         geometry.composedRightPx = if (to > 0) (starts[to] - spacing).coerceAtLeast(0).toFloat() else 0f
-        geometry.hasMeasured = viewport == null || hasWindow ||
+        geometry.hasMeasured = !pageVisible || viewport == null || hasWindow ||
             (from == 0 && to == count && !currentLeft.isNaN() && view != null && view.width > 0f)
         layout(totalWidth, totalHeight) {
             for ((i, placeables) in composed) {
@@ -3645,15 +4001,21 @@ fun <T> BernLazyRow(
 }
 
 /// A vertical scroll with room at its end for floating tabs over its
-/// bottom, so its last views scroll clear of them.
+/// bottom, so its last views scroll clear of them. Reads are deferred to the
+/// layout phase so bar-height changes never recompose scroll children.
 @Composable
 fun Modifier.bernVerticalScroll(state: ScrollState): Modifier {
     val barTop = LocalBernBarTop.current ?: return verticalScroll(state)
     val bottom = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    val room = with(LocalDensity.current) { (bottom.floatValue - barTop.value).coerceAtLeast(0f).toDp() }
     return onGloballyPositioned { bottom.floatValue = it.boundsInRoot().bottom }
         .verticalScroll(state)
-        .padding(bottom = room)
+        .layout { measurable, constraints ->
+            val extra = (bottom.floatValue - barTop.value).coerceAtLeast(0f).roundToInt()
+            val placeable = measurable.measure(constraints)
+            layout(placeable.width, constraints.constrainHeight(placeable.height + extra)) {
+                placeable.placeRelative(0, 0)
+            }
+        }
 }
 
 /// A keyed item of a scroll view that rests on items or follows a
@@ -3785,7 +4147,7 @@ fun Modifier.bernBlur(radius: Dp, corner: Float): Modifier =
 @Composable
 fun Modifier.bernSpin(on: Boolean, period: Double): Modifier {
     var turn by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    val turning = on && !bernReduceMotion()
+    val turning = on && !bernReduceMotion() && LocalBernPageVisible.current
     LaunchedEffect(turning, period) {
         if (!turning) return@LaunchedEffect
         var last = androidx.compose.runtime.withFrameNanos { it }
@@ -4003,6 +4365,7 @@ internal fun bernCommitSwipe(update: () -> Unit, action: () -> Unit, onCommit: (
 
 @Composable
 private fun bernGestureActive(): Boolean {
+    if (!LocalBernPageVisible.current) return false
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val state by lifecycle.currentStateAsState()
     return state.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
@@ -4492,7 +4855,8 @@ fun BernScreenBrightness(value: Double, onValue: (Double) -> Unit, onAvailable: 
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val host = LocalBernWindow.current
-    val onTop = (BernHost.sheets.lastOrNull() ?: BernHost.primary) == host.slot
+    val pageVisible = LocalBernPageVisible.current
+    val onTop = pageVisible && (BernHost.sheets.lastOrNull() ?: BernHost.primary) == host.slot
     val current by rememberUpdatedState(value)
     val publish by rememberUpdatedState(onValue)
     val available by rememberUpdatedState(onAvailable)
@@ -4518,8 +4882,25 @@ fun BernScreenBrightness(value: Double, onValue: (Double) -> Unit, onAvailable: 
 // MARK: - Rails
 
 /// Where a child of a `Rail` sits: at the fraction `at` of its length, or
-/// between the fractions `from` and `to`.
-data class BernRailSpot(val at: Float?, val from: Float, val to: Float)
+/// between the fractions `from` and `to`. Backed by `State<Float>` so
+/// `BernRail` reads animated fractions during layout rather than recomposing
+/// `BernPlace` every animation frame.
+@Stable
+class BernRailSpot(
+    private val atState: State<Float>?,
+    private val fromState: State<Float>,
+    private val toState: State<Float>,
+) {
+    constructor(at: Float?, from: Float, to: Float) : this(
+        at?.let { mutableFloatStateOf(it) },
+        mutableFloatStateOf(from),
+        mutableFloatStateOf(to),
+    )
+
+    val at: Float? get() = atState?.value
+    val from: Float get() = fromState.value
+    val to: Float get() = toState.value
+}
 
 /// Which point of a child placed `at` a fraction stands on it.
 enum class BernRailAnchor { Start, Center, End }
@@ -4578,13 +4959,14 @@ fun BernRail(vertical: Boolean, anchor: BernRailAnchor, modifier: Modifier = Mod
             placeables.forEachIndexed { index, placeable ->
                 val spot = spots[index]
                 val size = along(placeable.width, placeable.height)
-                val start = if (spot.at != null) {
+                val at = spot.at
+                val start = if (at != null) {
                     val shift = when (anchor) {
                         BernRailAnchor.Start -> 0
                         BernRailAnchor.Center -> size / 2
                         BernRailAnchor.End -> size
                     }
-                    (fraction(spot.at) * scale).roundToInt() - past - shift
+                    (fraction(at) * scale).roundToInt() - past - shift
                 } else {
                     (minOf(fraction(spot.from), fraction(spot.to)) * scale).roundToInt() - past
                 }
@@ -4596,23 +4978,23 @@ fun BernRail(vertical: Boolean, anchor: BernRailAnchor, modifier: Modifier = Mod
 }
 
 /// An element on the rail it stands in, at `at` or between `from` and
-/// `to`; with `motion` it springs to a new place.
+/// `to`; with `motion` it springs to a new place without recomposing its
+/// content each animation frame.
 @Composable
 fun BernPlace(at: Double?, from: Double?, to: Double?, motion: BernMotion?, content: @Composable () -> Unit) {
-    val spot = if (at != null) {
-        BernRailSpot(bernFraction(at, motion), 0f, 0f)
-    } else {
-        BernRailSpot(null, bernFraction(from ?: 0.0, motion), bernFraction(to ?: 0.0, motion))
-    }
+    val atState = if (at != null) bernFractionState(at, motion) else null
+    val fromState = bernFractionState(from ?: 0.0, motion)
+    val toState = bernFractionState(to ?: 0.0, motion)
+    val spot = remember(atState, fromState, toState) { BernRailSpot(atState, fromState, toState) }
     Box(Modifier.layoutId(spot), propagateMinConstraints = true) { content() }
 }
 
-/// A fraction that follows `value`, with `motion`'s spring when given.
+/// A fraction state that follows `value`, with `motion`'s spring when given.
 @Composable
-private fun bernFraction(value: Double, motion: BernMotion?): Float {
+private fun bernFractionState(value: Double, motion: BernMotion?): State<Float> {
     val target = value.toFloat()
-    if (motion == null) return target
-    return animateFloatAsState(target, motion.spec(), label = "fraction").value
+    if (motion == null || bernReduceMotion()) return rememberUpdatedState(target)
+    return animateFloatAsState(target, motion.spec(), label = "fraction")
 }
 
 // @bern:wear-skip-start
@@ -4640,7 +5022,9 @@ fun BernPopoverButton(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var own by remember { mutableStateOf(false) }
-    val showing = presented ?: own
+    val pageVisible = LocalBernPageVisible.current
+    LaunchedEffect(pageVisible) { if (!pageVisible) own = false }
+    val showing = (presented ?: own) && pageVisible
     val show: (Boolean) -> Unit = { value -> if (onPresented != null) onPresented(value) else own = value }
     val iconModifier = if (iconSize != null) Modifier.size(bernIconSize(iconSize)) else Modifier
     val density = LocalDensity.current

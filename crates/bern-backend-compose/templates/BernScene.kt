@@ -70,8 +70,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -782,21 +784,23 @@ fun BernScaleBox(width: Dp, height: Dp, content: @Composable () -> Unit) {
 
 /// A `ScaleBox` scene's size and the room the box has around it on each
 /// side; none inside a layer, which places its own layers in its space.
+@Immutable
 data class BernSceneRoom(val width: Dp, val height: Dp, val x: Dp, val y: Dp)
 
 val LocalBernSceneRoom = compositionLocalOf<BernSceneRoom?> { null }
 
 /// Where a layer that bleeds is going (its place before any motion) and
 /// whether it bleeds there, with the motion its sides follow.
+@Immutable
 data class BernBleed(val on: Boolean, val x: Dp, val y: Dp, val width: Dp, val height: Dp, val motion: BernMotion?)
 
 /// How far a side of a layer reaches past its scene, moving on the layer's
-/// motion.
+/// motion. Returned as a `State<Dp>` so `BernPositioned` defers reads to the
+/// layout phase without recomposing its subtree every animation frame.
 @Composable
-private fun bernBleedSide(target: Dp, motion: BernMotion?): Dp {
-    if (motion == null || bernReduceMotion()) return target
-    val moving by animateDpAsState(target, motion.spec(), label = "bleed")
-    return moving.coerceAtLeast(0.dp)
+private fun bernBleedSideState(target: Dp, motion: BernMotion?): State<Dp> {
+    if (motion == null || bernReduceMotion()) return rememberUpdatedState(target.coerceAtLeast(0.dp))
+    return animateDpAsState(target.coerceAtLeast(0.dp), motion.spec(), label = "bleed")
 }
 
 /// `Positioned`: its content in the rectangle `x`, `y`, `width`,
@@ -808,20 +812,61 @@ private fun bernBleedSide(target: Dp, motion: BernMotion?): Dp {
 fun BernPositioned(x: Dp, y: Dp, width: Dp, height: Dp, bleed: BernBleed? = null, content: @Composable () -> Unit) {
     val room = LocalBernSceneRoom.current?.takeIf { bleed?.on == true }
     val half = 0.5.dp
-    val left = bernBleedSide(if (room != null && bleed!!.x <= half) room.x else 0.dp, bleed?.motion)
-    val right = bernBleedSide(if (room != null && bleed!!.x + bleed.width >= room.width - half) room.x else 0.dp, bleed?.motion)
-    val top = bernBleedSide(if (room != null && bleed!!.y <= half) room.y else 0.dp, bleed?.motion)
-    val bottom = bernBleedSide(if (room != null && bleed!!.y + bleed.height >= room.height - half) room.y else 0.dp, bleed?.motion)
+    val leftState = bernBleedSideState(if (room != null && bleed!!.x <= half) room.x else 0.dp, bleed?.motion)
+    val rightState = bernBleedSideState(if (room != null && bleed!!.x + bleed.width >= room.width - half) room.x else 0.dp, bleed?.motion)
+    val topState = bernBleedSideState(if (room != null && bleed!!.y <= half) room.y else 0.dp, bleed?.motion)
+    val bottomState = bernBleedSideState(if (room != null && bleed!!.y + bleed.height >= room.height - half) room.y else 0.dp, bleed?.motion)
     Layout(content = {
         Box(contentAlignment = Alignment.Center) {
             // The layer's own layers are placed in its space.
             CompositionLocalProvider(LocalBernSceneRoom provides null) { content() }
         }
     }) { measurables, constraints ->
+        val left = leftState.value.coerceAtLeast(0.dp)
+        val right = rightState.value.coerceAtLeast(0.dp)
+        val top = topState.value.coerceAtLeast(0.dp)
+        val bottom = bottomState.value.coerceAtLeast(0.dp)
         val w = (width + left + right).roundToPx().coerceAtLeast(0)
         val h = (height + top + bottom).roundToPx().coerceAtLeast(0)
         val atX = (x - left).roundToPx()
         val atY = (y - top).roundToPx()
+        val placeable = measurables.first().measure(Constraints.fixed(w, h))
+        val outWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else max(0, atX + w)
+        val outHeight = if (constraints.hasBoundedHeight) constraints.maxHeight else max(0, atY + h)
+        layout(outWidth, outHeight) { placeable.place(atX, atY) }
+    }
+}
+
+/// State-deferred overload of `BernPositioned`: reads animated coordinates and
+/// sizes in the layout phase to avoid per-frame parent recomposition.
+@Composable
+fun BernPositioned(
+    x: State<Dp>,
+    y: State<Dp>,
+    width: State<Dp>,
+    height: State<Dp>,
+    bleed: BernBleed? = null,
+    content: @Composable () -> Unit,
+) {
+    val room = LocalBernSceneRoom.current?.takeIf { bleed?.on == true }
+    val half = 0.5.dp
+    val leftState = bernBleedSideState(if (room != null && bleed!!.x <= half) room.x else 0.dp, bleed?.motion)
+    val rightState = bernBleedSideState(if (room != null && bleed!!.x + bleed.width >= room.width - half) room.x else 0.dp, bleed?.motion)
+    val topState = bernBleedSideState(if (room != null && bleed!!.y <= half) room.y else 0.dp, bleed?.motion)
+    val bottomState = bernBleedSideState(if (room != null && bleed!!.y + bleed.height >= room.height - half) room.y else 0.dp, bleed?.motion)
+    Layout(content = {
+        Box(contentAlignment = Alignment.Center) {
+            CompositionLocalProvider(LocalBernSceneRoom provides null) { content() }
+        }
+    }) { measurables, constraints ->
+        val left = leftState.value.coerceAtLeast(0.dp)
+        val right = rightState.value.coerceAtLeast(0.dp)
+        val top = topState.value.coerceAtLeast(0.dp)
+        val bottom = bottomState.value.coerceAtLeast(0.dp)
+        val w = (width.value.coerceAtLeast(0.dp) + left + right).roundToPx().coerceAtLeast(0)
+        val h = (height.value.coerceAtLeast(0.dp) + top + bottom).roundToPx().coerceAtLeast(0)
+        val atX = (x.value - left).roundToPx()
+        val atY = (y.value - top).roundToPx()
         val placeable = measurables.first().measure(Constraints.fixed(w, h))
         val outWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else max(0, atX + w)
         val outHeight = if (constraints.hasBoundedHeight) constraints.maxHeight else max(0, atY + h)
@@ -837,9 +882,10 @@ fun BernPositioned(x: Dp, y: Dp, width: Dp, height: Dp, bleed: BernBleed? = null
 @Composable
 fun BernMarquee(duration: Double, phase: Double, paused: Boolean, opacity: Float, content: @Composable () -> Unit) {
     val reduce = bernReduceMotion()
+    val pageVisible = LocalBernPageVisible.current
     var elapsed by remember { mutableDoubleStateOf(0.0) }
-    LaunchedEffect(paused, reduce) {
-        if (paused || reduce) return@LaunchedEffect
+    LaunchedEffect(paused, reduce, pageVisible) {
+        if (paused || reduce || !pageVisible) return@LaunchedEffect
         val base = elapsed
         val start = withFrameNanos { it }
         while (true) {
@@ -847,7 +893,7 @@ fun BernMarquee(duration: Double, phase: Double, paused: Boolean, opacity: Float
         }
     }
     val density = LocalDensity.current
-    val shadow = Shadow(Color.Black, Offset(0f, with(density) { 1.dp.toPx() }), with(density) { 1.dp.toPx() })
+    val shadow = remember(density) { Shadow(Color.Black, Offset(0f, with(density) { 1.dp.toPx() }), with(density) { 1.dp.toPx() }) }
     Layout(
         content = { CompositionLocalProvider(LocalBernTextShadow provides shadow) { Box { content() } } },
         modifier = Modifier.clipToBounds().graphicsLayer { alpha = opacity.coerceIn(0f, 1f) },
@@ -897,7 +943,7 @@ fun BernAccordion(
             }
         }
     }
-    val shape = RoundedCornerShape(corner)
+    val shape = remember(corner) { RoundedCornerShape(corner) }
     val sized = if (height == null) modifier.fillMaxSize() else modifier.fillMaxWidth().height(height)
     Layout(content, sized) { measurables, constraints ->
         val n = measurables.size
@@ -912,10 +958,19 @@ fun BernAccordion(
         val available = max(0f, total - gapPx * max(0, n - 1))
         val collapsed = if (n > 0) min(collapsedWidth.toPx(), available / n) else 0f
         val extra = max(0f, available - collapsed * n)
-        var widths = (0 until n).map { index -> max(0f, collapsed + extra * (weights.getOrNull(index)?.value ?: 0f)) }
+        // Read animated weights exclusively during layout using a primitive array.
+        val widths = FloatArray(n)
+        var sum = 0f
+        for (index in 0 until n) {
+            val w = max(0f, collapsed + extra * (weights.getOrNull(index)?.value ?: 0f))
+            widths[index] = w
+            sum += w
+        }
         // A spring overshooting zero still fits the row.
-        val sum = widths.sum()
-        if (sum > 0f) widths = widths.map { it * available / sum }
+        if (sum > 0f) {
+            val scale = available / sum
+            for (index in 0 until n) widths[index] *= scale
+        }
         val placeables = measurables.mapIndexed { index, measurable ->
             measurable.measure(Constraints.fixed(widths[index].roundToInt(), heightPx))
         }
@@ -1493,6 +1548,7 @@ fun BernModal(
     dismiss: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
+    if (!LocalBernPageVisible.current) return
     val window = LocalBernWindow.current
     val covering = cover && window.compact
     val visibility = LocalBernVisibility.current
@@ -1598,8 +1654,9 @@ private fun Modifier.bernFitHeight(most: Dp) = layout { measurable, constraints 
 @Composable
 fun BernTimer(interval: Double, enabled: Boolean, action: () -> Unit) {
     val current by rememberUpdatedState(action)
-    LaunchedEffect(enabled, interval) {
-        if (!enabled) return@LaunchedEffect
+    val pageVisible = LocalBernPageVisible.current
+    LaunchedEffect(enabled, interval, pageVisible) {
+        if (!enabled || !pageVisible) return@LaunchedEffect
         val millis = (max(0.05, interval) * 1000).toLong()
         while (true) {
             delay(millis)
@@ -1830,9 +1887,11 @@ fun BernSearchPalette(
     results: @Composable ColumnScope.() -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    val pageVisible = LocalBernPageVisible.current
+    LaunchedEffect(pageVisible) { if (!pageVisible) open = false }
     val opener = remember { { open = true } }
-    DisposableEffect(target, opener) {
-        BernSearchPalettes.register(target, opener)
+    DisposableEffect(target, opener, pageVisible) {
+        if (pageVisible) BernSearchPalettes.register(target, opener)
         onDispose { BernSearchPalettes.remove(target, opener) }
     }
     BernControl(
@@ -1844,7 +1903,8 @@ fun BernSearchPalette(
     IconButton(onClick = opener, modifier = Modifier.testTag(target)) {
         Icon(Icons.Filled.Search, contentDescription = prompt)
     }
-    if (!open) return
+    if (!open || !pageVisible) return
+    if (!LocalBernPageVisible.current) return
     val window = LocalBernWindow.current
     val compact = window.compact
     Dialog(

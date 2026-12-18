@@ -56,8 +56,13 @@ fn toolbar_decoration_follows_the_button_and_restores_per_window() {
         group.removeFromSuperview(); host.contentView!.addSubview(group); group.addSubview(added)
         precondition(host.parent == nil && button.window === host)
         backdrop.isHidden = false
-        notify(NSApplication.willUpdateNotification, app)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
         precondition(backdrop.alphaValue == 0 && added.alphaValue == 0 && !backdrop.isHidden)
+        // Steady-state AppKit update notifications must NOT poll the view tree.
+        let countBefore = first.refreshCount
+        notify(NSApplication.willUpdateNotification, app)
+        notify(NSApplication.willUpdateNotification, app)
+        precondition(first.refreshCount == countBefore, "full-screen toolbar backdrop must not poll willUpdateNotification")
         precondition(foreign.alphaValue == 1 && unrelated.alphaValue == 1 && button.alphaValue == 1 && button.isEnabled)
         notify(NSWindow.willExitFullScreenNotification, main)
         group.removeFromSuperview(); main.contentView!.addSubview(group)

@@ -654,6 +654,90 @@ int Run(int argc, char** argv) {
         }
     }
 
+    fn tree_has_exclusive_window_resources(
+        &self,
+        nodes: &[Node],
+        visited: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Element(element) => {
+                element.query_presentation().is_some()
+                    || matches!(
+                        element.kind.as_str(),
+                        "Video" | "Query" | "WebPage" | "NativeView"
+                    )
+                    || self.tree_has_exclusive_window_resources(&element.children, visited)
+                    || element
+                        .skeleton
+                        .as_deref()
+                        .is_some_and(|sk| self.tree_has_exclusive_window_resources(sk, visited))
+            }
+            Node::Component(reference) => {
+                visited.insert(reference.component.clone())
+                    && self
+                        .app
+                        .component(&reference.component)
+                        .is_some_and(|component| {
+                            let found = self.tree_has_exclusive_window_resources(
+                                std::slice::from_ref(&component.body),
+                                visited,
+                            );
+                            visited.remove(&reference.component);
+                            found
+                        })
+            }
+            Node::If(branch) => {
+                branch
+                    .branches
+                    .iter()
+                    .any(|(_, body)| self.tree_has_exclusive_window_resources(body, visited))
+                    || self.tree_has_exclusive_window_resources(&branch.otherwise, visited)
+            }
+            Node::IfLet(branch) => {
+                self.tree_has_exclusive_window_resources(&branch.then, visited)
+                    || self.tree_has_exclusive_window_resources(&branch.otherwise, visited)
+            }
+            Node::Match(choice) => choice
+                .arms
+                .iter()
+                .any(|arm| self.tree_has_exclusive_window_resources(&arm.body, visited)),
+        })
+    }
+
+    fn window_is_reusable(&self, window: &WindowDef) -> bool {
+        if window.id == self.app.windows.primary
+            || window.multi
+            || window.overlay.is_some()
+            || window.attach_to.is_some()
+            || window.role == WindowRole::Dialog
+        {
+            return false;
+        }
+        let is_status_panel = self.app.windows.status_item.as_ref().is_some_and(|item| {
+            matches!(
+                item.prop("panel"),
+                Some(bern_ir::Prop::Window { id }) if id == &window.id
+            )
+        });
+        if is_status_panel {
+            return false;
+        }
+        let has_attached = self
+            .app
+            .windows
+            .windows
+            .iter()
+            .any(|other| other.attach_to.as_deref() == Some(window.id.as_str()));
+        if has_attached {
+            return false;
+        }
+        let mut visited = std::collections::HashSet::new();
+        !self.tree_has_exclusive_window_resources(
+            std::slice::from_ref(&window.content),
+            &mut visited,
+        )
+    }
+
     /// `Windows()`: the window kinds, as the runtime sees them.
     fn window_table(&self, out: &mut Out) {
         let app = self.app;
@@ -753,6 +837,9 @@ int Run(int argc, char** argv) {
             }
             if window.persist_frame {
                 out.line("w.persistFrame = true;");
+            }
+            if self.window_is_reusable(window) {
+                out.line("w.reusable = true;");
             }
             if let Some(hover_leave_delay) = window.hover_leave_delay {
                 out.line(format!("w.hoverLeaveDelay = {};", float(hover_leave_delay)));

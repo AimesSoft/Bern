@@ -127,6 +127,15 @@ thread_local! {
     /// Rules made at run time for values the declaration gives, such as a
     /// row height: one class per distinct body.
     static RULES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static RULE_INDEX: RefCell<std::collections::HashMap<String, usize>> =
+        RefCell::new(std::collections::HashMap::new());
+    /// Pooled high-priority (`APPLICATION + 2`) dynamic stylesheet shared by
+    /// foreground role colors, compact color pickers, and local popover styles
+    /// so widgets never add/remove individual `Display` `CssProvider`s.
+    static DYNAMIC_PROVIDER: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
+    static DYNAMIC_RULES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static DYNAMIC_INDEX: RefCell<std::collections::HashMap<String, usize>> =
+        RefCell::new(std::collections::HashMap::new());
 }
 
 /// The class of a rule with this body, made the first time it is asked
@@ -138,20 +147,77 @@ pub(crate) fn class_for(body: &str) -> String {
 
 /// The class of rules where `&` stands for the class's selector.
 pub(crate) fn class_with(rules: &str) -> String {
-    let (class, added) = RULES.with(|existing| {
-        let mut existing = existing.borrow_mut();
-        match existing.iter().position(|kept| kept == rules) {
-            Some(index) => (format!("bern-rule-{index}"), false),
-            None => {
-                existing.push(rules.to_string());
-                (format!("bern-rule-{}", existing.len() - 1), true)
-            }
+    let (class, added) = RULE_INDEX.with(|index| {
+        let mut index = index.borrow_mut();
+        if let Some(&pos) = index.get(rules) {
+            return (format!("bern-rule-{pos}"), false);
         }
+        let pos = RULES.with(|existing| {
+            let mut existing = existing.borrow_mut();
+            let pos = existing.len();
+            existing.push(rules.to_string());
+            pos
+        });
+        index.insert(rules.to_string(), pos);
+        (format!("bern-rule-{pos}"), true)
     });
     if added {
         reload();
     }
     class
+}
+
+fn build_dynamic_sheet(rules: &[String]) -> String {
+    let mut css = String::new();
+    for (index, template) in rules.iter().enumerate() {
+        css.push_str(&template.replace('&', &format!(".bern-dyn-{index}")));
+        css.push('\n');
+    }
+    css
+}
+
+/// Deduplicated class in the shared `APPLICATION + 2` dynamic stylesheet where
+/// `&` stands for the class selector. Reloads the single shared provider only
+/// when an unseen rule fingerprint is registered; widget teardown never removes
+/// a display provider or triggers a global CSS cascade invalidation.
+pub(crate) fn dynamic_class_with(rules: &str) -> String {
+    let (class, added) = DYNAMIC_INDEX.with(|index| {
+        let mut index = index.borrow_mut();
+        if let Some(&pos) = index.get(rules) {
+            return (format!("bern-dyn-{pos}"), false);
+        }
+        let pos = DYNAMIC_RULES.with(|existing| {
+            let mut existing = existing.borrow_mut();
+            let pos = existing.len();
+            existing.push(rules.to_string());
+            pos
+        });
+        index.insert(rules.to_string(), pos);
+        (format!("bern-dyn-{pos}"), true)
+    });
+    if added {
+        reload_dynamic();
+    }
+    class
+}
+
+fn reload_dynamic() {
+    let css = DYNAMIC_RULES.with(|rules| build_dynamic_sheet(&rules.borrow()));
+    DYNAMIC_PROVIDER.with(|provider| {
+        let mut provider = provider.borrow_mut();
+        let provider = provider.get_or_insert_with(|| {
+            let provider = gtk::CssProvider::new();
+            if let Some(display) = gtk::gdk::Display::default() {
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    &provider,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+                );
+            }
+            provider
+        });
+        provider.load_from_string(&css);
+    });
 }
 
 /// The CSS weight of a text style's weight.
@@ -792,5 +858,18 @@ mod tests {
         };
         assert!(!rule(".bern-style-glyph").contains("0 1px 3px"));
         assert!(rule(".bern-style-card").contains("box-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); "));
+    }
+
+    #[test]
+    fn dynamic_sheet_deduplicates_fingerprints_and_formats_selectors() {
+        let rules = vec![
+            "&, & label, & image { color: @window_fg_color; }".to_string(),
+            "& > contents { background-color: rgb(10, 20, 30); }".to_string(),
+        ];
+        let css = build_dynamic_sheet(&rules);
+        assert!(css.contains(
+            ".bern-dyn-0, .bern-dyn-0 label, .bern-dyn-0 image { color: @window_fg_color; }"
+        ));
+        assert!(css.contains(".bern-dyn-1 > contents { background-color: rgb(10, 20, 30); }"));
     }
 }

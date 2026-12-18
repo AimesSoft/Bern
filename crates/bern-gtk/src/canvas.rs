@@ -10,6 +10,7 @@
 //! it does when it resizes or the colors behind the roles change. Patterns
 //! are drawn band by band each time; nothing is cached as a bitmap.
 
+use crate::ctx::{BOUNDED_CACHE_CAP, BoundedLru};
 use crate::motion::{Curve, Num, bind_number};
 use crate::reactive::{Version, effect};
 use crate::theme::{self, Color};
@@ -18,7 +19,6 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::rc::Rc;
 
@@ -136,13 +136,13 @@ pub struct CanvasProps {
 /// A color as red, green and blue from 0 to 1.
 type Rgb = (f64, f64, f64);
 
-/// Average colors of pictures by URL.
-type Averages = HashMap<String, Option<Rgb>>;
+/// Average colors of pictures by URL (bounded LRU, max 256 entries).
+type Averages = BoundedLru<String, Option<Rgb>>;
 
 thread_local! {
     /// Average colors of pictures, by URL; `None` while reading or when the
     /// picture cannot be read.
-    static AVERAGES: RefCell<Averages> = RefCell::new(HashMap::new());
+    static AVERAGES: RefCell<Averages> = RefCell::new(BoundedLru::new(BOUNDED_CACHE_CAP));
     static READ: Version = Version::new();
 }
 
@@ -201,7 +201,7 @@ fn average(source: &Source) -> Option<Rgb> {
         Source::Url(None) => return None,
     };
     READ.with(Version::track);
-    let known = AVERAGES.with(|averages| averages.borrow().get(&url).cloned());
+    let known = AVERAGES.with(|averages| averages.borrow_mut().get(&url).cloned());
     match known {
         Some(average) => average,
         None => {
@@ -538,12 +538,17 @@ fn native_shape(
 mod area {
     use super::*;
 
+    type CachedRender = ((i32, i32, bool), Option<gtk::gsk::RenderNode>);
+
     #[derive(Default)]
     pub struct CanvasArea {
         /// The size it asks for, `0` where it fills.
         pub width: std::cell::Cell<i32>,
         pub height: std::cell::Cell<i32>,
         pub(super) drawn: RefCell<Vec<Drawn>>,
+        /// Cached `GskRenderNode` for Cairo-backed ops (`Series`, `Pattern`,
+        /// faded/dashed `ShapeOp`) so unchanged repaints incur zero Cairo draw.
+        pub(super) cached_node: RefCell<Option<CachedRender>>,
     }
 
     #[glib::object_subclass]
@@ -557,9 +562,18 @@ mod area {
         }
     }
 
-    impl ObjectImpl for CanvasArea {}
+    impl ObjectImpl for CanvasArea {
+        fn dispose(&self) {
+            self.cached_node.borrow_mut().take();
+        }
+    }
 
     impl WidgetImpl for CanvasArea {
+        fn unmap(&self) {
+            self.cached_node.borrow_mut().take();
+            self.parent_unmap();
+        }
+
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let size = match orientation {
                 gtk::Orientation::Horizontal => self.width.get(),
@@ -570,19 +584,47 @@ mod area {
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
-            let (w, h) = (f64::from(obj.width()), f64::from(obj.height()));
+            let (iw, ih) = (obj.width(), obj.height());
+            let (w, h) = (f64::from(iw), f64::from(ih));
             if w <= 0.0 || h <= 0.0 {
                 return;
             }
+            let drawn = self.drawn.borrow();
+            if drawn.is_empty() {
+                return;
+            }
             let widget = obj.upcast_ref::<gtk::Widget>();
+            let has_cairo = drawn.iter().any(|item| match item {
+                Drawn::Shape(op, _) => op.fade.is_some() || op.dash.is_some(),
+                Drawn::Series(_) | Drawn::Pattern(..) => true,
+            });
+            if !has_cairo {
+                for item in drawn.iter() {
+                    if let Drawn::Shape(op, average) = item {
+                        native_shape(snapshot, widget, op, *average, w, h);
+                    }
+                }
+                return;
+            }
+            let dark = theme::part_of(widget).unwrap_or_else(theme::is_dark);
+            let cache_key = (iw, ih, dark);
+            if let Some((key, node)) = self.cached_node.borrow().as_ref()
+                && *key == cache_key
+            {
+                if let Some(node) = node {
+                    snapshot.append_node(node);
+                }
+                return;
+            }
             let bounds = gtk::graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
-            for item in self.drawn.borrow().iter() {
+            let recorded = gtk::Snapshot::new();
+            for item in drawn.iter() {
                 if let Drawn::Shape(op, average) = item
-                    && native_shape(snapshot, widget, op, *average, w, h)
+                    && native_shape(&recorded, widget, op, *average, w, h)
                 {
                     continue;
                 }
-                let cr = snapshot.append_cairo(&bounds);
+                let cr = recorded.append_cairo(&bounds);
                 match item {
                     Drawn::Shape(op, average) => draw_shape(&cr, widget, op, *average, w, h),
                     Drawn::Series(op) => draw_series(&cr, widget, op, w, h),
@@ -591,6 +633,11 @@ mod area {
                     }
                 }
             }
+            let node = recorded.to_node();
+            if let Some(ref node) = node {
+                snapshot.append_node(node);
+            }
+            *self.cached_node.borrow_mut() = Some((cache_key, node));
         }
     }
 }
@@ -665,6 +712,7 @@ pub fn Canvas(p: &Parent, ctx: &Ctx, props: CanvasProps, ops: Ops) {
             })
             .collect();
         *redrawn.imp().drawn.borrow_mut() = items;
+        redrawn.imp().cached_node.borrow_mut().take();
         redrawn.queue_draw();
     });
     if p.is_list() {

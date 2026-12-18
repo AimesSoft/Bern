@@ -43,6 +43,7 @@ const KEPT: &[&str] = &[
     "BernCover",
     "BernPointer",
     "BernPaletteState",
+    "BernSvgController",
 ];
 
 /// Singletons followed by the views that read what changes in them: the
@@ -822,5 +823,32 @@ mod tests {
         {
             assert!(known.contains(call), "`{call}` is gone");
         }
+    }
+
+    #[test]
+    fn svg_controller_rewrites_to_observable_object_and_state_object() {
+        let svg = include_str!("../templates/BernSvg.swift");
+        let out = rewrite(svg);
+        assert!(
+            out.contains("private final class BernSvgController: ObservableObject {"),
+            "expected BernSvgController to become ObservableObject:\n{out}"
+        );
+        assert!(
+            out.contains("@StateObject private var controller = BernSvgController()"),
+            "expected BernSvg to hold BernSvgController via @StateObject:\n{out}"
+        );
+        assert!(
+            out.contains("@Published var active: Bool = true")
+                && out.contains("@Published var revision: UInt64 = 0"),
+            "expected observed BernSvgController properties to be @Published:\n{out}"
+        );
+        assert!(
+            !out.contains("@Observable"),
+            "iOS 16 rewrite must remove @Observable:\n{out}"
+        );
+        assert!(
+            !out.contains("@Published nonisolated(unsafe) private var player"),
+            "observation-ignored SVG properties must not become @Published:\n{out}"
+        );
     }
 }

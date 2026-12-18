@@ -36,8 +36,10 @@ const SILENCE: u32 = 15;
 #[cfg(test)]
 const SILENCE: u32 = 1;
 
-/// Maximum in-memory raw byte LRU capacity (32 MiB).
-const MEMORY_CACHE_LIMIT: usize = 32 * 1024 * 1024;
+/// Maximum in-memory raw byte LRU capacity (2 MiB).
+const MEMORY_CACHE_LIMIT: usize = 2 * 1024 * 1024;
+/// Target in-memory raw byte LRU capacity after idle memory trim (512 KiB).
+const MEMORY_CACHE_IDLE_LIMIT: usize = 512 * 1024;
 /// Maximum on-disk picture cache capacity (256 MiB).
 const DISK_CACHE_LIMIT: u64 = 256 * 1024 * 1024;
 /// Target size after background disk pruning (192 MiB).
@@ -47,7 +49,7 @@ const MAX_CACHE_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// Trigger background disk pruning once every this many writes.
 const DISK_PRUNE_INTERVAL: u64 = 16;
 /// Maximum concurrent remote picture downloads.
-const MAX_CONCURRENT_REQUESTS: usize = 8;
+const MAX_CONCURRENT_REQUESTS: usize = 4;
 
 /// What one try at an address gave.
 enum Reading {
@@ -130,7 +132,12 @@ impl MemoryCache {
             },
         );
         self.order.push_back((url.to_string(), self.clock));
-        while self.total_bytes > self.limit {
+        self.evict_to(self.limit);
+        self.compact_order();
+    }
+
+    fn evict_to(&mut self, target_bytes: usize) {
+        while self.total_bytes > target_bytes {
             let Some((key, stamp)) = self.order.pop_front() else {
                 break;
             };
@@ -143,6 +150,10 @@ impl MemoryCache {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
             }
         }
+    }
+
+    fn trim_to(&mut self, target_bytes: usize) {
+        self.evict_to(target_bytes);
         self.compact_order();
     }
 
@@ -1101,6 +1112,11 @@ pub(crate) fn try_again() {
         .cancel();
 }
 
+/// Shrink the in-memory raw picture byte cache to the idle budget (512 KiB).
+pub(crate) fn trim_memory_cache_idle() {
+    MEMORY_CACHE.with(|cache| cache.borrow_mut().trim_to(MEMORY_CACHE_IDLE_LIMIT));
+}
+
 /// Once it is there after a change, a new way out may answer what the last
 /// one could not.
 fn network_changed(available: bool) {
@@ -1291,6 +1307,18 @@ mod tests {
         cache.insert("huge", glib::Bytes::from_owned(vec![0; 11]));
         assert!(cache.get("huge").is_none());
         assert_eq!(cache.total_bytes, 8);
+
+        // Idle trimming drops least recently used entries down to the idle budget.
+        cache.trim_to(4);
+        assert!(cache.total_bytes <= 4);
+        assert_eq!(cache.entries.len(), 1);
+    }
+
+    #[test]
+    fn memory_cache_and_concurrency_budgets_are_tight() {
+        assert_eq!(MEMORY_CACHE_LIMIT, 2 * 1024 * 1024);
+        assert_eq!(MEMORY_CACHE_IDLE_LIMIT, 512 * 1024);
+        assert_eq!(MAX_CONCURRENT_REQUESTS, 4);
     }
 
     #[test]
