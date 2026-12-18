@@ -8696,3 +8696,194 @@ fn winui3_covering_caption_buttons_keep_awake_and_avoid_button_click_fallthrough
         "SyncTitleBarPassthrough must not directly rebind SetTitleBar"
     );
 }
+
+#[test]
+fn marquee_overflow_mode_and_text_box_yields() {
+    let protocol = r#"
+#[bern::protocol(namespace = "banner", version = 1)]
+pub mod banner {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        #[content]
+        pub title: String,
+        #[content]
+        pub track_key: String,
+        pub paused: bool,
+        pub effect: String,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn noop(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use banner_protocol::banner;
+
+#[component]
+pub fn main_view(app: banner::Client) -> impl View {
+    ui! {
+        Column(gap: 8) {
+            Marquee(duration: 8) {
+                Text(content: tr! { "en" => "Ticker line" })
+            }
+            Marquee(duration: 10, paused: app.paused, mode: overflow, align: center, reset_key: app.track_key) {
+                Text(content: app.title, effect: app.effect)
+            }
+        }
+    }
+}
+
+#[component]
+pub fn app(app: banner::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Banner" }, initial: open) {
+                main_view(app: app)
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = root.join("target/bern-test/winui3-marquee-overflow-src");
+    let output = root.join("target/bern-test/winui3-marquee-overflow");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&output);
+    for (package, source) in [
+        ("banner-protocol", protocol),
+        ("banner-ui", ui),
+        ("banner-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "banner"
+bundle_id = "dev.bern.banner"
+version = "0.1.0"
+name = { "en" = "Banner" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "banner-protocol"
+source = "banner-protocol/src/lib.rs"
+
+[engine]
+package = "banner-core"
+type = "banner_core::Engine"
+
+[ui]
+package = "banner-ui"
+sources = ["banner-ui/src/lib.rs"]
+root = "app"
+
+[targets.windows]
+platform = "windows"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let target = windows_target(&config);
+    let problems = WinUi3Windows.check(&compiled.app, &target);
+    assert!(
+        problems.iter().all(|problem| !problem.is_error()),
+        "{problems:?}"
+    );
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = WinUi3Windows.generate(&compiled.app, &context).unwrap();
+    for file in &files {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    let generated_ui = std::fs::read_to_string(output.join("app/app_ui.inl")).unwrap();
+    for expected in [
+        "B::Marquee(p, c, {.duration = B::Len(8.0)}, ",
+        ".duration = B::Len(10.0), .paused = [](Ctx const& c)",
+        ".mode = \"overflow\", .align = \"center\", .resetKey = [](Ctx const& c)",
+    ] {
+        assert!(
+            generated_ui.contains(expected),
+            "missing `{expected}`:\n{generated_ui}"
+        );
+    }
+
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    for expected in [
+        "selfRole == L\"bern-text-box\"",
+        "if (selfRole == L\"bern-colored\")",
+        "presenter.Content().try_as<xaml::UIElement>()",
+        "Yields(content)",
+    ] {
+        assert!(
+            core.contains(expected),
+            "bern_ui_core.inl missing `{expected}`"
+        );
+    }
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    for expected in [
+        "SetRole(presenter, L\"bern-colored\");",
+        "SetRole(container, L\"bern-text-box\");",
+        "SetRole(holder, L\"bern-text-box\");",
+    ] {
+        assert!(
+            widgets.contains(expected),
+            "bern_ui_widgets.inl missing `{expected}`"
+        );
+    }
+    let scene = include_str!("../templates/cpp/bern_ui_scene.inl");
+    for expected in [
+        "char const* mode = nullptr;",
+        "char const* align = nullptr;",
+        "Get resetKey;",
+        "std::function<void(bool)> onOverflowChanged;",
+        "clip.Rect(Rect{0.0f, -4.0f, final.Width, final.Height + 8.0f});",
+    ] {
+        assert!(
+            scene.contains(expected),
+            "bern_ui_scene.inl missing `{expected}`"
+        );
+    }
+    compile(&output);
+    let _ = std::fs::remove_dir_all(&dir);
+}

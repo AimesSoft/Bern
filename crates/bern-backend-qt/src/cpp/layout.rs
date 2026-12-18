@@ -366,6 +366,12 @@ impl Generator<'_> {
                     ("phase", Self::number(element, "phase")),
                     ("paused", element.expr("paused").map(|e| self.getter(e))),
                     ("opacity", self.len(element, "opacity")),
+                    ("mode", Self::keyword(element, "mode")),
+                    ("align", Self::keyword(element, "align")),
+                    (
+                        "resetKey",
+                        element.expr("reset_key").map(|e| self.getter(e)),
+                    ),
                 ])
             ),
             &element.children,

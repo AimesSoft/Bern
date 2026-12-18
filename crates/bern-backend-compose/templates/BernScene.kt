@@ -874,17 +874,101 @@ fun BernPositioned(
     }
 }
 
-/// `Marquee`: its content at its natural width runs from beyond the right
-/// edge to beyond the left one every `duration` seconds, starting `phase`
-/// of the way; `paused` holds it where it is. With reduced motion it
-/// stands still at 28% of the width. Text in it carries a dark shadow,
-/// since it runs over pictures.
+/// `Marquee`: in `ticker` mode (default), its content at its natural width
+/// runs from beyond the right edge to beyond the left one every `duration`
+/// seconds, starting `phase` of the way; with reduced motion it stands still
+/// at 28% of the width and text carries a dark shadow. In `overflow` mode, it
+/// only scrolls when the single-line content exceeds the viewport width,
+/// otherwise aligning statically by `align` without running a frame clock.
 @Composable
-fun BernMarquee(duration: Double, phase: Double, paused: Boolean, opacity: Float, content: @Composable () -> Unit) {
+fun BernMarquee(
+    duration: Double,
+    phase: Double,
+    paused: Boolean,
+    opacity: Float,
+    mode: String = "ticker",
+    align: String = "leading",
+    resetKey: String = "",
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     val reduce = bernReduceMotion()
     val pageVisible = LocalBernPageVisible.current
     var elapsed by remember { mutableDoubleStateOf(0.0) }
-    LaunchedEffect(paused, reduce, pageVisible) {
+    if (mode == "overflow") {
+        var overflows by remember { mutableStateOf(false) }
+        val lastOverflows = remember { booleanArrayOf(false) }
+        val resetTracker = remember { arrayOf<Any?>(resetKey, false) }
+        LaunchedEffect(paused, reduce, pageVisible, overflows, resetKey) {
+            if (resetTracker[0] != resetKey || resetTracker[1] != overflows) {
+                elapsed = 0.0
+                resetTracker[0] = resetKey
+                resetTracker[1] = overflows
+            }
+            if (!overflows || paused || reduce || !pageVisible) return@LaunchedEffect
+            val base = elapsed
+            val start = withFrameNanos { it }
+            while (true) {
+                withFrameNanos { now -> elapsed = base + (now - start) / 1e9 }
+            }
+        }
+        Layout(
+            content = { Box { content() } },
+            modifier = modifier.clipToBounds().graphicsLayer { alpha = opacity.coerceIn(0f, 1f) },
+        ) { measurables, constraints ->
+            val placeable = measurables.first().measure(Constraints(maxHeight = constraints.maxHeight))
+            val width = if (constraints.hasBoundedWidth) constraints.maxWidth else placeable.width
+            val height = placeable.height.coerceIn(constraints.minHeight, constraints.maxHeight)
+            val dpScale = density.toDouble().coerceAtLeast(0.001)
+            val viewportDp = width.toDouble() / dpScale
+            val contentDp = placeable.width.toDouble() / dpScale
+            val ovDp = contentDp - viewportDp
+            val nowOverflows = ovDp > 1.0 && viewportDp > 1.0
+            if (lastOverflows[0] != nowOverflows) {
+                lastOverflows[0] = nowOverflows
+                overflows = nowOverflows
+            }
+            val ovPx = (placeable.width - width).toDouble()
+            val y = ((height - placeable.height) / 2).coerceAtLeast(0)
+            layout(width, height) {
+                placeable.placeWithLayer(0, y) {
+                    translationX = if (!nowOverflows) {
+                        val slack = (width - placeable.width).coerceAtLeast(0)
+                        when (align) {
+                            "center" -> slack * 0.5f
+                            "trailing" -> slack.toFloat()
+                            else -> 0f
+                        }
+                    } else if (reduce) {
+                        0f
+                    } else {
+                        val d = max(1.0, duration)
+                        val hold = (d * 0.16).coerceIn(0.45, 1.2)
+                        val budget = max(0.6, d - 2.0 * hold)
+                        val travel = max(0.5, min(budget, ovDp / 28.0))
+                        val cycle = 2.0 * hold + 2.0 * travel
+                        val rawPos = elapsed % cycle
+                        val pos = if (rawPos < 0.0) rawPos + cycle else rawPos
+                        val u = when {
+                            pos < hold -> 0.0
+                            pos < hold + travel -> (pos - hold) / travel
+                            pos < 2.0 * hold + travel -> 1.0
+                            else -> 1.0 - (pos - 2.0 * hold - travel) / travel
+                        }
+                        val eased = u * u * (3.0 - 2.0 * u)
+                        (-ovPx * eased).toFloat()
+                    }
+                }
+            }
+        }
+        return
+    }
+    val tickerReset = remember { arrayOf(resetKey) }
+    LaunchedEffect(paused, reduce, pageVisible, resetKey) {
+        if (tickerReset[0] != resetKey) {
+            elapsed = 0.0
+            tickerReset[0] = resetKey
+        }
         if (paused || reduce || !pageVisible) return@LaunchedEffect
         val base = elapsed
         val start = withFrameNanos { it }
@@ -896,7 +980,7 @@ fun BernMarquee(duration: Double, phase: Double, paused: Boolean, opacity: Float
     val shadow = remember(density) { Shadow(Color.Black, Offset(0f, with(density) { 1.dp.toPx() }), with(density) { 1.dp.toPx() }) }
     Layout(
         content = { CompositionLocalProvider(LocalBernTextShadow provides shadow) { Box { content() } } },
-        modifier = Modifier.clipToBounds().graphicsLayer { alpha = opacity.coerceIn(0f, 1f) },
+        modifier = modifier.clipToBounds().graphicsLayer { alpha = opacity.coerceIn(0f, 1f) },
     ) { measurables, constraints ->
         val placeable = measurables.first().measure(Constraints(maxHeight = constraints.maxHeight))
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else placeable.width

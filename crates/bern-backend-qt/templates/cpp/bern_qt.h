@@ -1156,6 +1156,9 @@ struct MarqueeProps {
     std::optional<double> phase;
     Get paused;
     Len opacity;
+    char const* mode = nullptr;
+    char const* align = nullptr;
+    Get resetKey;
 };
 
 struct AccordionProps {

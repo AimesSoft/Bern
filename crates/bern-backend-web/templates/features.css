@@ -764,6 +764,8 @@ body:has(.bern-window-page.bern-immersive) .bern-appbar { display: none; }
 .bern-marquee-line { position: absolute; width: max-content; white-space: nowrap; animation: bern-marquee 12s linear infinite; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
 @keyframes bern-marquee { from { transform: translateX(var(--marquee-width)); } to { transform: translateX(-100%); } }
 @media (prefers-reduced-motion: reduce) { .bern-marquee-line { animation: none; left: 28%; } }
+.bern-marquee-overflow { display: flex; align-items: center; min-width: 0; overflow: hidden; }
+.bern-marquee-overflow > .bern-marquee-line { position: relative; left: 0; flex: 0 0 auto; width: max-content; white-space: nowrap; animation: none; text-shadow: none; will-change: transform; }
 
 .bern-split-main { width: auto; gap: 6px; padding-inline: 8px; }
 .bern-marquee-line.bern-marquee-reduced { animation: none; left: 28%; }

@@ -959,6 +959,7 @@ inline winrt::hstring PlainMarkdown(std::wstring_view source) {
 inline xaml::FrameworkElement Colored(xaml::FrameworkElement const& shown, char const* color) {
     if (!color) return shown;
     controls::ContentPresenter presenter;
+    SetRole(presenter, L"bern-colored");
     PaintWith<controls::ContentPresenter>(presenter, L"ContentPresenter", L"Foreground", Paint{color},
         [](controls::ContentPresenter const& e, media::Brush const& b) { e.Foreground(b); });
     presenter.Content(shown);
@@ -1196,6 +1197,7 @@ inline xaml::FrameworkElement WithRuby(xaml::FrameworkElement const& shown, cont
     controls::TextBlock const& over, Ctx const& ctx, TextProps const& props, std::shared_ptr<LitPlay> const& play) {
     if (!props.ruby) return shown;
     controls::Grid holder;
+    SetRole(holder, L"bern-text-box");
     controls::Canvas layer;
     layer.IsHitTestVisible(false);
     holder.Children().Append(shown);
@@ -1292,6 +1294,7 @@ inline xaml::FrameworkElement WithTextEffect(xaml::FrameworkElement const& shown
     TextFn const& content, Ctx const& ctx, TextProps const& props) {
     if (!props.effect) return shown;
     controls::Grid container;
+    SetRole(container, L"bern-text-box");
     container.HorizontalAlignment(shown.HorizontalAlignment());
     container.VerticalAlignment(shown.VerticalAlignment());
     controls::Grid effectLayer;
@@ -1459,6 +1462,7 @@ inline void Text(Parent const& p, Ctx const& ctx, TextProps props) {
     if (props.emphasis && (std::string_view(props.emphasis) == "secondary" || std::string_view(props.emphasis) == "tertiary")) Secondary(block);
     if (!props.mark && over) {
         controls::Grid holder;
+        SetRole(holder, L"bern-text-box");
         holder.Children().Append(block);
         holder.Children().Append(over);
         auto shown = props.effect ? WithTextEffect(holder, block, content, ctx, props) : xaml::FrameworkElement(holder);
@@ -1472,6 +1476,7 @@ inline void Text(Parent const& p, Ctx const& ctx, TextProps props) {
     }
     // The marks lie behind the text in a layer of their own.
     controls::Grid holder;
+    SetRole(holder, L"bern-text-box");
     controls::Canvas layer;
     layer.IsHitTestVisible(false);
     holder.Children().Append(layer);

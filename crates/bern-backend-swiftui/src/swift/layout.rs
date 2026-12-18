@@ -605,8 +605,20 @@ impl Generator<'_> {
     }
 
     pub(super) fn marquee(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
+        let mode = element
+            .keyword("mode")
+            .map(|mode| format!(", mode: .{mode}"))
+            .unwrap_or_default();
+        let align = element
+            .keyword("align")
+            .map(|align| format!(", align: .{align}"))
+            .unwrap_or_default();
+        let reset_key = element
+            .expr("reset_key")
+            .map(|e| format!(", resetKey: String(describing: {})", self.expr(e)))
+            .unwrap_or_default();
         out.open(format!(
-            "BernMarquee(duration: {}, phase: {}, paused: {}, opacity: {}) {{",
+            "BernMarquee(duration: {}, phase: {}, paused: {}, opacity: {}{mode}{align}{reset_key}) {{",
             self.length(element, "duration").unwrap(),
             double(element.number("phase").unwrap_or(0.0)),
             element

@@ -57,7 +57,7 @@ mod svg;
 mod table;
 pub use bar::{BarEntry, BarMenu, bar_item, bar_menu, bar_submenu};
 pub use login_item::login_model;
-pub use marquee::{MarqueeProps, marquee};
+pub use marquee::{MarqueeAlign, MarqueeMode, MarqueeProps, marquee};
 pub use spin::Spin;
 pub use status::{StatusItemDef, StatusMenu};
 pub use svg::{SvgProps, svg};

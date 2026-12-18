@@ -83,7 +83,7 @@ ScaleBox(width: 1280, height: 720) {
 }
 ```
 
-`Marquee` 的 `duration` 是一轮从右向左经过内容区的秒数，当前运行时至少使用 1 秒；`phase` 是起始周期比例，建议 0–1，默认 0。`paused` 默认 false，`opacity` 默认 1 并限制到 0–1。时钟由呈现层管理，暂停后可以继续，减少动态效果时静态呈现。它只表达循环滚动内容，不提供逐帧回调、视频时钟同步或弹幕调度引擎。
+`Marquee` 通过 `mode` 支持两种模式：`ticker`（默认）让内容持续从右向左穿过视口；`overflow` 仅在单行内容超出可用宽度时才滚动，未溢出时静止且不运行动画时钟，并按 `align`（`leading`、`center` 或 `trailing`，默认 `leading`）在视口内对齐。在 `ticker` 模式下，`duration` 是一轮从右向左经过内容区的秒数（至少 1 秒），`phase` 是起始周期比例（建议 0–1，默认 0）；在 `overflow` 模式下，内容按溢出距离并以 `duration` 为上限在首尾两端平滑往返并在两端短暂停留，`reset_key` 值变化时立刻将滚动时钟重置回起点。`paused` 默认 false，`opacity` 默认 1 并限制到 0–1。时钟由呈现层管理，暂停后可以继续；减少动态效果时静态呈现（`overflow` 模式溢出时左对齐并由容器裁切）。它只表达循环滚动内容，不提供逐帧回调、视频时钟同步或弹幕调度引擎。
 
 这三个组件由 `scaled_scene` 能力提供，SwiftUI、Web、Compose、GTK、Qt 6、WinUI 3 与 GPUI 均已支持（验证范围见[平台能力表](Platforms.md)）。SwiftUI 使用一次整体缩放；Web 通过 ResizeObserver 更新缩放并在卸载时解除观察。
 

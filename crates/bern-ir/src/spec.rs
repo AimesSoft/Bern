@@ -792,9 +792,15 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             opt("phase", PropKind::Number),
             opt("paused", PropKind::Bool),
             opt("opacity", PropKind::NumberValue),
+            opt("mode", PropKind::Keyword(&["ticker", "overflow"])),
+            opt(
+                "align",
+                PropKind::Keyword(&["leading", "center", "trailing"]),
+            ),
+            opt("reset_key", PropKind::KeyValue),
         ],
         Children::Any,
-        "A clipped horizontal scrolling line; the renderer owns its clock and pause state",
+        "A clipped horizontal scrolling line; the renderer owns its clock and pause state. Default `mode: ticker` scrolls continuously across the frame; `mode: overflow` stays static aligned by `align` when content fits and eases back and forth only when it overflows, resetting when `reset_key` changes",
     ),
     spec(
         "ScaleBox",
@@ -3363,6 +3369,45 @@ mod tests {
                 .iter()
                 .any(|e| e.message.contains("B301"))
         );
+    }
+
+    #[test]
+    fn marquee_accepts_overflow_props_and_validates_mode() {
+        let marquee = ElementShape {
+            keywords: vec![("mode", "overflow"), ("align", "center")],
+            ..shape(
+                "Marquee",
+                vec!["duration", "mode", "align", "reset_key"],
+                false,
+            )
+        };
+        assert!(check_shape(&marquee).is_empty());
+
+        let spec = component("Marquee").expect("Marquee spec exists");
+        let mode = spec.prop("mode").expect("Marquee has optional mode prop");
+        assert!(!mode.required);
+        assert_eq!(mode.kind, PropKind::Keyword(&["ticker", "overflow"]));
+        match mode.kind {
+            PropKind::Keyword(allowed) => {
+                assert!(allowed.contains(&"ticker"));
+                assert!(allowed.contains(&"overflow"));
+                assert!(!allowed.contains(&"bounce"));
+            }
+            other => panic!("expected keyword prop for Marquee.mode, got {other:?}"),
+        }
+
+        let align = spec.prop("align").expect("Marquee has optional align prop");
+        assert!(!align.required);
+        assert_eq!(
+            align.kind,
+            PropKind::Keyword(&["leading", "center", "trailing"])
+        );
+
+        let reset_key = spec
+            .prop("reset_key")
+            .expect("Marquee has optional reset_key prop");
+        assert!(!reset_key.required);
+        assert_eq!(reset_key.kind, PropKind::KeyValue);
     }
 }
 

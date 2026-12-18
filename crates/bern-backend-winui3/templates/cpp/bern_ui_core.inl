@@ -899,7 +899,16 @@ inline std::optional<float> BaselineOf(xaml::UIElement const& element) {
 inline bool Yields(xaml::UIElement const& element) {
     if (Sized(element, false)) return false;
     auto inner = Unwrapped(element);
-    if (inner.try_as<controls::TextBlock>() || RoleOf(inner) == L"bern-skeleton-bar") return true;
+    auto selfRole = RoleOf(inner);
+    if (inner.try_as<controls::TextBlock>() || selfRole == L"bern-skeleton-bar" || selfRole == L"bern-text-box") return true;
+    if (selfRole == L"bern-colored") {
+        if (auto presenter = inner.try_as<controls::ContentPresenter>()) {
+            if (auto content = presenter.Content().try_as<xaml::UIElement>()) {
+                return content.Visibility() == xaml::Visibility::Visible && Yields(content);
+            }
+        }
+        return false;
+    }
     if (auto holder = inner.try_as<controls::ContentControl>()) {
         if (inner.try_as<controls::Primitives::ButtonBase>() || inner.try_as<controls::ScrollViewer>()) return false;
         if (auto content = holder.Content().try_as<xaml::UIElement>()) {
@@ -910,7 +919,7 @@ inline bool Yields(xaml::UIElement const& element) {
         }
         return false;
     }
-    auto role = std::wstring(RoleOf(inner));
+    auto role = std::wstring(selfRole);
     if (role != L"bern-column" && role != L"bern-row" && !role.starts_with(L"bern-layers")) return false;
     for (auto child : inner.as<controls::Panel>().Children())
         if (child.Visibility() == xaml::Visibility::Visible && Yields(child)) return true;

@@ -311,6 +311,9 @@ impl Generator<'_> {
             ("phase", element.number("phase").map(number)),
             ("paused", self.value_prop(element, "paused")),
             ("opacity", self.value_prop(element, "opacity")),
+            ("mode", element.keyword("mode").map(string)),
+            ("align", element.keyword("align").map(string)),
+            ("resetKey", self.value_prop(element, "reset_key")),
         ]);
         self.children(
             out,

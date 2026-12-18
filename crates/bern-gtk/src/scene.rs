@@ -30,7 +30,7 @@ list.bern-plain-list > row > box.header { padding: 0; min-height: 0; }\n\
 .bern-form-rows > :first-child:not(.bern-plain-section) { margin-top: 24px; }\n\
 .bern-badge { padding: 0 7px; min-width: 10px; border-radius: 9999px; background-color: alpha(currentColor, 0.12); font-size: smaller; font-weight: 600; }\n\
 .bern-preview-more { padding: 0 6px; min-width: 18px; border-radius: 9999px; background-color: alpha(@window_fg_color, 0.15); }\n\
-.bern-marquee label { text-shadow: 0 1px 1px black; }\n\
+.bern-marquee:not(.bern-marquee-overflow) label { text-shadow: 0 1px 1px black; }\n\
 .bern-control-group { border-radius: 9999px; background-color: alpha(currentColor, 0.1); }\n\
 .bern-control-group > button, .bern-control-group > widget > button, .bern-control-group > menubutton > button { min-width: 30px; min-height: 30px; padding: 0; margin: 0 5px; border-radius: 9999px; background-color: transparent; box-shadow: none; }\n\
 .bern-control-group > button:hover, .bern-control-group > widget > button:hover, .bern-control-group > menubutton > button:hover { background-color: alpha(currentColor, 0.07); }\n\
@@ -504,6 +504,12 @@ mod marquee {
         pub duration: Cell<f64>,
         pub phase: Cell<f64>,
         pub paused: Cell<bool>,
+        /// Whether `mode: overflow` is active (scroll only when content overflows).
+        pub overflow: Cell<bool>,
+        /// Static alignment when `overflow` mode fits: 0 = leading, 1 = center, 2 = trailing.
+        pub align: Cell<u8>,
+        /// Whether content currently overflows the allocated width in `overflow` mode.
+        pub overflowing: Cell<bool>,
         /// Seconds run so far, and the frame time they were counted at.
         pub elapsed: Cell<f64>,
         pub last: Cell<Option<i64>>,
@@ -554,9 +560,47 @@ mod marquee {
             };
             let (_, line, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
             let room = f64::from(width);
-            // From beyond the trailing edge to beyond the leading one; with
-            // less motion it stands still a little way in.
-            let x = if reduced() {
+            let x = if self.overflow.get() {
+                let content = f64::from(line);
+                let ov = content - room;
+                let now_overflow = ov > 1.0 && room > 1.0;
+                let was_overflow = self.overflowing.replace(now_overflow);
+                if now_overflow != was_overflow || !now_overflow {
+                    self.elapsed.set(0.0);
+                    self.last.set(None);
+                }
+                self.obj().sync_tick();
+                if !now_overflow {
+                    let slack = (room - content).max(0.0);
+                    match self.align.get() {
+                        1 => slack * 0.5,
+                        2 => slack,
+                        _ => 0.0,
+                    }
+                } else if reduced() {
+                    0.0
+                } else {
+                    let d = self.duration.get().max(1.0);
+                    let hold = (d * 0.16).clamp(0.45, 1.2);
+                    let budget = (d - 2.0 * hold).max(0.6);
+                    let travel = (ov / 28.0).min(budget).max(0.5);
+                    let cycle = 2.0 * hold + 2.0 * travel;
+                    let pos = self.elapsed.get().rem_euclid(cycle);
+                    let u = if pos < hold {
+                        0.0
+                    } else if pos < hold + travel {
+                        (pos - hold) / travel
+                    } else if pos < 2.0 * hold + travel {
+                        1.0
+                    } else {
+                        1.0 - (pos - 2.0 * hold - travel) / travel
+                    };
+                    let eased = u * u * (3.0 - 2.0 * u);
+                    -ov * eased
+                }
+            } else if reduced() {
+                // From beyond the trailing edge to beyond the leading one; with
+                // less motion it stands still a little way in.
                 room * 0.28
             } else {
                 let progress = (self.phase.get()
@@ -591,16 +635,17 @@ glib::wrapper! {
 }
 
 impl MarqueeWidget {
-    /// Run while shown and not paused; stand still otherwise.
-    fn run(&self) {
+    /// Attach or detach the tick callback without calling `queue_allocate`,
+    /// so it is safe to call from `size_allocate`.
+    fn sync_tick(&self) {
         let imp = self.imp();
-        let running = self.is_mapped() && !imp.paused.get() && !reduced();
+        let needs_tick = !imp.overflow.get() || imp.overflowing.get();
+        let running = self.is_mapped() && !imp.paused.get() && !reduced() && needs_tick;
         if !running {
             if let Some(tick) = imp.tick.borrow_mut().take() {
                 tick.remove();
             }
             imp.last.set(None);
-            self.queue_allocate();
             return;
         }
         if imp.tick.borrow().is_some() {
@@ -618,6 +663,14 @@ impl MarqueeWidget {
         });
         *imp.tick.borrow_mut() = Some(tick);
     }
+
+    /// Run while shown and not paused; stand still otherwise.
+    fn run(&self) {
+        self.sync_tick();
+        if self.imp().tick.borrow().is_none() {
+            self.queue_allocate();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -626,15 +679,28 @@ pub struct MarqueeProps {
     pub phase: f64,
     pub paused: Option<Get>,
     pub opacity: Option<Num>,
+    pub mode: Option<&'static str>,
+    pub align: Option<&'static str>,
+    pub reset_key: Option<Get>,
 }
 
 #[allow(non_snake_case)]
 pub fn Marquee(p: &Parent, ctx: &Ctx, props: MarqueeProps, children: Build) {
     let marquee: MarqueeWidget = glib::Object::new();
     marquee.add_css_class("bern-marquee");
+    let overflow = props.mode == Some("overflow");
+    if overflow {
+        marquee.add_css_class("bern-marquee-overflow");
+    }
     marquee.set_overflow(gtk::Overflow::Hidden);
     marquee.imp().duration.set(12.0);
     marquee.imp().phase.set(props.phase);
+    marquee.imp().overflow.set(overflow);
+    marquee.imp().align.set(match props.align {
+        Some("center") => 1,
+        Some("trailing") => 2,
+        _ => 0,
+    });
     if let Some(duration) = &props.duration {
         let timed = marquee.clone();
         bind_number(ctx, duration, None, &marquee, move |value| {
@@ -658,7 +724,26 @@ pub fn Marquee(p: &Parent, ctx: &Ctx, props: MarqueeProps, children: Build) {
             faded.set_opacity(value.clamp(0.0, 1.0));
         });
     }
+    if let Some(reset_key) = props.reset_key {
+        let at = ctx.clone();
+        let held = marquee.clone();
+        let before = RefCell::new(untrack(|| crate::value::key_text(&reset_key(&at))));
+        effect(move || {
+            let next = crate::value::key_text(&reset_key(&at));
+            if next != *before.borrow() {
+                *before.borrow_mut() = next;
+                untrack(|| {
+                    held.imp().elapsed.set(0.0);
+                    held.imp().last.set(None);
+                    held.queue_allocate();
+                });
+            }
+        });
+    }
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    if overflow {
+        line.set_valign(gtk::Align::Center);
+    }
     line.set_parent(&marquee);
     children(&Parent::of_box(&line), ctx);
     place(p, &marquee);

@@ -571,7 +571,18 @@ pub const BUILTIN_PROPS_FIELDS: &[(&str, &[&str])] = &[
             "corner",
         ],
     ),
-    ("MarqueeProps", &["duration", "phase", "paused", "opacity"]),
+    (
+        "MarqueeProps",
+        &[
+            "duration",
+            "phase",
+            "paused",
+            "opacity",
+            "mode",
+            "align",
+            "reset_key",
+        ],
+    ),
     (
         "VideoProps",
         &["player", "source", "label", "fit", "corner", "controls"],

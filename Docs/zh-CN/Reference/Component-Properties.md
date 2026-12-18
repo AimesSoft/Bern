@@ -80,7 +80,7 @@
 | `Accordion` | **`count: NumberValue`**<br>**`selected: NumberValue`**<br>**`collapsed_width: Length`**<br>`height: Length`<br>`gap: Length`<br>`corner: Length` | 可含子内容；无动作；省略 height 时使用剩余可用高度 |
 | `Grid` | **`min_width: Length`**<br>`gap: Length`<br>`row_gap: Length`<br>`padding: Length`<br>`padding_x: Length`<br>`padding_y: Length`<br>`cell_ratio: Number`<br>`cell_extra: Length`<br>`masonry: Flag` | 可含子内容；无动作 |
 | `Stack` | `variant: StyleVariant`<br>`enabled: Bool`<br>`align: top_leading / top / top_trailing / leading / center / trailing / bottom_leading / bottom / bottom_trailing`<br>`width: Length`<br>`height: Length`<br>`under_bars: Flag` | 可含子内容；无动作 |
-| `Marquee` | **`duration: Length`**<br>`phase: Number`<br>`paused: Bool`<br>`opacity: NumberValue` | 可含子内容；无动作 |
+| `Marquee` | **`duration: Length`**<br>`phase: Number`<br>`paused: Bool`<br>`opacity: NumberValue`<br>`mode: ticker / overflow`<br>`align: leading / center / trailing`<br>`reset_key: KeyValue` | 可含子内容；无动作；`mode` 默认 `ticker`（持续从右向左穿过），`overflow` 仅在内容超出可用宽度时往返滚动（未溢出时按 `align` 静态对齐，默认 `leading`）；`reset_key` 变化时将滚动时钟重置回起点 |
 | `ScaleBox` | **`width: Length`**<br>**`height: Length`** | 可含子内容；无动作 |
 | `Positioned` | **`x: Length`**<br>**`y: Length`**<br>**`width: Length`**<br>**`height: Length`**<br>`bleed: Bool` | 可含子内容；无动作；`bleed` 让 `ScaleBox` 场景里的图层在到达的画布边上延伸到盒子边缘 |
 | `Modal` | `width: Length`<br>`height: Length`<br>`cover: compact`<br>`from: HeroName` | 可含子内容；可选动作（点击弹窗外或按 Escape 时执行）；不写 `height` 时与内容一样高（其中的 `ScrollView` 与它滚动的内容一样高），窗口放不下时到窗口边缘为止；指定 `from` 时，浮动弹窗从同名的 `anchor` 元素位置弹性展开并在关闭时缩回该元素最新位置（若当前无可见锚点则退化为居中呈现） |

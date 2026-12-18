@@ -130,6 +130,7 @@ impl Generator<'_> {
             "Picker" => element.keyword("style") == Some("segmented"),
             "Rail" => element.keyword("axis") != Some("vertical"),
             "Video" => element.keyword("sizing") == Some("fill"),
+            "Marquee" => element.keyword("mode") == Some("overflow"),
             "Row" => {
                 has_direct_spacer(&element.children) || self.fills_width(&element.children, seen)
             }
@@ -837,6 +838,9 @@ impl Generator<'_> {
             "Spacer" if matches!(ctx.scope, Scope::Row | Scope::Column | Scope::Flow) => {
                 ".weight(1f)"
             }
+            "Marquee" if element.keyword("mode") == Some("overflow") && ctx.scope == Scope::Row => {
+                ".weight(1f)"
+            }
             _ => "",
         };
         flex.into()
@@ -988,8 +992,24 @@ impl Generator<'_> {
             Some(Prop::Expr { expr }) => format!("({}).toDouble()", self.expr(expr)),
             _ => "8.0".into(),
         };
+        let mut extra = String::new();
+        if let Some(mode) = element.keyword("mode") {
+            extra.push_str(&format!(", mode = {}", string(mode)));
+        }
+        if let Some(align) = element.keyword("align") {
+            extra.push_str(&format!(", align = {}", string(align)));
+        }
+        if let Some(reset_key) = element.expr("reset_key") {
+            extra.push_str(&format!(
+                ", resetKey = ({}).toString()",
+                self.expr(reset_key)
+            ));
+        }
+        if ctx.scope == Scope::Row && element.keyword("mode") == Some("overflow") {
+            extra.push_str(", modifier = Modifier.weight(1f)");
+        }
         out.open(format!(
-            "BernMarquee({duration}, {}, {}, ({}).toFloat()) {{",
+            "BernMarquee({duration}, {}, {}, ({}).toFloat(){extra}) {{",
             double(element.number("phase").unwrap_or(0.0)),
             value("paused", "false"),
             value("opacity", "1"),
