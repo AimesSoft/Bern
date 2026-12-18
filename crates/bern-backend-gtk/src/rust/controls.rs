@@ -22,7 +22,7 @@ impl Generator<'_> {
         self.children(
             out,
             &format!(
-                "b::ContentButton(p, c, b::ContentButtonProps {{ id: {}, label: {}, enabled: {}, style: {}, pick: {}, paste: {}, shape: {}, menu: {}, double_tap: {}, cursor: {} }}, {}, ",
+                "b::ContentButton(p, c, b::ContentButtonProps {{ id: {}, label: {}, enabled: {}, style: {}, pick: {}, paste: {}, shape: {}, menu: {}, double_tap: {}, cursor: {}, window_drag: {} }}, {}, ",
                 self.id(element),
                 some(self.text_prop(element, "label")),
                 self.enabled(element),
@@ -33,6 +33,7 @@ impl Generator<'_> {
                 self.context_menu(element),
                 self.child_action(element, "DoubleTap"),
                 Self::keyword(element, "cursor"),
+                self.value(element, "window_drag"),
                 self.action(element),
             ),
             &element.children,
@@ -48,7 +49,7 @@ impl Generator<'_> {
 
     pub(super) fn button(&self, out: &mut Out, element: &Element) {
         out.line(format!(
-            "b::Button(p, c, b::ButtonProps {{ id: {}, label: {}, icon: {}, role: {}, prominence: {}, enabled: {}, style: {}, pick: {}, paste: {}, shape: {}, fill: {}, menu: {}, double_tap: {}, cursor: {} }}, {});",
+            "b::Button(p, c, b::ButtonProps {{ id: {}, label: {}, icon: {}, role: {}, prominence: {}, enabled: {}, style: {}, pick: {}, paste: {}, shape: {}, fill: {}, menu: {}, double_tap: {}, cursor: {}, window_drag: {} }}, {});",
             self.id(element),
             some(self.text_prop(element, "label")),
             Self::icon(element, "icon"),
@@ -63,6 +64,7 @@ impl Generator<'_> {
             self.context_menu(element),
             self.child_action(element, "DoubleTap"),
             Self::keyword(element, "cursor"),
+            self.value(element, "window_drag"),
             self.action(element),
         ));
         self.shortcut(

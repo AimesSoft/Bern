@@ -597,6 +597,7 @@ pub struct ContentButtonProps {
     pub menu: Vec<Option<crate::widgets::MenuItem>>,
     pub double_tap: Option<Act>,
     pub cursor: Option<&'static str>,
+    pub window_drag: Option<Get>,
 }
 
 /// A button showing its content instead of a label: no frame of its own,
@@ -651,7 +652,18 @@ pub fn ContentButton(
     }
     let (run, set_file) = picking(ctx, props.pick.clone(), bound_action(ctx, &action));
     let run = pasting(ctx, props.paste, run);
-    crate::gestures::button_clicks(&button, run.clone(), bound_action(ctx, &props.double_tap));
+    let window_drag = props.window_drag.as_ref().map(|get| {
+        let at = ctx.clone();
+        let get = Rc::clone(get);
+        Rc::new(move || crate::value::truthy(&get(&at))) as Rc<dyn Fn() -> bool>
+    });
+    crate::gestures::button_clicks(
+        ctx.win(),
+        &button,
+        run.clone(),
+        bound_action(ctx, &props.double_tap),
+        window_drag,
+    );
     controls::register(
         ctx,
         props.id,

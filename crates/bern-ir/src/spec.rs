@@ -1439,13 +1439,16 @@ pub const COMPONENTS: &[ComponentSpec] = &[
         )
     },
     ComponentSpec {
-        action: ActionRule::Required,
+        action: ActionRule::Optional,
         placement: Placement::Within(POINTER_OWNERS),
         ..spec(
             "Hover",
-            &[opt("delay", PropKind::Number)],
+            &[
+                opt("delay", PropKind::Number),
+                opt("hovered", PropKind::BoolField),
+            ],
             Children::None,
-            "An action run when the pointer rests over the element it stands in, immediately or after `delay` seconds. It is not visual content",
+            "Tracks pointer hover over the element it stands in: writes `hovered` while the pointer is inside and/or runs the action after `delay` seconds. It is not visual content",
         )
     },
     ComponentSpec {
@@ -1713,9 +1716,10 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 opt("paste", PropKind::TextField),
                 opt("default_focus", PropKind::Flag),
                 opt("clears", PropKind::TextField),
+                opt("window_drag", PropKind::Bool),
             ],
             Children::Any,
-            "Button bound to a registered command; with one child, the child is what it shows and `label` its accessible name; `width: fill` stretches the system button across its container; with `pick`, it first asks for file(s) of `files` (multiple when bound to `Vec<MediaSource>`) and runs the action once chosen; with `save`, it asks for a save destination (optionally prefilled with `suggested_name:`) and runs the action once chosen; with `paste: draft.text`, it first puts the text on the clipboard into that draft and runs the action when there was some; `default_focus: true` starts the focus on it when it appears (a television's remote, or a keyboard); `clears: draft.text` empties that draft after the action and gives the keyboard back to the window, as a composer's send button does",
+            "Button bound to a registered command; with one child, the child is what it shows and `label` its accessible name; `width: fill` stretches the system button across its container; with `pick`, it first asks for file(s) of `files` (multiple when bound to `Vec<MediaSource>`) and runs the action once chosen; with `save`, it asks for a save destination (optionally prefilled with `suggested_name:`) and runs the action once chosen; with `paste: draft.text`, it first puts the text on the clipboard into that draft and runs the action when there was some; `default_focus: true` starts the focus on it when it appears (a television's remote, or a keyboard); `clears: draft.text` empties that draft after the action and gives the keyboard back to the window, as a composer's send button does; with `window_drag: true`, dragging past the drag threshold while the window is not fullscreen moves the window and cancels single/double clicks while short clicks keep normal activation",
         )
     },
     ComponentSpec {
@@ -2968,6 +2972,20 @@ pub fn check_shape(shape: &ElementShape<'_>) -> Vec<ShapeError> {
             });
         }
     }
+    if spec.name == "Hover" {
+        if !shape.has_action && !shape.props.contains(&"hovered") {
+            errors.push(ShapeError {
+                prop: None,
+                message: "error[B301]: UI action must bind a registered command; add `hovered:` or `=> client.command()` to `Hover`".into(),
+            });
+        }
+        if shape.props.contains(&"delay") && !shape.has_action {
+            errors.push(ShapeError {
+                prop: Some("delay".into()),
+                message: "`delay` on `Hover` requires an action `=> ...`".into(),
+            });
+        }
+    }
     match (spec.action, shape.has_action) {
         (ActionRule::Required, false) => errors.push(ShapeError {
             prop: None,
@@ -3354,7 +3372,7 @@ mod tests {
     }
 
     #[test]
-    fn hover_requires_action_and_valid_owner() {
+    fn hover_requires_action_or_hovered_and_valid_owner() {
         let mut hover = shape("Hover", vec!["delay"], true);
         hover.parent = Some("Image");
         assert!(check_shape(&hover).is_empty());
@@ -3364,11 +3382,28 @@ mod tests {
         assert!(!check_shape(&hover).is_empty());
         hover.parent = Some("Image");
         hover.has_action = false;
+        let errors = check_shape(&hover);
+        assert!(errors.iter().any(|e| e.message.contains("B301")));
+        assert!(errors.iter().any(|e| e.message.contains("delay")));
+
+        let mut hovered_only = shape("Hover", vec!["hovered"], false);
+        hovered_only.parent = Some("Row");
+        assert!(check_shape(&hovered_only).is_empty());
+
+        let mut hovered_and_action = shape("Hover", vec!["hovered", "delay"], true);
+        hovered_and_action.parent = Some("Stack");
+        assert!(check_shape(&hovered_and_action).is_empty());
+
+        let mut hovered_with_delay_only = shape("Hover", vec!["hovered", "delay"], false);
+        hovered_with_delay_only.parent = Some("Column");
         assert!(
-            check_shape(&hover)
+            check_shape(&hovered_with_delay_only)
                 .iter()
-                .any(|e| e.message.contains("B301"))
+                .any(|e| e.message.contains("delay"))
         );
+
+        let button_drag = shape("Button", vec!["id", "label", "window_drag"], true);
+        assert!(check_shape(&button_drag).is_empty());
     }
 
     #[test]

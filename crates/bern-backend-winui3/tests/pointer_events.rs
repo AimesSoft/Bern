@@ -410,6 +410,82 @@ fn hover_with_delay_attaches_to_pointer_owners_and_nav_links() {
 }
 
 #[test]
+fn hover_state_and_button_window_drag_generate_isolated_props() {
+    let field = field(1, Type::Bool);
+    let mut hover_only = element("Hover", vec![]);
+    hover_only.props.insert(
+        "hovered".into(),
+        Prop::Field {
+            field: field.clone(),
+        },
+    );
+    let row = element("Row", vec![Node::Element(hover_only)]);
+
+    let mut hover_combo = element("Hover", vec![]);
+    hover_combo
+        .props
+        .insert("hovered".into(), Prop::Field { field });
+    hover_combo
+        .props
+        .insert("delay".into(), Prop::Number { value: 0.4 });
+    hover_combo.action = Some(toggle(1));
+    let stack = element("Stack", vec![Node::Element(hover_combo)]);
+
+    let mut drag_btn = element("Button", vec![event("DoubleTap", 2)]);
+    drag_btn.id = Some("drag_surface".into());
+    drag_btn.action = Some(toggle(1));
+    drag_btn.props.insert(
+        "window_drag".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Literal {
+                    value: Value::Bool(true),
+                },
+            },
+        },
+    );
+
+    let mut plain_btn = element("Button", vec![]);
+    plain_btn.id = Some("plain_btn".into());
+    plain_btn.action = Some(toggle(1));
+
+    let code = generate(Node::Element(element(
+        "Column",
+        vec![
+            Node::Element(row),
+            Node::Element(stack),
+            Node::Element(drag_btn),
+            Node::Element(plain_btn),
+        ],
+    )));
+    assert!(!code.contains("unsupported"), "{code}");
+    assert_eq!(code.matches(".hoverState = ").count(), 2, "{code}");
+    assert!(
+        code.contains(&format!(
+            ".hover = {}, .hoverDelay = 0.4, .hoverState = ",
+            toggled(1)
+        )),
+        "{code}"
+    );
+    assert_eq!(code.matches(".windowDrag = ").count(), 1, "{code}");
+    let plain_idx = code.find("\"plain_btn\"").unwrap();
+    let plain_end = code[plain_idx..].find(");").unwrap() + plain_idx;
+    assert!(
+        !code[plain_idx..plain_end].contains(".windowDrag"),
+        "{code}"
+    );
+    let runtime = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    assert!(runtime.contains("CanStartButtonWindowDrag"), "{runtime}");
+    assert!(runtime.contains("WM_NCLBUTTONDOWN"), "{runtime}");
+    assert!(runtime.contains("HTCAPTION"), "{runtime}");
+    assert!(
+        runtime.contains("std::optional<Field> hoverState;"),
+        "{runtime}"
+    );
+}
+
+#[test]
 fn the_target_lists_the_pointer_and_player_features() {
     let features = bern_backend_winui3::WinUi3Windows.descriptor().features;
     for feature in [

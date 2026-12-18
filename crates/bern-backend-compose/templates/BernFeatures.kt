@@ -4573,13 +4573,14 @@ fun BernPointerBox(
     onWheelDown: (() -> Unit)?,
     onHover: (() -> Unit)? = null,
     hoverDelay: Double = 0.0,
+    onHoveredChange: ((Boolean) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val events = modifier
         .then(if (onMenu != null) Modifier.bernMenuPress(onMenu) else Modifier)
         .bernDoubleTapThrough(onDoubleTap)
         .bernWheel(onWheelUp, onWheelDown)
-        .bernHover(onHover, hoverDelay)
+        .bernHover(onHover, hoverDelay, onHoveredChange)
     Layout(content, events) { measurables, constraints ->
         val placeables = measurables.map { it.measure(constraints) }
         val width = constraints.constrainWidth(placeables.maxOfOrNull { it.width } ?: 0)
@@ -4588,20 +4589,33 @@ fun BernPointerBox(
     }
 }
 
-/// Runs `onHover` when a mouse pointer rests over the element for
-/// `hoverDelay` seconds (immediately when 0). Leaving cancels any pending
-/// trigger; touch and pens do not hover it.
+/// Tracks mouse pointer hover over the element: reports enter/leave through
+/// `onHoveredChange` and/or runs `onHover` after `hoverDelay` seconds
+/// (immediately when 0). Leaving cancels any pending trigger; touch and pens
+/// do not hover it.
 @Composable
-fun Modifier.bernHover(onHover: (() -> Unit)?, hoverDelay: Double = 0.0): Modifier {
-    if (onHover == null) return this
+fun Modifier.bernHover(
+    onHover: (() -> Unit)?,
+    hoverDelay: Double = 0.0,
+    onHoveredChange: ((Boolean) -> Unit)? = null,
+): Modifier {
+    if (onHover == null && onHoveredChange == null) return this
     val action by rememberUpdatedState(onHover)
+    val stateChange by rememberUpdatedState(onHoveredChange)
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<Job?>(null) }
+    var inside by remember { mutableStateOf(false) }
     DisposableEffect(hoverDelay) {
-        onDispose { pending?.cancel(); pending = null }
+        onDispose {
+            pending?.cancel()
+            pending = null
+            if (inside) {
+                inside = false
+                stateChange?.invoke(false)
+            }
+        }
     }
     return pointerInput(hoverDelay) {
-        var inside = false
         try {
             awaitPointerEventScope {
                 while (true) {
@@ -4610,16 +4624,23 @@ fun Modifier.bernHover(onHover: (() -> Unit)?, hoverDelay: Double = 0.0): Modifi
                     when (event.type) {
                         PointerEventType.Enter -> if (mouse && !inside) {
                             inside = true
+                            stateChange?.invoke(true)
                             pending?.cancel()
-                            val delayMs = (hoverDelay * 1000.0).toLong().coerceAtLeast(0L)
-                            pending = scope.launch {
-                                delay(delayMs)
-                                pending = null
-                                action()
+                            pending = null
+                            if (action != null) {
+                                val delayMs = (hoverDelay * 1000.0).toLong().coerceAtLeast(0L)
+                                pending = scope.launch {
+                                    delay(delayMs)
+                                    pending = null
+                                    action?.invoke()
+                                }
                             }
                         }
                         PointerEventType.Exit -> {
-                            inside = false
+                            if (inside) {
+                                inside = false
+                                stateChange?.invoke(false)
+                            }
                             pending?.cancel()
                             pending = null
                         }
@@ -4627,7 +4648,10 @@ fun Modifier.bernHover(onHover: (() -> Unit)?, hoverDelay: Double = 0.0): Modifi
                 }
             }
         } finally {
-            inside = false
+            if (inside) {
+                inside = false
+                stateChange?.invoke(false)
+            }
             pending?.cancel()
             pending = null
         }

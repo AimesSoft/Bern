@@ -13,12 +13,16 @@ use gpui::{
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 const SLOP: f64 = 10.0;
+const WINDOW_DRAG_THRESHOLD: f64 = 4.0;
 type Position = (f64, f64);
 fn position(p: gpui::Point<gpui::Pixels>) -> Position {
     (p.x.into(), p.y.into())
 }
 fn moved(from: Position, to: Position) -> bool {
     (from.0 - to.0).hypot(from.1 - to.1) > SLOP
+}
+fn moved_window_drag(from: Position, to: Position) -> bool {
+    (from.0 - to.0).hypot(from.1 - to.1) >= WINDOW_DRAG_THRESHOLD
 }
 
 fn double_click_interval() -> Duration {
@@ -126,7 +130,8 @@ pub struct ButtonGesture {
     pub key: ElementId,
     pub element: Stateful<Div>,
     pub press: Press,
-    pub double: Press,
+    pub double: Option<Press>,
+    pub window_drag: bool,
 }
 impl RenderOnce for ButtonGesture {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -185,11 +190,26 @@ impl RenderOnce for ButtonGesture {
                     }
                 });
                 let state = tracking.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
+                let window_drag = self.window_drag;
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
                     if phase == DispatchPhase::Capture {
                         let mut state = state.borrow_mut();
                         if state.down.is_some() && event.pressed_button != Some(MouseButton::Left) {
                             state.cancel();
+                        } else if window_drag
+                            && !window.is_fullscreen()
+                            && state.touch.is_none()
+                            && event.pressed_button == Some(MouseButton::Left)
+                            && state.down.is_some_and(|down| {
+                                moved_window_drag(down, position(event.position))
+                            })
+                        {
+                            state.cancel();
+                            drop(state);
+                            #[cfg(target_os = "macos")]
+                            crate::native::start_window_drag(window);
+                            #[cfg(not(target_os = "macos"))]
+                            window.start_window_move();
                         } else {
                             state.motion(position(event.position));
                         }
@@ -216,13 +236,21 @@ impl RenderOnce for ButtonGesture {
             .child(listeners)
             .on_click(move |event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
+                let Some(double) = &self.double else {
+                    let dragged = !event.is_keyboard() && state.borrow().dragged;
+                    state.borrow_mut().down = None;
+                    if !dragged {
+                        (self.press)(cx);
+                    }
+                    return;
+                };
                 let outcome = state
                     .borrow_mut()
                     .click(event.is_keyboard(), event.click_count());
                 match outcome {
                     TapClick::Ignore => {}
                     TapClick::Main => (self.press)(cx),
-                    TapClick::Double => (self.double)(cx),
+                    TapClick::Double => double(cx),
                     TapClick::Wait => {
                         let weak = Rc::downgrade(&state);
                         let press = self.press.clone();
@@ -909,7 +937,8 @@ mod touch_dispatch_tests {
                 key: "tap-state".into(),
                 element: div().id("tap-button").w(px(200.)).h(px(100.)),
                 press: Rc::new(move |_| main.set(main.get() + 1)),
-                double: Rc::new(move |_| double.set(double.get() + 1)),
+                double: Some(Rc::new(move |_| double.set(double.get() + 1))),
+                window_drag: false,
             }
         }
     }

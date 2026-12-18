@@ -240,6 +240,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "variant",
             "clears",
             "default_focus",
+            "window_drag",
         ],
     ),
     (
@@ -430,7 +431,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     ("DoubleTap", &[]),
     ("WheelUp", &[]),
     ("WheelDown", &[]),
-    ("Hover", &["delay"]),
+    ("Hover", &["delay", "hovered"]),
     ("OnCommit", &[]),
     (
         "NativeView",
@@ -4086,8 +4087,12 @@ pub fn app() -> b::AppDef {{
                         _ => None,
                     })
                     .unwrap_or_else(|| "None".into());
+                let window_drag = element
+                    .expr("window_drag")
+                    .map(|expr| self.condition(expr))
+                    .unwrap_or_else(|| "false".into());
                 let props = format!(
-                    "b::ButtonProps {{ double_tap: {double_tap}, label: {}, icon: {}, prominence: b::Prominence::{prominence}, role: b::Role::{role}, enabled: {}, shape: {}, height: {}, style: {}, pick: {}, paste: {}, shortcut: {}, cursor: {} }}",
+                    "b::ButtonProps {{ double_tap: {double_tap}, label: {}, icon: {}, prominence: b::Prominence::{prominence}, role: b::Role::{role}, enabled: {}, shape: {}, height: {}, style: {}, pick: {}, paste: {}, shortcut: {}, cursor: {}, window_drag: {window_drag} }}",
                     text("label"),
                     self.icon(element.icon("icon")),
                     self.enabled(element),
@@ -5566,22 +5571,31 @@ pub fn app() -> b::AppDef {{
             )
         };
         let (up, down) = (action("WheelUp"), action("WheelDown"));
-        let hover = element
-            .pointer_event("Hover")
+        let hover_event = element.pointer_event("Hover");
+        let hover = hover_event
             .and_then(|event| {
                 let act = self.action_fn(event)?;
                 let delay = event.number("delay").unwrap_or(0.0).max(0.0);
                 Some(format!("Some(({act}, {}))", float(delay)))
             })
             .unwrap_or_else(|| "None".into());
-        if [&double_tap, &menu, &up, &down, &hover]
+        let hover_state = hover_event
+            .and_then(|event| event.field("hovered"))
+            .map(|field| {
+                format!(
+                    "Some({})",
+                    field_ref(self.session_index(&field.session), field.field)
+                )
+            })
+            .unwrap_or_else(|| "None".into());
+        if [&double_tap, &menu, &up, &down, &hover, &hover_state]
             .iter()
             .all(|code| code.as_str() == "None")
         {
             return code;
         }
         format!(
-            "b::pointer_events(c, {}, b::PointerEvents {{ double_tap: {double_tap}, wheel_up: {up}, wheel_down: {down}, hover: {hover} }}, {menu}, {code})",
+            "b::pointer_events(c, {}, b::PointerEvents {{ double_tap: {double_tap}, wheel_up: {up}, wheel_down: {down}, hover: {hover}, hover_state: {hover_state} }}, {menu}, {code})",
             string(element.id.as_deref().unwrap_or(&element.path))
         )
     }

@@ -23,15 +23,41 @@ impl Generator<'_> {
         Some((self.action(action), hover.number("delay").unwrap_or(0.0)))
     }
 
+    /// The boolean setter lambda for `Hover(hovered:)`. A watch has no pointer
+    /// hovering.
+    pub(super) fn hover_state(&self, element: &Element) -> Option<String> {
+        if self.watch {
+            return None;
+        }
+        let hover = element.pointer_event("Hover")?;
+        let field = self.field(hover, "hovered")?;
+        Some(format!("{{ hovered: Boolean -> {field} = hovered }}"))
+    }
+
     /// `.bernHover(…)` for the `Hover` event an element declares.
     pub(super) fn hover_modifier(&self, element: &Element) -> String {
-        let Some((action, delay)) = self.hover_event(element) else {
-            return String::new();
-        };
-        if delay > 0.0 {
-            format!(".bernHover({{ {action} }}, {})", double(delay))
-        } else {
-            format!(".bernHover({{ {action} }})")
+        let hover = self.hover_event(element);
+        let state = self.hover_state(element);
+        match (hover, state) {
+            (Some((action, delay)), None) => {
+                if delay > 0.0 {
+                    format!(".bernHover({{ {action} }}, {})", double(delay))
+                } else {
+                    format!(".bernHover({{ {action} }})")
+                }
+            }
+            (Some((action, delay)), Some(on_change)) => {
+                if delay > 0.0 {
+                    format!(
+                        ".bernHover({{ {action} }}, {}, onHoveredChange = {on_change})",
+                        double(delay)
+                    )
+                } else {
+                    format!(".bernHover({{ {action} }}, onHoveredChange = {on_change})")
+                }
+            }
+            (None, Some(on_change)) => format!(".bernHover(null, onHoveredChange = {on_change})"),
+            (None, None) => String::new(),
         }
     }
 
@@ -72,6 +98,9 @@ impl Generator<'_> {
                 if delay > 0.0 {
                     args.push(format!("hoverDelay = {}", double(delay)));
                 }
+            }
+            if let Some(on_change) = self.hover_state(element) {
+                args.push(format!("onHoveredChange = {on_change}"));
             }
         }
         match element.context_menu() {

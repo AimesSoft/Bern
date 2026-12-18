@@ -373,6 +373,7 @@ pub const BUILTIN_PROPS_FIELDS: &[(&str, &[&str])] = &[
             "paste",
             "shortcut",
             "cursor",
+            "window_drag",
         ],
     ),
     (

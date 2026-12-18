@@ -1346,6 +1346,57 @@ fn image_placeholder_hover_and_lazy_row_generation() {
         ),
         "{code}"
     );
+
+    // Hover(hovered:) alone and combined with delay: => action, plus Button(window_drag:).
+    let hovered_field = FieldRef {
+        session: "ui".into(),
+        field: 0,
+        ty: Type::Bool,
+    };
+    let mut hover_only = element("Hover");
+    hover_only.props.insert(
+        "hovered".into(),
+        Prop::Field {
+            field: hovered_field.clone(),
+        },
+    );
+    let mut row = element("Row");
+    row.children = vec![Node::Element(hover_only)];
+
+    let mut hover_combo = element("Hover");
+    hover_combo
+        .props
+        .insert("delay".into(), Prop::Number { value: 0.4 });
+    hover_combo.props.insert(
+        "hovered".into(),
+        Prop::Field {
+            field: hovered_field,
+        },
+    );
+    hover_combo.action = Some(hover_action.clone());
+    let mut drag_btn = element("Button");
+    drag_btn.id = Some("drag".into());
+    drag_btn.action = Some(hover_action);
+    drag_btn.props.insert(
+        "window_drag".into(),
+        Prop::Expr {
+            expr: literal_expr(Value::Bool(true), Type::Bool),
+        },
+    );
+    drag_btn.children = vec![Node::Element(hover_combo)];
+
+    let mut out = Out::default();
+    Generator::new(&app).nodes(&mut out, &[Node::Element(row), Node::Element(drag_btn)]);
+    let hover_code = out.finish();
+    assert!(
+        hover_code.contains("F.PointerEvents(p, ctx, { hovered: ctx.s.ui.hovered },"),
+        "{hover_code}"
+    );
+    assert!(
+        hover_code.contains("hoverDelay: 0.4, hovered: ctx.s.ui.hovered }"),
+        "{hover_code}"
+    );
+    assert!(!hover_code.contains("unsupported"), "{hover_code}");
     assert!(
         code.contains("F.bindLength(p, \"gap\", 12, null);"),
         "{code}"

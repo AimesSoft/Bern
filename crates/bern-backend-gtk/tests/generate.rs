@@ -2008,7 +2008,7 @@ fn pointer_events_slider_hover_and_player_state_reach_the_runtime() {
         // event is no content.
         "b::PointerProps { double_tap: None, menu: vec![], wheel_up: None, wheel_down: Some(",
         "b::Button(p, c, b::ButtonProps { id: \"wheel\", ",
-        "menu: vec![], double_tap: None, cursor: None }, Some(b::act(",
+        "menu: vec![], double_tap: None, cursor: None, window_drag: None }, Some(b::act(",
         "capture_wheel: true }",
         "label_hidden: false, continuous: false, vertical: false, hover: Some(b::Field { session: 0, field: 1 }) }",
         "b::player_state(\"preview\", \"progress\")",
@@ -2945,4 +2945,68 @@ pub fn tool_view(windows: AppWindows, #[session] draft: ToolDraft) -> impl View 
             "GTK floating tool / multi-window generation lacks `{expected}`:\n{generated}"
         );
     }
+}
+
+#[test]
+fn hover_state_and_button_window_drag_reach_gtk_runtime() {
+    let root = workspace();
+    let ui_src = r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Draft {
+    pub zone_hovered: bool,
+    pub combo_hovered: bool,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "HoverAndDrag" }, initial: open) {
+                Column {
+                    Row {
+                        Hover(hovered: draft.zone_hovered)
+                        Text(content: tr! { "en" => "Zone" })
+                    }
+                    Stack {
+                        Hover(hovered: draft.combo_hovered, delay: 0.4) => app.add()
+                        Button(id: drag_btn, label: tr! { "en" => "Drag" }, window_drag: !window.fullscreen) {
+                            DoubleTap => app.add()
+                            Text(content: tr! { "en" => "Surface" })
+                        } => app.add()
+                    }
+                    Button(id: plain_btn, label: tr! { "en" => "Plain" }) => app.add()
+                }
+            }
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project(
+        &root.join("target/bern-test/gtk-hover-drag-project"),
+        ui_src,
+    );
+    let problems = GtkLinux.check(&compiled.app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-hover-drag");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    for file in GtkLinux.generate(&compiled.app, &context).unwrap() {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.contents).unwrap();
+    }
+    let ui = std::fs::read_to_string(output.join("app/src/ui.rs")).unwrap();
+    assert!(!ui.contains("unsupported"), "{ui}");
+    assert!(
+        ui.contains("hover: None, hover_state: Some(b::Field { session: 0, field: 0 })"),
+        "{ui}"
+    );
+    assert!(
+        ui.contains("hover_state: Some(b::Field { session: 0, field: 1 })"),
+        "{ui}"
+    );
+    assert!(ui.contains("window_drag: Some("), "{ui}");
+    assert!(ui.contains("window_drag: None"), "{ui}");
 }

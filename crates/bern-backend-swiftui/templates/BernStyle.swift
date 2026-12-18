@@ -7846,6 +7846,152 @@ extension View {
                        double: @escaping @MainActor () -> Void) -> some View {
         modifier(BernDoubleTap(single: single, double: double))
     }
+
+    /// Starts a native window drag when dragged past the threshold while the
+    /// window is not fullscreen, cancelling single and double taps for that
+    /// press; short clicks preserve normal single/double-tap activation.
+    func bernButtonWindowDrag(enabled active: Bool,
+                              single: @escaping @MainActor () -> Void,
+                              double: (@MainActor () -> Void)? = nil) -> some View {
+        modifier(BernButtonWindowDrag(active: active, single: single, double: double))
+    }
+}
+
+private struct BernButtonWindowDrag: ViewModifier {
+    let active: Bool
+    let single: @MainActor () -> Void
+    let double: (@MainActor () -> Void)?
+    @Environment(\.isEnabled) private var enabled
+    #if os(macOS)
+    @State private var dragStarted = false
+    @State private var suppressTap = false
+    #endif
+
+    @ViewBuilder func body(content: Content) -> some View {
+        #if os(macOS)
+        if let double {
+            content
+                .highPriorityGesture(
+                    TapGesture(count: 2).exclusively(before: TapGesture(count: 1))
+                        .onEnded { result in
+                            guard enabled, !suppressTap else { return }
+                            switch result {
+                            case .first: double()
+                            case .second: single()
+                            }
+                        },
+                    including: enabled ? .all : .none
+                )
+                .simultaneousGesture(
+                    windowDragGesture,
+                    including: (active && enabled) ? .all : .none
+                )
+                .accessibilityAction { if enabled { single() } }
+                .onChange(of: active) { _, isActive in
+                    if !isActive {
+                        dragStarted = false
+                        suppressTap = false
+                    }
+                }
+                .onChange(of: enabled) { _, isEnabled in
+                    if !isEnabled {
+                        dragStarted = false
+                        suppressTap = false
+                    }
+                }
+                .onDisappear {
+                    dragStarted = false
+                    suppressTap = false
+                }
+        } else {
+            content
+                .highPriorityGesture(
+                    TapGesture(count: 1)
+                        .onEnded { _ in
+                            guard enabled, !suppressTap else { return }
+                            single()
+                        }
+                        .simultaneously(with: windowDragGesture),
+                    including: (active && enabled) ? .all : .none
+                )
+                .accessibilityAction { if enabled { single() } }
+                .onChange(of: active) { _, isActive in
+                    if !isActive {
+                        dragStarted = false
+                        suppressTap = false
+                    }
+                }
+                .onChange(of: enabled) { _, isEnabled in
+                    if !isEnabled {
+                        dragStarted = false
+                        suppressTap = false
+                    }
+                }
+                .onDisappear {
+                    dragStarted = false
+                    suppressTap = false
+                }
+        }
+        #else
+        if let double {
+            content.bernDoubleTap(single: single, double: double)
+        } else {
+            content
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    private var windowDragGesture: some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .onChanged { _ in
+                guard enabled, active, !dragStarted else { return }
+                let current = NSApplication.shared.currentEvent
+                guard let window = current?.window ?? NSApplication.shared.keyWindow,
+                      !window.styleMask.contains(.fullScreen),
+                      (NSEvent.pressedMouseButtons & 1) != 0 else { return }
+                dragStarted = true
+                suppressTap = true
+                let windowNumber = window.windowNumber
+                let isWindowMouseEvent = current != nil
+                    && (current!.type == .leftMouseDragged || current!.type == .leftMouseDown)
+                    && current!.windowNumber == windowNumber
+                let loc = isWindowMouseEvent
+                    ? current!.locationInWindow
+                    : window.mouseLocationOutsideOfEventStream
+                let flags = current?.modifierFlags ?? NSEvent.modifierFlags
+                let timestamp = current?.timestamp ?? ProcessInfo.processInfo.systemUptime
+                let eventNumber = isWindowMouseEvent ? current!.eventNumber : 0
+                let pressure: Float = isWindowMouseEvent ? current!.pressure : 1.0
+                Task { @MainActor in
+                    if let target = NSApplication.shared.window(withWindowNumber: windowNumber) ?? NSApplication.shared.keyWindow,
+                       !target.styleMask.contains(.fullScreen),
+                       (NSEvent.pressedMouseButtons & 1) != 0,
+                       let dragEvent = NSEvent.mouseEvent(
+                           with: .leftMouseDown,
+                           location: loc,
+                           modifierFlags: flags,
+                           timestamp: timestamp,
+                           windowNumber: windowNumber,
+                           context: nil,
+                           eventNumber: eventNumber,
+                           clickCount: 1,
+                           pressure: pressure
+                       ) {
+                        target.performDrag(with: dragEvent)
+                    }
+                    await Task.yield()
+                    dragStarted = false
+                    suppressTap = false
+                }
+            }
+            .onEnded { _ in
+                if !dragStarted {
+                    suppressTap = false
+                }
+            }
+    }
+    #endif
 }
 
 private struct BernDoubleTap: ViewModifier {
@@ -7880,15 +8026,17 @@ struct BernPointerEvents: ViewModifier {
     let wheelDown: (@MainActor () -> Void)?
     var hover: (@MainActor () -> Void)? = nil
     var hoverDelay: Double = 0
+    var hoverState: SwiftUI.Binding<Bool>? = nil
     let shaped: Bool
     @Environment(\.isEnabled) private var enabled
     #if os(macOS) || os(iOS)
     @State private var hoverTask: Task<Void, Never>? = nil
+    @State private var isInside = false
     #endif
 
     @ViewBuilder func body(content: Content) -> some View {
         let base = content
-            .modifier(BernPointerShape(active: shaped && (doubleTap != nil || hover != nil)))
+            .modifier(BernPointerShape(active: shaped && (doubleTap != nil || hover != nil || hoverState != nil)))
             .simultaneousGesture(
                 TapGesture(count: 2).onEnded { _ in
                     if enabled { doubleTap?() }
@@ -7897,12 +8045,24 @@ struct BernPointerEvents: ViewModifier {
             )
             .background(BernWheelSource(up: wheelUp, down: wheelDown, enabled: enabled))
         #if os(macOS) || os(iOS)
-        if let hover {
+        if hover != nil || hoverState != nil {
             base
                 .onHover { inside in
                     hoverTask?.cancel()
                     hoverTask = nil
-                    guard inside, enabled else { return }
+                    let active = inside && enabled
+                    if active {
+                        isInside = true
+                        if let hoverState, !hoverState.wrappedValue {
+                            hoverState.wrappedValue = true
+                        }
+                    } else if isInside {
+                        isInside = false
+                        if let hoverState, hoverState.wrappedValue {
+                            hoverState.wrappedValue = false
+                        }
+                    }
+                    guard active, let hover else { return }
                     if hoverDelay <= 0 {
                         hover()
                     } else {
@@ -7919,11 +8079,23 @@ struct BernPointerEvents: ViewModifier {
                     if !isEnabled {
                         hoverTask?.cancel()
                         hoverTask = nil
+                        if isInside {
+                            isInside = false
+                            if let hoverState, hoverState.wrappedValue {
+                                hoverState.wrappedValue = false
+                            }
+                        }
                     }
                 }
                 .onDisappear {
                     hoverTask?.cancel()
                     hoverTask = nil
+                    if isInside {
+                        isInside = false
+                        if let hoverState, hoverState.wrappedValue {
+                            hoverState.wrappedValue = false
+                        }
+                    }
                 }
         } else {
             base

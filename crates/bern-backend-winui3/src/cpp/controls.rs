@@ -110,6 +110,12 @@ impl Generator<'_> {
             ),
             ("menu", self.context_menu_def(element)),
             ("doubleTap", self.child_action(element, "DoubleTap")),
+            (
+                "windowDrag",
+                (kind == "Button")
+                    .then(|| element.expr("window_drag").map(|value| self.getter(value)))
+                    .flatten(),
+            ),
         ]);
         if kind == "Button" && element.has_content() {
             self.call(
@@ -901,6 +907,7 @@ impl Generator<'_> {
         let button = element.kind == "Button";
         let hover_event = element.pointer_event("Hover");
         let hover = hover_event.and_then(|event| self.action(event));
+        let hover_state = hover_event.and_then(|event| self.field(event, "hovered"));
         let hover_delay = hover
             .as_ref()
             .and_then(|_| hover_event?.number("delay"))
@@ -927,6 +934,7 @@ impl Generator<'_> {
             ("wheelDown", self.child_action(element, "WheelDown")),
             ("hover", hover),
             ("hoverDelay", hover_delay),
+            ("hoverState", hover_state),
         ];
         if events.iter().all(|(_, value)| value.is_none()) {
             return None;

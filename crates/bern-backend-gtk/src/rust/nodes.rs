@@ -336,8 +336,8 @@ impl Generator<'_> {
                 .map(|event| self.action(event))
                 .unwrap_or_else(|| "None".into())
         };
-        let hover = element
-            .pointer_event("Hover")
+        let hover_event = element.pointer_event("Hover");
+        let hover = hover_event
             .and_then(|event| {
                 let action = event.action.as_ref().map(|action| match event.clearing() {
                     Some(clear) => format!(
@@ -351,6 +351,7 @@ impl Generator<'_> {
                 Some(format!("Some(({action}, {}))", float(delay)))
             })
             .unwrap_or_else(|| "None".into());
+        let hover_state = some(hover_event.and_then(|event| self.field(event, "hovered")));
         let props = match element.kind.as_str() {
             "Button"
                 if ["WheelUp", "WheelDown", "Hover"]
@@ -358,14 +359,14 @@ impl Generator<'_> {
                     .any(|kind| element.pointer_event(kind).is_some()) =>
             {
                 format!(
-                    "b::PointerProps {{ double_tap: None, menu: vec![], wheel_up: {}, wheel_down: {}, hover: {hover}, capture_wheel: false }}",
+                    "b::PointerProps {{ double_tap: None, menu: vec![], wheel_up: {}, wheel_down: {}, hover: {hover}, hover_state: {hover_state}, capture_wheel: false }}",
                     event_action("WheelUp"),
                     event_action("WheelDown"),
                 )
             }
             "Button" => return self.element(out, element),
             kind if POINTER_OWNERS.contains(&kind) && element.has_pointer_events() => format!(
-                "b::PointerProps {{ double_tap: {}, menu: {}, wheel_up: {}, wheel_down: {}, hover: {hover}, capture_wheel: {} }}",
+                "b::PointerProps {{ double_tap: {}, menu: {}, wheel_up: {}, wheel_down: {}, hover: {hover}, hover_state: {hover_state}, capture_wheel: {} }}",
                 event_action("DoubleTap"),
                 self.context_menu(element),
                 event_action("WheelUp"),
