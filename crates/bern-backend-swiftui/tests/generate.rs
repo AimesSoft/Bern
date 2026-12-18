@@ -5900,7 +5900,9 @@ pub mod banner {
 
     #[state]
     pub struct State {
+        #[content]
         pub title: String,
+        #[content]
         pub track_key: String,
         pub paused: bool,
     }

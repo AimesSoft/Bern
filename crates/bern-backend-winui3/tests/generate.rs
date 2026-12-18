@@ -8706,7 +8706,9 @@ pub mod banner {
 
     #[state]
     pub struct State {
+        #[content]
         pub title: String,
+        #[content]
         pub track_key: String,
         pub paused: bool,
         pub effect: String,
@@ -8848,8 +8850,8 @@ platform = "windows"
 
     let core = include_str!("../templates/cpp/bern_ui_core.inl");
     for expected in [
-        "innerRole == L\"bern-text-box\"",
-        "if (innerRole == L\"bern-colored\")",
+        "selfRole == L\"bern-text-box\"",
+        "if (selfRole == L\"bern-colored\")",
         "presenter.Content().try_as<xaml::UIElement>()",
         "Yields(content)",
     ] {
