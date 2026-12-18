@@ -734,9 +734,7 @@ fn doctor(options: &Options) -> ExitCode {
         }
     }
     for target in &config.targets {
-        let check = checks
-            .iter()
-            .find(|check| check.platforms.contains(&target.platform.as_str()));
+        let check = doctor::find_for_target(&checks, &target.platform, target.ui.as_deref());
         let state = match check.map(|check| &check.status) {
             Some(doctor::Status::Ready(_)) => "\x1b[32mbuilds here\x1b[0m".to_string(),
             Some(doctor::Status::Missing(..)) => {
@@ -1053,7 +1051,7 @@ fn build(options: &Options) -> ExitCode {
         let needs = options
             .target
             .as_ref()
-            .and_then(|_| doctor::check(&target_config.platform));
+            .and_then(|_| doctor::check_target(&target_config.platform, Some(descriptor.ui)));
         match needs.map(|check| (check.title, check.status)) {
             Some((title, doctor::Status::Missing(problem, fix))) => {
                 eprintln!(

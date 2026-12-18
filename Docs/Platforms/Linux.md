@@ -32,7 +32,7 @@ If your GTK target sets `webview = true`, also install the WebKitGTK 6 developme
 sudo apt install cmake ninja-build g++ qt6-base-dev qt6-declarative-dev qt6-svg-dev \
   qt6-wayland-dev qml6-module-qtquick qml6-module-qtquick-controls \
   qml6-module-qtquick-layouts qml6-module-qtquick-templates \
-  qml6-module-qtquick-window qml6-module-qtquick-effects
+  qml6-module-qtquick-window
 # Optional: KDE Breeze QML style, Qt Multimedia (Video), and Qt WebEngine (WebPage)
 sudo apt install qml6-module-org-kde-desktop qt6-multimedia-dev qt6-webengine-dev
 
