@@ -32,7 +32,7 @@ Bern 提供两个可选的 **GPUI** 桌面端后端，可在 **macOS、Windows �
 ```bash
 # Debian / Ubuntu
 sudo apt install pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
-  libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev
+  libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev libssl-dev
 ```
 
 ## `Bern.toml` 配置

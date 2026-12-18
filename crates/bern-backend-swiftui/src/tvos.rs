@@ -798,6 +798,8 @@ fn actool(context: &BuildContext, bundle: &Path, platform: &str) -> Vec<String> 
         path(&output.join("AssetCatalog.plist")),
         "--target-device".into(),
         "tv".into(),
+        "--optimization".into(),
+        "space".into(),
         "--output-format".into(),
         "human-readable-text".into(),
         "--errors".into(),

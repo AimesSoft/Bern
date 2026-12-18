@@ -6,9 +6,11 @@
 //! bundled SVG asset (`icons/<name>.svg`) via [`bern_gpui::CompositeAssets`],
 //! guaranteeing zero missing icons.
 
+use crate::material_svgs::MATERIAL_ROUNDED_PATHS;
 use bern_gpui::host_kit::px;
 use gpui::{AnyElement, InteractiveElement, IntoElement, Rgba, SharedString, Styled, svg};
 use gpui_kit_material::icons::{Icon as MaterialIcon, Style, Symbol};
+use std::borrow::Cow;
 
 /// `(bern_icon_name, material_symbol_name, filled)`
 const ICON_MAP: &[(&str, &str, bool)] = &[
@@ -255,6 +257,65 @@ const ICON_MAP: &[(&str, &str, bool)] = &[
     ("mute", "volume_off", false),
 ];
 
+/// Look up a pre-extracted Rounded Material Symbol path by its canonical
+/// `gpui-material-symbols` asset path:
+/// `material-symbols/{style}/{symbol_name}/{fill}/{weight}/{grade}/{opsz}.svg`.
+pub(crate) fn load_bundled_material_svg(path: &str) -> Option<Cow<'static, [u8]>> {
+    let rest = path.strip_prefix("material-symbols/")?;
+    let rest = rest.strip_suffix(".svg")?;
+    let mut parts = rest.split('/');
+    let style = parts.next()?;
+    #[cfg(feature = "embedded-symbols")]
+    if style != "rounded" {
+        return None;
+    }
+    #[cfg(not(feature = "embedded-symbols"))]
+    let _ = style;
+    let symbol_name = parts.next()?;
+    let fill = parts.next()?;
+    let _weight = parts.next()?;
+    let _grade = parts.next()?;
+    let _opsz = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let idx = MATERIAL_ROUNDED_PATHS
+        .binary_search_by_key(&symbol_name, |(name, _, _)| *name)
+        .ok()?;
+    let (_, regular_d, filled_d) = MATERIAL_ROUNDED_PATHS[idx];
+    let d = if fill == "1" && !filled_d.is_empty() {
+        filled_d
+    } else {
+        regular_d
+    };
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 960"><path fill="black" transform="translate(0 960) scale(1 -1)" d="{d}"/></svg>"#
+    );
+    Some(Cow::Owned(svg.into_bytes()))
+}
+
+pub(crate) fn list_bundled_material_svgs(prefix: &str) -> Vec<SharedString> {
+    if !prefix.is_empty()
+        && !"material-symbols/rounded/".starts_with(prefix)
+        && !prefix.starts_with("material-symbols/")
+    {
+        return Vec::new();
+    }
+    MATERIAL_ROUNDED_PATHS
+        .iter()
+        .map(|(name, _, _)| format!("material-symbols/rounded/{name}/0/400/0/24.svg"))
+        .filter(|path| path.starts_with(prefix))
+        .map(SharedString::from)
+        .collect()
+}
+
+#[cfg(not(feature = "embedded-symbols"))]
+fn has_bundled_symbol(symbol_name: &str) -> bool {
+    MATERIAL_ROUNDED_PATHS
+        .binary_search_by_key(&symbol_name, |(name, _, _)| *name)
+        .is_ok()
+}
+
 /// Resolve a Bern semantic icon name to `(Symbol, filled)` if present in the
 /// Material Symbols catalog.
 pub(crate) fn resolve_symbol(name: &str) -> Option<(Symbol, bool)> {
@@ -263,7 +324,12 @@ pub(crate) fn resolve_symbol(name: &str) -> Option<(Symbol, bool)> {
     {
         return Some((symbol, *filled));
     }
-    // Direct pass-through if the caller already gave a valid Material symbol name.
+    // Direct pass-through if the caller already gave a valid Material symbol name
+    // that is available in the bundled table (or when full `embedded-symbols` is enabled).
+    #[cfg(not(feature = "embedded-symbols"))]
+    if !has_bundled_symbol(name) {
+        return None;
+    }
     Symbol::named(name).map(|symbol| (symbol, false))
 }
 
@@ -345,7 +411,7 @@ mod tests {
 
     #[test]
     fn every_mapped_icon_exists_in_pinned_material_symbols_catalog() {
-        let assets = gpui_kit_material::icons::Assets::new();
+        let assets = crate::CompositeAssets::new(&[]);
         for &(bern_name, symbol_name, filled) in ICON_MAP {
             let symbol = Symbol::named(symbol_name).unwrap_or_else(|| {
                 panic!("Bern icon `{bern_name}` mapped to unknown Material symbol `{symbol_name}`")

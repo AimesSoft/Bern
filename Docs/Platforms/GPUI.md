@@ -32,7 +32,7 @@ Neither backend is the default for any platform—you opt into them explicitly i
 ```bash
 # Debian / Ubuntu
 sudo apt install pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
-  libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev
+  libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev libssl-dev
 ```
 
 ## Configuration in `Bern.toml`

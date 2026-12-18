@@ -507,7 +507,7 @@ fn linux_qt() -> Status {
 }
 
 fn linux_gpui() -> Status {
-    let packages = "Debian and Ubuntu: sudo apt install pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev\nFedora: sudo dnf install pkgconf-pkg-config libxkbcommon-devel libxkbcommon-x11-devel wayland-devel libxcb-devel fontconfig-devel freetype-devel";
+    let packages = "Debian and Ubuntu: sudo apt install pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev libssl-dev\nFedora: sudo dnf install pkgconf-pkg-config libxkbcommon-devel libxkbcommon-x11-devel wayland-devel libxcb-devel fontconfig-devel freetype-devel openssl-devel";
     if output("pkg-config", &["--version"]).is_none() {
         return Status::Missing("pkg-config is not installed".into(), packages.into());
     }
@@ -519,6 +519,7 @@ fn linux_gpui() -> Status {
         ("xcb", "libxcb"),
         ("fontconfig", "fontconfig"),
         ("freetype2", "freetype2"),
+        ("openssl", "libssl"),
     ] {
         let Some(installed) = output("pkg-config", &["--modversion", module]) else {
             return Status::Missing(format!("{name} is not installed"), packages.into());

@@ -34,12 +34,15 @@ gpui-kit-material = { version = "=0.6.0", default-features = false, features = [
     "window-chrome",
     "shapes",
     "dynamic-color",
-    "embedded-symbols",
     "serde",
 ] }
 
 [features]
 default = []
+# Opt-in full Material Symbols variable fonts + supplemental pack (~48.6 MiB).
+# By default `bern-gpui-md3e` serves a compact pre-extracted SVG path table
+# covering all Bern icon mappings and `gpui-kit-material` internal icons.
+embedded-symbols = ["gpui-kit-material/embedded-symbols"]
 test-support = ["bern-gpui/test-support", "gpui/test-support"]
 macos = ["bern-gpui/macos"]
 linux = ["bern-gpui/linux"]
