@@ -377,7 +377,7 @@ impl Agent {
             skills: None,
             automatic: false,
             skill_commands: |_| SkillStep::Default,
-            history_bytes: 65536,
+            history_bytes: 262_144,
             #[cfg(feature = "javascript")]
             plugins: None,
         }

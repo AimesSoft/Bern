@@ -1474,6 +1474,51 @@ fn cli_provider_preserves_api_settings_and_runs_local_command() {
     ));
 }
 
+#[test]
+fn multi_step_budget_breaks_lookup_loops_and_wraps_up_on_final_turn() {
+    let repeated = tool("search_commands", json!({"query": "read"}));
+    let (agent, model, _, _) = fixture(
+        vec![
+            repeated.clone(),
+            repeated.clone(),
+            repeated,
+            json!({"role": "assistant", "content": "summary of findings"}),
+        ],
+        4,
+        1500,
+    );
+    let events = run_in(&agent, &Session::default(), "inspect everything");
+    assert!(matches!(
+        events.last(),
+        Some(Event::Completed { text }) if text == "summary of findings"
+    ));
+    let reqs = model.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 4);
+    assert!(reqs[0].get("tools").is_some());
+    assert!(
+        reqs[1]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("2 tool-calling step(s) remain")
+    );
+    assert!(
+        reqs[2]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("1 tool-calling step(s) remain")
+    );
+    // Final turn disables tools and asks the model to synthesize its progress.
+    assert!(reqs[3].get("tools").is_none());
+    assert!(
+        reqs[3]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Tools are disabled for this step")
+    );
+    // The 3rd identical read-only lookup is short-circuited with a repeat notice.
+    assert_eq!(last_output(&reqs[3])["repeated"], true);
+}
+
 #[path = "agent/discovery.rs"]
 mod discovery;
 #[cfg(not(target_arch = "wasm32"))]
