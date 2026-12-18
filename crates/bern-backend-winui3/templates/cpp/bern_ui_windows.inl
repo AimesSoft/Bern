@@ -666,7 +666,7 @@ inline void ApplyBackdrop(Win& win) {
             win.backdropDetached = false;
         } else {
             if (!win.backdropHandle) {
-                if (win.Def().utility) {
+                if (win.Def().utility || StatusArea::IsStatusPanelKind(win.Def().id)) {
                     win.backdropHandle = media::DesktopAcrylicBackdrop();
                 } else if (!win.Def().borderless) {
                     win.backdropHandle = media::MicaBackdrop();
@@ -5580,7 +5580,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         }
         if (auto current = weakWin.lock()) DetachTitleBarActiveGuard(*current);
     });
-    if (def.utility) {
+    if (def.utility || StatusArea::IsStatusPanelKind(def.id)) {
         window.SystemBackdrop(media::DesktopAcrylicBackdrop());
     } else if (!def.borderless) {
         window.SystemBackdrop(media::MicaBackdrop());

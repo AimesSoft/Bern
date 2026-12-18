@@ -80,6 +80,8 @@ final class BernNativeStatusItemController: NSObject, NSMenuDelegate {
     private var loadGeneration: UInt64 = 0
     private var resignActiveObserver: NSObjectProtocol?
 
+    var statusButton: NSStatusBarButton? { statusItem?.button }
+
     init(config: BernNativeStatusConfig) {
         self.config = config
     }
@@ -395,14 +397,10 @@ final class BernNativeStatusItemController: NSObject, NSMenuDelegate {
             BernStatusArea.closePanel(panelID)
             return
         }
-        let anchorRect: NSRect
-        if let buttonWindow = button.window {
-            let rectInWindow = button.convert(button.bounds, to: nil)
-            anchorRect = buttonWindow.convertToScreen(rectInWindow)
-        } else {
-            anchorRect = .zero
+        if BernStatusArea.consumePopoverClosedByStatusButton() {
+            return
         }
-        BernStatusArea.openAnchoredPanel(panelID, below: anchorRect, buttonWindow: button.window)
+        BernStatusArea.openAnchoredPanel(panelID, from: button)
     }
 
     private func showMenu(from button: NSStatusBarButton) {
@@ -525,6 +523,18 @@ enum BernStatusArea {
     private static var didFinishLaunching = false
     private(set) static var nativeController: BernNativeStatusItemController? = nil
     private static var pendingAnchor: (windowID: String, rect: NSRect)? = nil
+    private static var lastPopoverClosedByStatusButtonUptime: TimeInterval = 0
+
+    static func notePopoverClosedByStatusButton() {
+        lastPopoverClosedByStatusButtonUptime = ProcessInfo.processInfo.systemUptime
+    }
+
+    static func consumePopoverClosedByStatusButton() -> Bool {
+        let elapsed = ProcessInfo.processInfo.systemUptime - lastPopoverClosedByStatusButtonUptime
+        guard elapsed >= 0 && elapsed < 0.25 else { return false }
+        lastPopoverClosedByStatusButtonUptime = 0
+        return true
+    }
 
     /// Whether any regular Dock-visible window is currently open.
     /// Excludes attached strips, `skip_taskbar: true` windows, and the status item's `panel`.
@@ -582,8 +592,8 @@ enum BernStatusArea {
     static func isPanelVisible(_ panelID: String) -> Bool {
         let host = BernHost.shared
         let slot = BernHost.instanceSlot(panelID, key: "")
-        if let panel = host.platform.floatingPanels[slot]?.panel {
-            return panel.isVisible
+        if let controller = host.platform.floatingPanels[slot] {
+            return controller.isVisible
         }
         return host.systemWindow(panelID)?.isVisible ?? false
     }
@@ -603,6 +613,48 @@ enum BernStatusArea {
     static func closePanelIfVisible(_ panelID: String) {
         guard isPanelVisible(panelID) else { return }
         closePanel(panelID)
+    }
+
+    @discardableResult
+    static func openStatusPanel(_ panelID: String) -> Bool {
+        guard let button = nativeController?.statusButton else { return false }
+        openAnchoredPanel(panelID, from: button)
+        return true
+    }
+
+    static func openAnchoredPanel(_ panelID: String, from button: NSStatusBarButton) {
+        hidingAtLaunch = false
+        let host = BernHost.shared
+        let slot = BernHost.instanceSlot(panelID, key: "")
+        if let factory = host.platform.panelFactories[panelID] {
+            if let existing = host.platform.floatingPanels[slot], existing.spec.isStatusPanel {
+                existing.showPopover(from: button)
+                return
+            }
+            let controller = factory("")
+            host.platform.floatingPanels[slot] = controller
+            if controller.spec.isStatusPanel {
+                controller.showPopover(from: button)
+                return
+            }
+            let anchorRect: NSRect = {
+                guard let buttonWindow = button.window else { return .zero }
+                return buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+            }()
+            let screen = screenForAnchor(anchorRect, fallbackWindow: button.window)
+            controller.show(
+                cascadeIndex: 0,
+                anchorBelow: anchorRect,
+                anchorScreen: screen,
+                activateForStatusPanel: true
+            )
+            return
+        }
+        let anchorRect: NSRect = {
+            guard let buttonWindow = button.window else { return .zero }
+            return buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        }()
+        openAnchoredPanel(panelID, below: anchorRect, buttonWindow: button.window)
     }
 
     static func openAnchoredPanel(_ panelID: String, below anchorRect: NSRect, buttonWindow: NSWindow?) {
@@ -1298,6 +1350,13 @@ extension BernHost {
     /// Open a window kind, or bring its instance forward.
     func open(_ kindID: String, key: String = "") {
         guard let kind = kinds.first(where: { $0.id == kindID }), !kind.isAttached else { return }
+        if BernStatusArea.panelWindowID == kindID {
+            BernStatusArea.openStatusPanel(kindID)
+            return
+        }
+        if let panelID = BernStatusArea.panelWindowID, panelID != kindID {
+            BernStatusArea.closePanelIfVisible(panelID)
+        }
         if let factory = platform.panelFactories[kindID] {
             let resolvedKey = kind.isMulti ? key : ""
             let slot = Self.instanceSlot(kindID, key: resolvedKey)
@@ -1310,6 +1369,9 @@ extension BernHost {
             platform.floatingPanels[slot] = controller
             controller.show(cascadeIndex: cascadeIndex)
             return
+        }
+        if !kind.skipTaskbar && !kind.isAttached && BernStatusArea.shown {
+            BernStatusArea.windowsChanged(anyOpen: true)
         }
         if kind.isDialog {
             if !platform.dialogs.contains(kindID) { platform.dialogs.append(kindID) }
@@ -1403,7 +1465,7 @@ extension BernHost {
     /// The system window showing a window kind, for development aids.
     func systemWindow(_ kindID: String, key: String = "") -> NSWindow? {
         let slot = Self.instanceSlot(kindID, key: key)
-        return windows[slot]?.nsWindow ?? platform.floatingPanels[slot]?.panel
+        return windows[slot]?.nsWindow ?? platform.floatingPanels[slot]?.window
     }
 
     // MARK: Window presentation
@@ -3527,6 +3589,7 @@ struct BernFloatingPanelSpec {
     let key: String
     let titleKey: String
     var isUtility: Bool = false
+    var isStatusPanel: Bool = false
     var borderless: Bool = false
     var noActivate: Bool = false
     var multi: Bool = false
@@ -3765,17 +3828,55 @@ final class BernBorderlessResizeOverlayView: NSView {
     }
 }
 
-/// Manages one standalone macOS floating or multi-instance `NSPanel`.
+/// Delegate bridging native `NSPopover` lifecycle events back to `BernFloatingPanelController`.
+@MainActor
+private final class BernStatusPopoverDelegate: NSObject, NSPopoverDelegate {
+    weak var owner: BernFloatingPanelController?
+
+    init(owner: BernFloatingPanelController) {
+        self.owner = owner
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        owner?.handlePopoverWillClose()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        owner?.handlePopoverDidClose()
+    }
+}
+
+/// Manages one standalone macOS floating or multi-instance `NSPanel`, or a native
+/// `NSPopover` when hosting `StatusItem(panel:)`.
 @MainActor
 final class BernFloatingPanelController {
     let spec: BernFloatingPanelSpec
     let context: BernWindowContext
     private(set) var panel: BernFloatingPanel?
+    private var statusPopover: NSPopover?
+    private var popoverDelegate: BernStatusPopoverDelegate?
+    private weak var popoverAnchorButton: NSStatusBarButton?
+    private var globalDismissMonitor: Any?
+    private var closingPopoverProgrammatically = false
     private var hostingView: NSHostingView<AnyView>?
     private var resizeOverlay: BernBorderlessResizeOverlayView?
     private let contentFactory: @MainActor (BernWindowContext) -> AnyView
     private var dynamicConfig = BernFloatingPanelDynamicConfig()
     private var appliedDynamicInitial = false
+
+    var isVisible: Bool {
+        if spec.isStatusPanel {
+            return (statusPopover?.isShown ?? false) && !closingPopoverProgrammatically
+        }
+        return panel?.isVisible ?? false
+    }
+
+    var window: NSWindow? {
+        if spec.isStatusPanel {
+            return statusPopover?.contentViewController?.view.window
+        }
+        return panel
+    }
 
     init(
         spec: BernFloatingPanelSpec,
@@ -3875,14 +3976,141 @@ final class BernFloatingPanelController {
         }
     }
 
+    func showPopover(from button: NSStatusBarButton) {
+        if let existing = statusPopover, existing.isShown {
+            return
+        }
+        let popover = statusPopover ?? NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentSize = popoverTargetSize()
+        applyPopoverAppearance(on: popover)
+        if popover.contentViewController == nil {
+            let hostingController = NSHostingController(rootView: contentFactory(context))
+            hostingController.sizingOptions = []
+            popover.contentViewController = hostingController
+        }
+        let delegate = popoverDelegate ?? BernStatusPopoverDelegate(owner: self)
+        popoverDelegate = delegate
+        popover.delegate = delegate
+        statusPopover = popover
+        popoverAnchorButton = button
+        closingPopoverProgrammatically = false
+
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        button.highlight(true)
+        if let popoverWindow = popover.contentViewController?.view.window {
+            popoverWindow.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
+            context.found(popoverWindow)
+        }
+        BernHost.shared.windowOpened(context)
+        installGlobalDismissMonitor()
+    }
+
+    private func popoverTargetSize() -> NSSize {
+        var size = defaultSize()
+        if let dynH = dynamicConfig.dynamicHeight, dynH.isFinite, dynH > 0 {
+            var h = CGFloat(dynH)
+            if let minH = spec.minHeight { h = max(h, CGFloat(minH)) }
+            if let maxH = spec.maxHeight { h = min(h, CGFloat(maxH)) }
+            size.height = max(1, h)
+        }
+        return size
+    }
+
+    private func installGlobalDismissMonitor() {
+        removeGlobalDismissMonitor()
+        globalDismissMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleGlobalOutsideClick()
+            }
+        }
+    }
+
+    private func removeGlobalDismissMonitor() {
+        if let monitor = globalDismissMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalDismissMonitor = nil
+        }
+    }
+
+    private func handleGlobalOutsideClick() {
+        guard let popover = statusPopover, popover.isShown else { return }
+        let mouse = NSEvent.mouseLocation
+        if let popoverWindow = popover.contentViewController?.view.window,
+           popoverWindow.frame.contains(mouse)
+        {
+            return
+        }
+        if let buttonWindow = popoverAnchorButton?.window,
+           buttonWindow.frame.contains(mouse)
+        {
+            BernStatusArea.notePopoverClosedByStatusButton()
+        }
+        popover.performClose(nil)
+    }
+
+    fileprivate func handlePopoverWillClose() {
+        if !closingPopoverProgrammatically,
+           let buttonWindow = popoverAnchorButton?.window,
+           buttonWindow.frame.contains(NSEvent.mouseLocation)
+        {
+            BernStatusArea.notePopoverClosedByStatusButton()
+        }
+    }
+
+    fileprivate func handlePopoverDidClose() {
+        removeGlobalDismissMonitor()
+        popoverAnchorButton?.highlight(false)
+        popoverAnchorButton = nil
+        BernHost.shared.windowClosed(context)
+    }
+
+    private func applyPopoverAppearance(on popover: NSPopover) {
+        let mode = (dynamicConfig.appearance ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch mode {
+        case "dark":
+            popover.appearance = NSAppearance(named: .darkAqua)
+        case "light":
+            popover.appearance = NSAppearance(named: .aqua)
+        default:
+            popover.appearance = nil
+        }
+    }
+
     func updateDynamic(_ config: BernFloatingPanelDynamicConfig, animateHeight: Bool) {
         let heightChanged = dynamicConfig.dynamicHeight != config.dynamicHeight
+        let appearanceChanged = dynamicConfig.appearance != config.appearance
         dynamicConfig = config
+        if spec.isStatusPanel {
+            if let popover = statusPopover {
+                if heightChanged {
+                    popover.contentSize = popoverTargetSize()
+                }
+                if appearanceChanged {
+                    applyPopoverAppearance(on: popover)
+                }
+            }
+            return
+        }
         guard let panel else { return }
         applyConfiguration(on: panel, animateHeight: animateHeight && heightChanged)
     }
 
     func close() {
+        if spec.isStatusPanel {
+            removeGlobalDismissMonitor()
+            popoverAnchorButton?.highlight(false)
+            if let popover = statusPopover, popover.isShown {
+                closingPopoverProgrammatically = true
+                popover.performClose(nil)
+            } else {
+                BernHost.shared.windowClosed(context)
+            }
+            return
+        }
         if let panel {
             context.platform.savePersistedFrameNow(panel, kindID: context.persistFrameID)
             context.platform.hideAttachedPanelsForHostClose()
@@ -3895,6 +4123,13 @@ final class BernFloatingPanelController {
 
     func cleanupAfterClose() {
         context.isReleased = true
+        removeGlobalDismissMonitor()
+        popoverAnchorButton?.highlight(false)
+        popoverAnchorButton = nil
+        statusPopover?.delegate = nil
+        statusPopover?.contentViewController = nil
+        statusPopover = nil
+        popoverDelegate = nil
         for observer in context.platform.observers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -4105,6 +4340,7 @@ final class BernFloatingPanelController {
 /// Bridges SwiftUI chrome and reactive window properties to a `BernFloatingPanelController`.
 struct BernFloatingPanelBehavior: ViewModifier {
     let context: BernWindowContext
+    var isStatusPanel: Bool = false
     var borderless: Bool = false
     var alwaysOnTop: Bool? = nil
     var hideOnDeactivate: Bool? = nil
@@ -4114,7 +4350,7 @@ struct BernFloatingPanelBehavior: ViewModifier {
     var hoverLeaveDelay: Double? = nil
     var hasDragArea: Bool = false
 
-    private var borderlessRadius: CGFloat { borderless ? 8 : 0 }
+    private var borderlessRadius: CGFloat { borderless && !isStatusPanel ? 8 : 0 }
 
     private var dynamicConfig: BernFloatingPanelDynamicConfig {
         BernFloatingPanelDynamicConfig(
@@ -4132,15 +4368,17 @@ struct BernFloatingPanelBehavior: ViewModifier {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .modifier(BernWindowAppearanceOverride(appearance: appearance))
             .background {
-                BernWindowBackdropView(
-                    mode: backdrop,
-                    cornerRadius: borderlessRadius,
-                    allowBackgroundMove: !hasDragArea
-                )
-                    .ignoresSafeArea(.all)
+                if !isStatusPanel || backdrop != nil {
+                    BernWindowBackdropView(
+                        mode: backdrop,
+                        cornerRadius: borderlessRadius,
+                        allowBackgroundMove: !hasDragArea
+                    )
+                        .ignoresSafeArea(.all)
+                }
             }
         let styled = Group {
-            if borderless {
+            if borderless && !isStatusPanel {
                 base
                     .clipShape(RoundedRectangle(cornerRadius: borderlessRadius, style: .continuous))
                     .overlay {
@@ -4153,7 +4391,7 @@ struct BernFloatingPanelBehavior: ViewModifier {
             }
         }
         return styled
-            .ignoresSafeArea(.all, edges: borderless ? .top : [])
+            .ignoresSafeArea(.all, edges: borderless && !isStatusPanel ? .top : [])
             .onAppear {
                 context.platform.floatingPanel?.updateDynamic(dynamicConfig, animateHeight: false)
             }
