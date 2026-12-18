@@ -247,7 +247,7 @@ mod tests {
         });
         let request = HttpRequest::chat(
             Account {
-                provider: crate::settings::Provider::Api,
+                provider: crate::Provider::Api,
                 base_url: url,
                 model: String::new(),
                 cli_command: String::new(),
