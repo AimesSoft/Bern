@@ -485,6 +485,9 @@ impl Generator<'_> {
         if window.role == WindowRole::Utility {
             spec_args.push("isUtility: true".into());
         }
+        if self.is_status_panel(window) {
+            spec_args.push("isStatusPanel: true".into());
+        }
         if window.chrome == bern_ir::WindowChrome::Borderless {
             spec_args.push("borderless: true".into());
         }

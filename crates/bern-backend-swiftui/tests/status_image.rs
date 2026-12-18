@@ -377,6 +377,7 @@ platform = "macos"
         "template: bernEngine.templateMode,",
         "title: BernText.text(bernEngine.trayTitle)",
         "BernHost.shared.registerPanel(id: \"tray_panel\")",
+        "isStatusPanel: true",
         "skipTaskbar: true",
         "for entry in bernEngine.items {",
         "entries.append(.submenu(label:",

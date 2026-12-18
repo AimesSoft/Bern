@@ -291,7 +291,7 @@ WindowSet(handle: AppWindows, primary: main) {
 
 - `label` 是提示文字与可访问名称。图标支持三种来源：`icon` 是 Bern 图标名（macOS 画这个符号，Windows 与 Linux 显示应用图标）；`image` 是 `[resources]` 里的单色 SVG（深色栏上为白色、浅色栏上为黑色，跟随系统切换）；`source` 是运行期 `MediaSource`（例如通过 `bern::files::serve` 提供的内存 PNG，URL 变化时即时更新图标；也可同时写 `icon` 或 `image` 作为空 URL 时的兜底图标）。配合 `source` 使用 `template: true` 时，图标会按系统状态栏明暗单色着色；为假或省略时保留图像原色。
 - `title` 在支持图文并排的平台（macOS 菜单栏）把紧凑文字显示在图标旁边，在 Windows 与 Linux 上附加到悬停提示中。
-- `panel` 指定同一个 `WindowSet` 中的另一个 `Window`（通常配 `initial: closed, chrome: borderless, skip_taskbar: true, always_on_top: true, hide_on_deactivate: true`）：左键点击状态栏图标时会在图标附近锚定弹出或收起该面板，右键继续弹出菜单。
+- `panel` 指定同一个 `WindowSet` 中的另一个 `Window`（通常配 `initial: closed, chrome: borderless, skip_taskbar: true, always_on_top: true, hide_on_deactivate: true`）：左键点击状态栏图标时会在图标附近锚定弹出或收起该面板（macOS 上以原生菜单栏 `NSPopover` 弹出且不拉起主窗口，Windows 上未显式声明 `backdrop` 时默认附带原生亚克力浮层材质），右键继续弹出菜单。
 - 菜单第一项打开主窗口、最后一项退出，中间是声明的 `CommandItem`、`CommandMenu` 与 `Divider`，可以写在 `if`、`if let`、`match` 与 `ForEach` 里。未指定 `panel` 时，Windows 与 Linux 上单击图标打开主窗口、右键是菜单；macOS 上点按就是菜单。
 - 菜单不属于任何窗口：只读引擎状态、执行命令与窗口动作，不读写草稿、不读窗口字段，菜单项不带 `pick` 与 `shortcut`。
 - `login_item: true` 在“退出”前加“登录时启动”：用户勾选后，登录时系统启动应用，只出现在状态区，不打开窗口。

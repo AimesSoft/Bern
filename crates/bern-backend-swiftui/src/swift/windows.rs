@@ -104,16 +104,21 @@ impl Generator<'_> {
         out.line("");
     }
 
-    /// Whether `window` is hosted on macOS by a standalone `BernFloatingPanelController`
-    /// (`NSPanel` + `NSHostingView`) instead of a single `SwiftUI.Window` scene.
-    pub(super) fn is_floating_panel(&self, window: &WindowDef) -> bool {
-        let is_status_panel = self
-            .app
+    /// Whether `window` is the `StatusItem(panel:)` window.
+    pub(super) fn is_status_panel(&self, window: &WindowDef) -> bool {
+        self.app
             .windows
             .status_item
             .as_ref()
             .and_then(|item| item.window_id("panel"))
-            == Some(window.id.as_str());
+            == Some(window.id.as_str())
+    }
+
+    /// Whether `window` is hosted on macOS by a standalone `BernFloatingPanelController`
+    /// (`NSPanel` + `NSHostingView`, or `NSPopover` for `StatusItem(panel:)`)
+    /// instead of a single `SwiftUI.Window` scene.
+    pub(super) fn is_floating_panel(&self, window: &WindowDef) -> bool {
+        let is_status_panel = self.is_status_panel(window);
         self.platform == Platform::Macos
             && window.id != self.app.windows.primary
             && window.attach_to.is_none()
@@ -220,6 +225,9 @@ impl Generator<'_> {
                 || has_drag_area);
         if is_floating_panel {
             let mut args = vec!["context: context".to_string()];
+            if self.is_status_panel(window) {
+                args.push("isStatusPanel: true".into());
+            }
             if window.chrome == bern_ir::WindowChrome::Borderless {
                 args.push("borderless: true".into());
             }
