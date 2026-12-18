@@ -492,7 +492,6 @@ pub fn debian_control(
         "qml6-module-qtquick-layouts",
         "qml6-module-qtquick-window",
         "qml6-module-qtquick-shapes",
-        "qml6-module-qtquick-effects",
     ];
     if webengine || bern_target_api::svg::webpage_used(app) {
         depends.extend(["libqt6webenginequick6", "qml6-module-qtwebengine"]);

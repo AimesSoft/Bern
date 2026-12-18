@@ -32,7 +32,7 @@ sudo dnf install pkgconf-pkg-config gtk4-devel libadwaita-devel
 sudo apt install cmake ninja-build g++ qt6-base-dev qt6-declarative-dev qt6-svg-dev \
   qt6-wayland-dev qml6-module-qtquick qml6-module-qtquick-controls \
   qml6-module-qtquick-layouts qml6-module-qtquick-templates \
-  qml6-module-qtquick-window qml6-module-qtquick-effects
+  qml6-module-qtquick-window
 # 可选：KDE Breeze QML 样式、Qt Multimedia（视频）与 Qt WebEngine（WebPage）
 sudo apt install qml6-module-org-kde-desktop qt6-multimedia-dev qt6-webengine-dev
 

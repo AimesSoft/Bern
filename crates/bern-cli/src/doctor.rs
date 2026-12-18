@@ -28,8 +28,8 @@ pub struct Check {
     /// them; empty for the checks every target needs.
     pub platforms: &'static [&'static str],
     /// Specific UI backend when a platform has more than one native toolchain
-    /// (for example `"qt"` on Linux); `None` for the platform's default check.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// (for example `"qt"` or `"gpui"` on Linux); `None` for the platform's
+    /// default check.
     pub ui: Option<&'static str>,
     pub status: Status,
 }
@@ -95,6 +95,13 @@ const SPECS: &[Spec] = &[
         Some(("linux", "Linux")),
         linux_qt,
     ),
+    (
+        "Linux · GPUI",
+        &["linux"],
+        Some("gpui"),
+        Some(("linux", "Linux")),
+        linux_gpui,
+    ),
     ("Android · Compose", &["android"], None, None, android),
     ("Wear OS · Compose", &["wearos"], None, None, wearos),
     ("Web · WebAssembly", &["browser"], None, None, web),
@@ -119,21 +126,41 @@ pub fn checks() -> Vec<Check> {
     SPECS.iter().map(run).collect()
 }
 
-/// The check for targets on `platform`, if Bern knows the platform.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn check(platform: &str) -> Option<Check> {
-    check_target(platform, None)
+fn normalize_ui(ui: &str) -> &str {
+    if ui.starts_with("gpui-") { "gpui" } else { ui }
+}
+
+/// Find the pre-computed check matching `(platform, ui)`, falling back to the
+/// platform's default check when no UI-specific check exists.
+pub fn find_for_target<'a>(
+    checks: &'a [Check],
+    platform: &str,
+    ui: Option<&str>,
+) -> Option<&'a Check> {
+    if let Some(ui) = ui {
+        let lookup = normalize_ui(ui);
+        if let Some(found) = checks
+            .iter()
+            .find(|check| check.platforms.contains(&platform) && check.ui == Some(lookup))
+        {
+            return Some(found);
+        }
+    }
+    checks
+        .iter()
+        .find(|check| check.platforms.contains(&platform) && check.ui.is_none())
 }
 
 /// The check for targets on `(platform, ui)`, falling back to the platform's
 /// default check when no UI-specific check exists.
 pub fn check_target(platform: &str, ui: Option<&str>) -> Option<Check> {
-    if let Some(ui) = ui
-        && let Some(spec) = SPECS.iter().find(|(_, platforms, spec_ui, _, _)| {
-            platforms.contains(&platform) && *spec_ui == Some(ui)
-        })
-    {
-        return Some(run(spec));
+    if let Some(ui) = ui {
+        let lookup = normalize_ui(ui);
+        if let Some(spec) = SPECS.iter().find(|(_, platforms, spec_ui, _, _)| {
+            platforms.contains(&platform) && *spec_ui == Some(lookup)
+        }) {
+            return Some(run(spec));
+        }
     }
     SPECS
         .iter()
@@ -444,7 +471,7 @@ fn linux() -> Status {
 }
 
 fn linux_qt() -> Status {
-    let packages = "Debian and Ubuntu: sudo apt install cmake ninja-build g++ qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-wayland-dev qt6-multimedia-dev qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-effects\nFedora: sudo dnf install cmake ninja-build gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel qt6-qtwayland-devel qt6-qtmultimedia-devel";
+    let packages = "Debian and Ubuntu: sudo apt install cmake ninja-build g++ qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-wayland-dev qt6-multimedia-dev qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-templates qml6-module-qtquick-window\nFedora: sudo dnf install cmake ninja-build gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel qt6-qtwayland-devel qt6-qtmultimedia-devel";
     if output("cmake", &["--version"]).is_none() {
         return Status::Missing("cmake is not installed".into(), packages.into());
     }
@@ -477,6 +504,28 @@ fn linux_qt() -> Status {
         );
     }
     Status::Ready(format!("Qt {installed}"))
+}
+
+fn linux_gpui() -> Status {
+    let packages = "Debian and Ubuntu: sudo apt install pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev\nFedora: sudo dnf install pkgconf-pkg-config libxkbcommon-devel libxkbcommon-x11-devel wayland-devel libxcb-devel fontconfig-devel freetype-devel";
+    if output("pkg-config", &["--version"]).is_none() {
+        return Status::Missing("pkg-config is not installed".into(), packages.into());
+    }
+    let mut found = Vec::new();
+    for (module, name) in [
+        ("xkbcommon", "libxkbcommon"),
+        ("xkbcommon-x11", "libxkbcommon-x11"),
+        ("wayland-client", "libwayland"),
+        ("xcb", "libxcb"),
+        ("fontconfig", "fontconfig"),
+        ("freetype2", "freetype2"),
+    ] {
+        let Some(installed) = output("pkg-config", &["--modversion", module]) else {
+            return Status::Missing(format!("{name} is not installed"), packages.into());
+        };
+        found.push(format!("{name} {installed}"));
+    }
+    Status::Ready(found.join(", "))
 }
 
 fn web() -> Status {
@@ -535,6 +584,30 @@ mod tests {
                 .count(),
             1,
             "linux qt"
+        );
+        assert_eq!(
+            checks
+                .iter()
+                .filter(|check| check.platforms.contains(&"linux") && check.ui == Some("gpui"))
+                .count(),
+            1,
+            "linux gpui"
+        );
+        assert_eq!(
+            find_for_target(&checks, "linux", Some("gtk")).map(|c| c.title),
+            Some("Linux · GTK 4")
+        );
+        assert_eq!(
+            find_for_target(&checks, "linux", Some("qt")).map(|c| c.title),
+            Some("Linux · Qt 6")
+        );
+        assert_eq!(
+            find_for_target(&checks, "linux", Some("gpui")).map(|c| c.title),
+            Some("Linux · GPUI")
+        );
+        assert_eq!(
+            find_for_target(&checks, "linux", Some("gpui-md3e")).map(|c| c.title),
+            Some("Linux · GPUI")
         );
         // Exactly the checks whose targets build on another system are
         // reported as elsewhere, whichever system runs the tests.
