@@ -368,7 +368,10 @@ impl Generator<'_> {
                     ("opacity", self.len(element, "opacity")),
                     ("mode", Self::keyword(element, "mode")),
                     ("align", Self::keyword(element, "align")),
-                    ("resetKey", element.expr("reset_key").map(|e| self.getter(e))),
+                    (
+                        "resetKey",
+                        element.expr("reset_key").map(|e| self.getter(e))
+                    ),
                 ])
             ),
             &element.children,

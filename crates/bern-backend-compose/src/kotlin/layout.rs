@@ -838,9 +838,7 @@ impl Generator<'_> {
             "Spacer" if matches!(ctx.scope, Scope::Row | Scope::Column | Scope::Flow) => {
                 ".weight(1f)"
             }
-            "Marquee"
-                if element.keyword("mode") == Some("overflow") && ctx.scope == Scope::Row =>
-            {
+            "Marquee" if element.keyword("mode") == Some("overflow") && ctx.scope == Scope::Row => {
                 ".weight(1f)"
             }
             _ => "",
@@ -1002,7 +1000,10 @@ impl Generator<'_> {
             extra.push_str(&format!(", align = {}", string(align)));
         }
         if let Some(reset_key) = element.expr("reset_key") {
-            extra.push_str(&format!(", resetKey = ({}).toString()", self.expr(reset_key)));
+            extra.push_str(&format!(
+                ", resetKey = ({}).toString()",
+                self.expr(reset_key)
+            ));
         }
         if ctx.scope == Scope::Row && element.keyword("mode") == Some("overflow") {
             extra.push_str(", modifier = Modifier.weight(1f)");

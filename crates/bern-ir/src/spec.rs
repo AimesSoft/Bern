@@ -793,7 +793,10 @@ pub const COMPONENTS: &[ComponentSpec] = &[
             opt("paused", PropKind::Bool),
             opt("opacity", PropKind::NumberValue),
             opt("mode", PropKind::Keyword(&["ticker", "overflow"])),
-            opt("align", PropKind::Keyword(&["leading", "center", "trailing"])),
+            opt(
+                "align",
+                PropKind::Keyword(&["leading", "center", "trailing"]),
+            ),
             opt("reset_key", PropKind::KeyValue),
         ],
         Children::Any,
