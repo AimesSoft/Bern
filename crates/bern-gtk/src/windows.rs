@@ -771,11 +771,13 @@ impl Win {
     /// Track active in-window modals and alert dialogs so window/menubar
     /// capture shortcuts yield while a modal surface is presented.
     pub(crate) fn enter_modal(&self) {
-        self.modal_depth.set(self.modal_depth.get().saturating_add(1));
+        self.modal_depth
+            .set(self.modal_depth.get().saturating_add(1));
     }
 
     pub(crate) fn leave_modal(&self) {
-        self.modal_depth.set(self.modal_depth.get().saturating_sub(1));
+        self.modal_depth
+            .set(self.modal_depth.get().saturating_sub(1));
     }
 
     /// The shortcut for a key press, given as [`pressed_keys`]: of those
@@ -802,7 +804,7 @@ impl Win {
         }
         let is_plain_escape = pressed
             .iter()
-            .any(|k| k.key == gtk::gdk::Key::Escape && k.modifiers.is_empty());
+            .any(|k| k.key == "escape" && k.modifiers.is_empty());
         if is_plain_escape && (focus_in_popover(focus.as_ref()) || !popovers.is_empty()) {
             return None;
         }
