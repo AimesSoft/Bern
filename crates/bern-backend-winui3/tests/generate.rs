@@ -2559,7 +2559,7 @@ fn content_in_a_window_starts_at_its_top_leading_corner() {
     assert!(restore_after_leave > 0);
     assert!(windows.contains("inline void RestoreTitleBar(Win& win)"));
     let restore = windows
-        .split_once("inline void RestoreTitleBar(Win& win)")
+        .split_once("inline void RestoreTitleBar(Win& win) {")
         .expect("RestoreTitleBar in bern_ui_windows.inl")
         .1;
     let reveal_title_bar = restore
@@ -8622,4 +8622,77 @@ platform = "windows"
     }
     compile(&output);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn winui3_covering_caption_buttons_keep_awake_and_avoid_button_click_fallthrough() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+
+    for part in [
+        "bool pendingCaptionRestore = false;",
+        "bool coveringCaptionSet = false;",
+        "winrt::Windows::Graphics::RectInt32 coveringCaptionRect{};",
+        "#if BERN_WINUI\ninline bool IsPointInCaptionButtons(Win const& win, winrt::Windows::Foundation::Point const& pt);\ninline void QueueTitleBarPassthrough(Win* win);",
+    ] {
+        assert!(core.contains(part), "bern_ui_core.inl missing `{part}`");
+    }
+
+    for part in [
+        "inline bool PointerHitsCaptionButtons(Win* win, xaml::UIElement const& element, xaml::Input::PointerRoutedEventArgs const& args)",
+        "win->covering.Peek() <= 0 && win->underBars.Peek() <= 0",
+        "WindowManager::IsPointInCaptionButtons(*win, pos)",
+        "inline void ButtonClicks(Win* win, controls::Button const& button,",
+        "ButtonClicks(ctx.win, button, run.activate, Run(ctx, props.doubleTap));",
+        "if (guard->suppressedGen == gen) guard->suppressed = false;",
+        "if (state->suppressedGen == gen) state->suppressed = false;",
+    ] {
+        assert!(
+            widgets.contains(part),
+            "bern_ui_widgets.inl missing `{part}`"
+        );
+    }
+
+    for part in [
+        "inline double FallbackCaptionRightInsetDip(Win const& win) {",
+        "return (def.settings || def.utility) ? kTitleBarButtonWidth : (kTitleBarButtonWidth * 3.0);",
+        "inline bool IsPointInCaptionButtons(Win const& win, winrt::Windows::Foundation::Point const& pt) {",
+        "if (rightInset <= 0) rightInset = FallbackCaptionRightInsetDip(win);",
+        "if (win.mouse == Win::Mouse::At && IsPointInCaptionButtons(win, win.mousePoint)) return std::nullopt;",
+        "win.root.XamlRoot().RasterizationScale()",
+        "if (fallbackRight <= 0) fallbackRight = FallbackCaptionRightInsetDip(win);",
+        "if (win.coveringCaptionSet) {",
+        "win.coveringCaptionSet = false;",
+        "win.coveringCaptionRect = {};",
+        "QueueTitleBarCaptionRestore(win);",
+        "bool doCaptionRestore = raw->pendingCaptionRestore;",
+        "if (doCaptionRestore && !liveCovered && !raw->chromeHidden && !raw->fullscreen.Peek() && raw->titleBar) {",
+        "if ((doTitleBarContent || drag.has_value() || doUnifiedCoverSync)",
+        "winrt::Microsoft::UI::Input::NonClientRegionKind::Caption",
+    ] {
+        assert!(
+            windows.contains(part),
+            "bern_ui_windows.inl missing `{part}`"
+        );
+    }
+
+    // `SyncTitleBarPassthrough` must stay in `BERN_WINUI` without referencing
+    // Islands-only `kCaptionButtonWidth` and must delegate ordinary-page
+    // `SetTitleBar` rebinding to `QueueTitleBarTweaks` rather than racing it.
+    let passthrough = windows
+        .split_once("inline void SyncTitleBarPassthrough(Win& win) {")
+        .expect("SyncTitleBarPassthrough in bern_ui_windows.inl")
+        .1
+        .split_once("inline void QueueTitleBarPassthrough(Win* win) {")
+        .expect("SyncTitleBarPassthrough end")
+        .0;
+    assert!(
+        !passthrough.contains("kCaptionButtonWidth"),
+        "SyncTitleBarPassthrough must not reference Islands-only kCaptionButtonWidth"
+    );
+    assert!(
+        !passthrough.contains("SetTitleBar("),
+        "SyncTitleBarPassthrough must not directly rebind SetTitleBar"
+    );
 }

@@ -2557,6 +2557,30 @@ inline bool OnScreen(Win const& win, xaml::UIElement const& element) {
     return false;
 }
 
+#if BERN_WINUI
+/// Fallback trailing caption-button strip width in DIPs when WinUI has not
+/// reported `RightInset()` yet: settings and utility windows carry only the
+/// close button (1 button); regular windows carry minimize/maximize/close (3).
+inline double FallbackCaptionRightInsetDip(Win const& win) {
+    auto const& def = win.Def();
+    return (def.settings || def.utility) ? kTitleBarButtonWidth : (kTitleBarButtonWidth * 3.0);
+}
+
+/// Whether `pt` (in `win.root` DIP coordinates) lies inside the native
+/// trailing caption-button strip (minimize / maximize / close) while window
+/// chrome is visible.
+inline bool IsPointInCaptionButtons(Win const& win, winrt::Windows::Foundation::Point const& pt) {
+    if (win.closed || win.owner || IsBorderless(win) || win.fullscreen.Peek() || win.chromeHidden || !win.root) return false;
+    double rootW = win.root.ActualWidth();
+    if (rootW <= 0) return false;
+    double rightInset = win.rightInset.Peek();
+    if (rightInset <= 0) rightInset = FallbackCaptionRightInsetDip(win);
+    double captionH = win.captionHeight.Peek();
+    if (captionH <= 0) captionH = kTitleBarButtonHeight;
+    return pt.Y >= 0.0 && pt.Y < captionH && pt.X >= rootW - rightInset && pt.X <= rootW;
+}
+#endif
+
 /// How long the window waits before it rests: `seconds`; with `idle_area`s
 /// on screen and a mouse, the seconds of the area under the mouse, none
 /// while it is over another part of the window, and `seconds` again once it
@@ -2566,7 +2590,33 @@ inline std::optional<double> IdleWait(Win const& win, double seconds) {
     std::vector<std::pair<xaml::UIElement, double>> areas;
     for (auto const& [weak, wait] : win.idleAreas)
         if (auto area = weak.get(); area && OnScreen(win, area)) areas.emplace_back(area, wait);
-    if (areas.empty() || win.mouse == Win::Mouse::Unknown || win.mouse == Win::Mouse::Outside) return seconds;
+    if (areas.empty()) return seconds;
+#if BERN_WINUI
+    // Keep window chrome awake while the pointer rests on the native caption
+    // buttons (their non-client host is invisible to XAML hit testing, so
+    // `FindElementsInHostCoordinates` would fall through to an underlying
+    // full-window `idle_area`).
+    if (win.mouse == Win::Mouse::At && IsPointInCaptionButtons(win, win.mousePoint)) return std::nullopt;
+    if (win.hwnd) {
+        POINT cursor{};
+        if (GetCursorPos(&cursor)) {
+            HWND hit = WindowFromPoint(cursor);
+            if (hit && (hit == win.hwnd || GetAncestor(hit, GA_ROOT) == win.hwnd) && ScreenToClient(win.hwnd, &cursor)) {
+                double scale = (win.root && win.root.XamlRoot() && win.root.XamlRoot().RasterizationScale() > 0)
+                    ? win.root.XamlRoot().RasterizationScale()
+                    : win.Scale();
+                if (scale > 0) {
+                    winrt::Windows::Foundation::Point pt{
+                        static_cast<float>(cursor.x / scale),
+                        static_cast<float>(cursor.y / scale),
+                    };
+                    if (IsPointInCaptionButtons(win, pt)) return std::nullopt;
+                }
+            }
+        }
+    }
+#endif
+    if (win.mouse == Win::Mouse::Unknown || win.mouse == Win::Mouse::Outside) return seconds;
     // What takes the mouse there, topmost first: a control standing over
     // an area takes it off the area.
     try {
@@ -2773,6 +2823,8 @@ inline void ShowTitleBarContent(controls::TitleBar const& bar, bool shown) {
     if (bar.IsPaneToggleButtonVisible() != wantPane) bar.IsPaneToggleButtonVisible(wantPane);
 }
 
+inline void QueueTitleBarCaptionRestore(Win& win);
+
 /// Keep interactive controls overlapping the top title-bar strip clickable
 /// while a covering `under_bars` page is shown, leaving empty space around
 /// them draggable as the window's title bar.
@@ -2782,10 +2834,24 @@ inline void SyncTitleBarPassthrough(Win& win) {
         auto source = winrt::Microsoft::UI::Input::InputNonClientPointerSource::GetForWindowId(win.window.AppWindow().Id());
         bool active = win.covering.Peek() > 0 && !win.chromeHidden && !win.fullscreen.Peek() && win.titleBar && win.host && win.root && win.root.XamlRoot();
         if (!active) {
+            bool cleared = false;
             if (!win.passthroughRects.empty()) {
                 win.passthroughRects.clear();
-                source.ClearRegionRects(winrt::Microsoft::UI::Input::NonClientRegionKind::Passthrough);
-                if (win.titleBar) win.titleBar.InvalidateArrange();
+                if (!win.chromeHidden) {
+                    source.ClearRegionRects(winrt::Microsoft::UI::Input::NonClientRegionKind::Passthrough);
+                }
+                cleared = true;
+            }
+            if (win.coveringCaptionSet) {
+                win.coveringCaptionSet = false;
+                win.coveringCaptionRect = {};
+                if (!win.chromeHidden) {
+                    source.ClearRegionRects(winrt::Microsoft::UI::Input::NonClientRegionKind::Caption);
+                }
+                cleared = true;
+            }
+            if (cleared && !win.chromeHidden && !win.fullscreen.Peek()) {
+                QueueTitleBarCaptionRestore(win);
             }
             return;
         }
@@ -2799,10 +2865,41 @@ inline void SyncTitleBarPassthrough(Win& win) {
         auto appBar = win.window.AppWindow().TitleBar();
         int32_t leftInsetPx = (std::max)(0, appBar.LeftInset());
         int32_t rightInsetPx = appBar.RightInset();
-        if (rightInsetPx <= 0) rightInsetPx = static_cast<int32_t>(std::ceil((std::max)(0.0, win.rightInset.Peek()) * scale));
+        if (rightInsetPx <= 0) {
+            double fallbackRight = win.rightInset.Peek();
+            if (fallbackRight <= 0) fallbackRight = FallbackCaptionRightInsetDip(win);
+            rightInsetPx = static_cast<int32_t>(std::ceil(fallbackRight * scale));
+        }
         int32_t clientWidthPx = static_cast<int32_t>(std::floor(rootW * scale));
         int32_t maxXPx = (std::max)(leftInsetPx, clientWidthPx - rightInsetPx);
         int32_t maxYPx = static_cast<int32_t>(std::ceil(barH * scale));
+        // Maintain an explicit non-client Caption region across the covering
+        // title-bar strip (strictly excluding the trailing native caption
+        // buttons) so waking from immersive hide or disabling
+        // `AutoRefreshDragRegions` keeps the strip draggable without letting
+        // clicks fall through to a full-window button underneath.
+        winrt::Windows::Graphics::RectInt32 captionRect{
+            leftInsetPx,
+            0,
+            (std::max)(0, maxXPx - leftInsetPx),
+            (std::max)(0, maxYPx),
+        };
+        bool captionChanged = !win.coveringCaptionSet
+            || win.coveringCaptionRect.X != captionRect.X
+            || win.coveringCaptionRect.Y != captionRect.Y
+            || win.coveringCaptionRect.Width != captionRect.Width
+            || win.coveringCaptionRect.Height != captionRect.Height;
+        if (captionChanged) {
+            win.coveringCaptionSet = true;
+            win.coveringCaptionRect = captionRect;
+            if (captionRect.Width > 0 && captionRect.Height > 0) {
+                source.SetRegionRects(
+                    winrt::Microsoft::UI::Input::NonClientRegionKind::Caption,
+                    winrt::array_view<winrt::Windows::Graphics::RectInt32 const>(&captionRect, 1));
+            } else {
+                source.ClearRegionRects(winrt::Microsoft::UI::Input::NonClientRegionKind::Caption);
+            }
+        }
         std::vector<winrt::Windows::Graphics::RectInt32> rects;
         std::function<void(xaml::DependencyObject const&)> walk = [&](xaml::DependencyObject const& node) {
             if (!node) return;
@@ -3090,7 +3187,7 @@ inline void ShowCaptionTheme(Win& win, bool synchronous = false);
 inline void QueueTitleBarTweaks(Win& win, bool darkIcons, bool titleIconFit, bool titleBarActive,
     std::optional<bool> dragRefresh, bool captionHeightFit,
     bool surfaceTheme = false, bool titleBarContent = false, bool menuBarVisibility = false, bool placeHeader = false,
-    bool unifiedCoverSync = false) {
+    bool unifiedCoverSync = false, bool captionRestore = false) {
     if (win.closed || !win.window || win.owner) return;
     if (darkIcons) win.pendingDarkIconsSync = true;
     if (titleIconFit) win.pendingTitleIconFit = true;
@@ -3102,6 +3199,7 @@ inline void QueueTitleBarTweaks(Win& win, bool darkIcons, bool titleIconFit, boo
     if (menuBarVisibility) win.pendingMenuBarVisibility = true;
     if (placeHeader) win.pendingPlaceHeader = true;
     if (unifiedCoverSync) win.pendingUnifiedCoverSync = true;
+    if (captionRestore) win.pendingCaptionRestore = true;
     if (win.dragRefreshQueued) return;
     win.dragRefreshQueued = true;
     Win* raw = &win;
@@ -3129,6 +3227,8 @@ inline void QueueTitleBarTweaks(Win& win, bool darkIcons, bool titleIconFit, boo
         raw->pendingPlaceHeader = false;
         bool doUnifiedCoverSync = raw->pendingUnifiedCoverSync;
         raw->pendingUnifiedCoverSync = false;
+        bool doCaptionRestore = raw->pendingCaptionRestore;
+        raw->pendingCaptionRestore = false;
         bool liveCovered = raw->covering.Peek() > 0;
         if (doUnifiedCoverSync) {
             SyncUnifiedCoverVisibility(*raw);
@@ -3152,6 +3252,24 @@ inline void QueueTitleBarTweaks(Win& win, bool darkIcons, bool titleIconFit, boo
             } catch (winrt::hresult_error const&) {
             }
         }
+        if (doCaptionRestore && !liveCovered && !raw->chromeHidden && !raw->fullscreen.Peek() && raw->titleBar) {
+            try {
+                raw->window.SetTitleBar(nullptr);
+                raw->window.SetTitleBar(raw->titleBar);
+            } catch (winrt::hresult_error const&) {
+            }
+            raw->captionInitDone = false;
+            raw->appliedCaptionDark.reset();
+            raw->captionTargetDark.reset();
+            raw->titleBarInsets = {-1, -1, 0};
+            FitCaptionHeight(*raw);
+            FitTitleBarInsets(*raw);
+            ShowCaptionTheme(*raw);
+            SyncTitleBarActive(*raw, IsWindowActiveNow(*raw));
+            raw->titleBar.InvalidateArrange();
+            doHeight = false;
+            doActive = false;
+        }
         if (doHeight) FitCaptionHeight(*raw);
         if (doFitIcon && raw->titleBar && !raw->headerNames.Peek()) FitTitleIcon(raw->titleBar);
         if (doActive && raw->titleBar) {
@@ -3160,7 +3278,19 @@ inline void QueueTitleBarTweaks(Win& win, bool darkIcons, bool titleIconFit, boo
         if (doIcons && (raw->covering.Peek() == 0 || !raw->titleBar)) {
             SyncDarkWindowIcons(*raw);
         }
+        if ((doTitleBarContent || drag.has_value() || doUnifiedCoverSync)
+            && liveCovered && !raw->chromeHidden && !raw->fullscreen.Peek()) {
+            raw->coveringCaptionSet = false;
+            raw->coveringCaptionRect = {};
+            QueueTitleBarPassthrough(raw);
+        }
     });
+}
+
+inline void QueueTitleBarCaptionRestore(Win& win) {
+    QueueTitleBarTweaks(win, false, false, false, std::nullopt, false,
+        /*surfaceTheme=*/false, /*titleBarContent=*/false, /*menuBarVisibility=*/false,
+        /*placeHeader=*/false, /*unifiedCoverSync=*/false, /*captionRestore=*/true);
 }
 
 inline void SyncTitleBarSurfaceTheme(Win& win, bool dark, bool covered) {
@@ -3537,6 +3667,8 @@ inline void ShowChrome(Win& win, bool hide) {
         // While hidden the bar is gone, but the window still moves by the
         // strip where it stood: what can be clicked there lets the pointer through.
         win.passthroughRects.clear();
+        win.coveringCaptionSet = false;
+        win.coveringCaptionRect = {};
         win.immersiveDrag.clear();
         FitImmersiveDrag(win);
         // The bar's last layout may register its own region once more.
@@ -4107,6 +4239,9 @@ inline void RestoreTitleBar(Win& win) {
     win.cachedRightInsetScale = 0.0;
     win.cachedRightInsetWidth = 0.0;
     ShowCaptionTheme(win);
+    win.passthroughRects.clear();
+    win.coveringCaptionSet = false;
+    win.coveringCaptionRect = {};
     win.titleBarInsets = {-1, -1, 0};
     FitCaptionHeight(win);
     if (win.titleBar) {

@@ -2164,6 +2164,7 @@ struct Win {
     bool pendingMenuBarVisibility = false;
     bool pendingPlaceHeader = false;
     bool pendingUnifiedCoverSync = false;
+    bool pendingCaptionRestore = false;
     double cachedRightInsetDip = 0.0;
     double cachedRightInsetScale = 0.0;
     double cachedRightInsetWidth = 0.0;
@@ -2213,6 +2214,8 @@ struct Win {
 #if BERN_WINUI
     std::vector<winrt::Windows::Graphics::RectInt32> passthroughRects;
     bool passthroughQueued = false;
+    bool coveringCaptionSet = false;
+    winrt::Windows::Graphics::RectInt32 coveringCaptionRect{};
     /// Owned windowed-popup HWND that temporarily holds Win32 keyboard focus
     /// for IME text input inside a `ShouldConstrainToRootBounds(false)` popup.
     HWND imePopupHwnd = nullptr;
@@ -2595,6 +2598,7 @@ inline controls::Grid Header(std::shared_ptr<Page> page, TextFn fallback, bool s
 namespace WindowManager {
 inline void WireDragArea(Win* win, xaml::UIElement const& surface);
 #if BERN_WINUI
+inline bool IsPointInCaptionButtons(Win const& win, winrt::Windows::Foundation::Point const& pt);
 inline void QueueTitleBarPassthrough(Win* win);
 #else
 inline void QueueDragBarSync(Win* win);

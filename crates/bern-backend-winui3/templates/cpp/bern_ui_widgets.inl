@@ -1785,23 +1785,122 @@ inline double GestureMetric(xaml::UIElement const& element, int metric) {
     return (std::max)(1.0, GetSystemMetricsForDpi(metric, static_cast<UINT>(96 * scale)) / scale);
 }
 
-inline void ButtonClicks(controls::Button const& button, std::function<void()> const& single, std::function<void()> const& twice) {
+#if BERN_WINUI
+/// Whether a pointer press on `element` landed inside the window's native
+/// trailing caption-button strip while a covering or `under_bars` layer is
+/// active. Popup/Dialog/Flyout buttons are not descendants of `win->root` and
+/// are excluded so floating chrome is never suppressed.
+inline bool PointerHitsCaptionButtons(Win* win, xaml::UIElement const& element, xaml::Input::PointerRoutedEventArgs const& args) {
+    if (!win || !win->root || (win->covering.Peek() <= 0 && win->underBars.Peek() <= 0)) return false;
+    bool inRoot = false;
+    for (xaml::DependencyObject node = element; node; node = media::VisualTreeHelper::GetParent(node)) {
+        if (node == win->root) {
+            inRoot = true;
+            break;
+        }
+    }
+    if (!inRoot) return false;
+    try {
+        auto pos = args.GetCurrentPoint(win->root).Position();
+        return WindowManager::IsPointInCaptionButtons(*win, pos);
+    } catch (winrt::hresult_error const&) {
+        return false;
+    }
+}
+#endif
+
+inline void ButtonClicks(Win* win, controls::Button const& button, std::function<void()> const& single, std::function<void()> const& twice) {
+#if BERN_WINUI
+    std::weak_ptr<bool> winAlive = win ? std::weak_ptr<bool>(win->life) : std::weak_ptr<bool>();
+#else
+    (void)win;
+#endif
     if (!twice) {
-        if (single) button.Click([single](auto&&, auto&&) { single(); });
+        if (!single) return;
+#if BERN_WINUI
+        if (win) {
+            struct Guard {
+                bool suppressed = false;
+                uint64_t suppressedGen = 0;
+            };
+            auto guard = std::make_shared<Guard>();
+            using Handler = xaml::Input::PointerEventHandler;
+            button.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(Handler([win, winAlive, guard](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+                auto element = sender.as<xaml::UIElement>();
+                auto point = args.GetCurrentPoint(element);
+                if (!point.Properties().IsLeftButtonPressed()) return;
+                ++guard->suppressedGen;
+                guard->suppressed = !winAlive.expired() && PointerHitsCaptionButtons(win, element, args);
+            })), true);
+            button.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(Handler([guard](auto&&, auto&&) {
+                if (!guard->suppressed) return;
+                auto gen = guard->suppressedGen;
+                Host::After(std::chrono::milliseconds(0), [guard, gen] {
+                    if (guard->suppressedGen == gen) guard->suppressed = false;
+                });
+            })), true);
+            button.PointerCanceled([guard](auto&&, auto&&) {
+                ++guard->suppressedGen;
+                guard->suppressed = false;
+            });
+            button.PointerCaptureLost([guard](auto&&, auto&&) {
+                if (!guard->suppressed) return;
+                auto gen = guard->suppressedGen;
+                Host::After(std::chrono::milliseconds(0), [guard, gen] {
+                    if (guard->suppressedGen == gen) guard->suppressed = false;
+                });
+            });
+            button.AddHandler(xaml::UIElement::PreviewKeyDownEvent(), winrt::box_value(xaml::Input::KeyEventHandler([guard](auto&&, auto&&) {
+                ++guard->suppressedGen;
+                guard->suppressed = false;
+            })), true);
+            button.Unloaded([guard](auto&&, auto&&) {
+                ++guard->suppressedGen;
+                guard->suppressed = false;
+            });
+            button.Click([single, guard](auto&&, auto&&) {
+                if (guard->suppressed) {
+                    ++guard->suppressedGen;
+                    guard->suppressed = false;
+                    return;
+                }
+                single();
+            });
+            return;
+        }
+#endif
+        button.Click([single](auto&&, auto&&) { single(); });
         return;
     }
     struct State {
         ButtonTaps taps;
         bool pointer = false, contact = false, live = true;
+#if BERN_WINUI
+        bool suppressed = false;
+        uint64_t suppressedGen = 0;
+#endif
         uint32_t id = 0;
     };
     auto state = std::make_shared<State>();
     auto weak = winrt::make_weak(button);
     using Handler = xaml::Input::PointerEventHandler;
-    button.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(Handler([state, single](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
+    button.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(Handler([state, single
+#if BERN_WINUI
+        , win, winAlive
+#endif
+    ](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
         auto element = sender.as<xaml::UIElement>();
         auto point = args.GetCurrentPoint(element);
         if (state->contact || !point.Properties().IsLeftButtonPressed()) return;
+#if BERN_WINUI
+        if (win && !winAlive.expired() && PointerHitsCaptionButtons(win, element, args)) {
+            ++state->suppressedGen;
+            state->suppressed = true;
+            return;
+        }
+        ++state->suppressedGen;
+        state->suppressed = false;
+#endif
         state->pointer = state->contact = true;
         state->id = args.Pointer().PointerId();
         bool flush = state->taps.Press(GetTickCount64(), point.Position().X, point.Position().Y, GetDoubleClickTime(),
@@ -1815,6 +1914,14 @@ inline void ButtonClicks(controls::Button const& button, std::function<void()> c
         state->taps.Move(point.Position().X, point.Position().Y, GestureMetric(element, SM_CXDRAG), GestureMetric(element, SM_CYDRAG));
     })), true);
     button.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(Handler([state](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+#if BERN_WINUI
+        if (state->suppressed) {
+            auto gen = state->suppressedGen;
+            Host::After(std::chrono::milliseconds(0), [state, gen] {
+                if (state->suppressedGen == gen) state->suppressed = false;
+            });
+        }
+#endif
         if (state->id != args.Pointer().PointerId()) return;
         state->contact = false;
         auto generation = state->taps.generation;
@@ -1826,10 +1933,24 @@ inline void ButtonClicks(controls::Button const& button, std::function<void()> c
         });
     })), true);
     button.PointerCanceled([state](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+#if BERN_WINUI
+        if (state->suppressed) {
+            ++state->suppressedGen;
+            state->suppressed = false;
+        }
+#endif
         if (state->id != args.Pointer().PointerId()) return;
         state->taps.Cancel(); state->pointer = state->contact = false;
     });
     button.PointerCaptureLost([state](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+#if BERN_WINUI
+        if (state->suppressed) {
+            auto gen = state->suppressedGen;
+            Host::After(std::chrono::milliseconds(0), [state, gen] {
+                if (state->suppressedGen == gen) state->suppressed = false;
+            });
+        }
+#endif
         if (state->id != args.Pointer().PointerId()) return;
         state->contact = false;
         auto generation = state->taps.generation;
@@ -1843,9 +1964,19 @@ inline void ButtonClicks(controls::Button const& button, std::function<void()> c
     });
     button.AddHandler(xaml::UIElement::PreviewKeyDownEvent(), winrt::box_value(xaml::Input::KeyEventHandler([state](auto&&, auto&&) {
         state->taps.Cancel(); state->pointer = state->contact = false;
+#if BERN_WINUI
+        ++state->suppressedGen; state->suppressed = false;
+#endif
     })), true);
     button.Click([state, single, twice, weak](auto&&, auto&&) {
         if (!state->live) return;
+#if BERN_WINUI
+        if (state->suppressed) {
+            ++state->suppressedGen;
+            state->suppressed = false;
+            return;
+        }
+#endif
         if (!state->pointer) {
             state->taps.Cancel();
             if (single) single();
@@ -1862,8 +1993,18 @@ inline void ButtonClicks(controls::Button const& button, std::function<void()> c
             });
         }
     });
-    button.Unloaded([state](auto&&, auto&&) { state->taps.Cancel(); state->pointer = state->contact = false; });
-    Reactive::OnCleanup([state] { state->live = false; state->taps.Cancel(); state->pointer = state->contact = false; });
+    button.Unloaded([state](auto&&, auto&&) {
+        state->taps.Cancel(); state->pointer = state->contact = false;
+#if BERN_WINUI
+        ++state->suppressedGen; state->suppressed = false;
+#endif
+    });
+    Reactive::OnCleanup([state] {
+        state->live = false; state->taps.Cancel(); state->pointer = state->contact = false;
+#if BERN_WINUI
+        ++state->suppressedGen; state->suppressed = false;
+#endif
+    });
 }
 
 struct PointerEventsProps {
@@ -2343,7 +2484,7 @@ inline void Button(Parent const& p, Ctx const& ctx, ButtonProps props) {
     auto isEnabled = Enabled(ctx, props.enabled);
     if (isEnabled) Reactive::Run([button, isEnabled] { button.IsEnabled(isEnabled()); });
     auto run = RunOf(ctx, props.pick, props.files, props.action, props.paste, props.save, props.suggestedName);
-    ButtonClicks(button, run.activate, Run(ctx, props.doubleTap));
+    ButtonClicks(ctx.win, button, run.activate, Run(ctx, props.doubleTap));
     Controls::Register(ctx, props.id, "button", text, isEnabled, Actions{.activate = run.activate, .focus = FocusOf(button), .setFile = run.give, .files = props.files});
     if (!props.menu.empty()) ContextMenuOn(ctx, button, props.menu);
     xaml::UIElement shown = button;
@@ -2419,7 +2560,7 @@ inline void ContentButton(Parent const& p, Ctx const& ctx, ButtonProps props, Bu
     auto isEnabled = Enabled(ctx, props.enabled);
     if (isEnabled) Reactive::Run([button, isEnabled] { button.IsEnabled(isEnabled()); });
     auto run = RunOf(ctx, props.pick, props.files, props.action, props.paste, props.save, props.suggestedName);
-    ButtonClicks(button, run.activate, Run(ctx, props.doubleTap));
+    ButtonClicks(ctx.win, button, run.activate, Run(ctx, props.doubleTap));
     Controls::Register(ctx, props.id, "button", text, isEnabled, Actions{.activate = run.activate, .focus = FocusOf(button), .setFile = run.give, .files = props.files});
     if (!props.menu.empty()) ContextMenuOn(ctx, button, props.menu);
     xaml::UIElement shown = button;
