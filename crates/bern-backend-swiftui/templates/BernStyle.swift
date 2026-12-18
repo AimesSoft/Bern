@@ -9257,6 +9257,58 @@ private struct BernPaletteOutsideClicks: NSViewRepresentable {
     }
 }
 
+/// Window-level Escape key monitor for `BernModalHost` so modals without a
+/// focused control (empty or read-only content, or `cover: compact`) still
+/// dismiss on Escape while deferring to active IME composition, sheets,
+/// popovers, menus, or visible interactive child windows.
+private struct BernModalEscapeMonitor: NSViewRepresentable {
+    let dismiss: () -> Void
+
+    func makeNSView(context: Context) -> Observer { Observer() }
+    func updateNSView(_ view: Observer, context: Context) {
+        view.dismiss = dismiss
+    }
+    static func dismantleNSView(_ view: Observer, coordinator: ()) { view.stop() }
+
+    @MainActor final class Observer: NSView {
+        var dismiss: (() -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                let consumed = MainActor.assumeIsolated { self?.consume(event) ?? false }
+                return consumed ? nil : event
+            }
+        }
+
+        private func consume(_ event: NSEvent) -> Bool {
+            guard event.keyCode == 53 else { return false }
+            guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+            if BernShortcuts.isRecording { return false }
+            guard let window, event.window === window else { return false }
+            if window.attachedSheet != nil { return false }
+            if window.childWindows?.contains(where: { $0.isVisible && !$0.ignoresMouseEvents && !($0 is BernAttachedPanel) }) == true {
+                return false
+            }
+            if let input = window.firstResponder as? NSTextInputClient, input.hasMarkedText() {
+                return false
+            }
+            dismiss?()
+            return true
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+    }
+}
+
 #endif
 
 struct BernSearchPalette<Results: View>: View {
@@ -10370,6 +10422,11 @@ struct BernModalHost: View {
                 #else
                 SwiftUI.Rectangle().fill(.background).environment(\.colorScheme, active.modalScheme).ignoresSafeArea()
                 #endif
+                #if os(macOS)
+                if active.dismiss != nil && !closing {
+                    BernModalEscapeMonitor { triggerDismiss() }
+                }
+                #endif
             }
             .accessibilityAddTraits(.isModal)))
     }
@@ -10485,7 +10542,10 @@ struct BernModalHost: View {
                 #if os(macOS)
                 .background {
                     if active.dismiss != nil && !closing {
-                        BernPaletteOutsideClicks(panel: targetRect) { triggerDismiss() }
+                        SwiftUI.ZStack {
+                            BernPaletteOutsideClicks(panel: targetRect) { triggerDismiss() }
+                            BernModalEscapeMonitor { triggerDismiss() }
+                        }
                     }
                 }
                 #endif
@@ -10521,7 +10581,10 @@ struct BernModalHost: View {
             #if os(macOS)
             .background {
                 if active.dismiss != nil && !closing {
-                    BernPaletteOutsideClicks(panel: cardRect) { triggerDismiss() }
+                    SwiftUI.ZStack {
+                        BernPaletteOutsideClicks(panel: cardRect) { triggerDismiss() }
+                        BernModalEscapeMonitor { triggerDismiss() }
+                    }
                 }
             }
             #endif

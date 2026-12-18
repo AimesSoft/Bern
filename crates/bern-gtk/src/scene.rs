@@ -37,6 +37,7 @@ list.bern-plain-list > row > box.header { padding: 0; min-height: 0; }\n\
 .bern-control-group > button:active, .bern-control-group > widget > button:active, .bern-control-group > menubutton > button:active, .bern-control-group > menubutton > button:checked { background-color: alpha(currentColor, 0.16); }\n\
 .bern-modal-backdrop { background-color: transparent; transition: background-color 200ms ease-out; }\n\
 .bern-modal-backdrop.bern-shown { background-color: rgba(0, 0, 0, 0.24); }\n\
+.bern-modal-backdrop:focus, .bern-modal-backdrop:focus-visible { outline: none; }\n\
 .bern-modal { background-color: @dialog_bg_color; color: @dialog_fg_color; border-radius: 24px; border: 1px solid alpha(currentColor, 0.12); box-shadow: 0 20px 40px rgba(0, 0, 0, 0.28); }\n\
 .bern-modal.bern-cover { border-radius: 0; border: none; box-shadow: none; background-color: @window_bg_color; color: @window_fg_color; }\n\
 .bern-palette-trigger { padding: 4px 12px; }\n\
@@ -1546,8 +1547,16 @@ pub fn Modal(_p: &Parent, ctx: &Ctx, props: ModalProps, children: Build) {
         None => add(&cards, ctx),
     }
     let focused = card.clone();
+    let focus_frame = frame.clone();
+    let has_dismiss = props.dismiss.is_some();
     glib::idle_add_local_once(move || {
-        focused.child_focus(gtk::DirectionType::TabForward);
+        if focus_frame.imp().closing.get() {
+            return;
+        }
+        if !focused.child_focus(gtk::DirectionType::TabForward) && has_dismiss {
+            focus_frame.set_focusable(true);
+            focus_frame.grab_focus();
+        }
     });
     if let Some(dismiss) = props.dismiss {
         let on_esc = Rc::clone(&dismiss);
