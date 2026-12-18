@@ -552,7 +552,9 @@ mod platform {
             let ty = event.r#type();
             ty == NSEventType::RightMouseUp
                 || ty == NSEventType::RightMouseDown
-                || event.modifierFlags().contains(NSEventModifierFlags::Control)
+                || event
+                    .modifierFlags()
+                    .contains(NSEventModifierFlags::Control)
         });
         let snapshot = STATE.with(|slot| {
             slot.borrow()
@@ -814,8 +816,7 @@ mod platform {
             };
             let source_changed = state.last_source != source
                 || (is_served && state.last_source_bytes != served_bytes);
-            let icon_needs_update =
-                created || source_changed || state.last_template != template;
+            let icon_needs_update = created || source_changed || state.last_template != template;
             if icon_needs_update {
                 let bytes = if source.is_empty() {
                     None
@@ -1835,10 +1836,7 @@ mod platform {
         gnome || scheme == 1
     }
 
-    fn rgba_to_argb_pixmap(
-        img: &image::RgbaImage,
-        tint: Option<u8>,
-    ) -> (i32, i32, Vec<u8>) {
+    fn rgba_to_argb_pixmap(img: &image::RgbaImage, tint: Option<u8>) -> (i32, i32, Vec<u8>) {
         let (w, h) = img.dimensions();
         let mut argb = Vec::with_capacity((w * h * 4) as usize);
         for px in img.as_raw().as_chunks::<4>().0 {
@@ -1856,11 +1854,7 @@ mod platform {
         Some(rgba_to_argb_pixmap(&img, tint))
     }
 
-    fn decode_source_pixmaps(
-        bytes: &[u8],
-        template: bool,
-        dark: bool,
-    ) -> Vec<(i32, i32, Vec<u8>)> {
+    fn decode_source_pixmaps(bytes: &[u8], template: bool, dark: bool) -> Vec<(i32, i32, Vec<u8>)> {
         let Ok(base) = image::load_from_memory(bytes) else {
             return Vec::new();
         };

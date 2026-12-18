@@ -112,8 +112,7 @@ struct PendingOpen {
     waiters: Vec<OpenCallback>,
 }
 
-const PANEL_DEACTIVATE_REOPEN_GUARD: std::time::Duration =
-    std::time::Duration::from_millis(350);
+const PANEL_DEACTIVATE_REOPEN_GUARD: std::time::Duration = std::time::Duration::from_millis(350);
 
 thread_local! {
     /// The root views of the open windows.
@@ -1219,7 +1218,8 @@ pub(crate) fn toggle_status_panel(
                 let h = if win_size.1 > 0.0 {
                     win_size.1
                 } else {
-                    def.height.unwrap_or(if def.utility { 360.0 } else { 480.0 })
+                    def.height
+                        .unwrap_or(if def.utility { 360.0 } else { 480.0 })
                 };
                 let _ = crate::native::place_status_panel(window, anchor, w, h);
             }
