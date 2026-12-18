@@ -11,10 +11,10 @@ on:
     inputs:
       runner:
         description: >-
-          Runner label. GitHub's hosted macOS runners are Apple silicon
-          virtual machines; for an Apple M4, register a self-hosted runner
-          with a label such as `m4` and give that label here.
-        default: macos-latest
+          Runner label. Defaults to `warp-macos-26-arm64-6x` (Apple silicon
+          macOS 26 on WarpBuild); pass `macos-latest` for GitHub-hosted
+          runners or a self-hosted runner label such as `m4`.
+        default: warp-macos-26-arm64-6x
         type: string
       runs:
         description: Measured launches per framework (after one warm-up)
@@ -58,6 +58,22 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: "22"
+      - name: Ensure rustup
+        if: contains(fromJSON('["bern", "gpui", "dioxus", "tauri", "exact"]'), matrix.framework)
+        run: |
+          if [ -d "$HOME/.cargo/bin" ]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
+          if ! rustup default >/dev/null 2>&1; then
+            rustup default "$(rustup show active-toolchain | awk '{print $1}')"
+          fi
       - name: Build
         run: benchmarks/build.sh ${{ matrix.framework }} built
       - uses: actions/upload-artifact@v5

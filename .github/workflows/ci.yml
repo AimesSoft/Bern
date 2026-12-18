@@ -1,16 +1,14 @@
-# Checks every push to master and every pull request on Linux: formatting,
-# Clippy and the tests of the workspace, the JavaScript runtimes' tests, and
-# the GTK runtime, which is not a workspace member because only generated
-# Linux applications build it. With GTK installed, the GTK backend's tests
-# also type-check a generated application. Apple, Windows and Android
-# toolchains are not on these runners; tests that need one of them check
-# what they can without it.
+# Checks every push to master and every pull request: formatting, Clippy and
+# tests of the workspace on Linux, JavaScript runtimes, GTK and GPUI runtimes,
+# Windows agent tests, and (on pushes to master and manual runs) macOS 26
+# SwiftUI SDK verification and GPUI macOS tests on WarpBuild.
 name: CI
 
 on:
   push:
     branches: [master]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -141,3 +139,41 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --features linux --all-targets -- -D warnings
       - run: cargo test --features linux
+
+  macos:
+    name: macOS 26 (SwiftUI & GPUI)
+    if: >-
+      github.repository == 'AimesSoft/Bern' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: warp-macos-26-arm64-6x
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Ensure rustup
+        run: |
+          if [ -d "$HOME/.cargo/bin" ]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            crates/bern-gpui/target
+          key: macos-26-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'crates/bern-gpui/Cargo.lock') }}
+          restore-keys: macos-26-${{ runner.arch }}-
+      - name: Test SwiftUI backend with Xcode SDKs
+        run: cargo test -p bern-backend-swiftui --no-fail-fast
+      - name: Check and test bern-gpui (macOS)
+        working-directory: crates/bern-gpui
+        run: |
+          cargo clippy --features macos,test-support --all-targets -- -D warnings
+          cargo test --features macos,test-support
