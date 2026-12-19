@@ -9,7 +9,9 @@ https://github.com/zed-industries/zed 中的 `crates/gpui`、`crates/gpui_apple`
 修改仅限定在输入派发与实时背景模糊范围：
 
 - 核心（`gpui-pre`）：识别前派发原始 `TouchEvent`，监听器可等越过阈值才认领；认领时取消原识别器，不生成误点击或惯性。
+- 核心（`gpui-pre`）：新增 `PlatformInput::Stylus` 及 `StylusEvent`、`StylusPhase`、`StylusDevice`。触控笔输入转换为常规鼠标事件（笔尖与笔杆按键、点击计数）参与命中测试、捕获与拖拽，`Window::stylus_sample` 提供压力、倾斜、旋转与悬停距离，下一次非笔指针输入时重置。
 - Wayland（`gpui-pre-linux`）：绑定 `wl_touch`，保留触点起始 surface，派发精确逻辑坐标，seat 或设备失效时取消。
+- Wayland（`gpui-pre-linux`）：绑定 tablet-v2，按帧把工具事件派发为触控笔事件：笔杆按键映射为右键、中键，按下时记录弹层 grab 所需 serial，用 cursor-shape 设置笔光标，离开感应范围时释放仍按住的按键；跟踪快捷键面板及其 group、ring、strip、dial，移除时一并销毁。
 - X11（`gpui-pre-linux`）：接收 XI 2.2 直接触屏事件，跟踪触点并去除其兼容鼠标重复事件，不拦截触控板。
 - Windows（`gpui-pre-windows`）：派发 `WM_POINTER` 触屏联系点，维持触点身份，丢失捕获或窗口时取消，并去除兼容鼠标重复事件。
 - Apple Metal 渲染器（`gpui-pre-apple`）：引入用于 macOS 上的元素级实时 `BackdropBlur` 渲染管线。

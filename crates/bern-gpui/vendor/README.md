@@ -14,9 +14,19 @@ Changes are deliberately scoped to input delivery and real-time backdrop blur:
   recognition; a listener may claim after movement exceeds its threshold.
   Claiming cancels the prior native recognizer, without manufacturing a tap or
   fling.
+- Core (`gpui-pre`): add `PlatformInput::Stylus` with `StylusEvent`,
+  `StylusPhase`, and `StylusDevice`. Stylus input is converted to the regular
+  mouse events (tip and tool buttons, click counts) for hit testing, capture,
+  and drags, while `Window::stylus_sample` exposes pressure, tilt, rotation, and
+  hover distance until the next non-stylus pointer input.
 - Linux/Wayland (`gpui-pre-linux`): bind `wl_touch`, retain each contact's
   originating surface, dispatch exact logical coordinates, and cancel on
   seat/device loss.
+- Linux/Wayland (`gpui-pre-linux`): bind tablet-v2 and dispatch tool frames as
+  stylus events: barrel buttons act as right/middle click, presses record
+  popup-grab serials, tools get cursor-shape cursors, a proximity loss releases
+  held buttons, and pads with their groups, rings, strips, and dials are
+  tracked and destroyed on removal.
 - Linux/X11 (`gpui-pre-linux`): select XI 2.2 touch events for direct-touch
   devices, track contacts, and suppress their emulated pointer duplicates (not
   touchpads).

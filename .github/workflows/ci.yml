@@ -1,7 +1,8 @@
 # Checks every push to master and every pull request: formatting, Clippy and
 # tests of the workspace on Linux, JavaScript runtimes, GTK and GPUI runtimes,
-# Windows agent tests, and (on pushes to master and manual runs) macOS 26
-# SwiftUI SDK verification and GPUI macOS tests on WarpBuild.
+# Windows agent tests, shared-GPUI compile checks on macOS and Windows, and
+# (on pushes to master and manual runs) macOS 26 SwiftUI SDK verification and
+# full GPUI macOS tests on WarpBuild.
 name: CI
 
 on:
@@ -56,6 +57,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test -p bern-agent --features javascript,bern-script/quickjs
+
+  gpui-windows:
+    name: gpui-pre (windows compile)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/bern-gpui/target
+          key: gpui-windows-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'crates/bern-gpui/Cargo.toml', 'crates/bern-gpui/Cargo.lock') }}
+          restore-keys: gpui-windows-${{ runner.os }}-
+      - name: Check shared GPUI core (Windows)
+        working-directory: crates/bern-gpui/vendor/gpui-pre
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/bern-gpui/target
+        run: cargo check --lib
 
   javascript:
     name: JavaScript runtimes
@@ -134,11 +156,61 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             crates/bern-gpui/target
-          key: gpui-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'crates/bern-gpui/Cargo.toml', 'crates/bern-gpui/Cargo.lock') }}
+            crates/bern-gpui-md3e/target
+          key: gpui-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'crates/bern-gpui/Cargo.toml', 'crates/bern-gpui/Cargo.lock', 'crates/bern-gpui-md3e/Cargo.toml') }}
           restore-keys: gpui-${{ runner.os }}-
       - run: cargo fmt --check
       - run: cargo clippy --features linux --all-targets -- -D warnings
+      - run: cargo clippy --features linux,test-support --all-targets -- -D warnings
       - run: cargo test --features linux
+      - name: Test gpui-pre-linux tablet and stylus input
+        working-directory: crates/bern-gpui/vendor/gpui-pre-linux
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/bern-gpui/target
+        run: |
+          args=(--features test-support --lib
+            --config 'patch.crates-io.gpui-pre.path="../gpui-pre"'
+            --config 'patch.crates-io.gpui-pre-wgpu.path="../gpui-pre-wgpu"')
+          count=$(cargo test "${args[@]}" tablet_tool_tests -- --list | grep -c ': test$' || true)
+          echo "Matched $count tablet and stylus tests"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::The tablet_tool_tests filter matched no tests"
+            exit 1
+          fi
+          cargo test "${args[@]}" tablet_tool_tests
+      - name: Check bern-gpui-md3e (linux)
+        working-directory: crates/bern-gpui-md3e
+        run: cargo check --features linux --lib
+
+  gpui-macos:
+    name: bern-gpui (macOS compile)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Ensure rustup
+        run: |
+          if [ -d "$HOME/.cargo/bin" ]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/bern-gpui/target
+          key: gpui-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'crates/bern-gpui/Cargo.toml', 'crates/bern-gpui/Cargo.lock') }}
+          restore-keys: gpui-macos-${{ runner.arch }}-
+      - name: Check bern-gpui (macOS)
+        working-directory: crates/bern-gpui
+        run: cargo check --features macos --lib
 
   macos:
     name: macOS 26 (SwiftUI & GPUI)
