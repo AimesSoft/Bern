@@ -366,7 +366,7 @@ struct Keys {
 }
 
 /// `cmd+shift+k` as modifiers and a key; `cmd` is Control here.
-pub(crate) fn parse_keys(text: &str) -> Keys {
+fn parse_keys(text: &str) -> Keys {
     let mut modifiers = gtk::gdk::ModifierType::empty();
     let mut key = String::new();
     for part in text.split('+') {
