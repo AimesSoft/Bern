@@ -1243,10 +1243,7 @@ pub fn parse_component(func: ItemFn) -> syn::Result<ComponentItem> {
 }
 
 /// Parse a component whose `#[component(…)]` arguments were read already.
-pub fn parse_component_with(
-    func: ItemFn,
-    args: ComponentArgs,
-) -> syn::Result<ComponentItem> {
+pub fn parse_component_with(func: ItemFn, args: ComponentArgs) -> syn::Result<ComponentItem> {
     let features = args.features;
     let name = func.sig.ident.clone();
     reject_cfg(&func.attrs, "components")?;

@@ -7,9 +7,7 @@
 //! being refreshed for an unrelated canvas/engine update.
 
 use crate::ctx::Ctx;
-use crate::gpui::{
-    self, ElementId, IntoElement, Render, StyleRefinement, Styled as _, Window,
-};
+use crate::gpui::{self, ElementId, IntoElement, Render, StyleRefinement, Styled as _, Window};
 use crate::protocol::Value;
 use crate::{El, Len};
 use std::cell::{Cell, RefCell};
@@ -205,9 +203,13 @@ fn deps_match(deps: &[Dep], current: &Ctx) -> bool {
                 session,
                 field,
                 path,
-            } => current
-                .win()
-                .read_hash_at(crate::ctx::Field { session: *session, field: *field }, path),
+            } => current.win().read_hash_at(
+                crate::ctx::Field {
+                    session: *session,
+                    field: *field,
+                },
+                path,
+            ),
             DepKey::Window { field } => hash_value(&current.window(field)),
         };
         if hash != dep.hash {
@@ -275,11 +277,9 @@ impl gpui::RenderOnce for CachedSubtreeHost {
     fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
         let style = cached_style(&self.ctx, self.layout);
         let key = format!("{}#deps-cache", self.ctx.key(self.name));
-        let entity = window.use_keyed_state(
-            ElementId::Name(key.into()),
-            cx,
-            |_, _| CachedSubtreeView::default(),
-        );
+        let entity = window.use_keyed_state(ElementId::Name(key.into()), cx, |_, _| {
+            CachedSubtreeView::default()
+        });
         let ctx = self.ctx;
         let build = self.build;
         let changed = entity.update(cx, |view, _cx| {
@@ -345,7 +345,6 @@ mod tests {
             hash_value(&Value::Float(0.0))
         );
     }
-
 }
 
 #[cfg(all(test, feature = "test-support"))]
@@ -481,7 +480,10 @@ mod gpui_tests {
         // unchanged state must reuse both prepaint and paint of the cache.
         let base = counts();
         assert!(base.0 >= 1, "initial mount should build the cached subtree");
-        assert_eq!(base.1, base.0, "each build should paint its inner canvas once");
+        assert_eq!(
+            base.1, base.0,
+            "each build should paint its inner canvas once"
+        );
         let mut expected_build = base.0;
         let mut expected_inner = base.1;
         let mut outer = base.2;
@@ -567,7 +569,12 @@ mod gpui_tests {
         expected_build += 1;
         expected_inner += 1;
         draw(handle, cx);
-        outer = check_frame!(expected_build, expected_inner, outer, "tooltip hover revision");
+        outer = check_frame!(
+            expected_build,
+            expected_inner,
+            outer,
+            "tooltip hover revision"
+        );
         crate::extra::tooltip_record_bounds(
             "cache-tip".into(),
             gpui::Bounds::new(point(px(0.0), px(0.0)), size(px(10.0), px(10.0))),
@@ -575,12 +582,22 @@ mod gpui_tests {
         expected_build += 1;
         expected_inner += 1;
         draw(handle, cx);
-        outer = check_frame!(expected_build, expected_inner, outer, "tooltip bounds revision");
+        outer = check_frame!(
+            expected_build,
+            expected_inner,
+            outer,
+            "tooltip bounds revision"
+        );
         crate::extra::tooltip_handle_mouse_down("cache-tip");
         expected_build += 1;
         expected_inner += 1;
         draw(handle, cx);
-        outer = check_frame!(expected_build, expected_inner, outer, "tooltip mouse-down revision");
+        outer = check_frame!(
+            expected_build,
+            expected_inner,
+            outer,
+            "tooltip mouse-down revision"
+        );
 
         // After all interactions settle, unchanged refresh reuses cache again.
         draw(handle, cx);
@@ -620,5 +637,4 @@ mod gpui_tests {
         assert!(second.is_some());
         assert_eq!(BUILD_CALLS.with(Cell::get), 2);
     }
-
 }

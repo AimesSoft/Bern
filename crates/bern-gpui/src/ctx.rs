@@ -1061,7 +1061,10 @@ impl Ctx {
         )
             .hash(&mut hasher);
         self.section_row.hash(&mut hasher);
-        (self.nav.map(|f| (f.session, f.field)), self.sidebar.map(|f| (f.session, f.field)))
+        (
+            self.nav.map(|f| (f.session, f.field)),
+            self.sidebar.map(|f| (f.session, f.field)),
+        )
             .hash(&mut hasher);
         self.toolbar.hash(&mut hasher);
         self.reveal.hash(&mut hasher);
@@ -1084,13 +1087,12 @@ impl Ctx {
         )
             .hash(&mut hasher);
         self.in_row.hash(&mut hasher);
-        (
-            self.round.map(f32::to_bits),
-            self.inner.map(f32::to_bits),
-        )
-            .hash(&mut hasher);
+        (self.round.map(f32::to_bits), self.inner.map(f32::to_bits)).hash(&mut hasher);
         self.modal.hash(&mut hasher);
-        self.fade.as_ref().map(|f| f.opacity.to_bits()).hash(&mut hasher);
+        self.fade
+            .as_ref()
+            .map(|f| f.opacity.to_bits())
+            .hash(&mut hasher);
         (self.blur.to_bits(), self.blur_own).hash(&mut hasher);
         self.locals.is_some().hash(&mut hasher);
         (
@@ -1224,12 +1226,10 @@ mod tests {
         assert_eq!(root.session_at(0, 0, &[0]), Value::Unit);
         assert_eq!(root.session_at(2, 0, &[0]), Value::Unit);
 
-        let with_local = root
-            .with_local("item", draft.clone())
-            .with_local(
-                "scalar",
-                Value::Record(vec![Value::Text("a".into()), Value::Int(5)]),
-            );
+        let with_local = root.with_local("item", draft.clone()).with_local(
+            "scalar",
+            Value::Record(vec![Value::Text("a".into()), Value::Int(5)]),
+        );
         assert_eq!(
             with_local.local_at("item", &[1, 0]),
             Value::Text("nested".into())
