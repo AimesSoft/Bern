@@ -819,7 +819,9 @@ pub enum StylusPhase {
     Up,
     /// The tool left proximity of the surface.
     ProximityOut,
-    /// The contact was cancelled by the platform.
+    /// The contact was cancelled by the platform. Unlike [`Self::Up`], this
+    /// ends an active contact without being a commit or click; handlers can
+    /// inspect [`StylusSample::phase`] to roll back the interaction.
     Cancel,
 }
 

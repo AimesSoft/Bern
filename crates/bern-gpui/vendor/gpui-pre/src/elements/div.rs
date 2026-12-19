@@ -3304,6 +3304,10 @@ impl Interactivity {
                         }
                         // Fire click handlers during the bubble phase.
                         DispatchPhase::Bubble => {
+                            if window.stylus_sample().phase == crate::StylusPhase::Cancel {
+                                captured_mouse_down.take();
+                                return;
+                            }
                             if let Some(mouse_down) = captured_mouse_down.take() {
                                 let btn = mouse_down.button;
 

@@ -2626,6 +2626,21 @@ fn tablet_device_for_tool(tool_type: Option<zwp_tablet_tool_v2::Type>) -> Stylus
     }
 }
 
+const DEFAULT_HOVER_DISTANCE: f32 = 0.8;
+
+fn reset_tablet_contact(tool: &mut TabletToolState, clear_window: bool) {
+    tool.in_contact = false;
+    tool.position_valid = false;
+    if clear_window {
+        tool.window = None;
+    }
+    tool.pressure = 0.0;
+    tool.distance = DEFAULT_HOVER_DISTANCE;
+    tool.tilt_x = 0.0;
+    tool.tilt_y = 0.0;
+    tool.rotation_deg = 0.0;
+}
+
 /// Aggregate the tool events received since the previous frame into at most
 /// two input phases and reset the per-frame flags. Proximity loss clears the
 /// latent contact state and surface association; a proximity-in without a
@@ -2664,11 +2679,7 @@ fn take_tablet_tool_phases(tool: &mut TabletToolState) -> SmallVec<[StylusPhase;
     tool.pending_motion = false;
     tool.pending_axis = false;
     if clear_window {
-        tool.in_contact = false;
-        tool.position_valid = false;
-        tool.window = None;
-        tool.pressure = 0.0;
-        tool.distance = 0.8;
+        reset_tablet_contact(tool, true);
     }
     phases
 }
@@ -2731,12 +2742,9 @@ impl Dispatch<zwp_tablet_tool_v2::ZwpTabletToolV2, ()> for WaylandClientStatePtr
             zwp_tablet_tool_v2::Event::ProximityIn { surface, .. } => {
                 let window = get_window(&mut state, &surface.id());
                 let entry = state.tablet_tools.entry(tool.id()).or_default();
+                reset_tablet_contact(entry, false);
                 entry.window = window;
-                entry.position_valid = false;
-                entry.in_contact = false;
                 entry.pending_proximity_in = true;
-                entry.pressure = 0.0;
-                entry.distance = 0.8;
             }
             zwp_tablet_tool_v2::Event::ProximityOut => {
                 let entry = state.tablet_tools.entry(tool.id()).or_default();
@@ -2795,7 +2803,6 @@ impl Dispatch<zwp_tablet_tool_v2::ZwpTabletToolV2, ()> for WaylandClientStatePtr
             _ => {}
         }
     }
-
 }
 
 #[cfg(test)]
@@ -2852,6 +2859,9 @@ mod tablet_tool_tests {
         tool.position_valid = true;
         tool.pressure = 0.75;
         tool.distance = 0.1;
+        tool.tilt_x = 0.5;
+        tool.tilt_y = -0.75;
+        tool.rotation_deg = 135.0;
         tool.pending_up = true;
         tool.pending_proximity_out = true;
         assert_eq!(
@@ -2863,6 +2873,9 @@ mod tablet_tool_tests {
         assert!(tool.window.is_none());
         assert_eq!(tool.pressure, 0.0);
         assert_eq!(tool.distance, 0.8);
+        assert_eq!(tool.tilt_x, 0.0);
+        assert_eq!(tool.tilt_y, 0.0);
+        assert_eq!(tool.rotation_deg, 0.0);
         assert!(!tool.pending_proximity_out && !tool.pending_up);
         // A stale in-contact/axis flag cannot turn the next hover into a move.
         tool.pending_axis = true;

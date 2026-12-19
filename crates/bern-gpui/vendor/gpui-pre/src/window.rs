@@ -1499,6 +1499,7 @@ pub struct Window {
     default_prevented: bool,
     mouse_position: Point<Pixels>,
     stylus_sample: StylusSample,
+    stylus_in_contact: bool,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
     capslock: Capslock,
@@ -2716,6 +2717,7 @@ impl Window {
             default_prevented: true,
             mouse_position,
             stylus_sample: StylusSample::mouse(),
+            stylus_in_contact: false,
             mouse_hit_test: HitTest::default(),
             modifiers,
             capslock,
@@ -6635,6 +6637,9 @@ impl Window {
         // capture, and drag handling.
         let (event, reset_stylus_to_mouse) = match event {
             PlatformInput::Stylus(stylus) => {
+                let was_in_contact = self.stylus_in_contact;
+                self.stylus_in_contact =
+                    matches!(stylus.phase, StylusPhase::Down | StylusPhase::Move);
                 self.stylus_sample = StylusSample {
                     device: stylus.device,
                     phase: stylus.phase,
@@ -6663,6 +6668,16 @@ impl Window {
                         pressed_button: Some(MouseButton::Left),
                         modifiers: stylus.modifiers,
                     }),
+                    // Cancelling an active contact releases pointer capture and
+                    // drags through the normal mouse-up path, while handlers can
+                    // inspect `stylus_sample().phase == Cancel` to roll back
+                    // instead of committing and click activation is suppressed.
+                    StylusPhase::Cancel if was_in_contact => PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: stylus.position,
+                        modifiers: stylus.modifiers,
+                        click_count: 0,
+                    }),
                     StylusPhase::Hover
                     | StylusPhase::ProximityIn
                     | StylusPhase::ProximityOut
@@ -6680,12 +6695,20 @@ impl Window {
                     PlatformInput::MouseMove(_)
                         | PlatformInput::MouseDown(_)
                         | PlatformInput::MouseUp(_)
+                        | PlatformInput::MousePressure(_)
+                        | PlatformInput::MouseExited(_)
+                        | PlatformInput::Scroll(_)
+                        | PlatformInput::Pinch(_)
+                        | PlatformInput::Touch(_)
+                        | PlatformInput::TouchDrag(_)
+                        | PlatformInput::LongPress(_)
                 );
                 (other, reset)
             }
         };
         if reset_stylus_to_mouse {
             self.stylus_sample = StylusSample::mouse();
+            self.stylus_in_contact = false;
         }
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation
