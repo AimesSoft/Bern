@@ -837,8 +837,7 @@ impl Render for WindowView {
         self.win.fullscreen.set(window.is_fullscreen());
         report_facts(&self.win, self.def, window, 1, false);
         // The frame the system leaves to the window: the title bar content
-        // runs under or starts below, and on Linux the frame's corners and
-        // resize edges.
+        // runs under or starts below, and on Linux a shadow around it.
         #[allow(unused_mut)]
         let mut frame = crate::chrome::frame(
             window,
@@ -851,6 +850,11 @@ impl Render for WindowView {
         } else if self.def.borderless {
             window.set_client_inset(gpui::px(0.0));
         }
+        // The corners of the content, which bound a blurred background's
+        // region: none while square, full screen or not drawn here. Both
+        // calls are no-ops while the frame keeps its shape.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        window.set_client_corner_radii(gpui::Corners::all(gpui::px(frame.corner)));
         #[cfg(target_os = "macos")]
         crate::chrome::place_lights(window, &self.win, frame);
         let top = frame.top;
@@ -1119,7 +1123,7 @@ impl Render for WindowView {
         if let Some(t0) = frame_t0 {
             crate::trace::frame(&self.win.id, t0, crate::trace::now());
         }
-        crate::chrome::around(&ctx, frame, root, window)
+        crate::chrome::around(&ctx, frame, root)
     }
 }
 
@@ -1970,8 +1974,7 @@ fn open_with_anchor(
         is_minimizable: !def.utility && !def.dialog,
         app_id: Some(host.def.bundle_id.to_string()),
         window_decorations: crate::chrome::decorations(def.unified, def.borderless),
-        // Linux windows need a transparent surface for rounded corners and
-        // to let the compositor draw the window outline and shadow.
+        // A frame drawn on Linux has a shadow around the window.
         window_background: if cfg!(any(target_os = "linux", target_os = "freebsd")) {
             gpui::WindowBackgroundAppearance::Transparent
         } else {

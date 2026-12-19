@@ -10,10 +10,17 @@
 //!
 //! On Linux a desktop that leaves decorations to applications (GNOME on
 //! Wayland), and every desktop for a unified window, which asks to draw
-//! its own, gets the title bar from here: the buttons the desktop's
-//! button layout lists, and the title for a standard window. The window
-//! surface itself ends at the rounded content; the compositor draws the
-//! window outline and shadow, while edges just inside the content resize.
+//! its own, gets the whole frame from here: a title bar with the buttons
+//! the desktop's button layout lists, and the title for a standard window;
+//! rounded corners and a shadow; edges that resize the window.
+//!
+//! A floating window draws its own shadow and 1px outline in a transparent
+//! padding around the content, and the edges that resize it lie in that
+//! padding. A maximized, tiled or full screen window is square: no padding,
+//! shadow, outline or resize edges. The platform layer reports the content
+//! without the padding to the compositor as the window geometry, so the
+//! compositor's own focus ring, tiling layout and snapping follow the
+//! content rather than the shadow.
 
 use crate::Ctx;
 use crate::units::px;
@@ -33,8 +40,7 @@ use gpui::{
 pub struct Frame {
     /// The title bar's height: content starts below it, or runs under it.
     pub top: f32,
-    /// Inset between the window surface and its content (Linux). Zero:
-    /// the surface ends at the content and the compositor draws the shadow.
+    /// The shadow around the content, where the edges resize (Linux).
     pub inset: f32,
     /// The corners of the content (Linux).
     pub corner: f32,
@@ -59,17 +65,14 @@ const MAC_TITLE_BAR: f32 = 28.0;
 #[cfg(target_os = "windows")]
 const CAPTION: (f32, f32) = (46.0, 32.0);
 
-/// The title bar of a unified window and of a standard one, and the
-/// corners of a floating window, in points (Adwaita's).
+/// The title bar of a unified window and of a standard one, the shadow
+/// around a floating window and its corners, in points (Adwaita's).
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 const LINUX_BAR: (f32, f32) = (36.0, 46.0);
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-const CORNER: f32 = 12.0;
-/// Width of the inner edge band that starts a window resize. The
-/// compositor owns the shadow outside the surface, so this sits just
-/// inside the rounded content.
+const SHADOW: f32 = 12.0;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-const RESIZE_EDGE: f32 = 5.0;
+const CORNER: f32 = 12.0;
 
 /// The title bar's height when a toolbar stands in its row: the toolbar's
 /// own on macOS, whose window buttons move to its middle line as AppKit
@@ -93,7 +96,7 @@ pub(crate) fn decorations(unified: bool, borderless: bool) -> Option<gpui::Windo
 }
 
 /// The frame of `window` as it is now: full screen, maximized or tiled
-/// windows are square, borderless windows have no title bar or frame,
+/// windows have no shadow, borderless windows have no title bar or frame,
 /// and full screen no title bar of its own.
 /// `toolbar`: a toolbar stood in the title bar's row the last time the
 /// window drew.
@@ -137,19 +140,27 @@ pub(crate) fn frame(window: &Window, unified: bool, borderless: bool, toolbar: b
         }
         let square =
             window.is_maximized() || tiling.top || tiling.bottom || tiling.left || tiling.right;
-        Frame {
-            top: match (toolbar, unified) {
-                (true, _) => TOOLBAR_ROW,
-                (false, true) => LINUX_BAR.0,
-                (false, false) => LINUX_BAR.1,
-            },
-            inset: 0.0,
-            corner: if square { 0.0 } else { CORNER },
-            drawn: true,
-            titled: !unified,
-            toolbar,
-            inline_menu: false,
-        }
+        linux_frame(square, unified, toolbar)
+    }
+}
+
+/// The frame a client-decorated Linux window draws: a floating one has a
+/// shadow padding where its edges resize and rounded corners; a `square`
+/// one (maximized or tiled on any side) has neither.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn linux_frame(square: bool, unified: bool, toolbar: bool) -> Frame {
+    Frame {
+        top: match (toolbar, unified) {
+            (true, _) => TOOLBAR_ROW,
+            (false, true) => LINUX_BAR.0,
+            (false, false) => LINUX_BAR.1,
+        },
+        inset: if square { 0.0 } else { SHADOW },
+        corner: if square { 0.0 } else { CORNER },
+        drawn: true,
+        titled: !unified,
+        toolbar,
+        inline_menu: false,
     }
 }
 
@@ -644,30 +655,47 @@ fn symbol_canvas(symbol: Symbol, color: gpui::Rgba) -> impl IntoElement {
     .size(px(16.0))
 }
 
-/// The window's content inside its frame: on Linux, with corners and edges
-/// that resize; elsewhere the content itself. The compositor draws the
-/// window outline and shadow, so no shadow inset or outer border is added.
+/// The window's content inside its frame: on Linux, with corners, a
+/// shadow and edges that resize; elsewhere the content itself.
 #[allow(unused_variables)]
-pub(crate) fn around(
-    c: &Ctx,
-    frame: Frame,
-    content: Stateful<Div>,
-    window: &mut gpui::Window,
-) -> AnyElement {
+pub(crate) fn around(c: &Ctx, frame: Frame, content: Stateful<Div>) -> AnyElement {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if frame.drawn {
         use gpui::MouseButton;
-        window.set_client_corner_radii(gpui::Corners::all(px(frame.corner)));
-        let content = content.rounded(px(frame.corner)).overflow_hidden();
+        let inset = frame.inset;
+        let dark = c.theme().dark;
+        let content =
+            content
+                .rounded(px(frame.corner))
+                .overflow_hidden()
+                .when(inset > 0.0, |content| {
+                    content
+                        .border_1()
+                        .border_color(gpui::Rgba {
+                            a: if dark { 0.1 } else { 0.14 },
+                            ..if dark { gpui::white() } else { gpui::black() }.into()
+                        })
+                        .shadow(vec![gpui::BoxShadow {
+                            color: gpui::hsla(0.0, 0.0, 0.0, if dark { 0.5 } else { 0.28 }),
+                            offset: gpui::point(gpui::px(0.0), gpui::px(2.0)),
+                            blur_radius: gpui::px(inset - 2.0),
+                            spread_radius: gpui::px(0.0),
+                            inset: false,
+                        }])
+                });
         return div()
             .id("bern-frame")
-            .relative()
             .size_full()
-            .child(edges())
-            .on_mouse_down(MouseButton::Left, move |event, window, _| {
-                if let Some(edge) = edge(event.position, RESIZE_EDGE, window) {
-                    window.start_window_resize(edge);
-                }
+            .p(px(inset))
+            .when(inset > 0.0, |frame| {
+                frame.child(edges(inset)).on_mouse_down(
+                    MouseButton::Left,
+                    move |event, window, _| {
+                        if let Some(edge) = edge(event.position, inset, window) {
+                            window.start_window_resize(edge);
+                        }
+                    },
+                )
             })
             .child(content)
             .into_any_element();
@@ -693,7 +721,9 @@ fn edge(
 }
 
 /// The resize edge for a pointer at `(x, y)` in a `width` by `height`
-/// window, within `inset` of its edges; corners take twice that band.
+/// window surface whose content sits `inset` inside it: the edges are the
+/// shadow padding outside the content, and none without one (a square
+/// window). Corners take the inset and as much again along the edges.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn edge_at(x: f32, y: f32, width: f32, height: f32, inset: f32) -> Option<gpui::ResizeEdge> {
     use gpui::ResizeEdge;
@@ -724,12 +754,12 @@ fn edge_at(x: f32, y: f32, width: f32, height: f32, inset: f32) -> Option<gpui::
 
 /// The resize pointer over the edges.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn edges() -> impl IntoElement {
+fn edges(inset: f32) -> impl IntoElement {
     use gpui::{CursorStyle, ResizeEdge};
     gpui::canvas(
         |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
-            let Some(edge) = edge(window.mouse_position(), RESIZE_EDGE, window) else {
+            let Some(edge) = edge(window.mouse_position(), inset, window) else {
                 return;
             };
             let cursor = match edge {
@@ -749,48 +779,83 @@ fn edges() -> impl IntoElement {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
 mod frame_edge_tests {
-    use super::edge_at;
+    use super::{CORNER, SHADOW, edge_at, linux_frame};
     use gpui::ResizeEdge;
 
+    const WIDTH: f32 = 1000.0;
+    const HEIGHT: f32 = 600.0;
+
     #[test]
-    fn edge_band_inside_content_resizes_and_center_does_not() {
-        let (width, height, inset) = (1000.0, 600.0, 5.0);
-        assert_eq!(
-            edge_at(2.0, 100.0, width, height, inset),
-            Some(ResizeEdge::Left)
-        );
-        assert_eq!(
-            edge_at(998.0, 100.0, width, height, inset),
-            Some(ResizeEdge::Right)
-        );
-        assert_eq!(
-            edge_at(400.0, 2.0, width, height, inset),
-            Some(ResizeEdge::Top)
-        );
-        assert_eq!(
-            edge_at(400.0, 598.0, width, height, inset),
-            Some(ResizeEdge::Bottom)
-        );
-        assert_eq!(
-            edge_at(2.0, 2.0, width, height, inset),
-            Some(ResizeEdge::TopLeft)
-        );
-        assert_eq!(
-            edge_at(998.0, 2.0, width, height, inset),
-            Some(ResizeEdge::TopRight)
-        );
-        assert_eq!(
-            edge_at(2.0, 598.0, width, height, inset),
-            Some(ResizeEdge::BottomLeft)
-        );
-        assert_eq!(
-            edge_at(998.0, 598.0, width, height, inset),
-            Some(ResizeEdge::BottomRight)
-        );
-        assert_eq!(edge_at(500.0, 300.0, width, height, inset), None);
-        assert_eq!(edge_at(20.0, 100.0, width, height, inset), None);
-        assert_eq!(edge_at(100.0, 20.0, width, height, inset), None);
-        assert_eq!(edge_at(0.0, 0.0, width, height, 0.0), None);
+    fn floating_frame_has_shadow_padding_and_corners() {
+        for (unified, toolbar) in [(false, false), (true, false), (false, true), (true, true)] {
+            let frame = linux_frame(false, unified, toolbar);
+            assert_eq!(frame.inset, SHADOW);
+            assert_eq!(frame.corner, CORNER);
+            assert!(frame.drawn);
+        }
+    }
+
+    #[test]
+    fn square_frame_has_no_padding_corners_or_edges() {
+        for (unified, toolbar) in [(false, false), (true, false), (false, true), (true, true)] {
+            let frame = linux_frame(true, unified, toolbar);
+            assert_eq!(frame.inset, 0.0);
+            assert_eq!(frame.corner, 0.0);
+            assert!(frame.drawn);
+            for (x, y) in [
+                (0.0, 0.0),
+                (2.0, 300.0),
+                (500.0, 0.0),
+                (500.0, 2.0),
+                (WIDTH - 1.0, HEIGHT - 1.0),
+                (500.0, 300.0),
+            ] {
+                assert_eq!(edge_at(x, y, WIDTH, HEIGHT, frame.inset), None);
+            }
+        }
+    }
+
+    #[test]
+    fn zero_inset_yields_no_edge_anywhere() {
+        for x in [0.0, 1.0, 5.0, 11.0, 500.0, WIDTH - 1.0, WIDTH] {
+            for y in [0.0, 1.0, 5.0, 11.0, 300.0, HEIGHT - 1.0, HEIGHT] {
+                assert_eq!(edge_at(x, y, WIDTH, HEIGHT, 0.0), None);
+            }
+        }
+    }
+
+    #[test]
+    fn edges_lie_in_the_shadow_padding_outside_the_content() {
+        let inset = SHADOW;
+        let cases = [
+            (6.0, 300.0, ResizeEdge::Left),
+            (WIDTH - 6.0, 300.0, ResizeEdge::Right),
+            (500.0, 6.0, ResizeEdge::Top),
+            (500.0, HEIGHT - 6.0, ResizeEdge::Bottom),
+            (6.0, 6.0, ResizeEdge::TopLeft),
+            (20.0, 6.0, ResizeEdge::TopLeft),
+            (6.0, 20.0, ResizeEdge::TopLeft),
+            (WIDTH - 6.0, 6.0, ResizeEdge::TopRight),
+            (6.0, HEIGHT - 6.0, ResizeEdge::BottomLeft),
+            (WIDTH - 6.0, HEIGHT - 6.0, ResizeEdge::BottomRight),
+        ];
+        for (x, y, expected) in cases {
+            assert_eq!(edge_at(x, y, WIDTH, HEIGHT, inset), Some(expected));
+        }
+    }
+
+    #[test]
+    fn content_inside_the_padding_does_not_resize() {
+        let inset = SHADOW;
+        for (x, y) in [
+            (inset, inset),
+            (inset + 1.0, 300.0),
+            (500.0, inset + 1.0),
+            (WIDTH - inset, HEIGHT - inset),
+            (500.0, 300.0),
+        ] {
+            assert_eq!(edge_at(x, y, WIDTH, HEIGHT, inset), None);
+        }
     }
 }
 
