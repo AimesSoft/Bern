@@ -831,6 +831,7 @@ pub fn video(c: &Ctx, id: &'static str, props: VideoProps) -> El {
         .map(str::to_string)
         .unwrap_or_else(|| token.clone());
     if !c.listing() {
+        crate::cache::taint();
         let fresh = VIEWS.with(|views| {
             let mut views = views.borrow_mut();
             match views.get_mut(&token) {

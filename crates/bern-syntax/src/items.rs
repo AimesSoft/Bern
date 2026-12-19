@@ -1203,9 +1203,8 @@ pub struct ComponentArgs {
     pub cached: bool,
 }
 
-/// Parse a `#[component]` function (marker attribute already removed).
 /// Parse `#[component]` arguments: nothing, or comma-separated `features = Path`
-/// and `cached` flags.
+/// and `cached` flags, each given at most once.
 pub fn parse_component_args(args: TokenStream) -> syn::Result<ComponentArgs> {
     if args.is_empty() {
         return Ok(ComponentArgs::default());
@@ -1220,6 +1219,9 @@ pub fn parse_component_args(args: TokenStream) -> syn::Result<ComponentArgs> {
                 }
                 parsed.cached = true;
             } else if key == "features" {
+                if parsed.features.is_some() {
+                    return Err(error(key.span(), "duplicate `features` argument"));
+                }
                 input.parse::<syn::Token![=]>()?;
                 parsed.features = Some(input.parse()?);
             } else {
@@ -1238,6 +1240,7 @@ pub fn parse_component_args(args: TokenStream) -> syn::Result<ComponentArgs> {
     syn::parse::Parser::parse2(parser, args)
 }
 
+/// Parse a `#[component]` function (marker attribute already removed).
 pub fn parse_component(func: ItemFn) -> syn::Result<ComponentItem> {
     parse_component_with(func, ComponentArgs::default())
 }
@@ -1318,6 +1321,9 @@ pub fn parse_component_with(func: ItemFn, args: ComponentArgs) -> syn::Result<Co
         }
     };
     let body: UiBody = syn::parse2(tokens)?;
+    if args.cached {
+        check_cached_root(&body)?;
+    }
     Ok(ComponentItem {
         doc: doc_comment(&func.attrs),
         span: name.span(),
@@ -1328,6 +1334,30 @@ pub fn parse_component_with(func: ItemFn, args: ComponentArgs) -> syn::Result<Co
         cached: args.cached,
         func,
     })
+}
+
+/// `#[component(cached)]` caches the subtree under one layer it owns: the body
+/// is a single `Stack { … }` that does not reach under the window's bars. Every
+/// backend reads the same declaration, so the root is checked here rather than
+/// left for the one backend that caches to skip silently.
+fn check_cached_root(body: &UiBody) -> syn::Result<()> {
+    match body.nodes.as_slice() {
+        [Node::Element(root)] if root.name == "Stack" => match root.prop("under_bars") {
+            Some(prop) => Err(error(
+                prop.name.span(),
+                "`#[component(cached)]` cannot cache a `Stack` with `under_bars`; \
+                 move `under_bars` to the caller or drop `cached`",
+            )),
+            None => Ok(()),
+        },
+        [root] => Err(error(
+            root.span(),
+            "`#[component(cached)]` needs the body to be one `Stack { … }`; \
+             wrap the body in `Stack { … }` or drop `cached`",
+        )),
+        // A body without exactly one root is reported where it is checked.
+        _ => Ok(()),
+    }
 }
 
 fn parse_command_refs(attr: &Attribute) -> syn::Result<Vec<CommandRef>> {

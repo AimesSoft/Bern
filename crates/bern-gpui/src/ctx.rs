@@ -79,6 +79,13 @@ pub struct Win {
     /// Draft values by session index; none for sessions the window does
     /// not host.
     drafts: RefCell<Vec<Option<Vec<Value>>>>,
+    /// Per-field write revisions mirroring `drafts`, used by the cache to skip
+    /// rehashing fields that have not been written since the last check.
+    draft_revisions: RefCell<Vec<Option<Vec<u64>>>>,
+    /// Whether every invalidation drained into the frame currently being
+    /// rendered came from a tracked source (engine/session updates) without a
+    /// full `Window::refresh`.
+    pub(crate) frame_all_tracked: Cell<bool>,
     /// The content's size in points, as the window last drew.
     pub width: Cell<f32>,
     pub height: Cell<f32>,
@@ -154,12 +161,18 @@ impl Win {
         size: (f32, f32),
         idle_after: Option<f64>,
     ) -> Rc<Self> {
+        let draft_revisions = drafts
+            .iter()
+            .map(|session| session.as_ref().map(|fields| vec![0u64; fields.len()]))
+            .collect();
         Rc::new(Win {
             kind,
             generation,
             id,
             key,
             drafts: RefCell::new(drafts),
+            draft_revisions: RefCell::new(draft_revisions),
+            frame_all_tracked: Cell::new(false),
             width: Cell::new(size.0),
             height: Cell::new(size.1),
             title_bar: Cell::new(0.0),
@@ -227,6 +240,16 @@ impl Win {
             .unwrap_or(Value::Unit)
     }
 
+    /// Current write revision of draft field `field`.
+    pub(crate) fn draft_revision(&self, field: Field) -> u64 {
+        self.draft_revisions
+            .borrow()
+            .get(field.session)
+            .and_then(|fields| fields.as_ref())
+            .and_then(|fields| fields.get(field.field).copied())
+            .unwrap_or(0)
+    }
+
     /// Hash the draft value at `path` without cloning it.
     pub(crate) fn read_hash_at(&self, field: Field, path: &[usize]) -> u64 {
         let drafts = self.drafts.borrow();
@@ -275,7 +298,7 @@ impl Win {
         match status(&bytes) {
             Ok(_) => {
                 self.set(field, value);
-                crate::host::redraw_window(self.id.as_ref());
+                crate::host::redraw_window_tracked(self.id.as_ref());
                 true
             }
             Err(failure) => {
@@ -291,6 +314,11 @@ impl Win {
             && let Some(slot) = fields.get_mut(field.field)
         {
             *slot = value;
+            if let Some(Some(revs)) = self.draft_revisions.borrow_mut().get_mut(field.session)
+                && let Some(rev) = revs.get_mut(field.field)
+            {
+                *rev = rev.wrapping_add(1);
+            }
         }
     }
 }
@@ -319,7 +347,7 @@ pub struct Ctx {
     instance: Rc<str>,
     locals: Option<Rc<Local>>,
     /// Row keys, outermost first: a control inside a list is its row's.
-    keys: Vec<Rc<str>>,
+    keys: Rc<[Rc<str>]>,
     /// False inside a disabled `Stack`.
     enabled: bool,
     /// The form the content is in, whose row metrics its sections take.
@@ -377,9 +405,11 @@ pub struct Ctx {
     /// container it builds keeps the blur within its box. Not passed on to
     /// what it contains.
     blur_own: bool,
-    /// Whether state reads through this context are recording cache
-    /// dependencies for an enclosing `cached_component` build.
-    recording: bool,
+    /// Active cache-dependency recording token while a synchronous
+    /// `cached_component` build is running. Cleared as soon as the synchronous
+    /// build returns so closures that captured a cloned `Ctx` (event handlers,
+    /// async tasks, `Drop`) never trip the build-scope assertion later.
+    recording: Option<Rc<Cell<bool>>>,
 }
 
 /// An opacity for an element's outermost box, and whether it took it.
@@ -438,7 +468,7 @@ impl Ctx {
             scope: scope.into(),
             instance: "".into(),
             locals: None,
-            keys: Vec::new(),
+            keys: Rc::from([]),
             enabled: true,
             form: crate::form::FormProps::default(),
             section_row: false,
@@ -461,16 +491,29 @@ impl Ctx {
             fade: None,
             blur: 0.0,
             blur_own: false,
-            recording: false,
+            recording: None,
         }
     }
 
     /// A context that records engine, draft and window reads into the active
-    /// dependency collector while a cached subtree builds.
-    pub(crate) fn with_recording(&self) -> Self {
+    /// dependency collector while `token` remains true.
+    pub(crate) fn with_recording(&self, token: Rc<Cell<bool>>) -> Self {
         let mut inner = self.clone();
-        inner.recording = true;
+        inner.recording = Some(token);
         inner
+    }
+
+    /// A context with dependency recording disabled, for event handlers that
+    /// capture a context built inside a cached subtree and run later outside
+    /// any build scope.
+    pub(crate) fn without_recording(&self) -> Self {
+        let mut inner = self.clone();
+        inner.recording = None;
+        inner
+    }
+
+    fn is_recording(&self) -> bool {
+        self.recording.as_ref().is_some_and(|flag| flag.get())
     }
 
     fn with(&self, change: impl FnOnce(&mut Ctx)) -> Self {
@@ -512,7 +555,7 @@ impl Ctx {
     /// Engine state field `field`.
     pub fn engine(&self, field: usize) -> Value {
         let value = crate::host::state(field);
-        if self.recording {
+        if self.is_recording() {
             crate::cache::record_engine_value(field, &[], &value);
         }
         value
@@ -522,7 +565,7 @@ impl Ctx {
     /// the whole record along the way.
     pub fn engine_at(&self, field: usize, path: &[usize]) -> Value {
         let value = crate::host::state_at(field, path);
-        if self.recording {
+        if self.is_recording() {
             crate::cache::record_engine_value(field, path, &value);
         }
         value
@@ -536,8 +579,8 @@ impl Ctx {
     /// The value at `path` inside one of the window's draft fields.
     pub fn session_at(&self, session: usize, field: usize, path: &[usize]) -> Value {
         let value = self.win.read_at(Field { session, field }, path);
-        if self.recording {
-            crate::cache::record_session_value(session, field, path, &value);
+        if self.is_recording() {
+            crate::cache::record_session_value(&self.win, session, field, path, &value);
         }
         value
     }
@@ -605,7 +648,7 @@ impl Ctx {
                 _ => false,
             })
         };
-        if self.recording {
+        if self.is_recording() {
             crate::cache::record_window(field, &value);
         }
         value
@@ -615,7 +658,7 @@ impl Ctx {
     /// declaration reads, such as `players.preview.position`.
     pub fn player(&self, player: &str, field: &str) -> Value {
         let value = crate::media::player_field_for_window(&self.win.id, player, field);
-        if self.recording {
+        if self.is_recording() {
             crate::cache::record_player_value(player, field, &value);
         }
         value
@@ -649,14 +692,22 @@ impl Ctx {
 
     /// The context of a list row, by its key.
     pub fn with_key(&self, key: String) -> Self {
-        self.with(|inner| inner.keys.push(key.into()))
+        self.with(|inner| {
+            let mut next = Vec::with_capacity(inner.keys.len() + 1);
+            next.extend(inner.keys.iter().cloned());
+            next.push(key.into());
+            inner.keys = Rc::from(next);
+        })
     }
 
     /// The context of a list row by its key value; inside a scroll view
     /// that rests on items, the row is one of them.
     pub fn with_item(&self, key: &Value) -> Self {
         self.with(|inner| {
-            inner.keys.push(crate::value::key_text(key).into());
+            let mut next = Vec::with_capacity(inner.keys.len() + 1);
+            next.extend(inner.keys.iter().cloned());
+            next.push(crate::value::key_text(key).into());
+            inner.keys = Rc::from(next);
             inner.item_of = inner.scroll.take();
         })
     }
@@ -947,7 +998,7 @@ impl Ctx {
     /// inside lists.
     pub fn target(&self, id: &str) -> String {
         let mut target = format!("{}.{id}", self.scope);
-        for key in &self.keys {
+        for key in self.keys.iter() {
             target.push_str(&format!("[{key}]"));
         }
         target
@@ -967,8 +1018,8 @@ impl Ctx {
 
     pub fn read(&self, field: Field) -> Value {
         let value = self.win.read(field);
-        if self.recording {
-            crate::cache::record_session_value(field.session, field.field, &[], &value);
+        if self.is_recording() {
+            crate::cache::record_session_value(&self.win, field.session, field.field, &[], &value);
         }
         value
     }
@@ -1121,7 +1172,6 @@ impl Ctx {
             self.win.bar_toolbar.get(),
         )
             .hash(&mut hasher);
-        crate::cache::interaction_revision().hash(&mut hasher);
         hasher.finish()
     }
 }

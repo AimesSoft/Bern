@@ -1,18 +1,29 @@
 //! Dependency-tracked prepaint/paint cache for static generated UI subtrees.
 //!
-//! A cached component builds its element tree only when a state value it read
-//! during its last render changes, when its structural context/theme changes,
-//! or when GPUI itself invalidates its cached bounds. On cache hits GPUI
-//! replays the previous prepaint and paint ranges, even while the window is
-//! being refreshed for an unrelated canvas/engine update.
+//! By default, every window refresh (`Window::refresh`, native hover/active
+//! style changes, entity `notify` such as text inputs, window resizes, and
+//! thread-local UI redraws) invalidates cached components so interactive state
+//! never goes stale. A cached subtree is reused only on frames whose
+//! invalidations came strictly from tracked sources (engine or session draft
+//! updates), and only when its structural signature and every recorded
+//! dependency still match.
+//!
+//! Decisions run synchronously inside [`cached_component`] so per-frame
+//! registration side effects (keyboard shortcuts, modal flags, file openers,
+//! toolbar/idle flags) are recorded during cache misses and replayed in the
+//! same order during cache hits before the window's `begin`/`end` pass closes.
+//! Subtrees that touch mark-and-sweep or animated subsystems (`Query`,
+//! `Media`, `WebPage`, `Motion`, `Skeleton`) call [`taint`] and stay uncached.
 
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, Field};
 use crate::gpui::{self, ElementId, IntoElement, Render, StyleRefinement, Styled as _, Window};
 use crate::protocol::Value;
 use crate::{El, Len};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::rc::{Rc, Weak};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DepKey {
@@ -37,27 +48,94 @@ pub(crate) enum DepKey {
 #[derive(Clone)]
 pub(crate) struct Dep {
     key: DepKey,
+    revision: u64,
     hash: u64,
 }
 
+type JournalFn = Rc<dyn Fn()>;
+type CacheKey = (Rc<str>, Rc<str>);
+
+#[derive(Default)]
+struct BuildFrame {
+    deps: Vec<Dep>,
+    journal: Vec<JournalFn>,
+    tainted: bool,
+}
+
 thread_local! {
-    /// Dependency list of the cached-subtree build currently running. Nested
-    /// `cached_component` calls run inline and record into the same list, so
-    /// child state changes invalidate the enclosing cached subtree.
-    static DEP_STACK: RefCell<Vec<Vec<Dep>>> = const { RefCell::new(Vec::new()) };
-    /// Changes to transient interaction state that is read outside
-    /// engine/session state (hover/pressed scale state, tooltip visibility and
-    /// bounds). Cached subtrees include this in their structural signature so
-    /// those interactions still repaint.
-    static INTERACTION_REVISION: Cell<u64> = const { Cell::new(0) };
+    /// Active build frames for synchronous cached-subtree builds. Nested
+    /// `cached_component` calls run inline and merge their dependencies,
+    /// journaled registrations, and taint bit into the enclosing frame.
+    static BUILD_STACK: RefCell<Vec<BuildFrame>> = const { RefCell::new(Vec::new()) };
+    /// Suppresses journaling while executing a late fallback render inside
+    /// GPUI's layout phase (after the window's `begin`/`end` pass has already
+    /// received the replayed registrations).
+    static SUPPRESS_JOURNAL: RefCell<usize> = const { RefCell::new(0) };
+    /// Cached subtree entries indexed by `(window_id, ctx.key(name))`.
+    static CACHE_ENTRIES: RefCell<HashMap<CacheKey, Weak<RefCell<Entry>>>> =
+        RefCell::new(HashMap::new());
+    /// Cache keys already visited during the current window frame. A duplicate
+    /// key within the same frame falls back to an uncached inline build.
+    static USED_THIS_FRAME: RefCell<HashSet<CacheKey>> = RefCell::new(HashSet::new());
 }
 
-pub(crate) fn bump_interaction_revision() {
-    INTERACTION_REVISION.with(|rev| rev.set(rev.get().wrapping_add(1)));
+struct Entry {
+    ctx: Ctx,
+    build: fn(&Ctx) -> Option<El>,
+    deps: Vec<Dep>,
+    journal: Vec<JournalFn>,
+    signature: u64,
+    pending: Option<Option<El>>,
 }
 
-pub(crate) fn interaction_revision() -> u64 {
-    INTERACTION_REVISION.with(Cell::get)
+/// Clear per-frame duplicate-key tracking when a window starts rendering.
+pub(crate) fn begin_frame(window_id: &Rc<str>) {
+    USED_THIS_FRAME.with(|used| {
+        used.borrow_mut().retain(|(win, _)| win != window_id);
+    });
+    CACHE_ENTRIES.with(|entries| {
+        entries
+            .borrow_mut()
+            .retain(|_, weak| weak.strong_count() > 0);
+    });
+}
+
+/// Record a per-frame registration side effect so cache hits can replay it
+/// synchronously during the same `begin`/`end` frame window.
+pub(crate) fn journal(effect: impl Fn() + 'static) {
+    if is_journal_suppressed() {
+        return;
+    }
+    BUILD_STACK.with(|stack| {
+        if let Some(frame) = stack.borrow_mut().last_mut() {
+            frame.journal.push(Rc::new(effect));
+        }
+    });
+}
+
+/// True while replaying journaled registrations or executing a late fallback
+/// render inside GPUI's layout phase.
+pub(crate) fn is_journal_suppressed() -> bool {
+    SUPPRESS_JOURNAL.with(|depth| *depth.borrow() > 0)
+}
+
+/// Mark the current cached-subtree build as uncacheable (for example when it
+/// touches a mark-and-sweep or animated subsystem such as `Query`, `Media`,
+/// `WebPage`, `Motion`, or `Skeleton`).
+pub(crate) fn taint() {
+    BUILD_STACK.with(|stack| {
+        if let Some(frame) = stack.borrow_mut().last_mut() {
+            frame.tainted = true;
+        }
+    });
+}
+
+fn replay_journal(effects: &[JournalFn]) {
+    SUPPRESS_JOURNAL.with(|depth| *depth.borrow_mut() += 1);
+    for effect in effects {
+        effect();
+    }
+    SUPPRESS_JOURNAL.with(|depth| *depth.borrow_mut() -= 1);
 }
 
 fn hash_tag(tag: u8, hasher: &mut DefaultHasher) {
@@ -150,11 +228,23 @@ pub(crate) fn hash_at_path(value: &Value, path: &[usize]) -> u64 {
     }
 }
 
-fn record(key: DepKey, hash: u64) {
-    DEP_STACK.with(|stack| {
+fn record(key: DepKey, revision: u64, hash: u64) {
+    if is_journal_suppressed() {
+        return;
+    }
+    BUILD_STACK.with(|stack| {
         let mut stack = stack.borrow_mut();
-        if let Some(deps) = stack.last_mut() {
-            deps.push(Dep { key, hash });
+        if let Some(frame) = stack.last_mut() {
+            frame.deps.push(Dep {
+                key,
+                revision,
+                hash,
+            });
+        } else {
+            debug_assert!(
+                false,
+                "state read through a recording Ctx occurred outside cached build scope (for example inside a RenderOnce or canvas closure)"
+            );
         }
     });
 }
@@ -165,17 +255,25 @@ pub(crate) fn record_engine_value(field: usize, path: &[usize], value: &Value) {
             field,
             path: path.to_vec(),
         },
+        crate::host::engine_revision(field),
         hash_value(value),
     );
 }
 
-pub(crate) fn record_session_value(session: usize, field: usize, path: &[usize], value: &Value) {
+pub(crate) fn record_session_value(
+    win: &crate::ctx::Win,
+    session: usize,
+    field: usize,
+    path: &[usize],
+    value: &Value,
+) {
     record(
         DepKey::Session {
             session,
             field,
             path: path.to_vec(),
         },
+        win.draft_revision(Field { session, field }),
         hash_value(value),
     );
 }
@@ -185,6 +283,7 @@ pub(crate) fn record_window(field: &str, value: &Value) {
         DepKey::Window {
             field: field.to_string(),
         },
+        0,
         hash_value(value),
     );
 }
@@ -195,47 +294,63 @@ pub(crate) fn record_player_value(player: &str, field: &str, value: &Value) {
             player: player.to_string(),
             field: field.to_string(),
         },
+        0,
         hash_value(value),
     );
 }
 
 fn collecting_dependencies() -> bool {
-    DEP_STACK.with(|stack| !stack.borrow().is_empty())
+    BUILD_STACK.with(|stack| !stack.borrow().is_empty())
 }
 
-pub(crate) fn collect_deps<T>(f: impl FnOnce() -> T) -> (T, Vec<Dep>) {
-    DEP_STACK.with(|stack| stack.borrow_mut().push(Vec::new()));
+fn collect_build<T>(f: impl FnOnce() -> T) -> (T, BuildFrame) {
+    BUILD_STACK.with(|stack| stack.borrow_mut().push(BuildFrame::default()));
     let result = f();
-    let mut deps = DEP_STACK
+    let mut frame = BUILD_STACK
         .with(|stack| stack.borrow_mut().pop())
         .unwrap_or_default();
-    deps.sort_by(|a, b| a.key.cmp(&b.key));
-    deps.dedup_by(|a, b| a.key == b.key);
-    (result, deps)
+    frame.deps.sort_by(|a, b| a.key.cmp(&b.key));
+    frame.deps.dedup_by(|a, b| a.key == b.key);
+    (result, frame)
 }
 
 fn deps_match(deps: &[Dep], current: &Ctx) -> bool {
     for dep in deps {
-        let hash =
-            match &dep.key {
-                DepKey::Engine { field, path } => crate::host::state_at_hash(*field, path),
-                DepKey::Session {
-                    session,
+        let matched = match &dep.key {
+            DepKey::Engine { field, path } => {
+                // Fast path: if the engine field has not been written since
+                // this dependency was recorded, skip rehashing it.
+                if crate::host::engine_revision(*field) == dep.revision {
+                    true
+                } else {
+                    crate::host::state_at_hash(*field, path) == dep.hash
+                }
+            }
+            DepKey::Session {
+                session,
+                field,
+                path,
+            } => {
+                let target = Field {
+                    session: *session,
+                    field: *field,
+                };
+                if current.win().draft_revision(target) == dep.revision {
+                    true
+                } else {
+                    current.win().read_hash_at(target, path) == dep.hash
+                }
+            }
+            DepKey::Window { field } => hash_value(&current.window(field)) == dep.hash,
+            DepKey::Player { player, field } => {
+                hash_value(&crate::media::player_field_for_window(
+                    &current.win().id,
+                    player,
                     field,
-                    path,
-                } => current.win().read_hash_at(
-                    crate::ctx::Field {
-                        session: *session,
-                        field: *field,
-                    },
-                    path,
-                ),
-                DepKey::Window { field } => hash_value(&current.window(field)),
-                DepKey::Player { player, field } => hash_value(
-                    &crate::media::player_field_for_window(&current.win().id, player, field),
-                ),
-            };
-        if hash != dep.hash {
+                )) == dep.hash
+            }
+        };
+        if !matched {
             return false;
         }
     }
@@ -263,91 +378,172 @@ fn cached_style(c: &Ctx, layout: CachedLayout) -> StyleRefinement {
     style
 }
 
-#[derive(Default)]
 struct CachedSubtreeView {
-    ctx: Option<Ctx>,
-    build: Option<fn(&Ctx) -> Option<El>>,
-    deps: Vec<Dep>,
-    rendered: bool,
-    signature: u64,
+    entry: Option<Rc<RefCell<Entry>>>,
 }
 
 impl Render for CachedSubtreeView {
     fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        let Some(ctx) = self.ctx.clone() else {
+        let Some(entry_rc) = self.entry.as_ref().map(Rc::clone) else {
             return gpui::div().into_any_element();
         };
-        let Some(build) = self.build else {
-            return gpui::div().into_any_element();
+        let pending = entry_rc.borrow_mut().pending.take();
+        if let Some(el) = pending {
+            return el.unwrap_or_else(|| gpui::div().into_any_element());
+        }
+        // Late fallback: GPUI asked this view to re-render during layout
+        // (for example because bounds or opacity changed). Rebuild with
+        // journaling suppressed so registrations are not duplicated after the
+        // window's `begin`/`end` pass.
+        let (ctx, build) = {
+            let entry = entry_rc.borrow();
+            (entry.ctx.clone(), entry.build)
         };
-        let recording_ctx = ctx.with_recording();
-        let (result, deps) = collect_deps(|| build(&recording_ctx));
-        self.deps = deps;
-        self.rendered = true;
-        result.unwrap_or_else(|| gpui::div().into_any_element())
+        SUPPRESS_JOURNAL.with(|depth| *depth.borrow_mut() += 1);
+        let built = build(&ctx);
+        SUPPRESS_JOURNAL.with(|depth| *depth.borrow_mut() -= 1);
+        built.unwrap_or_else(|| gpui::div().into_any_element())
     }
 }
 
 #[derive(gpui::IntoElement)]
 struct CachedSubtreeHost {
     ctx: Ctx,
-    name: &'static str,
+    key: Rc<str>,
     layout: CachedLayout,
-    build: fn(&Ctx) -> Option<El>,
+    entry: Rc<RefCell<Entry>>,
+    rebuilt: bool,
 }
 
 impl gpui::RenderOnce for CachedSubtreeHost {
     fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
         let style = cached_style(&self.ctx, self.layout);
-        let key = format!("{}#deps-cache", self.ctx.key(self.name));
-        let entity = window.use_keyed_state(ElementId::Name(key.into()), cx, |_, _| {
-            CachedSubtreeView::default()
-        });
-        let ctx = self.ctx;
-        let build = self.build;
-        let changed = entity.update(cx, |view, _cx| {
-            let signature = ctx.cache_signature();
-            let changed =
-                !view.rendered || view.signature != signature || !deps_match(&view.deps, &ctx);
-            if changed {
-                view.ctx = Some(ctx.clone());
-                view.build = Some(build);
-                view.signature = signature;
+        let view_key = format!("{}#deps-cache", self.key);
+        let entry_for_init = Rc::clone(&self.entry);
+        let entity = window.use_keyed_state(ElementId::Name(view_key.into()), cx, |_, _| {
+            CachedSubtreeView {
+                entry: Some(entry_for_init),
             }
-            changed
         });
-        if changed {
-            // Invalidate in this frame so updates show immediately rather
-            // than one frame late. The entity renders below through its
-            // cached-persistent ViewElement.
+        let entry_for_update = Rc::clone(&self.entry);
+        entity.update(cx, |view, _| {
+            view.entry = Some(entry_for_update);
+        });
+        if self.rebuilt {
             window.invalidate_cached_view_now(entity.entity_id());
         }
-        entity.cached_persistent(style)
+        entity.cached(style)
     }
 }
 
 /// Build a dependency-tracked cached component subtree.
 ///
-/// On cached frames the component body is not run; GPUI reuses its prepaint
-/// and paint ranges. Control/accessibility listing (`c.listing()`) always
-/// builds directly so external controls remain visible. Nested cached
-/// components build inline so their state reads are tracked by the enclosing
-/// cache instead of becoming an isolated, unpropagated dependency set.
+/// Cache decisions happen synchronously here so per-frame registration side
+/// effects run inside the window's `begin`/`end` pass. On cache hits the
+/// journaled registrations are replayed and GPUI reuses the cached view's
+/// prepaint/paint ranges. On untracked frames (plain `Window::refresh`,
+/// native hover/active changes, entity notifications, UI redraws) or when any
+/// dependency/signature changes, the subtree rebuilds.
+///
+/// Control/accessibility listing (`c.listing()`) always builds directly.
+/// Nested cached components build inline so their dependencies, journaled
+/// registrations, and taint bit merge into the enclosing cached subtree.
 pub fn cached_component(
     c: &Ctx,
     name: &'static str,
     layout: CachedLayout,
     build: fn(&Ctx) -> Option<El>,
 ) -> Option<El> {
-    if c.listing() || collecting_dependencies() {
+    if c.listing() || collecting_dependencies() || is_journal_suppressed() {
         return build(c);
     }
+
+    let key_str: Rc<str> = c.key(name).into();
+    let cache_key = (Rc::clone(&c.win().id), Rc::clone(&key_str));
+
+    let duplicate_in_frame =
+        USED_THIS_FRAME.with(|used| !used.borrow_mut().insert(cache_key.clone()));
+    if duplicate_in_frame {
+        return build(c);
+    }
+
+    let signature = c.cache_signature();
+    let existing =
+        CACHE_ENTRIES.with(|entries| entries.borrow().get(&cache_key).and_then(Weak::upgrade));
+
+    if c.win().frame_all_tracked.get()
+        && let Some(entry_rc) = &existing
+    {
+        let hit = {
+            let entry = entry_rc.borrow();
+            entry.signature == signature && deps_match(&entry.deps, c)
+        };
+        if hit {
+            let journal = entry_rc.borrow().journal.clone();
+            replay_journal(&journal);
+            return Some(
+                CachedSubtreeHost {
+                    ctx: c.clone(),
+                    key: key_str,
+                    layout,
+                    entry: Rc::clone(entry_rc),
+                    rebuilt: false,
+                }
+                .into_any_element(),
+            );
+        }
+    }
+
+    // Cache miss: build synchronously inside the window's begin/end window.
+    // The token turns off as soon as `build` returns so closures that capture
+    // a cloned `Ctx` (event handlers, async tasks, `Drop`, external kits) never
+    // trigger the out-of-scope recording debug_assert later.
+    let token = Rc::new(std::cell::Cell::new(true));
+    let recording_ctx = c.with_recording(Rc::clone(&token));
+    let (built, frame) = collect_build(|| build(&recording_ctx));
+    token.set(false);
+
+    if frame.tainted {
+        CACHE_ENTRIES.with(|entries| {
+            entries.borrow_mut().remove(&cache_key);
+        });
+        return built;
+    }
+
+    let entry_rc = if let Some(existing) = existing {
+        let mut entry = existing.borrow_mut();
+        entry.ctx = c.clone();
+        entry.build = build;
+        entry.deps = frame.deps;
+        entry.journal = frame.journal;
+        entry.signature = signature;
+        entry.pending = Some(built);
+        drop(entry);
+        existing
+    } else {
+        let entry = Rc::new(RefCell::new(Entry {
+            ctx: c.clone(),
+            build,
+            deps: frame.deps,
+            journal: frame.journal,
+            signature,
+            pending: Some(built),
+        }));
+        CACHE_ENTRIES.with(|entries| {
+            entries
+                .borrow_mut()
+                .insert(cache_key, Rc::downgrade(&entry));
+        });
+        entry
+    };
+
     Some(
         CachedSubtreeHost {
             ctx: c.clone(),
-            name,
+            key: key_str,
             layout,
-            build,
+            entry: entry_rc,
+            rebuilt: true,
         }
         .into_any_element(),
     )
@@ -378,14 +574,28 @@ mod gpui_tests {
     use crate::ctx::{Field, Win};
     use crate::gpui::{
         AnyWindowHandle, AppContext as _, Context, ParentElement as _, Render, TestAppContext,
-        Window, point, px, size,
+        Window, px,
     };
+    use std::cell::Cell;
     use std::rc::Rc;
 
     thread_local! {
         static BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
         static INNER_PAINT_CALLS: Cell<usize> = const { Cell::new(0) };
         static OUTER_PAINT_CALLS: Cell<usize> = const { Cell::new(0) };
+        static SHORTCUT_HITS: Cell<usize> = const { Cell::new(0) };
+        static TAINTED_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
+        static LOCAL_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
+        static PLAYER_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
+        static OUTER_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
+        static INNER_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn test_layout() -> CachedLayout {
+        CachedLayout {
+            width: Len::Fixed(200.0),
+            height: Len::Fixed(100.0),
+        }
     }
 
     fn tracked_build(c: &Ctx) -> Option<El> {
@@ -404,13 +614,40 @@ mod gpui_tests {
         Some(gpui::div().size_full().child(inner).into_any_element())
     }
 
+    fn shortcut_build(c: &Ctx) -> Option<El> {
+        BUILD_CALLS.with(|n| n.set(n.get() + 1));
+        let _ = c.engine_at(0, &[0]);
+        let press: crate::ctx::Press = Rc::new(|_| {
+            SHORTCUT_HITS.with(|n| n.set(n.get() + 1));
+        });
+        crate::controls::register_shortcut(c, Some("cmd-k"), &press);
+        Some(gpui::div().size_full().into_any_element())
+    }
+
+    fn tainted_build(c: &Ctx) -> Option<El> {
+        TAINTED_BUILD_CALLS.with(|n| n.set(n.get() + 1));
+        let _ = c.engine_at(0, &[0]);
+        taint();
+        Some(gpui::div().size_full().into_any_element())
+    }
+
     struct CacheHarness {
         win: Rc<Win>,
         dark: Rc<Cell<bool>>,
+        build: fn(&Ctx) -> Option<El>,
+        key: &'static str,
+        clear_shortcuts_each_frame: bool,
     }
 
     impl Render for CacheHarness {
         fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.win
+                .frame_all_tracked
+                .set(window.invalidations_all_tracked());
+            begin_frame(&self.win.id);
+            if self.clear_shortcuts_each_frame {
+                crate::controls::clear_shortcuts();
+            }
             let viewport = window.viewport_size();
             self.win.width.set(f32::from(viewport.width));
             self.win.height.set(f32::from(viewport.height));
@@ -421,16 +658,8 @@ mod gpui_tests {
                 "main",
                 None,
             );
-            let cached = cached_component(
-                &c,
-                "test_panel",
-                CachedLayout {
-                    width: Len::Fixed(200.0),
-                    height: Len::Fixed(100.0),
-                },
-                tracked_build,
-            )
-            .unwrap_or_else(|| gpui::div().into_any_element());
+            let cached = cached_component(&c, self.key, test_layout(), self.build)
+                .unwrap_or_else(|| gpui::div().into_any_element());
             let outer = gpui::canvas(
                 |_, _, _| {},
                 |_, _, _, _| OUTER_PAINT_CALLS.with(|n| n.set(n.get() + 1)),
@@ -440,9 +669,33 @@ mod gpui_tests {
         }
     }
 
-    fn draw(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+    /// Drive a frame through a tracked notification (matching `Event::State`
+    /// and `Event::SessionChanged`).
+    fn draw_tracked(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+        cx.update_window(handle, |_, window, cx| {
+            let root = window.root::<CacheHarness>().flatten().unwrap();
+            root.update(cx, |_, cx| cx.notify_tracked());
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    }
+
+    /// Drive a frame through a plain untracked refresh (matching native
+    /// hover/active styles, `window.refresh()`, or `host::redraw()`).
+    fn draw_refresh(handle: AnyWindowHandle, cx: &mut TestAppContext) {
         cx.update_window(handle, |_, window, cx| {
             window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    }
+
+    /// Drive a frame through a plain entity `notify` (matching `InputState`
+    /// or other non-tracked view updates).
+    fn draw_untracked_notify(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+        cx.update_window(handle, |_, window, cx| {
+            let root = window.root::<CacheHarness>().flatten().unwrap();
+            root.update(cx, |_, cx| cx.notify());
             window.draw(cx).clear(cx);
         })
         .unwrap();
@@ -457,7 +710,7 @@ mod gpui_tests {
     }
 
     #[gpui::test]
-    fn cached_component_tracks_dependencies_and_reuses_paint(cx: &mut TestAppContext) {
+    fn tracked_frames_reuse_cache_and_untracked_frames_rebuild(cx: &mut TestAppContext) {
         crate::host::install_test_host(vec![Value::Record(vec![Value::Int(1)])]);
         crate::text::install(crate::host::TEST_STRINGS, &["en", "ja"], "en");
         let win = Win::new(
@@ -475,7 +728,13 @@ mod gpui_tests {
         let window = cx.add_window({
             let win = Rc::clone(&win);
             let dark = Rc::clone(&dark);
-            move |_, _| CacheHarness { win, dark }
+            move |_, _| CacheHarness {
+                win,
+                dark,
+                build: tracked_build,
+                key: "test_panel",
+                clear_shortcuts_each_frame: false,
+            }
         });
         let handle = AnyWindowHandle::from(window);
 
@@ -501,8 +760,6 @@ mod gpui_tests {
             }};
         }
 
-        // `add_window` draws its mount frame. Subsequent frames with
-        // unchanged state must reuse both prepaint and paint of the cache.
         let base = counts();
         assert!(base.0 >= 1, "initial mount should build the cached subtree");
         assert_eq!(
@@ -513,21 +770,22 @@ mod gpui_tests {
         let mut expected_inner = base.1;
         let mut outer = base.2;
 
-        draw(handle, cx);
-        outer = check_frame!(expected_build, expected_inner, outer, "unchanged refresh 1");
-        draw(handle, cx);
-        outer = check_frame!(expected_build, expected_inner, outer, "unchanged refresh 2");
+        // Tracked-only frame with unchanged dependencies -> HIT.
+        draw_tracked(handle, cx);
+        outer = check_frame!(expected_build, expected_inner, outer, "tracked unchanged 1");
+        draw_tracked(handle, cx);
+        outer = check_frame!(expected_build, expected_inner, outer, "tracked unchanged 2");
 
-        // Engine dependency change -> rebuild in the same frame.
+        // Engine dependency change on tracked frame -> MISS (rebuild once).
         crate::host::test_set_engine(0, Value::Record(vec![Value::Int(2)]));
         expected_build += 1;
         expected_inner += 1;
-        draw(handle, cx);
+        draw_tracked(handle, cx);
         outer = check_frame!(expected_build, expected_inner, outer, "engine change");
-        draw(handle, cx);
-        outer = check_frame!(expected_build, expected_inner, outer, "engine unchanged");
+        draw_tracked(handle, cx);
+        outer = check_frame!(expected_build, expected_inner, outer, "engine settled");
 
-        // Session/draft dependency change.
+        // Session draft change on tracked frame -> MISS.
         win.set(
             Field {
                 session: 0,
@@ -537,96 +795,125 @@ mod gpui_tests {
         );
         expected_build += 1;
         expected_inner += 1;
-        draw(handle, cx);
+        draw_tracked(handle, cx);
         outer = check_frame!(expected_build, expected_inner, outer, "session change");
-        draw(handle, cx);
-        outer = check_frame!(expected_build, expected_inner, outer, "session unchanged");
+        draw_tracked(handle, cx);
+        outer = check_frame!(expected_build, expected_inner, outer, "session settled");
 
-        // Window dependency change on a field outside the structural key.
-        win.pointer_inside.set(true);
+        // Plain refresh (native hover/active/drag, thread-local UI redraw) -> MISS.
         expected_build += 1;
         expected_inner += 1;
-        draw(handle, cx);
-        outer = check_frame!(expected_build, expected_inner, outer, "window change");
-        draw(handle, cx);
-        outer = check_frame!(expected_build, expected_inner, outer, "window unchanged");
+        draw_refresh(handle, cx);
+        outer = check_frame!(expected_build, expected_inner, outer, "untracked refresh");
 
-        // Theme change.
+        // Plain entity notify (e.g. InputState) -> MISS.
+        expected_build += 1;
+        expected_inner += 1;
+        draw_untracked_notify(handle, cx);
+        outer = check_frame!(expected_build, expected_inner, outer, "untracked notify");
+
+        // Theme change on tracked frame -> MISS.
         dark.set(true);
         expected_build += 1;
         expected_inner += 1;
-        draw(handle, cx);
+        draw_tracked(handle, cx);
         outer = check_frame!(expected_build, expected_inner, outer, "theme change");
 
-        // Language revision change.
+        // Language change on tracked frame -> MISS.
         assert!(crate::text::set_language("ja"));
         expected_build += 1;
         expected_inner += 1;
-        draw(handle, cx);
+        draw_tracked(handle, cx);
         outer = check_frame!(expected_build, expected_inner, outer, "language change");
 
-        // Unit scale change (as inside a ScaleBox).
-        crate::units::scaled(2.0, || draw(handle, cx));
+        // Unit scale change on tracked frame -> MISS (2.0), then returning to
+        // default scale (1.0) -> MISS once, then settled -> HIT.
         expected_build += 1;
         expected_inner += 1;
+        crate::units::scaled(2.0, || draw_tracked(handle, cx));
         outer = check_frame!(expected_build, expected_inner, outer, "scale change");
 
-        // Hover and press interaction revision changes (real `track` path).
-        cx.update_window(handle, |_, window, _| {
-            crate::controls::test_track("cache-key", Some(true), None, window);
-        })
-        .unwrap();
         expected_build += 1;
         expected_inner += 1;
-        draw(handle, cx);
-        outer = check_frame!(expected_build, expected_inner, outer, "hover revision");
-        cx.update_window(handle, |_, window, _| {
-            crate::controls::test_track("cache-key", None, Some(true), window);
-        })
-        .unwrap();
-        expected_build += 1;
-        expected_inner += 1;
-        draw(handle, cx);
-        outer = check_frame!(expected_build, expected_inner, outer, "press revision");
+        draw_tracked(handle, cx);
+        outer = check_frame!(expected_build, expected_inner, outer, "scale restored");
 
-        // Tooltip hover, bounds and mouse-down revision changes.
-        cx.update(|cx| crate::extra::tooltip_handle_hover("cache-tip", true, false, 0.0, cx));
-        expected_build += 1;
-        expected_inner += 1;
-        draw(handle, cx);
-        outer = check_frame!(
-            expected_build,
-            expected_inner,
-            outer,
-            "tooltip hover revision"
-        );
-        crate::extra::tooltip_record_bounds(
-            "cache-tip".into(),
-            gpui::Bounds::new(point(px(0.0), px(0.0)), size(px(10.0), px(10.0))),
-        );
-        expected_build += 1;
-        expected_inner += 1;
-        draw(handle, cx);
-        outer = check_frame!(
-            expected_build,
-            expected_inner,
-            outer,
-            "tooltip bounds revision"
-        );
-        crate::extra::tooltip_handle_mouse_down("cache-tip");
-        expected_build += 1;
-        expected_inner += 1;
-        draw(handle, cx);
-        outer = check_frame!(
-            expected_build,
-            expected_inner,
-            outer,
-            "tooltip mouse-down revision"
-        );
+        // Settled tracked frame -> HIT again.
+        draw_tracked(handle, cx);
+        let _ = check_frame!(expected_build, expected_inner, outer, "settled tracked");
+    }
 
-        // After all interactions settle, unchanged refresh reuses cache again.
-        draw(handle, cx);
-        let _ = check_frame!(expected_build, expected_inner, outer, "settled unchanged");
+    #[gpui::test]
+    fn cached_hit_replays_registered_shortcuts(cx: &mut TestAppContext) {
+        crate::host::install_test_host(vec![Value::Record(vec![Value::Int(1)])]);
+        crate::text::install(crate::host::TEST_STRINGS, &["en", "ja"], "en");
+        BUILD_CALLS.with(|n| n.set(0));
+        SHORTCUT_HITS.with(|n| n.set(0));
+        let win = Win::new(
+            0,
+            2,
+            Rc::from("shortcut-cache-test"),
+            vec![Some(vec![Value::Record(vec![Value::Int(1)])])],
+            (800.0, 600.0),
+            None,
+        );
+        let handle = AnyWindowHandle::from(cx.add_window({
+            let win = Rc::clone(&win);
+            move |_, _| CacheHarness {
+                win,
+                dark: Rc::new(Cell::new(false)),
+                build: shortcut_build,
+                key: "shortcut_panel",
+                clear_shortcuts_each_frame: true,
+            }
+        }));
+        let base_builds = BUILD_CALLS.with(Cell::get);
+        assert!(base_builds >= 1);
+
+        // Next frame is tracked and unchanged: cache HIT must NOT rebuild,
+        // yet the shortcut cleared at frame start must still be registered.
+        draw_tracked(handle, cx);
+        assert_eq!(BUILD_CALLS.with(Cell::get), base_builds);
+        cx.update(|cx| {
+            assert!(
+                crate::controls::run_shortcut("cmd-k", cx),
+                "replayed shortcut should remain active on a cache hit"
+            );
+        });
+        assert_eq!(SHORTCUT_HITS.with(Cell::get), 1);
+    }
+
+    #[gpui::test]
+    fn tainted_subtree_bypasses_cache(cx: &mut TestAppContext) {
+        crate::host::install_test_host(vec![Value::Record(vec![Value::Int(1)])]);
+        crate::text::install(crate::host::TEST_STRINGS, &["en", "ja"], "en");
+        TAINTED_BUILD_CALLS.with(|n| n.set(0));
+        let win = Win::new(
+            0,
+            3,
+            Rc::from("tainted-cache-test"),
+            vec![Some(vec![Value::Record(vec![Value::Int(1)])])],
+            (800.0, 600.0),
+            None,
+        );
+        let handle = AnyWindowHandle::from(cx.add_window({
+            let win = Rc::clone(&win);
+            move |_, _| CacheHarness {
+                win,
+                dark: Rc::new(Cell::new(false)),
+                build: tainted_build,
+                key: "tainted_panel",
+                clear_shortcuts_each_frame: false,
+            }
+        }));
+        let base = TAINTED_BUILD_CALLS.with(Cell::get);
+        assert!(base >= 1);
+        draw_tracked(handle, cx);
+        assert_eq!(
+            TAINTED_BUILD_CALLS.with(Cell::get),
+            base + 1,
+            "tainted subtree must rebuild even on a tracked unchanged frame"
+        );
     }
 
     #[test]
@@ -651,30 +938,12 @@ mod gpui_tests {
         );
         assert!(c.listing());
         BUILD_CALLS.with(|n| n.set(0));
-        let layout = CachedLayout {
-            width: Len::Fixed(200.0),
-            height: Len::Fixed(100.0),
-        };
-        let first = cached_component(&c, "listing_panel", layout, tracked_build);
+        let first = cached_component(&c, "listing_panel", test_layout(), tracked_build);
         assert!(first.is_some());
         assert_eq!(BUILD_CALLS.with(Cell::get), 1);
-        let second = cached_component(&c, "listing_panel", layout, tracked_build);
+        let second = cached_component(&c, "listing_panel", test_layout(), tracked_build);
         assert!(second.is_some());
         assert_eq!(BUILD_CALLS.with(Cell::get), 2);
-    }
-
-    thread_local! {
-        static LOCAL_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
-        static PLAYER_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
-        static OUTER_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
-        static INNER_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    fn test_layout() -> CachedLayout {
-        CachedLayout {
-            width: Len::Fixed(200.0),
-            height: Len::Fixed(100.0),
-        }
     }
 
     fn local_build(c: &Ctx) -> Option<El> {
@@ -707,7 +976,11 @@ mod gpui_tests {
     }
 
     impl Render for LocalCacheHarness {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.win
+                .frame_all_tracked
+                .set(window.invalidations_all_tracked());
+            begin_frame(&self.win.id);
             let c = Ctx::root(
                 crate::theme::of(false, None),
                 (None, None),
@@ -727,7 +1000,11 @@ mod gpui_tests {
     }
 
     impl Render for PlayerCacheHarness {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.win
+                .frame_all_tracked
+                .set(window.invalidations_all_tracked());
+            begin_frame(&self.win.id);
             let c = Ctx::root(
                 crate::theme::of(false, None),
                 (None, None),
@@ -746,7 +1023,11 @@ mod gpui_tests {
     }
 
     impl Render for NestedCacheHarness {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.win
+                .frame_all_tracked
+                .set(window.invalidations_all_tracked());
+            begin_frame(&self.win.id);
             let c = Ctx::root(
                 crate::theme::of(false, None),
                 (None, None),
@@ -758,6 +1039,15 @@ mod gpui_tests {
                 .unwrap_or_else(|| gpui::div().into_any_element());
             gpui::div().size_full().child(cached)
         }
+    }
+
+    fn draw_tracked_view<V: Render + 'static>(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+        cx.update_window(handle, |_, window, cx| {
+            let root = window.root::<V>().flatten().unwrap();
+            root.update(cx, |_, cx| cx.notify_tracked());
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
     }
 
     #[gpui::test]
@@ -781,29 +1071,14 @@ mod gpui_tests {
             move |_, _| LocalCacheHarness { win, param }
         }));
         let local_base = LOCAL_BUILD_CALLS.with(Cell::get);
-        assert!(
-            local_base >= 1,
-            "initial mount should build the local cache"
-        );
-        draw(local_handle, cx);
-        assert_eq!(
-            LOCAL_BUILD_CALLS.with(Cell::get),
-            local_base,
-            "unchanged local should reuse the cache"
-        );
+        assert!(local_base >= 1);
+        draw_tracked_view::<LocalCacheHarness>(local_handle, cx);
+        assert_eq!(LOCAL_BUILD_CALLS.with(Cell::get), local_base);
         param.set(2);
-        draw(local_handle, cx);
-        assert_eq!(
-            LOCAL_BUILD_CALLS.with(Cell::get),
-            local_base + 1,
-            "changed local parameter should rebuild the cache"
-        );
-        draw(local_handle, cx);
-        assert_eq!(
-            LOCAL_BUILD_CALLS.with(Cell::get),
-            local_base + 1,
-            "settled local parameter should reuse the cache"
-        );
+        draw_tracked_view::<LocalCacheHarness>(local_handle, cx);
+        assert_eq!(LOCAL_BUILD_CALLS.with(Cell::get), local_base + 1);
+        draw_tracked_view::<LocalCacheHarness>(local_handle, cx);
+        assert_eq!(LOCAL_BUILD_CALLS.with(Cell::get), local_base + 1);
 
         crate::media::set_test_player_field("preview", "position_ms", Value::Int(100));
         PLAYER_BUILD_CALLS.with(|n| n.set(0));
@@ -820,29 +1095,54 @@ mod gpui_tests {
             move |_, _| PlayerCacheHarness { win }
         }));
         let player_base = PLAYER_BUILD_CALLS.with(Cell::get);
-        assert!(
-            player_base >= 1,
-            "initial mount should build the player cache"
-        );
-        draw(player_handle, cx);
-        assert_eq!(
-            PLAYER_BUILD_CALLS.with(Cell::get),
-            player_base,
-            "unchanged player should reuse the cache"
-        );
+        assert!(player_base >= 1);
+        draw_tracked_view::<PlayerCacheHarness>(player_handle, cx);
+        assert_eq!(PLAYER_BUILD_CALLS.with(Cell::get), player_base);
         crate::media::set_test_player_field("preview", "position_ms", Value::Int(200));
-        draw(player_handle, cx);
-        assert_eq!(
-            PLAYER_BUILD_CALLS.with(Cell::get),
-            player_base + 1,
-            "changed player field should rebuild the cache"
+        draw_tracked_view::<PlayerCacheHarness>(player_handle, cx);
+        assert_eq!(PLAYER_BUILD_CALLS.with(Cell::get), player_base + 1);
+        draw_tracked_view::<PlayerCacheHarness>(player_handle, cx);
+        assert_eq!(PLAYER_BUILD_CALLS.with(Cell::get), player_base + 1);
+    }
+
+    #[gpui::test]
+    fn escaped_ctx_reads_after_build_do_not_assert(cx: &mut TestAppContext) {
+        crate::host::install_test_host(vec![Value::Record(vec![Value::Int(1)])]);
+        crate::text::install(crate::host::TEST_STRINGS, &["en", "ja"], "en");
+        thread_local! {
+            static ESCAPED_CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
+        }
+        fn capture_build(c: &Ctx) -> Option<El> {
+            ESCAPED_CTX.with(|slot| *slot.borrow_mut() = Some(c.clone()));
+            let _ = c.engine_at(0, &[0]);
+            Some(gpui::div().size_full().into_any_element())
+        }
+        let win = Win::new(
+            0,
+            4,
+            Rc::from("escaped-ctx-test"),
+            vec![Some(vec![Value::Record(vec![Value::Int(1)])])],
+            (800.0, 600.0),
+            None,
         );
-        draw(player_handle, cx);
-        assert_eq!(
-            PLAYER_BUILD_CALLS.with(Cell::get),
-            player_base + 1,
-            "settled player field should reuse the cache"
-        );
+        let _handle = AnyWindowHandle::from(cx.add_window({
+            let win = Rc::clone(&win);
+            move |_, _| CacheHarness {
+                win,
+                dark: Rc::new(Cell::new(false)),
+                build: capture_build,
+                key: "escaped_panel",
+                clear_shortcuts_each_frame: false,
+            }
+        }));
+        let escaped = ESCAPED_CTX
+            .with(|slot| slot.borrow_mut().take())
+            .expect("build should capture a cloned Ctx");
+        // Reading after the synchronous build returned must not trigger the
+        // out-of-scope recording debug_assert.
+        let _ = escaped.engine_at(0, &[0]);
+        let _ = escaped.session_at(0, 0, &[0]);
+        let _ = escaped.window("hovered");
     }
 
     #[gpui::test]
@@ -866,15 +1166,15 @@ mod gpui_tests {
         let outer_base = OUTER_BUILD_CALLS.with(Cell::get);
         let inner_base = INNER_BUILD_CALLS.with(Cell::get);
         assert!(outer_base >= 1 && inner_base >= 1);
-        draw(handle, cx);
+        draw_tracked_view::<NestedCacheHarness>(handle, cx);
         assert_eq!(OUTER_BUILD_CALLS.with(Cell::get), outer_base);
         assert_eq!(INNER_BUILD_CALLS.with(Cell::get), inner_base);
 
         crate::host::test_set_engine(0, Value::Record(vec![Value::Int(2)]));
-        draw(handle, cx);
+        draw_tracked_view::<NestedCacheHarness>(handle, cx);
         assert_eq!(OUTER_BUILD_CALLS.with(Cell::get), outer_base + 1);
         assert_eq!(INNER_BUILD_CALLS.with(Cell::get), inner_base + 1);
-        draw(handle, cx);
+        draw_tracked_view::<NestedCacheHarness>(handle, cx);
         assert_eq!(OUTER_BUILD_CALLS.with(Cell::get), outer_base + 1);
         assert_eq!(INNER_BUILD_CALLS.with(Cell::get), inner_base + 1);
     }

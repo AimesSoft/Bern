@@ -54,6 +54,8 @@ enum Event {
     Redraw,
     /// Interface state of a single window changed: only that window renders again.
     RedrawWindow(String),
+    /// A tracked session draft field changed in a single window.
+    SessionChanged(String),
     /// The network changed: what it refused may come now.
     PicturesChanged,
     /// A window command of an action, with an optional multi-instance key.
@@ -128,6 +130,17 @@ pub fn redraw_window(window_id: impl Into<String>) {
     }
 }
 
+/// Like [`redraw_window`], for writes whose values are tracked as cache
+/// dependencies (session drafts).
+pub(crate) fn redraw_window_tracked(window_id: impl Into<String>) {
+    let id = window_id.into();
+    if id.is_empty() {
+        send(Event::Redraw);
+    } else {
+        send(Event::SessionChanged(id));
+    }
+}
+
 /// Ask again for the pictures the network refused.
 pub(crate) fn pictures_changed() {
     send(Event::PicturesChanged);
@@ -184,6 +197,7 @@ pub(crate) struct Host {
     app: Cell<*mut BernApp>,
     pub(crate) def: &'static AppDef,
     engine: RefCell<Vec<Value>>,
+    engine_revisions: RefCell<Vec<u64>>,
     revision: Cell<u64>,
     next: Cell<u64>,
     pending: RefCell<HashMap<u64, Done>>,
@@ -227,6 +241,16 @@ pub fn state_at(field: usize, path: &[usize]) -> Value {
                     .map(|value| crate::value::at_ref(value, path))
             })
             .unwrap_or(Value::Unit)
+    })
+}
+
+/// Current write revision of engine state field `field`, used by the cache
+/// to skip rehashing fields that have not been written since the last check.
+pub(crate) fn engine_revision(field: usize) -> u64 {
+    HOST.with(|host| {
+        host.get()
+            .and_then(|host| host.engine_revisions.borrow().get(field).copied())
+            .unwrap_or(0)
     })
 }
 
@@ -343,9 +367,13 @@ impl Host {
         }
         drop(current);
         let mut engine = self.engine.borrow_mut();
+        let mut revisions = self.engine_revisions.borrow_mut();
         let mut touched = Vec::with_capacity(changes.len());
         for (field, value) in changes {
             engine[field] = value;
+            if let Some(rev) = revisions.get_mut(field) {
+                *rev = rev.wrapping_add(1);
+            }
             touched.push(field);
         }
         if let Some(t0) = t0 {
@@ -476,16 +504,18 @@ fn start_engine(host: &Host, start: StartEngine) -> Result<(), String> {
 /// each engine state field at its type's default.
 fn install(def: &'static AppDef) -> Rc<Host> {
     text::install(def.strings, def.languages, def.default_language);
-    let engine = def
+    let engine: Vec<Value> = def
         .descriptor
         .state
         .iter()
         .map(|field| Value::default_for(&field.ty, &def.descriptor.types).unwrap_or(Value::Unit))
         .collect();
+    let engine_revisions = vec![0u64; engine.len()];
     let shared = Rc::new(Host {
         app: Cell::new(std::ptr::null_mut()),
         def,
         engine: RefCell::new(engine),
+        engine_revisions: RefCell::new(engine_revisions),
         revision: Cell::new(0),
         next: Cell::new(1),
         pending: RefCell::new(HashMap::new()),
@@ -715,6 +745,17 @@ pub(crate) fn begin_openers(window_id: &str) {
 }
 
 pub fn register_opener(window_id: &str, kinds: &'static str, deliver: Rc<dyn Fn(String)>) {
+    if crate::cache::is_journal_suppressed() {
+        return;
+    }
+    let window = window_id.to_string();
+    register_opener_raw(&window, kinds, Rc::clone(&deliver));
+    crate::cache::journal(move || {
+        register_opener_raw(&window, kinds, Rc::clone(&deliver));
+    });
+}
+
+fn register_opener_raw(window_id: &str, kinds: &'static str, deliver: Rc<dyn Fn(String)>) {
     OPENERS.with(|openers| {
         openers
             .borrow_mut()
@@ -871,6 +912,10 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
                         windows::changed_window(cx, &window_id);
                         windows::schedule_idle_trim(cx);
                     }
+                    Event::SessionChanged(window_id) => {
+                        windows::changed_window_tracked(cx, &window_id);
+                        windows::schedule_idle_trim(cx);
+                    }
                     Event::PicturesChanged => {
                         if let Some(targets) = crate::pictures::forget_refused(cx) {
                             match targets {
@@ -980,6 +1025,9 @@ pub(crate) fn install_test_host(engine: Vec<Value>) {
             {
                 let mut values = host.engine.borrow_mut();
                 *values = engine.clone();
+                let mut revs = host.engine_revisions.borrow_mut();
+                revs.clear();
+                revs.resize(engine.len(), 0);
             }
             true
         } else {
@@ -1030,10 +1078,12 @@ pub(crate) fn install_test_host(engine: Vec<Value>) {
         file_kinds: &[],
         opens: "",
     }));
+    let engine_revisions = vec![0u64; engine.len()];
     let host = Rc::new(Host {
         app: Cell::new(std::ptr::null_mut()),
         def,
         engine: RefCell::new(engine),
+        engine_revisions: RefCell::new(engine_revisions),
         revision: Cell::new(0),
         next: Cell::new(0),
         pending: RefCell::new(HashMap::new()),
@@ -1048,10 +1098,13 @@ pub(crate) fn test_set_engine(field: usize, value: Value) {
     HOST.with(|cell| {
         if let Some(host) = cell.get() {
             let mut engine = host.engine.borrow_mut();
+            let mut revs = host.engine_revisions.borrow_mut();
             if engine.len() <= field {
                 engine.resize(field + 1, Value::Unit);
+                revs.resize(field + 1, 0);
             }
             engine[field] = value;
+            revs[field] = revs[field].wrapping_add(1);
         }
     });
 }

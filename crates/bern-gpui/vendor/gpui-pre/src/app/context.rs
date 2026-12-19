@@ -217,6 +217,13 @@ impl<'a, T: 'static> Context<'a, T> {
         self.app.notify(self.entity_state.entity_id);
     }
 
+    /// Like [`Self::notify`], but marks the invalidation as tracked so callers
+    /// can detect frames driven solely by tracked updates via
+    /// [`Window::invalidations_all_tracked`].
+    pub fn notify_tracked(&mut self) {
+        self.app.notify_tracked(self.entity_state.entity_id);
+    }
+
     /// Spawn the future returned by the given function.
     /// The function is provided a weak handle to the entity owned by this context and a context that can be held across await points.
     /// The returned task must be held or detached.

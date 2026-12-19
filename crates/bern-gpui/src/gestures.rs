@@ -729,7 +729,7 @@ pub fn swipe(
     content: Vec<El>,
 ) -> El {
     let binding = SwipeBinding {
-        c: c.clone(),
+        c: c.without_recording(),
         field,
         props,
         action,

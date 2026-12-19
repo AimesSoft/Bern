@@ -1285,6 +1285,9 @@ impl<'a> Generator<'a> {
                         body,
                     )
                 }
+                // `bern-syntax` rejects `#[component(cached)]` on any other
+                // root, so only IR written by hand reaches this arm; it is
+                // built uncached, as every other backend builds it.
                 _ => body,
             }
         } else {

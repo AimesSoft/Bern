@@ -3442,6 +3442,17 @@ impl App {
 
     /// Tell GPUI that an entity has changed and observers of it should be notified.
     pub fn notify(&mut self, entity_id: EntityId) {
+        self.notify_inner(entity_id, false);
+    }
+
+    /// Like [`Self::notify`], but marks the invalidation as tracked so callers
+    /// can distinguish frames driven solely by tracked updates via
+    /// [`Window::invalidations_all_tracked`].
+    pub fn notify_tracked(&mut self, entity_id: EntityId) {
+        self.notify_inner(entity_id, true);
+    }
+
+    fn notify_inner(&mut self, entity_id: EntityId, tracked: bool) {
         let window_invalidators = mem::take(
             self.window_invalidators_by_entity
                 .entry(entity_id)
@@ -3469,7 +3480,11 @@ impl App {
             }
         } else {
             for invalidator in &live_invalidators {
-                invalidator.invalidate_view(entity_id, self);
+                if tracked {
+                    invalidator.invalidate_view_tracked(entity_id, self);
+                } else {
+                    invalidator.invalidate_view(entity_id, self);
+                }
             }
         }
 

@@ -556,7 +556,7 @@ pub(crate) fn toolbar_md3e(c: &Ctx, leading: Vec<El>, trailing: Vec<El>) -> El {
             .into_any_element();
     }
     // Under the title bar: preserve bar_toolbar_built, caption safe room, and drag regions verbatim.
-    c.win().bar_toolbar_built.set(true);
+    bern_gpui::host_kit::search::mark_bar_toolbar_built(c);
     let (start, end) = c.win().caption.get();
     let end_room = |caption: f32| {
         let room = div().flex_none().h_full();

@@ -182,6 +182,7 @@ fn sync_native(
 pub fn web_page(c: &Ctx, id: &'static str, props: WebPageProps, action: Option<Act>) -> El {
     let window_id = c.win().id.to_string();
     let key = format!("{window_id}::{}", c.key(id));
+    crate::cache::taint();
     SEEN.with(|seen| {
         seen.borrow_mut()
             .entry(window_id.clone())

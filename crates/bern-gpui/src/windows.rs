@@ -358,6 +358,18 @@ pub(crate) fn changed_window(cx: &mut App, window_id: &str) {
     }
 }
 
+/// Redraw only the single window matching `window_id`, marking the
+/// invalidation as tracked (session draft updates).
+pub(crate) fn changed_window_tracked(cx: &mut App, window_id: &str) {
+    for view in views() {
+        let _ = view.update(cx, |window, cx| {
+            if window.win.id.as_ref() == window_id {
+                cx.notify_tracked();
+            }
+        });
+    }
+}
+
 /// Redraw only the windows whose ids are in `window_ids`.
 pub(crate) fn changed_windows(cx: &mut App, window_ids: &std::collections::HashSet<String>) {
     if window_ids.is_empty() {
@@ -385,7 +397,7 @@ pub(crate) fn changed_fields(cx: &mut App, fields: &[usize]) {
                 .iter()
                 .any(|read| fields.contains(read))
             {
-                cx.notify();
+                cx.notify_tracked();
             }
         });
     }
@@ -829,6 +841,10 @@ impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame_t0 = crate::trace::enabled().then(crate::trace::now);
         crate::content::flush_pending_drops(window);
+        self.win
+            .frame_all_tracked
+            .set(window.invalidations_all_tracked());
+        crate::cache::begin_frame(&self.win.id);
         self.win
             .frame_seq
             .set(self.win.frame_seq.get().wrapping_add(1));

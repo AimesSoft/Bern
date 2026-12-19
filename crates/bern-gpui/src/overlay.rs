@@ -853,7 +853,7 @@ pub(crate) fn default_split_button(
         },
     );
     if let Some(shortcut) = props.shortcut.as_deref() {
-        let c2 = c.clone();
+        let c2 = c.without_recording();
         let flip: crate::ctx::Press = Rc::new(move |_| {
             let on = model.value(&c2) == crate::protocol::Value::Bool(true);
             model.set(&c2, crate::protocol::Value::Bool(!on));

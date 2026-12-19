@@ -360,6 +360,8 @@ impl gpui::Element for CursorHiddenElement {
 pub fn idle_area(c: &Ctx, key: &'static str, seconds: f64, child: El) -> El {
     let win = std::rc::Rc::clone(c.win());
     win.has_idle_areas.set(true);
+    let replay_win = std::rc::Rc::clone(&win);
+    crate::cache::journal(move || replay_win.has_idle_areas.set(true));
     c.grow()
         .apply(
             div()
