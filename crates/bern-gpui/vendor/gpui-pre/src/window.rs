@@ -3780,6 +3780,13 @@ impl Window {
         self.refresh();
     }
 
+    /// Force a cached view to rebuild during the frame currently being laid
+    /// out, without going through the next-frame invalidation queue. Used by
+    /// dependency-tracked caches that detect a stale subtree while rendering.
+    pub fn invalidate_cached_view_now(&mut self, entity_id: EntityId) {
+        self.dirty_views.insert(entity_id);
+    }
+
     /// The size of an em for the base font of the application. Adjusting this value allows the
     /// UI to scale, just like zooming a web page.
     pub fn rem_size(&self) -> Pixels {

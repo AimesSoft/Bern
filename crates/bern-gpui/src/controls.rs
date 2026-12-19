@@ -513,6 +513,16 @@ fn track(key: &str, hovered: Option<bool>, pressed: Option<bool>, window: &mut W
     window.refresh();
 }
 
+#[cfg(test)]
+pub(crate) fn test_track(
+    key: &str,
+    hovered: Option<bool>,
+    pressed: Option<bool>,
+    window: &mut Window,
+) {
+    track(key, hovered, pressed, window);
+}
+
 /// A pressable control painted from its recipe and `style!` rules: its
 /// look at rest, and under the pointer and pressed while enabled.
 #[allow(clippy::too_many_arguments)]

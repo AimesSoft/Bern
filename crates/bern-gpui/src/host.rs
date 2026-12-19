@@ -963,3 +963,95 @@ fn stop_engine() {
         unsafe { bern_ffi::bern_app_stop(app) };
     }
 }
+
+#[cfg(test)]
+pub(crate) const TEST_STRINGS: text::StringTable = &[
+    ("en", &[("greeting", "Hello")]),
+    ("ja", &[("greeting", "こんにちは")]),
+];
+
+/// Install a minimal host for unit tests so engine state and `Ctx::window`
+/// helpers work without starting the FFI runtime. Safe to call repeatedly on
+/// one test thread; the engine snapshot is reset on each call.
+#[cfg(test)]
+pub(crate) fn install_test_host(engine: Vec<Value>) {
+    let existed = HOST.with(|cell| {
+        if let Some(host) = cell.get() {
+            {
+                let mut values = host.engine.borrow_mut();
+                *values = engine.clone();
+            }
+            true
+        } else {
+            false
+        }
+    });
+    if existed {
+        return;
+    }
+    let def: &'static AppDef = Box::leak(Box::new(AppDef {
+        id: "test",
+        bundle_id: "test",
+        name: "Test",
+        version: "0",
+        fingerprint: 0,
+        languages: &["en", "ja"],
+        default_language: "en",
+        strings: TEST_STRINGS,
+        descriptor: crate::protocol::ProtocolDescriptor {
+            descriptor_version: 1,
+            namespace: "test".into(),
+            version: 1,
+            types: Default::default(),
+            state: Vec::new(),
+            commands: Vec::new(),
+            events: Vec::new(),
+            modules: Vec::new(),
+        },
+        types: Default::default(),
+        sessions: Vec::new(),
+        windows: Vec::new(),
+        primary: "main",
+        compact_below: Some(600.0),
+        medium_below: Some(900.0),
+        expanded_below: None,
+        brand_seed: None,
+        accent: None,
+        palette: None,
+        font_family: None,
+        appearance: None,
+        app_icon: None,
+        app_icon_dark: None,
+        window_icon: None,
+        menu_bar: None,
+        status_item: None,
+        icons: &[],
+        text_weights: &[],
+        file_kinds: &[],
+        opens: "",
+    }));
+    let host = Rc::new(Host {
+        app: Cell::new(std::ptr::null_mut()),
+        def,
+        engine: RefCell::new(engine),
+        revision: Cell::new(0),
+        next: Cell::new(0),
+        pending: RefCell::new(HashMap::new()),
+    });
+    HOST.with(|cell| {
+        let _ = cell.set(host);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn test_set_engine(field: usize, value: Value) {
+    HOST.with(|cell| {
+        if let Some(host) = cell.get() {
+            let mut engine = host.engine.borrow_mut();
+            if engine.len() <= field {
+                engine.resize(field + 1, Value::Unit);
+            }
+            engine[field] = value;
+        }
+    });
+}
