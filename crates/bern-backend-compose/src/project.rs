@@ -212,8 +212,8 @@ L{generated}/MainActivity*;
 HSPL{generated}/MainActivity*->*(**)**
 L{generated}/BernEngine*;
 HSPL{generated}/BernEngine*->*(**)**
-L{generated}/BernGeneratedKt*;
-HSPL{generated}/BernGeneratedKt*->*(**)**
+L{generated}/BernGenerated*Kt*;
+HSPL{generated}/BernGenerated*Kt*->*(**)**
 L{generated}/BernStyles*;
 HSPL{generated}/BernStyles*->*(**)**
 L{generated}/App_*;
@@ -235,8 +235,8 @@ HSPL{generated}/MainActivity*->onCreate(Landroid/os/Bundle;)V
 HSPL{generated}/MainActivity*->*(**)**
 L{generated}/BernEngine*;
 HSPL{generated}/BernEngine*->*(**)**
-L{generated}/BernGeneratedKt*;
-HSPL{generated}/BernGeneratedKt*->*(**)**
+L{generated}/BernGenerated*Kt*;
+HSPL{generated}/BernGenerated*Kt*->*(**)**
 Ldev/bern/runtime/BernHost*;
 HSPLdev/bern/runtime/BernHost*->start(**)**
 HSPLdev/bern/runtime/BernHost*->*(**)**

@@ -561,24 +561,27 @@ impl Target for ComposeAndroid {
             ),
             GeneratedFile::text(sources.join("dev/bern/runtime/BernScene.kt"), SCENE),
             GeneratedFile::text(sources.join("dev/bern/runtime/BernAppIcon.kt"), APP_ICON),
-            GeneratedFile::text(
-                sources
-                    .join(package.replace('.', "/"))
-                    .join("BernGenerated.kt"),
-                Generator::new(app)
-                    .with_watch(watch)
-                    .with_multicast(
-                        context
-                            .target
-                            .android
-                            .as_ref()
-                            .is_some_and(|options| options.multicast),
-                    )
-                    .generate(&package, app.protocol.fingerprint()),
-            ),
+        ];
+        for (name, contents) in Generator::new(app)
+            .with_watch(watch)
+            .with_multicast(
+                context
+                    .target
+                    .android
+                    .as_ref()
+                    .is_some_and(|options| options.multicast),
+            )
+            .generate_bundled(&package, app.protocol.fingerprint())
+        {
+            files.push(GeneratedFile::text(
+                sources.join(package.replace('.', "/")).join(name),
+                contents,
+            ));
+        }
+        files.extend([
             GeneratedFile::text("glue/Cargo.toml", glue::cargo_toml(context, app)),
             GeneratedFile::text("glue/src/lib.rs", glue::lib_rs(context, app)),
-        ];
+        ]);
         for native_file in kotlin::native::compose_native_files(app, &package, &context.project_dir)
         {
             files.push(GeneratedFile::text(
@@ -757,6 +760,19 @@ impl Target for ComposeAndroid {
                 .into_iter()
                 .map(|file| file.rel_kotlin_path)
                 .collect();
+        let generated_keep: Vec<PathBuf> = Generator::new(app)
+            .with_watch(watch)
+            .with_multicast(
+                context
+                    .target
+                    .android
+                    .as_ref()
+                    .is_some_and(|options| options.multicast),
+            )
+            .generate_bundled(&package, app.protocol.fingerprint())
+            .into_iter()
+            .map(|(name, _)| PathBuf::from(package.replace('.', "/")).join(name))
+            .collect();
         let kotlin = BuildStep::Mirror {
             dir: gradle_project.join("app/src/main/kotlin"),
             files: Vec::new(),
@@ -769,7 +785,7 @@ impl Target for ComposeAndroid {
                             .expect("runtime source")
                             .to_path_buf()
                     })
-                    .chain([PathBuf::from(package.replace('.', "/")).join("BernGenerated.kt")])
+                    .chain(generated_keep)
                     .chain(native_keep)
                     .collect()
             } else {
@@ -793,7 +809,7 @@ impl Target for ComposeAndroid {
                     (!watch && bern_target_api::svg::webpage_used(app))
                         .then(|| PathBuf::from("dev/bern/runtime/BernWebPage.kt")),
                 )
-                .chain([PathBuf::from(package.replace('.', "/")).join("BernGenerated.kt")])
+                .chain(generated_keep)
                 .chain(native_keep)
                 .collect()
             },
@@ -1076,9 +1092,7 @@ impl Target for ComposeAndroid {
         let product = product_name(app);
         let package = names::package(&app.app.bundle_id);
         let pkg_dir = PathBuf::from("app/src/main/kotlin").join(package.replace('.', "/"));
-        let generated_kt_rel = PathBuf::from("project")
-            .join(&pkg_dir)
-            .join("BernGenerated.kt");
+        let generated_pkg_dir = PathBuf::from("project").join(&pkg_dir);
 
         let mut files: Vec<GeneratedFile> = Vec::new();
         let mut rust_manifests = Vec::new();
@@ -1088,7 +1102,17 @@ impl Target for ComposeAndroid {
         let min_sdk = minimum_sdk(context);
 
         for file in generated {
-            if file.path == std::path::Path::new("build.json") || file.path == generated_kt_rel {
+            let is_bundled_generated = file.path.parent() == Some(generated_pkg_dir.as_path())
+                && file
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|name| {
+                        name == "BernGenerated.kt"
+                            || (name.starts_with("BernGeneratedComponents")
+                                && name.ends_with(".kt"))
+                    });
+            if file.path == std::path::Path::new("build.json") || is_bundled_generated {
                 continue;
             }
             if let Ok(rel) = file.path.strip_prefix("project") {
