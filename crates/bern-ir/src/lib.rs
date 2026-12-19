@@ -1007,6 +1007,10 @@ pub struct ComponentDef {
     pub params: Vec<ParamDef>,
     pub body: Node,
     pub source: SourceLocation,
+    /// `#[component(cached)]`: backend may cache this component's subtree by
+    /// state dependencies and invalidate it when those dependencies change.
+    #[serde(default)]
+    pub cached: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

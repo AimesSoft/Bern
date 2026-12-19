@@ -227,6 +227,19 @@ impl Win {
             .unwrap_or(Value::Unit)
     }
 
+    /// Hash the draft value at `path` without cloning it.
+    pub(crate) fn read_hash_at(&self, field: Field, path: &[usize]) -> u64 {
+        let drafts = self.drafts.borrow();
+        match drafts
+            .get(field.session)
+            .and_then(|fields| fields.as_ref())
+            .and_then(|fields| fields.get(field.field))
+        {
+            Some(value) => crate::cache::hash_at_path(value, path),
+            None => crate::cache::hash_value(&Value::Unit),
+        }
+    }
+
     /// Write a draft: the session runtime first, then the window's copy,
     /// which every window then shows. False when the runtime refused it.
     pub(crate) fn write(&self, field: Field, value: Value) -> bool {
@@ -364,6 +377,9 @@ pub struct Ctx {
     /// container it builds keeps the blur within its box. Not passed on to
     /// what it contains.
     blur_own: bool,
+    /// Whether state reads through this context are recording cache
+    /// dependencies for an enclosing `cached_component` build.
+    recording: bool,
 }
 
 /// An opacity for an element's outermost box, and whether it took it.
@@ -445,7 +461,16 @@ impl Ctx {
             fade: None,
             blur: 0.0,
             blur_own: false,
+            recording: false,
         }
+    }
+
+    /// A context that records engine, draft and window reads into the active
+    /// dependency collector while a cached subtree builds.
+    pub(crate) fn with_recording(&self) -> Self {
+        let mut inner = self.clone();
+        inner.recording = true;
+        inner
     }
 
     fn with(&self, change: impl FnOnce(&mut Ctx)) -> Self {
@@ -486,13 +511,21 @@ impl Ctx {
 
     /// Engine state field `field`.
     pub fn engine(&self, field: usize) -> Value {
-        crate::host::state(field)
+        let value = crate::host::state(field);
+        if self.recording {
+            crate::cache::record_engine_value(field, &[], &value);
+        }
+        value
     }
 
     /// The value at `path` inside engine state field `field`, without cloning
     /// the whole record along the way.
     pub fn engine_at(&self, field: usize, path: &[usize]) -> Value {
-        crate::host::state_at(field, path)
+        let value = crate::host::state_at(field, path);
+        if self.recording {
+            crate::cache::record_engine_value(field, path, &value);
+        }
+        value
     }
 
     /// A field of the window's drafts.
@@ -502,7 +535,11 @@ impl Ctx {
 
     /// The value at `path` inside one of the window's draft fields.
     pub fn session_at(&self, session: usize, field: usize, path: &[usize]) -> Value {
-        self.win.read_at(Field { session, field }, path)
+        let value = self.win.read_at(Field { session, field }, path);
+        if self.recording {
+            crate::cache::record_session_value(session, field, path, &value);
+        }
+        value
     }
 
     /// A local variable: a component parameter, row variable or pattern
@@ -538,35 +575,40 @@ impl Ctx {
     /// UI state of the window: its layout size (`compact`, `medium`,
     /// `expanded`, `large`), `short`; `idle` and `tv` never hold here.
     pub fn window(&self, field: &str) -> Value {
-        if field == "key" {
-            return Value::Text(self.win.key.to_string());
-        }
-        let def = host().def;
-        let width = f64::from(self.win.width.get());
-        let height = f64::from(self.win.height.get());
-        let compact = def.compact_below.unwrap_or(600.0);
-        let below = |limit: Option<f64>| limit.is_some_and(|limit| width < limit);
-        let size = if width < compact {
-            "compact"
-        } else if def.medium_below.is_some() && below(def.medium_below) {
-            "medium"
-        } else if def.expanded_below.is_none() || below(def.expanded_below) {
-            "expanded"
+        let value = if field == "key" {
+            Value::Text(self.win.key.to_string())
         } else {
-            "large"
+            let def = host().def;
+            let width = f64::from(self.win.width.get());
+            let height = f64::from(self.win.height.get());
+            let compact = def.compact_below.unwrap_or(600.0);
+            let below = |limit: Option<f64>| limit.is_some_and(|limit| width < limit);
+            let size = if width < compact {
+                "compact"
+            } else if def.medium_below.is_some() && below(def.medium_below) {
+                "medium"
+            } else if def.expanded_below.is_none() || below(def.expanded_below) {
+                "expanded"
+            } else {
+                "large"
+            };
+            Value::Bool(match field {
+                "compact" | "medium" | "expanded" | "large" => field == size,
+                "short" => height < compact,
+                "keyboard" => true,
+                "touch" => crate::native::touchscreen(),
+                "low_ram" => false,
+                "idle" => self.win.idle(),
+                "hovered" => self.win.pointer_inside.get(),
+                "fullscreen" => self.win.fullscreen.get(),
+                "menu_bar" => true,
+                _ => false,
+            })
         };
-        Value::Bool(match field {
-            "compact" | "medium" | "expanded" | "large" => field == size,
-            "short" => height < compact,
-            "keyboard" => true,
-            "touch" => crate::native::touchscreen(),
-            "low_ram" => false,
-            "idle" => self.win.idle(),
-            "hovered" => self.win.pointer_inside.get(),
-            "fullscreen" => self.win.fullscreen.get(),
-            "menu_bar" => true,
-            _ => false,
-        })
+        if self.recording {
+            crate::cache::record_window(field, &value);
+        }
+        value
     }
 
     /// Playback state of an application player: one of the fields a
@@ -920,7 +962,11 @@ impl Ctx {
     }
 
     pub fn read(&self, field: Field) -> Value {
-        self.win.read(field)
+        let value = self.win.read(field);
+        if self.recording {
+            crate::cache::record_session_value(field.session, field.field, &[], &value);
+        }
+        value
     }
 
     pub fn write(&self, field: Field, value: Value) -> bool {
@@ -985,6 +1031,84 @@ impl Ctx {
 
     pub fn listing(&self) -> bool {
         self.controls.is_some()
+    }
+
+    /// Structural/theme/window signature that invalidates cached subtrees
+    /// even when no engine/session dependency itself changed.
+    pub(crate) fn cache_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (Rc::as_ptr(&self.theme) as usize).hash(&mut hasher);
+        self.theme.dark.hash(&mut hasher);
+        self.window_dark.hash(&mut hasher);
+        (
+            self.seeds.0.map(|(r, g, b)| (r, g, b)),
+            self.seeds.1.map(|(r, g, b)| (r, g, b)),
+        )
+            .hash(&mut hasher);
+        crate::theme::palette_revision().hash(&mut hasher);
+        crate::text::revision().hash(&mut hasher);
+        crate::units::scale().to_bits().hash(&mut hasher);
+        self.scope.hash(&mut hasher);
+        self.instance.hash(&mut hasher);
+        self.keys.hash(&mut hasher);
+        self.enabled.hash(&mut hasher);
+        (
+            self.form.gap.to_bits(),
+            self.form.row_height.map(f32::to_bits),
+            self.form.padding_x.map(f32::to_bits),
+            self.form.padding_y.map(f32::to_bits),
+        )
+            .hash(&mut hasher);
+        self.section_row.hash(&mut hasher);
+        (self.nav.map(|f| (f.session, f.field)), self.sidebar.map(|f| (f.session, f.field)))
+            .hash(&mut hasher);
+        self.toolbar.hash(&mut hasher);
+        self.reveal.hash(&mut hasher);
+        self.foreground
+            .map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()])
+            .hash(&mut hasher);
+        self.tint.hash(&mut hasher);
+        (
+            self.scroll.as_deref(),
+            self.item_of.as_deref(),
+            self.scroller.as_ref().map(|(k, h)| (k.as_ref(), *h)),
+        )
+            .hash(&mut hasher);
+        self.under_bars.hash(&mut hasher);
+        (
+            self.grow.flex,
+            self.grow.width,
+            self.grow.height,
+            self.grow.keep,
+        )
+            .hash(&mut hasher);
+        self.in_row.hash(&mut hasher);
+        (
+            self.round.map(f32::to_bits),
+            self.inner.map(f32::to_bits),
+        )
+            .hash(&mut hasher);
+        self.modal.hash(&mut hasher);
+        self.fade.as_ref().map(|f| f.opacity.to_bits()).hash(&mut hasher);
+        (self.blur.to_bits(), self.blur_own).hash(&mut hasher);
+        self.locals.is_some().hash(&mut hasher);
+        (
+            self.win.id.as_ref(),
+            self.win.key.as_ref(),
+            self.win.width.get().to_bits(),
+            self.win.height.get().to_bits(),
+            self.win.title_bar.get().to_bits(),
+            self.win.inset.get().to_bits(),
+            self.win.caption.get().0.to_bits(),
+            self.win.caption.get().1.to_bits(),
+            self.win.inline_menu.get(),
+            self.win.fullscreen.get(),
+            self.win.bar_toolbar.get(),
+        )
+            .hash(&mut hasher);
+        crate::cache::interaction_revision().hash(&mut hasher);
+        hasher.finish()
     }
 }
 

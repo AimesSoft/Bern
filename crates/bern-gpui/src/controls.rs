@@ -506,6 +506,10 @@ fn track(key: &str, hovered: Option<bool>, pressed: Option<bool>, window: &mut W
         set(&mut pointer.0, hovered);
         set(&mut pointer.1, pressed);
     });
+    // Cached panels don't rebuild on a global refresh; invalidate their
+    // signature so controls whose hover/pressed look is computed from POINTER
+    // repaint.
+    crate::cache::bump_interaction_revision();
     window.refresh();
 }
 

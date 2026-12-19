@@ -230,6 +230,23 @@ pub fn state_at(field: usize, path: &[usize]) -> Value {
     })
 }
 
+/// Hash the value at `path` inside engine state field `field` without
+/// cloning it. Missing fields/paths hash as `Value::Unit`.
+pub(crate) fn state_at_hash(field: usize, path: &[usize]) -> u64 {
+    HOST.with(|host| {
+        host.get().map_or_else(
+            || crate::cache::hash_value(&Value::Unit),
+            |host| {
+                let engine = host.engine.borrow();
+                engine.get(field).map_or_else(
+                    || crate::cache::hash_value(&Value::Unit),
+                    |value| crate::cache::hash_at_path(value, path),
+                )
+            },
+        )
+    })
+}
+
 /// Copy and release a buffer returned by the runtime.
 pub(crate) fn take(buffer: BernBuffer) -> Vec<u8> {
     let bytes = if buffer.ptr.is_null() || buffer.len == 0 {

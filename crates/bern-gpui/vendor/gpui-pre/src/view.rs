@@ -258,6 +258,17 @@ impl<T: Render> Entity<T> {
     pub fn cached(self, style: StyleRefinement) -> ViewElement<Entity<T>> {
         ViewElement::with_type_name(self, type_name::<T>()).cached(style)
     }
+
+    /// Like [`Self::cached`], but the subtree's prepaint and paint results are
+    /// reused across [`Window::refresh`] frames as long as the entity is not
+    /// notified and the cached bounds/key still match.
+    ///
+    /// This is for views whose invalidation is driven explicitly (for example
+    /// a state-dependency check) rather than by the global refresh generation.
+    #[track_caller]
+    pub fn cached_persistent(self, style: StyleRefinement) -> ViewElement<Entity<T>> {
+        ViewElement::with_type_name(self, type_name::<T>()).cached_persistent(style)
+    }
 }
 
 /// The element type for [`View`] implementations. Wraps a `View` and hooks it
@@ -267,6 +278,7 @@ pub struct ViewElement<V: View> {
     view: Option<V>,
     entity_id: Option<EntityId>,
     cached_style: Option<StyleRefinement>,
+    persistent_cache: bool,
     #[cfg(feature = "profiler")]
     view_type_name: &'static str,
     #[cfg(debug_assertions)]
@@ -289,6 +301,7 @@ impl<V: View> ViewElement<V> {
         ViewElement {
             entity_id,
             cached_style: None,
+            persistent_cache: false,
             #[cfg(feature = "profiler")]
             view_type_name,
             view: Some(view),
@@ -308,6 +321,12 @@ impl<V: View> ViewElement<V> {
     /// entity-backed by construction.
     pub(crate) fn cached(mut self, style: StyleRefinement) -> Self {
         self.cached_style = Some(style);
+        self
+    }
+
+    pub(crate) fn cached_persistent(mut self, style: StyleRefinement) -> Self {
+        self.cached_style = Some(style);
+        self.persistent_cache = true;
         self
     }
 }
@@ -416,6 +435,7 @@ impl<V: View> Element for ViewElement<V> {
                 element,
                 window,
                 cx,
+                self.persistent_cache,
                 &mut |window, cx| render_view(self.view.take().unwrap(), window, cx),
             );
             #[cfg(feature = "profiler")]
@@ -523,6 +543,7 @@ fn prepaint_view(
     element: &mut Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
+    persistent_cache: bool,
     render: &mut dyn FnMut(&mut Window, &mut App) -> AnyElement,
 ) -> Option<AnyElement> {
     window.set_view_id(entity_id);
@@ -547,7 +568,7 @@ fn prepaint_view(
                     && element_state.cache_key.text_style == text_style
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                     && !window.dirty_views.contains(&entity_id)
-                    && !window.refreshing
+                    && (persistent_cache || !window.refreshing)
                 {
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());

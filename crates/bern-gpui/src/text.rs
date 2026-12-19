@@ -3,7 +3,7 @@
 
 use crate::protocol::format::{self, Arg, Piece};
 use crate::protocol::{Type, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -22,6 +22,7 @@ struct Language {
 thread_local! {
     static LANGUAGE: RefCell<Option<Language>> = const { RefCell::new(None) };
     static PARSED: RefCell<HashMap<String, Rc<Vec<Piece>>>> = RefCell::new(HashMap::new());
+    static LANGUAGE_REVISION: Cell<u64> = const { Cell::new(1) };
 }
 
 /// The supported language that best matches `wanted`, most preferred
@@ -110,6 +111,12 @@ pub fn supported() -> Vec<&'static str> {
     with(|language| language.supported.clone())
 }
 
+/// Changes whenever the interface language switches; cached text subtrees use
+/// this to invalidate their stored translations.
+pub(crate) fn revision() -> u64 {
+    LANGUAGE_REVISION.with(Cell::get)
+}
+
 /// Switch the interface language; every window shows it at once, while
 /// drafts, navigation and windows stay. `"system"` follows the system's
 /// preferred locales. False for unsupported tags.
@@ -138,6 +145,7 @@ pub fn set_language(tag: &str) -> bool {
         true
     });
     if switched {
+        LANGUAGE_REVISION.with(|rev| rev.set(rev.get().wrapping_add(1)));
         crate::host::redraw();
     }
     switched

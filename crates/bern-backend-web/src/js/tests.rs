@@ -697,6 +697,7 @@ fn styles_set_a_rows_lengths_for_their_platforms_only() {
         params: vec![],
         body: Node::Element(row),
         source: SourceLocation::default(),
+            cached: false,
     });
     let generate = |platforms: &[&str]| {
         let app = bern_target_api::style::for_platforms(&app, platforms);
@@ -734,6 +735,7 @@ fn a_chip_is_the_webs_pill_and_elsewhere_the_capsule_at_thirty_points() {
         params: vec![],
         body: Node::Element(chip),
         source: SourceLocation::default(),
+            cached: false,
     });
     let button = |platforms: &[&str]| {
         let app = bern_target_api::style::for_platforms(&app, platforms);
@@ -2535,6 +2537,7 @@ fn native_view_emits_single_and_multi_file_modules_and_imports() {
         params: vec![],
         body: Node::Element(col),
         source: SourceLocation::default(),
+            cached: false,
     });
     app.native_files = vec![
         NativeFileDef {

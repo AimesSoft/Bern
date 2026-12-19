@@ -202,6 +202,8 @@ pub struct ComponentItem {
     pub body: UiBody,
     /// `#[component(features = X)]`: the contract this component scopes.
     pub features: Option<syn::Path>,
+    /// `#[component(cached)]`: cache its rendered subtree by state dependencies.
+    pub cached: bool,
     pub doc: String,
     pub span: Span,
 }
@@ -1194,36 +1196,58 @@ fn parse_event(method: &syn::TraitItemFn) -> syn::Result<EventItem> {
     })
 }
 
+/// Arguments of `#[component]`: optional caching and an optional feature scope.
+#[derive(Clone, Debug, Default)]
+pub struct ComponentArgs {
+    pub features: Option<syn::Path>,
+    pub cached: bool,
+}
+
 /// Parse a `#[component]` function (marker attribute already removed).
-/// Parse `#[component]` arguments: nothing, or `features = Path`.
-pub fn parse_component_args(args: TokenStream) -> syn::Result<Option<syn::Path>> {
+/// Parse `#[component]` arguments: nothing, or comma-separated `features = Path`
+/// and `cached` flags.
+pub fn parse_component_args(args: TokenStream) -> syn::Result<ComponentArgs> {
     if args.is_empty() {
-        return Ok(None);
+        return Ok(ComponentArgs::default());
     }
-    let parser = |input: syn::parse::ParseStream| -> syn::Result<syn::Path> {
-        let key: Ident = input.parse()?;
-        if key != "features" {
-            return Err(error(key.span(), "expected `features = FeaturesEnum`"));
+    let parser = |input: syn::parse::ParseStream| -> syn::Result<ComponentArgs> {
+        let mut parsed = ComponentArgs::default();
+        while !input.is_empty() {
+            let key: Ident = input.parse()?;
+            if key == "cached" {
+                if parsed.cached {
+                    return Err(error(key.span(), "duplicate `cached` argument"));
+                }
+                parsed.cached = true;
+            } else if key == "features" {
+                input.parse::<syn::Token![=]>()?;
+                parsed.features = Some(input.parse()?);
+            } else {
+                return Err(error(
+                    key.span(),
+                    "expected `cached` or `features = FeaturesEnum`",
+                ));
+            }
+            if input.is_empty() {
+                break;
+            }
+            input.parse::<syn::Token![,]>()?;
         }
-        input.parse::<syn::Token![=]>()?;
-        let path: syn::Path = input.parse()?;
-        if !input.is_empty() {
-            return Err(input.error("expected only `features = FeaturesEnum`"));
-        }
-        Ok(path)
+        Ok(parsed)
     };
-    syn::parse::Parser::parse2(parser, args).map(Some)
+    syn::parse::Parser::parse2(parser, args)
 }
 
 pub fn parse_component(func: ItemFn) -> syn::Result<ComponentItem> {
-    parse_component_with(func, None)
+    parse_component_with(func, ComponentArgs::default())
 }
 
 /// Parse a component whose `#[component(…)]` arguments were read already.
 pub fn parse_component_with(
     func: ItemFn,
-    features: Option<syn::Path>,
+    args: ComponentArgs,
 ) -> syn::Result<ComponentItem> {
+    let features = args.features;
     let name = func.sig.ident.clone();
     reject_cfg(&func.attrs, "components")?;
     check_known_attrs(&func.attrs, &["component"], "components")?;
@@ -1304,6 +1328,7 @@ pub fn parse_component_with(
         params,
         body,
         features,
+        cached: args.cached,
         func,
     })
 }
@@ -1485,10 +1510,10 @@ fn collect(items: &[Item], path: &mut Vec<String>, out: &mut SourceItems) -> syn
                     Some(Meta::List(list)) => list.tokens.clone(),
                     _ => TokenStream::new(),
                 };
-                let features = parse_component_args(args)?;
+                let args = parse_component_args(args)?;
                 out.components.push((
                     path.clone(),
-                    parse_component_with(strip_fn_marker(func), features)?,
+                    parse_component_with(strip_fn_marker(func), args)?,
                 ));
             }
             _ => {}

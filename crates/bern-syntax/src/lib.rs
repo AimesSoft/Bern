@@ -19,7 +19,8 @@ pub use items::{
     FeatureItem, FeaturesItem, FieldItem, Param, ParamKind, PlayerField, PlayersItem, ProtocolArgs,
     ProtocolItem, QueriesItem, QueryItem, SessionItem, SourceItems, StateItem, ValueItem,
     ValueKind, VariantItem, doc_comment, is_bern_attr, parse_component, parse_component_args,
-    parse_component_with, parse_features, parse_players, parse_protocol, parse_protocol_args,
+    ComponentArgs, parse_component_with, parse_features, parse_players, parse_protocol,
+    parse_protocol_args,
     parse_session, parse_source_file, parse_value, parse_value_args, type_ref,
 };
 pub use style::{

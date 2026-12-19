@@ -15,6 +15,7 @@
 
 mod bar;
 mod behaviors;
+mod cache;
 mod canvas;
 mod chrome;
 mod content;
@@ -77,6 +78,7 @@ pub use behaviors::{
     focus_on_appear, focus_region, pinch, screen_brightness, shortcut, shortcut_input, slider,
     timer, toast, watch, window_drag_area,
 };
+pub use cache::{CachedLayout, cached_component};
 pub use bern_ffi;
 pub use bern_ffi::protocol;
 pub use canvas::{

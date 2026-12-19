@@ -65,9 +65,18 @@ pub fn tooltip_bounds(target: &str) -> Option<Bounds<Pixels>> {
 }
 
 pub fn tooltip_record_bounds(target: String, bounds: Bounds<Pixels>) {
-    TOOLTIP_BOUNDS.with(|map| {
-        map.borrow_mut().insert(target, bounds);
+    let changed = TOOLTIP_BOUNDS.with(|map| {
+        let mut map = map.borrow_mut();
+        if map.get(&target) == Some(&bounds) {
+            false
+        } else {
+            map.insert(target, bounds);
+            true
+        }
     });
+    if changed {
+        crate::cache::bump_interaction_revision();
+    }
 }
 
 pub fn tooltip_handle_hover(
@@ -111,12 +120,14 @@ pub fn tooltip_handle_hover(
                 .with(|gens| gens.borrow().get(&expand_key).copied() == Some(token))
                 && TOOLTIP_HOVERED.with(|set| set.borrow().contains(&expand_key));
             if still_valid && TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(expand_key)) {
+                crate::cache::bump_interaction_revision();
                 cx.update(|_| crate::host::redraw());
             }
         })
         .detach();
     }
     if changed {
+        crate::cache::bump_interaction_revision();
         crate::host::redraw();
     }
 }
@@ -130,6 +141,7 @@ pub fn tooltip_handle_mouse_down(target_down: &str) {
     let hid = TOOLTIP_HOVERED.with(|set| set.borrow_mut().remove(target_down));
     let collapsed = TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(target_down));
     if hid || collapsed {
+        crate::cache::bump_interaction_revision();
         crate::host::redraw();
     }
 }

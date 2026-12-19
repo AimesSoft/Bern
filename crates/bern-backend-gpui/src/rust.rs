@@ -1269,10 +1269,30 @@ impl<'a> Generator<'a> {
         // Controls of the body are named after the component; the element
         // the body is keeps the space its caller gives it. A body that
         // plays `disappear` is also built as it leaves.
+        let body = self.root(&component.body);
+        let body = if component.cached {
+            match &component.body {
+                Node::Element(element)
+                    if element.kind == "Stack" && element.prop("under_bars").is_none() =>
+                {
+                    let width = self.length(element, "width");
+                    let height = self.length(element, "height");
+                    format!(
+                        "b::cached_component(c, {}, b::CachedLayout {{ width: {}, height: {} }}, |c: &b::Ctx| {{ {} }})",
+                        string(&component.name),
+                        width,
+                        height,
+                        body,
+                    )
+                }
+                _ => body,
+            }
+        } else {
+            body
+        };
         let mut out = format!(
             "pub fn c_{}(c: &b::Ctx) -> Option<b::El> {{\n    {}\n}}\n",
-            component.name,
-            self.root(&component.body)
+            component.name, body
         );
         if let Some(leaving) = self.leaving_component(component) {
             out.push_str(&leaving);
@@ -6582,6 +6602,7 @@ mod tests {
             params: vec![],
             body: bern_ir::Node::Element(native_el),
             source: SourceLocation::default(),
+            cached: false,
         });
 
         // Single-file (no companions): keep existing eject layout and inline fallback.
