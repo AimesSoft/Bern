@@ -1535,6 +1535,9 @@ pub struct Window {
     hovered: Rc<Cell<bool>>,
     cursor_hidden: Cell<bool>,
     mouse_exited: Cell<bool>,
+    /// A tablet tool is in proximity; it owns a cursor of its own even when
+    /// the mouse pointer is outside the window.
+    stylus_active: Cell<bool>,
     pub(crate) needs_present: Rc<Cell<bool>>,
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
@@ -2488,6 +2491,9 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, cx| {
                         window.active.set(active);
+                        if !active {
+                            window.stylus_active.set(false);
+                        }
                         if active && let Some(tabs) = window.platform_window.tabbed_windows() {
                             SystemWindowTabController::sync_tab_group(cx, tabs);
                         }
@@ -2752,6 +2758,7 @@ impl Window {
             hovered,
             cursor_hidden: Cell::new(false),
             mouse_exited: Cell::new(false),
+            stylus_active: Cell::new(false),
             needs_present,
             scene_animation_interval,
             input_rate_tracker,
@@ -6597,15 +6604,16 @@ impl Window {
     }
 
     fn reset_cursor_style(&self, cx: &mut App) {
-        // Set the cursor only if we're the active window.
-        if self.is_window_hovered() {
+        // Set the cursor only if we're the active window. Stylus proximity
+        // also owns the cursor even when the mouse pointer is outside.
+        if self.is_window_hovered() || self.stylus_active.get() {
             // A drag can start before the next paint records its cursor in the frame.
             match cx
                 .active_drag_cursor_style()
                 .map(Some)
                 .or_else(|| self.rendered_frame.cursor_style(self))
             {
-                Some(None) if !self.mouse_exited.get() => {
+                Some(None) if !self.mouse_exited.get() || self.stylus_active.get() => {
                     self.cursor_hidden.set(true);
                     cx.platform.set_cursor_hidden(true);
                 }
@@ -6670,6 +6678,10 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
+        if let PlatformInput::Stylus(stylus) = &event {
+            self.stylus_active
+                .set(!matches!(stylus.phase, StylusPhase::ProximityOut));
+        }
         // Tablet tools are exposed to painted elements through `stylus_sample`,
         // while still using the regular mouse event pipeline for hit testing,
         // capture, and drag handling.
@@ -6779,7 +6791,7 @@ impl Window {
             PlatformInput::MouseExited(mouse_exited) => {
                 self.mouse_exited.set(true);
                 self.modifiers = mouse_exited.modifiers;
-                if self.cursor_hidden.replace(false) {
+                if !self.stylus_active.get() && self.cursor_hidden.replace(false) {
                     cx.platform.set_cursor_hidden(false);
                 }
                 PlatformInput::MouseExited(mouse_exited)
@@ -9085,8 +9097,9 @@ mod tests {
         ContentMask, Context, Corners, CursorStyle, DevicePixels, DispatchPhase, DragMoveEvent,
         Empty, Entity, ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent,
         FocusHandle, FontId, GlyphId, InputEvent as _, InteractiveElement as _, IntoElement,
-        KeyDownEvent, Keystroke, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-        MouseUpEvent, ParentElement, Pixels, PlatformAtlas as _, PlatformInput, Point, Render,
+        KeyDownEvent, Keystroke, LongPressEvent, Modifiers, MouseButton, MouseDownEvent,
+        MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+        PlatformAtlas as _, PlatformInput, Point, Render,
         RenderGlyphParams, RenderImage, RenderSvgParams, RequestFrameOptions, ScaledPixels,
         SharedString, StatefulInteractiveElement as _, Styled, TestAppContext, ThermalState,
         TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, Window,
@@ -11893,6 +11906,83 @@ mod tests {
             cursor_observer.test_platform().cursor_style(),
             CursorStyle::IBeam
         );
+    }
+
+    #[gpui::test]
+    fn test_stylus_proximity_keeps_hidden_cursor_when_mouse_exits(cx: &mut TestAppContext) {
+        struct HiddenCursorCanvas;
+
+        impl Render for HiddenCursorCanvas {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                canvas(
+                    |bounds, window, _| {
+                        window.insert_hitbox(bounds, crate::HitboxBehavior::Normal)
+                    },
+                    |_, hitbox, window, _| window.set_cursor_hidden(&hitbox),
+                )
+                .size_full()
+            }
+        }
+
+        let window = cx.add_window(|_, _| HiddenCursorCanvas);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.active.set(true);
+            window.hovered.set(true);
+            window.mouse_exited.set(false);
+            window.mouse_position = point(px(20.), px(20.));
+            window.draw(cx).clear(cx);
+            assert!(
+                window.cursor_hidden.get(),
+                "canvas cursor request should hide the platform cursor"
+            );
+
+            window.dispatch_event(
+                PlatformInput::Stylus(crate::StylusEvent {
+                    phase: crate::StylusPhase::Hover,
+                    position: point(px(20.), px(20.)),
+                    device: crate::StylusDevice::Pen,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            assert!(window.stylus_active.get());
+            assert!(window.cursor_hidden.get());
+
+            // The mouse leaves the window while the pen remains in proximity.
+            window.hovered.set(false);
+            window.dispatch_event(
+                MouseExitEvent {
+                    position: point(px(200.), px(200.)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            assert!(window.stylus_active.get());
+            assert!(
+                window.cursor_hidden.get(),
+                "mouse exit must not restore the system cursor while the pen is in proximity"
+            );
+
+            // Pen proximity ends with the mouse gone: the system cursor can
+            // now be restored.
+            window.dispatch_event(
+                PlatformInput::Stylus(crate::StylusEvent {
+                    phase: crate::StylusPhase::ProximityOut,
+                    position: point(px(20.), px(20.)),
+                    device: crate::StylusDevice::Pen,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            assert!(!window.stylus_active.get());
+            assert!(
+                !window.cursor_hidden.get(),
+                "leaving proximity with the mouse outside should restore the platform cursor"
+            );
+        })
+        .unwrap();
     }
 
     #[gpui::test]
