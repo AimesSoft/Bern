@@ -43,11 +43,13 @@ use xkbc::x11::ffi::{XKB_X11_MIN_MAJOR_XKB_VERSION, XKB_X11_MIN_MINOR_XKB_VERSIO
 use xkbcommon::xkb::{self as xkbc, STATE_LAYOUT_EFFECTIVE};
 
 use super::{
-    ButtonOrScroll, ScrollDirection, X11Display, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
-    XimHandler, button_or_scroll_from_event_detail, check_reply,
+    ButtonOrScroll, ScrollDirection, X11Display, X11TabletAtoms, X11TabletDevice,
+    X11TabletToolState, X11WindowStatePtr, XcbAtoms, XimCallbackEvent, XimHandler,
+    button_or_scroll_from_event_detail, check_reply,
     clipboard::{self, Clipboard},
-    get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state,
-    pressed_button_from_mask, xcb_flush,
+    get_reply, get_valuator_axis_index, handle_connection_error, is_wacom_proximity_event,
+    modifiers_from_state, pressed_button_from_mask, query_tablet_devices, wacom_tool_in_proximity,
+    xcb_flush,
 };
 
 use crate::linux::{
@@ -235,6 +237,9 @@ pub struct X11ClientState {
     pub(crate) cursor_hidden_by_style: Option<xproto::Window>,
 
     pointer_device_states: BTreeMap<xinput::DeviceId, PointerDeviceState>,
+    tablet_atoms: X11TabletAtoms,
+    tablet_devices: FxHashMap<xinput::DeviceId, X11TabletDevice>,
+    tablet_tools: FxHashMap<xinput::DeviceId, X11TabletToolState>,
 
     pub(crate) supports_xinput_gestures: bool,
     pub(crate) supports_xinput_touch: bool,
@@ -436,6 +441,19 @@ impl X11Connection {
             .context("Failed to get XCB atoms")?;
 
         let root = xcb_connection.setup().roots[0].root;
+        let tablet_atoms = X11TabletAtoms::query(&xcb_connection)?;
+        let tablet_devices = query_tablet_devices(&xcb_connection, &tablet_atoms);
+        let tablet_root = xcb_connection.setup().roots[x_root_index].root;
+        check_reply(
+            || "X11 XiSelectEvents for tablet properties failed.",
+            xcb_connection.xinput_xi_select_events(
+                tablet_root,
+                &[xinput::EventMask {
+                    deviceid: XINPUT_ALL_DEVICES,
+                    mask: vec![xinput::XIEventMask::PROPERTY],
+                }],
+            ),
+        )?;
         let compositor_present = check_compositor_present(&xcb_connection, root);
         let gtk_frame_extents_supported =
             check_gtk_frame_extents_supported(&xcb_connection, &atoms, root);
@@ -569,6 +587,9 @@ impl X11Connection {
                 invisible_cursor_cache: None,
 
                 pointer_device_states,
+                tablet_atoms,
+                tablet_devices,
+                tablet_tools: FxHashMap::default(),
 
                 supports_xinput_gestures,
                 supports_xinput_touch,
@@ -906,6 +927,158 @@ impl X11Client {
             .windows
             .get(&win)
             .map(|window_reference| window_reference.window.clone())
+    }
+
+    fn handle_tablet_motion(&self, event: &xinput::MotionEvent) -> bool {
+        let (device, scale_factor) = {
+            let state = self.0.borrow();
+            let Some(device) = state.tablet_devices.get(&event.sourceid) else {
+                return false;
+            };
+            (device.clone(), state.scale_factor)
+        };
+        let modifiers = modifiers_from_xinput_info(event.mods);
+        let stylus = {
+            let mut state = self.0.borrow_mut();
+            state.modifiers = modifiers;
+            let tool = state.tablet_tools.entry(event.sourceid).or_default();
+            tool.window = Some(event.event);
+            tool.motion(event, &device, modifiers, scale_factor)
+        };
+        if let Some(window) = self.get_window(event.event) {
+            window.handle_input(PlatformInput::Stylus(stylus));
+        }
+        true
+    }
+
+    fn handle_tablet_button_press(&self, event: &xinput::ButtonPressEvent) -> bool {
+        let (device, scale_factor) = {
+            let state = self.0.borrow();
+            let Some(device) = state.tablet_devices.get(&event.sourceid) else {
+                return false;
+            };
+            (device.clone(), state.scale_factor)
+        };
+        let modifiers = modifiers_from_xinput_info(event.mods);
+        let stylus = {
+            let mut state = self.0.borrow_mut();
+            state.modifiers = modifiers;
+            let tool = state.tablet_tools.entry(event.sourceid).or_default();
+            tool.window = Some(event.event);
+            tool.button_press(event, &device, modifiers, scale_factor)
+        };
+        if let Some(stylus) = stylus
+            && let Some(window) = self.get_window(event.event)
+        {
+            window.handle_input(PlatformInput::Stylus(stylus));
+        }
+        true
+    }
+
+    fn handle_tablet_button_release(&self, event: &xinput::ButtonPressEvent) -> bool {
+        let (device, scale_factor) = {
+            let state = self.0.borrow();
+            let Some(device) = state.tablet_devices.get(&event.sourceid) else {
+                return false;
+            };
+            (device.clone(), state.scale_factor)
+        };
+        let modifiers = modifiers_from_xinput_info(event.mods);
+        let stylus = {
+            let mut state = self.0.borrow_mut();
+            state.modifiers = modifiers;
+            let tool = state.tablet_tools.entry(event.sourceid).or_default();
+            tool.window = Some(event.event);
+            tool.button_release(event, &device, modifiers, scale_factor)
+        };
+        if let Some(stylus) = stylus
+            && let Some(window) = self.get_window(event.event)
+        {
+            window.handle_input(PlatformInput::Stylus(stylus));
+        }
+        true
+    }
+
+    fn handle_tablet_leave(&self, event: &xinput::EnterEvent) {
+        if event.mode != xinput::NotifyMode::NORMAL {
+            return;
+        }
+        let device = {
+            let state = self.0.borrow();
+            let Some(device) = state.tablet_devices.get(&event.sourceid) else {
+                return;
+            };
+            device.clone()
+        };
+        let modifiers = modifiers_from_xinput_info(event.mods);
+        let events = {
+            let mut state = self.0.borrow_mut();
+            let Some(tool) = state.tablet_tools.get_mut(&event.sourceid) else {
+                return;
+            };
+            if tool.window != Some(event.event) {
+                return;
+            }
+            tool.proximity_out(&device, modifiers)
+        };
+        if !events.is_empty()
+            && let Some(window) = self.get_window(event.event)
+        {
+            for stylus in events {
+                window.handle_input(PlatformInput::Stylus(stylus));
+            }
+        }
+    }
+
+    fn handle_tablet_property(&self, event: xinput::PropertyEvent) {
+        let (device, atom, device_known) = {
+            let state = self.0.borrow();
+            (
+                event.deviceid,
+                state.tablet_atoms.wacom_serial_ids,
+                state.tablet_devices.contains_key(&event.deviceid),
+            )
+        };
+        if !device_known || !is_wacom_proximity_event(&event, &self.0.borrow().tablet_atoms) {
+            return;
+        }
+        let xcb_connection = self.0.borrow().xcb_connection.clone();
+        let Some(reply) = get_reply(
+            || "Failed to query Wacom Serial IDs property",
+            xcb_connection.xinput_xi_get_property(device, false, atom, 0, 0, 5),
+        )
+        .log_err() else {
+            return;
+        };
+        let Some(values) = reply.items.as_data32() else {
+            return;
+        };
+        let Some(in_proximity) = wacom_tool_in_proximity(values) else {
+            return;
+        };
+        if in_proximity {
+            let mut state = self.0.borrow_mut();
+            state.tablet_tools.entry(device).or_default().proximity_in();
+            return;
+        }
+        let (window_id, events) = {
+            let mut state = self.0.borrow_mut();
+            let modifiers = state.modifiers;
+            let Some(device_info) = state.tablet_devices.get(&device).cloned() else {
+                return;
+            };
+            let Some(tool) = state.tablet_tools.get_mut(&device) else {
+                return;
+            };
+            (tool.window, tool.proximity_out(&device_info, modifiers))
+        };
+        if let Some(window_id) = window_id
+            && let Some(window) = self.get_window(window_id)
+        {
+            for stylus in events {
+                window.handle_input(PlatformInput::Stylus(stylus));
+            }
+        }
     }
 
     fn handle_event(&self, event: Event) -> Option<()> {
@@ -1307,6 +1480,9 @@ impl X11Client {
                 }
             }
             Event::XinputButtonPress(event) => {
+                if self.handle_tablet_button_press(&event) {
+                    return Some(());
+                }
                 if event
                     .flags
                     .contains(xinput::PointerEventFlags::POINTER_EMULATED)
@@ -1397,6 +1573,9 @@ impl X11Client {
                 }
             }
             Event::XinputButtonRelease(event) => {
+                if self.handle_tablet_button_release(&event) {
+                    return Some(());
+                }
                 if event
                     .flags
                     .contains(xinput::PointerEventFlags::POINTER_EMULATED)
@@ -1433,6 +1612,9 @@ impl X11Client {
                 }
             }
             Event::XinputMotion(event) => {
+                if self.handle_tablet_motion(&event) {
+                    return Some(());
+                }
                 if event
                     .flags
                     .contains(xinput::PointerEventFlags::POINTER_EMULATED)
@@ -1512,6 +1694,7 @@ impl X11Client {
                 state.restore_cursor_after_hide();
             }
             Event::XinputLeave(event) if event.mode == xinput::NotifyMode::NORMAL => {
+                self.handle_tablet_leave(&event);
                 let mut state = self.0.borrow_mut();
 
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
@@ -1563,6 +1746,13 @@ impl X11Client {
                 ) {
                     state.pointer_device_states = pointer_device_states;
                 }
+                let tablet_devices = query_tablet_devices(&state.xcb_connection, &state.tablet_atoms);
+                state.tablet_devices = tablet_devices;
+                let valid_tablet_devices: FxHashSet<_> =
+                    state.tablet_devices.keys().copied().collect();
+                state
+                    .tablet_tools
+                    .retain(|id, _| valid_tablet_devices.contains(id));
                 drop(state);
                 for (id, window, position) in cancelled {
                     window.handle_input(PlatformInput::Touch(TouchEvent {
@@ -1579,6 +1769,9 @@ impl X11Client {
                 if let Some(pointer) = state.pointer_device_states.get_mut(&event.sourceid) {
                     reset_pointer_device_scroll_positions(pointer);
                 }
+            }
+            Event::XinputProperty(event) => {
+                self.handle_tablet_property(event);
             }
             Event::XinputGesturePinchBegin(event) => {
                 let window = self.get_window(event.event)?;
