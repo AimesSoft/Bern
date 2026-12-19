@@ -1118,7 +1118,7 @@ impl Render for WindowView {
         if let Some(t0) = frame_t0 {
             crate::trace::frame(&self.win.id, t0, crate::trace::now());
         }
-        crate::chrome::around(&ctx, frame, root)
+        crate::chrome::around(&ctx, frame, root, window)
     }
 }
 

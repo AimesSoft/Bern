@@ -642,10 +642,16 @@ fn symbol_canvas(symbol: Symbol, color: gpui::Rgba) -> impl IntoElement {
 /// The window's content inside its frame: on Linux, with corners, a
 /// shadow and edges that resize; elsewhere the content itself.
 #[allow(unused_variables)]
-pub(crate) fn around(c: &Ctx, frame: Frame, content: Stateful<Div>) -> AnyElement {
+pub(crate) fn around(
+    c: &Ctx,
+    frame: Frame,
+    content: Stateful<Div>,
+    window: &mut gpui::Window,
+) -> AnyElement {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if frame.drawn {
         use gpui::MouseButton;
+        window.set_client_corner_radii(gpui::Corners::all(px(frame.corner)));
         let inset = frame.inset;
         let dark = c.theme().dark;
         let content =

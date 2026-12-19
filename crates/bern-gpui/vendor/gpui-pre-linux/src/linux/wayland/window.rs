@@ -1224,7 +1224,11 @@ impl WaylandWindowStatePtr {
                     return;
                 }
             }
-            update_window(self.state.borrow_mut());
+            {
+                let mut state = self.state.borrow_mut();
+                sync_window_geometry(&mut state);
+                update_window(state);
+            }
             self.request_redraw();
         }
     }
@@ -2219,6 +2223,7 @@ impl PlatformWindow for WaylandWindow {
             Some(decoration) => {
                 decoration.set_mode(decorations.to_xdg());
                 state.decorations = decorations;
+                sync_window_geometry(&mut state);
                 update_window(state);
             }
             None => {
@@ -2228,6 +2233,7 @@ impl PlatformWindow for WaylandWindow {
                     );
                 }
                 state.decorations = WindowDecorations::Client;
+                sync_window_geometry(&mut state);
                 update_window(state);
             }
         }
@@ -2243,6 +2249,7 @@ impl PlatformWindow for WaylandWindow {
         let mut state = self.borrow_mut();
         if Some(inset) != state.client_inset {
             state.client_inset = Some(inset);
+            sync_window_geometry(&mut state);
             update_window(state);
             self.0.request_redraw();
         }
@@ -2607,6 +2614,32 @@ fn compute_outer_size(
 
         new_size
     })
+}
+
+/// Publish the content bounds (excluding client-side decoration insets) to
+/// the compositor. This must run whenever the inset, decoration mode, tiling,
+/// or configured size changes so KWin's window outline, shadow, and hit-testing
+/// regions follow the visible content instead of the transparent shadow margin.
+fn sync_window_geometry(state: &mut WaylandWindowState) {
+    if !matches!(
+        state.surface_state,
+        WaylandSurfaceState::Xdg(_) | WaylandSurfaceState::Popup(_)
+    ) {
+        return;
+    }
+    let window_geometry = inset_by_tiling(
+        state.bounds.map_origin(|_| px(0.0)),
+        state.inset(),
+        state.tiling,
+    )
+    .map(|v| f32::from(v) as i32)
+    .map_size(|v| if v <= 2 { 1 } else { v });
+    state.surface_state.set_geometry(
+        window_geometry.origin.x,
+        window_geometry.origin.y,
+        window_geometry.size.width,
+        window_geometry.size.height,
+    );
 }
 
 fn inset_by_tiling(mut bounds: Bounds<Pixels>, inset: Pixels, tiling: Tiling) -> Bounds<Pixels> {
