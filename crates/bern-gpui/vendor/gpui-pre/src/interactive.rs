@@ -791,6 +791,101 @@ impl InputEvent for FileDropEvent {
 }
 impl MouseEvent for FileDropEvent {}
 
+/// The kind of pointing tool that produced a stylus sample.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StylusDevice {
+    /// A regular mouse or non-stylus pointer.
+    #[default]
+    Mouse,
+    /// A tablet pen or other drawing tool tip.
+    Pen,
+    /// A tablet eraser tool tip.
+    Eraser,
+}
+
+/// The phase of a platform stylus event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StylusPhase {
+    /// The tool is hovering near the surface.
+    #[default]
+    Hover,
+    /// The tool entered proximity of the surface.
+    ProximityIn,
+    /// The tool tip made contact with the surface.
+    Down,
+    /// The tool moved while in contact with the surface.
+    Move,
+    /// The tool tip lifted from the surface.
+    Up,
+    /// The tool left proximity of the surface.
+    ProximityOut,
+    /// The contact was cancelled by the platform.
+    Cancel,
+}
+
+/// A tablet or stylus event reported by the platform.
+#[derive(Clone, Debug, Default)]
+pub struct StylusEvent {
+    /// The phase of the stylus interaction.
+    pub phase: StylusPhase,
+    /// The position of the stylus on the window in logical pixels.
+    pub position: Point<Pixels>,
+    /// Normalized tip pressure in the range `0.0..=1.0`.
+    pub pressure: f32,
+    /// Normalized tilt along the X axis in the range `-1.0..=1.0`.
+    pub tilt_x: f32,
+    /// Normalized tilt along the Y axis in the range `-1.0..=1.0`.
+    pub tilt_y: f32,
+    /// Barrel rotation in degrees clockwise from the tool's neutral position.
+    pub rotation_deg: f32,
+    /// Normalized hover distance in the range `0.0..=1.0`.
+    pub distance: f32,
+    /// The tool that produced the event.
+    pub device: StylusDevice,
+    /// The keyboard modifiers held during the event.
+    pub modifiers: Modifiers,
+}
+
+/// The latest pointer sample exposed to painted elements.
+#[derive(Clone, Copy, Debug)]
+pub struct StylusSample {
+    /// The active tool kind.
+    pub device: StylusDevice,
+    /// The phase of the current stylus event.
+    pub phase: StylusPhase,
+    /// Normalized tip pressure in the range `0.0..=1.0`.
+    pub pressure: f32,
+    /// Normalized X tilt in the range `-1.0..=1.0`.
+    pub tilt_x: f32,
+    /// Normalized Y tilt in the range `-1.0..=1.0`.
+    pub tilt_y: f32,
+    /// Barrel rotation in degrees.
+    pub rotation_deg: f32,
+    /// Normalized hover distance in the range `0.0..=1.0`.
+    pub distance: f32,
+}
+
+impl StylusSample {
+    /// A sample representing an ordinary mouse pointer or touch input.
+    pub fn mouse() -> Self {
+        Self {
+            device: StylusDevice::Mouse,
+            phase: StylusPhase::Hover,
+            pressure: 1.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            rotation_deg: 0.0,
+            distance: 0.0,
+        }
+    }
+}
+
+impl Default for StylusSample {
+    fn default() -> Self {
+        Self::mouse()
+    }
+}
+
 /// An enum corresponding to all kinds of platform input events.
 #[derive(Clone, Debug)]
 pub enum PlatformInput {
@@ -825,6 +920,8 @@ pub enum PlatformInput {
     FileDrop(FileDropEvent),
     /// A raw touch event on a touch screen.
     Touch(TouchEvent),
+    /// A stylus or tablet tool event.
+    Stylus(StylusEvent),
 }
 
 impl PlatformInput {
@@ -845,6 +942,7 @@ impl PlatformInput {
             PlatformInput::BackGesture(event) => Some(event),
             PlatformInput::FileDrop(event) => Some(event),
             PlatformInput::Touch(_) => None,
+            PlatformInput::Stylus(_) => None,
         }
     }
 
@@ -865,6 +963,7 @@ impl PlatformInput {
             PlatformInput::BackGesture(_) => None,
             PlatformInput::FileDrop(_) => None,
             PlatformInput::Touch(_) => None,
+            PlatformInput::Stylus(_) => None,
         }
     }
 
@@ -887,6 +986,7 @@ impl PlatformInput {
             PlatformInput::BackGesture(_) => "back_gesture",
             PlatformInput::FileDrop(_) => "file_drop",
             PlatformInput::Touch(_) => "touch",
+            PlatformInput::Stylus(_) => "stylus",
         }
     }
 

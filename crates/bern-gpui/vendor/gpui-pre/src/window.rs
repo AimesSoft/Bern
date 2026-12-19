@@ -32,6 +32,7 @@ use crate::{
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
 use anyhow::{Context as _, Result, anyhow};
+use crate::{MouseDownEvent, StylusPhase, StylusSample};
 use derive_more::{Deref, DerefMut};
 use futures::channel::oneshot;
 use gpui_util::{
@@ -1497,6 +1498,7 @@ pub struct Window {
     focus_lost_path: SmallVec<[FocusId; 8]>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
+    stylus_sample: StylusSample,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
     capslock: Capslock,
@@ -2713,6 +2715,7 @@ impl Window {
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
             mouse_position,
+            stylus_sample: StylusSample::mouse(),
             mouse_hit_test: HitTest::default(),
             modifiers,
             capslock,
@@ -4072,6 +4075,15 @@ impl Window {
     /// The position of the mouse relative to the window.
     pub fn mouse_position(&self) -> Point<Pixels> {
         self.mouse_position
+    }
+
+    /// Returns the latest pointer sample reported by the platform.
+    ///
+    /// Mouse and touch interactions report [`StylusDevice::Mouse`] with unit
+    /// pressure; tablet tools report their real pressure, tilt, rotation, and
+    /// hover distance.
+    pub fn stylus_sample(&self) -> StylusSample {
+        self.stylus_sample
     }
 
     /// Captures the pointer for the given hitbox. While captured, all mouse move and mouse up
@@ -6618,6 +6630,63 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
+        // Tablet tools are exposed to painted elements through `stylus_sample`,
+        // while still using the regular mouse event pipeline for hit testing,
+        // capture, and drag handling.
+        let (event, reset_stylus_to_mouse) = match event {
+            PlatformInput::Stylus(stylus) => {
+                self.stylus_sample = StylusSample {
+                    device: stylus.device,
+                    phase: stylus.phase,
+                    pressure: stylus.pressure.clamp(0.0, 1.0),
+                    tilt_x: stylus.tilt_x.clamp(-1.0, 1.0),
+                    tilt_y: stylus.tilt_y.clamp(-1.0, 1.0),
+                    rotation_deg: stylus.rotation_deg,
+                    distance: stylus.distance.clamp(0.0, 1.0),
+                };
+                let converted = match stylus.phase {
+                    StylusPhase::Down => PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: stylus.position,
+                        modifiers: stylus.modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    StylusPhase::Up => PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: stylus.position,
+                        modifiers: stylus.modifiers,
+                        click_count: 1,
+                    }),
+                    StylusPhase::Move => PlatformInput::MouseMove(MouseMoveEvent {
+                        position: stylus.position,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: stylus.modifiers,
+                    }),
+                    StylusPhase::Hover
+                    | StylusPhase::ProximityIn
+                    | StylusPhase::ProximityOut
+                    | StylusPhase::Cancel => PlatformInput::MouseMove(MouseMoveEvent {
+                        position: stylus.position,
+                        pressed_button: None,
+                        modifiers: stylus.modifiers,
+                    }),
+                };
+                (converted, false)
+            }
+            other => {
+                let reset = matches!(
+                    other,
+                    PlatformInput::MouseMove(_)
+                        | PlatformInput::MouseDown(_)
+                        | PlatformInput::MouseUp(_)
+                );
+                (other, reset)
+            }
+        };
+        if reset_stylus_to_mouse {
+            self.stylus_sample = StylusSample::mouse();
+        }
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation
         // doesn't show hover highlights on the item under the mouse cursor.
@@ -6757,6 +6826,7 @@ impl Window {
                 PlatformInput::BackGesture(back)
             }
             PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
+            PlatformInput::Stylus(_) => unreachable!("stylus events are converted above"),
         };
 
         if let Some(any_mouse_event) = event.mouse_event() {

@@ -53,6 +53,10 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1, zwp_primary_selection_device_v1,
     zwp_primary_selection_source_v1,
 };
+use wayland_protocols::wp::tablet::zv2::client::{
+    zwp_tablet_manager_v2, zwp_tablet_pad_v2, zwp_tablet_seat_v2, zwp_tablet_tool_v2,
+    zwp_tablet_v2,
+};
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
     ContentHint, ContentPurpose,
 };
@@ -106,8 +110,8 @@ use gpui::{
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, Size, TouchEvent, TouchId, TouchPhase,
-    WindowButtonLayout, WindowKind, WindowParams, point, px, size,
+    ScrollEvent, ScrollSource, SharedString, Size, StylusDevice, StylusEvent, StylusPhase,
+    TouchEvent, TouchId, TouchPhase, WindowButtonLayout, WindowKind, WindowParams, point, px, size,
 };
 use gpui_wgpu::{CompositorGpuHint, GpuContext};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -259,6 +263,10 @@ pub struct Globals {
     pub background_effects_manager:
         Option<ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1>,
     pub text_input_manager: Option<zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
+    #[allow(dead_code)]
+    pub tablet_manager: Option<zwp_tablet_manager_v2::ZwpTabletManagerV2>,
+    #[allow(dead_code)]
+    pub tablet_seat: Option<zwp_tablet_seat_v2::ZwpTabletSeatV2>,
     pub gesture_manager: Option<zwp_pointer_gestures_v1::ZwpPointerGesturesV1>,
     pub dialog: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
     pub system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
@@ -275,6 +283,11 @@ impl Globals {
         frame_ping: Ping,
     ) -> anyhow::Result<Self> {
         let dialog_v = XdgWmDialogV1::interface().version;
+        let tablet_manager: Option<zwp_tablet_manager_v2::ZwpTabletManagerV2> =
+            globals.bind(&qh, 1..=2, ()).ok();
+        let tablet_seat = tablet_manager
+            .as_ref()
+            .map(|manager| manager.get_tablet_seat(&seat, &qh, ()));
         Ok(Globals {
             activation: globals.bind(&qh, 1..=1, ()).ok(),
             compositor: globals
@@ -310,6 +323,8 @@ impl Globals {
             kde_blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
             background_effects_manager: globals.bind(&qh, 1..=1, ()).ok(),
             text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
+            tablet_manager,
+            tablet_seat,
             gesture_manager: globals.bind(&qh, 1..=3, ()).ok(),
             dialog: globals.bind(&qh, dialog_v..=dialog_v, ()).ok(),
             system_bell: globals.bind(&qh, 1..=1, ()).ok(),
@@ -362,6 +377,26 @@ struct TouchContact {
     position: Point<Pixels>,
 }
 
+#[derive(Default)]
+struct TabletToolState {
+    tool_type: Option<zwp_tablet_tool_v2::Type>,
+    window: Option<WaylandWindowStatePtr>,
+    position: Point<Pixels>,
+    pressure: f32,
+    distance: f32,
+    tilt_x: f32,
+    tilt_y: f32,
+    rotation_deg: f32,
+    position_valid: bool,
+    in_contact: bool,
+    pending_proximity_in: bool,
+    pending_proximity_out: bool,
+    pending_down: bool,
+    pending_up: bool,
+    pending_motion: bool,
+    pending_axis: bool,
+}
+
 pub(crate) struct WaylandClientState {
     serial_tracker: SerialTracker,
     globals: Globals,
@@ -371,6 +406,7 @@ pub(crate) struct WaylandClientState {
     wl_pointer: Option<wl_pointer::WlPointer>,
     wl_touch: Option<wl_touch::WlTouch>,
     touches: FxHashMap<i32, TouchContact>,
+    tablet_tools: FxHashMap<ObjectId, TabletToolState>,
     next_touch_id: u64,
     pinch_gesture: Option<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1>,
     pinch_scale: f32,
@@ -1087,6 +1123,7 @@ impl WaylandConnection {
             wl_pointer: None,
             wl_touch: None,
             touches: FxHashMap::default(),
+            tablet_tools: FxHashMap::default(),
             next_touch_id: 0,
             wl_keyboard: None,
             pinch_gesture: None,
@@ -2551,6 +2588,304 @@ fn linux_button_to_gpui(button: u32) -> Option<MouseButton> {
         BTN_FORWARD | BTN_EXTRA => MouseButton::Navigate(NavigationDirection::Forward),
         _ => return None,
     })
+}
+
+delegate_noop!(WaylandClientStatePtr: ignore zwp_tablet_manager_v2::ZwpTabletManagerV2);
+delegate_noop!(WaylandClientStatePtr: ignore zwp_tablet_v2::ZwpTabletV2);
+delegate_noop!(WaylandClientStatePtr: ignore zwp_tablet_pad_v2::ZwpTabletPadV2);
+
+impl Dispatch<zwp_tablet_seat_v2::ZwpTabletSeatV2, ()> for WaylandClientStatePtr {
+    fn event(
+        this: &mut Self,
+        _seat: &zwp_tablet_seat_v2::ZwpTabletSeatV2,
+        event: zwp_tablet_seat_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_tablet_seat_v2::Event::ToolAdded { id } = event {
+            let client = this.get_client();
+            let mut state = client.borrow_mut();
+            state
+                .tablet_tools
+                .insert(id.id(), TabletToolState::default());
+        }
+    }
+
+    event_created_child!(WaylandClientStatePtr, zwp_tablet_seat_v2::ZwpTabletSeatV2, [
+        zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (zwp_tablet_v2::ZwpTabletV2, ()),
+        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (zwp_tablet_tool_v2::ZwpTabletToolV2, ()),
+        zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (zwp_tablet_pad_v2::ZwpTabletPadV2, ()),
+    ]);
+}
+
+fn tablet_device_for_tool(tool_type: Option<zwp_tablet_tool_v2::Type>) -> StylusDevice {
+    match tool_type {
+        Some(zwp_tablet_tool_v2::Type::Eraser) => StylusDevice::Eraser,
+        _ => StylusDevice::Pen,
+    }
+}
+
+/// Aggregate the tool events received since the previous frame into at most
+/// two input phases and reset the per-frame flags. Proximity loss clears the
+/// latent contact state and surface association; a proximity-in without a
+/// known position emits nothing so it cannot synthesize a hover at (0, 0).
+fn take_tablet_tool_phases(tool: &mut TabletToolState) -> SmallVec<[StylusPhase; 2]> {
+    let mut phases = SmallVec::<[StylusPhase; 2]>::new();
+    if tool.pending_proximity_out {
+        if tool.pending_up {
+            phases.push(StylusPhase::Up);
+        }
+        phases.push(StylusPhase::ProximityOut);
+    } else if tool.pending_down && tool.pending_up {
+        phases.push(StylusPhase::Down);
+        phases.push(StylusPhase::Up);
+    } else if tool.pending_down {
+        phases.push(StylusPhase::Down);
+    } else if tool.pending_up {
+        phases.push(StylusPhase::Up);
+    } else if tool.pending_proximity_in {
+        if tool.position_valid {
+            phases.push(StylusPhase::Hover);
+        }
+    } else if tool.pending_motion || tool.pending_axis {
+        phases.push(if tool.in_contact {
+            StylusPhase::Move
+        } else {
+            StylusPhase::Hover
+        });
+    }
+
+    let clear_window = tool.pending_proximity_out;
+    tool.pending_proximity_in = false;
+    tool.pending_proximity_out = false;
+    tool.pending_down = false;
+    tool.pending_up = false;
+    tool.pending_motion = false;
+    tool.pending_axis = false;
+    if clear_window {
+        tool.in_contact = false;
+        tool.position_valid = false;
+        tool.window = None;
+        tool.pressure = 0.0;
+        tool.distance = 0.8;
+    }
+    phases
+}
+
+fn take_tablet_tool_frame(
+    state: &mut WaylandClientState,
+    tool_id: ObjectId,
+) -> Option<(WaylandWindowStatePtr, SmallVec<[StylusEvent; 2]>)> {
+    let modifiers = state.modifiers;
+    let tool = state.tablet_tools.get_mut(&tool_id)?;
+    let phases = take_tablet_tool_phases(tool);
+    if phases.is_empty() {
+        return None;
+    }
+    let window = tool.window.clone()?;
+
+    let base = StylusEvent {
+        phase: phases[0],
+        position: tool.position,
+        pressure: tool.pressure.clamp(0.0, 1.0),
+        tilt_x: tool.tilt_x.clamp(-1.0, 1.0),
+        tilt_y: tool.tilt_y.clamp(-1.0, 1.0),
+        rotation_deg: tool.rotation_deg,
+        distance: tool.distance.clamp(0.0, 1.0),
+        device: tablet_device_for_tool(tool.tool_type),
+        modifiers,
+    };
+    let events = phases
+        .into_iter()
+        .map(|phase| {
+            let mut event = base.clone();
+            event.phase = phase;
+            event
+        })
+        .collect();
+    Some((window, events))
+}
+
+impl Dispatch<zwp_tablet_tool_v2::ZwpTabletToolV2, ()> for WaylandClientStatePtr {
+    fn event(
+        this: &mut Self,
+        tool: &zwp_tablet_tool_v2::ZwpTabletToolV2,
+        event: zwp_tablet_tool_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let client = this.get_client();
+        let mut state = client.borrow_mut();
+        match event {
+            zwp_tablet_tool_v2::Event::Type {
+                tool_type: WEnum::Value(tool_type),
+            } => {
+                state
+                    .tablet_tools
+                    .entry(tool.id())
+                    .or_default()
+                    .tool_type = Some(tool_type);
+            }
+            zwp_tablet_tool_v2::Event::ProximityIn { surface, .. } => {
+                let window = get_window(&mut state, &surface.id());
+                let entry = state.tablet_tools.entry(tool.id()).or_default();
+                entry.window = window;
+                entry.position_valid = false;
+                entry.in_contact = false;
+                entry.pending_proximity_in = true;
+                entry.pressure = 0.0;
+                entry.distance = 0.8;
+            }
+            zwp_tablet_tool_v2::Event::ProximityOut => {
+                let entry = state.tablet_tools.entry(tool.id()).or_default();
+                entry.pending_proximity_out = true;
+            }
+            zwp_tablet_tool_v2::Event::Down { .. } => {
+                let entry = state.tablet_tools.entry(tool.id()).or_default();
+                entry.in_contact = true;
+                entry.pending_down = true;
+            }
+            zwp_tablet_tool_v2::Event::Up { .. } => {
+                let entry = state.tablet_tools.entry(tool.id()).or_default();
+                entry.in_contact = false;
+                entry.pending_up = true;
+            }
+            zwp_tablet_tool_v2::Event::Motion { x, y } => {
+                let entry = state.tablet_tools.entry(tool.id()).or_default();
+                entry.position = point(px(x as f32), px(y as f32));
+                entry.position_valid = true;
+                entry.pending_motion = true;
+            }
+            zwp_tablet_tool_v2::Event::Pressure { pressure } => {
+                let entry = state.tablet_tools.entry(tool.id()).or_default();
+                entry.pressure = (pressure as f32 / 65535.0).clamp(0.0, 1.0);
+                entry.pending_axis = true;
+            }
+            zwp_tablet_tool_v2::Event::Distance { distance } => {
+                let entry = state.tablet_tools.entry(tool.id()).or_default();
+                entry.distance = (distance as f32 / 65535.0).clamp(0.0, 1.0);
+                entry.pending_axis = true;
+            }
+            zwp_tablet_tool_v2::Event::Tilt { tilt_x, tilt_y } => {
+                let entry = state.tablet_tools.entry(tool.id()).or_default();
+                entry.tilt_x = (tilt_x as f32 / 90.0).clamp(-1.0, 1.0);
+                entry.tilt_y = (tilt_y as f32 / 90.0).clamp(-1.0, 1.0);
+                entry.pending_axis = true;
+            }
+            zwp_tablet_tool_v2::Event::Rotation { degrees } => {
+                let entry = state.tablet_tools.entry(tool.id()).or_default();
+                entry.rotation_deg = degrees as f32;
+                entry.pending_axis = true;
+            }
+            zwp_tablet_tool_v2::Event::Frame { .. } => {
+                let frame = take_tablet_tool_frame(&mut state, tool.id());
+                drop(state);
+                if let Some((window, events)) = frame {
+                    for event in events {
+                        window.handle_input(PlatformInput::Stylus(event));
+                    }
+                }
+                return;
+            }
+            zwp_tablet_tool_v2::Event::Removed => {
+                state.tablet_tools.remove(&tool.id());
+            }
+            _ => {}
+        }
+    }
+
+}
+
+#[cfg(test)]
+mod tablet_tool_tests {
+    use super::*;
+
+    fn collect(tool: &mut TabletToolState) -> Vec<StylusPhase> {
+        take_tablet_tool_phases(tool).into_vec()
+    }
+
+    #[test]
+    fn proximity_in_without_motion_does_not_synthesize_hover() {
+        let mut tool = TabletToolState::default();
+        tool.pending_proximity_in = true;
+        assert!(collect(&mut tool).is_empty());
+        assert!(!tool.pending_proximity_in);
+
+        tool.position_valid = true;
+        tool.pending_motion = true;
+        assert_eq!(collect(&mut tool), vec![StylusPhase::Hover]);
+        assert!(!tool.pending_motion);
+    }
+
+    #[test]
+    fn down_and_up_in_one_frame_emit_both_phases() {
+        let mut tool = TabletToolState::default();
+        tool.pending_down = true;
+        tool.pending_up = true;
+        assert_eq!(
+            collect(&mut tool),
+            vec![StylusPhase::Down, StylusPhase::Up]
+        );
+        assert!(!tool.pending_down && !tool.pending_up);
+    }
+
+    #[test]
+    fn motion_is_move_only_while_in_contact() {
+        let mut tool = TabletToolState::default();
+        tool.pending_motion = true;
+        assert_eq!(collect(&mut tool), vec![StylusPhase::Hover]);
+
+        tool.in_contact = true;
+        tool.pending_motion = true;
+        assert_eq!(collect(&mut tool), vec![StylusPhase::Move]);
+
+        tool.pending_axis = true;
+        assert_eq!(collect(&mut tool), vec![StylusPhase::Move]);
+    }
+
+    #[test]
+    fn proximity_out_lifts_then_clears_latent_state() {
+        let mut tool = TabletToolState::default();
+        tool.in_contact = true;
+        tool.position_valid = true;
+        tool.pressure = 0.75;
+        tool.distance = 0.1;
+        tool.pending_up = true;
+        tool.pending_proximity_out = true;
+        assert_eq!(
+            collect(&mut tool),
+            vec![StylusPhase::Up, StylusPhase::ProximityOut]
+        );
+        assert!(!tool.in_contact);
+        assert!(!tool.position_valid);
+        assert!(tool.window.is_none());
+        assert_eq!(tool.pressure, 0.0);
+        assert_eq!(tool.distance, 0.8);
+        assert!(!tool.pending_proximity_out && !tool.pending_up);
+        // A stale in-contact/axis flag cannot turn the next hover into a move.
+        tool.pending_axis = true;
+        tool.in_contact = false;
+        assert_eq!(collect(&mut tool), vec![StylusPhase::Hover]);
+    }
+
+    #[test]
+    fn eraser_tool_reports_eraser_device() {
+        assert_eq!(
+            tablet_device_for_tool(Some(zwp_tablet_tool_v2::Type::Eraser)),
+            StylusDevice::Eraser
+        );
+        assert_eq!(
+            tablet_device_for_tool(Some(zwp_tablet_tool_v2::Type::Pen)),
+            StylusDevice::Pen
+        );
+        assert_eq!(
+            tablet_device_for_tool(Some(zwp_tablet_tool_v2::Type::Brush)),
+            StylusDevice::Pen
+        );
+        assert_eq!(tablet_device_for_tool(None), StylusDevice::Pen);
+    }
 }
 
 impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
