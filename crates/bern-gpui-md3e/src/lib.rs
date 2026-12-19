@@ -86,7 +86,14 @@ impl AssetSource for CompositeAssets {
 /// Initialize GPUI Component and Material 3 Expressive runtime state on the
 /// GPUI application context, including the initial HCT dynamic color scheme.
 pub fn init(brand_seed: Option<(u8, u8, u8)>, cx: &mut App) {
-    gpui_component::init(cx);
+    // Initialize `gpui-component`'s theme and the shared Base runtime directly
+    // instead of registering its `WindowState` root plugin: that plugin wraps
+    // the surface in `gpui-component`'s 20px client shadow/border frame, which
+    // duplicates Bern's own Linux CSD corners and the compositor's window
+    // shadow/outline. MD3E renders its controls through `gpui-base` and
+    // `gpui-kit-material`; only their theme projection needs `gpui-component`.
+    gpui_component::theme::init(cx);
+    gpui_base::init(cx);
     gpui_kit_material::init(cx);
     let dark = gpui_kit_material::theme::system_dark(cx);
     let initial = theme::scheme_for(dark, brand_seed);

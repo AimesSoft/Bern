@@ -2616,10 +2616,10 @@ fn compute_outer_size(
     })
 }
 
-/// Publish the content bounds (excluding client-side decoration insets) to
-/// the compositor. This must run whenever the inset, decoration mode, tiling,
-/// or configured size changes so KWin's window outline, shadow, and hit-testing
-/// regions follow the visible content instead of the transparent shadow margin.
+/// Publish the client-side decoration content bounds to the compositor. This
+/// must run whenever the inset, decoration mode, tiling, or configured size
+/// changes so the compositor's outline, shadow, and hit-testing regions follow
+/// the visible content.
 fn sync_window_geometry(state: &mut WaylandWindowState) {
     if !matches!(
         state.surface_state,

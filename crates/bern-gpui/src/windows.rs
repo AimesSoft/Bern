@@ -837,7 +837,8 @@ impl Render for WindowView {
         self.win.fullscreen.set(window.is_fullscreen());
         report_facts(&self.win, self.def, window, 1, false);
         // The frame the system leaves to the window: the title bar content
-        // runs under or starts below, and on Linux a shadow around it.
+        // runs under or starts below, and on Linux the frame's corners and
+        // resize edges.
         #[allow(unused_mut)]
         let mut frame = crate::chrome::frame(
             window,
@@ -1969,7 +1970,8 @@ fn open_with_anchor(
         is_minimizable: !def.utility && !def.dialog,
         app_id: Some(host.def.bundle_id.to_string()),
         window_decorations: crate::chrome::decorations(def.unified, def.borderless),
-        // A frame drawn on Linux has a shadow around the window.
+        // Linux windows need a transparent surface for rounded corners and
+        // to let the compositor draw the window outline and shadow.
         window_background: if cfg!(any(target_os = "linux", target_os = "freebsd")) {
             gpui::WindowBackgroundAppearance::Transparent
         } else {
