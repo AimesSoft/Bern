@@ -31,8 +31,8 @@ use crate::{
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
-use anyhow::{Context as _, Result, anyhow};
 use crate::{MouseDownEvent, StylusPhase, StylusSample};
+use anyhow::{Context as _, Result, anyhow};
 use derive_more::{Deref, DerefMut};
 use futures::channel::oneshot;
 use gpui_util::{
@@ -1499,7 +1499,6 @@ pub struct Window {
     default_prevented: bool,
     mouse_position: Point<Pixels>,
     stylus_sample: StylusSample,
-    stylus_in_contact: bool,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
     capslock: Capslock,
@@ -2717,7 +2716,6 @@ impl Window {
             default_prevented: true,
             mouse_position,
             stylus_sample: StylusSample::mouse(),
-            stylus_in_contact: false,
             mouse_hit_test: HitTest::default(),
             modifiers,
             capslock,
@@ -4082,8 +4080,9 @@ impl Window {
     /// Returns the latest pointer sample reported by the platform.
     ///
     /// Mouse and touch interactions report [`StylusDevice::Mouse`] with unit
-    /// pressure; tablet tools report their real pressure, tilt, rotation, and
-    /// hover distance.
+    /// pressure; tablet tools report their real pressure, tilt (angle / 90),
+    /// rotation, and hover distance. The sample is window-level state that the
+    /// next non-stylus pointer, scroll, pinch, or touch event resets.
     pub fn stylus_sample(&self) -> StylusSample {
         self.stylus_sample
     }
@@ -6637,9 +6636,6 @@ impl Window {
         // capture, and drag handling.
         let (event, reset_stylus_to_mouse) = match event {
             PlatformInput::Stylus(stylus) => {
-                let was_in_contact = self.stylus_in_contact;
-                self.stylus_in_contact =
-                    matches!(stylus.phase, StylusPhase::Down | StylusPhase::Move);
                 self.stylus_sample = StylusSample {
                     device: stylus.device,
                     phase: stylus.phase,
@@ -6651,41 +6647,30 @@ impl Window {
                 };
                 let converted = match stylus.phase {
                     StylusPhase::Down => PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Left,
+                        button: stylus.button,
                         position: stylus.position,
                         modifiers: stylus.modifiers,
-                        click_count: 1,
+                        click_count: stylus.click_count,
                         first_mouse: false,
                     }),
                     StylusPhase::Up => PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left,
+                        button: stylus.button,
                         position: stylus.position,
                         modifiers: stylus.modifiers,
-                        click_count: 1,
+                        click_count: stylus.click_count,
                     }),
                     StylusPhase::Move => PlatformInput::MouseMove(MouseMoveEvent {
                         position: stylus.position,
-                        pressed_button: Some(MouseButton::Left),
+                        pressed_button: stylus.pressed_button,
                         modifiers: stylus.modifiers,
                     }),
-                    // Cancelling an active contact releases pointer capture and
-                    // drags through the normal mouse-up path, while handlers can
-                    // inspect `stylus_sample().phase == Cancel` to roll back
-                    // instead of committing and click activation is suppressed.
-                    StylusPhase::Cancel if was_in_contact => PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left,
-                        position: stylus.position,
-                        modifiers: stylus.modifiers,
-                        click_count: 0,
-                    }),
-                    StylusPhase::Hover
-                    | StylusPhase::ProximityIn
-                    | StylusPhase::ProximityOut
-                    | StylusPhase::Cancel => PlatformInput::MouseMove(MouseMoveEvent {
-                        position: stylus.position,
-                        pressed_button: None,
-                        modifiers: stylus.modifiers,
-                    }),
+                    StylusPhase::Hover | StylusPhase::ProximityOut => {
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: stylus.position,
+                            pressed_button: None,
+                            modifiers: stylus.modifiers,
+                        })
+                    }
                 };
                 (converted, false)
             }
@@ -6708,7 +6693,6 @@ impl Window {
         };
         if reset_stylus_to_mouse {
             self.stylus_sample = StylusSample::mouse();
-            self.stylus_in_contact = false;
         }
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation

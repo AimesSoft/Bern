@@ -59,7 +59,7 @@ jobs:
       - run: cargo test -p bern-agent --features javascript,bern-script/quickjs
 
   gpui-windows:
-    name: bern-gpui (windows compile)
+    name: gpui-pre (windows compile)
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -163,15 +163,21 @@ jobs:
       - run: cargo clippy --features linux --all-targets -- -D warnings
       - run: cargo clippy --features linux,test-support --all-targets -- -D warnings
       - run: cargo test --features linux
-      - run: cargo test --features linux,test-support --lib "cache::"
       - name: Test gpui-pre-linux tablet and stylus input
         working-directory: crates/bern-gpui/vendor/gpui-pre-linux
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/crates/bern-gpui/target
         run: |
-          cargo test --features test-support --lib tablet_tool_tests \
-            --config 'patch.crates-io.gpui-pre.path="../gpui-pre"' \
-            --config 'patch.crates-io.gpui-pre-wgpu.path="../gpui-pre-wgpu"'
+          args=(--features test-support --lib
+            --config 'patch.crates-io.gpui-pre.path="../gpui-pre"'
+            --config 'patch.crates-io.gpui-pre-wgpu.path="../gpui-pre-wgpu"')
+          count=$(cargo test "${args[@]}" tablet_tool_tests -- --list | grep -c ': test$' || true)
+          echo "Matched $count tablet and stylus tests"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::The tablet_tool_tests filter matched no tests"
+            exit 1
+          fi
+          cargo test "${args[@]}" tablet_tool_tests
       - name: Check bern-gpui-md3e (linux)
         working-directory: crates/bern-gpui-md3e
         run: cargo check --features linux --lib
