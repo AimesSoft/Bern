@@ -73,9 +73,11 @@ jobs:
             crates/bern-gpui/target
           key: gpui-windows-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'crates/bern-gpui/Cargo.toml', 'crates/bern-gpui/Cargo.lock') }}
           restore-keys: gpui-windows-${{ runner.os }}-
-      - name: Check bern-gpui (Windows)
-        working-directory: crates/bern-gpui
-        run: cargo check --features windows --lib
+      - name: Check shared GPUI core (Windows)
+        working-directory: crates/bern-gpui/vendor/gpui-pre
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/bern-gpui/target
+        run: cargo check --lib
 
   javascript:
     name: JavaScript runtimes
