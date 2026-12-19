@@ -178,7 +178,7 @@ pub(crate) enum EntryKind {
     ReopenPrimary,
     LoginToggle(bool),
     Quit,
-    User(Act, Ctx),
+    User(Act, Box<Ctx>),
     None,
 }
 
@@ -215,7 +215,7 @@ impl StatusMenu {
             separator: false,
             children: Vec::new(),
             action: match act {
-                Some(act) => EntryKind::User(act, c.clone()),
+                Some(act) => EntryKind::User(act, Box::new(c.clone())),
                 None => EntryKind::None,
             },
         });

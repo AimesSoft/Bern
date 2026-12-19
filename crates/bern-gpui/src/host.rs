@@ -964,7 +964,7 @@ fn stop_engine() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 pub(crate) const TEST_STRINGS: text::StringTable = &[
     ("en", &[("greeting", "Hello")]),
     ("ja", &[("greeting", "こんにちは")]),
@@ -973,7 +973,7 @@ pub(crate) const TEST_STRINGS: text::StringTable = &[
 /// Install a minimal host for unit tests so engine state and `Ctx::window`
 /// helpers work without starting the FFI runtime. Safe to call repeatedly on
 /// one test thread; the engine snapshot is reset on each call.
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 pub(crate) fn install_test_host(engine: Vec<Value>) {
     let existed = HOST.with(|cell| {
         if let Some(host) = cell.get() {
@@ -1043,7 +1043,7 @@ pub(crate) fn install_test_host(engine: Vec<Value>) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 pub(crate) fn test_set_engine(field: usize, value: Value) {
     HOST.with(|cell| {
         if let Some(host) = cell.get() {

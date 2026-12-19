@@ -1041,11 +1041,7 @@ impl Ctx {
         (Rc::as_ptr(&self.theme) as usize).hash(&mut hasher);
         self.theme.dark.hash(&mut hasher);
         self.window_dark.hash(&mut hasher);
-        (
-            self.seeds.0.map(|(r, g, b)| (r, g, b)),
-            self.seeds.1.map(|(r, g, b)| (r, g, b)),
-        )
-            .hash(&mut hasher);
+        self.seeds.hash(&mut hasher);
         crate::theme::palette_revision().hash(&mut hasher);
         crate::text::revision().hash(&mut hasher);
         crate::units::scale().to_bits().hash(&mut hasher);

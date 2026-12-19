@@ -513,7 +513,7 @@ fn track(key: &str, hovered: Option<bool>, pressed: Option<bool>, window: &mut W
     window.refresh();
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 pub(crate) fn test_track(
     key: &str,
     hovered: Option<bool>,
