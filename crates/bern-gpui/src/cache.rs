@@ -28,6 +28,10 @@ pub(crate) enum DepKey {
     Window {
         field: String,
     },
+    Player {
+        player: String,
+        field: String,
+    },
 }
 
 #[derive(Clone)]
@@ -37,8 +41,9 @@ pub(crate) struct Dep {
 }
 
 thread_local! {
-    /// One dependency list per active cached-subtree render; nested cached
-    /// subtrees (when present) work on their own list.
+    /// Dependency list of the cached-subtree build currently running. Nested
+    /// `cached_component` calls run inline and record into the same list, so
+    /// child state changes invalidate the enclosing cached subtree.
     static DEP_STACK: RefCell<Vec<Vec<Dep>>> = const { RefCell::new(Vec::new()) };
     /// Changes to transient interaction state that is read outside
     /// engine/session state (hover/pressed scale state, tooltip visibility and
@@ -184,6 +189,20 @@ pub(crate) fn record_window(field: &str, value: &Value) {
     );
 }
 
+pub(crate) fn record_player_value(player: &str, field: &str, value: &Value) {
+    record(
+        DepKey::Player {
+            player: player.to_string(),
+            field: field.to_string(),
+        },
+        hash_value(value),
+    );
+}
+
+fn collecting_dependencies() -> bool {
+    DEP_STACK.with(|stack| !stack.borrow().is_empty())
+}
+
 pub(crate) fn collect_deps<T>(f: impl FnOnce() -> T) -> (T, Vec<Dep>) {
     DEP_STACK.with(|stack| stack.borrow_mut().push(Vec::new()));
     let result = f();
@@ -197,21 +216,25 @@ pub(crate) fn collect_deps<T>(f: impl FnOnce() -> T) -> (T, Vec<Dep>) {
 
 fn deps_match(deps: &[Dep], current: &Ctx) -> bool {
     for dep in deps {
-        let hash = match &dep.key {
-            DepKey::Engine { field, path } => crate::host::state_at_hash(*field, path),
-            DepKey::Session {
-                session,
-                field,
-                path,
-            } => current.win().read_hash_at(
-                crate::ctx::Field {
-                    session: *session,
-                    field: *field,
-                },
-                path,
-            ),
-            DepKey::Window { field } => hash_value(&current.window(field)),
-        };
+        let hash =
+            match &dep.key {
+                DepKey::Engine { field, path } => crate::host::state_at_hash(*field, path),
+                DepKey::Session {
+                    session,
+                    field,
+                    path,
+                } => current.win().read_hash_at(
+                    crate::ctx::Field {
+                        session: *session,
+                        field: *field,
+                    },
+                    path,
+                ),
+                DepKey::Window { field } => hash_value(&current.window(field)),
+                DepKey::Player { player, field } => hash_value(
+                    &crate::media::player_field_for_window(&current.win().id, player, field),
+                ),
+            };
         if hash != dep.hash {
             return false;
         }
@@ -307,14 +330,16 @@ impl gpui::RenderOnce for CachedSubtreeHost {
 ///
 /// On cached frames the component body is not run; GPUI reuses its prepaint
 /// and paint ranges. Control/accessibility listing (`c.listing()`) always
-/// builds directly so external controls remain visible.
+/// builds directly so external controls remain visible. Nested cached
+/// components build inline so their state reads are tracked by the enclosing
+/// cache instead of becoming an isolated, unpropagated dependency set.
 pub fn cached_component(
     c: &Ctx,
     name: &'static str,
     layout: CachedLayout,
     build: fn(&Ctx) -> Option<El>,
 ) -> Option<El> {
-    if c.listing() {
+    if c.listing() || collecting_dependencies() {
         return build(c);
     }
     Some(
@@ -636,5 +661,221 @@ mod gpui_tests {
         let second = cached_component(&c, "listing_panel", layout, tracked_build);
         assert!(second.is_some());
         assert_eq!(BUILD_CALLS.with(Cell::get), 2);
+    }
+
+    thread_local! {
+        static LOCAL_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
+        static PLAYER_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
+        static OUTER_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
+        static INNER_BUILD_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn test_layout() -> CachedLayout {
+        CachedLayout {
+            width: Len::Fixed(200.0),
+            height: Len::Fixed(100.0),
+        }
+    }
+
+    fn local_build(c: &Ctx) -> Option<El> {
+        LOCAL_BUILD_CALLS.with(|n| n.set(n.get() + 1));
+        let _ = c.local("cache_param");
+        Some(gpui::div().size_full().into_any_element())
+    }
+
+    fn player_build(c: &Ctx) -> Option<El> {
+        PLAYER_BUILD_CALLS.with(|n| n.set(n.get() + 1));
+        let _ = c.player("preview", "position_ms");
+        Some(gpui::div().size_full().into_any_element())
+    }
+
+    fn nested_inner_build(c: &Ctx) -> Option<El> {
+        INNER_BUILD_CALLS.with(|n| n.set(n.get() + 1));
+        let _ = c.engine_at(0, &[0]);
+        Some(gpui::div().size_full().into_any_element())
+    }
+
+    fn nested_outer_build(c: &Ctx) -> Option<El> {
+        OUTER_BUILD_CALLS.with(|n| n.set(n.get() + 1));
+        cached_component(c, "inner_panel", test_layout(), nested_inner_build)
+            .or_else(|| Some(gpui::div().into_any_element()))
+    }
+
+    struct LocalCacheHarness {
+        win: Rc<Win>,
+        param: Rc<Cell<i64>>,
+    }
+
+    impl Render for LocalCacheHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let c = Ctx::root(
+                crate::theme::of(false, None),
+                (None, None),
+                Rc::clone(&self.win),
+                "main",
+                None,
+            )
+            .with_local("cache_param", Value::Int(self.param.get()));
+            let cached = cached_component(&c, "local_panel", test_layout(), local_build)
+                .unwrap_or_else(|| gpui::div().into_any_element());
+            gpui::div().size_full().child(cached)
+        }
+    }
+
+    struct PlayerCacheHarness {
+        win: Rc<Win>,
+    }
+
+    impl Render for PlayerCacheHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let c = Ctx::root(
+                crate::theme::of(false, None),
+                (None, None),
+                Rc::clone(&self.win),
+                "main",
+                None,
+            );
+            let cached = cached_component(&c, "player_panel", test_layout(), player_build)
+                .unwrap_or_else(|| gpui::div().into_any_element());
+            gpui::div().size_full().child(cached)
+        }
+    }
+
+    struct NestedCacheHarness {
+        win: Rc<Win>,
+    }
+
+    impl Render for NestedCacheHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let c = Ctx::root(
+                crate::theme::of(false, None),
+                (None, None),
+                Rc::clone(&self.win),
+                "main",
+                None,
+            );
+            let cached = cached_component(&c, "outer_panel", test_layout(), nested_outer_build)
+                .unwrap_or_else(|| gpui::div().into_any_element());
+            gpui::div().size_full().child(cached)
+        }
+    }
+
+    #[gpui::test]
+    fn cached_component_tracks_local_and_player_dependencies(cx: &mut TestAppContext) {
+        crate::host::install_test_host(vec![Value::Record(vec![Value::Int(1)])]);
+        crate::text::install(crate::host::TEST_STRINGS, &["en", "ja"], "en");
+
+        LOCAL_BUILD_CALLS.with(|n| n.set(0));
+        let param = Rc::new(Cell::new(1i64));
+        let local_win = Win::new(
+            0,
+            1,
+            Rc::from("local-cache-test"),
+            vec![Some(vec![Value::Record(vec![Value::Int(1)])])],
+            (800.0, 600.0),
+            None,
+        );
+        let local_handle = AnyWindowHandle::from(cx.add_window({
+            let win = Rc::clone(&local_win);
+            let param = Rc::clone(&param);
+            move |_, _| LocalCacheHarness { win, param }
+        }));
+        let local_base = LOCAL_BUILD_CALLS.with(Cell::get);
+        assert!(
+            local_base >= 1,
+            "initial mount should build the local cache"
+        );
+        draw(local_handle, cx);
+        assert_eq!(
+            LOCAL_BUILD_CALLS.with(Cell::get),
+            local_base,
+            "unchanged local should reuse the cache"
+        );
+        param.set(2);
+        draw(local_handle, cx);
+        assert_eq!(
+            LOCAL_BUILD_CALLS.with(Cell::get),
+            local_base + 1,
+            "changed local parameter should rebuild the cache"
+        );
+        draw(local_handle, cx);
+        assert_eq!(
+            LOCAL_BUILD_CALLS.with(Cell::get),
+            local_base + 1,
+            "settled local parameter should reuse the cache"
+        );
+
+        crate::media::set_test_player_field("preview", "position_ms", Value::Int(100));
+        PLAYER_BUILD_CALLS.with(|n| n.set(0));
+        let player_win = Win::new(
+            0,
+            2,
+            Rc::from("player-cache-test"),
+            vec![Some(vec![Value::Record(vec![Value::Int(1)])])],
+            (800.0, 600.0),
+            None,
+        );
+        let player_handle = AnyWindowHandle::from(cx.add_window({
+            let win = Rc::clone(&player_win);
+            move |_, _| PlayerCacheHarness { win }
+        }));
+        let player_base = PLAYER_BUILD_CALLS.with(Cell::get);
+        assert!(
+            player_base >= 1,
+            "initial mount should build the player cache"
+        );
+        draw(player_handle, cx);
+        assert_eq!(
+            PLAYER_BUILD_CALLS.with(Cell::get),
+            player_base,
+            "unchanged player should reuse the cache"
+        );
+        crate::media::set_test_player_field("preview", "position_ms", Value::Int(200));
+        draw(player_handle, cx);
+        assert_eq!(
+            PLAYER_BUILD_CALLS.with(Cell::get),
+            player_base + 1,
+            "changed player field should rebuild the cache"
+        );
+        draw(player_handle, cx);
+        assert_eq!(
+            PLAYER_BUILD_CALLS.with(Cell::get),
+            player_base + 1,
+            "settled player field should reuse the cache"
+        );
+    }
+
+    #[gpui::test]
+    fn nested_cached_components_record_dependencies_in_the_parent(cx: &mut TestAppContext) {
+        crate::host::install_test_host(vec![Value::Record(vec![Value::Int(1)])]);
+        crate::text::install(crate::host::TEST_STRINGS, &["en", "ja"], "en");
+        OUTER_BUILD_CALLS.with(|n| n.set(0));
+        INNER_BUILD_CALLS.with(|n| n.set(0));
+        let win = Win::new(
+            0,
+            3,
+            Rc::from("nested-cache-test"),
+            vec![Some(vec![Value::Record(vec![Value::Int(1)])])],
+            (800.0, 600.0),
+            None,
+        );
+        let handle = AnyWindowHandle::from(cx.add_window({
+            let win = Rc::clone(&win);
+            move |_, _| NestedCacheHarness { win }
+        }));
+        let outer_base = OUTER_BUILD_CALLS.with(Cell::get);
+        let inner_base = INNER_BUILD_CALLS.with(Cell::get);
+        assert!(outer_base >= 1 && inner_base >= 1);
+        draw(handle, cx);
+        assert_eq!(OUTER_BUILD_CALLS.with(Cell::get), outer_base);
+        assert_eq!(INNER_BUILD_CALLS.with(Cell::get), inner_base);
+
+        crate::host::test_set_engine(0, Value::Record(vec![Value::Int(2)]));
+        draw(handle, cx);
+        assert_eq!(OUTER_BUILD_CALLS.with(Cell::get), outer_base + 1);
+        assert_eq!(INNER_BUILD_CALLS.with(Cell::get), inner_base + 1);
+        draw(handle, cx);
+        assert_eq!(OUTER_BUILD_CALLS.with(Cell::get), outer_base + 1);
+        assert_eq!(INNER_BUILD_CALLS.with(Cell::get), inner_base + 1);
     }
 }

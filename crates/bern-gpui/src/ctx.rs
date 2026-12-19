@@ -614,7 +614,11 @@ impl Ctx {
     /// Playback state of an application player: one of the fields a
     /// declaration reads, such as `players.preview.position`.
     pub fn player(&self, player: &str, field: &str) -> Value {
-        crate::media::player_field_for_window(&self.win.id, player, field)
+        let value = crate::media::player_field_for_window(&self.win.id, player, field);
+        if self.recording {
+            crate::cache::record_player_value(player, field, &value);
+        }
+        value
     }
 
     /// The context of a referenced component: its own name and parameters.
@@ -1090,7 +1094,19 @@ impl Ctx {
             .map(|f| f.opacity.to_bits())
             .hash(&mut hasher);
         (self.blur.to_bits(), self.blur_own).hash(&mut hasher);
-        self.locals.is_some().hash(&mut hasher);
+        let mut local_count = 0usize;
+        let mut local = self.locals.as_deref();
+        while let Some(current) = local {
+            local_count += 1;
+            local = current.next.as_deref();
+        }
+        local_count.hash(&mut hasher);
+        let mut local = self.locals.as_deref();
+        while let Some(current) = local {
+            current.name.hash(&mut hasher);
+            crate::cache::hash_value(&current.value).hash(&mut hasher);
+            local = current.next.as_deref();
+        }
         (
             self.win.id.as_ref(),
             self.win.key.as_ref(),
