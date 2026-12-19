@@ -135,7 +135,7 @@ fn pick(c: &Ctx, prompt: FilePrompt, then: Option<Act>, cx: &mut App) {
     if prompt.save {
         let dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let chosen = cx.prompt_for_new_path(&dir, prompt.suggested_name.as_deref());
-        let c = c.clone();
+        let c = c.without_recording();
         cx.spawn(async move |cx| {
             if let Ok(Ok(Some(path))) = chosen.await {
                 cx.update(|_| {
@@ -158,7 +158,7 @@ fn pick(c: &Ctx, prompt: FilePrompt, then: Option<Act>, cx: &mut App) {
         multiple,
         prompt: None,
     });
-    let c = c.clone();
+    let c = c.without_recording();
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = chosen.await
             && !paths.is_empty()
@@ -188,7 +188,7 @@ pub fn file_actions(
     };
     let field = prompt.field;
     let kinds = prompt.kinds;
-    let c = c.clone();
+    let c = c.without_recording();
     let action = action.cloned();
     let set_file: Rc<dyn Fn(String)> = Rc::new(move |url: String| {
         let ty = field_type(field);
@@ -214,7 +214,7 @@ pub fn press_with_paste(
     paste_into: Option<Field>,
     action: Option<Act>,
 ) -> crate::ctx::Press {
-    let c = c.clone();
+    let c = c.without_recording();
     Rc::new(move |cx: &mut App| {
         if let Some(field) = paste_into {
             if let Some(text) = crate::native::clipboard_text(cx)
@@ -276,7 +276,13 @@ fn keystroke(shortcut: &str) -> String {
 }
 
 pub(crate) fn mark_modal_open() {
+    if crate::cache::is_journal_suppressed() {
+        return;
+    }
     MODAL_OPEN.with(|flag| flag.set(true));
+    crate::cache::journal(|| {
+        MODAL_OPEN.with(|flag| flag.set(true));
+    });
 }
 
 pub(crate) fn is_modal_open() -> bool {
@@ -407,14 +413,18 @@ pub(crate) fn register_shortcut_with_quiet(
     if let Some(shortcut) = shortcut
         && !shortcut.is_empty()
         && !c.listing()
+        && !crate::cache::is_journal_suppressed()
     {
-        SHORTCUTS.with(|shortcuts| {
-            shortcuts.borrow_mut().push(ShortcutEntry {
-                keys: keystroke(shortcut),
-                press: Rc::clone(press),
-                quiet,
-                hold: None,
-            })
+        let entry = ShortcutEntry {
+            keys: keystroke(shortcut),
+            press: Rc::clone(press),
+            quiet,
+            hold: None,
+        };
+        let replay = entry.clone();
+        SHORTCUTS.with(|shortcuts| shortcuts.borrow_mut().push(entry));
+        crate::cache::journal(move || {
+            SHORTCUTS.with(|shortcuts| shortcuts.borrow_mut().push(replay.clone()));
         });
     }
 }
@@ -430,14 +440,18 @@ pub(crate) fn register_hold_shortcut(
     if let Some(shortcut) = shortcut
         && !shortcut.is_empty()
         && !c.listing()
+        && !crate::cache::is_journal_suppressed()
     {
-        SHORTCUTS.with(|shortcuts| {
-            shortcuts.borrow_mut().push(ShortcutEntry {
-                keys: keystroke(shortcut),
-                press: Rc::clone(press),
-                quiet,
-                hold: Some((c.clone(), hold, hold_after)),
-            })
+        let entry = ShortcutEntry {
+            keys: keystroke(shortcut),
+            press: Rc::clone(press),
+            quiet,
+            hold: Some((c.without_recording(), hold, hold_after)),
+        };
+        let replay = entry.clone();
+        SHORTCUTS.with(|shortcuts| shortcuts.borrow_mut().push(entry));
+        crate::cache::journal(move || {
+            SHORTCUTS.with(|shortcuts| shortcuts.borrow_mut().push(replay.clone()));
         });
     }
 }
@@ -929,7 +943,7 @@ fn button_of(
     }
     if double_tap.is_some() || props.window_drag {
         let double = double_tap.map(|action| {
-            let context = c.clone();
+            let context = c.without_recording();
             Rc::new(move |_: &mut App| action(&context)) as crate::ctx::Press
         });
         crate::gestures::ButtonGesture {
@@ -1106,7 +1120,7 @@ pub(crate) fn default_switch(
     let enabled = c.enabled();
     let on = model.value(c) == Value::Bool(true);
     let toggle: Rc<dyn Fn(bool)> = {
-        let c = c.clone();
+        let c = c.without_recording();
         let model = model.clone();
         Rc::new(move |value| model.set(&c, Value::Bool(value)))
     };
@@ -1306,7 +1320,7 @@ pub(crate) fn default_picker(
         .map(|(_, label)| label.clone())
         .unwrap_or_default();
     let choose: Rc<dyn Fn(Value)> = {
-        let c = c.clone();
+        let c = c.without_recording();
         let model = model.clone();
         Rc::new(move |value| model.set(&c, value))
     };
@@ -1868,7 +1882,7 @@ pub(crate) fn default_text_input(
     let enabled = c.enabled();
     let value = crate::value::as_text(&c.read(field));
     let change: Rc<dyn Fn(String)> = {
-        let c = c.clone();
+        let c = c.without_recording();
         Rc::new(move |text| {
             if crate::value::as_text(&c.read(field)) != text {
                 c.write(field, Value::Text(text));
@@ -1877,7 +1891,7 @@ pub(crate) fn default_text_input(
     };
     let clear_on_submit = props.clear_on_submit;
     let submit: Option<Rc<dyn Fn()>> = submit.map(|submit| {
-        let c = c.clone();
+        let c = c.without_recording();
         Rc::new(move || {
             submit(&c);
             if clear_on_submit {
@@ -1955,7 +1969,7 @@ pub(crate) fn default_text_input_controlled(
     let enabled = c.enabled();
     let value = crate::value::as_text(&model.value(c));
     let change: Rc<dyn Fn(String)> = {
-        let c = c.clone();
+        let c = c.without_recording();
         let model = model.clone();
         Rc::new(move |text| {
             model.set(&c, Value::Text(text));
@@ -2061,8 +2075,8 @@ pub(crate) fn default_drop_area(
     });
     let ir = ir_drop_area(DropAreaSpec { active: false });
     let hover = c.color("hover.overlay");
-    let ctx = c.clone();
-    let moved = c.clone();
+    let ctx = c.without_recording();
+    let moved = c.without_recording();
     let element = as_box(&ir)
         .map(|b| {
             crate::surface::apply_visual(

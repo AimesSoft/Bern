@@ -127,3 +127,26 @@ Diagnostic codes enforced by `bern check`:
 | `B401` | A watch target (`watchos` / `wearos`) reaches an `Adaptive` missing `Layout(size: watch)` |
 
 Every build writes a machine-readable `features.json` coverage report into `target/bern/<target>/`.
+
+## 5. Subtree caching (`#[component(cached)]`)
+
+Mark a component with `#[component(cached)]` (combinable with `features = ...`) to reuse its prepaint and paint output across frames on the GPUI backend when unrelated engine or session draft fields change. The other six backends (`swiftui`, `winui3`, `gtk`, `qt`, `compose`, `web`) accept the attribute and ignore it.
+
+```rust
+#[component(cached)]
+pub fn inspector_panel(app: app::Client) -> impl View {
+    ui! {
+        Stack {
+            Text(value: app.state.title)
+        }
+    }
+}
+```
+
+Requirements and behavior:
+
+- **Root requirement**: the body must be a single `Stack { … }` without `under_bars: true`; any other root is a compile-time error in `bern-syntax`.
+- **Invalidation by default**: any untracked frame invalidation—plain `Window::refresh()`, native hover/active/drag style updates, entity `notify` (such as text inputs), window resizes, or thread-local UI redraws—rebuilds the subtree so interactive state stays fresh.
+- **When a cache hit happens**: only when every invalidation drained into the frame came from tracked sources (engine state or session draft writes), the structural signature (theme, appearance, language, scale, locals, window size) is unchanged, and every recorded dependency matches (engine and session fields short-circuit on their write revision before hashing).
+- **Per-frame registrations**: cache decisions run synchronously inside the window's `begin`/`end` pass. Shortcuts, modal markers, file openers, toolbar flags, and idle-area flags recorded during a miss are replayed in order on a hit.
+- **Nested and dynamic subtrees**: nested `#[component(cached)]` calls build inline and merge their dependencies, journaled registrations, and taint bit into the outer cache. Subtrees containing `Query`, `Media`, `WebPage`, `Motion`, or `Skeleton` stay uncached. Control/accessibility listing (`c.listing()`) and duplicate keys within the same frame also bypass the cache.

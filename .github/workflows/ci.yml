@@ -163,6 +163,16 @@ jobs:
       - run: cargo clippy --features linux --all-targets -- -D warnings
       - run: cargo clippy --features linux,test-support --all-targets -- -D warnings
       - run: cargo test --features linux
+      - name: Test state-dependency caching
+        run: |
+          # A filter that matches nothing passes silently; fail instead.
+          count=$(cargo test --features linux,test-support --lib "cache::" -- --list | grep -c ': test$' || true)
+          echo "cache:: tests: $count"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::no test matches the \"cache::\" filter"
+            exit 1
+          fi
+          cargo test --features linux,test-support --lib "cache::"
       - name: Test gpui-pre-linux tablet and stylus input
         working-directory: crates/bern-gpui/vendor/gpui-pre-linux
         env:

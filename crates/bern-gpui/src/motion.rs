@@ -328,6 +328,7 @@ impl Scene {
     /// Note that `key` is drawn in this frame; whether it was not in the
     /// previous one.
     fn fresh(&mut self, key: &str) -> bool {
+        crate::cache::taint();
         let drawn = self.drawn;
         let before = self.seen.insert(key.to_string(), drawn);
         !before.is_some_and(|frame| frame + 1 >= drawn)

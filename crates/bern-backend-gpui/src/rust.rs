@@ -1269,10 +1269,33 @@ impl<'a> Generator<'a> {
         // Controls of the body are named after the component; the element
         // the body is keeps the space its caller gives it. A body that
         // plays `disappear` is also built as it leaves.
+        let body = self.root(&component.body);
+        let body = if component.cached {
+            match &component.body {
+                Node::Element(element)
+                    if element.kind == "Stack" && element.prop("under_bars").is_none() =>
+                {
+                    let width = self.length(element, "width");
+                    let height = self.length(element, "height");
+                    format!(
+                        "b::cached_component(c, {}, b::CachedLayout {{ width: {}, height: {} }}, |c: &b::Ctx| {{ {} }})",
+                        string(&component.name),
+                        width,
+                        height,
+                        body,
+                    )
+                }
+                // `bern-syntax` rejects `#[component(cached)]` on any other
+                // root, so only IR written by hand reaches this arm; it is
+                // built uncached, as every other backend builds it.
+                _ => body,
+            }
+        } else {
+            body
+        };
         let mut out = format!(
             "pub fn c_{}(c: &b::Ctx) -> Option<b::El> {{\n    {}\n}}\n",
-            component.name,
-            self.root(&component.body)
+            component.name, body
         );
         if let Some(leaving) = self.leaving_component(component) {
             out.push_str(&leaving);
@@ -5963,25 +5986,39 @@ pub fn app() -> b::AppDef {{
     // MARK: - Expressions, texts and actions
 
     fn binding(&self, binding: &Binding, at: Option<&SourceLocation>) -> String {
-        let path = |expr: String, path: &[usize]| {
-            if path.is_empty() {
-                expr
-            } else {
-                let indices: Vec<String> = path.iter().map(|index| index.to_string()).collect();
-                format!("rt::at({expr}, &[{}])", indices.join(", "))
-            }
+        let indices = |path: &[usize]| {
+            path.iter()
+                .map(|index| index.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         match binding {
-            Binding::Engine { field, path: p } => path(format!("c.engine({field})"), p),
+            Binding::Engine { field, path: p } if p.is_empty() => format!("c.engine({field})"),
+            Binding::Engine { field, path: p } => {
+                format!("c.engine_at({field}, &[{}])", indices(p))
+            }
             Binding::Session {
                 session,
                 field,
                 path: p,
-            } => path(
-                format!("c.session({}, {field})", self.session_index(session)),
-                p,
+            } if p.is_empty() => {
+                format!("c.session({}, {field})", self.session_index(session))
+            }
+            Binding::Session {
+                session,
+                field,
+                path: p,
+            } => format!(
+                "c.session_at({}, {field}, &[{}])",
+                self.session_index(session),
+                indices(p)
             ),
-            Binding::Local { name, path: p, .. } => path(format!("c.local({})", string(name)), p),
+            Binding::Local { name, path: p, .. } if p.is_empty() => {
+                format!("c.local({})", string(name))
+            }
+            Binding::Local { name, path: p, .. } => {
+                format!("c.local_at({}, &[{}])", string(name), indices(p))
+            }
             // No foldable runs this target.
             Binding::Window { field } if field == "fold" => value_expr(&Value::Float(0.0)),
             Binding::Window { field } => {
@@ -6568,6 +6605,7 @@ mod tests {
             params: vec![],
             body: bern_ir::Node::Element(native_el),
             source: SourceLocation::default(),
+            cached: false,
         });
 
         // Single-file (no companions): keep existing eject layout and inline fallback.

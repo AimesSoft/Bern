@@ -15,6 +15,7 @@
 
 mod bar;
 mod behaviors;
+mod cache;
 mod canvas;
 mod chrome;
 mod content;
@@ -79,6 +80,7 @@ pub use behaviors::{
 };
 pub use bern_ffi;
 pub use bern_ffi::protocol;
+pub use cache::{CachedLayout, cached_component};
 pub use canvas::{
     Band, Fade, Op, PatternOp, SeriesOp, ShapeKind, ShapeOp, canvas_element as canvas,
 };

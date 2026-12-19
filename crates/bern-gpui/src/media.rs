@@ -159,6 +159,20 @@ pub(crate) fn player_field_for_window(window_id: &str, player: &str, field: &str
     player_field_inner(player, field)
 }
 
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn set_test_player_field(player: &str, field: &str, value: Value) {
+    PLAYERS.with(|players| {
+        let mut players = players.borrow_mut();
+        let fields = players
+            .entry(player.to_string())
+            .or_insert_with(|| vec![Value::Unit; PLAYER_FIELDS.len()]);
+        if let Some(index) = PLAYER_FIELDS.iter().position(|(name, ..)| *name == field) {
+            fields[index] = value;
+        }
+    });
+    PLAYERS_REVISION.with(|revision| revision.set(revision.get().wrapping_add(1)));
+}
+
 /// `players.<player>.<field>` in a declaration, from the player's last
 /// reported state; before any, the state of a player that has loaded
 /// nothing.
@@ -817,6 +831,7 @@ pub fn video(c: &Ctx, id: &'static str, props: VideoProps) -> El {
         .map(str::to_string)
         .unwrap_or_else(|| token.clone());
     if !c.listing() {
+        crate::cache::taint();
         let fresh = VIEWS.with(|views| {
             let mut views = views.borrow_mut();
             match views.get_mut(&token) {

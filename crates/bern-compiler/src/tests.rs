@@ -698,6 +698,51 @@ fn diagnostics_point_at_the_declaration() {
 }
 
 #[test]
+fn a_cached_component_caches_a_plain_stack() {
+    let cached = |body: &str| {
+        wrap(body).replace(
+            "#[component]\npub fn page(",
+            "#[component(cached)]\npub fn page(",
+        )
+    };
+    let compiled = compile_ui(&cached("Stack { Spacer }")).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let page = compiled.app.components.iter().find(|c| c.name == "page");
+    assert!(page.unwrap().cached);
+
+    // Any other root is a misuse every backend reports, at the root.
+    for (body, expected) in [
+        (
+            "Column { Spacer }",
+            "needs the body to be one `Stack { … }`",
+        ),
+        (
+            "Stack(under_bars: true) { Spacer }",
+            "cannot cache a `Stack` with `under_bars`",
+        ),
+    ] {
+        let output = match compile_ui(&cached(body)) {
+            Ok(_) => panic!("expected cached `{body}` to fail"),
+            Err(errors) => errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        assert!(output.contains(expected), "{output}");
+        assert!(output.contains("--> demo-ui/src/lib.rs:36:"), "{output}");
+    }
+}
+
+#[test]
 fn protocol_labels_follow_project_languages() {
     let protocol = PROTOCOL.replace(r#", "ja" => "速い""#, "");
     let output = match compile_project(&protocol, &wrap("Spacer")) {

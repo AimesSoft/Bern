@@ -79,6 +79,13 @@ pub struct Win {
     /// Draft values by session index; none for sessions the window does
     /// not host.
     drafts: RefCell<Vec<Option<Vec<Value>>>>,
+    /// Per-field write revisions mirroring `drafts`, used by the cache to skip
+    /// rehashing fields that have not been written since the last check.
+    draft_revisions: RefCell<Vec<Option<Vec<u64>>>>,
+    /// Whether every invalidation drained into the frame currently being
+    /// rendered came from a tracked source (engine/session updates) without a
+    /// full `Window::refresh`.
+    pub(crate) frame_all_tracked: Cell<bool>,
     /// The content's size in points, as the window last drew.
     pub width: Cell<f32>,
     pub height: Cell<f32>,
@@ -154,12 +161,18 @@ impl Win {
         size: (f32, f32),
         idle_after: Option<f64>,
     ) -> Rc<Self> {
+        let draft_revisions = drafts
+            .iter()
+            .map(|session| session.as_ref().map(|fields| vec![0u64; fields.len()]))
+            .collect();
         Rc::new(Win {
             kind,
             generation,
             id,
             key,
             drafts: RefCell::new(drafts),
+            draft_revisions: RefCell::new(draft_revisions),
+            frame_all_tracked: Cell::new(false),
             width: Cell::new(size.0),
             height: Cell::new(size.1),
             title_bar: Cell::new(0.0),
@@ -214,6 +227,42 @@ impl Win {
             .unwrap_or(Value::Unit)
     }
 
+    pub(crate) fn read_at(&self, field: Field, path: &[usize]) -> Value {
+        if path.is_empty() {
+            return self.read(field);
+        }
+        self.drafts
+            .borrow()
+            .get(field.session)
+            .and_then(|fields| fields.as_ref())
+            .and_then(|fields| fields.get(field.field))
+            .map(|value| crate::value::at_ref(value, path))
+            .unwrap_or(Value::Unit)
+    }
+
+    /// Current write revision of draft field `field`.
+    pub(crate) fn draft_revision(&self, field: Field) -> u64 {
+        self.draft_revisions
+            .borrow()
+            .get(field.session)
+            .and_then(|fields| fields.as_ref())
+            .and_then(|fields| fields.get(field.field).copied())
+            .unwrap_or(0)
+    }
+
+    /// Hash the draft value at `path` without cloning it.
+    pub(crate) fn read_hash_at(&self, field: Field, path: &[usize]) -> u64 {
+        let drafts = self.drafts.borrow();
+        match drafts
+            .get(field.session)
+            .and_then(|fields| fields.as_ref())
+            .and_then(|fields| fields.get(field.field))
+        {
+            Some(value) => crate::cache::hash_at_path(value, path),
+            None => crate::cache::hash_value(&Value::Unit),
+        }
+    }
+
     /// Write a draft: the session runtime first, then the window's copy,
     /// which every window then shows. False when the runtime refused it.
     pub(crate) fn write(&self, field: Field, value: Value) -> bool {
@@ -249,7 +298,7 @@ impl Win {
         match status(&bytes) {
             Ok(_) => {
                 self.set(field, value);
-                crate::host::redraw_window(self.id.as_ref());
+                crate::host::redraw_window_tracked(self.id.as_ref());
                 true
             }
             Err(failure) => {
@@ -265,6 +314,11 @@ impl Win {
             && let Some(slot) = fields.get_mut(field.field)
         {
             *slot = value;
+            if let Some(Some(revs)) = self.draft_revisions.borrow_mut().get_mut(field.session)
+                && let Some(rev) = revs.get_mut(field.field)
+            {
+                *rev = rev.wrapping_add(1);
+            }
         }
     }
 }
@@ -279,7 +333,7 @@ struct Local {
 pub(crate) type Seeds = (Option<(u8, u8, u8)>, Option<(u8, u8, u8)>);
 
 #[derive(Clone)]
-struct Inner {
+pub struct Ctx {
     theme: Rc<Theme>,
     /// Whether the root window itself is dark (preserved across `with_appearance`).
     window_dark: bool,
@@ -293,7 +347,7 @@ struct Inner {
     instance: Rc<str>,
     locals: Option<Rc<Local>>,
     /// Row keys, outermost first: a control inside a list is its row's.
-    keys: Vec<Rc<str>>,
+    keys: Rc<[Rc<str>]>,
     /// False inside a disabled `Stack`.
     enabled: bool,
     /// The form the content is in, whose row metrics its sections take.
@@ -351,6 +405,11 @@ struct Inner {
     /// container it builds keeps the blur within its box. Not passed on to
     /// what it contains.
     blur_own: bool,
+    /// Active cache-dependency recording token while a synchronous
+    /// `cached_component` build is running. Cleared as soon as the synchronous
+    /// build returns so closures that captured a cloned `Ctx` (event handlers,
+    /// async tasks, `Drop`) never trip the build-scope assertion later.
+    recording: Option<Rc<Cell<bool>>>,
 }
 
 /// An opacity for an element's outermost box, and whether it took it.
@@ -368,10 +427,6 @@ impl Fade {
 /// Radii of a box's corners: top-left, top-right, bottom-right,
 /// bottom-left.
 pub type Corners = [f32; 4];
-
-/// The context content builds in.
-#[derive(Clone)]
-pub struct Ctx(Rc<Inner>);
 
 impl Ctx {
     /// A context detached from any open window, used by background surfaces
@@ -405,7 +460,7 @@ impl Ctx {
         controls: Option<Rc<RefCell<Vec<Control>>>>,
     ) -> Self {
         let window_dark = theme.dark;
-        Ctx(Rc::new(Inner {
+        Ctx {
             theme,
             window_dark,
             seeds,
@@ -413,7 +468,7 @@ impl Ctx {
             scope: scope.into(),
             instance: "".into(),
             locals: None,
-            keys: Vec::new(),
+            keys: Rc::from([]),
             enabled: true,
             form: crate::form::FormProps::default(),
             section_row: false,
@@ -436,14 +491,36 @@ impl Ctx {
             fade: None,
             blur: 0.0,
             blur_own: false,
-        }))
+            recording: None,
+        }
     }
 
-    fn with(&self, change: impl FnOnce(&mut Inner)) -> Self {
-        let mut inner = (*self.0).clone();
+    /// A context that records engine, draft and window reads into the active
+    /// dependency collector while `token` remains true.
+    pub(crate) fn with_recording(&self, token: Rc<Cell<bool>>) -> Self {
+        let mut inner = self.clone();
+        inner.recording = Some(token);
+        inner
+    }
+
+    /// A context with dependency recording disabled, for event handlers that
+    /// capture a context built inside a cached subtree and run later outside
+    /// any build scope.
+    pub(crate) fn without_recording(&self) -> Self {
+        let mut inner = self.clone();
+        inner.recording = None;
+        inner
+    }
+
+    fn is_recording(&self) -> bool {
+        self.recording.as_ref().is_some_and(|flag| flag.get())
+    }
+
+    fn with(&self, change: impl FnOnce(&mut Ctx)) -> Self {
+        let mut inner = self.clone();
         inner.fade = None;
         change(&mut inner);
-        Ctx(Rc::new(inner))
+        inner
     }
 
     /// The context of an element shown at `opacity` while it moves; whether
@@ -461,12 +538,12 @@ impl Ctx {
     /// motion has it.
     pub fn faded<E: gpui::Styled>(&self, element: E) -> E {
         // What a blurred container draws stays within its box.
-        let element = if self.0.blur_own {
+        let element = if self.blur_own {
             element.overflow_hidden()
         } else {
             element
         };
-        match &self.0.fade {
+        match &self.fade {
             Some(fade) => {
                 fade.taken.set(true);
                 element.opacity(fade.opacity)
@@ -477,7 +554,21 @@ impl Ctx {
 
     /// Engine state field `field`.
     pub fn engine(&self, field: usize) -> Value {
-        crate::host::state(field)
+        let value = crate::host::state(field);
+        if self.is_recording() {
+            crate::cache::record_engine_value(field, &[], &value);
+        }
+        value
+    }
+
+    /// The value at `path` inside engine state field `field`, without cloning
+    /// the whole record along the way.
+    pub fn engine_at(&self, field: usize, path: &[usize]) -> Value {
+        let value = crate::host::state_at(field, path);
+        if self.is_recording() {
+            crate::cache::record_engine_value(field, path, &value);
+        }
+        value
     }
 
     /// A field of the window's drafts.
@@ -485,10 +576,19 @@ impl Ctx {
         self.read(Field { session, field })
     }
 
+    /// The value at `path` inside one of the window's draft fields.
+    pub fn session_at(&self, session: usize, field: usize, path: &[usize]) -> Value {
+        let value = self.win.read_at(Field { session, field }, path);
+        if self.is_recording() {
+            crate::cache::record_session_value(&self.win, session, field, path, &value);
+        }
+        value
+    }
+
     /// A local variable: a component parameter, row variable or pattern
     /// binding.
     pub fn local(&self, name: &str) -> Value {
-        let mut local = self.0.locals.as_deref();
+        let mut local = self.locals.as_deref();
         while let Some(current) = local {
             if current.name == name {
                 return current.value.clone();
@@ -498,44 +598,70 @@ impl Ctx {
         Value::Unit
     }
 
+    /// The value at `path` inside a local variable, without cloning the whole
+    /// record along the way.
+    pub fn local_at(&self, name: &str, path: &[usize]) -> Value {
+        let mut local = self.locals.as_deref();
+        while let Some(current) = local {
+            if current.name == name {
+                return if path.is_empty() {
+                    current.value.clone()
+                } else {
+                    crate::value::at_ref(&current.value, path)
+                };
+            }
+            local = current.next.as_deref();
+        }
+        Value::Unit
+    }
+
     /// UI state of the window: its layout size (`compact`, `medium`,
     /// `expanded`, `large`), `short`; `idle` and `tv` never hold here.
     pub fn window(&self, field: &str) -> Value {
-        if field == "key" {
-            return Value::Text(self.0.win.key.to_string());
-        }
-        let def = host().def;
-        let width = f64::from(self.0.win.width.get());
-        let height = f64::from(self.0.win.height.get());
-        let compact = def.compact_below.unwrap_or(600.0);
-        let below = |limit: Option<f64>| limit.is_some_and(|limit| width < limit);
-        let size = if width < compact {
-            "compact"
-        } else if def.medium_below.is_some() && below(def.medium_below) {
-            "medium"
-        } else if def.expanded_below.is_none() || below(def.expanded_below) {
-            "expanded"
+        let value = if field == "key" {
+            Value::Text(self.win.key.to_string())
         } else {
-            "large"
+            let def = host().def;
+            let width = f64::from(self.win.width.get());
+            let height = f64::from(self.win.height.get());
+            let compact = def.compact_below.unwrap_or(600.0);
+            let below = |limit: Option<f64>| limit.is_some_and(|limit| width < limit);
+            let size = if width < compact {
+                "compact"
+            } else if def.medium_below.is_some() && below(def.medium_below) {
+                "medium"
+            } else if def.expanded_below.is_none() || below(def.expanded_below) {
+                "expanded"
+            } else {
+                "large"
+            };
+            Value::Bool(match field {
+                "compact" | "medium" | "expanded" | "large" => field == size,
+                "short" => height < compact,
+                "keyboard" => true,
+                "touch" => crate::native::touchscreen(),
+                "low_ram" => false,
+                "idle" => self.win.idle(),
+                "hovered" => self.win.pointer_inside.get(),
+                "fullscreen" => self.win.fullscreen.get(),
+                "menu_bar" => true,
+                _ => false,
+            })
         };
-        Value::Bool(match field {
-            "compact" | "medium" | "expanded" | "large" => field == size,
-            "short" => height < compact,
-            "keyboard" => true,
-            "touch" => crate::native::touchscreen(),
-            "low_ram" => false,
-            "idle" => self.0.win.idle(),
-            "hovered" => self.0.win.pointer_inside.get(),
-            "fullscreen" => self.0.win.fullscreen.get(),
-            "menu_bar" => true,
-            _ => false,
-        })
+        if self.is_recording() {
+            crate::cache::record_window(field, &value);
+        }
+        value
     }
 
     /// Playback state of an application player: one of the fields a
     /// declaration reads, such as `players.preview.position`.
     pub fn player(&self, player: &str, field: &str) -> Value {
-        crate::media::player_field_for_window(&self.0.win.id, player, field)
+        let value = crate::media::player_field_for_window(&self.win.id, player, field);
+        if self.is_recording() {
+            crate::cache::record_player_value(player, field, &value);
+        }
+        value
     }
 
     /// The context of a referenced component: its own name and parameters.
@@ -558,7 +684,7 @@ impl Ctx {
     /// The context with a local variable: a row variable or a binding of a
     /// pattern.
     pub fn with_local(&self, name: &'static str, value: Value) -> Self {
-        let next = self.0.locals.clone();
+        let next = self.locals.clone();
         self.with(|inner| {
             inner.locals = Some(Rc::new(Local { name, value, next }));
         })
@@ -566,14 +692,22 @@ impl Ctx {
 
     /// The context of a list row, by its key.
     pub fn with_key(&self, key: String) -> Self {
-        self.with(|inner| inner.keys.push(key.into()))
+        self.with(|inner| {
+            let mut next = Vec::with_capacity(inner.keys.len() + 1);
+            next.extend(inner.keys.iter().cloned());
+            next.push(key.into());
+            inner.keys = Rc::from(next);
+        })
     }
 
     /// The context of a list row by its key value; inside a scroll view
     /// that rests on items, the row is one of them.
     pub fn with_item(&self, key: &Value) -> Self {
         self.with(|inner| {
-            inner.keys.push(crate::value::key_text(key).into());
+            let mut next = Vec::with_capacity(inner.keys.len() + 1);
+            next.extend(inner.keys.iter().cloned());
+            next.push(crate::value::key_text(key).into());
+            inner.keys = Rc::from(next);
             inner.item_of = inner.scroll.take();
         })
     }
@@ -592,7 +726,7 @@ impl Ctx {
     }
 
     pub(crate) fn scroller(&self) -> Option<(Rc<str>, bool)> {
-        self.0.scroller.clone()
+        self.scroller.clone()
     }
 
     /// The context of the layers of a `Stack(under_bars:)`.
@@ -602,28 +736,28 @@ impl Ctx {
 
     /// Whether this content reaches under the title bar.
     pub fn is_under_bars(&self) -> bool {
-        self.0.under_bars
+        self.under_bars
     }
 
     pub(crate) fn item_of(&self) -> Option<Rc<str>> {
-        self.0.item_of.clone()
+        self.item_of.clone()
     }
 
     /// The scroll view whose items the rows of a list here are.
     pub(crate) fn scroll_of(&self) -> Option<Rc<str>> {
-        self.0.scroll.clone()
+        self.scroll.clone()
     }
 
     /// Whether the enclosing window itself is in dark appearance, ignoring
     /// local `appearance: dark` / `light` overrides.
     pub fn window_dark(&self) -> bool {
-        self.0.window_dark
+        self.window_dark
     }
 
     /// The context of content shown in the light or dark appearance
     /// whatever the window's (`appearance: dark`).
     pub fn with_appearance(&self, dark: bool) -> Self {
-        let seed = if dark { self.0.seeds.1 } else { self.0.seeds.0 };
+        let seed = if dark { self.seeds.1 } else { self.seeds.0 };
         self.with(|inner| {
             inner.theme = crate::theme::of(dark, seed);
             inner.foreground = None;
@@ -651,8 +785,7 @@ impl Ctx {
 
     /// The color of text and icons that name none.
     pub fn foreground(&self) -> gpui::Rgba {
-        self.0
-            .foreground
+        self.foreground
             .unwrap_or_else(|| self.color("text.primary"))
     }
 
@@ -662,7 +795,7 @@ impl Ctx {
     }
 
     pub fn enabled(&self) -> bool {
-        self.0.enabled
+        self.enabled
     }
 
     /// The context of a form's sections.
@@ -671,7 +804,7 @@ impl Ctx {
     }
 
     pub fn form(&self) -> crate::form::FormProps {
-        self.0.form
+        self.form
     }
 
     /// Whether rows built in this context already receive grouped `Section` insets.
@@ -680,7 +813,7 @@ impl Ctx {
     }
 
     pub fn in_section_row(&self) -> bool {
-        self.0.section_row
+        self.section_row
     }
 
     /// The context inside a `Navigation` whose path is `path`.
@@ -692,7 +825,7 @@ impl Ctx {
     }
 
     pub fn nav(&self) -> Option<Field> {
-        self.0.nav
+        self.nav
     }
 
     /// The context of a sidebar's items, which set `selection`.
@@ -701,7 +834,7 @@ impl Ctx {
     }
 
     pub fn sidebar(&self) -> Option<Field> {
-        self.0.sidebar
+        self.sidebar
     }
 
     pub fn in_toolbar(&self, inside: bool) -> Self {
@@ -709,7 +842,7 @@ impl Ctx {
     }
 
     pub fn toolbar(&self) -> bool {
-        self.0.toolbar
+        self.toolbar
     }
 
     /// The context of a container with content shown only while the
@@ -719,7 +852,7 @@ impl Ctx {
     }
 
     pub fn reveals(&self) -> bool {
-        self.0.reveal
+        self.reveal
     }
 
     /// The context of one element, with how it takes its container's
@@ -730,10 +863,10 @@ impl Ctx {
         let mut round = [0.0; 4];
         for (corner, radius) in round.iter_mut().enumerate() {
             if mask & (1 << corner) != 0 {
-                *radius = self.0.inner[corner];
+                *radius = self.inner[corner];
             }
         }
-        if round == self.0.round && round == self.0.inner && self.0.fade.is_none() {
+        if round == self.round && round == self.inner && self.fade.is_none() {
             return self.clone();
         }
         self.with(|inner| {
@@ -751,8 +884,8 @@ impl Ctx {
     /// past its border.
     pub fn effective_corners(&self, own: Option<f32>) -> Corners {
         match own {
-            Some(radius) => self.0.round.map(|outer| outer.max(radius)),
-            None => self.0.round,
+            Some(radius) => self.round.map(|outer| outer.max(radius)),
+            None => self.round,
         }
     }
 
@@ -769,7 +902,7 @@ impl Ctx {
                 corners[corner] = 0.0;
             }
         }
-        if corners == self.0.inner && self.0.fade.is_none() {
+        if corners == self.inner && self.fade.is_none() {
             return self.clone();
         }
         self.with(|inner| inner.inner = corners)
@@ -800,16 +933,16 @@ impl Ctx {
 
     /// Whether the content is in a `Modal`.
     pub fn in_modal_content(&self) -> bool {
-        self.0.modal
+        self.modal
     }
 
     /// The corners of the element's box that lie on rounded corners.
     pub fn round(&self) -> Corners {
-        self.0.round
+        self.round
     }
 
     pub fn grown(&self, grow: Grow) -> Self {
-        if self.0.grow == grow && !self.0.in_row && self.0.fade.is_none() && !self.0.blur_own {
+        if self.grow == grow && !self.in_row && self.fade.is_none() && !self.blur_own {
             return self.clone();
         }
         self.with(|inner| {
@@ -820,7 +953,7 @@ impl Ctx {
     }
 
     pub fn in_row(&self) -> Self {
-        if self.0.in_row {
+        if self.in_row {
             return self.clone();
         }
         self.with(|inner| {
@@ -829,14 +962,14 @@ impl Ctx {
     }
 
     pub fn is_in_row(&self) -> bool {
-        self.0.in_row
+        self.in_row
     }
 
     /// The context of an element blurred with `radius` points (`blur`),
     /// blurred as much as it already was too.
     pub fn blurred(&self, radius: f32) -> Self {
         let radius = radius.max(0.0);
-        let fade = self.0.fade.clone();
+        let fade = self.fade.clone();
         self.with(|inner| {
             inner.blur = (inner.blur * inner.blur + radius * radius).sqrt();
             inner.blur_own = true;
@@ -846,26 +979,26 @@ impl Ctx {
 
     /// How blurred what is built here is, in points.
     pub fn blur(&self) -> f32 {
-        self.0.blur
+        self.blur
     }
 
     pub fn grow(&self) -> Grow {
-        self.0.grow
+        self.grow
     }
 
     pub fn theme(&self) -> &Rc<Theme> {
-        &self.0.theme
+        &self.theme
     }
 
     pub fn win(&self) -> &Rc<Win> {
-        &self.0.win
+        &self.win
     }
 
     /// The control target of `id` here: `component.id`, with the row keys
     /// inside lists.
     pub fn target(&self, id: &str) -> String {
-        let mut target = format!("{}.{id}", self.0.scope);
-        for key in &self.0.keys {
+        let mut target = format!("{}.{id}", self.scope);
+        for key in self.keys.iter() {
             target.push_str(&format!("[{key}]"));
         }
         target
@@ -875,7 +1008,7 @@ impl Ctx {
     /// id, whether it is open, under the pointer, scrolled): its target,
     /// apart for each place its component is called.
     pub fn key(&self, id: &str) -> String {
-        format!("{}|{}", self.0.instance, self.target(id))
+        format!("{}|{}", self.instance, self.target(id))
     }
 
     /// An element id unique in the window for the control `id`.
@@ -884,41 +1017,45 @@ impl Ctx {
     }
 
     pub fn read(&self, field: Field) -> Value {
-        self.0.win.read(field)
+        let value = self.win.read(field);
+        if self.is_recording() {
+            crate::cache::record_session_value(&self.win, field.session, field.field, &[], &value);
+        }
+        value
     }
 
     pub fn write(&self, field: Field, value: Value) -> bool {
-        self.0.win.write(field, value)
+        self.win.write(field, value)
     }
 
     pub fn color(&self, role: &str) -> Rgba {
-        if let Some(tint) = self.0.tint {
+        if let Some(tint) = self.tint {
             match role {
                 "accent" | "accent.text" | "focus.indicator" | "selection.background" => {
-                    return self.0.theme.color(tint);
+                    return self.theme.color(tint);
                 }
                 "button.prominent.hover" => {
-                    let mut c = self.0.theme.color(tint);
+                    let mut c = self.theme.color(tint);
                     c.a *= 0.9;
                     return c;
                 }
                 "button.prominent.pressed" => {
-                    let mut c = self.0.theme.color(tint);
+                    let mut c = self.theme.color(tint);
                     c.a *= 0.8;
                     return c;
                 }
                 "on_accent" | "selection.foreground" => {
-                    return self.0.theme.color("surface.canvas");
+                    return self.theme.color("surface.canvas");
                 }
                 _ => {}
             }
         }
-        self.0.theme.color(role)
+        self.theme.color(role)
     }
 
     /// Whether the hosting window currently uses a dark appearance.
     pub fn theme_is_dark(&self) -> bool {
-        self.0.theme.dark
+        self.theme.dark
     }
 
     /// Resolve a Bern semantic color role in the hosting window's theme.
@@ -928,8 +1065,8 @@ impl Ctx {
 
     /// Resolve a theme role to light and dark RGB byte tuples for `WindowSet(accent:)`.
     pub fn role_accent(&self, role: &str) -> ((u8, u8, u8), (u8, u8, u8)) {
-        let light = crate::theme::of(false, self.0.seeds.0).role_rgb(role);
-        let dark = crate::theme::of(true, self.0.seeds.1).role_rgb(role);
+        let light = crate::theme::of(false, self.seeds.0).role_rgb(role);
+        let dark = crate::theme::of(true, self.seeds.1).role_rgb(role);
         (light, dark)
     }
 
@@ -942,13 +1079,100 @@ impl Ctx {
 
     /// List a control for external entries, while they look.
     pub fn list(&self, control: Control) {
-        if let Some(controls) = &self.0.controls {
+        if let Some(controls) = &self.controls {
             controls.borrow_mut().push(control);
         }
     }
 
     pub fn listing(&self) -> bool {
-        self.0.controls.is_some()
+        self.controls.is_some()
+    }
+
+    /// Structural/theme/window signature that invalidates cached subtrees
+    /// even when no engine/session dependency itself changed.
+    pub(crate) fn cache_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (Rc::as_ptr(&self.theme) as usize).hash(&mut hasher);
+        self.theme.dark.hash(&mut hasher);
+        self.window_dark.hash(&mut hasher);
+        self.seeds.hash(&mut hasher);
+        crate::theme::palette_revision().hash(&mut hasher);
+        crate::text::revision().hash(&mut hasher);
+        crate::units::scale().to_bits().hash(&mut hasher);
+        self.scope.hash(&mut hasher);
+        self.instance.hash(&mut hasher);
+        self.keys.hash(&mut hasher);
+        self.enabled.hash(&mut hasher);
+        (
+            self.form.gap.to_bits(),
+            self.form.row_height.map(f32::to_bits),
+            self.form.padding_x.map(f32::to_bits),
+            self.form.padding_y.map(f32::to_bits),
+        )
+            .hash(&mut hasher);
+        self.section_row.hash(&mut hasher);
+        (
+            self.nav.map(|f| (f.session, f.field)),
+            self.sidebar.map(|f| (f.session, f.field)),
+        )
+            .hash(&mut hasher);
+        self.toolbar.hash(&mut hasher);
+        self.reveal.hash(&mut hasher);
+        self.foreground
+            .map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()])
+            .hash(&mut hasher);
+        self.tint.hash(&mut hasher);
+        (
+            self.scroll.as_deref(),
+            self.item_of.as_deref(),
+            self.scroller.as_ref().map(|(k, h)| (k.as_ref(), *h)),
+        )
+            .hash(&mut hasher);
+        self.under_bars.hash(&mut hasher);
+        (
+            self.grow.flex,
+            self.grow.width,
+            self.grow.height,
+            self.grow.keep,
+        )
+            .hash(&mut hasher);
+        self.in_row.hash(&mut hasher);
+        (self.round.map(f32::to_bits), self.inner.map(f32::to_bits)).hash(&mut hasher);
+        self.modal.hash(&mut hasher);
+        self.fade
+            .as_ref()
+            .map(|f| f.opacity.to_bits())
+            .hash(&mut hasher);
+        (self.blur.to_bits(), self.blur_own).hash(&mut hasher);
+        let mut local_count = 0usize;
+        let mut local = self.locals.as_deref();
+        while let Some(current) = local {
+            local_count += 1;
+            local = current.next.as_deref();
+        }
+        local_count.hash(&mut hasher);
+        let mut local = self.locals.as_deref();
+        while let Some(current) = local {
+            current.name.hash(&mut hasher);
+            crate::cache::hash_value(&current.value).hash(&mut hasher);
+            local = current.next.as_deref();
+        }
+        (
+            self.win.id.as_ref(),
+            self.win.key.as_ref(),
+            self.win.width.get().to_bits(),
+            self.win.height.get().to_bits(),
+            self.win.title_bar.get().to_bits(),
+            self.win.inset.get().to_bits(),
+            self.win.caption.get().0.to_bits(),
+            self.win.caption.get().1.to_bits(),
+            self.win.inline_menu.get(),
+            self.win.fullscreen.get(),
+            self.win.bar_toolbar.get(),
+        )
+            .hash(&mut hasher);
+        hasher.finish()
     }
 }
 
@@ -1034,6 +1258,53 @@ mod tests {
             ctx_keyed.window("key"),
             Value::Text("inspector".to_string())
         );
+    }
+
+    #[test]
+    fn session_at_and_local_at_read_nested_fields() {
+        let draft = Value::Record(vec![
+            Value::Int(7),
+            Value::Record(vec![Value::Text("nested".into()), Value::Bool(true)]),
+        ]);
+        let win = Win::new(
+            1,
+            2,
+            Rc::from("main#1"),
+            vec![None, Some(vec![draft.clone(), Value::Int(3)])],
+            (800.0, 600.0),
+            None,
+        );
+        let root = Ctx::root(
+            crate::theme::of(false, None),
+            (None, None),
+            win,
+            "main",
+            None,
+        );
+
+        assert_eq!(root.session_at(1, 0, &[]), draft);
+        assert_eq!(root.session_at(1, 0, &[1, 0]), Value::Text("nested".into()));
+        assert_eq!(root.session_at(1, 1, &[0]), Value::Unit);
+        assert_eq!(root.session_at(0, 0, &[0]), Value::Unit);
+        assert_eq!(root.session_at(2, 0, &[0]), Value::Unit);
+
+        let with_local = root.with_local("item", draft.clone()).with_local(
+            "scalar",
+            Value::Record(vec![Value::Text("a".into()), Value::Int(5)]),
+        );
+        assert_eq!(
+            with_local.local_at("item", &[1, 0]),
+            Value::Text("nested".into())
+        );
+        assert_eq!(with_local.local_at("item", &[]), draft);
+        assert_eq!(with_local.local_at("scalar", &[1]), Value::Int(5));
+        assert_eq!(with_local.local_at("item", &[9]), Value::Unit);
+        assert_eq!(with_local.local_at("missing", &[0]), Value::Unit);
+        // Shadowing looks up the innermost binding first.
+        let shadowed = with_local.with_local("item", Value::Text("shadow".into()));
+        assert_eq!(shadowed.local_at("item", &[]), Value::Text("shadow".into()));
+        assert_eq!(with_local.local_at("item", &[0]), Value::Int(7));
+        assert_eq!(root.local_at("item", &[]), Value::Unit);
     }
 
     #[test]

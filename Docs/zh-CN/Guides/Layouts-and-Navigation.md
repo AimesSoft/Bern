@@ -127,3 +127,26 @@ pub fn media_controls(app: media::Client) -> impl View {
 | `B401` | 手表目标（`watchos` / `wearos`）可达的 `Adaptive` 缺少 `Layout(size: watch)` |
 
 每次构建都会在 `target/bern/<目标>/` 下生成机器可读的功能覆盖报告 `features.json`。
+
+## 5. 子树缓存（`#[component(cached)]`）
+
+为组件加上 `#[component(cached)]`（可与 `features = ...` 组合使用）后，GPUI 后端会在无关引擎状态或会话草稿更新的帧里复用该子树的 prepaint 与 paint 结果。其余六个后端（`swiftui`、`winui3`、`gtk`、`qt`、`compose`、`web`）会接受该属性并直接忽略。
+
+```rust
+#[component(cached)]
+pub fn inspector_panel(app: app::Client) -> impl View {
+    ui! {
+        Stack {
+            Text(value: app.state.title)
+        }
+    }
+}
+```
+
+适用条件与语义：
+
+- **根节点要求**：函数体必须是单个不含 `under_bars: true` 的 `Stack { … }`；其他根节点会在 `bern-syntax` 阶段直接报编译错误。
+- **默认失效**：任何未追踪的刷新——普通 `Window::refresh()`、原生 hover/active/drag 样式变化、普通实体 `notify`（如文本输入）、窗口尺寸变化或线程局部 UI 重绘——都会重建该子树，避免交互状态陈旧。
+- **命中条件**：仅当本帧汇入的所有失效都来自已追踪来源（引擎状态或会话草稿写入）、结构签名（主题、深浅色、语言、缩放、局部参数、窗口尺寸）未变化，且所有已记录依赖一致时才会命中缓存（引擎与会话字段会先比对写入修订号，未变化时跳过哈希）。
+- **每帧注册副作用**：命中与否在窗口的 `begin`/`end` 区间内同步判定。未命中期间登记的快捷键、模态标记、文件打开器、工具栏与空闲区域标记，会在命中时按原顺序同步重放。
+- **嵌套与动态子树**：嵌套的 `#[component(cached)]` 会内联构建，将其依赖、注册日志和禁用标记并入外层缓存。包含 `Query`、`Media`、`WebPage`、`Motion` 或 `Skeleton` 的子树保持不缓存。控件/无障碍遍历（`c.listing()`）以及同帧重复出现的 key 也会绕过缓存。

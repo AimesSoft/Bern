@@ -1,4 +1,4 @@
-error: expected `features = FeaturesEnum`
+error: expected `cached` or `features = FeaturesEnum`
   --> tests/ui/fail_component_arguments.rs:26:13
    |
 26 | #[component(feature = PageFeature)]
