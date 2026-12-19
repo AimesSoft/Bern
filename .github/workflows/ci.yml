@@ -173,6 +173,21 @@ jobs:
             exit 1
           fi
           cargo test --features linux,test-support --lib "cache::"
+      - name: Test gpui-pre-linux tablet and stylus input
+        working-directory: crates/bern-gpui/vendor/gpui-pre-linux
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/bern-gpui/target
+        run: |
+          args=(--features test-support --lib
+            --config 'patch.crates-io.gpui-pre.path="../gpui-pre"'
+            --config 'patch.crates-io.gpui-pre-wgpu.path="../gpui-pre-wgpu"')
+          count=$(cargo test "${args[@]}" tablet_tool_tests -- --list | grep -c ': test$' || true)
+          echo "Matched $count tablet and stylus tests"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::The tablet_tool_tests filter matched no tests"
+            exit 1
+          fi
+          cargo test "${args[@]}" tablet_tool_tests
       - name: Check bern-gpui-md3e (linux)
         working-directory: crates/bern-gpui-md3e
         run: cargo check --features linux --lib
