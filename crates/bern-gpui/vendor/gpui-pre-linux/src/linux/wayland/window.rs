@@ -142,6 +142,9 @@ pub struct WaylandWindowState {
     window_controls: WindowControls,
     client_inset: Option<Pixels>,
     client_corner_radii: Corners<Pixels>,
+    /// The window geometry last sent to the compositor; it persists across
+    /// commits, so an unchanged geometry is not sent again.
+    window_geometry: Option<Bounds<i32>>,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
@@ -643,6 +646,7 @@ impl WaylandWindowState {
             window_controls: WindowControls::default(),
             client_inset: None,
             client_corner_radii: Corners::default(),
+            window_geometry: None,
             accesskit_adapter: None,
         })
     }
@@ -1167,23 +1171,10 @@ impl WaylandWindowStatePtr {
                     }
                 }
             }
-            let state = self.state.borrow_mut();
+            let mut state = self.state.borrow_mut();
             state.surface_state.ack_configure(serial);
-
-            let window_geometry = inset_by_tiling(
-                state.bounds.map_origin(|_| px(0.0)),
-                state.inset(),
-                state.tiling,
-            )
-            .map(|v| f32::from(v) as i32)
-            .map_size(|v| if v <= 0 { 1 } else { v });
-
-            state.surface_state.set_geometry(
-                window_geometry.origin.x,
-                window_geometry.origin.y,
-                window_geometry.size.width,
-                window_geometry.size.height,
-            );
+            let size = state.bounds.size;
+            sync_window_geometry(&mut state, size);
 
             let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
             update_window(state);
@@ -1224,7 +1215,12 @@ impl WaylandWindowStatePtr {
                     return;
                 }
             }
-            update_window(self.state.borrow_mut());
+            {
+                let mut state = self.state.borrow_mut();
+                let size = state.bounds.size;
+                sync_window_geometry(&mut state, size);
+                update_window(state);
+            }
             self.request_redraw();
         }
     }
@@ -1783,7 +1779,7 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn resize(&mut self, size: Size<Pixels>) {
-        let state = self.borrow();
+        let mut state = self.borrow_mut();
         let state_ptr = self.0.clone();
 
         // A popup's placement is the compositor's, so a resize re-runs the positioner and the
@@ -1806,23 +1802,7 @@ impl PlatformWindow for WaylandWindow {
         // Keep window geometry consistent with configure handling. On Wayland, window geometry is
         // surface-local: resizing should not attempt to translate the window; the compositor
         // controls placement. We also account for client-side decoration insets and tiling.
-        let window_geometry = inset_by_tiling(
-            Bounds {
-                origin: Point::default(),
-                size,
-            },
-            state.inset(),
-            state.tiling,
-        )
-        .map(|v| f32::from(v) as i32)
-        .map_size(|v| if v <= 0 { 1 } else { v });
-
-        state.surface_state.set_geometry(
-            window_geometry.origin.x,
-            window_geometry.origin.y,
-            window_geometry.size.width,
-            window_geometry.size.height,
-        );
+        sync_window_geometry(&mut state, size);
 
         state
             .globals
@@ -2219,6 +2199,8 @@ impl PlatformWindow for WaylandWindow {
             Some(decoration) => {
                 decoration.set_mode(decorations.to_xdg());
                 state.decorations = decorations;
+                let size = state.bounds.size;
+                sync_window_geometry(&mut state, size);
                 update_window(state);
             }
             None => {
@@ -2228,6 +2210,8 @@ impl PlatformWindow for WaylandWindow {
                     );
                 }
                 state.decorations = WindowDecorations::Client;
+                let size = state.bounds.size;
+                sync_window_geometry(&mut state, size);
                 update_window(state);
             }
         }
@@ -2243,6 +2227,8 @@ impl PlatformWindow for WaylandWindow {
         let mut state = self.borrow_mut();
         if Some(inset) != state.client_inset {
             state.client_inset = Some(inset);
+            let size = state.bounds.size;
+            sync_window_geometry(&mut state, size);
             update_window(state);
             self.0.request_redraw();
         }
@@ -2609,6 +2595,44 @@ fn compute_outer_size(
     })
 }
 
+/// Tell the compositor where the content of a `size` surface is: the surface
+/// without the client-side shadow padding on the sides that are not tiled.
+/// The compositor's focus ring, tiling layout and snapping follow this
+/// geometry. Every change of the surface size, the client inset, the
+/// decoration mode or the tiling goes through here (configure, `resize`,
+/// `set_client_inset`, `request_decorations` and decoration configure), so
+/// the geometry always matches the padding the next committed buffer draws.
+/// The geometry persists across commits: an unchanged one is not sent again.
+fn sync_window_geometry(state: &mut WaylandWindowState, size: Size<Pixels>) {
+    let geometry = content_geometry(size, state.inset(), state.tiling);
+    if state.window_geometry == Some(geometry) {
+        return;
+    }
+    state.window_geometry = Some(geometry);
+    state.surface_state.set_geometry(
+        geometry.origin.x,
+        geometry.origin.y,
+        geometry.size.width,
+        geometry.size.height,
+    );
+}
+
+/// The window geometry, in whole surface-local logical pixels, of the content
+/// of a `size` surface with `inset` of padding on every side not in `tiling`.
+/// The protocol requires a positive size, so an empty side becomes 1.
+fn content_geometry(size: Size<Pixels>, inset: Pixels, tiling: Tiling) -> Bounds<i32> {
+    inset_by_tiling(
+        Bounds {
+            origin: Point::default(),
+            size,
+        },
+        inset,
+        tiling,
+    )
+    .map(|v| f32::from(v) as i32)
+    .map_size(|v| if v <= 0 { 1 } else { v })
+}
+
 fn inset_by_tiling(mut bounds: Bounds<Pixels>, inset: Pixels, tiling: Tiling) -> Bounds<Pixels> {
     if !tiling.top {
         bounds.origin.y += inset;
@@ -2626,4 +2650,97 @@ fn inset_by_tiling(mut bounds: Bounds<Pixels>, inset: Pixels, tiling: Tiling) ->
     }
 
     bounds
+}
+
+#[cfg(test)]
+mod window_geometry_tests {
+    use super::{content_geometry, inset_by_tiling};
+    use gpui::{Bounds, Pixels, Point, Tiling, point, px, size};
+
+    fn surface(width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: Point::default(),
+            size: size(px(width), px(height)),
+        }
+    }
+
+    fn tiling(top: bool, bottom: bool, left: bool, right: bool) -> Tiling {
+        Tiling {
+            top,
+            left,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn floating_geometry_drops_the_padding_on_every_side() {
+        let inset = px(12.0);
+        assert_eq!(
+            inset_by_tiling(surface(800.0, 600.0), inset, Tiling::default()),
+            Bounds {
+                origin: point(px(12.0), px(12.0)),
+                size: size(px(776.0), px(576.0)),
+            }
+        );
+        assert_eq!(
+            content_geometry(size(px(800.0), px(600.0)), inset, Tiling::default()),
+            Bounds {
+                origin: point(12, 12),
+                size: size(776, 576),
+            }
+        );
+    }
+
+    #[test]
+    fn tiled_sides_keep_no_padding() {
+        let inset = 12.0;
+        for top in [false, true] {
+            for bottom in [false, true] {
+                for left in [false, true] {
+                    for right in [false, true] {
+                        let tiling = tiling(top, bottom, left, right);
+                        let pad = |tiled: bool| if tiled { 0.0 } else { inset };
+                        let expected = Bounds {
+                            origin: point(px(pad(left)), px(pad(top))),
+                            size: size(
+                                px(800.0 - pad(left) - pad(right)),
+                                px(600.0 - pad(top) - pad(bottom)),
+                            ),
+                        };
+                        assert_eq!(
+                            inset_by_tiling(surface(800.0, 600.0), px(inset), tiling),
+                            expected,
+                            "{tiling:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fully_tiled_or_zero_inset_geometry_is_the_whole_surface() {
+        let whole = surface(800.0, 600.0);
+        assert_eq!(inset_by_tiling(whole, px(12.0), Tiling::tiled()), whole);
+        for top in [false, true] {
+            for left in [false, true] {
+                let tiling = tiling(top, !top, left, !left);
+                assert_eq!(inset_by_tiling(whole, px(0.0), tiling), whole);
+            }
+        }
+        assert_eq!(inset_by_tiling(whole, px(0.0), Tiling::default()), whole);
+    }
+
+    #[test]
+    fn empty_content_geometry_keeps_a_positive_size() {
+        let inset = px(12.0);
+        for (width, height) in [(24.0, 24.0), (10.0, 10.0), (0.0, 0.0), (24.0, 600.0)] {
+            let geometry = content_geometry(size(px(width), px(height)), inset, Tiling::default());
+            assert!(geometry.size.width >= 1, "{width}x{height}: {geometry:?}");
+            assert!(geometry.size.height >= 1, "{width}x{height}: {geometry:?}");
+        }
+        let geometry = content_geometry(size(px(25.0), px(26.0)), inset, Tiling::default());
+        assert_eq!(geometry.size, size(1, 2));
+    }
 }

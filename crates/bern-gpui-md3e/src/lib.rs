@@ -86,7 +86,23 @@ impl AssetSource for CompositeAssets {
 /// Initialize GPUI Component and Material 3 Expressive runtime state on the
 /// GPUI application context, including the initial HCT dynamic color scheme.
 pub fn init(brand_seed: Option<(u8, u8, u8)>, cx: &mut App) {
-    gpui_component::init(cx);
+    // Initialize `gpui-component`'s theme and the shared Base runtime directly
+    // instead of calling its full `init`, which also registers the
+    // `WindowState` root plugin. That plugin wraps every window in a second
+    // 20px client shadow and border frame on Linux and sets the client inset
+    // to 20px on every frame, fighting the frame Bern draws itself (its own
+    // shadow, outline, corners and resize edges, and the window geometry it
+    // reports). MD3E renders its controls through `gpui-base` and
+    // `gpui-kit-material`; only their theme projection needs `gpui-component`.
+    //
+    // Constraint: without that init there is no `gpui-component` `Root` in
+    // any window, so components that depend on it (`Input`, `Menu`,
+    // `Dialog`, `Notification` and the other `WindowExt` helpers) must not
+    // be used in this crate; they panic with `ROOT_MISSING`. Only
+    // `gpui_component::theme` may be referenced, which the
+    // `gpui_component_use_is_limited_to_theme` test enforces.
+    gpui_component::theme::init(cx);
+    gpui_base::init(cx);
     gpui_kit_material::init(cx);
     let dark = gpui_kit_material::theme::system_dark(cx);
     let initial = theme::scheme_for(dark, brand_seed);
@@ -773,6 +789,51 @@ mod tests {
     };
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    /// `init` registers no `gpui-component` `Root`, so this crate may only
+    /// use the theme module; components that need a `Root` panic.
+    #[test]
+    fn gpui_component_use_is_limited_to_theme() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offending = Vec::new();
+        let mut files = vec![src];
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                for entry in std::fs::read_dir(&path).unwrap() {
+                    files.push(entry.unwrap().path());
+                }
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (index, line) in text.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or_default();
+                // Split so the needle does not match this test's own source.
+                let needle = concat!("gpui_", "component::");
+                let mut rest = code;
+                while let Some(at) = rest.find(needle) {
+                    let after = &rest[at + needle.len()..];
+                    if !after.starts_with("theme") {
+                        offending.push(format!(
+                            "{}:{}: {}",
+                            path.display(),
+                            index + 1,
+                            line.trim()
+                        ));
+                        break;
+                    }
+                    rest = after;
+                }
+            }
+        }
+        assert!(
+            offending.is_empty(),
+            "only `gpui_component::theme` may be used without a `Root`:\n{}",
+            offending.join("\n")
+        );
+    }
 
     #[test]
     fn md3e_kit_descriptor_and_overlay_corners_match_material_tokens() {

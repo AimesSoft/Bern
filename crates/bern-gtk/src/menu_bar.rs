@@ -22,6 +22,9 @@ use std::time::Duration;
 /// Generated function that populates a window's menu bar from current state.
 pub type MenuBarFn = fn(&Ctx, &mut MenuBarBuilder);
 
+type ShortcutHandler = Rc<dyn Fn()>;
+type ShortcutEntry = (String, ShortcutHandler);
+
 struct MenuEntry {
     kind: MenuEntryKind,
 }
@@ -300,7 +303,7 @@ struct MenuUpdate {
     model: gio::Menu,
     group: gio::SimpleActionGroup,
     accels: Vec<(String, String)>,
-    shortcuts: Vec<(String, Rc<dyn Fn()>)>,
+    shortcuts: Vec<ShortcutEntry>,
 }
 
 #[derive(Default)]
@@ -318,7 +321,7 @@ fn populate_menu(
     group: &gio::SimpleActionGroup,
     next_id: &mut usize,
     accels: &mut Vec<(String, String)>,
-    shortcuts: &mut Vec<(String, Rc<dyn Fn()>)>,
+    shortcuts: &mut Vec<ShortcutEntry>,
 ) -> (gio::Menu, Vec<Vec<MenuKeyItem>>) {
     let menu = gio::Menu::new();
     let mut section = gio::Menu::new();
