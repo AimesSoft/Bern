@@ -11,6 +11,7 @@ publish = false
 # `bern build` generates. It is not a member of the Bern workspace, so GPUI
 # is never a requirement for building the other targets.
 [workspace]
+exclude = ["vendor"]
 
 [dependencies]
 bern-ffi = { path = "../bern-ffi" }
