@@ -358,6 +358,18 @@ pub(crate) fn changed_window(cx: &mut App, window_id: &str) {
     }
 }
 
+/// Redraw only the single window matching `window_id`, marking the
+/// invalidation as tracked (session draft updates).
+pub(crate) fn changed_window_tracked(cx: &mut App, window_id: &str) {
+    for view in views() {
+        let _ = view.update(cx, |window, cx| {
+            if window.win.id.as_ref() == window_id {
+                cx.notify_tracked();
+            }
+        });
+    }
+}
+
 /// Redraw only the windows whose ids are in `window_ids`.
 pub(crate) fn changed_windows(cx: &mut App, window_ids: &std::collections::HashSet<String>) {
     if window_ids.is_empty() {
@@ -385,7 +397,7 @@ pub(crate) fn changed_fields(cx: &mut App, fields: &[usize]) {
                 .iter()
                 .any(|read| fields.contains(read))
             {
-                cx.notify();
+                cx.notify_tracked();
             }
         });
     }
@@ -830,6 +842,10 @@ impl Render for WindowView {
         let frame_t0 = crate::trace::enabled().then(crate::trace::now);
         crate::content::flush_pending_drops(window);
         self.win
+            .frame_all_tracked
+            .set(window.invalidations_all_tracked());
+        crate::cache::begin_frame(&self.win.id);
+        self.win
             .frame_seq
             .set(self.win.frame_seq.get().wrapping_add(1));
         crate::host::menus_follow_language(cx);
@@ -845,16 +861,20 @@ impl Render for WindowView {
             self.def.borderless,
             self.win.bar_toolbar.get(),
         );
+        // The corners and shadow inset of the content: none while square, full
+        // screen, or server-decorated. Both calls are no-ops while the frame
+        // keeps its shape.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            window.set_client_inset(gpui::px(frame.inset));
+            window.set_client_corner_radii(gpui::Corners::all(gpui::px(frame.corner)));
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         if frame.drawn {
             window.set_client_inset(gpui::px(frame.inset));
         } else if self.def.borderless {
             window.set_client_inset(gpui::px(0.0));
         }
-        // The corners of the content, which bound a blurred background's
-        // region: none while square, full screen or not drawn here. Both
-        // calls are no-ops while the frame keeps its shape.
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        window.set_client_corner_radii(gpui::Corners::all(gpui::px(frame.corner)));
         #[cfg(target_os = "macos")]
         crate::chrome::place_lights(window, &self.win, frame);
         let top = frame.top;

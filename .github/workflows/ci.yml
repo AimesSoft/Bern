@@ -192,7 +192,7 @@ jobs:
           done
       - name: Test bern-gpui-md3e (linux)
         working-directory: crates/bern-gpui-md3e
-        run: cargo test --features linux --lib
+        run: cargo test --features linux,test-support --lib
 
   gpui-macos:
     name: bern-gpui (macOS compile)
