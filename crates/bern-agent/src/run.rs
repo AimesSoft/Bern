@@ -621,10 +621,12 @@ impl Agent {
         context.scope.cancel();
         let discovery = discovery?;
         // Ensure any restored interrupted session is closed before appending the
-        // next user turn, and drop old turns' reasoning traces so history budget
-        // is spent on facts and tool results rather than stale chain-of-thought.
+        // next user turn, drop old turns' reasoning traces so history budget is
+        // spent on facts and tool results, and scrub any leaked raw tool-call
+        // markup from prior snapshots so the model does not imitate it.
         state.close_interrupted_calls();
         state.strip_prior_reasoning();
+        state.sanitize_raw_tool_markup();
         state.messages.push(json!({"role":"user","content":input}));
         let env = Dialogue {
             agent: self,

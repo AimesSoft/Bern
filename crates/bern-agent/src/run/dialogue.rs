@@ -1,8 +1,109 @@
 use super::*;
+use crate::session::{RawMarkupPrefix, dsml_prefix_match, is_raw_tool_call_markup};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
+
+const FINAL_TURN_NOTICE: &str = "This is the final step in this turn's step budget. Tools are disabled for this step. Do not call any tools and do not output raw tool-call markup. Synthesize everything you have completed and discovered so far into a clear reply in the user's language, and briefly note any remaining work the user can ask you to continue.";
+
+const FINAL_TURN_RETRY_NOTICE: &str = "Step budget is exhausted and no tool call was executed. Reply in plain natural language in the user's language summarizing what was completed, what was found, and what remains. Do not call any tools or output any tool-call markup.";
+
+const RAW_MARKUP_RETRY_NOTICE: &str = "Your previous output contained raw unparsed tool-call markup, which cannot be executed. Either invoke tools through the structured tool-calling interface or reply directly to the user in plain natural language without raw markup.";
+
+const STREAM_MARKUP_BUFFER_LIMIT: usize = 48;
+
+enum StreamMarkupGuard {
+    Buffering(String),
+    PassThrough,
+    Suppressing(String),
+}
+
+impl StreamMarkupGuard {
+    fn new() -> Self {
+        Self::Buffering(String::new())
+    }
+
+    fn push(&mut self, chunk: &str, run: &RunHandle, emitted: &AtomicBool) {
+        if chunk.is_empty() {
+            return;
+        }
+        match self {
+            Self::PassThrough => {
+                emitted.store(true, Ordering::Release);
+                run.emit(Event::TextDelta { text: chunk.into() });
+            }
+            Self::Suppressing(buf) => {
+                buf.push_str(chunk);
+            }
+            Self::Buffering(buf) => {
+                buf.push_str(chunk);
+                match dsml_prefix_match(buf) {
+                    RawMarkupPrefix::Matched => {
+                        let buffered = std::mem::take(buf);
+                        *self = Self::Suppressing(buffered);
+                    }
+                    RawMarkupPrefix::Partial if buf.len() <= STREAM_MARKUP_BUFFER_LIMIT => {}
+                    RawMarkupPrefix::Partial | RawMarkupPrefix::Mismatch => {
+                        let buffered = std::mem::take(buf);
+                        *self = Self::PassThrough;
+                        if !buffered.is_empty() {
+                            emitted.store(true, Ordering::Release);
+                            run.emit(Event::TextDelta { text: buffered });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self, final_text: Option<&str>, run: &RunHandle, emitted: &AtomicBool) {
+        match self {
+            Self::PassThrough => {}
+            Self::Buffering(buf) => {
+                let buffered = std::mem::take(buf);
+                *self = Self::PassThrough;
+                if !buffered.is_empty() {
+                    emitted.store(true, Ordering::Release);
+                    run.emit(Event::TextDelta { text: buffered });
+                }
+            }
+            Self::Suppressing(buf) => {
+                let is_leak = final_text.is_some_and(is_raw_tool_call_markup);
+                let buffered = std::mem::take(buf);
+                *self = Self::PassThrough;
+                if !is_leak && !buffered.is_empty() {
+                    emitted.store(true, Ordering::Release);
+                    run.emit(Event::TextDelta { text: buffered });
+                }
+            }
+        }
+    }
+}
+
+fn append_user_notice(messages: &mut Vec<Value>, notice: &str) {
+    if let Some(last) = messages.last_mut()
+        && last["role"].as_str() == Some("user")
+    {
+        if let Some(text) = last["content"].as_str() {
+            let combined = if text.is_empty() {
+                notice.to_owned()
+            } else {
+                format!("{text}\n\n{notice}")
+            };
+            last["content"] = json!(combined);
+            return;
+        }
+        if let Some(parts) = last["content"].as_array_mut() {
+            parts.push(json!({"type": "text", "text": notice}));
+            return;
+        }
+    }
+    messages.push(json!({"role": "user", "content": notice}));
+}
 
 fn repeatable_lookup(name: &str) -> bool {
     matches!(
@@ -129,17 +230,19 @@ impl Dialogue<'_> {
             let run = self.run.clone();
             let activity = Arc::new(AtomicU64::new(0));
             let emitted = Arc::new(AtomicBool::new(false));
+            let text_guard = Arc::new(Mutex::new(StreamMarkupGuard::new()));
             let activity_cb = activity.clone();
             let emitted_cb = emitted.clone();
+            let text_guard_cb = text_guard.clone();
             let sink = Arc::new(move |delta: ModelDelta<'_>| {
                 activity_cb.fetch_add(1, Ordering::Release);
                 if visible && active.check().is_ok() && run.0.cancel.check().is_ok() {
                     match delta {
                         ModelDelta::Text(s) => {
-                            if !s.is_empty() {
-                                emitted_cb.store(true, Ordering::Release);
-                            }
-                            run.emit(Event::TextDelta { text: s.into() })
+                            text_guard_cb
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(s, &run, &emitted_cb);
                         }
                         ModelDelta::Reasoning(s) if !s.is_empty() => {
                             emitted_cb.store(true, Ordering::Release);
@@ -214,7 +317,16 @@ impl Dialogue<'_> {
             .await;
             scope.cancel();
             match result {
-                Ok(value) => return Ok(value),
+                Ok(value) => {
+                    if visible && self.run.0.cancel.check().is_ok() {
+                        text_guard.lock().unwrap_or_else(|e| e.into_inner()).finish(
+                            value["content"].as_str(),
+                            self.run,
+                            &emitted,
+                        );
+                    }
+                    return Ok(value);
+                }
                 Err(err)
                     if attempt + 1 < max_attempts
                         && !emitted.load(Ordering::Acquire)
@@ -361,10 +473,6 @@ impl Dialogue<'_> {
                 ));
             }
         }
-        if let Some(notice) = budget_notice {
-            prompt.push('\n');
-            prompt.push_str(notice);
-        }
         let mut messages = vec![json!({"role":"system","content":prompt})];
         if !child && !state.plan.steps.is_empty() {
             messages.push(
@@ -391,6 +499,9 @@ impl Dialogue<'_> {
                 vision::attachment_message(pending_images)
             });
         }
+        if let Some(notice) = budget_notice {
+            append_user_notice(&mut messages, notice);
+        }
         Ok(messages)
     }
     pub(super) async fn reply(
@@ -414,10 +525,7 @@ impl Dialogue<'_> {
             let remaining = limit.saturating_sub(*turns);
             let final_turn = remaining == 0 && limit > 1;
             let budget_notice = if final_turn {
-                Some(
-                    "This is the final step in this turn's step budget. Tools are disabled for this step. Synthesize everything you have completed and discovered so far into a clear reply in the user's language, and briefly note any remaining work the user can ask you to continue. Do not output raw tool-call markup."
-                        .to_owned(),
-                )
+                Some(FINAL_TURN_NOTICE.to_owned())
             } else if limit >= 4 && remaining <= 2 {
                 Some(format!(
                     "Step budget notice: only {remaining} tool-calling step(s) remain before you must give your final reply. Avoid repeating earlier lookups, complete only essential actions, and prepare your answer."
@@ -426,20 +534,36 @@ impl Dialogue<'_> {
                 None
             };
             let mut tools = self.agent.schemas(child);
-            if !final_turn && official_deepseek(&self.account) {
+            if official_deepseek(&self.account) {
                 match self.agent.provider_web_tools {
-                    ProviderWeb::Hosted if self.account.model == "deepseek-flash" => tools.extend([
-                        json!({"type":"deepseek_web_search"}), json!({"type":"deepseek_read_url"}),
-                    ]),
+                    ProviderWeb::Hosted if !final_turn && self.account.model == "deepseek-flash" => {
+                        tools.extend([
+                            json!({"type":"deepseek_web_search"}),
+                            json!({"type":"deepseek_read_url"}),
+                        ]);
+                    }
                     ProviderWeb::Direct => tools.extend([
-                        schema("search_web", "Search the live public web with DeepSeek and return source URLs, dates and summaries.", json!({"query":{"type":"string","minLength":1,"maxLength":128}}), &["query"]),
-                        schema("read_web_page", "Read the current contents of a public HTTP or HTTPS URL with DeepSeek.", json!({"url":{"type":"string","maxLength":8192}}), &["url"]),
+                        schema(
+                            "search_web",
+                            "Search the live public web with DeepSeek and return source URLs, dates and summaries.",
+                            json!({"query":{"type":"string","minLength":1,"maxLength":128}}),
+                            &["query"],
+                        ),
+                        schema(
+                            "read_web_page",
+                            "Read the current contents of a public HTTP or HTTPS URL with DeepSeek.",
+                            json!({"url":{"type":"string","maxLength":8192}}),
+                            &["url"],
+                        ),
                     ]),
                     _ => {}
                 }
             }
+            // Keep function tool schemas attached on `final_turn` as well so
+            // providers keep their structured tool-call parser active instead of
+            // leaking raw tool-call markup (such as DSML) into plain text.
             let build_request = |messages: Vec<Value>| {
-                if final_turn {
+                if tools.is_empty() {
                     json!({
                         "model": self.account.model,
                         "messages": messages,
@@ -454,14 +578,17 @@ impl Dialogue<'_> {
                     })
                 }
             };
-            let req = build_request(self.messages(
+            let mut req_messages = self.messages(
                 state,
                 child,
                 &pending_images,
                 vision_rejected,
                 budget_notice.as_deref(),
-            )?);
-            let msg = match self.completion(req, !child).await {
+            )?;
+            let mut msg = match self
+                .completion(build_request(req_messages.clone()), !child)
+                .await
+            {
                 Ok(msg) => msg,
                 Err(err)
                     if !pending_images.is_empty()
@@ -469,29 +596,93 @@ impl Dialogue<'_> {
                         && vision::is_vision_rejection(&err) =>
                 {
                     vision_rejected = true;
-                    let retry = build_request(self.messages(
+                    req_messages = self.messages(
                         state,
                         child,
                         &pending_images,
                         true,
                         budget_notice.as_deref(),
-                    )?);
-                    self.completion(retry, !child).await?
+                    )?;
+                    self.completion(build_request(req_messages.clone()), !child)
+                        .await?
                 }
                 Err(err) => return Err(err),
             };
             pending_images.clear();
-            let Some(calls) = msg["tool_calls"].as_array().filter(|c| !c.is_empty()) else {
-                let text = msg["content"].as_str().unwrap_or_default().to_owned();
-                let mut saved = json!({"role":"assistant","content":text});
-                for field in ["reasoning_content", "server_tool_calls", "annotations"] {
-                    if let Some(value) = msg.get(field) {
-                        saved[field] = value.clone();
+            let mut retried_wrapup = false;
+            loop {
+                let has_calls = msg["tool_calls"]
+                    .as_array()
+                    .is_some_and(|calls| !calls.is_empty());
+                if final_turn && has_calls {
+                    if retried_wrapup {
+                        return Err(Error::new("max_steps", "Maximum model turns reached"));
                     }
+                    let calls = msg["tool_calls"].as_array().unwrap();
+                    if calls.len() > 32
+                        || calls
+                            .iter()
+                            .any(|c| c["id"].as_str().is_none_or(str::is_empty))
+                    {
+                        return Err(Error::new("invalid_response", "Invalid tool call list"));
+                    }
+                    retried_wrapup = true;
+                    req_messages.push(msg.clone());
+                    for call in calls {
+                        req_messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "content": json!({
+                                "error": {
+                                    "code": "step_budget_reached",
+                                    "message": "Step budget reached; tools are disabled for this turn. Summarize your progress and remaining work in plain text without calling tools."
+                                }
+                            }).to_string()
+                        }));
+                    }
+                    append_user_notice(&mut req_messages, FINAL_TURN_RETRY_NOTICE);
+                    msg = self
+                        .completion(build_request(req_messages.clone()), !child)
+                        .await?;
+                    continue;
                 }
-                state.messages.push(saved);
-                return Ok(text);
-            };
+                if !has_calls {
+                    let text = msg["content"].as_str().unwrap_or_default().to_owned();
+                    if is_raw_tool_call_markup(&text) {
+                        if retried_wrapup {
+                            return Err(if final_turn {
+                                Error::new("max_steps", "Maximum model turns reached")
+                            } else {
+                                Error::new(
+                                    "invalid_response",
+                                    "Model returned unparsed tool-call markup",
+                                )
+                            });
+                        }
+                        retried_wrapup = true;
+                        let notice = if final_turn {
+                            FINAL_TURN_RETRY_NOTICE
+                        } else {
+                            RAW_MARKUP_RETRY_NOTICE
+                        };
+                        append_user_notice(&mut req_messages, notice);
+                        msg = self
+                            .completion(build_request(req_messages.clone()), !child)
+                            .await?;
+                        continue;
+                    }
+                    let mut saved = json!({"role":"assistant","content":text});
+                    for field in ["reasoning_content", "server_tool_calls", "annotations"] {
+                        if let Some(value) = msg.get(field) {
+                            saved[field] = value.clone();
+                        }
+                    }
+                    state.messages.push(saved);
+                    return Ok(text);
+                }
+                break;
+            }
+            let calls = msg["tool_calls"].as_array().unwrap();
             if calls.len() > 32
                 || calls
                     .iter()

@@ -183,12 +183,14 @@ fn drive(agent: &Agent, approve: bool) -> Vec<Event> {
     }
 }
 fn last_output(req: &Value) -> Value {
-    serde_json::from_str(
-        req["messages"].as_array().unwrap().last().unwrap()["content"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap()
+    let tool = req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "tool")
+        .unwrap();
+    serde_json::from_str(tool["content"].as_str().unwrap()).unwrap()
 }
 #[test]
 fn batch_error_feedback_repair_and_truncation() {
@@ -1495,28 +1497,133 @@ fn multi_step_budget_breaks_lookup_loops_and_wraps_up_on_final_turn() {
     let reqs = model.requests.lock().unwrap();
     assert_eq!(reqs.len(), 4);
     assert!(reqs[0].get("tools").is_some());
+    // System prompt stays stable across steps so provider prompt caching holds.
+    assert_eq!(reqs[0]["messages"][0], reqs[1]["messages"][0]);
+    assert_eq!(reqs[0]["messages"][0], reqs[2]["messages"][0]);
+    assert_eq!(reqs[0]["messages"][0], reqs[3]["messages"][0]);
+    // Budget notices are placed at the end of the request as ephemeral user turns.
+    assert_eq!(
+        reqs[1]["messages"].as_array().unwrap().last().unwrap()["role"],
+        "user"
+    );
     assert!(
-        reqs[1]["messages"][0]["content"]
+        reqs[1]["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
             .unwrap()
             .contains("2 tool-calling step(s) remain")
     );
+    assert_eq!(
+        reqs[2]["messages"].as_array().unwrap().last().unwrap()["role"],
+        "user"
+    );
     assert!(
-        reqs[2]["messages"][0]["content"]
+        reqs[2]["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
             .unwrap()
             .contains("1 tool-calling step(s) remain")
     );
-    // Final turn disables tools and asks the model to synthesize its progress.
-    assert!(reqs[3].get("tools").is_none());
+    // Final turn keeps function tool schemas attached so providers keep tool-call
+    // parsing enabled instead of leaking raw markup, while instructing wrap-up at the tail.
+    assert!(reqs[3].get("tools").is_some());
+    assert_eq!(
+        reqs[3]["messages"].as_array().unwrap().last().unwrap()["role"],
+        "user"
+    );
     assert!(
-        reqs[3]["messages"][0]["content"]
+        reqs[3]["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
             .unwrap()
             .contains("Tools are disabled for this step")
     );
     // The 3rd identical read-only lookup is short-circuited with a repeat notice.
     assert_eq!(last_output(&reqs[3])["repeated"], true);
+}
+
+#[test]
+fn final_turn_rejects_extra_tool_calls_and_synthesizes_reply() {
+    let session = Session::default();
+    let (agent, model, cli, _) = fixture(
+        vec![
+            tool("exec_cli", json!({"command": "read"})),
+            // Model still tries to call a tool on the final turn.
+            tool("exec_cli", json!({"command": "read"})),
+            json!({"role": "assistant", "content": "Completed initial read; ask me to continue."}),
+        ],
+        2,
+        1500,
+    );
+    let events = run_in(&agent, &session, "do work");
+    assert!(matches!(
+        events.last(),
+        Some(Event::Completed { text }) if text == "Completed initial read; ask me to continue."
+    ));
+    // The extra tool call on the final turn must never execute.
+    assert_eq!(*cli.0.lock().unwrap(), ["help", "read"]);
+    let reqs = model.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(
+        last_output(&reqs[2])["error"]["code"],
+        "step_budget_reached"
+    );
+    assert!(reqs[2].get("tools").is_some());
+    // Ephemeral rejection messages must not pollute the saved session snapshot.
+    let snap = serde_json::to_string(&session.snapshot().unwrap()).unwrap();
+    assert!(!snap.contains("step_budget_reached"));
+}
+
+#[test]
+fn raw_dsml_tool_markup_is_suppressed_retried_and_never_saved() {
+    let leaked = "\n\n<\u{FF5C}\u{FF5C}DSML\u{FF5C}\u{FF5C} calls>\n<\u{FF5C}\u{FF5C}DSML\u{FF5C}\u{FF5C} invoke name=\"exec_cli\">\n</\u{FF5C}\u{FF5C}DSML\u{FF5C}\u{FF5C} invoke>\n</\u{FF5C}\u{FF5C}DSML\u{FF5C}\u{FF5C} calls>";
+    let session = Session::default();
+    let (agent, model, _, _) = fixture(
+        vec![
+            tool("exec_cli", json!({"command": "read"})),
+            json!({"role": "assistant", "content": leaked}),
+            json!({"role": "assistant", "content": "Progress summary without markup."}),
+        ],
+        2,
+        1500,
+    );
+    let events = run_in(&agent, &session, "run task");
+    assert!(matches!(
+        events.last(),
+        Some(Event::Completed { text }) if text == "Progress summary without markup."
+    ));
+    // Streamed TextDelta events must never emit the leaked DSML markup.
+    assert!(!events.iter().any(|e| match e {
+        Event::TextDelta { text } => text.contains("DSML"),
+        _ => false,
+    }));
+    let reqs = model.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 3);
+    let snap = serde_json::to_string(&session.snapshot().unwrap()).unwrap();
+    assert!(!snap.contains("DSML"));
+}
+
+#[test]
+fn persistent_raw_dsml_on_final_turn_fails_cleanly_without_polluting_history() {
+    let leaked = "\n\n<\u{FF5C}\u{FF5C}DSML\u{FF5C}\u{FF5C} calls>\n<\u{FF5C}\u{FF5C}DSML\u{FF5C}\u{FF5C} invoke name=\"exec_cli\">\n</\u{FF5C}\u{FF5C}DSML\u{FF5C}\u{FF5C} invoke>\n</\u{FF5C}\u{FF5C}DSML\u{FF5C}\u{FF5C} calls>";
+    let session = Session::default();
+    let (agent, _, _, _) = fixture(
+        vec![
+            tool("exec_cli", json!({"command": "read"})),
+            json!({"role": "assistant", "content": leaked}),
+            json!({"role": "assistant", "content": leaked}),
+        ],
+        2,
+        1500,
+    );
+    let events = run_in(&agent, &session, "run task");
+    assert!(matches!(
+        events.last(),
+        Some(Event::Failed { error }) if error.code == "max_steps"
+    ));
+    assert!(!events.iter().any(|e| match e {
+        Event::TextDelta { text } => text.contains("DSML"),
+        _ => false,
+    }));
+    let snap = serde_json::to_string(&session.snapshot().unwrap()).unwrap();
+    assert!(!snap.contains("DSML"));
 }
 
 #[test]
