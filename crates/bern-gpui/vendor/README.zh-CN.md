@@ -13,6 +13,7 @@ https://github.com/zed-industries/zed 中的 `crates/gpui`、`crates/gpui_apple`
 - Wayland（`gpui-pre-linux`）：绑定 `wl_touch`，保留触点起始 surface，派发精确逻辑坐标，seat 或设备失效时取消。
 - Wayland（`gpui-pre-linux`）：绑定 tablet-v2，按帧把工具事件派发为触控笔事件：笔杆按键映射为右键、中键，按下时记录弹层 grab 所需 serial，用 cursor-shape 设置笔光标，离开感应范围时释放仍按住的按键；跟踪快捷键面板及其 group、ring、strip、dial，移除时一并销毁。
 - X11（`gpui-pre-linux`）：接收 XI 2.2 直接触屏事件，跟踪触点并去除其兼容鼠标重复事件，不拦截触控板。
+- X11（`gpui-pre-linux`）：将已启用的 XInput2 数位板触控笔设备映射为 `PlatformInput::Stylus` 事件，支持压力、距离、倾斜、旋转、笔杆按键、未映射滚轮透传，以及离开感应区、Grab、窗口销毁和设备移除时的按键释放。
 - Windows（`gpui-pre-windows`）：派发 `WM_POINTER` 触屏联系点，维持触点身份，丢失捕获或窗口时取消，并去除兼容鼠标重复事件。
 - Apple Metal 渲染器（`gpui-pre-apple`）：引入用于 macOS 上的元素级实时 `BackdropBlur` 渲染管线。
 - wgpu 渲染器（`gpui-pre-wgpu`）：引入用于 Linux 与 Windows 上的元素级实时 `BackdropBlur` 渲染管线。
