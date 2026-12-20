@@ -25,7 +25,7 @@ pub(super) fn schemas() -> [Value; 4] {
         ),
         schema(
             TOOLS[1],
-            "Read a skill by its listed ID. Built-in chapters and developer guides return Markdown.",
+            "Read a skill by its listed ID (builtin:<chapter>, developer:<name>, or a learned skill ID with or without the learned: prefix). Built-in chapters and developer guides return Markdown.",
             json!({"id":text,"cursor":cursor}),
             &["id"],
         ),
@@ -438,11 +438,15 @@ impl Discovery {
         }
     }
 
-    fn list(&self, agent: &Agent, child: bool, cursor: usize, budget: usize) -> Result<Value> {
-        let builtins = CHAPTERS
+    fn builtin_rows<'a>(
+        &'a self,
+        agent: &'a Agent,
+        child: bool,
+    ) -> impl Iterator<Item = Value> + 'a {
+        CHAPTERS
             .into_iter()
-            .filter(|(id, _)| self.available(agent, child, id))
-            .map(|(id, description)| {
+            .filter(move |(id, _)| self.available(agent, child, id))
+            .map(move |(id, description)| {
                 let count = self.entries(child).filter(|e| e.category == id).count();
                 let mut item = json!({
                     "id": format!("builtin:{id}"), "source":"builtin", "description": description
@@ -451,20 +455,33 @@ impl Discovery {
                     item["commands"] = json!(count);
                 }
                 item
-            });
-        let developer = self.developer.iter().filter(|_| !child).map(|(id, text)| {
+            })
+    }
+
+    fn developer_rows(&self, child: bool) -> impl Iterator<Item = Value> + '_ {
+        self.developer.iter().filter(move |_| !child).map(|(id, text)| {
             json!({
                 "id":format!("developer:{id}"), "source":"developer", "description":summary(text)
             })
-        });
+        })
+    }
+
+    fn learned_entries(&self, agent: &Agent, child: bool) -> Result<Vec<Value>> {
         let saved = if !child && let Some(skills) = &agent.skills {
             skills.list()?
         } else {
             BTreeMap::new()
         };
-        let learned = saved
-            .values()
-            .map(|skill| json!({"id":skill.id,"source":"learned","description":skill.when_to_use}));
+        Ok(saved
+            .into_values()
+            .map(|skill| json!({"id":skill.id,"source":"learned","description":skill.when_to_use}))
+            .collect())
+    }
+
+    fn list(&self, agent: &Agent, child: bool, cursor: usize, budget: usize) -> Result<Value> {
+        let builtins = self.builtin_rows(agent, child);
+        let developer = self.developer_rows(child);
+        let learned = self.learned_entries(agent, child)?.into_iter();
         rows(
             "skills",
             builtins.chain(developer).chain(learned),
@@ -478,7 +495,7 @@ impl Discovery {
         agent: &Agent,
         child: bool,
         out: &mut String,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<(Vec<Value>, bool)> {
         if let Some(catalog) = self.catalog {
             let app = &agent.application;
             let _ = write!(
@@ -520,16 +537,26 @@ impl Discovery {
         if self.available(agent, child, "javascript") {
             out.push_str("\nFor multi-command automation use exec_js with await bern.cli(line) or await bern.cli(target, params) (no setTimeout/fetch/filesystem), and return JSON.");
         }
-        let mut list = self.list(agent, child, 0, 4096)?;
-        // Model-authored memories stay out of the system instruction.
-        let rows = list["skills"].as_array_mut().unwrap();
-        let saved = rows.split_off(
-            rows.iter()
-                .position(|s| s["source"] == "learned")
-                .unwrap_or(rows.len()),
-        );
+        // Keep built-in/developer chapters and model-authored learned memories
+        // on separate budgets so large manuals never crowd out saved procedures,
+        // and learned entries never enter the system instruction.
+        let list = rows(
+            "skills",
+            self.builtin_rows(agent, child)
+                .chain(self.developer_rows(child)),
+            0,
+            4096,
+        )?;
         let _ = write!(out, "\nSkill index (continue with list_skills): {list}");
-        Ok(saved)
+        let learned = rows(
+            "skills",
+            self.learned_entries(agent, child)?.into_iter(),
+            0,
+            4096,
+        )?;
+        let more_saved = !learned["next_cursor"].is_null();
+        let saved = learned["skills"].as_array().cloned().unwrap_or_default();
+        Ok((saved, more_saved))
     }
 
     pub(super) fn tool(
@@ -609,7 +636,8 @@ impl Discovery {
                 page.finish(&entry.spec.id)
             }
             "read_skill" => {
-                let id = string(args, "id")?;
+                let raw = string(args, "id")?;
+                let id = raw.trim().trim_matches('`').trim();
                 let mut page = Page::new(cursor, budget);
                 if let Some(chapter) = id.strip_prefix("builtin:")
                     && self.available(agent, child, chapter)
@@ -622,11 +650,16 @@ impl Discovery {
                     page.push(doc);
                 } else if !child
                     && let Some(skills) = &agent.skills
-                    && let Some(skill) = skills.list()?.get(id)
+                    && let Some(skill) = skills
+                        .list()?
+                        .get(id.strip_prefix("learned:").unwrap_or(id))
                 {
                     return Page::learned(skill, cursor, budget);
                 } else {
-                    return Err(Error::new("unknown_skill", "Unknown skill ID"));
+                    return Err(Error::new(
+                        "unknown_skill",
+                        "Unknown skill ID. Call list_skills to see available IDs.",
+                    ));
                 }
                 page.finish(id)
             }

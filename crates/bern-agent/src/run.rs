@@ -176,6 +176,9 @@ pub enum Action {
     RememberSkill {
         skill: Skill,
     },
+    ForgetSkill {
+        id: String,
+    },
     Command {
         target: String,
         params: Value,
@@ -210,7 +213,7 @@ impl<F: Fn(&Action) -> Decision + Send + Sync> Authorizer for F {
 }
 fn default_policy(action: &Action, automatic: bool) -> Decision {
     match action {
-        Action::RememberSkill { .. } if automatic => Decision::Allow,
+        Action::RememberSkill { .. } | Action::ForgetSkill { .. } if automatic => Decision::Allow,
         Action::Command {
             read_only: true, ..
         } => Decision::Allow,
@@ -237,6 +240,9 @@ pub enum Event {
         messages: usize,
     },
     SkillRemembered {
+        id: String,
+    },
+    SkillForgotten {
         id: String,
     },
     SkillLearningSkipped {
@@ -327,6 +333,13 @@ enum ProviderWeb {
     Direct,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SkillLearning {
+    Off,
+    Reviewed,
+    Automatic,
+}
+
 #[derive(Clone)]
 pub struct Agent {
     pub settings: Arc<Settings>,
@@ -341,7 +354,7 @@ pub struct Agent {
     provider_web_tools: ProviderWeb,
     application: ApplicationSkills,
     skills: Option<Arc<Skills>>,
-    automatic: bool,
+    learning: SkillLearning,
     skill_commands: fn(&CliCall) -> SkillStep<'_>,
     history_bytes: usize,
     #[cfg(feature = "javascript")]
@@ -375,7 +388,7 @@ impl Agent {
             peers: None,
             provider_web_tools: ProviderWeb::Off,
             skills: None,
-            automatic: false,
+            learning: SkillLearning::Off,
             skill_commands: |_| SkillStep::Default,
             history_bytes: 262_144,
             #[cfg(feature = "javascript")]
@@ -453,17 +466,27 @@ impl Agent {
         self.application = application;
         self
     }
+    pub(crate) fn automatic_learning(&self) -> bool {
+        self.learning == SkillLearning::Automatic
+    }
+    /// Attach persistent learned skills for explicit tool access (`list_skills`,
+    /// `read_skill`, `save_skill`, `delete_skill`) without background end-of-turn extraction.
+    pub fn with_skills(mut self, skills: Arc<Skills>) -> Self {
+        self.skills = Some(skills);
+        self.learning = SkillLearning::Off;
+        self
+    }
     /// Review candidates from all successful tool turns. The default authorizer asks.
     pub fn with_skill_learning(mut self, skills: Arc<Skills>) -> Self {
         self.skills = Some(skills);
-        self.automatic = false;
+        self.learning = SkillLearning::Reviewed;
         self
     }
     /// Learn new, reusable procedures selectively. A custom authorizer still has
     /// the final say on every eligible RememberSkill action.
     pub fn with_automatic_skill_learning(mut self, skills: Arc<Skills>) -> Self {
         self.skills = Some(skills);
-        self.automatic = true;
+        self.learning = SkillLearning::Automatic;
         self
     }
     /// Describe host-specific validation and rollback commands for automatic learning.
@@ -508,7 +531,9 @@ impl Agent {
         // Claim synchronously, so the first submit always owns the session.
         let lease = session.enter();
         let mut input = input.into();
-        let intent = self.automatic.then(|| Intent::from_prompt(&input));
+        let intent = self
+            .automatic_learning()
+            .then(|| Intent::from_prompt(&input));
         if !context.is_empty() {
             input = format!("{context}\n\n{input}");
         }
@@ -560,7 +585,16 @@ impl Agent {
         }
         state.endpoint = Some(scope);
         if account.provider.is_cli() {
-            return cli::run_turn(&account, &input, state, run, self.config.step_timeout_ms).await;
+            return cli::run_turn(
+                &account,
+                &input,
+                state,
+                run,
+                self.config.step_timeout_ms,
+                &self.application,
+                self.skills.as_deref(),
+            )
+            .await;
         }
         if account.model.trim().is_empty() {
             return Err(Error::new(
@@ -603,7 +637,9 @@ impl Agent {
         let answer = env
             .reply(state, &mut turns, self.config.max_steps, false, &mut turn)
             .await?;
-        if !turn.evidence.is_empty()
+        if self.learning != SkillLearning::Off
+            && !turn.explicit_skill_write
+            && !turn.evidence.is_empty()
             && intent.is_none_or(|i| turn.eligible(i))
             && let Some(skills) = &self.skills
         {
@@ -683,6 +719,40 @@ impl Agent {
             schema("set_plan","Create an ordered plan for a multistep request.", json!({"steps":{"type":"array","items":string,"minItems":1,"maxItems":24}}), &["steps"]),
             schema("complete_step","Mark the next 1-based plan step complete after verifying its result.", json!({"step":{"type":"integer","minimum":1}}), &["step"]),
         ]);
+        if self.skills.is_some() {
+            tools.extend([
+                schema(
+                    "save_skill",
+                    "Create or update a persistent learned skill (reusable workflow or procedure) so future conversations can read and follow it with read_skill. Built-in and developer skills are read-only.",
+                    json!({
+                        "id": {
+                            "type": "string",
+                            "description": "Lowercase ASCII slug ([a-z0-9-], max 64 chars), e.g. 'batch-export-workflow'."
+                        },
+                        "when_to_use": {
+                            "type": "string",
+                            "description": "Concise trigger describing when to read and apply this skill (max 256 bytes)."
+                        },
+                        "procedure": {
+                            "type": "string",
+                            "description": "Clear, reusable step-by-step instructions and caveats (max 4096 bytes). Omit secrets and credentials."
+                        }
+                    }),
+                    &["id", "when_to_use", "procedure"],
+                ),
+                schema(
+                    "delete_skill",
+                    "Delete a previously saved learned skill by its ID. Built-in and developer skills are read-only and cannot be deleted.",
+                    json!({
+                        "id": {
+                            "type": "string",
+                            "description": "The learned skill ID to remove."
+                        }
+                    }),
+                    &["id"],
+                ),
+            ]);
+        }
         #[cfg(feature = "javascript")]
         if self.plugins.is_some() {
             tools.extend(crate::plugins::schemas());
@@ -785,7 +855,7 @@ impl ToolContext {
         self.run.0.cancel.check()?;
         let decision = match &self.agent.auth {
             Some(auth) => auth.decide(&action),
-            None => default_policy(&action, self.agent.automatic),
+            None => default_policy(&action, self.agent.automatic_learning()),
         };
         let allow = match decision {
             Decision::Allow => true,
@@ -853,7 +923,7 @@ impl ToolContext {
             read_only,
         })
         .await?;
-        let step = if steps.is_some() && !self.read_only && self.agent.automatic {
+        let step = if steps.is_some() && !self.read_only && self.agent.automatic_learning() {
             Step::resolve(&call, read_only, (self.agent.skill_commands)(&call))
         } else {
             None

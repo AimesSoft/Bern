@@ -63,6 +63,28 @@ impl Intent {
         ]
         .iter()
         .any(|prefix| text.starts_with(prefix))
+            || [
+                "写进技能",
+                "写入技能",
+                "写到技能",
+                "保存为技能",
+                "存为技能",
+                "存成技能",
+                "保存到技能",
+                "创建技能",
+                "新增技能",
+                "更新技能",
+                "save as a skill",
+                "save as skill",
+                "save this skill",
+                "save to skills",
+                "write to skills",
+                "write this to a skill",
+                "add a skill",
+                "update the skill",
+            ]
+            .iter()
+            .any(|phrase| text.contains(phrase))
             || ["remember this", "remember to", "please remember"]
                 .iter()
                 .any(|prefix| {
@@ -110,6 +132,7 @@ impl Step {
 #[derive(Default)]
 pub(super) struct Turn {
     pub(super) evidence: VecDeque<Value>,
+    pub(super) explicit_skill_write: bool,
     previews: HashSet<(u64, u64)>,
     failed_preview: Option<(u64, u64)>,
     performed: bool,
@@ -118,6 +141,10 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    pub(super) fn record_explicit_skill_write(&mut self) {
+        self.explicit_skill_write = true;
+    }
+
     pub(super) fn observe(&mut self, name: &str, ok: bool, steps: &[Step]) {
         // Scripts can catch denied commands and return success. Their side
         // effects cannot be verified from a top-level tool result.

@@ -569,3 +569,48 @@ fn small_history_can_page_through_unicode_and_escaped_markdown() {
     }
     assert_eq!(text, &result);
 }
+
+#[test]
+fn learned_skills_stay_visible_when_developer_guides_fill_index_and_support_prefix() {
+    static GUIDES: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
+    let guides = GUIDES.get_or_init(|| {
+        (0..40)
+            .map(|i| {
+                let id: &'static str = Box::leak(format!("guide-{i:02}").into_boxed_str());
+                let body: &'static str = Box::leak(
+                    format!("---\ndescription: Detailed developer guide number {i:02} for catalog workflows and diagnostics.\n---\n# Guide {i:02}\nBody")
+                        .into_boxed_str(),
+                );
+                (id, body)
+            })
+            .collect()
+    });
+    let remembered = json!({
+        "id": "custom-flow",
+        "when_to_use": "User-saved workflow that must remain visible",
+        "procedure": "Read status before updating."
+    });
+    let skills = Arc::new(Skills::open(Arc::new(Notebook(Mutex::new(Some(
+        json!({"custom-flow": remembered}).to_string().into_bytes(),
+    ))))));
+    let (agent, m) = live(vec![
+        tool("read_skill", json!({"id": "learned:custom-flow"})),
+        final_text(),
+    ]);
+    let agent = agent
+        .with_application_skills(ApplicationSkills {
+            developer: guides.as_slice(),
+            ..Default::default()
+        })
+        .with_skills(skills);
+    let events = drive(&agent, false);
+    assert!(matches!(events.last(), Some(Event::Completed { .. })));
+    let req = m.requests.lock().unwrap();
+    // Learned skill must not leak into system prompt, yet must appear in Saved procedures.
+    let system = req[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(!system.contains("User-saved workflow"));
+    let saved_msg = req[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(saved_msg.contains("Saved procedures (read_skill)"));
+    assert!(saved_msg.contains("custom-flow"));
+    assert_eq!(last_output(&req[1]), remembered);
+}

@@ -56,7 +56,9 @@ let run = agent.start("Read the current application state", on_event);
 | 工具 | 输入与结果 |
 | --- | --- |
 | `list_skills` | 浏览技能 ID、来源和摘要。 |
-| `read_skill` | 以 `builtin:queries` 或 `developer:scan` 等 `id` 读取 Markdown。学习流程沿用保存时的 ID 和字段。 |
+| `read_skill` | 以 `builtin:queries`、`developer:scan` 或已保存技能 ID（带或不带 `learned:` 前缀均可）读取详情。内置章节与开发者手册返回 Markdown，学习流程返回保存时的字段。 |
+| `save_skill` | 挂载 `Skills` 后在主任务中可用。通过 `Action::RememberSkill` 授权新建或更新一条已保存技能（`id`、`when_to_use`、`procedure`）。 |
+| `delete_skill` | 挂载 `Skills` 后在主任务中可用。通过 `Action::ForgetSkill` 授权按 `id` 删除一条已保存技能。 |
 | `search_commands` | 通过关键词 `query`、命名空间 `namespace` 或类别 `category` 筛选命令 ID 和 CLI 路径。 |
 | `describe_command` | 用规范 ID、CLI 路径或唯一的命令名作为 `target`，查看参数、返回值、错误码、关联类型和调用模板。 |
 
@@ -121,10 +123,11 @@ let run = assistant.start_in(session.clone(), "查询选中的作品", on_event)
 
 `web_search` 返回标题、摘要和来源链接。维基百科支持按语言免密钥查询。通用网页搜索可使用 `SearchService::searxng(base_url)?` 接入已启用 JSON 输出的实例，应用也可以实现自己的 `SearchProvider`。检索通过各平台 HTTP 接口将查询词发给宿主选定的来源。浏览器要求端点允许应用的来源。默认授权策略会在发出查询前通过 `Action::WebSearch` 请求确认。
 
-两种学习模式都在每轮主任务中加载已有流程目录。模型看到技能 ID 和适用场景，按需调用 `read_skill` 读取详情。应用可以用 `skills.list()?` 和 `skills.forget(id).await?` 管理私有存储中的纯文本记录。记录不会授予命令或插件权限。
+三种技能模式都会在每轮主任务中按独立预算加载已有流程目录，避免大量内置或开发者手册把已保存技能挤出首屏。模型看到技能 ID 和适用场景，可按需调用 `read_skill`（兼容 `<id>` 与 `learned:<id>`）读取详情，也可直接调用 `save_skill` 或 `delete_skill` 创建、更新或删除学习技能（对应发出 `SkillRemembered` / `SkillForgotten`）。宿主界面可用 `skills.list()?`、`skills.save(skill).await?` 和 `skills.forget(id).await?` 管理私有存储中的纯文本记录。记录不会授予命令或插件权限。
 
-- `with_skill_learning(skills)` 保留逐次审核流程。检索或应用工具调用成功后，助手向模型请求候选流程。默认授权器在新增或更新前询问。
-- `with_automatic_skill_learning(skills)` 在额外请求模型前筛选本轮操作。普通查询、能力介绍和单次搜索跳过提炼。完成其他操作后成功执行的变更可以进入提炼。助手能识别常见的中英文记忆请求，用户要求记住某个方法时，成功的查询也可以进入提炼，包括 `web_search`、`search_web` 和 `read_web_page`。明确要求不保存时优先跳过。使用 `start_in_with_context(session, prompt, context, on_event)` 单独传入页面文字，让助手只从用户输入判断记忆意图。
+- `with_skills(skills)` 挂载持久化技能，仅开放显式工具（`list_skills`、`read_skill`、`save_skill`、`delete_skill`），不在回合结束后额外发起自动提炼。默认授权器在 `Action::RememberSkill` 和 `Action::ForgetSkill` 时询问。
+- `with_skill_learning(skills)` 同时提供显式技能工具与逐次审核流程。当本轮未显式调用 `save_skill` / `delete_skill` 且检索或应用工具调用成功后，助手向模型请求候选流程。默认授权器在新增、更新或删除前询问。
+- `with_automatic_skill_learning(skills)` 同时提供显式技能工具与筛选后的后台自动提炼。普通查询、能力介绍和单次搜索跳过提炼。完成其他操作后成功执行的变更可以进入提炼。助手能识别常见的中英文记忆与写技能请求，用户要求记住或保存技能时，成功的查询也可以进入提炼，包括 `web_search`、`search_web` 和 `read_web_page`。明确要求不保存时优先跳过。默认授权器允许 `Action::RememberSkill` 与 `Action::ForgetSkill`，自定义授权器仍拥有最终决定权。使用 `start_in_with_context(session, prompt, context, on_event)` 单独传入页面文字，让助手只从用户输入判断记忆意图。
 
 自动模式下，可以用 `with_skill_commands` 标注解析后的命令。用 `SkillStep::Preview(payload)` 和 `SkillStep::Commit(payload)` 标注预览与提交，两者的目标、会话和操作数据须一致。单独预览失败后，修正输入并通过验证也可以进入提炼。识别的验证错误码为 `validation`、`invalid`、`invalid_arguments` 和 `conflict`。排队中的工作标为 `Ignore`，撤销操作标为 `Discard`。提交与预览不匹配、批量调用失败或用户拒绝变更时跳过学习。由于脚本可能自行处理命令错误，自动模式也会跳过执行过脚本的轮次。这些标注不改变授权。
 
@@ -147,7 +150,7 @@ let run = assistant.start_in(session.clone(), "查询选中的作品", on_event)
 
 可通过 `bern::agent::detect_clis()` 或 `bern::agent::detect_cli(provider)` 自动探测常见安装目录（包含桌面 GUI 启动时常缺失的 `~/.local/bin`、Homebrew、Cargo 与 nvm 目录）。内置预设将 `cli_command` 留空即自动探测，也可手动填写绝对路径；CLI 模式下 `model` 为可选项。切到 CLI 模式时会保留先前保存的 API 地址与系统钥匙串密钥，切回 `Provider::Api` 时无需重填。
 
-若当前构建同时开启了 `channels = ["ipc"]`，Bern 会在首轮向外部 CLI 注入本构建的 `SKILL.md` 路径（`BERN_APP_SKILL_PATH`）与 `BERN_IPC_DIR` 上下文，使其可以通过配套 CLI 检视并操控运行中的应用。思考过程、流式正文与工具事件均映射为同一套 `Event`，外部会话 ID 保存在 `SessionSnapshot` 中，取消 `RunHandle` 时会一并终止子进程组。移动端与 WebAssembly 不支持本地 CLI（`SettingsView::cli_supported == false`）。
+若当前构建同时开启了 `channels = ["ipc"]`，Bern 会在首轮向外部 CLI 注入本构建的 `SKILL.md` 路径（`BERN_APP_SKILL_PATH`）与 `BERN_IPC_DIR` 上下文，使其可以通过配套 CLI 检视并操控运行中的应用。已配置的开发者手册与已保存的学习技能也会按各自独立的有界预算作为流程参考数据一并注入首轮上下文。思考过程、流式正文与工具事件均映射为同一套 `Event`，外部会话 ID 保存在 `SessionSnapshot` 中，取消 `RunHandle` 时会一并终止子进程组。移动端与 WebAssembly 不支持本地 CLI（`SettingsView::cli_supported == false`）。
 
 ## 局域网跨设备助手协作
 
