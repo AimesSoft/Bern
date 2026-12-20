@@ -48,7 +48,8 @@ use super::{
     button_or_scroll_from_event_detail, check_reply,
     clipboard::{self, Clipboard},
     get_reply, get_valuator_axis_index, handle_connection_error, is_wacom_proximity_event,
-    modifiers_from_state, pressed_button_from_mask, query_tablet_devices, wacom_tool_in_proximity,
+    modifiers_from_state, pressed_button_from_mask, query_tablet_devices,
+    release_removed_tablet_tools, tablet_button_event_is_consumed, wacom_tool_in_proximity,
     xcb_flush,
 };
 
@@ -952,6 +953,9 @@ impl X11Client {
     }
 
     fn handle_tablet_button_press(&self, event: &xinput::ButtonPressEvent) -> bool {
+        if !tablet_button_event_is_consumed(event.detail) {
+            return false;
+        }
         let (device, scale_factor) = {
             let state = self.0.borrow();
             let Some(device) = state.tablet_devices.get(&event.sourceid) else {
@@ -976,6 +980,9 @@ impl X11Client {
     }
 
     fn handle_tablet_button_release(&self, event: &xinput::ButtonPressEvent) -> bool {
+        if !tablet_button_event_is_consumed(event.detail) {
+            return false;
+        }
         let (device, scale_factor) = {
             let state = self.0.borrow();
             let Some(device) = state.tablet_devices.get(&event.sourceid) else {
@@ -1747,12 +1754,17 @@ impl X11Client {
                     state.pointer_device_states = pointer_device_states;
                 }
                 let tablet_devices = query_tablet_devices(&state.xcb_connection, &state.tablet_atoms);
-                state.tablet_devices = tablet_devices;
+                let old_tablet_devices =
+                    std::mem::replace(&mut state.tablet_devices, tablet_devices);
                 let valid_tablet_devices: FxHashSet<_> =
                     state.tablet_devices.keys().copied().collect();
-                state
-                    .tablet_tools
-                    .retain(|id, _| valid_tablet_devices.contains(id));
+                let modifiers = state.modifiers;
+                let releases = release_removed_tablet_tools(
+                    &mut state.tablet_tools,
+                    &old_tablet_devices,
+                    &valid_tablet_devices,
+                    modifiers,
+                );
                 drop(state);
                 for (id, window, position) in cancelled {
                     window.handle_input(PlatformInput::Touch(TouchEvent {
@@ -1762,6 +1774,14 @@ impl X11Client {
                         predicted_position: None,
                         force: None,
                     }));
+                }
+                for (window_id, events) in releases {
+                    let Some(window) = self.get_window(window_id) else {
+                        continue;
+                    };
+                    for stylus in events {
+                        window.handle_input(PlatformInput::Stylus(stylus));
+                    }
                 }
             }
             Event::XinputDeviceChanged(event) => {

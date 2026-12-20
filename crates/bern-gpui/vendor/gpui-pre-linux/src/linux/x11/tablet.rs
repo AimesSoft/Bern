@@ -8,7 +8,7 @@
 //! X11 event, so window leave still ends the local proximity state.
 
 use gpui::{Modifiers, MouseButton, NavigationDirection, Pixels, Point, StylusDevice, StylusEvent, StylusPhase, point, px};
-use gpui_util::collections::FxHashMap;
+use gpui_util::collections::{FxHashMap, FxHashSet};
 use x11rb::{
     protocol::{
         xinput::{self, ConnectionExt as _, DeviceId, DeviceType, Fp3232, PropertyFlag},
@@ -214,6 +214,13 @@ pub(crate) fn tablet_button_from_detail(detail: u32) -> Option<MouseButton> {
         9 => Some(MouseButton::Navigate(NavigationDirection::Forward)),
         _ => None,
     }
+}
+
+/// Whether a tablet button event maps to a stylus button and should be
+/// consumed by the tablet path. Unmapped details (e.g. wheel/ring buttons
+/// 4-7) must fall through to the generic XInput scroll/button path.
+pub(crate) fn tablet_button_event_is_consumed(detail: u32) -> bool {
+    tablet_button_from_detail(detail).is_some()
 }
 
 fn axis_raw(event: &xinput::ButtonPressEvent, axis: X11TabletAxis) -> Option<f32> {
@@ -489,6 +496,39 @@ impl X11TabletToolState {
     }
 }
 
+/// Remove tool state for tablet devices that disappeared during
+/// `XI_HierarchyChanged`, releasing held buttons and proximity like the
+/// Wayland `Removed` path. Returns `(window, events)` ready for dispatch.
+pub(crate) fn release_removed_tablet_tools(
+    tools: &mut FxHashMap<DeviceId, X11TabletToolState>,
+    old_devices: &FxHashMap<DeviceId, X11TabletDevice>,
+    valid_devices: &FxHashSet<DeviceId>,
+    modifiers: Modifiers,
+) -> Vec<(xproto::Window, Vec<StylusEvent>)> {
+    let removed: Vec<_> = tools
+        .keys()
+        .copied()
+        .filter(|id| !valid_devices.contains(id))
+        .collect();
+    let mut releases = Vec::new();
+    for id in removed {
+        let Some(mut tool) = tools.remove(&id) else {
+            continue;
+        };
+        let Some(device) = old_devices.get(&id) else {
+            continue;
+        };
+        let window = tool.window;
+        let events = tool.proximity_out(device, modifiers);
+        if let Some(window) = window
+            && !events.is_empty()
+        {
+            releases.push((window, events));
+        }
+    }
+    releases
+}
+
 /// Check whether an XInput property event is the wacom proximity notification.
 pub(crate) fn is_wacom_proximity_event(event: &xinput::PropertyEvent, atoms: &X11TabletAtoms) -> bool {
     event.property == atoms.wacom_serial_ids
@@ -544,6 +584,104 @@ mod tests {
             Some(MouseButton::Navigate(NavigationDirection::Back))
         );
         assert_eq!(tablet_button_from_detail(4), None);
+    }
+
+    #[test]
+    fn unmapped_tablet_buttons_fall_through_to_generic_xinput() {
+        for detail in 4..=7 {
+            assert!(
+                !tablet_button_event_is_consumed(detail),
+                "detail {detail} must reach the generic scroll path"
+            );
+        }
+        for detail in [1, 2, 3, 8, 9] {
+            assert!(tablet_button_event_is_consumed(detail));
+        }
+    }
+
+    fn test_button_event(detail: u32) -> xinput::ButtonPressEvent {
+        xinput::ButtonPressEvent {
+            detail,
+            event: 42,
+            ..Default::default()
+        }
+    }
+
+    fn test_tablet_device() -> X11TabletDevice {
+        X11TabletDevice {
+            device: StylusDevice::Pen,
+            pressure: Some(X11TabletAxis {
+                number: 2,
+                min: 0.0,
+                max: 65535.0,
+            }),
+            tilt_x: None,
+            tilt_y: None,
+            wheel: None,
+        }
+    }
+
+    #[test]
+    fn hierarchy_removal_releases_active_tool_and_held_buttons() {
+        let device = test_tablet_device();
+        let mut tools = FxHashMap::default();
+        let mut tool = X11TabletToolState::default();
+        tool.window = Some(42);
+        tool.proximity_in();
+        tool.pressure = 0.5;
+        tool.button_press(
+            &test_button_event(1),
+            &device,
+            Modifiers::default(),
+            1.1,
+        )
+        .expect("mapped tip press should emit stylus down");
+        tools.insert(7, tool);
+
+        let old_devices = FxHashMap::from_iter([(7, device)]);
+        let valid_devices = FxHashSet::default();
+        let releases = release_removed_tablet_tools(
+            &mut tools,
+            &old_devices,
+            &valid_devices,
+            Modifiers::default(),
+        );
+
+        assert!(tools.is_empty());
+        assert_eq!(releases.len(), 1);
+        let (window, events) = &releases[0];
+        assert_eq!(*window, 42);
+        let phases: Vec<_> = events.iter().map(|event| event.phase).collect();
+        assert_eq!(phases, vec![StylusPhase::Up, StylusPhase::ProximityOut]);
+        assert_eq!(events[0].button, MouseButton::Left);
+        assert_eq!(events[0].device, StylusDevice::Pen);
+    }
+
+    #[test]
+    fn hierarchy_removal_keeps_remaining_tools_untouched() {
+        let device = test_tablet_device();
+        let mut tools = FxHashMap::default();
+        let mut tool = X11TabletToolState::default();
+        tool.window = Some(42);
+        tool.proximity_in();
+        tools.insert(7, tool);
+        let mut kept = X11TabletToolState::default();
+        kept.window = Some(43);
+        kept.proximity_in();
+        tools.insert(8, kept);
+
+        let old_devices = FxHashMap::from_iter([(7, device.clone()), (8, device)]);
+        let valid_devices = FxHashSet::from_iter([8]);
+        let releases = release_removed_tablet_tools(
+            &mut tools,
+            &old_devices,
+            &valid_devices,
+            Modifiers::default(),
+        );
+
+        assert!(tools.contains_key(&8) && !tools.contains_key(&7));
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].0, 42);
     }
 
     #[test]
