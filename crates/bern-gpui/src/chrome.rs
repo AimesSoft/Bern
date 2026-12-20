@@ -70,9 +70,14 @@ const CAPTION: (f32, f32) = (46.0, 32.0);
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 const LINUX_BAR: (f32, f32) = (36.0, 46.0);
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-const SHADOW: f32 = 12.0;
+const SHADOW: f32 = 44.0;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 const CORNER: f32 = 12.0;
+/// How close to the content edge the pointer resizes the window. The rest of
+/// the transparent shadow padding does not turn the pointer into a resize
+/// handle.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+const RESIZE_EDGE: f32 = 10.0;
 
 /// The title bar's height when a toolbar stands in its row: the toolbar's
 /// own on macOS, whose window buttons move to its middle line as AppKit
@@ -655,10 +660,43 @@ fn symbol_canvas(symbol: Symbol, color: gpui::Rgba) -> impl IntoElement {
     .size(px(16.0))
 }
 
+/// The shadow layers behind a floating Linux window: a soft ambient shadow,
+/// a slight downward contact shadow, and a faint 1px contour. The focused
+/// window spreads its shadow farther outward; an inactive one stays tighter
+/// and lighter. Every layer's painted tail (`blur_radius * 3`) plus its
+/// offset and spread stays inside `inset`, so the transparent window padding
+/// clips none of the shadow into a hard edge.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn window_shadows(inset: f32, dark: bool, active: bool) -> Vec<gpui::BoxShadow> {
+    let layer = |offset_y: f32, blur: f32, spread: f32, alpha: f32| gpui::BoxShadow {
+        color: gpui::hsla(0.0, 0.0, 0.0, alpha),
+        offset: gpui::point(gpui::px(0.0), gpui::px(offset_y)),
+        blur_radius: gpui::px(blur),
+        spread_radius: gpui::px(spread),
+        inset: false,
+    };
+    let room = |offset: f32, spread: f32| ((inset - offset - spread) / 3.0).max(0.0);
+    let ambient_blur = room(0.0, 0.0).min(if active { 12.0 } else { 10.0 });
+    let contact_offset = inset.min(if active { 2.0 } else { 1.0 });
+    let contact_blur = room(contact_offset, 0.0).min(if active { 14.0 } else { 11.0 });
+    let contour = inset.min(1.0);
+    let (ambient_alpha, contact_alpha, contour_alpha) = match (dark, active) {
+        (true, true) => (0.24, 0.44, 0.14),
+        (true, false) => (0.14, 0.24, 0.12),
+        (false, true) => (0.14, 0.26, 0.08),
+        (false, false) => (0.07, 0.14, 0.06),
+    };
+    vec![
+        layer(0.0, ambient_blur, 0.0, ambient_alpha),
+        layer(contact_offset, contact_blur, 0.0, contact_alpha),
+        layer(0.0, 0.0, contour, contour_alpha),
+    ]
+}
+
 /// The window's content inside its frame: on Linux, with corners, a
 /// shadow and edges that resize; elsewhere the content itself.
 #[allow(unused_variables)]
-pub(crate) fn around(c: &Ctx, frame: Frame, content: Stateful<Div>) -> AnyElement {
+pub(crate) fn around(c: &Ctx, frame: Frame, active: bool, content: Stateful<Div>) -> AnyElement {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if frame.drawn {
         use gpui::MouseButton;
@@ -669,19 +707,7 @@ pub(crate) fn around(c: &Ctx, frame: Frame, content: Stateful<Div>) -> AnyElemen
                 .rounded(px(frame.corner))
                 .overflow_hidden()
                 .when(inset > 0.0, |content| {
-                    content
-                        .border_1()
-                        .border_color(gpui::Rgba {
-                            a: if dark { 0.1 } else { 0.14 },
-                            ..if dark { gpui::white() } else { gpui::black() }.into()
-                        })
-                        .shadow(vec![gpui::BoxShadow {
-                            color: gpui::hsla(0.0, 0.0, 0.0, if dark { 0.5 } else { 0.28 }),
-                            offset: gpui::point(gpui::px(0.0), gpui::px(2.0)),
-                            blur_radius: gpui::px(inset - 2.0),
-                            spread_radius: gpui::px(0.0),
-                            inset: false,
-                        }])
+                    content.shadow(window_shadows(inset, dark, active))
                 });
         return div()
             .id("bern-frame")
@@ -730,15 +756,15 @@ fn edge_at(x: f32, y: f32, width: f32, height: f32, inset: f32) -> Option<gpui::
     if inset <= 0.0 {
         return None;
     }
-    let corner = inset * 2.0;
-    let left = x < inset;
-    let right = x > width - inset;
-    let top = y < inset;
-    let bottom = y > height - inset;
-    let near_left = x < corner;
-    let near_right = x > width - corner;
-    let near_top = y < corner;
-    let near_bottom = y > height - corner;
+    let edge = inset.min(RESIZE_EDGE);
+    let left = x >= inset - edge && x < inset;
+    let right = x > width - inset && x <= width - inset + edge;
+    let top = y >= inset - edge && y < inset;
+    let bottom = y > height - inset && y <= height - inset + edge;
+    let near_left = x < inset + edge;
+    let near_right = x > width - inset - edge;
+    let near_top = y < inset + edge;
+    let near_bottom = y > height - inset - edge;
     Some(match () {
         _ if (top && near_left) || (left && near_top) => ResizeEdge::TopLeft,
         _ if (top && near_right) || (right && near_top) => ResizeEdge::TopRight,
@@ -779,7 +805,7 @@ fn edges(inset: f32) -> impl IntoElement {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
 mod frame_edge_tests {
-    use super::{CORNER, SHADOW, edge_at, linux_frame};
+    use super::{CORNER, RESIZE_EDGE, SHADOW, edge_at, linux_frame, window_shadows};
     use gpui::ResizeEdge;
 
     const WIDTH: f32 = 1000.0;
@@ -793,6 +819,43 @@ mod frame_edge_tests {
             assert_eq!(frame.corner, CORNER);
             assert!(frame.drawn);
         }
+    }
+
+    #[test]
+    fn window_shadow_layers_fit_within_the_padding() {
+        for dark in [false, true] {
+            for active in [false, true] {
+                let shadows = window_shadows(SHADOW, dark, active);
+                assert_eq!(shadows.len(), 3);
+                for shadow in shadows {
+                    assert!(!shadow.inset);
+                    let extent = f32::from(shadow.offset.x)
+                        .abs()
+                        .max(f32::from(shadow.offset.y).abs())
+                        + f32::from(shadow.spread_radius)
+                        + f32::from(shadow.blur_radius) * 3.0;
+                    assert!(
+                        extent <= SHADOW,
+                        "shadow layer extent {extent} exceeds {SHADOW}px padding"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn active_window_spreads_its_shadow_farther() {
+        let extent = |active| {
+            window_shadows(SHADOW, true, active)
+                .iter()
+                .map(|shadow| {
+                    f32::from(shadow.offset.y).abs()
+                        + f32::from(shadow.spread_radius)
+                        + f32::from(shadow.blur_radius) * 3.0
+                })
+                .fold(0.0, f32::max)
+        };
+        assert!(extent(true) > extent(false));
     }
 
     #[test]
@@ -825,22 +888,39 @@ mod frame_edge_tests {
     }
 
     #[test]
-    fn edges_lie_in_the_shadow_padding_outside_the_content() {
+    fn resize_handles_lie_beside_the_content_in_the_shadow_padding() {
         let inset = SHADOW;
+        let near = RESIZE_EDGE - 4.0;
+        let inside = RESIZE_EDGE - 6.0;
         let cases = [
-            (6.0, 300.0, ResizeEdge::Left),
-            (WIDTH - 6.0, 300.0, ResizeEdge::Right),
-            (500.0, 6.0, ResizeEdge::Top),
-            (500.0, HEIGHT - 6.0, ResizeEdge::Bottom),
-            (6.0, 6.0, ResizeEdge::TopLeft),
-            (20.0, 6.0, ResizeEdge::TopLeft),
-            (6.0, 20.0, ResizeEdge::TopLeft),
-            (WIDTH - 6.0, 6.0, ResizeEdge::TopRight),
-            (6.0, HEIGHT - 6.0, ResizeEdge::BottomLeft),
-            (WIDTH - 6.0, HEIGHT - 6.0, ResizeEdge::BottomRight),
+            (inset - near, 300.0, ResizeEdge::Left),
+            (WIDTH - inset + near, 300.0, ResizeEdge::Right),
+            (500.0, inset - near, ResizeEdge::Top),
+            (500.0, HEIGHT - inset + near, ResizeEdge::Bottom),
+            (inset - near, inset - near, ResizeEdge::TopLeft),
+            (inset + inside, inset - near, ResizeEdge::TopLeft),
+            (inset - near, inset + inside, ResizeEdge::TopLeft),
+            (WIDTH - inset + near, inset - near, ResizeEdge::TopRight),
+            (inset - near, HEIGHT - inset + near, ResizeEdge::BottomLeft),
+            (WIDTH - inset + near, HEIGHT - inset + near, ResizeEdge::BottomRight),
         ];
         for (x, y, expected) in cases {
             assert_eq!(edge_at(x, y, WIDTH, HEIGHT, inset), Some(expected));
+        }
+    }
+
+    #[test]
+    fn far_shadow_padding_does_not_resize() {
+        let inset = SHADOW;
+        let far = inset - RESIZE_EDGE - 4.0;
+        for (x, y) in [
+            (far, 300.0),
+            (WIDTH - far, 300.0),
+            (500.0, far),
+            (500.0, HEIGHT - far),
+            (far, far),
+        ] {
+            assert_eq!(edge_at(x, y, WIDTH, HEIGHT, inset), None);
         }
     }
 
