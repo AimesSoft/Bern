@@ -5279,7 +5279,10 @@ struct BernWheelSource: NSViewRepresentable {
                       !observer.isHiddenOrHasHiddenAncestor,
                       (delta > 0 ? observer.up : observer.down) != nil else { continue }
                 let local = observer.convert(event.locationInWindow, from: nil)
-                guard observer.visibleRect.contains(local) else { continue }
+                // On macOS 14+, `NSView.clipsToBounds` defaults to `false`, so `visibleRect`
+                // can expand outward to the nearest clipping ancestor; check `bounds` first
+                // so a wheel target never steals scroll events outside its own frame.
+                guard observer.bounds.contains(local), observer.visibleRect.contains(local) else { continue }
                 let area = observer.bounds.width * observer.bounds.height
                 if best == nil || area < bestArea {
                     best = observer
@@ -6742,7 +6745,9 @@ final class BernAppKitScrollCenter {
                   !scroll.isHiddenOrHasHiddenAncestor
             else { continue }
             let local = scroll.convert(event.locationInWindow, from: nil)
-            guard scroll.visibleRect.contains(local) else { continue }
+            // Check `bounds` as well as `visibleRect` so macOS 14+ non-clipping
+            // `visibleRect` expansion never steals vertical wheels outside the scroll view.
+            guard scroll.bounds.contains(local), scroll.visibleRect.contains(local) else { continue }
             let area = scroll.bounds.width * scroll.bounds.height
             if best == nil || area < bestArea {
                 best = controller
