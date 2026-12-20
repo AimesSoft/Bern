@@ -1962,7 +1962,7 @@ struct BernFontModifier: ViewModifier {
         }
     }
 
-    private static func defaultPointSize(for style: String?) -> CGFloat {
+    static func defaultPointSize(for style: String?) -> CGFloat {
         let key = style ?? "body"
         #if os(macOS)
         let styles: [String: NSFont.TextStyle] = [

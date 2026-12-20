@@ -317,12 +317,42 @@ impl Generator<'_> {
         out.line(format!(".bernFont({})", args.join(", ")));
     }
 
+    fn label_icon_sizing(&self, element: &Element) -> String {
+        if element.keyword("style") == Some("control") {
+            return match self.length(element, "font_size") {
+                Some(size) => format!(", iconFontSize: {size}"),
+                None => String::new(),
+            };
+        }
+        let style = element
+            .keyword("style")
+            .or_else(|| element.prop("font_size").map(|_| "body"));
+        let Some(style) = style else {
+            return String::new();
+        };
+        let entry = self
+            .app
+            .style
+            .text_weights
+            .iter()
+            .find(|entry| entry.style == style);
+        if let Some(size) = self
+            .length(element, "font_size")
+            .or_else(|| entry.and_then(|e| self.style_size(e).map(double)))
+        {
+            format!(", iconFontSize: {size}")
+        } else {
+            format!(", iconStyle: {}", string(style))
+        }
+    }
+
     pub(super) fn label_view(&self, out: &mut Out, element: &Element) {
         let title = self.text_prop(element, "title").unwrap_or_default();
         let icon = element.icon("icon").unwrap_or("circle");
         if Self::uses_custom_icon(icon) {
+            let sizing = self.label_icon_sizing(element);
             out.line(format!(
-                "BernIconLabel(title: {title}, icon: {})",
+                "BernIconLabel(title: {title}, icon: {}{sizing})",
                 string(icon)
             ));
         } else {

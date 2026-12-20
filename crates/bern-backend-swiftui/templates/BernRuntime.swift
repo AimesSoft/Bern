@@ -6410,13 +6410,27 @@ struct BernIconLabel: View {
     let title: String
     let icon: String
     var bold: Bool = false
+    var iconFontSize: CGFloat? = nil
+    var iconStyle: String? = nil
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let customIconSide: CGFloat? = {
+            guard BernAppIcons.path(icon) != nil else { return nil }
+            if let iconFontSize {
+                return max(1, iconFontSize * 1.15)
+            }
+            if let iconStyle {
+                let _ = dynamicTypeSize
+                return max(1, BernFontModifier.defaultPointSize(for: iconStyle) * 1.15)
+            }
+            return nil
+        }()
         SwiftUI.Label {
             SwiftUI.Text(verbatim: title)
                 .fontWeight(bold ? .bold : nil)
         } icon: {
-            BernIcon(name: icon)
+            BernIcon(name: icon, size: customIconSide)
         }
     }
 }
