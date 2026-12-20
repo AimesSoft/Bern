@@ -6035,3 +6035,152 @@ pub fn app(app: banner::Client, windows: AppWindows) -> impl View {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn label_custom_svg_icon_follows_style_and_font_size() {
+    let protocol = r#"
+use bern::prelude::*;
+
+#[protocol]
+pub mod badges {
+    #[state]
+    pub struct State {
+        pub active: bool,
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+style! {
+    text {
+        subheadline: font(size: 8.5, weight: semibold),
+    }
+}
+
+#[windows]
+pub enum AppWindows {
+    Main,
+}
+
+#[component]
+pub fn main_view(app: badges::Client) -> impl View {
+    ui! {
+        Column {
+            Label(title: tr! { "en" => "Default" }, icon: "icons/badge.svg")
+            Label(title: tr! { "en" => "Mini" }, icon: "icons/badge.svg", style: subheadline)
+            Label(title: tr! { "en" => "Caption" }, icon: "icons/badge.svg", style: caption)
+            Label(title: tr! { "en" => "Large" }, icon: "icons/badge.svg", font_size: 24)
+        }
+    }
+}
+
+#[component]
+pub fn app(app: badges::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Badges" }, initial: open) {
+                main_view(app: app)
+            }
+        }
+    }
+}
+"#;
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/></svg>"#;
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!(
+        "bern-swiftui-label-custom-icon-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("badges-protocol", protocol),
+        ("badges-ui", ui),
+        ("badges-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("icons")).unwrap();
+    std::fs::write(dir.join("icons/badge.svg"), svg).unwrap();
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"badges\"\nbundle_id = \"dev.bern.badges\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Badges\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"badges-protocol\"\nsource = \"badges-protocol/src/lib.rs\"\n[engine]\npackage = \"badges-core\"\ntype = \"badges_core::Engine\"\n[ui]\npackage = \"badges-ui\"\nsources = [\"badges-ui/src/lib.rs\"]\nroot = \"app\"\n[resources]\npaths = [\"icons/badge.svg\"]\n[targets.macos]\nplatform = \"macos\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let target = config.targets.first().unwrap().clone();
+    let problems = SwiftUiMacos.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = dir.join("out");
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
+    for file in &files {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &file.contents).unwrap();
+    }
+    let sources = output.join("Sources");
+    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    for expected in [
+        "BernIconLabel(title: BernText.string(\"main_view.0.0.title\"), icon: \"icons/badge.svg\")",
+        "BernIconLabel(title: BernText.string(\"main_view.0.1.title\"), icon: \"icons/badge.svg\", iconFontSize: 8.5)",
+        "BernIconLabel(title: BernText.string(\"main_view.0.2.title\"), icon: \"icons/badge.svg\", iconStyle: \"caption\")",
+        "BernIconLabel(title: BernText.string(\"main_view.0.3.title\"), icon: \"icons/badge.svg\", iconFontSize: 24.0)",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "missing `{expected}`:\n{generated}"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let result = Command::new("xcrun")
+            .args([
+                "swiftc",
+                "-typecheck",
+                "-swift-version",
+                "6",
+                "-parse-as-library",
+            ])
+            .arg("-target")
+            .arg(format!("arm64-apple-macos{MINIMUM_MACOS}"))
+            .arg("-module-cache-path")
+            .arg(cache::module_cache(&root))
+            .arg("-import-objc-header")
+            .arg(sources.join("bern.h"))
+            .arg(sources.join("BernRuntime.swift"))
+            .arg(sources.join("BernMedia.swift"))
+            .arg(sources.join("BernStyle.swift"))
+            .arg(sources.join("BernAppKit.swift"))
+            .arg(sources.join("BernGenerated.swift"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "swiftc rejected generated custom SVG label Swift:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
