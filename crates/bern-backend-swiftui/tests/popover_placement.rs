@@ -91,7 +91,7 @@ fn macos_appkit_popover_reopens_without_cooldown_and_ignores_stale_did_close() {
 import AppKit
 import SwiftUI
 
-struct BernColor { let color: Color }
+struct BernColor: Equatable { let color: Color }
 final class BernWindowContext {
     var popoverStack: [(id: UUID, ancestors: Set<UUID>, dismiss: () -> Void)] = []
     var popoverOwner: UUID? { popoverStack.last?.id }
@@ -130,10 +130,60 @@ extension EnvironmentValues {
     }
 }
 private struct BernDetailFooterKey: EnvironmentKey { static let defaultValue: Int? = nil }
+private struct BernAccentKey: EnvironmentKey { static let defaultValue: Color? = nil }
+private struct BernForegroundKey: EnvironmentKey { static let defaultValue: Color? = nil }
+private struct BernWindowSchemeKey: EnvironmentKey { static let defaultValue: ColorScheme? = nil }
+private struct BernFontFamilyKey: EnvironmentKey { static let defaultValue = "" }
+private struct BernReduceMotionKey: EnvironmentKey { static let defaultValue = false }
+private struct BernInertKey: EnvironmentKey { static let defaultValue = false }
+private struct BernSceneScaledKey: EnvironmentKey { static let defaultValue = false }
+private struct BernSceneScaleKey: EnvironmentKey { static let defaultValue: CGFloat = 1 }
+private struct BernInFormKey: EnvironmentKey { static let defaultValue = false }
+private struct BernInListKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var bernDetailFooter: Int? {
         get { self[BernDetailFooterKey.self] }
         set { self[BernDetailFooterKey.self] = newValue }
+    }
+    var bernAccent: Color? {
+        get { self[BernAccentKey.self] }
+        set { self[BernAccentKey.self] = newValue }
+    }
+    var bernForeground: Color? {
+        get { self[BernForegroundKey.self] }
+        set { self[BernForegroundKey.self] = newValue }
+    }
+    var bernWindowScheme: ColorScheme? {
+        get { self[BernWindowSchemeKey.self] }
+        set { self[BernWindowSchemeKey.self] = newValue }
+    }
+    var bernFontFamily: String {
+        get { self[BernFontFamilyKey.self] }
+        set { self[BernFontFamilyKey.self] = newValue }
+    }
+    var bernReduceMotion: Bool {
+        get { self[BernReduceMotionKey.self] }
+        set { self[BernReduceMotionKey.self] = newValue }
+    }
+    var bernInert: Bool {
+        get { self[BernInertKey.self] }
+        set { self[BernInertKey.self] = newValue }
+    }
+    var bernSceneScaled: Bool {
+        get { self[BernSceneScaledKey.self] }
+        set { self[BernSceneScaledKey.self] = newValue }
+    }
+    var bernSceneScale: CGFloat {
+        get { self[BernSceneScaleKey.self] }
+        set { self[BernSceneScaleKey.self] = newValue }
+    }
+    var bernInForm: Bool {
+        get { self[BernInFormKey.self] }
+        set { self[BernInFormKey.self] = newValue }
+    }
+    var bernInList: Bool {
+        get { self[BernInListKey.self] }
+        set { self[BernInListKey.self] = newValue }
     }
 }
 @MainActor var tooltipHideCount = 0

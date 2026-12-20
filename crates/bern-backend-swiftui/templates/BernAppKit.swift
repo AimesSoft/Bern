@@ -5753,6 +5753,51 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
         }
     }
 
+    /// Value-type `EnvironmentValues` snapshot used to detect real environment
+    /// changes while a popover is open without blindly rewriting `state.environment`
+    /// on every parent `updateNSView` pass.
+    private struct EnvironmentSignature: Equatable {
+        let locale: Locale
+        let controlActiveState: ControlActiveState
+        let reduceMotion: Bool
+        let reduceTransparency: Bool
+        let legibilityWeight: LegibilityWeight?
+        let dynamicTypeSize: DynamicTypeSize
+        let layoutDirection: LayoutDirection
+        let isEnabled: Bool
+        let bernAccent: Color?
+        let bernForeground: Color?
+        let bernWindowScheme: ColorScheme?
+        let bernFontFamily: String
+        let bernReduceMotion: Bool
+        let bernInert: Bool
+        let bernSceneScaled: Bool
+        let bernSceneScale: CGFloat
+        let bernInForm: Bool
+        let bernInList: Bool
+
+        init(_ env: EnvironmentValues) {
+            self.locale = env.locale
+            self.controlActiveState = env.controlActiveState
+            self.reduceMotion = env.accessibilityReduceMotion
+            self.reduceTransparency = env.accessibilityReduceTransparency
+            self.legibilityWeight = env.legibilityWeight
+            self.dynamicTypeSize = env.dynamicTypeSize
+            self.layoutDirection = env.layoutDirection
+            self.isEnabled = env.isEnabled
+            self.bernAccent = env.bernAccent
+            self.bernForeground = env.bernForeground
+            self.bernWindowScheme = env.bernWindowScheme
+            self.bernFontFamily = env.bernFontFamily
+            self.bernReduceMotion = env.bernReduceMotion
+            self.bernInert = env.bernInert
+            self.bernSceneScaled = env.bernSceneScaled
+            self.bernSceneScale = env.bernSceneScale
+            self.bernInForm = env.bernInForm
+            self.bernInList = env.bernInList
+        }
+    }
+
     @MainActor final class Coordinator: NSObject, NSPopoverDelegate {
         private var requested: Binding<Bool>
         private var placement: String?
@@ -5771,12 +5816,17 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
         private var sessionToken: UInt64 = 0
         private var activeToken: UInt64?
         private var appliedDark: Bool?
+        private var appliedStateDark: Bool?
         private var appliedBackground: BernColor?
         private var appliedOwnerId: UUID?
         private var appliedAncestors: Set<UUID> = []
+        private var appliedEnvSignature: EnvironmentSignature?
         private var activeMaxSize: CGSize?
         private var isUpdatingView = false
+        private var nextPanelVersion: UInt64 = 0
+        private var pendingStateSync = false
         private(set) var rootViewAssignCount: Int = 0
+        private(set) var stateSyncCount: Int = 0
 
         init(
             requested: Binding<Bool>,
@@ -5889,27 +5939,10 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                     }
                 } else {
                     if let state = rootState {
+                        // `panel` is `@ObservationIgnored`, so refreshing the closure
+                        // here never triggers observation reads or synchronous mutations
+                        // inside SwiftUI's `updateNSView` / `NSDisplayCycle` layout pass.
                         state.panel = panel
-                        state.environment = environment
-                        if appliedDark != dark {
-                            state.dark = dark
-                        }
-                        if appliedBackground != background {
-                            state.background = background
-                            appliedBackground = background
-                        }
-                        if appliedOwnerId != ownerId {
-                            state.ownerId = ownerId
-                            appliedOwnerId = ownerId
-                        }
-                        if appliedAncestors != ancestors {
-                            state.ancestors = ancestors
-                            appliedAncestors = ancestors
-                        }
-                        // Bump panelVersion so parent-driven SwiftUI updates
-                        // re-evaluate `state.panel()` inside the persistent
-                        // `NSHostingController` without replacing `rootView`.
-                        state.panelVersion &+= 1
                     }
                     if appliedDark != dark, let popover {
                         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -5918,9 +5951,52 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                         hostingController?.view.window?.appearance = appearance
                         appliedDark = dark
                     }
+                    // Defer `@Observable PopoverState` mutations past `updateNSView`
+                    // (and avoid reading `state.panelVersion` via `&+=`) so parent
+                    // layout passes never trigger re-entrant `NSDisplayCycle`
+                    // constraint updates or self-invalidating observation loops.
+                    scheduleStateSync(for: sessionToken)
                 }
             } else if activeToken != nil {
                 dismiss(animated: true)
+            }
+        }
+
+        private func scheduleStateSync(for token: UInt64) {
+            guard !pendingStateSync else { return }
+            pendingStateSync = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self,
+                      self.sessionToken == token,
+                      self.activeToken == token,
+                      let state = self.rootState
+                else { return }
+                self.pendingStateSync = false
+                state.panel = self.panel
+                let nextEnv = EnvironmentSignature(self.environment)
+                if self.appliedEnvSignature != nextEnv {
+                    state.environment = self.environment
+                    self.appliedEnvSignature = nextEnv
+                }
+                if self.appliedStateDark != self.dark {
+                    state.dark = self.dark
+                    self.appliedStateDark = self.dark
+                }
+                if self.appliedBackground != self.background {
+                    state.background = self.background
+                    self.appliedBackground = self.background
+                }
+                if self.appliedOwnerId != self.ownerId {
+                    state.ownerId = self.ownerId
+                    self.appliedOwnerId = self.ownerId
+                }
+                if self.appliedAncestors != self.ancestors {
+                    state.ancestors = self.ancestors
+                    self.appliedAncestors = self.ancestors
+                }
+                self.nextPanelVersion &+= 1
+                state.panelVersion = self.nextPanelVersion
+                self.stateSyncCount += 1
             }
         }
 
@@ -5934,9 +6010,12 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                 hostingController = nil
                 rootState = nil
                 appliedDark = nil
+                appliedStateDark = nil
                 appliedBackground = nil
                 appliedOwnerId = nil
                 appliedAncestors = []
+                appliedEnvSignature = nil
+                pendingStateSync = false
                 activeMaxSize = nil
             }
             bernHideActiveMacProgressiveTooltip()
@@ -5988,9 +6067,12 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             self.rootState = state
             self.popover = next
             self.appliedDark = dark
+            self.appliedStateDark = dark
             self.appliedBackground = background
             self.appliedOwnerId = ownerId
             self.appliedAncestors = ancestors
+            self.appliedEnvSignature = EnvironmentSignature(environment)
+            self.pendingStateSync = false
             self.activeMaxSize = resolvedMaxSize
 
             next.show(relativeTo: rect, of: anchor, preferredEdge: preferredEdge)
@@ -6003,6 +6085,7 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
         func dismiss(animated: Bool) {
             let token = sessionToken
             activeToken = nil
+            pendingStateSync = false
             releaseOwner()
             syncRequestedFalse(for: token)
             guard let current = popover else { return }
@@ -6014,9 +6097,11 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
                 hostingController = nil
                 rootState = nil
                 appliedDark = nil
+                appliedStateDark = nil
                 appliedBackground = nil
                 appliedOwnerId = nil
                 appliedAncestors = []
+                appliedEnvSignature = nil
                 activeMaxSize = nil
             } else {
                 current.close()
@@ -6035,9 +6120,12 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             hostingController = nil
             rootState = nil
             appliedDark = nil
+            appliedStateDark = nil
             appliedBackground = nil
             appliedOwnerId = nil
             appliedAncestors = []
+            appliedEnvSignature = nil
+            pendingStateSync = false
             activeMaxSize = nil
         }
 
@@ -6080,9 +6168,12 @@ struct BernAppKitPopoverAnchor<Panel: View>: NSViewRepresentable {
             hostingController = nil
             rootState = nil
             appliedDark = nil
+            appliedStateDark = nil
             appliedBackground = nil
             appliedOwnerId = nil
             appliedAncestors = []
+            appliedEnvSignature = nil
+            pendingStateSync = false
             activeMaxSize = nil
             if activeToken == token {
                 activeToken = nil

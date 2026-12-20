@@ -21,7 +21,7 @@ impl Generator<'_> {
     /// The `KeyboardShortcut` of the shortcut prop `name`: a literal's, or
     /// for a text the shortcut follows an optional one read as the app
     /// runs, nil while the text is no shortcut.
-    fn keyboard(&self, element: &Element, name: &str) -> Option<String> {
+    pub(super) fn keyboard(&self, element: &Element, name: &str) -> Option<String> {
         match element.prop(name)? {
             Prop::Keyword { value } => keyboard_shortcut(value),
             Prop::Expr { expr } => Some(format!("BernShortcuts.keyboard({})", self.expr(expr))),
@@ -31,7 +31,7 @@ impl Generator<'_> {
 
     /// The Siri Remote's button for the shortcut prop `name` (see
     /// `remote_key`); for a text the shortcut follows, an optional one.
-    fn remote(&self, element: &Element, name: &str) -> Option<String> {
+    pub(super) fn remote(&self, element: &Element, name: &str) -> Option<String> {
         match element.prop(name)? {
             Prop::Keyword { value } => remote_key(value).map(String::from),
             Prop::Expr { expr } => Some(format!("BernShortcuts.remote({})", self.expr(expr))),

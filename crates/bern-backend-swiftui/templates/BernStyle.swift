@@ -11525,6 +11525,18 @@ struct BernTimer: View {
     let tick: () -> Void
     var body: some View {
         Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+            .modifier(BernTimerModifier(interval: interval, enabled: enabled, tick: tick))
+    }
+}
+
+/// Modifier form of `BernTimer` for structural SwiftUI containers (`Section`,
+/// `Group`) where inserting a child view would create an empty row or section.
+struct BernTimerModifier: ViewModifier {
+    let interval: Double
+    let enabled: Bool
+    let tick: () -> Void
+    func body(content: Content) -> some View {
+        content
             .task(id: enabled) {
                 guard enabled else { return }
                 while !Task.isCancelled {

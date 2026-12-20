@@ -173,6 +173,290 @@ impl<'a> Generator<'a> {
         }
     }
 
+    pub(super) fn emits_side_effect(&self, element: &Element) -> bool {
+        match element.kind.as_str() {
+            "Watch" | "Timer" => true,
+            "Shortcut" => {
+                if self.platform == Platform::Watchos {
+                    return false;
+                }
+                if self.field(element, "hold").is_some() {
+                    return self.platform != Platform::Tvos
+                        && self.keyboard(element, "key").is_some();
+                }
+                if self.platform == Platform::Tvos {
+                    self.remote(element, "key").is_some()
+                } else {
+                    self.keyboard(element, "key").is_some()
+                }
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn split_background_effects(
+        &self,
+        nodes: &[Node],
+        enter_sections: bool,
+    ) -> (Vec<Node>, Vec<Node>) {
+        let mut visual = Vec::new();
+        let mut effects = Vec::new();
+        for node in nodes {
+            match node {
+                Node::Element(element) if is_side_effect(node) => {
+                    if self.emits_side_effect(element) {
+                        effects.push(node.clone());
+                    }
+                }
+                Node::Element(element) if enter_sections && element.kind == "Section" => {
+                    let (sec_visual, sec_effects) =
+                        self.split_background_effects(&element.children, false);
+                    let mut updated = element.clone();
+                    updated.children = sec_visual;
+                    visual.push(Node::Element(updated));
+                    effects.extend(sec_effects);
+                }
+                Node::If(if_node) => {
+                    let mut vis_branches = Vec::with_capacity(if_node.branches.len());
+                    let mut eff_branches = Vec::with_capacity(if_node.branches.len());
+                    let mut any_eff = false;
+                    for (cond, body) in &if_node.branches {
+                        let (vis_body, eff_body) =
+                            self.split_background_effects(body, enter_sections);
+                        if !eff_body.is_empty() {
+                            any_eff = true;
+                        }
+                        vis_branches.push((cond.clone(), vis_body));
+                        eff_branches.push((cond.clone(), eff_body));
+                    }
+                    let (vis_else, eff_else) =
+                        self.split_background_effects(&if_node.otherwise, enter_sections);
+                    if !eff_else.is_empty() {
+                        any_eff = true;
+                    }
+                    let any_vis =
+                        vis_branches.iter().any(|(_, b)| !b.is_empty()) || !vis_else.is_empty();
+                    if any_vis {
+                        visual.push(Node::If(IfNode {
+                            branches: vis_branches,
+                            otherwise: vis_else,
+                        }));
+                    }
+                    if any_eff {
+                        effects.push(Node::If(IfNode {
+                            branches: eff_branches,
+                            otherwise: eff_else,
+                        }));
+                    }
+                }
+                Node::IfLet(if_let) => {
+                    let (vis_then, eff_then) =
+                        self.split_background_effects(&if_let.then, enter_sections);
+                    let (vis_else, eff_else) =
+                        self.split_background_effects(&if_let.otherwise, enter_sections);
+                    if !vis_then.is_empty() || !vis_else.is_empty() {
+                        visual.push(Node::IfLet(IfLetNode {
+                            then: vis_then,
+                            otherwise: vis_else,
+                            ..if_let.clone()
+                        }));
+                    }
+                    if !eff_then.is_empty() || !eff_else.is_empty() {
+                        effects.push(Node::IfLet(IfLetNode {
+                            then: eff_then,
+                            otherwise: eff_else,
+                            ..if_let.clone()
+                        }));
+                    }
+                }
+                Node::Match(match_node) => {
+                    let mut vis_arms = Vec::with_capacity(match_node.arms.len());
+                    let mut eff_arms = Vec::with_capacity(match_node.arms.len());
+                    let mut any_eff = false;
+                    let mut any_vis = false;
+                    for arm in &match_node.arms {
+                        let (vis_body, eff_body) =
+                            self.split_background_effects(&arm.body, enter_sections);
+                        if !vis_body.is_empty() {
+                            any_vis = true;
+                        }
+                        if !eff_body.is_empty() {
+                            any_eff = true;
+                        }
+                        vis_arms.push(MatchArm {
+                            variant: arm.variant,
+                            bindings: arm.bindings.clone(),
+                            body: vis_body,
+                        });
+                        eff_arms.push(MatchArm {
+                            variant: arm.variant,
+                            bindings: arm.bindings.clone(),
+                            body: eff_body,
+                        });
+                    }
+                    if any_vis {
+                        visual.push(Node::Match(MatchNode {
+                            value: match_node.value.clone(),
+                            enum_name: match_node.enum_name.clone(),
+                            arms: vis_arms,
+                        }));
+                    }
+                    if any_eff {
+                        effects.push(Node::Match(MatchNode {
+                            value: match_node.value.clone(),
+                            enum_name: match_node.enum_name.clone(),
+                            arms: eff_arms,
+                        }));
+                    }
+                }
+                _ => visual.push(node.clone()),
+            }
+        }
+        (visual, effects)
+    }
+
+    pub(super) fn emit_background_effect_tree(&self, out: &mut Out, effects: &[Node]) {
+        if effects.is_empty() {
+            return;
+        }
+        out.open(".background {");
+        self.emit_effect_nodes(out, effects);
+        out.close("}");
+    }
+
+    fn emit_effect_nodes(&self, out: &mut Out, nodes: &[Node]) {
+        if nodes.is_empty() {
+            out.line("SwiftUI.EmptyView()");
+            return;
+        }
+        for node in nodes {
+            match node {
+                Node::Element(element) => match element.kind.as_str() {
+                    "Watch" => self.watch(out, element),
+                    "Timer" => self.timer(out, element),
+                    "Shortcut" => self.key_shortcut(out, element),
+                    _ => {}
+                },
+                Node::If(if_node) => {
+                    for (index, (condition, body)) in if_node.branches.iter().enumerate() {
+                        let keyword = if index == 0 { "if" } else { "} else if" };
+                        if index == 0 {
+                            out.open(format!("{keyword} {} {{", self.expr(condition)));
+                        } else {
+                            out.indent -= 1;
+                            out.open(format!("{keyword} {} {{", self.expr(condition)));
+                        }
+                        self.emit_effect_nodes(out, body);
+                    }
+                    if !if_node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.emit_effect_nodes(out, &if_node.otherwise);
+                    }
+                    out.close("}");
+                }
+                Node::IfLet(if_let) => {
+                    out.open(format!(
+                        "if let {} = {} {{",
+                        member(&if_let.var),
+                        self.expr(&if_let.value)
+                    ));
+                    self.emit_effect_nodes(out, &if_let.then);
+                    if !if_let.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.emit_effect_nodes(out, &if_let.otherwise);
+                    }
+                    out.close("}");
+                }
+                Node::Match(match_node) => {
+                    let def = self.types().enum_def(&match_node.enum_name).expect("enum");
+                    out.open(format!("switch {} {{", self.expr(&match_node.value)));
+                    for arm in &match_node.arms {
+                        out.open(format!("{}:", case_pattern(def, arm)));
+                        self.emit_effect_nodes(out, &arm.body);
+                        out.indent -= 1;
+                    }
+                    out.close("}");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn is_guaranteed_single_view(&self, node: &Node) -> bool {
+        let Node::Element(element) = node else {
+            return false;
+        };
+        !is_side_effect(node)
+            && !is_pointer_event(node)
+            && !self.is_toolbar_only(node)
+            && bern_ir::lowered_list_align(element).is_none()
+            && !matches!(
+                element.kind.as_str(),
+                "Inspector"
+                    | "ForEach"
+                    | "List"
+                    | "Query"
+                    | "Modal"
+                    | "BottomSheet"
+                    | "Alert"
+                    | "Popover"
+                    | "Toast"
+                    | "Detail"
+                    | "DetailFooter"
+                    | "Destination"
+                    | "Tab"
+                    | "Sidebar"
+                    | "SidebarItem"
+                    | "Toolbar"
+                    | "WindowSet"
+                    | "Window"
+                    | "Layout"
+                    | "MenuItem"
+                    | "AlertAction"
+                    | "MenuBar"
+                    | "StatusItem"
+                    | "TableColumn"
+                    | "TableMenu"
+                    | "ContextMenu"
+                    | "DoubleTap"
+                    | "WheelUp"
+                    | "WheelDown"
+                    | "Hover"
+                    | "OnCommit"
+            )
+    }
+
+    pub(super) fn emit_modifier_effects(&self, out: &mut Out, effects: &[&Element]) {
+        for element in effects {
+            match element.kind.as_str() {
+                "Watch" => {
+                    let value = element
+                        .expr("value")
+                        .map(|e| self.expr(e))
+                        .unwrap_or_else(|| "0".into());
+                    let action = self.action(element.action.as_ref().expect("watch action"));
+                    out.line(format!(
+                        ".onChange(of: {value}, initial: true) {{ {action} }}"
+                    ));
+                }
+                "Timer" => {
+                    let enabled = element
+                        .expr("enabled")
+                        .map(|e| self.expr(e))
+                        .unwrap_or_else(|| "true".into());
+                    let action = self.action(element.action.as_ref().expect("timer action"));
+                    out.line(format!(
+                        ".modifier(BernTimerModifier(interval: {}, enabled: {enabled}) {{ {action} }})",
+                        double(element.number("interval").unwrap_or(1.0))
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// The style of a control from `style!`, if any.
     fn style_of(&self, element: &Element) -> Option<crate::style::Resolved> {
         crate::style::resolve(
@@ -194,13 +478,50 @@ impl<'a> Generator<'a> {
                 .collect();
             return self.nodes(out, &content, ctx);
         }
+        // In structural sibling lists (`If`/`Match` branches and component
+        // bodies that may sit inside a SwiftUI `Form` or `Section`), attach
+        // `Watch`/`Timer` directly to a single guaranteed non-empty concrete
+        // sibling view rather than emitting `Color.clear` rows or wrapping a
+        // multi-child/empty `SwiftUI.Group` (whose modifiers distribute 0 or N
+        // times).
+        let mut attached_effects: Vec<&Element> = Vec::new();
+        let mut host_visual_index: Option<usize> = None;
+        let filtered_nodes: Vec<Node>;
+        let active_nodes: &[Node] =
+            if !ctx.layers && ctx.snap_level == 0 && nodes.iter().any(is_modifier_effect) {
+                let mut visual = Vec::new();
+                let mut effects = Vec::new();
+                for node in nodes {
+                    if let Node::Element(element) = node
+                        && is_modifier_effect(node)
+                    {
+                        effects.push(element);
+                    } else {
+                        visual.push(node.clone());
+                    }
+                }
+                if let Some(host_idx) = visual
+                    .iter()
+                    .position(|node| self.is_guaranteed_single_view(node))
+                    && !effects.is_empty()
+                {
+                    attached_effects = effects;
+                    host_visual_index = Some(host_idx);
+                    filtered_nodes = visual;
+                    &filtered_nodes
+                } else {
+                    nodes
+                }
+            } else {
+                nodes
+            };
         let mut emitted = false;
         let inner = (ctx.snap_level > 0).then(|| Ctx {
             snap_level: ctx.snap_level - 1,
             ..ctx.clone()
         });
         let mut spacer_taken = false;
-        for (index, node) in nodes.iter().enumerate() {
+        for (index, node) in active_nodes.iter().enumerate() {
             if std::mem::take(&mut spacer_taken) {
                 continue;
             }
@@ -244,12 +565,15 @@ impl<'a> Generator<'a> {
                 && !ctx.flow
                 && ctx.snap_level == 0
                 && ctx.fold_row_spacer
-                && bern_ir::leads_row(node, nodes.get(index + 1))
+                && bern_ir::leads_row(node, active_nodes.get(index + 1))
             {
                 out.open("SwiftUI.Group {");
                 self.node(out, node, ctx);
                 out.close("}");
                 out.line(".frame(maxWidth: .infinity, alignment: .leading)");
+                if host_visual_index == Some(index) {
+                    self.emit_modifier_effects(out, &attached_effects);
+                }
                 spacer_taken = true;
                 emitted = true;
                 continue;
@@ -269,6 +593,9 @@ impl<'a> Generator<'a> {
                 }
                 (Some(inner), _) => self.node(out, node, inner),
                 (None, _) => self.node(out, node, ctx),
+            }
+            if host_visual_index == Some(index) {
+                self.emit_modifier_effects(out, &attached_effects);
             }
             emitted = true;
         }
@@ -680,8 +1007,16 @@ impl<'a> Generator<'a> {
     }
 }
 
-fn is_pointer_event(node: &Node) -> bool {
+pub(super) fn is_pointer_event(node: &Node) -> bool {
     matches!(node, Node::Element(event) if bern_ir::spec::POINTER_EVENTS.contains(&event.kind.as_str()))
+}
+
+pub(super) fn is_side_effect(node: &Node) -> bool {
+    matches!(node, Node::Element(element) if matches!(element.kind.as_str(), "Watch" | "Timer" | "Shortcut"))
+}
+
+pub(super) fn is_modifier_effect(node: &Node) -> bool {
+    matches!(node, Node::Element(element) if matches!(element.kind.as_str(), "Watch" | "Timer"))
 }
 
 /// `case .variant(let a, _)` for one arm of a `match`, or `default`.
