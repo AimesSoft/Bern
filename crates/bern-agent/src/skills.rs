@@ -65,18 +65,41 @@ impl Skill {
                 .id
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            || self.when_to_use.trim().is_empty()
-            || self.when_to_use.len() > 256
-            || self.procedure.trim().is_empty()
-            || self.procedure.len() > 4096
         {
             return Err(Error::new(
                 "invalid_skill",
-                "Expected a short skill ID, trigger and procedure",
+                "Skill ID must be 1–64 lowercase ASCII letters, digits, or hyphens ([a-z0-9-])",
+            ));
+        }
+        if self.when_to_use.trim().is_empty() || self.when_to_use.len() > 256 {
+            return Err(Error::new(
+                "invalid_skill",
+                "when_to_use must be non-empty and at most 256 bytes",
+            ));
+        }
+        if self.procedure.trim().is_empty() || self.procedure.len() > 4096 {
+            return Err(Error::new(
+                "invalid_skill",
+                "procedure must be non-empty and at most 4096 bytes",
             ));
         }
         Ok(())
     }
+}
+
+/// Normalize a user- or model-supplied learned skill ID.
+///
+/// Accepts bare slugs (`my-workflow`) as well as the `learned:` prefix
+/// (`learned:my-workflow`), and rejects read-only `builtin:` / `developer:` IDs.
+pub(crate) fn normalize_learned_id(raw: &str) -> Result<&str> {
+    let id = raw.trim().trim_matches('`').trim();
+    if id.starts_with("builtin:") || id.starts_with("developer:") {
+        return Err(Error::new(
+            "readonly_skill",
+            "Built-in and developer skills are read-only; choose a lowercase slug ID for a learned skill",
+        ));
+    }
+    Ok(id.strip_prefix("learned:").unwrap_or(id))
 }
 pub struct Skills {
     store: Arc<dyn SnapshotStore>,
@@ -152,6 +175,13 @@ impl Skills {
         };
         cancel.check()?;
         self.store.replace(edit.previous.as_deref(), &edit.next)
+    }
+    /// Explicit host UI operation to add or update a saved skill.
+    pub async fn save(&self, skill: Skill) -> Result<()> {
+        if let Some(edit) = self.edit(&skill.id, Some(&skill), false)? {
+            self.commit(edit, &Cancel::new()).await?;
+        }
+        Ok(())
     }
     /// Explicit host UI operation.
     pub async fn forget(&self, id: &str) -> Result<()> {

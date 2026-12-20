@@ -1519,6 +1519,177 @@ fn multi_step_budget_breaks_lookup_loops_and_wraps_up_on_final_turn() {
     assert_eq!(last_output(&reqs[3])["repeated"], true);
 }
 
+#[test]
+fn save_and_delete_skill_tools_manage_learned_skills_with_authorization() {
+    let store = Arc::new(Notebook::default());
+    let skills = Arc::new(Skills::open(store));
+
+    // Without attached skills, save_skill / delete_skill are not exposed.
+    let (plain, plain_model, _, _) = fixture(vec![final_text()], 1, 1000);
+    drive(&plain, true);
+    let plain_tools = plain_model.requests.lock().unwrap()[0]["tools"].to_string();
+    assert!(!plain_tools.contains("save_skill"));
+    assert!(!plain_tools.contains("delete_skill"));
+
+    // Reviewed / with_skills mode asks for authorization before saving.
+    let save_call = tool(
+        "save_skill",
+        json!({
+            "id": "sync-workflow",
+            "when_to_use": "Sync remote queue and mark progress",
+            "procedure": "1. Open item detail.\n2. Compare local/remote fields.\n3. Enqueue missing items once."
+        }),
+    );
+    for allow in [false, true] {
+        let (agent, model, _, _) = fixture(vec![save_call.clone(), final_text()], 2, 1000);
+        let events = drive(&agent.with_skills(skills.clone()), allow);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::AwaitingApproval {
+                action: Action::RememberSkill { skill },
+                ..
+            } if skill.id == "sync-workflow"
+        )));
+        assert_eq!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::SkillRemembered { id } if id == "sync-workflow"
+            )),
+            allow
+        );
+        let reqs = model.requests.lock().unwrap();
+        assert!(reqs[0]["tools"].to_string().contains("save_skill"));
+        assert!(reqs[0]["tools"].to_string().contains("delete_skill"));
+        assert!(
+            reqs[0]["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("save_skill")
+        );
+        if allow {
+            assert_eq!(last_output(&reqs[1])["saved"], true);
+            assert_eq!(last_output(&reqs[1])["updated"], true);
+        } else {
+            assert_eq!(last_output(&reqs[1])["error"]["code"], "permission_denied");
+        }
+    }
+    assert_eq!(skills.list().unwrap().len(), 1);
+
+    // Update via `learned:` prefix, read via `learned:` prefix, reject read-only IDs, then delete.
+    let (agent, model, _, _) = fixture(
+        vec![
+            tool(
+                "save_skill",
+                json!({
+                    "id": "learned:sync-workflow",
+                    "when_to_use": "Updated trigger",
+                    "procedure": "Updated step 1/2/3."
+                }),
+            ),
+            tool("read_skill", json!({"id": "learned:sync-workflow"})),
+            tool(
+                "save_skill",
+                json!({
+                    "id": "builtin:commands",
+                    "when_to_use": "Invalid override",
+                    "procedure": "Should fail."
+                }),
+            ),
+            tool("delete_skill", json!({"id": "developer:guide"})),
+            tool("delete_skill", json!({"id": "learned:sync-workflow"})),
+            final_text(),
+        ],
+        6,
+        2000,
+    );
+    let events = drive(&agent.with_skills(skills.clone()), true);
+    assert!(matches!(events.last(), Some(Event::Completed { .. })));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::AwaitingApproval {
+            action: Action::ForgetSkill { id },
+            ..
+        } if id == "sync-workflow"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::SkillForgotten { id } if id == "sync-workflow"
+    )));
+    let reqs = model.requests.lock().unwrap();
+    assert_eq!(last_output(&reqs[2])["procedure"], "Updated step 1/2/3.");
+    assert_eq!(last_output(&reqs[3])["error"]["code"], "readonly_skill");
+    assert_eq!(last_output(&reqs[4])["error"]["code"], "readonly_skill");
+    assert_eq!(last_output(&reqs[5])["deleted"], true);
+    assert!(skills.list().unwrap().is_empty());
+}
+
+#[test]
+fn automatic_mode_allows_direct_save_skill_without_duplicate_reflection() {
+    let skills = automatic_book();
+    let (agent, model, _, _) = fixture(
+        vec![
+            tool(
+                "save_skill",
+                json!({
+                    "id": "media-batch-check",
+                    "when_to_use": "Checking and queuing batches",
+                    "procedure": "Step 1: check source A/B.\nStep 2: verify status."
+                }),
+            ),
+            final_text(),
+        ],
+        2,
+        1000,
+    );
+    let events = run_in(
+        &agent.with_automatic_skill_learning(skills.clone()),
+        &Session::default(),
+        "把这套流程写进技能",
+    );
+    assert!(matches!(events.last(), Some(Event::Completed { .. })));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::AwaitingApproval { .. }))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::SkillRemembered { id } if id == "media-batch-check"
+    )));
+    // Only 2 requests (tool call + final reply); no extra end-of-turn reflection request.
+    assert_eq!(model.requests.lock().unwrap().len(), 2);
+    assert_eq!(
+        skills.list().unwrap()["media-batch-check"].procedure,
+        "Step 1: check source A/B.\nStep 2: verify status."
+    );
+}
+
+#[test]
+fn background_learning_accepts_fenced_json_and_skill_write_phrase() {
+    let skills = automatic_book();
+    let fenced = json!({
+        "role": "assistant",
+        "content": "```json\n{\"id\":\"lookup-order\",\"when_to_use\":\"Check catalog order\",\"procedure\":\"Inspect primary catalog before secondary mirrors.\"}\n```"
+    });
+    let (agent, model, _, _) = fixture(
+        vec![
+            tool("exec_cli", json!({"command": "read"})),
+            final_text(),
+            fenced,
+        ],
+        2,
+        1000,
+    );
+    let events = run_in(
+        &agent.with_automatic_skill_learning(skills.clone()),
+        &Session::default(),
+        "帮我查完后把步骤写进技能",
+    );
+    assert!(matches!(events.last(), Some(Event::Completed { .. })));
+    assert_eq!(model.requests.lock().unwrap().len(), 3);
+    assert!(skills.list().unwrap().contains_key("lookup-order"));
+}
+
 #[path = "agent/discovery.rs"]
 mod discovery;
 #[cfg(not(target_arch = "wasm32"))]
