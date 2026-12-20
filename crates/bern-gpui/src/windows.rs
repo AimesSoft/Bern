@@ -1143,7 +1143,7 @@ impl Render for WindowView {
         if let Some(t0) = frame_t0 {
             crate::trace::frame(&self.win.id, t0, crate::trace::now());
         }
-        crate::chrome::around(&ctx, frame, root)
+        crate::chrome::around(&ctx, frame, window.is_window_active(), root)
     }
 }
 
@@ -2088,6 +2088,7 @@ fn open_with_anchor(
             // refreshes reported facts, and releases any held shortcut on blur.
             let act_win = Rc::clone(&win);
             cx.observe_window_activation(window, move |_, window, cx| {
+                cx.notify();
                 let prev_vis = act_win.last_facts.get().map(|f| f.visibility);
                 report_facts(&act_win, def, window, 1, false);
                 let now_vis = act_win.last_facts.get().map(|f| f.visibility);
