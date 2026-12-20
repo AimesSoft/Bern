@@ -3500,11 +3500,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         pressed_button: state.button_pressed,
                         modifiers: state.modifiers,
                     });
+                    let has_active_tablet_tool = state.tablet_tools.values().any(|tool| {
+                        tool.window
+                            .as_ref()
+                            .is_some_and(|window| window.ptr_eq(&focused_window))
+                    });
                     state.mouse_focused_window = None;
                     state.mouse_location = None;
                     state.button_pressed = None;
                     state.cursor_hidden_window = None;
-                    state.cursor_hidden_by_style = false;
+                    if !has_active_tablet_tool {
+                        state.cursor_hidden_by_style = false;
+                    }
 
                     drop(state);
                     focused_window.handle_input(input);
