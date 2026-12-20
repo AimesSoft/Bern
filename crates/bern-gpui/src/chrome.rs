@@ -702,13 +702,12 @@ pub(crate) fn around(c: &Ctx, frame: Frame, active: bool, content: Stateful<Div>
         use gpui::MouseButton;
         let inset = frame.inset;
         let dark = c.theme().dark;
-        let content =
-            content
-                .rounded(px(frame.corner))
-                .overflow_hidden()
-                .when(inset > 0.0, |content| {
-                    content.shadow(window_shadows(inset, dark, active))
-                });
+        let content = content
+            .rounded(px(frame.corner))
+            .overflow_hidden()
+            .when(inset > 0.0, |content| {
+                content.shadow(window_shadows(inset, dark, active))
+            });
         return div()
             .id("bern-frame")
             .size_full()
@@ -747,9 +746,9 @@ fn edge(
 }
 
 /// The resize edge for a pointer at `(x, y)` in a `width` by `height`
-/// window surface whose content sits `inset` inside it: the edges are the
-/// shadow padding outside the content, and none without one (a square
-/// window). Corners take the inset and as much again along the edges.
+/// window surface whose content sits `inset` inside it: the resize band runs
+/// `inset.min(RESIZE_EDGE)` outside the content, and none without padding (a
+/// square window). Corners extend the same distance inward along the edges.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn edge_at(x: f32, y: f32, width: f32, height: f32, inset: f32) -> Option<gpui::ResizeEdge> {
     use gpui::ResizeEdge;
@@ -757,10 +756,14 @@ fn edge_at(x: f32, y: f32, width: f32, height: f32, inset: f32) -> Option<gpui::
         return None;
     }
     let edge = inset.min(RESIZE_EDGE);
-    let left = x >= inset - edge && x < inset;
-    let right = x > width - inset && x <= width - inset + edge;
-    let top = y >= inset - edge && y < inset;
-    let bottom = y > height - inset && y <= height - inset + edge;
+    let outer = inset - edge;
+    if x < outer || x > width - outer || y < outer || y > height - outer {
+        return None;
+    }
+    let left = x < inset;
+    let right = x > width - inset;
+    let top = y < inset;
+    let bottom = y > height - inset;
     let near_left = x < inset + edge;
     let near_right = x > width - inset - edge;
     let near_top = y < inset + edge;
@@ -902,7 +905,11 @@ mod frame_edge_tests {
             (inset - near, inset + inside, ResizeEdge::TopLeft),
             (WIDTH - inset + near, inset - near, ResizeEdge::TopRight),
             (inset - near, HEIGHT - inset + near, ResizeEdge::BottomLeft),
-            (WIDTH - inset + near, HEIGHT - inset + near, ResizeEdge::BottomRight),
+            (
+                WIDTH - inset + near,
+                HEIGHT - inset + near,
+                ResizeEdge::BottomRight,
+            ),
         ];
         for (x, y, expected) in cases {
             assert_eq!(edge_at(x, y, WIDTH, HEIGHT, inset), Some(expected));
@@ -913,12 +920,21 @@ mod frame_edge_tests {
     fn far_shadow_padding_does_not_resize() {
         let inset = SHADOW;
         let far = inset - RESIZE_EDGE - 4.0;
+        let band = inset - (RESIZE_EDGE - 4.0);
         for (x, y) in [
             (far, 300.0),
             (WIDTH - far, 300.0),
             (500.0, far),
             (500.0, HEIGHT - far),
             (far, far),
+            (far, band),
+            (band, far),
+            (WIDTH - far, band),
+            (WIDTH - band, far),
+            (far, HEIGHT - band),
+            (band, HEIGHT - far),
+            (WIDTH - far, HEIGHT - band),
+            (WIDTH - band, HEIGHT - far),
         ] {
             assert_eq!(edge_at(x, y, WIDTH, HEIGHT, inset), None);
         }
