@@ -30,6 +30,9 @@ Changes are deliberately scoped to input delivery and real-time backdrop blur:
 - Linux/X11 (`gpui-pre-linux`): select XI 2.2 touch events for direct-touch
   devices, track contacts, and suppress their emulated pointer duplicates (not
   touchpads).
+- Linux/X11 (`gpui-pre-linux`): map enabled XInput2 tablet slave pointers to
+  `PlatformInput::Stylus` events with pressure, distance, tilt, rotation, barrel
+  buttons, unmapped wheel pass-through, and proximity/grab/removal release.
 - Windows (`gpui-pre-windows`): dispatch `WM_POINTER` touch contacts, preserve
   per-contact IDs, cancel on capture/window loss, and suppress promoted touch
   mouse messages.
