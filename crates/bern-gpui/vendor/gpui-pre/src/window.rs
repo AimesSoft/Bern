@@ -2144,6 +2144,7 @@ impl Window {
                         if cx.windows.contains_key(window_id) {
                             handle
                                 .update(cx, |_, window, cx| {
+                                    window.stylus_active.set(false);
                                     if window.cursor_hidden.replace(false) {
                                         cx.platform.set_cursor_hidden(false);
                                     }
@@ -2543,7 +2544,10 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, cx| {
                         window.hovered.set(active);
-                        if !active && window.cursor_hidden.replace(false) {
+                        if !active
+                            && !window.stylus_active.get()
+                            && window.cursor_hidden.replace(false)
+                        {
                             cx.platform.set_cursor_hidden(false);
                         }
                         window.refresh();
@@ -6678,6 +6682,7 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
+        let from_stylus = matches!(&event, PlatformInput::Stylus(_));
         if let PlatformInput::Stylus(stylus) = &event {
             self.stylus_active
                 .set(!matches!(stylus.phase, StylusPhase::ProximityOut));
@@ -6768,19 +6773,25 @@ impl Window {
             // Track the mouse position with our own state, since accessing the platform
             // API for the mouse position can only occur on the main thread.
             PlatformInput::MouseMove(mouse_move) => {
-                self.mouse_exited.set(false);
+                if !from_stylus {
+                    self.mouse_exited.set(false);
+                }
                 self.mouse_position = mouse_move.position;
                 self.modifiers = mouse_move.modifiers;
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
-                self.mouse_exited.set(false);
+                if !from_stylus {
+                    self.mouse_exited.set(false);
+                }
                 self.mouse_position = mouse_down.position;
                 self.modifiers = mouse_down.modifiers;
                 PlatformInput::MouseDown(mouse_down)
             }
             PlatformInput::MouseUp(mouse_up) => {
-                self.mouse_exited.set(false);
+                if !from_stylus {
+                    self.mouse_exited.set(false);
+                }
                 self.mouse_position = mouse_up.position;
                 self.modifiers = mouse_up.modifiers;
                 PlatformInput::MouseUp(mouse_up)
@@ -11925,17 +11936,105 @@ mod tests {
         }
 
         let window = cx.add_window(|_, _| HiddenCursorCanvas);
+        let test_window = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.active.set(true);
+                window.hovered.set(true);
+                window.mouse_exited.set(false);
+                window.mouse_position = point(px(20.), px(20.));
+                window.draw(cx).clear(cx);
+                assert!(
+                    window.cursor_hidden.get(),
+                    "canvas cursor request should hide the platform cursor"
+                );
+                assert!(!cx.platform.is_cursor_visible());
+
+                window.dispatch_event(
+                    PlatformInput::Stylus(crate::StylusEvent {
+                        phase: crate::StylusPhase::Hover,
+                        position: point(px(20.), px(20.)),
+                        device: crate::StylusDevice::Pen,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert!(window.stylus_active.get());
+                assert!(window.cursor_hidden.get());
+                assert!(!cx.platform.is_cursor_visible());
+
+                // The mouse leaves the window while the pen remains in proximity.
+                window.dispatch_event(
+                    MouseExitEvent {
+                        position: point(px(200.), px(200.)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                assert!(window.mouse_exited.get());
+                assert!(window.stylus_active.get());
+                assert!(
+                    window.cursor_hidden.get(),
+                    "mouse exit must not restore the system cursor while the pen is in proximity"
+                );
+                assert!(!cx.platform.is_cursor_visible());
+
+                window.platform_window.as_test().unwrap().clone()
+            })
+            .unwrap();
+
+        // Real desktop backends follow MouseExited with on_hover_status_change(false).
+        test_window.simulate_hover_status_change(false);
+
         cx.update_window(window.into(), |_, window, cx| {
-            window.active.set(true);
-            window.hovered.set(true);
-            window.mouse_exited.set(false);
-            window.mouse_position = point(px(20.), px(20.));
-            window.draw(cx).clear(cx);
+            assert!(!window.hovered.get());
+            assert!(window.stylus_active.get());
             assert!(
                 window.cursor_hidden.get(),
-                "canvas cursor request should hide the platform cursor"
+                "hover status change(false) must not restore the system cursor while the pen is in proximity"
             );
+            assert!(!cx.platform.is_cursor_visible());
 
+            // Continued stylus motion must not clear `mouse_exited`.
+            window.dispatch_event(
+                PlatformInput::Stylus(crate::StylusEvent {
+                    phase: crate::StylusPhase::Hover,
+                    position: point(px(24.), px(24.)),
+                    device: crate::StylusDevice::Pen,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            assert!(window.mouse_exited.get());
+            assert!(window.cursor_hidden.get());
+            assert!(!cx.platform.is_cursor_visible());
+
+            // Pen proximity ends with the mouse gone: the system cursor must
+            // be restored on every platform (including macOS where
+            // `is_window_hovered()` follows window activation + `mouse_exited`).
+            window.dispatch_event(
+                PlatformInput::Stylus(crate::StylusEvent {
+                    phase: crate::StylusPhase::ProximityOut,
+                    position: point(px(24.), px(24.)),
+                    device: crate::StylusDevice::Pen,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            assert!(!window.stylus_active.get());
+            assert!(window.mouse_exited.get());
+            assert!(
+                !window.cursor_hidden.get(),
+                "leaving proximity with the mouse outside should restore the platform cursor"
+            );
+            assert!(cx.platform.is_cursor_visible());
+        })
+        .unwrap();
+
+        // Losing window focus while stylus is in proximity should also clear
+        // stylus proximity and restore the cursor.
+        cx.update_window(window.into(), |_, window, cx| {
             window.dispatch_event(
                 PlatformInput::Stylus(crate::StylusEvent {
                     phase: crate::StylusPhase::Hover,
@@ -11947,40 +12046,16 @@ mod tests {
             );
             assert!(window.stylus_active.get());
             assert!(window.cursor_hidden.get());
+            assert!(!cx.platform.is_cursor_visible());
+        })
+        .unwrap();
 
-            // The mouse leaves the window while the pen remains in proximity.
-            window.hovered.set(false);
-            window.dispatch_event(
-                MouseExitEvent {
-                    position: point(px(200.), px(200.)),
-                    pressed_button: None,
-                    modifiers: Modifiers::default(),
-                }
-                .to_platform_input(),
-                cx,
-            );
-            assert!(window.stylus_active.get());
-            assert!(
-                window.cursor_hidden.get(),
-                "mouse exit must not restore the system cursor while the pen is in proximity"
-            );
+        test_window.simulate_active_status_change(false);
 
-            // Pen proximity ends with the mouse gone: the system cursor can
-            // now be restored.
-            window.dispatch_event(
-                PlatformInput::Stylus(crate::StylusEvent {
-                    phase: crate::StylusPhase::ProximityOut,
-                    position: point(px(20.), px(20.)),
-                    device: crate::StylusDevice::Pen,
-                    ..Default::default()
-                }),
-                cx,
-            );
+        cx.update_window(window.into(), |_, window, cx| {
             assert!(!window.stylus_active.get());
-            assert!(
-                !window.cursor_hidden.get(),
-                "leaving proximity with the mouse outside should restore the platform cursor"
-            );
+            assert!(!window.cursor_hidden.get());
+            assert!(cx.platform.is_cursor_visible());
         })
         .unwrap();
     }

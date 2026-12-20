@@ -506,6 +506,26 @@ impl TestAppContext {
             .simulate_decorations_change(decorations);
     }
 
+    /// Simulates the platform changing whether the pointer is hovering the window.
+    pub fn simulate_window_hover_status_change(
+        &self,
+        window_handle: AnyWindowHandle,
+        hovered: bool,
+    ) {
+        self.test_window(window_handle)
+            .simulate_hover_status_change(hovered);
+    }
+
+    /// Simulates the platform changing whether the window is active.
+    pub fn simulate_window_active_status_change(
+        &self,
+        window_handle: AnyWindowHandle,
+        active: bool,
+    ) {
+        self.test_window(window_handle)
+            .simulate_active_status_change(active);
+    }
+
     /// Simulates connecting a display.
     pub fn simulate_display_added(
         &self,

@@ -35,6 +35,7 @@ pub(crate) struct TestPlatform {
     displays: RefCell<Vec<TestDisplay>>,
     displays_changed_callback: RefCell<Option<Box<dyn FnMut()>>>,
     active_cursor: Mutex<CursorStyle>,
+    cursor_hidden: Mutex<bool>,
     current_clipboard_item: Mutex<Option<ClipboardItem>>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     current_primary_item: Mutex<Option<ClipboardItem>>,
@@ -247,6 +248,7 @@ impl TestPlatform {
             prompts: Default::default(),
             screen_capture_sources: Default::default(),
             active_cursor: Default::default(),
+            cursor_hidden: Mutex::new(false),
             displays: RefCell::new(vec![TestDisplay::new()]),
             displays_changed_callback: Default::default(),
             active_window: Default::default(),
@@ -783,12 +785,14 @@ impl Platform for TestPlatform {
         *self.active_cursor.lock() = style;
     }
 
-    fn set_cursor_hidden(&self, _hidden: bool) {}
+    fn set_cursor_hidden(&self, hidden: bool) {
+        *self.cursor_hidden.lock() = hidden;
+    }
 
     fn hide_cursor_until_mouse_moves(&self) {}
 
     fn is_cursor_visible(&self) -> bool {
-        true
+        !*self.cursor_hidden.lock()
     }
 
     fn should_auto_hide_scrollbars(&self) -> bool {
