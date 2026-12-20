@@ -1147,6 +1147,7 @@ pub fn compile_library(
                     .collect(),
                 body,
                 source: location(&component.file, component.item.span),
+                cached: component.item.cached,
             });
         }
     }
@@ -2057,6 +2058,7 @@ fn lower_components(
                 .collect(),
             body,
             source: location(&component.file, component.item.span),
+            cached: component.item.cached,
         });
     }
     (lowered, root_element)

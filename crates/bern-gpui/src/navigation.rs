@@ -33,6 +33,9 @@ pub fn navigation_reset(
     value: Value,
     build: impl FnOnce(&Ctx) -> El + 'static,
 ) -> El {
+    // `ResetNavigation` builds its child lazily during `RenderOnce`, after any
+    // enclosing `cached_component` build scope has closed.
+    crate::cache::taint();
     ResetNavigation {
         key: ElementId::Name(format!("{}.navigation-reset", c.key(id)).into()),
         c: c.clone(),
@@ -93,7 +96,7 @@ pub(crate) fn default_navigation(
 ) -> El {
     let nav_id = id.unwrap_or("navigation");
     let back_fn: Rc<dyn Fn() -> bool> = {
-        let c = c.clone();
+        let c = c.without_recording();
         Rc::new(move || {
             let mut routes = crate::value::as_list(c.read(path));
             if routes.pop().is_some() {
@@ -189,7 +192,7 @@ pub(crate) fn default_nav_link(
             .into_any_element();
     };
     let push: crate::ctx::Press = {
-        let c = c.clone();
+        let c = c.without_recording();
         Rc::new(move |_| {
             let mut routes = crate::value::as_list(c.read(path));
             routes.push(route.clone());
@@ -523,7 +526,7 @@ pub(crate) fn default_detail(
             "bern.navigation.hide_sidebar"
         });
         let flip: crate::ctx::Press = {
-            let c = c.clone();
+            let c = c.without_recording();
             Rc::new(move |_| {
                 let now = c.read(field) == Value::Bool(true);
                 c.write(field, Value::Bool(!now));

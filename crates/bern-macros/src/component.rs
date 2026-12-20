@@ -1230,8 +1230,8 @@ pub fn expand(args: TokenStream, tokens: TokenStream) -> syn::Result<TokenStream
     stripped
         .attrs
         .retain(|attr| !is_bern_attr(attr, "component"));
-    let features = bern_syntax::parse_component_args(args)?;
-    let mut component = bern_syntax::parse_component_with(stripped.clone(), features)?;
+    let args = bern_syntax::parse_component_args(args)?;
+    let mut component = bern_syntax::parse_component_with(stripped.clone(), args)?;
     modules.component(&mut component)?;
     let languages =
         crate::config::languages().map_err(|message| syn::Error::new(component.span, message))?;

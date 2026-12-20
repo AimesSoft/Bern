@@ -557,6 +557,17 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                 && state.last_seen_frame > 0
                 && frame_seq > state.last_seen_frame.saturating_add(1);
             state.last_seen_frame = frame_seq;
+            {
+                let touch_key = key.clone();
+                let touch_win = Rc::clone(c.win());
+                crate::cache::journal(move || {
+                    SCROLLS.with(|scrolls| {
+                        if let Some(state) = scrolls.borrow_mut().get_mut(&touch_key) {
+                            state.last_seen_frame = touch_win.frame_seq.get();
+                        }
+                    });
+                });
+            }
             let next_rk = props
                 .restore_key
                 .as_deref()
@@ -750,7 +761,7 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
                     });
                 });
                 let key_move = key.clone();
-                let c_move = c.clone();
+                let c_move = c.without_recording();
                 let props_move = props_drag.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {

@@ -1,0 +1,5 @@
+error: `#[component(cached)]` needs the body to be one `Stack { … }`; wrap the body in `Stack { … }` or drop `cached`
+  --> tests/ui/fail_component_cached_root.rs:28:11
+   |
+28 |     ui! { Column { Spacer } }
+   |           ^^^^^^

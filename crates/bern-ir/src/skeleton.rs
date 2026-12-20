@@ -2179,6 +2179,7 @@ mod tests {
             }],
             body: Node::Element(el("Canvas", vec![], vec![])),
             source: src(),
+            cached: false,
         };
         let stack = el(
             "Stack",

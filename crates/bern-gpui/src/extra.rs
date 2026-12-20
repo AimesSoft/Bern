@@ -732,7 +732,7 @@ pub(crate) fn default_number_input(
         format!("{current:.*}", prec as usize)
     };
     let commit: Rc<dyn Fn(f64)> = {
-        let c = c.clone();
+        let c = c.without_recording();
         let model = model.clone();
         Rc::new(move |raw: f64| {
             if !raw.is_finite() {
@@ -1021,7 +1021,7 @@ pub(crate) fn default_date_picker(
         ymd
     };
     let current = clamp(date_ymd(&model.value(c)));
-    let c_edit = c.clone();
+    let c_edit = c.without_recording();
     let m_edit = model.clone();
     c.list(Control {
         target: c.target(id),
@@ -1051,7 +1051,7 @@ pub(crate) fn default_date_picker(
     let dec_box = group_box.and_then(|b| b.children.first()).and_then(as_box);
     let readout_node = group_box.and_then(|b| b.children.get(1));
     let inc_box = group_box.and_then(|b| b.children.get(2)).and_then(as_box);
-    let c_dec = c.clone();
+    let c_dec = c.without_recording();
     let m_dec = model.clone();
     let dec = dec_box
         .map(|b| apply_box(c, div(), b))
@@ -1065,7 +1065,7 @@ pub(crate) fn default_date_picker(
                 m_dec.set(&c_dec, date_value(next));
             })
         });
-    let c_inc = c.clone();
+    let c_inc = c.without_recording();
     let m_inc = model.clone();
     let inc = inc_box
         .map(|b| apply_box(c, div(), b))
@@ -1164,9 +1164,9 @@ pub(crate) fn default_time_picker(
     let hi = props.max.clamp(lo, 1439.0);
     let step = props.step.round().clamp(1.0, 60.0);
     let current = clamp_time_minutes(crate::value::as_f64(&model.value(c)), lo, hi, step);
-    let c_edit = c.clone();
+    let c_edit = c.without_recording();
     let m_edit = model.clone();
-    let c_num = c.clone();
+    let c_num = c.without_recording();
     let m_num = model.clone();
     c.list(Control {
         target: c.target(id),
@@ -1203,7 +1203,7 @@ pub(crate) fn default_time_picker(
     let dec_box = group_box.and_then(|b| b.children.first()).and_then(as_box);
     let readout_node = group_box.and_then(|b| b.children.get(1));
     let inc_box = group_box.and_then(|b| b.children.get(2)).and_then(as_box);
-    let c_dec = c.clone();
+    let c_dec = c.without_recording();
     let m_dec = model.clone();
     let dec = dec_box
         .map(|b| apply_box(c, div(), b))
@@ -1219,7 +1219,7 @@ pub(crate) fn default_time_picker(
                 );
             })
         });
-    let c_inc = c.clone();
+    let c_inc = c.without_recording();
     let m_inc = model.clone();
     let inc = inc_box
         .map(|b| apply_box(c, div(), b))

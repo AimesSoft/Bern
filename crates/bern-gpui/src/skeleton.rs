@@ -230,6 +230,7 @@ pub(crate) fn host_phase(
             seen: true,
         });
         state.seen = true;
+        crate::cache::taint();
         if active {
             if !state.active {
                 state.active = true;

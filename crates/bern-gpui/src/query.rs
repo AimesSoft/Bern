@@ -271,6 +271,7 @@ pub fn own_query(
         let subscription = subscriptions.get_mut(&key).expect("opened above");
         if !c.listing() {
             subscription.seen = true;
+            crate::cache::taint();
         }
         (
             subscription.sent.as_ref() != Some(&bytes),

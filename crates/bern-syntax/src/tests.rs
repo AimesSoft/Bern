@@ -370,3 +370,65 @@ fn only_the_query_property_holds_a_call() {
         assert!(error.contains(needle), "{error}");
     }
 }
+
+#[test]
+fn component_arguments_accept_each_flag_once() {
+    let args = parse_component_args(quote!(cached, features = Page)).unwrap();
+    assert!(args.cached);
+    assert!(args.features.unwrap().is_ident("Page"));
+    let args = parse_component_args(quote!(features = Page, cached)).unwrap();
+    assert!(args.cached && args.features.is_some());
+    assert!(parse_component_args(quote!()).unwrap().features.is_none());
+
+    let error = |tokens| parse_component_args(tokens).unwrap_err().to_string();
+    assert_eq!(error(quote!(cached, cached)), "duplicate `cached` argument");
+    assert_eq!(
+        error(quote!(features = Page, features = Other)),
+        "duplicate `features` argument"
+    );
+    assert_eq!(
+        error(quote!(features = Page, cached, features = Page)),
+        "duplicate `features` argument"
+    );
+    assert_eq!(
+        error(quote!(feature = Page)),
+        "expected `cached` or `features = FeaturesEnum`"
+    );
+}
+
+#[test]
+fn a_cached_component_body_is_one_stack_without_under_bars() {
+    let parse = |args: proc_macro2::TokenStream, body: proc_macro2::TokenStream| {
+        let func: syn::ItemFn = syn::parse2(quote! {
+            fn page() -> impl View { ui! { #body } }
+        })
+        .unwrap();
+        parse_component_with(func, parse_component_args(args).unwrap())
+    };
+    assert!(
+        parse(quote!(cached), quote!(Stack { Spacer }))
+            .unwrap()
+            .cached
+    );
+    assert!(
+        parse(quote!(cached), quote!(Stack(width: 10) { Spacer }))
+            .unwrap()
+            .cached
+    );
+    // Without `cached` any root stays allowed.
+    assert!(!parse(quote!(), quote!(Column { Spacer })).unwrap().cached);
+
+    let error =
+        |body: proc_macro2::TokenStream| parse(quote!(cached), body).unwrap_err().to_string();
+    for body in [quote!(Column { Spacer }), quote!(child())] {
+        let message = error(body);
+        assert!(
+            message.contains("needs the body to be one `Stack { … }`"),
+            "{message}"
+        );
+    }
+    assert!(
+        error(quote!(Stack(under_bars: true) { Spacer }))
+            .contains("cannot cache a `Stack` with `under_bars`")
+    );
+}

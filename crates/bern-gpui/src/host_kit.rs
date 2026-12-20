@@ -99,9 +99,9 @@ pub mod overlay {
 pub mod search {
     pub use crate::search::{
         GROWTH, SearchItemProps, SearchProps, begin_collecting, clear_palette, close,
-        collect_nav_item, field_bounds, finish_collecting, open_key, palette_closing,
-        palette_highlight, palette_items_len, record_field_bounds, set_palette_highlight,
-        set_palette_open, shortcut_text, take_collected,
+        collect_nav_item, field_bounds, finish_collecting, mark_bar_toolbar_built, open_key,
+        palette_closing, palette_highlight, palette_items_len, record_field_bounds,
+        set_palette_highlight, set_palette_open, shortcut_text, take_collected,
     };
 }
 

@@ -1,0 +1,5 @@
+error: duplicate `features` argument
+  --> tests/ui/fail_component_duplicate_features.rs:26:37
+   |
+26 | #[component(features = PageFeature, features = PageFeature)]
+   |                                     ^^^^^^^^

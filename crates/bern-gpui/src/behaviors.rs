@@ -323,7 +323,7 @@ pub(crate) fn default_slider(
     let icon_color = c.color("icon.secondary");
     // A draft of the window, written only when the place changes.
     let hover = props.hover.map(|field| {
-        let c = c.clone();
+        let c = c.without_recording();
         Rc::new(move |fraction: Option<f64>| {
             let value = match fraction {
                 Some(fraction) => Value::some(Value::Float(fraction)),
@@ -1172,7 +1172,7 @@ pub fn pinch(
 ) -> El {
     let value = crate::value::as_f64(&c.read(field));
     let set: Rc<dyn Fn(String)> = {
-        let c = c.clone();
+        let c = c.without_recording();
         Rc::new(move |text: String| {
             if let Ok(number) = text.trim().parse::<f64>() {
                 c.write(field, like(&c.read(field), number.clamp(min, max)));
@@ -1191,7 +1191,7 @@ pub fn pinch(
             ..Actions::default()
         },
     });
-    let ctx = c.clone();
+    let ctx = c.without_recording();
     let element = div()
         .id(c.element_id(id))
         .flex()
@@ -1216,7 +1216,7 @@ pub fn pinch(
 /// brightness override. Keep the requested value intact, and publish only
 /// this API's availability; do not change global display gamma/brightness.
 pub fn screen_brightness(c: &Ctx, id: &str, available: crate::ctx::Field) -> El {
-    let c = c.clone();
+    let c = c.without_recording();
     Watcher {
         key: c.element_id(id),
         value: c.read(available),

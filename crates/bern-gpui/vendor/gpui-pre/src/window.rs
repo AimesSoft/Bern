@@ -31,6 +31,7 @@ use crate::{
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
+use crate::{MouseDownEvent, StylusPhase, StylusSample};
 use anyhow::{Context as _, Result, anyhow};
 use derive_more::{Deref, DerefMut};
 use futures::channel::oneshot;
@@ -136,6 +137,9 @@ struct WindowInvalidatorInner {
     pub draw_phase: DrawPhase,
     pub dirty_views: FxHashSet<EntityId>,
     pub update_count: usize,
+    /// True when any invalidation since the previous draw came from an
+    /// untracked source (plain `notify`, `set_dirty(true)`, etc.).
+    pub untracked: bool,
     #[cfg(feature = "profiler")]
     pub frame_dirty: FrameDirtyAccumulator,
     pub platform_waker: Option<Rc<dyn Fn()>>,
@@ -168,6 +172,7 @@ impl WindowInvalidator {
                 draw_phase: DrawPhase::None,
                 dirty_views: FxHashSet::default(),
                 update_count: 0,
+                untracked: true,
                 #[cfg(feature = "profiler")]
                 frame_dirty: FrameDirtyAccumulator::default(),
                 platform_waker: None,
@@ -176,8 +181,19 @@ impl WindowInvalidator {
     }
 
     pub fn invalidate_view(&self, entity: EntityId, cx: &mut App) -> bool {
+        self.invalidate_view_inner(entity, false, cx)
+    }
+
+    pub fn invalidate_view_tracked(&self, entity: EntityId, cx: &mut App) -> bool {
+        self.invalidate_view_inner(entity, true, cx)
+    }
+
+    fn invalidate_view_inner(&self, entity: EntityId, tracked: bool, cx: &mut App) -> bool {
         let mut inner = self.inner.borrow_mut();
         inner.update_count += 1;
+        if !tracked {
+            inner.untracked = true;
+        }
         inner.dirty_views.insert(entity);
         if inner.draw_phase == DrawPhase::None {
             #[cfg(feature = "profiler")]
@@ -202,6 +218,11 @@ impl WindowInvalidator {
         }
     }
 
+    pub fn take_untracked(&self) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        mem::replace(&mut inner.untracked, false)
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.inner.borrow().dirty
     }
@@ -212,6 +233,7 @@ impl WindowInvalidator {
         inner.dirty = dirty;
         if dirty {
             inner.update_count += 1;
+            inner.untracked = true;
         }
         #[cfg(feature = "profiler")]
         let dirty_at = dirty.then(|| Self::record_frame_dirty(&mut inner));
@@ -1497,6 +1519,7 @@ pub struct Window {
     focus_lost_path: SmallVec<[FocusId; 8]>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
+    stylus_sample: StylusSample,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
     capslock: Capslock,
@@ -1527,6 +1550,7 @@ pub struct Window {
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
     pub(crate) refreshing: bool,
+    frame_all_tracked: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
@@ -2713,6 +2737,7 @@ impl Window {
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
             mouse_position,
+            stylus_sample: StylusSample::mouse(),
             mouse_hit_test: HitTest::default(),
             modifiers,
             capslock,
@@ -2742,6 +2767,7 @@ impl Window {
             long_press_timer: None,
             long_press_capture: None,
             refreshing: false,
+            frame_all_tracked: false,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
             focus_enabled: true,
@@ -3780,6 +3806,20 @@ impl Window {
         self.refresh();
     }
 
+    /// Returns true when every invalidation drained into the current draw came
+    /// from [`App::notify_tracked`] and the window is not performing a full
+    /// [`Window::refresh`].
+    pub fn invalidations_all_tracked(&self) -> bool {
+        self.frame_all_tracked
+    }
+
+    /// Force a cached view to rebuild during the frame currently being laid
+    /// out, without going through the next-frame invalidation queue. Used by
+    /// dependency-tracked caches that detect a stale subtree while rendering.
+    pub fn invalidate_cached_view_now(&mut self, entity_id: EntityId) {
+        self.dirty_views.insert(entity_id);
+    }
+
     /// The size of an em for the base font of the application. Adjusting this value allows the
     /// UI to scale, just like zooming a web page.
     pub fn rem_size(&self) -> Pixels {
@@ -4074,6 +4114,16 @@ impl Window {
         self.mouse_position
     }
 
+    /// Returns the latest pointer sample reported by the platform.
+    ///
+    /// Mouse and touch interactions report [`StylusDevice::Mouse`] with unit
+    /// pressure; tablet tools report their real pressure, tilt (angle / 90),
+    /// rotation, and hover distance. The sample is window-level state that the
+    /// next non-stylus pointer, scroll, pinch, or touch event resets.
+    pub fn stylus_sample(&self) -> StylusSample {
+        self.stylus_sample
+    }
+
     /// Captures the pointer for the given hitbox. While captured, all mouse move and mouse up
     /// events will be routed to listeners that check this hitbox's `is_hovered` status,
     /// regardless of actual hit testing. This enables drag operations that continue
@@ -4151,6 +4201,8 @@ impl Window {
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
         self.invalidator.set_dirty(false);
+        let untracked = self.invalidator.take_untracked();
+        self.frame_all_tracked = !self.refreshing && !untracked;
         self.requested_autoscroll = None;
 
         // Restore the previously-used input handler.
@@ -6618,6 +6670,69 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
+        // Tablet tools are exposed to painted elements through `stylus_sample`,
+        // while still using the regular mouse event pipeline for hit testing,
+        // capture, and drag handling.
+        let (event, reset_stylus_to_mouse) = match event {
+            PlatformInput::Stylus(stylus) => {
+                self.stylus_sample = StylusSample {
+                    device: stylus.device,
+                    phase: stylus.phase,
+                    pressure: stylus.pressure.clamp(0.0, 1.0),
+                    tilt_x: stylus.tilt_x.clamp(-1.0, 1.0),
+                    tilt_y: stylus.tilt_y.clamp(-1.0, 1.0),
+                    rotation_deg: stylus.rotation_deg,
+                    distance: stylus.distance.clamp(0.0, 1.0),
+                };
+                let converted = match stylus.phase {
+                    StylusPhase::Down => PlatformInput::MouseDown(MouseDownEvent {
+                        button: stylus.button,
+                        position: stylus.position,
+                        modifiers: stylus.modifiers,
+                        click_count: stylus.click_count,
+                        first_mouse: false,
+                    }),
+                    StylusPhase::Up => PlatformInput::MouseUp(MouseUpEvent {
+                        button: stylus.button,
+                        position: stylus.position,
+                        modifiers: stylus.modifiers,
+                        click_count: stylus.click_count,
+                    }),
+                    StylusPhase::Move => PlatformInput::MouseMove(MouseMoveEvent {
+                        position: stylus.position,
+                        pressed_button: stylus.pressed_button,
+                        modifiers: stylus.modifiers,
+                    }),
+                    StylusPhase::Hover | StylusPhase::ProximityOut => {
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: stylus.position,
+                            pressed_button: None,
+                            modifiers: stylus.modifiers,
+                        })
+                    }
+                };
+                (converted, false)
+            }
+            other => {
+                let reset = matches!(
+                    other,
+                    PlatformInput::MouseMove(_)
+                        | PlatformInput::MouseDown(_)
+                        | PlatformInput::MouseUp(_)
+                        | PlatformInput::MousePressure(_)
+                        | PlatformInput::MouseExited(_)
+                        | PlatformInput::Scroll(_)
+                        | PlatformInput::Pinch(_)
+                        | PlatformInput::Touch(_)
+                        | PlatformInput::TouchDrag(_)
+                        | PlatformInput::LongPress(_)
+                );
+                (other, reset)
+            }
+        };
+        if reset_stylus_to_mouse {
+            self.stylus_sample = StylusSample::mouse();
+        }
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation
         // doesn't show hover highlights on the item under the mouse cursor.
@@ -6757,6 +6872,7 @@ impl Window {
                 PlatformInput::BackGesture(back)
             }
             PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
+            PlatformInput::Stylus(_) => unreachable!("stylus events are converted above"),
         };
 
         if let Some(any_mouse_event) = event.mouse_event() {

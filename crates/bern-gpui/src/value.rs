@@ -19,6 +19,20 @@ pub fn at(value: Value, path: &[usize]) -> Value {
     value
 }
 
+/// Clone only the value at a record path, leaving the rest of the record
+/// borrowed. Generated state reads use this so a single scalar or text field
+/// does not copy an entire engine record.
+pub fn at_ref(value: &Value, path: &[usize]) -> Value {
+    let mut value = value;
+    for index in path {
+        value = match value {
+            Value::Record(fields) if *index < fields.len() => &fields[*index],
+            _ => return Value::Unit,
+        };
+    }
+    value.clone()
+}
+
 pub fn truthy(value: &Value) -> bool {
     matches!(value, Value::Bool(true))
 }
@@ -206,6 +220,23 @@ mod tests {
         assert_eq!(at(item.clone(), &[]), item);
         assert_eq!(at(item.clone(), &[2]), Value::Unit);
         assert_eq!(at(item, &[0, 0]), Value::Unit);
+    }
+
+    #[test]
+    fn at_ref_clones_only_the_selected_nested_value() {
+        let record = Value::Record(vec![
+            Value::Text("first".into()),
+            Value::Record(vec![Value::Int(1), Value::Record(vec![Value::Bool(true)])]),
+        ]);
+        assert_eq!(at_ref(&record, &[]), record);
+        assert_eq!(at_ref(&record, &[0]), Value::Text("first".into()));
+        assert_eq!(at_ref(&record, &[1, 0]), Value::Int(1));
+        assert_eq!(at_ref(&record, &[1, 1, 0]), Value::Bool(true));
+        assert_eq!(at_ref(&record, &[2]), Value::Unit);
+        assert_eq!(at_ref(&record, &[0, 0]), Value::Unit);
+        assert_eq!(at_ref(&Value::Unit, &[0]), Value::Unit);
+        // Reading a leaf leaves the source record intact.
+        assert!(matches!(&record, Value::Record(fields) if fields.len() == 2));
     }
 
     #[test]

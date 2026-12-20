@@ -776,7 +776,7 @@ pub(crate) fn default_toolbar(c: &Ctx, leading: Vec<El>, trailing: Vec<El>) -> E
     // Under the title bar it stands in the bar's row, as tall as the bar
     // and on the window buttons' middle line, its ends clear of them. Its
     // free room moves the window, and its items take their clicks.
-    c.win().bar_toolbar_built.set(true);
+    mark_bar_toolbar_built(c);
     let (start, end) = c.win().caption.get();
     // The row's gap stands between the room at an end and the item there.
     // Where the window buttons stand the room does not drag: Windows takes
@@ -797,4 +797,12 @@ pub(crate) fn default_toolbar(c: &Ctx, leading: Vec<El>, trailing: Vec<El>) -> E
         .children(trailing)
         .child(end_room(end))
         .into_any_element()
+}
+
+/// Record that a toolbar is standing in the title bar's row during this frame,
+/// journaling the flag so cached subtrees replay it on cache hits.
+pub fn mark_bar_toolbar_built(c: &Ctx) {
+    let win = std::rc::Rc::clone(c.win());
+    win.bar_toolbar_built.set(true);
+    crate::cache::journal(move || win.bar_toolbar_built.set(true));
 }

@@ -202,6 +202,8 @@ pub struct ComponentItem {
     pub body: UiBody,
     /// `#[component(features = X)]`: the contract this component scopes.
     pub features: Option<syn::Path>,
+    /// `#[component(cached)]`: cache its rendered subtree by state dependencies.
+    pub cached: bool,
     pub doc: String,
     pub span: Span,
 }
@@ -1194,36 +1196,58 @@ fn parse_event(method: &syn::TraitItemFn) -> syn::Result<EventItem> {
     })
 }
 
-/// Parse a `#[component]` function (marker attribute already removed).
-/// Parse `#[component]` arguments: nothing, or `features = Path`.
-pub fn parse_component_args(args: TokenStream) -> syn::Result<Option<syn::Path>> {
-    if args.is_empty() {
-        return Ok(None);
-    }
-    let parser = |input: syn::parse::ParseStream| -> syn::Result<syn::Path> {
-        let key: Ident = input.parse()?;
-        if key != "features" {
-            return Err(error(key.span(), "expected `features = FeaturesEnum`"));
-        }
-        input.parse::<syn::Token![=]>()?;
-        let path: syn::Path = input.parse()?;
-        if !input.is_empty() {
-            return Err(input.error("expected only `features = FeaturesEnum`"));
-        }
-        Ok(path)
-    };
-    syn::parse::Parser::parse2(parser, args).map(Some)
+/// Arguments of `#[component]`: optional caching and an optional feature scope.
+#[derive(Clone, Debug, Default)]
+pub struct ComponentArgs {
+    pub features: Option<syn::Path>,
+    pub cached: bool,
 }
 
+/// Parse `#[component]` arguments: nothing, or comma-separated `features = Path`
+/// and `cached` flags, each given at most once.
+pub fn parse_component_args(args: TokenStream) -> syn::Result<ComponentArgs> {
+    if args.is_empty() {
+        return Ok(ComponentArgs::default());
+    }
+    let parser = |input: syn::parse::ParseStream| -> syn::Result<ComponentArgs> {
+        let mut parsed = ComponentArgs::default();
+        while !input.is_empty() {
+            let key: Ident = input.parse()?;
+            if key == "cached" {
+                if parsed.cached {
+                    return Err(error(key.span(), "duplicate `cached` argument"));
+                }
+                parsed.cached = true;
+            } else if key == "features" {
+                if parsed.features.is_some() {
+                    return Err(error(key.span(), "duplicate `features` argument"));
+                }
+                input.parse::<syn::Token![=]>()?;
+                parsed.features = Some(input.parse()?);
+            } else {
+                return Err(error(
+                    key.span(),
+                    "expected `cached` or `features = FeaturesEnum`",
+                ));
+            }
+            if input.is_empty() {
+                break;
+            }
+            input.parse::<syn::Token![,]>()?;
+        }
+        Ok(parsed)
+    };
+    syn::parse::Parser::parse2(parser, args)
+}
+
+/// Parse a `#[component]` function (marker attribute already removed).
 pub fn parse_component(func: ItemFn) -> syn::Result<ComponentItem> {
-    parse_component_with(func, None)
+    parse_component_with(func, ComponentArgs::default())
 }
 
 /// Parse a component whose `#[component(…)]` arguments were read already.
-pub fn parse_component_with(
-    func: ItemFn,
-    features: Option<syn::Path>,
-) -> syn::Result<ComponentItem> {
+pub fn parse_component_with(func: ItemFn, args: ComponentArgs) -> syn::Result<ComponentItem> {
+    let features = args.features;
     let name = func.sig.ident.clone();
     reject_cfg(&func.attrs, "components")?;
     check_known_attrs(&func.attrs, &["component"], "components")?;
@@ -1297,6 +1321,9 @@ pub fn parse_component_with(
         }
     };
     let body: UiBody = syn::parse2(tokens)?;
+    if args.cached {
+        check_cached_root(&body)?;
+    }
     Ok(ComponentItem {
         doc: doc_comment(&func.attrs),
         span: name.span(),
@@ -1304,8 +1331,33 @@ pub fn parse_component_with(
         params,
         body,
         features,
+        cached: args.cached,
         func,
     })
+}
+
+/// `#[component(cached)]` caches the subtree under one layer it owns: the body
+/// is a single `Stack { … }` that does not reach under the window's bars. Every
+/// backend reads the same declaration, so the root is checked here rather than
+/// left for the one backend that caches to skip silently.
+fn check_cached_root(body: &UiBody) -> syn::Result<()> {
+    match body.nodes.as_slice() {
+        [Node::Element(root)] if root.name == "Stack" => match root.prop("under_bars") {
+            Some(prop) => Err(error(
+                prop.name.span(),
+                "`#[component(cached)]` cannot cache a `Stack` with `under_bars`; \
+                 move `under_bars` to the caller or drop `cached`",
+            )),
+            None => Ok(()),
+        },
+        [root] => Err(error(
+            root.span(),
+            "`#[component(cached)]` needs the body to be one `Stack { … }`; \
+             wrap the body in `Stack { … }` or drop `cached`",
+        )),
+        // A body without exactly one root is reported where it is checked.
+        _ => Ok(()),
+    }
 }
 
 fn parse_command_refs(attr: &Attribute) -> syn::Result<Vec<CommandRef>> {
@@ -1485,10 +1537,10 @@ fn collect(items: &[Item], path: &mut Vec<String>, out: &mut SourceItems) -> syn
                     Some(Meta::List(list)) => list.tokens.clone(),
                     _ => TokenStream::new(),
                 };
-                let features = parse_component_args(args)?;
+                let args = parse_component_args(args)?;
                 out.components.push((
                     path.clone(),
-                    parse_component_with(strip_fn_marker(func), features)?,
+                    parse_component_with(strip_fn_marker(func), args)?,
                 ));
             }
             _ => {}

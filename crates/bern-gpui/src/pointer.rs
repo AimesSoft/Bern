@@ -68,7 +68,9 @@ pub fn pointer_events(
                 element: wrapper,
                 enabled: false,
                 hover_action: None,
-                hover_state: events.hover_state.map(|field| (c.clone(), field)),
+                hover_state: events
+                    .hover_state
+                    .map(|field| (c.without_recording(), field)),
                 wheel: None,
             }
             .into_any_element();
@@ -129,7 +131,9 @@ pub fn pointer_events(
             element: wrapper,
             enabled: true,
             hover_action,
-            hover_state: events.hover_state.map(|field| (c.clone(), field)),
+            hover_state: events
+                .hover_state
+                .map(|field| (c.without_recording(), field)),
             wheel: wheel_cfg,
         }
         .into_any_element();

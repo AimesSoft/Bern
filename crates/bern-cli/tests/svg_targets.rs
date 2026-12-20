@@ -494,6 +494,7 @@ fn decode_max_side_bounds_blurred_backdrops_and_transitive_grids() {
             vec![("aspect", bern_ir::Prop::Number { value: 1.0 })],
         )),
         source: bern_ir::SourceLocation::default(),
+        cached: false,
     }];
 
     let mut grid_a = elem(

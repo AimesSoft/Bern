@@ -923,6 +923,7 @@ mod tests {
                 source: loc.clone(),
             }),
             source: loc,
+            cached: false,
         }
     }
 
