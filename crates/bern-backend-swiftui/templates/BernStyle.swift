@@ -769,6 +769,50 @@ struct BernStyle: Sendable {
             || looks.contains { $0.background != nil || $0.foreground != nil || $0.border != nil }
     }
 
+    /// Whether any state in this style defines a drop shadow.
+    var hasShadow: Bool {
+        base.shadow != nil || hover?.shadow != nil || pressed?.shadow != nil
+            || selected?.shadow != nil || disabled?.shadow != nil
+    }
+
+    /// Whether any state in this style defines scale, offset, or opacity transforms.
+    var hasGeometricTransform: Bool {
+        let has: (BernLook?) -> Bool = { look in
+            guard let look else { return false }
+            return look.scale != nil || look.offset != nil || look.opacity != nil
+        }
+        return has(base) || has(hover) || has(pressed) || has(selected) || has(disabled)
+    }
+
+    /// Whether any state in this style defines an explicit transition motion.
+    var hasExplicitMotion: Bool {
+        base.motion != nil || hover?.motion != nil || pressed?.motion != nil
+            || selected?.motion != nil || disabled?.motion != nil
+    }
+
+    /// Whether any state in this style defines a background color.
+    var hasBackground: Bool {
+        base.background != nil || hover?.background != nil || pressed?.background != nil
+            || selected?.background != nil || disabled?.background != nil
+    }
+
+    /// Whether this style has hover, pressed, selected, or disabled state overrides.
+    var hasInteractiveStates: Bool {
+        hover != nil || pressed != nil || selected != nil || disabled != nil
+    }
+
+    /// Whether any interactive state overrides the foreground color.
+    var hasInteractiveForeground: Bool {
+        hover?.foreground != nil || pressed?.foreground != nil
+            || selected?.foreground != nil || disabled?.foreground != nil
+    }
+
+    /// Whether any interactive state overrides the border color.
+    var hasInteractiveBorder: Bool {
+        hover?.border != nil || pressed?.border != nil
+            || selected?.border != nil || disabled?.border != nil
+    }
+
     /// The look for a combination of states and the spring reaching it:
     /// disabled covers pressed, which covers hover; selection lies below
     /// them.
@@ -807,19 +851,53 @@ extension View {
     /// The look's scale, offset and opacity, moved by `motion` when `key`
     /// changes; still and faded instead when motion is reduced.
     @ViewBuilder
-    func bernTransform(_ look: BernLook, _ motion: BernMotion, key: Int, reduce: Bool) -> some View {
+    func bernTransform(
+        _ look: BernLook,
+        _ motion: BernMotion,
+        key: Int,
+        reduce: Bool,
+        hasShadow: Bool = true,
+        hasTransform: Bool = true,
+        animates: Bool = true
+    ) -> some View {
         let shadow = look.shadow ?? BernShadow(radius: 0, y: 0, opacity: 0)
         if reduce || bernForcedReduceMotion {
-            self
-                .shadow(color: .black.opacity(shadow.opacity), radius: shadow.radius, y: shadow.y)
-                .animation(.easeInOut(duration: 0.15), value: key)
+            let shadowed = self.bernOptionalShadow(hasShadow ? shadow : nil)
+            if animates {
+                shadowed.animation(.easeInOut(duration: 0.15), value: key)
+            } else {
+                shadowed
+            }
+        } else {
+            let transformed = self
+                .bernOptionalShadow(hasShadow ? shadow : nil)
+                .bernOptionalGeometricTransform(look, enabled: hasTransform)
+            if animates {
+                transformed.animation(motion.animation, value: key)
+            } else {
+                transformed
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bernOptionalShadow(_ shadow: BernShadow?) -> some View {
+        if let shadow {
+            self.shadow(color: .black.opacity(shadow.opacity), radius: shadow.radius, y: shadow.y)
         } else {
             self
-                .shadow(color: .black.opacity(shadow.opacity), radius: shadow.radius, y: shadow.y)
+        }
+    }
+
+    @ViewBuilder
+    private func bernOptionalGeometricTransform(_ look: BernLook, enabled: Bool) -> some View {
+        if enabled {
+            self
                 .scaleEffect(look.scale ?? CGSize(width: 1, height: 1))
                 .offset(look.offset ?? .zero)
                 .opacity(look.opacity ?? 1)
-                .animation(motion.animation, value: key)
+        } else {
+            self
         }
     }
 
@@ -930,19 +1008,78 @@ private struct BernContentButton: View {
         let pressed = configuration.isPressed
         if let style {
             let (look, motion) = style.look(selected: false, hover: hover, pressed: pressed, enabled: enabled)
-            let shape = RoundedRectangle(cornerRadius: style.corner ?? 0, style: .continuous)
+            let stateKey = bernStateKey(false, hover, pressed, enabled)
+            let corner = style.corner ?? 0
+            let needsOuterTransform = style.hasShadow
+                || style.hasGeometricTransform
+                || style.hasExplicitMotion
+                || style.hasInteractiveForeground
+            let bgAnimation: Animation? = (style.hasInteractiveStates && !needsOuterTransform)
+                ? ((reduce || bernForcedReduceMotion) ? .easeInOut(duration: 0.15) : motion.animation)
+                : nil
             // The corner clips the content, so a picture takes it too; the
-            // shadow then follows the clipped shape.
-            configuration.label
+            // shadow then follows the clipped shape. Skip continuous-corner
+            // path clipping when corner == 0 (using rectangular `.clipped()`
+            // instead of continuous squircle path clipping) and keep
+            // non-transforming labels outside outer `.animation` so scrolling
+            // rows avoid InterpolatorLayer re-rasterization on every frame.
+            let padded = configuration.label
                 .padding(style.padding ?? 0)
                 .bernForeground(look.foreground?.color)
-                .background(look.background?.color ?? Color.clear)
-                .clipShape(shape)
-                .overlay(shape.strokeBorder(look.border?.color ?? Color.clear, lineWidth: look.borderWidth))
-                .contentShape(shape)
-                .bernTransform(look, motion, key: bernStateKey(false, hover, pressed, enabled), reduce: reduce)
+            let styled = Group {
+                if corner > 0 {
+                    let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    padded
+                        .background {
+                            if let bg = look.background?.color {
+                                bg.animation(bgAnimation, value: stateKey)
+                            } else if style.hasBackground && bgAnimation != nil {
+                                Color.clear.animation(bgAnimation, value: stateKey)
+                            }
+                        }
+                        .clipShape(shape)
+                        .overlay {
+                            if let border = look.border?.color, look.borderWidth > 0 {
+                                shape.strokeBorder(border, lineWidth: look.borderWidth)
+                                    .animation(style.hasInteractiveBorder ? bgAnimation : nil, value: stateKey)
+                            } else if style.hasInteractiveBorder && bgAnimation != nil {
+                                Color.clear.animation(bgAnimation, value: stateKey)
+                            }
+                        }
+                        .contentShape(shape)
+                } else {
+                    padded
+                        .background {
+                            if let bg = look.background?.color {
+                                bg.animation(bgAnimation, value: stateKey)
+                            } else if style.hasBackground && bgAnimation != nil {
+                                Color.clear.animation(bgAnimation, value: stateKey)
+                            }
+                        }
+                        .clipped()
+                        .overlay {
+                            if let border = look.border?.color, look.borderWidth > 0 {
+                                Rectangle().strokeBorder(border, lineWidth: look.borderWidth)
+                                    .animation(style.hasInteractiveBorder ? bgAnimation : nil, value: stateKey)
+                            } else if style.hasInteractiveBorder && bgAnimation != nil {
+                                Color.clear.animation(bgAnimation, value: stateKey)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+            }
+            styled
+                .bernTransform(
+                    look,
+                    motion,
+                    key: stateKey,
+                    reduce: reduce,
+                    hasShadow: style.hasShadow,
+                    hasTransform: style.hasGeometricTransform,
+                    animates: needsOuterTransform && style.hasInteractiveStates
+                )
                 .bernHover { hover = $0 }
-                .bernTelevisionFocus(style.focusKind, corner: style.corner ?? 0, shown: style.showsFocus)
+                .bernTelevisionFocus(style.focusKind, corner: corner, shown: style.showsFocus)
         } else {
             configuration.label
                 .contentShape(Rectangle())
@@ -9861,41 +9998,71 @@ struct BernSurface: ViewModifier {
     func body(content: Content) -> some View {
         let (look, motion) = style.look(selected: false, hover: hover, pressed: false, enabled: true)
         if style.hover != nil {
+            let corner = style.corner ?? 0
             surface(content, look: look)
-                .contentShape(RoundedRectangle(cornerRadius: style.corner ?? 0, style: .continuous))
-                .bernTransform(look, motion, key: bernStateKey(false, hover, false, true), reduce: reduce)
+                .contentShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+                .bernTransform(
+                    look,
+                    motion,
+                    key: bernStateKey(false, hover, false, true),
+                    reduce: reduce,
+                    hasShadow: style.hasShadow,
+                    hasTransform: style.hasGeometricTransform,
+                    animates: true
+                )
                 .bernHover { hover = $0 }
-        } else {
-            let shadow = style.base.shadow ?? BernShadow(radius: 0, y: 0, opacity: 0)
+        } else if let shadow = style.base.shadow {
             surface(content, look: style.base)
                 .shadow(color: .black.opacity(shadow.opacity), radius: shadow.radius, y: shadow.y)
+        } else {
+            surface(content, look: style.base)
         }
     }
 
     @ViewBuilder
     private func surface(_ content: Content, look: BernLook) -> some View {
         let fg = look.foreground?.resolved(accent: accent, onAccent: onAccent, scheme: scheme)
-        let bg = look.background?.resolved(accent: accent, onAccent: onAccent, scheme: scheme) ?? Color.clear
+        let bg = look.background?.resolved(accent: accent, onAccent: onAccent, scheme: scheme)
         let border = look.border?.resolved(accent: accent, onAccent: onAccent, scheme: scheme)
         if let corner = style.corner {
-            let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
-            content
-                .bernForeground(fg)
-                .background(shape.fill(bg))
-                .clipShape(shape)
-                .overlay {
-                    if let border {
-                        shape.strokeBorder(border, lineWidth: look.borderWidth)
+            if corner > 0 {
+                let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+                content
+                    .bernForeground(fg)
+                    .background {
+                        if let bg {
+                            shape.fill(bg)
+                        }
                     }
-                }
+                    .clipShape(shape)
+                    .overlay {
+                        if let border, look.borderWidth > 0 {
+                            shape.strokeBorder(border, lineWidth: look.borderWidth)
+                        }
+                    }
+            } else {
+                content
+                    .bernForeground(fg)
+                    .background {
+                        if let bg {
+                            Rectangle().fill(bg)
+                        }
+                    }
+                    .clipped()
+                    .overlay {
+                        if let border, look.borderWidth > 0 {
+                            Rectangle().strokeBorder(border, lineWidth: look.borderWidth)
+                        }
+                    }
+            }
         } else {
             // A square surface, such as a page's, also fills the safe areas
             // around it: under the status bar and the bars of the window.
             content
                 .bernForeground(fg)
-                .background(bg)
+                .background(bg ?? Color.clear)
                 .overlay {
-                    if let border {
+                    if let border, look.borderWidth > 0 {
                         Rectangle().strokeBorder(border, lineWidth: look.borderWidth)
                     }
                 }
@@ -10981,6 +11148,7 @@ struct BernRow: Layout {
     /// this, a row inside a row is asked three times over, and the questions
     /// multiply with each level.
     struct Cache {
+        var idealWidths: [CGFloat?: [CGFloat]] = [:]
         var items: [CGFloat?: [Item]] = [:]
         var arranged: [Offer: Arranged] = [:]
     }
@@ -10994,10 +11162,31 @@ struct BernRow: Layout {
         }
     }
 
+    /// Ideal widths at `height`, avoiding `0` and `.infinity` probes when only
+    /// an unconstrained (`width == nil`) pass is requested.
+    private func idealWidths(_ height: CGFloat?, _ subviews: Subviews, _ cache: inout Cache) -> [CGFloat] {
+        if let known = cache.idealWidths[height] { return known }
+        if let known = cache.items[height] {
+            let widths = known.map(\.ideal)
+            cache.idealWidths[height] = widths
+            return widths
+        }
+        let widths = subviews.map { subview -> CGFloat in
+            if subview[BernRowSpacer.self] { return 0 }
+            if subview[BernRowDivider.self] {
+                return subview.sizeThatFits(ProposedViewSize(width: nil, height: nil)).width
+            }
+            return subview.sizeThatFits(ProposedViewSize(width: nil, height: height)).width
+        }
+        cache.idealWidths[height] = widths
+        return widths
+    }
+
     /// What the items want at `height`.
     private func items(_ height: CGFloat?, _ subviews: Subviews, _ cache: inout Cache) -> [Item] {
         if let known = cache.items[height] { return known }
-        let items = subviews.map { subview -> Item in
+        let cachedIdeals = cache.idealWidths[height]
+        let items = subviews.enumerated().map { index, subview -> Item in
             // A spacer has no least width, as on the other targets; the
             // system's own is a gap of its idiom (60 points on tvOS), which
             // took the room of the texts beside it in a narrow row.
@@ -11005,22 +11194,25 @@ struct BernRow: Layout {
                 return Item(ideal: 0, least: 0, most: .infinity, grows: true, spacer: true)
             }
             if subview[BernRowDivider.self] {
-                let width = subview.sizeThatFits(ProposedViewSize(width: nil, height: nil)).width
+                let width = cachedIdeals?[index] ?? subview.sizeThatFits(ProposedViewSize(width: nil, height: nil)).width
                 return Item(ideal: width, least: width, most: width, grows: false, spacer: false)
             }
+            let ideal = cachedIdeals?[index] ?? subview.sizeThatFits(ProposedViewSize(width: nil, height: height)).width
             let least = subview.sizeThatFits(ProposedViewSize(width: 0, height: height)).width
-            let ideal = subview.sizeThatFits(ProposedViewSize(width: nil, height: height)).width
             let most = subview.sizeThatFits(ProposedViewSize(width: .infinity, height: height)).width
             return Item(ideal: ideal, least: min(least, ideal), most: max(most, ideal), grows: most > ideal + 0.5, spacer: false)
         }
         cache.items[height] = items
+        if cachedIdeals == nil {
+            cache.idealWidths[height] = items.map(\.ideal)
+        }
         return items
     }
 
     /// The width each item is offered.
     private func widths(_ width: CGFloat?, _ height: CGFloat?, _ subviews: Subviews, _ cache: inout Cache) -> [CGFloat] {
+        guard let width else { return idealWidths(height, subviews, &cache) }
         let items = items(height, subviews, &cache)
-        guard let width else { return items.map(\.ideal) }
         var offered = items.map { $0.grows ? $0.least : $0.ideal }
         let room = width - gaps(subviews).reduce(0, +)
         let used = offered.reduce(0, +)
@@ -11078,6 +11270,17 @@ struct BernRow: Layout {
     private func arrange(_ width: CGFloat?, _ height: CGFloat?, _ subviews: Subviews, _ cache: inout Cache) -> Arranged {
         let offer = Offer(width: width, height: height)
         if let known = cache.arranged[offer] { return known }
+        if subviews.count == 1, !subviews[0][BernRowSpacer.self], !subviews[0][BernRowDivider.self] {
+            let dimensions = subviews[0].dimensions(in: ProposedViewSize(width: width, height: height))
+            let arranged: Arranged = (
+                CGSize(width: dimensions.width, height: dimensions.height),
+                [dimensions.width],
+                [0],
+                [dimensions.width]
+            )
+            cache.arranged[offer] = arranged
+            return arranged
+        }
         let offered = widths(width, height, subviews, &cache)
         let gaps = gaps(subviews)
         var above: CGFloat = 0, below: CGFloat = 0
@@ -11175,6 +11378,39 @@ struct BernRow: Layout {
                 anchor: .topLeading,
                 proposal: ProposedViewSize(width: layout.widths[index], height: stretches ? bounds.height : proposal.height))
             x += layout.extents[index] + (index < gaps.count ? gaps[index] : 0)
+        }
+    }
+}
+
+/// Adaptive vertical list container for scroll views: uses an eager `VStack`
+/// for short-to-medium collections (`!lazy`) so scrolling stays pure
+/// CoreAnimation compositing without `LazyVStack` view-cache churn, and falls
+/// back to `LazyVStack` for large collections to bound initial mount cost and
+/// memory.
+struct BernScrollColumn<Content: View>: View {
+    let alignment: HorizontalAlignment
+    let spacing: CGFloat?
+    let lazy: Bool
+    @ViewBuilder let content: () -> Content
+
+    init(
+        alignment: HorizontalAlignment = .leading,
+        spacing: CGFloat? = nil,
+        lazy: Bool,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.alignment = alignment
+        self.spacing = spacing
+        self.lazy = lazy
+        self.content = content
+    }
+
+    var body: some View {
+        if lazy {
+            SwiftUI.LazyVStack(alignment: alignment, spacing: spacing, content: content)
+        } else {
+            SwiftUI.VStack(alignment: alignment, spacing: spacing, content: content)
+                .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .top))
         }
     }
 }
