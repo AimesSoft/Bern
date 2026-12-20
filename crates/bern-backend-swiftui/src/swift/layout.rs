@@ -4,7 +4,7 @@
 use super::values::swift_type;
 use super::{Ctx, Generator, Out, Platform};
 use crate::names::{double, member, string};
-use bern_ir::{Application, Element, ExprKind, Node, Prop};
+use bern_ir::{Element, ExprKind, Node, Prop};
 use bern_protocol::{Type, Value};
 
 impl Generator<'_> {
@@ -131,10 +131,19 @@ impl Generator<'_> {
     }
 
     pub(super) fn column_or_row(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
-        let is_lowered_column =
-            element.kind == "Column" && bern_ir::holds_lowered_list(&element.children);
+        let (visual_children, effects) = self.split_background_effects(&element.children, false);
+        let has_visual = visual_children
+            .iter()
+            .any(|node| self.is_guaranteed_single_view(node));
+        let lift_effects = has_visual && !effects.is_empty();
+        let children: &[Node] = if lift_effects {
+            &visual_children
+        } else {
+            &element.children
+        };
+        let is_lowered_column = element.kind == "Column" && bern_ir::holds_lowered_list(children);
         let adaptive_count = if is_lowered_column && ctx.snap_level == 0 && !ctx.scroll_items {
-            self.direct_lowered_list_count_expr(&element.children)
+            self.direct_lowered_list_count_expr(children)
         } else {
             None
         };
@@ -185,10 +194,10 @@ impl Generator<'_> {
             }
             self.nodes(
                 out,
-                &element.children,
+                children,
                 &Ctx {
                     row: true,
-                    fold_row_spacer: bern_ir::can_fold_row_spacer(&element.children),
+                    fold_row_spacer: bern_ir::can_fold_row_spacer(children),
                     ..ctx.clone()
                 },
             );
@@ -196,14 +205,17 @@ impl Generator<'_> {
             out.open(format!(
                 "BernScrollColumn(alignment: {alignment}{spacing}, lazy: ({count_expr}) > 80) {{"
             ));
-            self.nodes(out, &element.children, ctx);
+            self.nodes(out, children, ctx);
         } else {
             out.open(format!(
                 "SwiftUI.{stack}(alignment: {alignment}{spacing}) {{"
             ));
-            self.nodes(out, &element.children, ctx);
+            self.nodes(out, children, ctx);
         }
         out.close("}");
+        if lift_effects {
+            self.emit_background_effect_tree(out, &effects);
+        }
         self.padding(out, element);
         self.frame(out, element);
         self.toolbar(out, &element.children, ctx);
@@ -797,9 +809,10 @@ impl Generator<'_> {
     }
 
     pub(super) fn form(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
+        let (visual_children, effects) = self.split_background_effects(&element.children, true);
         out.open("SwiftUI.Form {");
         if self.platform == Platform::Watchos {
-            for node in &element.children {
+            for node in &visual_children {
                 self.nodes(out, std::slice::from_ref(node), ctx);
                 if matches!(node, Node::Element(child) if child.kind == "Text") {
                     out.line(".listRowBackground(SwiftUI.Color.clear)");
@@ -809,7 +822,7 @@ impl Generator<'_> {
                 }
             }
         } else {
-            self.nodes(out, &element.children, ctx);
+            self.nodes(out, &visual_children, ctx);
         }
         out.close("}");
         out.line(".formStyle(.grouped)");
@@ -829,24 +842,31 @@ impl Generator<'_> {
         // that opens the form, which is then the page's heading.
         // The heading may come from a slot: a component, inside a
         // condition.
-        fn opens_plain(app: &Application, nodes: &[Node]) -> bool {
-            match nodes.first() {
+        fn opens_plain(generator: &Generator<'_>, nodes: &[Node]) -> bool {
+            let first = nodes.iter().find(|node| {
+                !super::is_side_effect(node)
+                    && !super::is_pointer_event(node)
+                    && !generator.is_toolbar_only(node)
+                    && !matches!(node, Node::Element(child) if child.kind == "Inspector")
+            });
+            match first {
                 Some(Node::Element(child)) => {
                     child.kind == "Section" && child.keyword("style") == Some("plain")
                 }
                 Some(Node::If(node)) => node
                     .branches
                     .first()
-                    .is_some_and(|(_, nodes)| opens_plain(app, nodes)),
-                Some(Node::Component(reference)) => app
+                    .is_some_and(|(_, nodes)| opens_plain(generator, nodes)),
+                Some(Node::Component(reference)) => generator
+                    .app
                     .component(&reference.component)
                     .is_some_and(|component| {
-                        opens_plain(app, std::slice::from_ref(&component.body))
+                        opens_plain(generator, std::slice::from_ref(&component.body))
                     }),
                 _ => false,
             }
         }
-        let opens_plain = opens_plain(self.app, &element.children);
+        let opens_plain = opens_plain(self, &visual_children);
         let (x, y) = (
             self.length(element, "padding_x"),
             self.length(element, "padding_y"),
@@ -870,13 +890,36 @@ impl Generator<'_> {
             out.line(format!(".navigationTitle({title})"));
         }
         self.toolbar(out, &element.children, ctx);
+        self.emit_background_effect_tree(out, &effects);
     }
 
     pub(super) fn section(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
+        let mut visual_children = Vec::new();
+        let mut effects = Vec::new();
+        for node in &element.children {
+            if let Node::Element(child) = node
+                && super::is_modifier_effect(node)
+            {
+                effects.push(child);
+            } else {
+                visual_children.push(node.clone());
+            }
+        }
         let title = self.text_prop(element, "title");
         let footer = self.text_prop(element, "footer");
+        let has_guaranteed_host = title.is_some()
+            || footer.is_some()
+            || visual_children
+                .iter()
+                .any(|node| self.is_guaranteed_single_view(node));
+        let lift_effects = has_guaranteed_host && !effects.is_empty();
+        let children: &[Node] = if lift_effects {
+            &visual_children
+        } else {
+            &element.children
+        };
         out.open("SwiftUI.Section {");
-        self.nodes(out, &element.children, ctx);
+        self.nodes(out, children, ctx);
         match (&title, &footer) {
             (None, None) => out.close("}"),
             _ => {
@@ -912,6 +955,9 @@ impl Generator<'_> {
                 x.unwrap_or_else(|| "nil".into()),
                 y.unwrap_or_else(|| "nil".into())
             ));
+        }
+        if lift_effects {
+            self.emit_modifier_effects(out, &effects);
         }
     }
 
