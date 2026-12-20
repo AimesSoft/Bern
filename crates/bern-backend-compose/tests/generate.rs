@@ -4506,3 +4506,26 @@ fn text_lines_zero_is_unlimited_and_does_not_clamp_or_ellipsize() {
         "positive lines must remain intact:\n{kotlin}"
     );
 }
+
+#[test]
+fn sidebar_search_switches_to_palette_button_in_navigation_rail() {
+    let (_, compiled) = compile("showcase");
+    let kotlin =
+        bern_backend_compose::Generator::new(&compiled.app).generate("dev.bern.showcase", 0);
+    let rail_branch = kotlin
+        .find("if (LocalBernRail.current) {\n")
+        .expect("sidebar search should branch on LocalBernRail.current");
+    let snippet = &kotlin[rail_branch..(rail_branch + 1200).min(kotlin.len())];
+    assert!(
+        snippet.contains("Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {"),
+        "rail branch should center the icon trigger:\n{snippet}"
+    );
+    assert!(
+        snippet.contains("BernSearchPalette("),
+        "rail branch should open the search palette dialog:\n{snippet}"
+    );
+    assert!(
+        snippet.contains("} else {\n") && snippet.contains("BernSearchField("),
+        "wide sidebar branch must keep BernSearchField unchanged:\n{snippet}"
+    );
+}

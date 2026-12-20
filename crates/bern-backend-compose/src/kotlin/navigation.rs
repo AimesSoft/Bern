@@ -279,6 +279,17 @@ impl Generator<'_> {
                     )),
                 }
             }
+            "Search" if element.keyword("style") != Some("palette") => {
+                // A navigation rail is too narrow for an inline search field;
+                // present it as an icon button that opens the search dialog.
+                out.open("if (LocalBernRail.current) {");
+                out.open("Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {");
+                self.search_palette(out, element, ctx);
+                out.close("}");
+                out.close_open("} else {");
+                self.element(out, element, ctx);
+                out.close("}");
+            }
             "Search" => self.element(out, element, ctx),
             _ => {}
         });
