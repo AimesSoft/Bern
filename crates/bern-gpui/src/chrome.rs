@@ -13,6 +13,14 @@
 //! its own, gets the whole frame from here: a title bar with the buttons
 //! the desktop's button layout lists, and the title for a standard window;
 //! rounded corners and a shadow; edges that resize the window.
+//!
+//! A floating window draws its own shadow and 1px outline in a transparent
+//! padding around the content, and the edges that resize it lie in that
+//! padding. A maximized, tiled or full screen window is square: no padding,
+//! shadow, outline or resize edges. The platform layer reports the content
+//! without the padding to the compositor as the window geometry, so the
+//! compositor's own focus ring, tiling layout and snapping follow the
+//! content rather than the shadow.
 
 use crate::Ctx;
 use crate::units::px;
@@ -132,19 +140,27 @@ pub(crate) fn frame(window: &Window, unified: bool, borderless: bool, toolbar: b
         }
         let square =
             window.is_maximized() || tiling.top || tiling.bottom || tiling.left || tiling.right;
-        Frame {
-            top: match (toolbar, unified) {
-                (true, _) => TOOLBAR_ROW,
-                (false, true) => LINUX_BAR.0,
-                (false, false) => LINUX_BAR.1,
-            },
-            inset: if square { 0.0 } else { SHADOW },
-            corner: if square { 0.0 } else { CORNER },
-            drawn: true,
-            titled: !unified,
-            toolbar,
-            inline_menu: false,
-        }
+        linux_frame(square, unified, toolbar)
+    }
+}
+
+/// The frame a client-decorated Linux window draws: a floating one has a
+/// shadow padding where its edges resize and rounded corners; a `square`
+/// one (maximized or tiled on any side) has neither.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn linux_frame(square: bool, unified: bool, toolbar: bool) -> Frame {
+    Frame {
+        top: match (toolbar, unified) {
+            (true, _) => TOOLBAR_ROW,
+            (false, true) => LINUX_BAR.0,
+            (false, false) => LINUX_BAR.1,
+        },
+        inset: if square { 0.0 } else { SHADOW },
+        corner: if square { 0.0 } else { CORNER },
+        drawn: true,
+        titled: !unified,
+        toolbar,
+        inline_menu: false,
     }
 }
 
@@ -694,11 +710,26 @@ fn edge(
     inset: f32,
     window: &Window,
 ) -> Option<gpui::ResizeEdge> {
-    use gpui::ResizeEdge;
     let size = window.viewport_size();
-    let (x, y) = (f32::from(position.x), f32::from(position.y));
-    let (width, height) = (f32::from(size.width), f32::from(size.height));
-    // Corners take the inset and as much again along the edges.
+    edge_at(
+        f32::from(position.x),
+        f32::from(position.y),
+        f32::from(size.width),
+        f32::from(size.height),
+        inset,
+    )
+}
+
+/// The resize edge for a pointer at `(x, y)` in a `width` by `height`
+/// window surface whose content sits `inset` inside it: the edges are the
+/// shadow padding outside the content, and none without one (a square
+/// window). Corners take the inset and as much again along the edges.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn edge_at(x: f32, y: f32, width: f32, height: f32, inset: f32) -> Option<gpui::ResizeEdge> {
+    use gpui::ResizeEdge;
+    if inset <= 0.0 {
+        return None;
+    }
     let corner = inset * 2.0;
     let left = x < inset;
     let right = x > width - inset;
@@ -744,6 +775,88 @@ fn edges(inset: f32) -> impl IntoElement {
     .top_0()
     .left_0()
     .size_full()
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+mod frame_edge_tests {
+    use super::{CORNER, SHADOW, edge_at, linux_frame};
+    use gpui::ResizeEdge;
+
+    const WIDTH: f32 = 1000.0;
+    const HEIGHT: f32 = 600.0;
+
+    #[test]
+    fn floating_frame_has_shadow_padding_and_corners() {
+        for (unified, toolbar) in [(false, false), (true, false), (false, true), (true, true)] {
+            let frame = linux_frame(false, unified, toolbar);
+            assert_eq!(frame.inset, SHADOW);
+            assert_eq!(frame.corner, CORNER);
+            assert!(frame.drawn);
+        }
+    }
+
+    #[test]
+    fn square_frame_has_no_padding_corners_or_edges() {
+        for (unified, toolbar) in [(false, false), (true, false), (false, true), (true, true)] {
+            let frame = linux_frame(true, unified, toolbar);
+            assert_eq!(frame.inset, 0.0);
+            assert_eq!(frame.corner, 0.0);
+            assert!(frame.drawn);
+            for (x, y) in [
+                (0.0, 0.0),
+                (2.0, 300.0),
+                (500.0, 0.0),
+                (500.0, 2.0),
+                (WIDTH - 1.0, HEIGHT - 1.0),
+                (500.0, 300.0),
+            ] {
+                assert_eq!(edge_at(x, y, WIDTH, HEIGHT, frame.inset), None);
+            }
+        }
+    }
+
+    #[test]
+    fn zero_inset_yields_no_edge_anywhere() {
+        for x in [0.0, 1.0, 5.0, 11.0, 500.0, WIDTH - 1.0, WIDTH] {
+            for y in [0.0, 1.0, 5.0, 11.0, 300.0, HEIGHT - 1.0, HEIGHT] {
+                assert_eq!(edge_at(x, y, WIDTH, HEIGHT, 0.0), None);
+            }
+        }
+    }
+
+    #[test]
+    fn edges_lie_in_the_shadow_padding_outside_the_content() {
+        let inset = SHADOW;
+        let cases = [
+            (6.0, 300.0, ResizeEdge::Left),
+            (WIDTH - 6.0, 300.0, ResizeEdge::Right),
+            (500.0, 6.0, ResizeEdge::Top),
+            (500.0, HEIGHT - 6.0, ResizeEdge::Bottom),
+            (6.0, 6.0, ResizeEdge::TopLeft),
+            (20.0, 6.0, ResizeEdge::TopLeft),
+            (6.0, 20.0, ResizeEdge::TopLeft),
+            (WIDTH - 6.0, 6.0, ResizeEdge::TopRight),
+            (6.0, HEIGHT - 6.0, ResizeEdge::BottomLeft),
+            (WIDTH - 6.0, HEIGHT - 6.0, ResizeEdge::BottomRight),
+        ];
+        for (x, y, expected) in cases {
+            assert_eq!(edge_at(x, y, WIDTH, HEIGHT, inset), Some(expected));
+        }
+    }
+
+    #[test]
+    fn content_inside_the_padding_does_not_resize() {
+        let inset = SHADOW;
+        for (x, y) in [
+            (inset, inset),
+            (inset + 1.0, 300.0),
+            (500.0, inset + 1.0),
+            (WIDTH - inset, HEIGHT - inset),
+            (500.0, 300.0),
+        ] {
+            assert_eq!(edge_at(x, y, WIDTH, HEIGHT, inset), None);
+        }
+    }
 }
 
 #[cfg(test)]

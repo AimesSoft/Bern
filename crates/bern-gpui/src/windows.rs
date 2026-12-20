@@ -861,6 +861,15 @@ impl Render for WindowView {
             self.def.borderless,
             self.win.bar_toolbar.get(),
         );
+        // The corners and shadow inset of the content: none while square, full
+        // screen, or server-decorated. Both calls are no-ops while the frame
+        // keeps its shape.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            window.set_client_inset(gpui::px(frame.inset));
+            window.set_client_corner_radii(gpui::Corners::all(gpui::px(frame.corner)));
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         if frame.drawn {
             window.set_client_inset(gpui::px(frame.inset));
         } else if self.def.borderless {
