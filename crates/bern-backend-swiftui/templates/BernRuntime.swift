@@ -3943,16 +3943,21 @@ struct BernImage<Placeholder: View>: View {
                 let w = width ?? height.map { $0 * ratio }
                 let h = height ?? width.map { $0 / ratio }
                 let box = (w != nil && h != nil) ? CGSize(width: w!, height: h!) : nil
-                rendered(picture, in: box, loading: isLoading, fading: fading).frame(width: w, height: h).clipped()
+                if fit == .contain && blur == 0 {
+                    rendered(picture, in: box, loading: isLoading, fading: fading).frame(width: w, height: h)
+                } else {
+                    rendered(picture, in: box, loading: isLoading, fading: fading).frame(width: w, height: h).clipped()
+                }
             }
         }
         .task(id: resourceKey) {
             guard let key = resourceKey else {
-                declaredFetched = nil
+                if declaredFetched != nil {
+                    declaredFetched = nil
+                }
                 return
             }
-            if let hit = BernImageCodec.cachedResource(key) {
-                declaredFetched = (key, hit)
+            if BernImageCodec.cachedResource(key) != nil {
                 return
             }
             let loaded = await BernImageCodec.loadResource(
@@ -3968,11 +3973,16 @@ struct BernImage<Placeholder: View>: View {
         }
         .task(id: request) {
             guard let request, !request.url.isEmpty else {
-                activeRequest = nil
-                fetched = nil
-                finishedRequest = nil
-                fadingRequest = nil
-                fadeOpacity = 1
+                if activeRequest != nil { activeRequest = nil }
+                if fetched != nil { fetched = nil }
+                if finishedRequest != nil { finishedRequest = nil }
+                if fadingRequest != nil { fadingRequest = nil }
+                if fadeOpacity != 1 { fadeOpacity = 1 }
+                return
+            }
+            if BernPictures.shared.cached(request) != nil {
+                if fadingRequest != nil { fadingRequest = nil }
+                if fadeOpacity != 1 { fadeOpacity = 1 }
                 return
             }
             activeRequest = request

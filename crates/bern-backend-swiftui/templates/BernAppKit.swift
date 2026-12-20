@@ -6170,6 +6170,261 @@ final class BernScrollInteractionProbeView: NSView {
     }
 }
 
+/// Native AppKit vertical `NSScrollView` hosting a persistent flipped
+/// `NSHostingController` document. Scrolling translates the AppKit clip view
+/// directly on the GPU without marking the enclosing `NSHostingView` dirty or
+/// running `AttributeGraph` invalidation on every scroll tick.
+struct BernMacScrollView<Content: View>: NSViewRepresentable {
+    let showsIndicators: Bool
+    @ViewBuilder let content: () -> Content
+
+    @MainActor @Observable final class DocumentState {
+        var environment: EnvironmentValues
+        var version: UInt64 = 0
+        @ObservationIgnored var content: () -> Content
+
+        init(environment: EnvironmentValues, content: @escaping () -> Content) {
+            self.environment = environment
+            self.content = content
+        }
+    }
+
+    struct DocumentHostView: View {
+        let state: DocumentState
+        let onHeightChange: (CGFloat) -> Void
+
+        var body: some View {
+            let _ = state.version
+            let captured = state.environment
+            state.content()
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    onHeightChange(height)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .transformEnvironment(\.self) { env in
+                    let liveActiveState = env.controlActiveState
+                    env = captured
+                    if liveActiveState == .key
+                        || (liveActiveState == .active && captured.controlActiveState == .inactive)
+                    {
+                        env.controlActiveState = liveActiveState
+                    }
+                }
+        }
+    }
+
+    final class FlippedClipView: NSClipView {
+        override var isFlipped: Bool { true }
+    }
+
+    final class DocumentContainerView: NSView {
+        let hostingController: NSHostingController<DocumentHostView>
+        private(set) var lastMeasuredSize: CGSize = .zero
+
+        init(hostingController: NSHostingController<DocumentHostView>) {
+            self.hostingController = hostingController
+            super.init(frame: .zero)
+            wantsLayer = true
+            let hosted = hostingController.view
+            hosted.wantsLayer = true
+            addSubview(hosted)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override var isFlipped: Bool { true }
+
+        func updateWidth(_ viewportWidth: CGFloat) {
+            let targetW = max(1, floor(viewportWidth))
+            let targetH = max(1, lastMeasuredSize.height > 0 ? lastMeasuredSize.height : frame.height)
+            if abs(frame.width - targetW) > 0.5 || abs(frame.height - targetH) > 0.5 {
+                let rect = NSRect(x: 0, y: 0, width: targetW, height: targetH)
+                frame = rect
+                hostingController.view.frame = rect
+            }
+            lastMeasuredSize.width = targetW
+        }
+
+        func updateHeight(_ contentHeight: CGFloat) {
+            guard contentHeight.isFinite, contentHeight >= 0 else { return }
+            let targetH = ceil(contentHeight)
+            let targetW = max(1, lastMeasuredSize.width > 0 ? lastMeasuredSize.width : (enclosingScrollView?.contentView.bounds.width ?? frame.width))
+            lastMeasuredSize = CGSize(width: targetW, height: targetH)
+            if abs(frame.width - targetW) > 0.5 || abs(frame.height - targetH) > 0.5 {
+                let rect = NSRect(x: 0, y: 0, width: targetW, height: targetH)
+                frame = rect
+                hostingController.view.frame = rect
+                if let sv = enclosingScrollView {
+                    let minY = -sv.contentInsets.top
+                    let maxY = max(minY, targetH + sv.contentInsets.bottom - sv.contentView.bounds.height)
+                    if sv.contentView.bounds.origin.y > maxY + 0.5 {
+                        sv.contentView.scroll(to: NSPoint(x: 0, y: maxY))
+                        sv.reflectScrolledClipView(sv.contentView)
+                    }
+                }
+            }
+        }
+    }
+
+    final class ScrollView: NSScrollView {
+        var onWidthChange: ((CGFloat) -> Void)?
+        private var lastWidth: CGFloat = -1
+
+        override func layout() {
+            super.layout()
+            let w = contentView.bounds.width
+            if w > 1 && abs(w - lastWidth) > 0.5 {
+                lastWidth = w
+                let callback = onWidthChange
+                DispatchQueue.main.async {
+                    callback?(w)
+                }
+            }
+        }
+    }
+
+    @MainActor final class Coordinator {
+        var state: DocumentState?
+        var hostingController: NSHostingController<DocumentHostView>?
+        var documentContainer: DocumentContainerView?
+        private var pendingEnvironment: EnvironmentValues?
+        private var pendingContent: (() -> Content)?
+        private var updateScheduled = false
+
+        func ensureInitialized(environment: EnvironmentValues, content: @escaping () -> Content) -> DocumentContainerView {
+            if let existing = documentContainer {
+                return existing
+            }
+            let state = DocumentState(environment: environment, content: content)
+            self.state = state
+            let controller = NSHostingController(
+                rootView: DocumentHostView(state: state) { [weak self] height in
+                    DispatchQueue.main.async { [weak self] in
+                        self?.documentContainer?.updateHeight(height)
+                    }
+                }
+            )
+            controller.sizingOptions = []
+            self.hostingController = controller
+            let container = DocumentContainerView(hostingController: controller)
+            self.documentContainer = container
+            return container
+        }
+
+        /// Defer `@Observable` mutations out of SwiftUI's `updateNSView` pass
+        /// (which runs inside `NSWindow._layoutViewTree`) so the nested
+        /// `NSHostingView` never calls `setNeedsUpdateConstraints(true)` during
+        /// an active AppKit display-cycle layout pass.
+        func scheduleUpdate(environment: EnvironmentValues, content: @escaping () -> Content) {
+            pendingEnvironment = environment
+            pendingContent = content
+            guard !updateScheduled else { return }
+            updateScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.updateScheduled = false
+                guard let state = self.state else { return }
+                if let env = self.pendingEnvironment {
+                    state.environment = env
+                    self.pendingEnvironment = nil
+                }
+                if let pending = self.pendingContent {
+                    state.content = pending
+                    self.pendingContent = nil
+                }
+                state.version &+= 1
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> ScrollView {
+        let sv = ScrollView()
+        sv.wantsLayer = true
+        sv.drawsBackground = false
+        sv.borderType = .noBorder
+        sv.hasVerticalScroller = showsIndicators
+        sv.hasHorizontalScroller = false
+        sv.autohidesScrollers = true
+        sv.scrollerStyle = .overlay
+
+        let clip = FlippedClipView()
+        clip.wantsLayer = true
+        clip.drawsBackground = false
+        sv.contentView = clip
+
+        let container = context.coordinator.ensureInitialized(
+            environment: context.environment,
+            content: content
+        )
+        sv.documentView = container
+        sv.onWidthChange = { [weak container] width in
+            container?.updateWidth(width)
+        }
+        return sv
+    }
+
+    func updateNSView(_ sv: ScrollView, context: Context) {
+        if sv.hasVerticalScroller != showsIndicators {
+            sv.hasVerticalScroller = showsIndicators
+        }
+        context.coordinator.scheduleUpdate(environment: context.environment, content: content)
+        let w = sv.contentView.bounds.width
+        if w > 1, let container = context.coordinator.documentContainer {
+            if abs(container.lastMeasuredSize.width - floor(w)) > 0.5 {
+                DispatchQueue.main.async { [weak container] in
+                    container?.updateWidth(w)
+                }
+            }
+        }
+    }
+
+    static func dismantleNSView(_ sv: ScrollView, coordinator: Coordinator) {
+        sv.onWidthChange = nil
+        sv.documentView = nil
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ScrollView, context: Context) -> CGSize? {
+        let cached = context.coordinator.documentContainer?.lastMeasuredSize ?? .zero
+        let w: CGFloat
+        if let pw = proposal.width {
+            w = pw.isFinite ? pw : max(cached.width, 0)
+        } else {
+            w = cached.width > 0 ? cached.width : 200
+        }
+        let h: CGFloat
+        if let ph = proposal.height {
+            h = ph.isFinite ? ph : max(cached.height, 0)
+        } else {
+            h = cached.height > 0 ? cached.height : 200
+        }
+        return CGSize(width: max(0, w), height: max(0, h))
+    }
+}
+
+/// Switches between the native AppKit `BernMacScrollView` for short-to-medium
+/// collections (`!lazy`) and SwiftUI's `ScrollView` for large lazy collections.
+struct BernMacAdaptiveScrollView<Content: View>: View {
+    let showsIndicators: Bool
+    let lazy: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if lazy {
+            SwiftUI.ScrollView(.vertical, content: content)
+                .scrollIndicators(showsIndicators ? .automatic : .never)
+        } else {
+            BernMacScrollView(showsIndicators: showsIndicators, content: content)
+        }
+    }
+}
+
 /// AppKit controller attached to one `NSScrollView` for smooth paging,
 /// cross-axis mouse wheel scrolling, and left-button touch-like drag scrolling.
 @MainActor

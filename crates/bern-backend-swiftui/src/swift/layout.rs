@@ -80,12 +80,69 @@ impl Generator<'_> {
         }
     }
 
+    /// Collects item-count expressions for direct lowered-list children of a
+    /// vertical `Column` inside a scroll view so `BernScrollColumn` can choose
+    /// an eager `VStack` for short-to-medium collections and `LazyVStack` for
+    /// large ones. Returns `None` when any lowered list lives inside control
+    /// flow (where its `items` expression might reference an inner binding).
+    fn direct_lowered_list_count_expr(&self, children: &[Node]) -> Option<String> {
+        let mut counts = Vec::new();
+        for node in children {
+            match node {
+                Node::Element(element) if bern_ir::lowered_list_align(element).is_some() => {
+                    let each = bern_ir::lazy_grid_items(element)?;
+                    let items = each.expr("items")?;
+                    counts.push(format!("({}).count", self.expr(items)));
+                }
+                Node::If(node) => {
+                    if node
+                        .branches
+                        .iter()
+                        .any(|(_, body)| bern_ir::holds_lowered_list(body))
+                        || bern_ir::holds_lowered_list(&node.otherwise)
+                    {
+                        return None;
+                    }
+                }
+                Node::IfLet(node) => {
+                    if bern_ir::holds_lowered_list(&node.then)
+                        || bern_ir::holds_lowered_list(&node.otherwise)
+                    {
+                        return None;
+                    }
+                }
+                Node::Match(node) => {
+                    if node
+                        .arms
+                        .iter()
+                        .any(|arm| bern_ir::holds_lowered_list(&arm.body))
+                    {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if counts.is_empty() {
+            None
+        } else {
+            Some(counts.join(" + "))
+        }
+    }
+
     pub(super) fn column_or_row(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
+        let is_lowered_column =
+            element.kind == "Column" && bern_ir::holds_lowered_list(&element.children);
+        let adaptive_count = if is_lowered_column && ctx.snap_level == 0 && !ctx.scroll_items {
+            self.direct_lowered_list_count_expr(&element.children)
+        } else {
+            None
+        };
         let (stack, alignment) = if element.kind == "Column" {
             (
                 // A column with a list in a scroll view builds its rows as
                 // they come into sight.
-                if bern_ir::holds_lowered_list(&element.children) {
+                if is_lowered_column {
                     "LazyVStack"
                 } else {
                     "VStack"
@@ -135,6 +192,11 @@ impl Generator<'_> {
                     ..ctx.clone()
                 },
             );
+        } else if let Some(count_expr) = adaptive_count {
+            out.open(format!(
+                "BernScrollColumn(alignment: {alignment}{spacing}, lazy: ({count_expr}) > 80) {{"
+            ));
+            self.nodes(out, &element.children, ctx);
         } else {
             out.open(format!(
                 "SwiftUI.{stack}(alignment: {alignment}{spacing}) {{"
@@ -145,6 +207,69 @@ impl Generator<'_> {
         self.padding(out, element);
         self.frame(out, element);
         self.toolbar(out, &element.children, ctx);
+    }
+
+    /// Whether any node in `nodes` (descending through control flow and
+    /// referenced sub-components) uses SwiftUI modifiers or `PreferenceKey`s
+    /// that must bubble out to an enclosing window/shell (`Toolbar`, `Search`,
+    /// `SearchItem`, `Modal`, `BottomSheet`, `Alert`, `SplitView`, `Tabs`, or
+    /// `Stack(under_bars: true)`), which cannot cross an `NSHostingController`
+    /// boundary inside `BernMacScrollView`.
+    fn subtree_uses_hoisted_modifiers(&self, nodes: &[Node]) -> bool {
+        fn visit(
+            this: &Generator<'_>,
+            node: &Node,
+            visited: &mut std::collections::HashSet<String>,
+        ) -> bool {
+            match node {
+                Node::Element(el) => {
+                    if matches!(
+                        el.kind.as_str(),
+                        "Toolbar"
+                            | "Search"
+                            | "SearchItem"
+                            | "Modal"
+                            | "BottomSheet"
+                            | "Alert"
+                            | "SplitView"
+                            | "Tabs"
+                    ) || (el.kind == "Stack" && el.keyword("under_bars") == Some("true"))
+                    {
+                        return true;
+                    }
+                    el.children
+                        .iter()
+                        .chain(el.skeleton.iter().flatten())
+                        .any(|child| visit(this, child, visited))
+                }
+                Node::Component(call) => {
+                    if visited.insert(call.component.clone())
+                        && let Some(component) = this.app.component(&call.component)
+                    {
+                        return visit(this, &component.body, visited);
+                    }
+                    false
+                }
+                Node::If(branch) => branch
+                    .branches
+                    .iter()
+                    .flat_map(|(_, body)| body.iter())
+                    .chain(branch.otherwise.iter())
+                    .any(|child| visit(this, child, visited)),
+                Node::IfLet(branch) => branch
+                    .then
+                    .iter()
+                    .chain(branch.otherwise.iter())
+                    .any(|child| visit(this, child, visited)),
+                Node::Match(branch) => branch
+                    .arms
+                    .iter()
+                    .flat_map(|arm| arm.body.iter())
+                    .any(|child| visit(this, child, visited)),
+            }
+        }
+        let mut visited = std::collections::HashSet::new();
+        nodes.iter().any(|node| visit(self, node, &mut visited))
     }
 
     /// Inspects a `Stack`'s subtree for interactive controls, toolbars,
@@ -826,6 +951,45 @@ impl Generator<'_> {
         let entrance = element
             .keyword("appear")
             .and_then(|_| self.transition_line(element, true));
+        let open_center = self.length(element, "open_center");
+        // Plain vertical macOS scroll views whose sole child is a direct
+        // lowered-list column use a native AppKit `NSScrollView` for short-to-
+        // medium collections (<= 80 items) so scrolling stays pure CoreAnimation
+        // layer translation without dirtying the enclosing `NSHostingView`.
+        let mac_adaptive_count = if self.platform == Platform::Macos
+            && !horizontal
+            && snap.is_none()
+            && position.is_none()
+            && page.is_none()
+            && !has_scroll_to
+            && open_center.is_none()
+            && restore_key.is_none()
+            && browsing.is_none()
+            && !has_interaction
+            && entrance.is_none()
+            && element.number("open_at").is_none()
+            && element.keyword("indicators") != Some("mouse")
+            && !self.subtree_uses_hoisted_modifiers(&element.children)
+        {
+            match element.children.as_slice() {
+                [Node::Element(col)] if col.kind == "Column" => {
+                    self.direct_lowered_list_count_expr(&col.children)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(count_expr) = mac_adaptive_count {
+            let shows_indicators = element.keyword("indicators") != Some("hidden");
+            out.open(format!(
+                "BernMacAdaptiveScrollView(showsIndicators: {shows_indicators}, lazy: ({count_expr}) > 80) {{"
+            ));
+            self.nodes(out, &element.children, ctx);
+            out.close("}");
+            self.toolbar(out, &element.children, ctx);
+            return;
+        }
         out.open(format!("SwiftUI.ScrollView({axis}) {{"));
         if restore_key.is_some() {
             out.open("SwiftUI.Group {");
@@ -841,7 +1005,6 @@ impl Generator<'_> {
         }
         // Where it opens centered: a mark at that fraction of the content,
         // scrolled to the middle once, which SwiftUI keeps within reach.
-        let open_center = self.length(element, "open_center");
         if let Some(at) = &open_center {
             out.open(format!(
                 "BernOpenCenter(at: {at}, horizontal: {horizontal}) {{"
