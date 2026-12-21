@@ -133,6 +133,7 @@ fn main() {
     let context = || CallContext {
         entry: Entry::Test,
         request_id: "1".into(),
+        session_id: None,
     };
     let index = |id: &str| host.resolve(id).unwrap();
     host.dispatch_blocking(

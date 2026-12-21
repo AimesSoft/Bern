@@ -47,6 +47,7 @@ fn descriptor() -> &'static ProtocolDescriptor {
                 content: false,
                 stream: false,
                 keyed: None,
+                per_session: false,
             }],
             commands: vec![
                 spec(
@@ -465,4 +466,86 @@ fn local_media_commands_return_to_the_initiating_executor() {
         page.wait(|m| m["request_id"] == "local" && m["status"] == "completed")["ok"],
         true
     );
+}
+
+#[test]
+fn remote_page_media_play_never_falls_back_to_native_executor() {
+    #[derive(Default)]
+    struct Native(Mutex<Vec<ExecRequest>>);
+    impl MediaExecutor for Native {
+        fn execute(&self, request: ExecRequest) {
+            self.0.lock().unwrap().push(request);
+        }
+    }
+    let (env, connection, page) = connect();
+    let native = Arc::new(Native::default());
+    env.media.attach_executor(
+        Arc::clone(&native) as Arc<dyn MediaExecutor>,
+        MediaCapabilities {
+            backend: "native".into(),
+            backend_version: "1".into(),
+            background_playback: true,
+            multi_view: true,
+        },
+    );
+    // Primary device opens a local video on the application player "preview".
+    env.media.dispatch(
+        MediaCommand::Open,
+        vec![
+            Value::Text("preview".into()),
+            Value::Record(vec![Value::Text("file:///local.mkv".into())]),
+        ],
+        |_| {},
+    );
+    assert_eq!(native.0.lock().unwrap().len(), 1);
+
+    // A WebUI connects and subscribes: it must see an idle isolated "preview", not the device's playback.
+    send(&connection, hello("secret"));
+    send(
+        &connection,
+        json!({ "type": "open_session", "request_id": "o" }),
+    );
+    let _ = page.wait(|m| m["type"] == "session_opened");
+    send(
+        &connection,
+        json!({ "type": "subscribe", "request_id": "s" }),
+    );
+    let media_snapshot = page.wait(|m| m["type"] == "media");
+    assert_eq!(
+        media_snapshot["players"][0]["source"],
+        serde_json::Value::Null
+    );
+
+    // Calling media.play before attaching an executor fails with executor_unavailable, never hitting native.
+    send(
+        &connection,
+        json!({
+            "type": "command", "request_id": "p0", "engine_id": env.host.engine_id().to_string(),
+            "command": "media.play", "params": { "player_id": "preview" }
+        }),
+    );
+    let reply0 = page.wait(|m| m["request_id"] == "p0" && m["type"] == "result");
+    assert_eq!(reply0["ok"], false);
+    assert_eq!(reply0["error"]["code"], "executor_unavailable");
+    assert_eq!(native.0.lock().unwrap().len(), 1);
+
+    // After attaching the browser executor, media.play before opening a source fails with no_source locally.
+    send(
+        &connection,
+        json!({
+            "type": "media_attach", "backend": "browser", "backend_version": "1",
+            "background_playback": true, "multi_view": false
+        }),
+    );
+    send(
+        &connection,
+        json!({
+            "type": "command", "request_id": "p", "engine_id": env.host.engine_id().to_string(),
+            "command": "media.play", "params": { "player_id": "preview" }
+        }),
+    );
+    let reply = page.wait(|m| m["request_id"] == "p" && m["type"] == "result");
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"]["code"], "no_source");
+    assert_eq!(native.0.lock().unwrap().len(), 1);
 }

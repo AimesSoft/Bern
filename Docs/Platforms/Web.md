@@ -77,6 +77,18 @@ web_ui::set(None);
 
 Once running, the native app can open the local WebUI address in the system browser with `bern::platform::open_local_http(&format!("http://127.0.0.1:{port}/"))` (checking availability first with `bern::platform::can_open_local_http`).
 
+### Per-session state and media isolation
+
+When a browser opens a WebUI embedded inside a native app (or multiple browsers connect to the same `<app>-host`), global business data (libraries, accounts, settings, persistent history) should be shared across clients while playback state, active views, and transient prompts stay isolated per connected session.
+
+- **Per-session protocol fields (`#[per_session]`)**: Annotate any client-scoped field on `#[state]` with `#[per_session]`. The protocol macro generates a companion `SessionState` struct and optional hooks on `Engine`:
+  - `session_state(&self, session_id: &str) -> Option<&SessionState>` to return each session's isolated field values;
+  - `session_opened(&mut self, session_id: &str)` and `session_closed(&mut self, session_id: &str)` for lifecycle setup and cleanup;
+  - `take_dirty_sessions(&mut self)` for targeted multi-session diffing.
+  During command and query execution, read `bern::current_session()` and `bern::current_is_primary_session()` to route per-session mutations. Shared fields broadcast to every client; `#[per_session]` fields diff and push only to the owning session, while CLI/IPC calls without an explicit target session default to the primary local session.
+- **Isolated `MediaHub` per connection**: Every WebUI connection receives its own session-scoped `MediaHub` and browser executor. Opening, playing, pausing, or seeking an application player (`#[bern::players]`) in a browser never leaks updates or falls back to the native desktop media executor.
+- **Session-routed window commands**: `bern::window::open` / `close` triggered during a WebUI command route to the invoking WebUI session rather than opening windows on the local desktop host.
+
 ## Build, run, and debug
 
 ```bash

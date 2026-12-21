@@ -320,6 +320,7 @@ mod tests {
             CallContext {
                 entry: Entry::Test,
                 request_id: "test".into(),
+                session_id: None,
             },
         )
         .result
@@ -451,6 +452,7 @@ mod tests {
                 CallContext {
                     entry: Entry::Ui,
                     request_id: format!("search-{}", ticket.version),
+                    session_id: None,
                 },
                 ticket.cancellation.clone(),
                 move |outcome| {
@@ -659,6 +661,7 @@ mod tests {
                         CallContext {
                             entry: Entry::Cli,
                             request_id: "cli".into(),
+                            session_id: None,
                         },
                         Duration::from_secs(5),
                     )

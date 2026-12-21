@@ -535,6 +535,7 @@ mod tests {
                     content: true,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 }],
                 commands: vec![rename, notes],
                 events: vec![],

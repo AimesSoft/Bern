@@ -28,6 +28,8 @@ pub struct FieldItem {
     pub stream: bool,
     /// `#[keyed(field)]`: key field for incremental record-list updates.
     pub keyed: Option<Ident>,
+    /// `#[per_session]`: state field isolated per connected UI/WebUI session.
+    pub per_session: bool,
     pub span: Span,
 }
 
@@ -467,6 +469,16 @@ fn parse_keyed(attrs: &[Attribute]) -> syn::Result<Option<Ident>> {
     Ok(Some(key))
 }
 
+fn parse_per_session(attrs: &[Attribute]) -> syn::Result<bool> {
+    let Some(attr) = find_attr(attrs, "per_session") else {
+        return Ok(false);
+    };
+    if !matches!(attr.meta, Meta::Path(_)) {
+        return Err(error(attr.span(), "`#[per_session]` takes no arguments"));
+    }
+    Ok(true)
+}
+
 fn parse_named_fields(
     fields: &syn::Fields,
     owner: &Ident,
@@ -486,7 +498,7 @@ fn parse_named_fields(
     let require_pub = place != FieldPlace::ValueVariant;
     let allowed: &[&str] = match place {
         FieldPlace::Session => &["initial"],
-        FieldPlace::State => &["content", "stream", "keyed"],
+        FieldPlace::State => &["content", "stream", "keyed", "per_session"],
         FieldPlace::ValueVariant | FieldPlace::ValueRecord => &["content"],
     };
     let mut result = Vec::new();
@@ -517,6 +529,7 @@ fn parse_named_fields(
             } else {
                 None
             },
+            per_session: place == FieldPlace::State && parse_per_session(&field.attrs)?,
             span: name.span(),
             name,
         });

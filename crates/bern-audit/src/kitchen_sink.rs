@@ -1827,6 +1827,7 @@ fn build_protocol(types: TypeTable) -> ProtocolDescriptor {
                 content: false,
                 stream: false,
                 keyed: None,
+                per_session: false,
             },
             StateField {
                 name: "enabled".into(),
@@ -1835,6 +1836,7 @@ fn build_protocol(types: TypeTable) -> ProtocolDescriptor {
                 content: false,
                 stream: false,
                 keyed: None,
+                per_session: false,
             },
             StateField {
                 name: "title".into(),
@@ -1843,6 +1845,7 @@ fn build_protocol(types: TypeTable) -> ProtocolDescriptor {
                 content: true,
                 stream: false,
                 keyed: None,
+                per_session: false,
             },
             StateField {
                 name: "progress".into(),
@@ -1851,6 +1854,7 @@ fn build_protocol(types: TypeTable) -> ProtocolDescriptor {
                 content: false,
                 stream: false,
                 keyed: None,
+                per_session: false,
             },
             StateField {
                 name: "mode".into(),
@@ -1861,6 +1865,7 @@ fn build_protocol(types: TypeTable) -> ProtocolDescriptor {
                 content: false,
                 stream: false,
                 keyed: None,
+                per_session: false,
             },
             StateField {
                 name: "items".into(),
@@ -1871,6 +1876,7 @@ fn build_protocol(types: TypeTable) -> ProtocolDescriptor {
                 content: false,
                 stream: false,
                 keyed: Some("id".into()),
+                per_session: false,
             },
         ],
         commands: vec![

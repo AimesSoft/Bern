@@ -76,10 +76,12 @@ fn current(
 
 /// Send a request to the engine; its answer updates the subscription and,
 /// when still current, the frontend.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn send(
     host: &dyn EngineLink,
     subscriptions: &Subscriptions,
     callbacks: BernCallbacks,
+    session_id: Option<&str>,
     id: u64,
     query: usize,
     ticket: Ticket,
@@ -102,6 +104,7 @@ pub(crate) fn send(
             CallContext {
                 entry: Entry::Ui,
                 request_id: format!("query-{id}-{version}"),
+                session_id: session_id.map(str::to_string),
             },
             cancellation,
             Box::new(move |outcome| {
@@ -135,6 +138,7 @@ pub(crate) fn refresh(
     host: &dyn EngineLink,
     subscriptions: &Subscriptions,
     callbacks: BernCallbacks,
+    session_id: Option<&str>,
     changed: &[usize],
 ) {
     let descriptor = host.descriptor();
@@ -152,7 +156,16 @@ pub(crate) fn refresh(
     };
     for (id, query, ticket, params, bytes) in requests {
         callbacks.query(id, &bytes);
-        send(host, subscriptions, callbacks, id, query, ticket, params);
+        send(
+            host,
+            subscriptions,
+            callbacks,
+            session_id,
+            id,
+            query,
+            ticket,
+            params,
+        );
     }
 }
 
@@ -272,6 +285,7 @@ pub unsafe extern "C" fn bern_query_request(
                 app.host.as_ref(),
                 &app.queries,
                 app.callbacks,
+                Some(&app.bridge.session_id),
                 subscription,
                 query,
                 ticket,

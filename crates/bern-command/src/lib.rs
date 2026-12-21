@@ -39,7 +39,7 @@ use bern_protocol::{
     Cancellation, CommandError, CommandOutcome, CommandStatus, Invocation, ProtocolDescriptor,
     StateUpdate, Value,
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -94,6 +94,36 @@ pub trait EngineProtocol: Send + 'static {
     /// [`wake::Waker`] was woken, and once as the host starts. Runs on the
     /// engine thread; the state is published afterwards.
     fn wake(&mut self) {}
+    /// Current value of every state field for a specific UI/WebUI session
+    /// (`None` for the primary/default view).
+    fn snapshot_for(&self, session_id: Option<&str>) -> Vec<Value> {
+        let _ = session_id;
+        self.snapshot()
+    }
+    /// Values of this engine's `#[per_session]` fields for `session_id`,
+    /// optionally restricted to the field indices in `indices`.
+    fn snapshot_session_fields(
+        &self,
+        _session_id: &str,
+        _indices: Option<&[usize]>,
+    ) -> Vec<(usize, Value)> {
+        Vec::new()
+    }
+    /// Values of this engine's `#[per_session]` + `#[stream]` fields for
+    /// `session_id` during a quiet wake.
+    fn snapshot_session_stream_fields(&self, _session_id: &str) -> Vec<(usize, Value)> {
+        Vec::new()
+    }
+    /// Called when a UI or WebUI session attaches to this host.
+    fn session_opened(&mut self, _session_id: &str) {}
+    /// Called when a UI or WebUI session disconnects so the engine can release
+    /// any per-session state or background tasks.
+    fn session_closed(&mut self, _session_id: &str) {}
+    /// Non-invoking sessions whose `#[per_session]` fields may have changed
+    /// since the last publication. `None` checks all currently open sessions.
+    fn take_dirty_sessions(&mut self) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// Which entry a request came through, for diagnostics and policy.
@@ -128,6 +158,8 @@ impl Entry {
 
 thread_local! {
     static CURRENT_ENTRY: std::cell::Cell<Option<Entry>> = const { std::cell::Cell::new(None) };
+    static CURRENT_SESSION: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static CURRENT_IS_PRIMARY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 /// The entry of the command the engine is running, on the engine's thread.
@@ -137,16 +169,79 @@ pub fn current_entry() -> Option<Entry> {
     CURRENT_ENTRY.get()
 }
 
+/// The UI or WebUI session that issued the command currently running on the
+/// engine thread, if any. When a request comes from CLI/IPC without targeting a
+/// specific session, this resolves to the host's primary session if one is set.
+pub fn current_session() -> Option<String> {
+    CURRENT_SESSION.with(|cell| cell.borrow().clone())
+}
+
+/// Whether the command currently running on the engine thread targets the
+/// primary (local device / default) session rather than an isolated remote
+/// WebUI session.
+pub fn current_is_primary_session() -> bool {
+    CURRENT_IS_PRIMARY.get()
+}
+
+pub(crate) fn with_session_context<R>(
+    session_id: Option<String>,
+    is_primary: bool,
+    body: impl FnOnce() -> R,
+) -> R {
+    struct Guard {
+        prev_session: Option<String>,
+        prev_primary: bool,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let prev = self.prev_session.take();
+            CURRENT_SESSION.with(|cell| *cell.borrow_mut() = prev);
+            CURRENT_IS_PRIMARY.set(self.prev_primary);
+        }
+    }
+    let prev_session =
+        CURRENT_SESSION.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), session_id));
+    let prev_primary = CURRENT_IS_PRIMARY.replace(is_primary);
+    let _guard = Guard {
+        prev_session,
+        prev_primary,
+    };
+    body()
+}
+
 /// Caller information established by the host or transport, never taken
 /// from command parameters.
 #[derive(Clone, Debug)]
 pub struct CallContext {
     pub entry: Entry,
     pub request_id: String,
+    /// The UI or WebUI session issuing this call, when known.
+    pub session_id: Option<String>,
+}
+
+impl CallContext {
+    pub fn new(entry: Entry, request_id: impl Into<String>) -> Self {
+        Self {
+            entry,
+            request_id: request_id.into(),
+            session_id: None,
+        }
+    }
+
+    pub fn with_session(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
 }
 
 type Reply = Box<dyn FnOnce(CommandOutcome) + Send>;
 type Listener = Arc<dyn Fn(&StateUpdate) + Send + Sync>;
+
+struct RegisteredListener {
+    id: u64,
+    session_id: Option<String>,
+    listener: Listener,
+}
 
 enum Job {
     Invoke {
@@ -155,6 +250,15 @@ enum Job {
         cancellation: Cancellation,
         reply: Reply,
         trace: Option<trace::JobTrace>,
+    },
+    /// A UI or WebUI session attached; initializes per-session state cache.
+    SessionOpened {
+        session_id: String,
+        done: Option<Sender<()>>,
+    },
+    /// A UI or WebUI session disconnected; clears per-session state cache.
+    SessionClosed {
+        session_id: String,
     },
     /// Background work asked the engine to take in its results.
     Wake,
@@ -228,7 +332,12 @@ impl QueryAnswer {
                 ..trace::Record::default()
             });
         }
-        let revision = self.shared.state.lock().map(|state| state.0).unwrap_or(0);
+        let revision = self
+            .shared
+            .state
+            .lock()
+            .map(|state| state.revision)
+            .unwrap_or(0);
         reply(CommandOutcome {
             status: CommandStatus::Completed,
             revision,
@@ -266,14 +375,47 @@ fn cancelled() -> CommandError {
     CommandError::new("cancelled", "the request was cancelled")
 }
 
+struct HostState {
+    revision: u64,
+    /// Shared fields and primary/default session values for `#[per_session]` fields.
+    base: Vec<Value>,
+    /// Cached `#[per_session]` field values per non-primary session id.
+    sessions: BTreeMap<String, BTreeMap<usize, Value>>,
+}
+
 struct Shared {
     engine_id: String,
     descriptor: &'static ProtocolDescriptor,
+    has_per_session: bool,
     /// The id trace records name the catalog by.
     catalog: u16,
-    state: Mutex<(u64, Vec<Value>)>,
-    listeners: Mutex<Vec<(u64, Listener)>>,
+    primary_session: Mutex<Option<String>>,
+    state: Mutex<HostState>,
+    listeners: Mutex<Vec<RegisteredListener>>,
     next_listener: AtomicU64,
+}
+
+impl Shared {
+    /// Normalize a caller or listener session id into `None` (primary/default view)
+    /// or `Some(sid)` (an isolated non-primary session).
+    fn effective_session(&self, session_id: Option<&str>) -> Option<String> {
+        let sid = session_id?;
+        let primary = self.primary_session.lock().expect("primary session lock");
+        if primary.as_deref() == Some(sid) {
+            None
+        } else {
+            Some(sid.to_string())
+        }
+    }
+
+    fn resolve_current_session(&self, session_id: Option<&str>) -> (Option<String>, bool) {
+        let primary = self.primary_session.lock().expect("primary session lock");
+        match session_id {
+            None => (primary.clone(), true),
+            Some(sid) if primary.as_deref() == Some(sid) => (Some(sid.to_string()), true),
+            Some(sid) => (Some(sid.to_string()), false),
+        }
+    }
 }
 
 /// Handle to a running engine. Cloning shares the same instance.
@@ -342,7 +484,7 @@ pub struct Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         if let Ok(mut listeners) = self.shared.listeners.lock() {
-            listeners.retain(|(id, _)| *id != self.id);
+            listeners.retain(|entry| entry.id != self.id);
         }
     }
 }
@@ -395,8 +537,14 @@ impl Host {
         Arc::new(Shared {
             engine_id: new_engine_id(),
             descriptor,
+            has_per_session: descriptor.has_per_session_state(),
             catalog,
-            state: Mutex::new((0, initial)),
+            primary_session: Mutex::new(None),
+            state: Mutex::new(HostState {
+                revision: 0,
+                base: initial,
+                sessions: BTreeMap::new(),
+            }),
             listeners: Mutex::new(Vec::new()),
             next_listener: AtomicU64::new(1),
         })
@@ -481,9 +629,69 @@ impl Host {
         self.shared.descriptor
     }
 
-    /// Current revision and full state.
+    /// Mark `session_id` as the host's primary (local device) session. Requests
+    /// without an explicit session id (such as CLI/IPC calls) target this session.
+    pub fn set_primary_session(&self, session_id: String) {
+        *self
+            .shared
+            .primary_session
+            .lock()
+            .expect("primary session lock") = Some(session_id);
+    }
+
+    pub fn primary_session(&self) -> Option<String> {
+        self.shared
+            .primary_session
+            .lock()
+            .expect("primary session lock")
+            .clone()
+    }
+
+    /// Notify the engine that `session_id` opened and initialize its per-session
+    /// state snapshot before returning.
+    pub fn open_session(&self, session_id: String) {
+        let (tx, rx) = channel();
+        if self
+            .send(Job::SessionOpened {
+                session_id,
+                done: Some(tx),
+            })
+            .is_ok()
+        {
+            let _ = rx.recv();
+        }
+    }
+
+    /// Notify the engine that `session_id` disconnected and release its cached
+    /// per-session state.
+    pub fn close_session(&self, session_id: &str) {
+        let _ = self.send(Job::SessionClosed {
+            session_id: session_id.to_string(),
+        });
+    }
+
+    /// Current revision and full state (primary/default view).
     pub fn snapshot(&self) -> (u64, Vec<Value>) {
-        self.shared.state.lock().expect("state lock").clone()
+        self.snapshot_for(None)
+    }
+
+    /// Current revision and full state as seen by `session_id` (`None` or the
+    /// primary session id returns the primary view).
+    pub fn snapshot_for(&self, session_id: Option<&str>) -> (u64, Vec<Value>) {
+        let effective = self.shared.effective_session(session_id);
+        let state = self.shared.state.lock().expect("state lock");
+        let mut values = state.base.clone();
+        if self.shared.has_per_session
+            && let Some(sid) = effective
+            && let Some(overrides) = state.sessions.get(&sid)
+        {
+            for (&index, value) in overrides {
+                if let Some(slot) = values.get_mut(index) {
+                    *slot = value.clone();
+                }
+            }
+        }
+        (state.revision, values)
     }
 
     /// Find a command by its stable id.
@@ -593,9 +801,21 @@ impl Host {
         })
     }
 
-    /// Receive every state update, on the engine thread, until dropped.
+    /// Receive every state update for the primary/default view, on the engine
+    /// thread, until dropped.
     pub fn subscribe(
         &self,
+        listener: impl Fn(&StateUpdate) + Send + Sync + 'static,
+    ) -> Subscription {
+        self.subscribe_session(None, listener)
+    }
+
+    /// Receive state updates scoped to `session_id` (shared fields plus that
+    /// session's `#[per_session]` fields). Passing `None` or the primary session
+    /// id subscribes to the primary view.
+    pub fn subscribe_session(
+        &self,
+        session_id: Option<String>,
         listener: impl Fn(&StateUpdate) + Send + Sync + 'static,
     ) -> Subscription {
         let id = self.shared.next_listener.fetch_add(1, Ordering::Relaxed);
@@ -603,7 +823,11 @@ impl Host {
             .listeners
             .lock()
             .expect("listener lock")
-            .push((id, Arc::new(listener)));
+            .push(RegisteredListener {
+                id,
+                session_id,
+                listener: Arc::new(listener),
+            });
         Subscription {
             shared: Arc::clone(&self.shared),
             id,
@@ -661,6 +885,8 @@ impl<E: EngineProtocol> Worker<E> {
         if self.poisoned {
             return;
         }
+        CURRENT_SESSION.with(|cell| *cell.borrow_mut() = None);
+        CURRENT_IS_PRIMARY.set(false);
         let _span = trace::Span::enter("engine.wake");
         let engine = &mut self.engine;
         if catch_unwind(AssertUnwindSafe(|| engine.wake())).is_err() {
@@ -668,6 +894,13 @@ impl<E: EngineProtocol> Worker<E> {
             return;
         }
         let _span = trace::Span::enter("engine.wake.publish");
+        if self.shared.has_per_session {
+            let dirty_sessions = self.engine.take_dirty_sessions();
+            let quiet = self.engine.quiet();
+            let woken = self.engine.woken_fields();
+            publish_scoped_wake(&self.shared, &self.engine, woken, quiet, dirty_sessions);
+            return;
+        }
         match self.engine.woken_fields() {
             Some(fields) if self.published() => {
                 publish_fields(&self.shared, fields);
@@ -680,7 +913,13 @@ impl<E: EngineProtocol> Worker<E> {
 
     /// Whether every field has been published once.
     fn published(&self) -> bool {
-        !self.shared.state.lock().expect("state lock").1.is_empty()
+        !self
+            .shared
+            .state
+            .lock()
+            .expect("state lock")
+            .base
+            .is_empty()
     }
 
     /// Run one job; `false` once the engine should stop.
@@ -689,6 +928,58 @@ impl<E: EngineProtocol> Worker<E> {
         let job = match job {
             Job::Wake => {
                 self.wake();
+                return true;
+            }
+            Job::SessionOpened { session_id, done } => {
+                if !self.poisoned {
+                    let effective = self.shared.effective_session(Some(&session_id));
+                    let (cur_sid, is_primary) =
+                        self.shared.resolve_current_session(Some(&session_id));
+                    CURRENT_SESSION.with(|cell| *cell.borrow_mut() = cur_sid);
+                    CURRENT_IS_PRIMARY.set(is_primary);
+                    if catch_unwind(AssertUnwindSafe(|| self.engine.session_opened(&session_id)))
+                        .is_err()
+                    {
+                        self.poisoned = true;
+                    } else if self.shared.has_per_session
+                        && let Some(sid) = effective
+                    {
+                        let fields = self.engine.snapshot_session_fields(&sid, None);
+                        let map: BTreeMap<usize, Value> = fields.into_iter().collect();
+                        self.shared
+                            .state
+                            .lock()
+                            .expect("state lock")
+                            .sessions
+                            .insert(sid, map);
+                    }
+                }
+                if let Some(done) = done {
+                    let _ = done.send(());
+                }
+                return true;
+            }
+            Job::SessionClosed { session_id } => {
+                if !self.poisoned {
+                    let effective = self.shared.effective_session(Some(&session_id));
+                    let (cur_sid, is_primary) =
+                        self.shared.resolve_current_session(Some(&session_id));
+                    CURRENT_SESSION.with(|cell| *cell.borrow_mut() = cur_sid);
+                    CURRENT_IS_PRIMARY.set(is_primary);
+                    if catch_unwind(AssertUnwindSafe(|| self.engine.session_closed(&session_id)))
+                        .is_err()
+                    {
+                        self.poisoned = true;
+                    }
+                    if let Some(sid) = effective {
+                        self.shared
+                            .state
+                            .lock()
+                            .expect("state lock")
+                            .sessions
+                            .remove(&sid);
+                    }
+                }
                 return true;
             }
             job => job,
@@ -703,7 +994,13 @@ impl<E: EngineProtocol> Worker<E> {
         else {
             return false;
         };
+        let effective_session = self.shared.effective_session(context.session_id.as_deref());
+        let (cur_sid, is_primary) = self
+            .shared
+            .resolve_current_session(context.session_id.as_deref());
         CURRENT_ENTRY.set(Some(context.entry));
+        CURRENT_SESSION.with(|cell| *cell.borrow_mut() = cur_sid);
+        CURRENT_IS_PRIMARY.set(is_primary);
         let _scope = traced.as_ref().map(trace::JobScope::enter);
         let job_trace = traced.map(|job| (job.seq, job.catalog));
         let (engine, shared) = (&mut self.engine, &self.shared);
@@ -786,9 +1083,23 @@ impl<E: EngineProtocol> Worker<E> {
                 0,
             );
         }
-        let published = !shared.state.lock().expect("state lock").1.is_empty();
+        let published = !shared.state.lock().expect("state lock").base.is_empty();
         let revision = if *poisoned {
-            shared.state.lock().expect("state lock").0
+            shared.state.lock().expect("state lock").revision
+        } else if shared.has_per_session {
+            let dirty_sessions = engine.take_dirty_sessions();
+            let invoked = if published {
+                engine.invoked_fields()
+            } else {
+                None
+            };
+            publish_scoped_invoke(
+                shared,
+                &*engine,
+                effective_session.as_deref(),
+                invoked,
+                dirty_sessions,
+            )
         } else if job_trace.is_some() {
             if published {
                 let started = trace::now_ns();
@@ -821,7 +1132,7 @@ fn publish(shared: &Shared, next: Vec<Value>) -> u64 {
 /// Publish these fields, the others staying as they are.
 fn publish_fields(shared: &Shared, fields: Vec<(usize, Value)>) -> u64 {
     if fields.is_empty() {
-        return shared.state.lock().expect("state lock").0;
+        return shared.state.lock().expect("state lock").revision;
     }
     publish_fields_with(shared, fields, |_, previous, value| previous != Some(value)).0
 }
@@ -831,7 +1142,7 @@ fn publish_fields(shared: &Shared, fields: Vec<(usize, Value)>) -> u64 {
 /// allocations and zero field comparisons.
 fn publish_fields_traced(shared: &Shared, started: u64, fields: Vec<(usize, Value)>) -> u64 {
     if fields.is_empty() {
-        let revision = shared.state.lock().expect("state lock").0;
+        let revision = shared.state.lock().expect("state lock").revision;
         trace::job_record(trace::kind::PUBLISH, started, 0, 0, 0, 0);
         return revision;
     }
@@ -864,19 +1175,19 @@ fn publish_fields_with(
         let mut state = shared.state.lock().expect("state lock");
         let mut changes = Vec::new();
         for (index, value) in fields {
-            if let Some(previous) = state.1.get(index)
+            if let Some(previous) = state.base.get(index)
                 && differs(index, Some(previous), &value)
             {
-                state.1[index] = value.clone();
+                state.base[index] = value.clone();
                 changes.push((index, value));
             }
         }
         if changes.is_empty() {
-            return (state.0, false);
+            return (state.revision, false);
         }
-        state.0 += 1;
+        state.revision += 1;
         StateUpdate {
-            revision: state.0,
+            revision: state.revision,
             changes,
         }
     };
@@ -919,21 +1230,224 @@ fn publish_with(
         let changes: Vec<(usize, Value)> = next
             .iter()
             .enumerate()
-            .filter(|(index, value)| differs(*index, state.1.get(*index), value))
+            .filter(|(index, value)| differs(*index, state.base.get(*index), value))
             .map(|(index, value)| (index, value.clone()))
             .collect();
         if changes.is_empty() {
-            return (state.0, false);
+            return (state.revision, false);
         }
-        state.0 += 1;
-        state.1 = next;
+        state.revision += 1;
+        state.base = next;
         StateUpdate {
-            revision: state.0,
+            revision: state.revision,
             changes,
         }
     };
     tell(shared, &update);
     (update.revision, true)
+}
+
+fn publish_scoped_invoke(
+    shared: &Shared,
+    engine: &impl EngineProtocol,
+    invoking_session: Option<&str>,
+    invoked_fields: Option<Vec<(usize, Value)>>,
+    dirty_sessions: Option<Vec<String>>,
+) -> u64 {
+    let descriptor = shared.descriptor;
+    let dirty_indices: Option<Vec<usize>> = invoked_fields
+        .as_ref()
+        .map(|fields| fields.iter().map(|(idx, _)| *idx).collect());
+    let base_candidates: Vec<(usize, Value)> = match invoked_fields {
+        Some(fields) => fields,
+        None => engine.snapshot().into_iter().enumerate().collect(),
+    };
+
+    let active_sessions: Vec<String> = {
+        let state = shared.state.lock().expect("state lock");
+        let mut set: BTreeSet<String> = BTreeSet::new();
+        if let Some(sid) = invoking_session {
+            set.insert(sid.to_string());
+        }
+        match dirty_sessions {
+            None => {
+                for sid in state.sessions.keys() {
+                    set.insert(sid.clone());
+                }
+            }
+            Some(ids) => {
+                for sid in ids {
+                    if let Some(eff) = shared.effective_session(Some(&sid))
+                        && state.sessions.contains_key(&eff)
+                    {
+                        set.insert(eff);
+                    }
+                }
+            }
+        }
+        set.into_iter().collect()
+    };
+
+    let mut session_snapshots: BTreeMap<String, Vec<(usize, Value)>> = BTreeMap::new();
+    for sid in active_sessions {
+        let fields = engine.snapshot_session_fields(&sid, dirty_indices.as_deref());
+        session_snapshots.insert(sid, fields);
+    }
+
+    commit_scoped(shared, descriptor, base_candidates, session_snapshots)
+}
+
+fn publish_scoped_wake(
+    shared: &Shared,
+    engine: &impl EngineProtocol,
+    woken_fields: Option<Vec<(usize, Value)>>,
+    quiet: bool,
+    dirty_sessions: Option<Vec<String>>,
+) -> u64 {
+    let descriptor = shared.descriptor;
+    let dirty_indices: Option<Vec<usize>> = if quiet {
+        None
+    } else {
+        woken_fields
+            .as_ref()
+            .map(|fields| fields.iter().map(|(idx, _)| *idx).collect())
+    };
+    let base_candidates: Vec<(usize, Value)> = match woken_fields {
+        Some(fields) => fields,
+        None => engine.snapshot().into_iter().enumerate().collect(),
+    };
+
+    let active_sessions: Vec<String> = {
+        let state = shared.state.lock().expect("state lock");
+        match dirty_sessions {
+            None => state.sessions.keys().cloned().collect(),
+            Some(ids) => ids
+                .into_iter()
+                .filter_map(|sid| {
+                    let eff = shared.effective_session(Some(&sid))?;
+                    state.sessions.contains_key(&eff).then_some(eff)
+                })
+                .collect(),
+        }
+    };
+
+    let mut session_snapshots: BTreeMap<String, Vec<(usize, Value)>> = BTreeMap::new();
+    for sid in active_sessions {
+        let fields = if quiet {
+            engine.snapshot_session_stream_fields(&sid)
+        } else {
+            engine.snapshot_session_fields(&sid, dirty_indices.as_deref())
+        };
+        session_snapshots.insert(sid, fields);
+    }
+
+    commit_scoped(shared, descriptor, base_candidates, session_snapshots)
+}
+
+fn commit_scoped(
+    shared: &Shared,
+    descriptor: &ProtocolDescriptor,
+    base_candidates: Vec<(usize, Value)>,
+    session_snapshots: BTreeMap<String, Vec<(usize, Value)>>,
+) -> u64 {
+    let mut shared_changes: Vec<(usize, Value)> = Vec::new();
+    let mut primary_changes: Vec<(usize, Value)> = Vec::new();
+    let mut per_session_changes: BTreeMap<String, Vec<(usize, Value)>> = BTreeMap::new();
+
+    let revision = {
+        let mut state = shared.state.lock().expect("state lock");
+        // Diff non-primary sessions first while `state.base` still holds the
+        // pre-update values for any uncached `#[per_session]` fields.
+        let HostState { base, sessions, .. } = &mut *state;
+        for (sid, fields) in session_snapshots {
+            let entry = sessions.entry(sid.clone()).or_default();
+            let mut changes = Vec::new();
+            for (index, value) in fields {
+                if !descriptor
+                    .state
+                    .get(index)
+                    .is_some_and(|field| field.per_session)
+                {
+                    continue;
+                }
+                let prev = entry.get(&index).or_else(|| base.get(index));
+                if prev != Some(&value) {
+                    entry.insert(index, value.clone());
+                    changes.push((index, value));
+                }
+            }
+            if !changes.is_empty() {
+                per_session_changes.insert(sid, changes);
+            }
+        }
+
+        for (index, value) in base_candidates {
+            let Some(field) = descriptor.state.get(index) else {
+                continue;
+            };
+            if let Some(previous) = state.base.get(index)
+                && previous != &value
+            {
+                state.base[index] = value.clone();
+                if field.per_session {
+                    primary_changes.push((index, value));
+                } else {
+                    shared_changes.push((index, value));
+                }
+            }
+        }
+
+        if shared_changes.is_empty() && primary_changes.is_empty() && per_session_changes.is_empty()
+        {
+            return state.revision;
+        }
+        state.revision += 1;
+        state.revision
+    };
+
+    tell_scoped(
+        shared,
+        revision,
+        &shared_changes,
+        &primary_changes,
+        &per_session_changes,
+    );
+    revision
+}
+
+fn tell_scoped(
+    shared: &Shared,
+    revision: u64,
+    shared_changes: &[(usize, Value)],
+    primary_changes: &[(usize, Value)],
+    per_session_changes: &BTreeMap<String, Vec<(usize, Value)>>,
+) {
+    let listeners: Vec<(Option<String>, Listener)> = shared
+        .listeners
+        .lock()
+        .expect("listener lock")
+        .iter()
+        .map(|entry| (entry.session_id.clone(), Arc::clone(&entry.listener)))
+        .collect();
+    for (session_id, listener) in listeners {
+        let effective = shared.effective_session(session_id.as_deref());
+        let scoped: &[(usize, Value)] = match effective {
+            None => primary_changes,
+            Some(ref sid) => per_session_changes
+                .get(sid)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        };
+        if shared_changes.is_empty() && scoped.is_empty() {
+            continue;
+        }
+        let mut changes = Vec::with_capacity(shared_changes.len() + scoped.len());
+        changes.extend_from_slice(shared_changes);
+        changes.extend_from_slice(scoped);
+        changes.sort_by_key(|(idx, _)| *idx);
+        let update = StateUpdate { revision, changes };
+        listener(&update);
+    }
 }
 
 fn tell(shared: &Shared, update: &StateUpdate) {
@@ -942,7 +1456,7 @@ fn tell(shared: &Shared, update: &StateUpdate) {
         .lock()
         .expect("listener lock")
         .iter()
-        .map(|(_, listener)| Arc::clone(listener))
+        .map(|entry| Arc::clone(&entry.listener))
         .collect();
     for listener in listeners {
         listener(update);

@@ -238,6 +238,7 @@ fn descriptor() -> &'static ProtocolDescriptor {
             content: false,
             stream: false,
             keyed: None,
+            per_session: false,
         };
         let descriptor = ProtocolDescriptor {
             modules: Vec::new(),
@@ -261,6 +262,7 @@ fn context() -> CallContext {
     CallContext {
         entry: Entry::Test,
         request_id: "t".into(),
+        session_id: None,
     }
 }
 
@@ -850,6 +852,7 @@ fn composite_snapshot_records_module_fields_once_at_composed_index() {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 }],
                 commands: vec![CommandSpec {
                     id: "shell_trace.ping".into(),
@@ -889,6 +892,7 @@ fn composite_snapshot_records_module_fields_once_at_composed_index() {
                         content: false,
                         stream: false,
                         keyed: None,
+                        per_session: false,
                     },
                     StateField {
                         name: "beta".into(),
@@ -897,6 +901,7 @@ fn composite_snapshot_records_module_fields_once_at_composed_index() {
                         content: false,
                         stream: false,
                         keyed: None,
+                        per_session: false,
                     },
                 ],
                 commands: vec![CommandSpec {

@@ -181,7 +181,6 @@ pub struct Env {
     pub media: MediaHub,
     /// What a page must present; `None` for a server open to any page.
     pub token: Option<String>,
-    router: Arc<Router>,
     exposed_files: ExposedFiles,
     next: AtomicU64,
 }
@@ -205,7 +204,6 @@ impl Env {
             sessions,
             media,
             token,
-            router: Arc::new(Router::default()),
             exposed_files,
             next: AtomicU64::new(1),
         })
@@ -270,69 +268,14 @@ impl Env {
     }
 }
 
-/// Routes player requests to the page that holds each player: the page
-/// that created it, or for application players the page that last
-/// showed it, else the page that attached most recently.
-#[derive(Default)]
-struct Router {
-    state: Mutex<RouterState>,
-}
+/// Routes media executor requests strictly to this connection's browser page.
+struct ConnectionExecutor(Outbound);
 
-#[derive(Default)]
-struct RouterState {
-    executors: Vec<(u64, Outbound)>,
-    players: BTreeMap<String, u64>,
-}
-
-impl Router {
-    /// Add a page; returns whether it is the first one.
-    fn attach(&self, connection: u64, out: Outbound) -> bool {
-        let mut state = self.state.lock().expect("router lock");
-        state.executors.retain(|(id, _)| *id != connection);
-        state.executors.push((connection, out));
-        state.executors.len() == 1
-    }
-
-    /// Remove a page; returns whether none is left.
-    fn detach(&self, connection: u64) -> bool {
-        let mut state = self.state.lock().expect("router lock");
-        state.executors.retain(|(id, _)| *id != connection);
-        state.players.retain(|_, owner| *owner != connection);
-        state.executors.is_empty()
-    }
-
-    fn claim(&self, player: &str, connection: u64) {
-        self.state
-            .lock()
-            .expect("router lock")
-            .players
-            .insert(player.to_string(), connection);
-    }
-
-    fn forget(&self, player: &str) {
-        self.state
-            .lock()
-            .expect("router lock")
-            .players
-            .remove(player);
-    }
-}
-
-impl MediaExecutor for Router {
+impl MediaExecutor for ConnectionExecutor {
     fn execute(&self, request: ExecRequest) {
-        let out = {
-            let state = self.state.lock().expect("router lock");
-            let owner = state.players.get(&request.player).copied();
-            owner
-                .and_then(|owner| state.executors.iter().find(|(id, _)| *id == owner))
-                .or_else(|| state.executors.last())
-                .map(|(_, out)| Arc::clone(out))
-        };
-        if let Some(out) = out {
-            out(&ServerMessage::MediaRequest(
-                MediaRequestMessage::from_request(&request),
-            ));
-        }
+        (self.0)(&ServerMessage::MediaRequest(
+            MediaRequestMessage::from_request(&request),
+        ));
     }
 }
 
@@ -536,6 +479,8 @@ pub struct Connection {
 struct ConnectionState {
     authenticated: bool,
     session: Option<Arc<WebSession>>,
+    /// Scope key inside `Env::media` for this connection's isolated players.
+    media_scope: String,
     /// Every window the session reported, to release their players.
     windows: BTreeSet<String>,
     executor: bool,
@@ -562,8 +507,27 @@ impl Connection {
             id,
             env,
             out,
-            state: Mutex::new(ConnectionState::default()),
+            state: Mutex::new(ConnectionState {
+                media_scope: format!("conn-{id}"),
+                ..ConnectionState::default()
+            }),
         })
+    }
+
+    fn session_id(&self) -> Option<String> {
+        self.lock()
+            .session
+            .as_ref()
+            .map(|session| session.id.clone())
+    }
+
+    fn media_scope(&self) -> String {
+        self.lock().media_scope.clone()
+    }
+
+    fn media_hub(&self) -> MediaHub {
+        let scope = self.media_scope();
+        self.env.media.session(&scope)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ConnectionState> {
@@ -679,6 +643,7 @@ impl Connection {
                             }
                             let me = Arc::clone(self);
                             let id = request_id.clone();
+                            let session_id = self.session_id();
                             env.host.dispatch_cancellable(
                                 Invocation {
                                     command: index,
@@ -687,6 +652,7 @@ impl Connection {
                                 CallContext {
                                     entry: Entry::Web,
                                     request_id: request_id.clone(),
+                                    session_id,
                                 },
                                 cancellation,
                                 move |outcome| {
@@ -712,29 +678,25 @@ impl Connection {
                 } else if let Some(media_command) = MediaCommand::from_id(&command) {
                     let (types, specs) = media_catalog();
                     let spec = specs[media_command.index() as usize].clone();
+                    let media = self.media_hub();
                     match params_from_json(&spec, &params, &types) {
                         Err(problem) => self.send(&ServerMessage::Result {
                             request_id,
                             status: "completed".into(),
-                            revision: env.media.snapshot().0.to_string(),
+                            revision: media.snapshot().0.to_string(),
                             ok: false,
                             result: None,
                             error: Some(problem),
                         }),
                         Ok(params) => {
                             let me = Arc::clone(self);
-                            // The initiating executor holds browser-local sources.
-                            // A view mounted in another tab must not steal its load.
-                            let page = self.lock().executor;
-                            if page && let Some(Value::Text(player)) = params.first() {
-                                env.router.claim(player, self.id);
-                            }
+                            let media_for_reply = media.clone();
                             let answer = move |result: Result<Value, CommandError>| {
                                 let (types, _) = media_catalog();
                                 me.send(&ServerMessage::Result {
                                     request_id,
                                     status: "completed".into(),
-                                    revision: me.env.media.snapshot().0.to_string(),
+                                    revision: media_for_reply.snapshot().0.to_string(),
                                     ok: result.is_ok(),
                                     result: result
                                         .as_ref()
@@ -743,13 +705,7 @@ impl Connection {
                                     error: result.err(),
                                 });
                             };
-                            if page {
-                                let router = Arc::clone(&env.router) as Arc<dyn MediaExecutor>;
-                                env.media
-                                    .dispatch_from(router, media_command, params, answer);
-                            } else {
-                                env.media.dispatch(media_command, params, answer);
-                            }
+                            media.dispatch(media_command, params, answer);
                         }
                     }
                 } else {
@@ -807,7 +763,8 @@ impl Connection {
                 });
             }
             ClientMessage::State { request_id } => {
-                let (revision, values) = env.host.snapshot();
+                let sid = self.session_id();
+                let (revision, values) = env.host.snapshot_for(sid.as_deref());
                 let values: Vec<(usize, _)> = values.into_iter().enumerate().collect();
                 self.send(&ServerMessage::State {
                     request_id,
@@ -840,29 +797,31 @@ impl Connection {
                     .collect(),
             }),
             ClientMessage::Subscribe { request_id } => {
+                let sid = self.session_id();
+                let media = self.media_hub();
                 let out = Arc::clone(&self.out);
-                let engine = env.host.subscribe(move |update| {
+                let engine = env.host.subscribe_session(sid.clone(), move |update| {
                     out(&ServerMessage::Update {
                         revision: update.revision.to_string(),
                         changes: state_json(descriptor, &update.changes),
                     });
                 });
                 let out = Arc::clone(&self.out);
-                let players = env.media.subscribe(move |update| {
+                let players = media.subscribe(move |update| {
                     out(&ServerMessage::Media {
                         revision: update.revision.to_string(),
                         players: media_players_json(&update.players),
                     });
                 });
                 self.lock().subscription = Some((engine, players));
-                let (revision, values) = env.host.snapshot();
+                let (revision, values) = env.host.snapshot_for(sid.as_deref());
                 let values: Vec<(usize, _)> = values.into_iter().enumerate().collect();
                 self.send(&ServerMessage::State {
                     request_id,
                     revision: revision.to_string(),
                     values: state_json(descriptor, &values),
                 });
-                let (revision, players) = env.media.snapshot();
+                let (revision, players) = media.snapshot();
                 self.send(&ServerMessage::Media {
                     revision: revision.to_string(),
                     players: media_players_json(&players),
@@ -883,19 +842,28 @@ impl Connection {
                             .iter()
                             .any(|session| session.session_id() == *id)
                 });
+                let opened_new = existing.is_none();
                 let session_id = existing.unwrap_or_else(|| {
+                    let id = resumable.unwrap_or_else(|| format!("{prefix}{}", self.id));
                     let session = Arc::new(WebSession {
-                        id: resumable.unwrap_or_else(|| format!("{prefix}{}", self.id)),
+                        id: id.clone(),
                         out: Arc::clone(&self.out),
                         windows: Mutex::new(Vec::new()),
                         waiting: Mutex::new(BTreeMap::new()),
                         next: AtomicU64::new(1),
                     });
                     env.sessions.register(session.clone());
-                    let id = session.id.clone();
-                    self.lock().session = Some(session);
+                    let old_scope = {
+                        let mut state = self.lock();
+                        state.session = Some(session);
+                        std::mem::replace(&mut state.media_scope, id.clone())
+                    };
+                    env.media.rename_session(&old_scope, &id);
                     id
                 });
+                if opened_new {
+                    env.host.open_session(session_id.clone());
+                }
                 self.send(&ServerMessage::SessionOpened {
                     request_id,
                     session_id,
@@ -947,38 +915,26 @@ impl Connection {
                 multi_view,
             } => {
                 self.lock().executor = true;
-                let first = env.router.attach(self.id, Arc::clone(&self.out));
-                // An engine that plays on its own device keeps doing so: a page
-                // that connects runs only what it opens itself.
-                if first && !env.media.has_executor() {
-                    env.media.attach_executor(
-                        Arc::clone(&env.router) as Arc<dyn MediaExecutor>,
-                        MediaCapabilities {
-                            backend,
-                            backend_version,
-                            background_playback,
-                            multi_view,
-                        },
-                    );
-                }
+                self.media_hub().attach_executor(
+                    Arc::new(ConnectionExecutor(Arc::clone(&self.out))),
+                    MediaCapabilities {
+                        backend,
+                        backend_version,
+                        background_playback,
+                        multi_view,
+                    },
+                );
             }
             ClientMessage::MediaCreate { player, owner } => {
-                match env.media.create(&player, &owner) {
-                    Ok(()) => {
-                        env.router.claim(&player, self.id);
-                        if self.lock().executor {
-                            let router = Arc::clone(&env.router) as Arc<dyn MediaExecutor>;
-                            env.media.run_on(&player, &router);
-                        }
-                    }
-                    Err(problem) => self.send(&ServerMessage::Error {
+                if let Err(problem) = self.media_hub().create(&player, &owner) {
+                    self.send(&ServerMessage::Error {
                         request_id: None,
                         error: problem,
-                    }),
+                    });
                 }
             }
             ClientMessage::MediaBind { player, url } => {
-                if let Err(problem) = env.media.bind(&player, url) {
+                if let Err(problem) = self.media_hub().bind(&player, url) {
                     self.send(&ServerMessage::Error {
                         request_id: None,
                         error: problem,
@@ -986,21 +942,23 @@ impl Connection {
                 }
             }
             ClientMessage::MediaRelease { player } => {
-                env.media.release(&player);
-                env.router.forget(&player);
+                self.media_hub().release(&player);
             }
-            ClientMessage::MediaReleaseWindow { window } => env.media.release_window(&window),
+            ClientMessage::MediaReleaseWindow { window } => {
+                self.media_hub().release_window(&window);
+            }
             ClientMessage::MediaView {
                 token,
                 player,
                 window,
             } => match (player, window) {
                 (Some(player), Some(window)) => {
-                    env.router.claim(&player, self.id);
-                    env.media
+                    self.media_hub()
                         .attach_view(&format!("{}:{token}", self.id), &player, &window);
                 }
-                _ => env.media.detach_view(&format!("{}:{token}", self.id)),
+                _ => self
+                    .media_hub()
+                    .detach_view(&format!("{}:{token}", self.id)),
             },
             ClientMessage::MediaComplete {
                 request,
@@ -1015,7 +973,7 @@ impl Connection {
                             CommandError::new("media_failed", "the page reported a failure")
                         }))
                     };
-                    env.media.complete(request, result);
+                    self.media_hub().complete(request, result);
                 }
             }
             ClientMessage::MediaEvent {
@@ -1026,39 +984,40 @@ impl Connection {
                 if let (Ok(version), Ok(observation)) =
                     (source_version.parse(), observation.to_observation())
                 {
-                    env.media.observe(&player, version, observation);
+                    self.media_hub().observe(&player, version, observation);
                 }
             }
         }
     }
 
-    /// The page went away: its session ends, its windows' players are
-    /// released, and if it ran players the others take over.
+    /// The page went away: its session ends, its per-session engine state and
+    /// isolated media hub are released.
     pub fn closed(&self) {
-        let (session, windows, executor) = {
+        let (session, media_scope, windows) = {
             let mut state = self.lock();
             state.subscription = None;
+            state.executor = false;
             for (_, cancellation) in std::mem::take(&mut state.queries) {
                 cancellation.cancel();
             }
             (
                 state.session.take(),
+                state.media_scope.clone(),
                 std::mem::take(&mut state.windows),
-                std::mem::replace(&mut state.executor, false),
             )
         };
         if let Some(session) = session {
             self.env.sessions.unregister(&session.id);
+            self.env.host.close_session(&session.id);
             session.end();
         }
-        for window in windows {
-            self.env.media.release_window(&window);
+        if !windows.is_empty() {
+            let media = self.env.media.session(&media_scope);
+            for window in windows {
+                media.release_window(&window);
+            }
         }
-        if executor && self.env.router.detach(self.id) {
-            let router = Arc::clone(&self.env.router) as Arc<dyn MediaExecutor>;
-            self.env.media.forget_runner(&router);
-            self.env.media.detach_executor_if(&router);
-        }
+        self.env.media.close_session(&media_scope);
     }
 }
 

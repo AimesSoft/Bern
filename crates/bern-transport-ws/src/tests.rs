@@ -316,6 +316,7 @@ fn asset_descriptor() -> &'static bern_protocol::ProtocolDescriptor {
                 content: false,
                 stream: false,
                 keyed: None,
+                per_session: false,
             }],
             commands: vec![spec("set_cover"), spec("return_url")],
         }
@@ -591,6 +592,7 @@ fn exposed_files_outside_app_storage_are_authorized_dynamically_by_engine_messag
         bern_command::CallContext {
             entry: bern_command::Entry::Web,
             request_id: "bg".into(),
+            session_id: None,
         },
         |_| {},
     );

@@ -142,6 +142,10 @@ pub struct StateField {
     /// `#[keyed(field)]`: record key field for incremental list updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyed: Option<String>,
+    /// `#[per_session]`: state field isolated per connected UI/WebUI session
+    /// rather than shared globally across all clients.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub per_session: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -224,6 +228,11 @@ impl ProtocolDescriptor {
 
     pub fn state_index(&self, name: &str) -> Option<usize> {
         self.state.iter().position(|field| field.name == name)
+    }
+
+    /// Whether any state field is scoped per session (`#[per_session]`).
+    pub fn has_per_session_state(&self) -> bool {
+        self.state.iter().any(|field| field.per_session)
     }
 
     /// Serialize the descriptor as compact JSON for embedding in generated code.
@@ -488,6 +497,7 @@ mod tests {
             content: false,
             stream: false,
             keyed: None,
+            per_session: false,
         });
         with_state.validate().unwrap();
         // Unknown field.
@@ -571,6 +581,7 @@ mod tests {
                 content: false,
                 stream: true,
                 keyed: Some("id".into()),
+                per_session: true,
             }],
             commands: vec![query, handler],
             events: vec![EventSpec {

@@ -20,7 +20,10 @@ pub mod trace {
     pub use bern_command::trace_span as span;
 }
 
-pub use bern_command::{CallContext, EngineProtocol, Entry, Host, Subscription, current_entry};
+pub use bern_command::{
+    CallContext, EngineProtocol, Entry, Host, Subscription, current_entry,
+    current_is_primary_session, current_session,
+};
 pub use bern_command::{
     audio_output, external_ai, files, now_playing, overlay, platform, resources, secrets, storage,
     wake, web_ui, window,

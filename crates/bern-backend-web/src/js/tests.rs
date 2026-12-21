@@ -145,6 +145,7 @@ fn controlled_switch_commits_new_value_without_rewriting_string_arguments() {
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.protocol
         .commands
@@ -193,6 +194,7 @@ fn controlled_popover_waits_for_its_engine_command_completion() {
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.protocol
         .commands
@@ -249,6 +251,7 @@ fn explicit_picker_options_keep_live_labels_and_controlled_values() {
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.protocol.state.push(StateField {
         name: "count".into(),
@@ -257,6 +260,7 @@ fn explicit_picker_options_keep_live_labels_and_controlled_values() {
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.protocol
         .commands
@@ -477,6 +481,7 @@ fn chip_pickers_stand_in_their_flow_beside_a_spacer() {
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.protocol
         .commands
@@ -1185,6 +1190,7 @@ fn image_placeholder_hover_and_lazy_row_generation() {
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.sessions.push(SessionDef {
         name: "ui".into(),
@@ -1762,6 +1768,7 @@ fn window_set_palette_checks_and_generates_theme_binding() {
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.windows.palette = Some(Expr {
         ty: Type::Text,
@@ -1837,6 +1844,7 @@ fn menu_bar_generates_single_and_split_with_submenus_actions_and_control_flow() 
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.protocol.state.push(StateField {
         name: "shortcut_key".into(),
@@ -1845,6 +1853,7 @@ fn menu_bar_generates_single_and_split_with_submenus_actions_and_control_flow() 
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.protocol.state.push(StateField {
         name: "recent".into(),
@@ -1855,6 +1864,7 @@ fn menu_bar_generates_single_and_split_with_submenus_actions_and_control_flow() 
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.protocol.state.push(StateField {
         name: "active_doc".into(),
@@ -1865,6 +1875,7 @@ fn menu_bar_generates_single_and_split_with_submenus_actions_and_control_flow() 
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.protocol.state.push(StateField {
         name: "mode".into(),
@@ -1875,6 +1886,7 @@ fn menu_bar_generates_single_and_split_with_submenus_actions_and_control_flow() 
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
     app.protocol.commands.push(command("run", &[]));
     app.sessions.push(SessionDef {

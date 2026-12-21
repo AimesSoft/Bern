@@ -598,6 +598,7 @@ mod tests {
             content: false,
             stream: false,
             keyed: Some("id".into()),
+            per_session: false,
         };
         let text_field = StateField {
             name: "text_items".into(),
@@ -608,6 +609,7 @@ mod tests {
             content: false,
             stream: false,
             keyed: Some("slug".into()),
+            per_session: false,
         };
 
         let int_row = |id: i64, label: &str, score: f64| {
@@ -780,6 +782,7 @@ mod tests {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 },
                 StateField {
                     name: "plain_list".into(),
@@ -788,6 +791,7 @@ mod tests {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 },
                 StateField {
                     name: "keyed_rows".into(),
@@ -796,6 +800,7 @@ mod tests {
                     content: false,
                     stream: false,
                     keyed: Some("id".into()),
+                    per_session: false,
                 },
             ],
             commands: Vec::new(),

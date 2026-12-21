@@ -462,6 +462,7 @@ mod tests {
             content: false,
             stream: false,
             keyed: Some("id".into()),
+            per_session: false,
         };
         let song = |id: i64, liked: bool| {
             Value::Record(vec![

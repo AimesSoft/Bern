@@ -77,6 +77,18 @@ web_ui::set(None);
 
 服务启动后，原生应用可以调用 `bern::platform::open_local_http(&format!("http://127.0.0.1:{port}/"))` 在系统浏览器中打开本地 WebUI（可先用 `bern::platform::can_open_local_http` 检查当前平台是否支持）。
 
+### 多会话状态与媒体隔离
+
+当浏览器打开嵌入原生应用的 WebUI（或多个浏览器同时连接同一个 `<app>-host`）时，媒体库、账号、设置与持久化历史等全局业务数据应在各端共享，而播放状态、当前页面/详情、临时弹窗与播放器实例则应按连接会话相互隔离。
+
+- **会话级状态字段（`#[per_session]`）**：在 `#[state]` 结构体中为客户端私有的字段添加 `#[per_session]` 属性。协议宏会自动生成配套的 `SessionState` 结构体，并在 `Engine` trait 上提供带默认实现的可选钩子：
+  - `session_state(&self, session_id: &str) -> Option<&SessionState>`：返回指定会话的隔离字段快照；
+  - `session_opened(&mut self, session_id: &str)` 与 `session_closed(&mut self, session_id: &str)`：在会话接入与断开时初始化或回收状态与后台任务；
+  - `take_dirty_sessions(&mut self)`：可选增量脏会话列表，避免遍历未变化会话。
+  在命令与查询执行期间，可通过 `bern::current_session()` 与 `bern::current_is_primary_session()` 识别发起请求的会话。共享字段变更会广播给所有端；`#[per_session]` 字段变更仅定向推送给对应会话；未显式指定会话的 CLI / IPC 调用默认作用于本地主会话。
+- **每连接独立 `MediaHub`**：每个 WebUI 连接都会获得独立的会话级 `MediaHub` 与浏览器执行器。在浏览器中打开、播放、暂停或跳转应用级播放器（`#[bern::players]`）不会向原生客户端广播状态，也不会回退触发桌面端媒体执行器。
+- **窗口指令按会话路由**：由 WebUI 命令触发的 `bern::window::open` / `close` 会路由到发起请求的 WebUI 会话，而不会在宿主机桌面端弹出窗口。
+
 ## 构建、运行与调试
 
 ```bash
