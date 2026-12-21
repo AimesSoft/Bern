@@ -144,7 +144,8 @@ pub(crate) fn frame(window: &Window, unified: bool, borderless: bool, toolbar: b
             return Frame::default();
         }
         let square =
-            window.is_maximized() || tiling.top || tiling.bottom || tiling.left || tiling.right;
+            uncapped_frame_pacing()
+            || window.is_maximized() || tiling.top || tiling.bottom || tiling.left || tiling.right;
         linux_frame(square, unified, toolbar)
     }
 }
@@ -985,4 +986,19 @@ mod symbol_cache_tests {
         }
         assert_eq!(SYMBOL_PATHS.with(|c| c.borrow().len()), len_after_first);
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub(crate) fn uncapped_frame_pacing() -> bool {
+    static UNCAPPED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *UNCAPPED.get_or_init(|| {
+        if let Ok(value) = std::env::var("BERN_GPUI_UNCAPPED") {
+            let value = value.trim().to_ascii_lowercase();
+            return !matches!(value.as_str(), "" | "0" | "false" | "off" | "no");
+        }
+        std::env::var_os("NIRI_SOCKET").is_some()
+            || std::env::var("XDG_CURRENT_DESKTOP")
+                .map(|desktop| desktop.to_ascii_lowercase().contains("niri"))
+                .unwrap_or(false)
+    })
 }

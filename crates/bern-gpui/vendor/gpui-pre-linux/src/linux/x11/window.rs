@@ -1814,6 +1814,7 @@ impl PlatformWindow for X11Window {
         }
 
         renderer.draw(scene);
+        note_draw_activity();
 
         if renderer.needs_redraw() {
             inner.force_render_after_recovery = true;
@@ -2091,4 +2092,22 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
     fn deactivate_accessibility(&mut self) {
         (self.callback)();
     }
+}
+
+
+static LAST_DRAW_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+static ACTIVITY_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn activity_now_micros() -> u64 {
+    let epoch = ACTIVITY_EPOCH.get_or_init(std::time::Instant::now);
+    epoch.elapsed().as_micros().min(u64::MAX as u128) as u64
+}
+
+pub(crate) fn note_draw_activity() {
+    LAST_DRAW_AT.store(activity_now_micros(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn recently_drawn() -> bool {
+    let last = LAST_DRAW_AT.load(std::sync::atomic::Ordering::Relaxed);
+    last != u64::MAX && activity_now_micros().saturating_sub(last) <= 80_000
 }

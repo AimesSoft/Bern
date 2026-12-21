@@ -768,7 +768,7 @@ impl WaylandClientStatePtr {
         let surface_id = surface_id.clone();
         let this = self.clone();
         if let Err(err) = state.loop_handle.insert_source(
-            Timer::from_duration(FRAME_RETRY_INTERVAL),
+            Timer::from_duration(if uncapped_frame_pacing() { Duration::from_micros(50) } else { FRAME_RETRY_INTERVAL }),
             move |deadline, _, _| {
                 let Some(client) = this.0.upgrade() else {
                     return TimeoutAction::Drop;
@@ -4501,4 +4501,18 @@ mod tests {
             &[(10, 20, 1, 18)]
         );
     }
+}
+
+
+fn uncapped_frame_pacing() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| match std::env::var("BERN_GPUI_UNCAPPED") {
+        Ok(value) => !matches!(value.as_str(), "" | "0" | "false" | "off"),
+        Err(_) => {
+            std::env::var_os("NIRI_SOCKET").is_some()
+                || std::env::var("XDG_CURRENT_DESKTOP")
+                    .map(|desktop| desktop.to_ascii_lowercase().contains("niri"))
+                    .unwrap_or(false)
+        }
+    })
 }

@@ -2575,7 +2575,8 @@ impl X11ClientState {
                     let Some(client) = this.get_client() else {
                         return calloop::timer::TimeoutAction::Drop;
                     };
-                    let xcb_connection = {
+                    let mut recently_drawn = false;
+            let xcb_connection = {
                         let mut state = client.0.borrow_mut();
                         let xcb_connection = state.xcb_connection.clone();
                         if let Some(window) = state.windows.get_mut(&x_window) {
@@ -2587,17 +2588,22 @@ impl X11ClientState {
                                 signal_at: PlatformFrameSignal::capture(|| instant),
                                 signal_source: FrameRequestSource::LocalSchedule,
                             });
+                recently_drawn = super::window::recently_drawn();
                         }
                         xcb_connection
                     };
                     client.process_x11_events(&xcb_connection).log_err();
 
                     // Take into account that some frames have been skipped
+                    if uncapped_frame_pacing() && recently_drawn {
+                    calloop::timer::TimeoutAction::ToDuration(Duration::from_micros(50))
+                } else {
                     let now = Instant::now();
                     while instant < now {
                         instant += refresh_rate;
                     }
                     calloop::timer::TimeoutAction::ToInstant(instant)
+                }
                 }
             })
             .expect("Failed to initialize window refresh timer")
@@ -3755,4 +3761,18 @@ mod tests {
         // Assert pressing space while on the Czech layout still types a space.
         assert_eq!(key_event_state.key_get_utf8(space), " ");
     }
+}
+
+
+fn uncapped_frame_pacing() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| match std::env::var("BERN_GPUI_UNCAPPED") {
+        Ok(value) => !matches!(value.as_str(), "" | "0" | "false" | "off"),
+        Err(_) => {
+            std::env::var_os("NIRI_SOCKET").is_some()
+                || std::env::var("XDG_CURRENT_DESKTOP")
+                    .map(|desktop| desktop.to_ascii_lowercase().contains("niri"))
+                    .unwrap_or(false)
+        }
+    })
 }

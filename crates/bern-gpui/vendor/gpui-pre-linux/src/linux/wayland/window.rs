@@ -585,7 +585,7 @@ impl WaylandWindowState {
                     width: DevicePixels(f32::from(options.bounds.size.width) as i32),
                     height: DevicePixels(f32::from(options.bounds.size.height) as i32),
                 },
-                transparent: true,
+                transparent: !uncapped_frame_pacing(),
                 // Prefer Mailbox to avoid blocking. Falls back to FIFO if Mailbox is unsupported.
                 preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
             };
@@ -652,6 +652,9 @@ impl WaylandWindowState {
     }
 
     pub fn is_transparent(&self) -> bool {
+        if uncapped_frame_pacing() {
+            return self.background_appearance != WindowBackgroundAppearance::Opaque;
+        }
         self.decorations == WindowDecorations::Client
             || self.background_appearance != WindowBackgroundAppearance::Opaque
     }
@@ -2067,13 +2070,16 @@ impl PlatformWindow for WaylandWindow {
 
         // Surface state changed during this GPUI tick is included in this presentation.
         state.redraw_requested = false;
-        if state.pending_frame_callback.is_none() {
+        let uncapped = uncapped_frame_pacing();
+        if !uncapped && state.pending_frame_callback.is_none() {
             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
             state.pending_frame_callback = Some(callback);
         }
         if renderer.draw(scene) {
             state.presentation = PresentationState::Presented;
-            self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+            if !uncapped {
+                self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+            }
         } else {
             state.presentation = state.presentation.failed();
             self.0.frame_loop.set(FrameLoop::PresentationFailed);
@@ -2491,7 +2497,7 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
     // Client decorations include transparent shadows and antialiased corners,
     // so don't promise the compositor an opaque region.
     if state.background_appearance == WindowBackgroundAppearance::Opaque
-        && state.decorations == WindowDecorations::Server
+        && (state.decorations == WindowDecorations::Server || uncapped_frame_pacing())
     {
         region.add(
             area.origin.x,
@@ -2798,4 +2804,18 @@ mod window_geometry_tests {
             }
         );
     }
+}
+
+
+fn uncapped_frame_pacing() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| match std::env::var("BERN_GPUI_UNCAPPED") {
+        Ok(value) => !matches!(value.as_str(), "" | "0" | "false" | "off"),
+        Err(_) => {
+            std::env::var_os("NIRI_SOCKET").is_some()
+                || std::env::var("XDG_CURRENT_DESKTOP")
+                    .map(|desktop| desktop.to_ascii_lowercase().contains("niri"))
+                    .unwrap_or(false)
+        }
+    })
 }
