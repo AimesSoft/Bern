@@ -2809,7 +2809,7 @@ mod window_geometry_tests {
 
 fn uncapped_frame_pacing() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| match std::env::var("BERN_GPUI_UNCAPPED") {
+    let enabled = *ENABLED.get_or_init(|| match std::env::var("BERN_GPUI_UNCAPPED") {
         Ok(value) => !matches!(value.as_str(), "" | "0" | "false" | "off"),
         Err(_) => {
             std::env::var_os("NIRI_SOCKET").is_some()
@@ -2817,5 +2817,75 @@ fn uncapped_frame_pacing() -> bool {
                     .map(|desktop| desktop.to_ascii_lowercase().contains("niri"))
                     .unwrap_or(false)
         }
-    })
+    });
+    if enabled {
+        pin_uncapped_thread_to_performance_cores();
+    }
+    enabled
 }
+
+#[cfg(target_os = "linux")]
+fn pin_uncapped_thread_to_performance_cores() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static PINNED: AtomicBool = AtomicBool::new(false);
+    if std::env::var("BERN_GPUI_UNCAPPED_PIN")
+        .map(|value| matches!(value.as_str(), "0" | "false" | "off"))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    if PINNED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu") else {
+        return;
+    };
+    let mut cpus = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        let Some(index) = name.strip_prefix("cpu").and_then(|rest| rest.parse::<usize>().ok()) else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read_to_string(entry.path().join("cpufreq/cpuinfo_max_freq")) else {
+            continue;
+        };
+        let Ok(freq) = raw.trim().parse::<u64>() else {
+            continue;
+        };
+        cpus.push((index, freq));
+    }
+    if cpus.len() < 2 {
+        return;
+    }
+    let Some(max_freq) = cpus.iter().map(|(_, freq)| *freq).max() else {
+        return;
+    };
+    if max_freq == 0 {
+        return;
+    }
+    let threshold = max_freq.saturating_mul(85) / 100;
+    let perf: Vec<usize> = cpus
+        .iter()
+        .filter(|(_, freq)| *freq >= threshold)
+        .map(|(cpu, _)| *cpu)
+        .collect();
+    if perf.is_empty() || perf.len() == cpus.len() {
+        return;
+    }
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_ZERO(&mut set);
+        for cpu in perf {
+            if cpu < libc::CPU_SETSIZE as usize {
+                libc::CPU_SET(cpu, &mut set);
+            }
+        }
+        let _ = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pin_uncapped_thread_to_performance_cores() {}
