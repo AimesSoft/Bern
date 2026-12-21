@@ -281,7 +281,7 @@ pub fn markdown(app: &Application, place: &Place) -> String {
         "- Write parameters as `--name value` or `--name=value`. Text goes as it is; `int` and `float` as numbers; `bool` as `true` or `false`; an optional parameter takes `none` for no value; a choice takes its variant name. Lists, records and variants with fields go as JSON (see Types below).\n\
          - Each run waits for the result and prints it as JSON. Exit status: 0 done, 1 the command failed (`error[code]: message` on standard error), 2 wrong usage, 3 the app is not running or the connection was lost.\n\
          - `--engine` picks the app when several copies run: by the system it runs on (`macos`, `ios`, `tvos`, `watchos`, `windows`, `linux`, `android`, `wearos`), or by its id, which is new each time it starts; the error lists them. `--session ID` picks the window session for `ui` and `window` commands when several are open.\n\
-         - `{cli} state` prints the state below, `{cli} sessions` the open UI sessions and windows, `{cli} catalog` the whole catalog as JSON, `{cli} --help` the commands.\n"
+         - `{cli} state [path...]` prints the state below (optionally filtered by module prefix, field name, or dotted path; also accepts `--path` / `--fields`), `{cli} sessions` the open UI sessions and windows, `{cli} catalog` the whole catalog as JSON, `{cli} --help` the commands.\n"
     );
 
     let _ = writeln!(
@@ -308,7 +308,7 @@ pub fn markdown(app: &Application, place: &Place) -> String {
     if !protocol.state.is_empty() {
         let _ = writeln!(
             out,
-            "## State\n\n`{cli} state` prints `{{\"revision\": n, \"values\": {{…}}}}` with these fields:\n\n| Field | Type | Meaning |\n| --- | --- | --- |"
+            "## State\n\n`{cli} state [path...]` prints `{{\"revision\": n, \"values\": {{…}}}}` with these fields (pass module prefixes, field names, or dotted paths to return only a subset):\n\n| Field | Type | Meaning |\n| --- | --- | --- |"
         );
         for field in &protocol.state {
             state_field(&mut out, field);

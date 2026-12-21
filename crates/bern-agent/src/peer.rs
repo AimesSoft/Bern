@@ -837,7 +837,7 @@ pub(crate) fn schemas(child: bool) -> Vec<Value> {
                 },
                 "params": {
                     "type": "object",
-                    "description": "Optional JSON object of command parameters."
+                    "description": "Optional JSON object of command parameters. For target \"state\", pass {\"path\": \"<module_or_field>\"} or {\"fields\": [...]} to read a subset without output truncation."
                 },
                 "session": {
                     "type": "string",

@@ -21,7 +21,7 @@ use bern_protocol::{CommandSpec, Type, TypeTable};
 use bern_protocol::{ProtocolDescriptor, session_catalog};
 #[cfg(feature = "ipc")]
 use bern_transport_ipc::Client;
-#[cfg(feature = "ipc")]
+#[cfg(any(feature = "ipc", feature = "in-process", test))]
 use serde_json::Map;
 use serde_json::Value as Json;
 
@@ -184,7 +184,7 @@ fn help(name: &str, descriptor: &ProtocolDescriptor) -> String {
         format_help_entry(&mut text, spec, &session_types);
     }
     text.push_str(
-        "\nOther:\n  state      Print the engine state\n  sessions   List live UI sessions\n  catalog    Print the command catalog as JSON\n",
+        "\nOther:\n  state [path...]  Print the engine state (optionally filtered by module, field, or dotted path)\n  sessions         List live UI sessions\n  catalog          Print the command catalog as JSON\n",
     );
     text
 }
@@ -233,6 +233,7 @@ pub fn run_with(
         Sessions,
         Catalog,
     }
+    let mut state_positional: Vec<String> = Vec::new();
     let target = if let Some(spec) = descriptor
         .commands
         .iter()
@@ -254,6 +255,10 @@ pub fn run_with(
             "state" => Target::State,
             "sessions" => Target::Sessions,
             "catalog" => Target::Catalog,
+            _ if options.words.first().map(String::as_str) == Some("state") => {
+                state_positional = options.words[1..].to_vec();
+                Target::State
+            }
             _ => {
                 eprintln!("error: unknown command `{words}`; see `{name} --help`");
                 return USAGE_ERROR;
@@ -261,6 +266,7 @@ pub fn run_with(
         }
     };
     let mut params = Map::new();
+    let mut state_selectors: Vec<String> = Vec::new();
     if let Target::Engine(spec) | Target::Media(spec) | Target::Session(spec) = target {
         let types = match target {
             Target::Engine(_) => &descriptor.types,
@@ -300,6 +306,21 @@ pub fn run_with(
                 return USAGE_ERROR;
             }
         }
+    } else if matches!(target, Target::State) {
+        let parsed = match parse_state_cli_params(&state_positional, &options.params) {
+            Ok(parsed) => parsed,
+            Err(message) => {
+                eprintln!("error: {message}");
+                return USAGE_ERROR;
+            }
+        };
+        state_selectors = match parse_state_selectors(&parsed) {
+            Ok(selectors) => selectors,
+            Err(message) => {
+                eprintln!("error: {message}");
+                return USAGE_ERROR;
+            }
+        };
     } else if !options.params.is_empty() {
         eprintln!("error: `{words}` takes no parameters");
         return USAGE_ERROR;
@@ -371,6 +392,11 @@ pub fn run_with(
         Ok(ServerMessage::State {
             revision, values, ..
         }) => {
+            let values = if state_selectors.is_empty() {
+                values
+            } else {
+                filter_state_values(&values, &state_selectors)
+            };
             print(&serde_json::json!({ "revision": revision, "values": values }));
             0
         }
@@ -470,6 +496,183 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+#[cfg(any(feature = "ipc", feature = "in-process", test))]
+pub(crate) fn normalize_state_selector(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.split('.').any(|seg| seg.is_empty()) {
+        return Err(format!("invalid state filter `{raw}`"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+#[cfg(any(feature = "ipc", feature = "in-process", test))]
+pub(crate) fn parse_state_selectors(params: &Map<String, Json>) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut push = |raw: &str| -> Result<(), String> {
+        let sel = normalize_state_selector(raw)?;
+        if !out.contains(&sel) {
+            out.push(sel);
+        }
+        Ok(())
+    };
+    for (key, val) in params {
+        match key.as_str() {
+            "path" | "prefix" | "module" | "field" => {
+                let Some(text) = val.as_str() else {
+                    return Err(format!("`state` parameter `{key}` must be a string"));
+                };
+                push(text)?;
+            }
+            "fields" => match val {
+                Json::Array(items) => {
+                    if items.is_empty() {
+                        return Err("`state` parameter `fields` must not be empty".into());
+                    }
+                    for item in items {
+                        let Some(text) = item.as_str() else {
+                            return Err("`state` parameter `fields` must contain strings".into());
+                        };
+                        push(text)?;
+                    }
+                }
+                _ => {
+                    return Err("`state` parameter `fields` must be an array of strings".into());
+                }
+            },
+            _ => {
+                return Err(format!(
+                    "`state` has no parameter `{key}` (supported: `path`, `fields`, `prefix`, `module`, `field`)"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(any(feature = "ipc", feature = "in-process", test))]
+pub(crate) fn parse_state_cli_params(
+    positional: &[String],
+    raw_params: &[(String, String)],
+) -> Result<Map<String, Json>, String> {
+    let mut params = Map::new();
+    let mut extra_fields: Vec<String> = Vec::new();
+
+    for word in positional {
+        extra_fields.push(normalize_state_selector(word)?);
+    }
+
+    for (key, text) in raw_params {
+        match key.as_str() {
+            "path" | "prefix" | "module" | "field" => {
+                let sel = normalize_state_selector(text)?;
+                if params.contains_key(key) {
+                    extra_fields.push(sel);
+                } else {
+                    params.insert(key.clone(), Json::String(sel));
+                }
+            }
+            "fields" => {
+                let trimmed = text.trim();
+                let items: Vec<String> = if trimmed.starts_with('[') {
+                    serde_json::from_str::<Vec<String>>(trimmed)
+                        .map_err(|e| format!("--fields: {e}"))?
+                } else {
+                    trimmed.split(',').map(|s| s.trim().to_owned()).collect()
+                };
+                if items.is_empty() {
+                    return Err("`state` parameter `--fields` must not be empty".into());
+                }
+                for item in items {
+                    extra_fields.push(normalize_state_selector(&item)?);
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "`state` has no parameter `--{}` (supported: `--path`, `--fields`, `--prefix`, `--module`, `--field`)",
+                    key.replace('_', "-")
+                ));
+            }
+        }
+    }
+
+    if !extra_fields.is_empty() {
+        if extra_fields.len() == 1 && params.is_empty() {
+            params.insert("path".into(), Json::String(extra_fields.remove(0)));
+        } else {
+            let mut merged = Vec::new();
+            for item in extra_fields {
+                if !merged.contains(&item) {
+                    merged.push(item);
+                }
+            }
+            params.insert(
+                "fields".into(),
+                Json::Array(merged.into_iter().map(Json::String).collect()),
+            );
+        }
+    }
+
+    parse_state_selectors(&params)?;
+    Ok(params)
+}
+
+#[cfg(feature = "in-process")]
+pub(crate) fn state_field_matches_selector(field_name: &str, selector: &str) -> bool {
+    field_name == selector
+        || (field_name.starts_with(selector)
+            && field_name.as_bytes().get(selector.len()) == Some(&b'.'))
+        || (selector.starts_with(field_name)
+            && selector.as_bytes().get(field_name.len()) == Some(&b'.'))
+}
+
+#[cfg(any(feature = "ipc", feature = "in-process", test))]
+pub(crate) fn filter_state_values(
+    source: &Map<String, Json>,
+    selectors: &[String],
+) -> Map<String, Json> {
+    let mut out = Map::new();
+    for sel in selectors {
+        let mut matched_top = false;
+        for (name, val) in source {
+            if name == sel
+                || (name.starts_with(sel.as_str()) && name.as_bytes().get(sel.len()) == Some(&b'.'))
+            {
+                out.insert(name.clone(), val.clone());
+                matched_top = true;
+            }
+        }
+        if !matched_top
+            && let Some((field_name, field_val)) = source
+                .iter()
+                .filter(|(name, _)| {
+                    sel.starts_with(name.as_str()) && sel.as_bytes().get(name.len()) == Some(&b'.')
+                })
+                .max_by_key(|(name, _)| name.len())
+        {
+            let rest = &sel[field_name.len() + 1..];
+            if let Some(sub) = drill_state_json(field_val, rest) {
+                out.insert(sel.clone(), sub.clone());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(any(feature = "ipc", feature = "in-process", test))]
+fn drill_state_json<'a>(mut current: &'a Json, path: &str) -> Option<&'a Json> {
+    for seg in path.split('.') {
+        if seg.is_empty() {
+            return None;
+        }
+        current = match current {
+            Json::Object(map) => map.get(seg)?,
+            Json::Array(list) => list.get(seg.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,5 +759,55 @@ mod tests {
             serde_json::json!({ "url": "file:///a.mp4" })
         );
         assert!(value("{\"url\": 1}", &source, &media_types).is_err());
+    }
+
+    #[test]
+    fn state_filters_support_prefixes_fields_and_nested_paths() {
+        let source = serde_json::json!({
+            "route": "home",
+            "audio.volume": 80,
+            "audio.status": {
+                "playing": true,
+                "tracks": [
+                    {"title": "first"},
+                    {"title": "second"}
+                ]
+            },
+            "other.flag": false
+        });
+        let map = source.as_object().unwrap();
+
+        // Module prefix matches all fields under `audio.*`.
+        let by_module = filter_state_values(map, &["audio".into()]);
+        assert_eq!(by_module.len(), 2);
+        assert_eq!(by_module["audio.volume"], 80);
+        assert_eq!(by_module["audio.status"]["playing"], true);
+
+        // Nested dotted paths drill into objects and arrays.
+        let nested = filter_state_values(
+            map,
+            &[
+                "audio.status.playing".into(),
+                "audio.status.tracks.1.title".into(),
+            ],
+        );
+        assert_eq!(nested.len(), 2);
+        assert_eq!(nested["audio.status.playing"], true);
+        assert_eq!(nested["audio.status.tracks.1.title"], "second");
+
+        // CLI positional & flag parsing normalizes trailing dots and rejects unknown params.
+        let cli_pos = parse_state_cli_params(&["audio.".into()], &[]).unwrap();
+        assert_eq!(parse_state_selectors(&cli_pos).unwrap(), vec!["audio"]);
+
+        let cli_multi =
+            parse_state_cli_params(&[], &[("fields".into(), "route, audio.volume".into())])
+                .unwrap();
+        assert_eq!(
+            parse_state_selectors(&cli_multi).unwrap(),
+            vec!["route", "audio.volume"]
+        );
+
+        assert!(parse_state_cli_params(&["".into()], &[]).is_err());
+        assert!(parse_state_cli_params(&[], &[("unknown".into(), "x".into())]).is_err());
     }
 }

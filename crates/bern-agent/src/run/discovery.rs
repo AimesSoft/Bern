@@ -71,7 +71,7 @@ const META: [(&str, CliTargetKind, &str); 4] = [
     (
         "state",
         CliTargetKind::State,
-        "Read permitted state fields and revision.",
+        "Read permitted state fields and revision. Supports optional path/fields filters.",
     ),
     (
         "sessions",
@@ -615,9 +615,15 @@ impl Discovery {
                 let target = raw.trim().trim_matches('`').trim();
                 let mut page = Page::new(cursor, budget);
                 if let Some((meta_id, doc)) = self.find_meta(child, target) {
-                    page.push(&format!(
-                        "### `{meta_id}`\n{doc}\nexec_cli({{\"command\":\"{meta_id}\"}})"
-                    ));
+                    if meta_id == "state" {
+                        page.push(&format!(
+                            "### `state`\n{doc}\nexec_cli({{\"command\":\"state\"}})\nexec_cli({{\"command\":{{\"target\":\"state\",\"params\":{{\"path\":\"<module_or_field>\"}}}}}})\nexec_cli({{\"command\":{{\"target\":\"state\",\"params\":{{\"fields\":[\"<field1>\",\"<field2>\"]}}}}}})\nOptional params: `path` (or `prefix`/`module`/`field`) matches a module prefix, state field, or dotted sub-path; `fields` selects multiple paths. Prefer filtering on large states to avoid output truncation."
+                        ));
+                    } else {
+                        page.push(&format!(
+                            "### `{meta_id}`\n{doc}\nexec_cli({{\"command\":\"{meta_id}\"}})"
+                        ));
+                    }
                     return page.finish(meta_id);
                 }
                 let entry = self.find_entry(child, target).ok_or_else(|| {

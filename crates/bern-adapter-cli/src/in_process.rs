@@ -105,12 +105,11 @@ impl InProcessCli {
                         format!("unknown command `{trimmed}`"),
                     ));
                 };
-                if matches!(
+                if matches!(resolved, ResolvedTarget::State) {
+                    crate::parse_state_selectors(&params).map_err(CliError::invalid_params)?;
+                } else if matches!(
                     resolved,
-                    ResolvedTarget::State
-                        | ResolvedTarget::Sessions
-                        | ResolvedTarget::Catalog
-                        | ResolvedTarget::Help
+                    ResolvedTarget::Sessions | ResolvedTarget::Catalog | ResolvedTarget::Help
                 ) && !params.is_empty()
                 {
                     return Err(CliError::invalid_params(format!(
@@ -296,7 +295,7 @@ fn help_for_policy(
 
     let mut other = Vec::new();
     if allow("state", CliTargetKind::State) {
-        other.push("  state      Return the engine state");
+        other.push("  state [path...]  Return the engine state (optionally filtered by module, field, or dotted path)");
     }
     if allow("sessions", CliTargetKind::Sessions) {
         other.push("  sessions   List live UI sessions");
@@ -442,20 +441,35 @@ impl InProcessCli {
                 );
             }
             ResolvedTarget::State => {
+                let selectors = match crate::parse_state_selectors(&call.params) {
+                    Ok(selectors) => selectors,
+                    Err(message) => {
+                        done(Err(CliError::invalid_params(message)));
+                        return;
+                    }
+                };
                 let (revision, values) = self.host.snapshot();
                 let filtered: Vec<(usize, _)> = values
                     .into_iter()
                     .enumerate()
                     .filter(|(index, _)| {
-                        descriptor
-                            .state
-                            .get(*index)
-                            .is_some_and(|field| policy.allows_state_field(&field.name))
+                        descriptor.state.get(*index).is_some_and(|field| {
+                            policy.allows_state_field(&field.name)
+                                && (selectors.is_empty()
+                                    || selectors.iter().any(|sel| {
+                                        crate::state_field_matches_selector(&field.name, sel)
+                                    }))
+                        })
                     })
                     .collect();
+                let values_json = if selectors.is_empty() {
+                    state_json(descriptor, &filtered)
+                } else {
+                    crate::filter_state_values(&state_json(descriptor, &filtered), &selectors)
+                };
                 done(Ok(json!({
                     "revision": revision.to_string(),
-                    "values": state_json(descriptor, &filtered),
+                    "values": values_json,
                 })));
             }
             ResolvedTarget::Sessions => {
@@ -538,12 +552,19 @@ fn resolve_argv<'a>(
         return Err(CliError::invalid_params("CLI command must not be empty"));
     }
     let words = options.words.join(" ");
-    let Some(target) = find_target(descriptor, media_specs, session_specs, &words, true) else {
-        return Err(CliError::new(
-            "unknown_command",
-            format!("unknown command `{words}`"),
-        ));
-    };
+    let mut state_positional: Vec<String> = Vec::new();
+    let target =
+        if let Some(target) = find_target(descriptor, media_specs, session_specs, &words, true) {
+            target
+        } else if options.words.first().map(String::as_str) == Some("state") {
+            state_positional = options.words[1..].to_vec();
+            ResolvedTarget::State
+        } else {
+            return Err(CliError::new(
+                "unknown_command",
+                format!("unknown command `{words}`"),
+            ));
+        };
 
     let mut params = Map::new();
     match &target {
@@ -562,10 +583,11 @@ fn resolve_argv<'a>(
         ResolvedTarget::Session(_, spec) => {
             fill_cli_params(&words, spec, session_types, &options.params, &mut params)?;
         }
-        ResolvedTarget::State
-        | ResolvedTarget::Sessions
-        | ResolvedTarget::Catalog
-        | ResolvedTarget::Help => {
+        ResolvedTarget::State => {
+            params = crate::parse_state_cli_params(&state_positional, &options.params)
+                .map_err(CliError::invalid_params)?;
+        }
+        ResolvedTarget::Sessions | ResolvedTarget::Catalog | ResolvedTarget::Help => {
             if !options.params.is_empty() {
                 return Err(CliError::invalid_params(format!(
                     "`{words}` takes no parameters"
@@ -850,6 +872,67 @@ mod tests {
         assert_eq!(state["values"]["count"], 12);
         assert_eq!(state["values"]["last_entry"], "script");
         assert!(state["values"].get("secret").is_none());
+
+        // Filtered state via structured Command (`path` / `fields`) and text CLI.
+        let filtered_cmd = run_cli(
+            &cli,
+            CliInput::Command {
+                target: "state".into(),
+                params: serde_json::json!({ "path": "count" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                session: None,
+            },
+            CliPolicy::allow_all().deny_state("secret"),
+        )
+        .unwrap();
+        assert_eq!(filtered_cmd["values"], json!({ "count": 12 }));
+
+        let filtered_line = run_cli(
+            &cli,
+            CliInput::Line {
+                line: "state count last_entry".into(),
+            },
+            CliPolicy::allow_all().deny_state("secret"),
+        )
+        .unwrap();
+        assert_eq!(
+            filtered_line["values"],
+            json!({ "count": 12, "last_entry": "script" })
+        );
+
+        // Policy-denied state fields stay hidden even when explicitly filtered.
+        let denied_filter = run_cli(
+            &cli,
+            CliInput::Command {
+                target: "state".into(),
+                params: serde_json::json!({ "path": "secret" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                session: None,
+            },
+            CliPolicy::allow_all().deny_state("secret"),
+        )
+        .unwrap();
+        assert_eq!(denied_filter["values"], json!({}));
+
+        // Unknown or malformed filter parameters still fail with invalid_params.
+        let bad_filter = run_cli(
+            &cli,
+            CliInput::Command {
+                target: "state".into(),
+                params: serde_json::json!({ "bogus": "count" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                session: None,
+            },
+            CliPolicy::allow_all(),
+        )
+        .unwrap_err();
+        assert_eq!(bad_filter.code, "invalid_params");
 
         // Allowlist filters catalog & help and blocks disallowed commands.
         let restricted = CliPolicy::allow_only(["@queries", "catalog", "help"]);
