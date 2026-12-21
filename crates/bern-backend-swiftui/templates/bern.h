@@ -93,5 +93,7 @@ const uint8_t *bern_svg_pixels_ptr(const BernSvgPlayer *player);
 size_t bern_svg_pixels_len(const BernSvgPlayer *player);
 void bern_buffer_free(BernBuffer buffer);
 uint8_t bern_overlay_rect(const uint8_t *id, size_t len, double *x, double *y, double *w, double *h);
+uint8_t bern_log_level(void);
+void bern_log(uint8_t level, const uint8_t *target, size_t target_len, const uint8_t *message, size_t message_len);
 
 #endif

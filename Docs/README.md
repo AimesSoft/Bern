@@ -65,6 +65,7 @@ Operational manuals covering prerequisites, `Bern.toml` configuration, building/
 - [Component property table](Reference/Component-Properties.md) — Exhaustive property, child, and action reference for every built-in component.
 - [Platform capabilities and verification scope](Reference/Platforms.md) — Feature-flag support matrix across targets and current verification notes.
 - [Performance tracing](Reference/Tracing.md) — `BERN_TRACE`, `bern run --trace`, `trace.*` CLI commands, and timeline output format.
+- [Runtime logs](Reference/Logs.md) — `bern::logs` release-ready ring buffer, `log` crate bridge, optional file rotation, stdio capture, and `logs.*` CLI commands.
 
 ## Update rules
 

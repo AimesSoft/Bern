@@ -1724,3 +1724,87 @@ fn bern_app_keyed_list_incremental_patch_and_zero_non_keyed_mirror() {
 
     unsafe { bern_app_stop(app) };
 }
+
+#[test]
+fn ffi_logs_c_abi_and_session_commands_roundtrip() {
+    use crate::logs::{bern_log, bern_log_level};
+
+    let frontend = Frontend::default();
+    let app = launch(&frontend, descriptor().fingerprint(), None, || Counter {
+        value: 0,
+        clock: ManualClock::new(),
+    })
+    .unwrap();
+    let sessions = unsafe { &*app }.sessions.clone();
+
+    let prev = sessions
+        .handle(None, SessionCommand::LogsLevel, vec![])
+        .unwrap();
+    let prev_level = match prev {
+        Value::Text(level) => level,
+        other => panic!("expected level text, got {other:?}"),
+    };
+
+    sessions
+        .handle(None, SessionCommand::LogsClear, vec![])
+        .unwrap();
+    sessions
+        .handle(
+            None,
+            SessionCommand::LogsLevel,
+            vec![Value::some(Value::Text("debug".into()))],
+        )
+        .unwrap();
+    assert_eq!(bern_log_level(), bern_command::logs::Level::Debug as u8);
+
+    let target = b"bern.test.host";
+    let message = b"frontend warning line\n";
+    // SAFETY: pointers and lengths refer to valid static byte slices.
+    unsafe {
+        bern_log(
+            bern_command::logs::Level::Warn as u8,
+            target.as_ptr(),
+            target.len(),
+            message.as_ptr(),
+            message.len(),
+        );
+    }
+
+    let page = sessions
+        .handle(
+            None,
+            SessionCommand::LogsRead,
+            vec![
+                Value::Optional(None),
+                Value::some(Value::Text("warn".into())),
+                Value::some(Value::Text("frontend".into())),
+                Value::some(Value::Text("bern.test".into())),
+                Value::some(Value::Text("warning line".into())),
+                Value::some(Value::Int(10)),
+            ],
+        )
+        .unwrap();
+    let Value::Record(fields) = page else {
+        panic!("expected LogPage record");
+    };
+    let Value::List(entries) = &fields[0] else {
+        panic!("expected entries list");
+    };
+    assert_eq!(entries.len(), 1);
+    let Value::Record(entry) = &entries[0] else {
+        panic!("expected LogEntry record");
+    };
+    assert_eq!(entry[2], Value::Text("warn".into()));
+    assert_eq!(entry[3], Value::Text("frontend".into()));
+    assert_eq!(entry[4], Value::Text("bern.test.host".into()));
+    assert_eq!(entry[5], Value::Text("frontend warning line".into()));
+
+    sessions
+        .handle(
+            None,
+            SessionCommand::LogsLevel,
+            vec![Value::some(Value::Text(prev_level))],
+        )
+        .unwrap();
+    unsafe { bern_app_stop(app) };
+}

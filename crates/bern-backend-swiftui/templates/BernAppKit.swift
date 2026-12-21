@@ -814,6 +814,7 @@ enum BernLoginItem {
             }
         } catch {
             NSLog("Bern: “Open at Login” cannot change: %@", error.localizedDescription)
+            bernLog(3, "bern.swiftui", "Open at Login cannot change: \(error.localizedDescription)")
         }
         BernLoginItemState.shared.refresh()
         if on && SMAppService.mainApp.status == .requiresApproval {
@@ -5432,7 +5433,10 @@ extension BernFiles {
     static func makeDefault() {
         for type in types(engineKinds) where type != .folder && type != .item {
             NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpen: type) { error in
-                if let error { NSLog("bern: cannot open %@ by default: %@", type.identifier, error.localizedDescription) }
+                if let error {
+                    NSLog("bern: cannot open %@ by default: %@", type.identifier, error.localizedDescription)
+                    bernLog(3, "bern.swiftui", "cannot open \(type.identifier) by default: \(error.localizedDescription)")
+                }
             }
         }
     }

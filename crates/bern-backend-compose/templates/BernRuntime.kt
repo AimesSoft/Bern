@@ -1135,6 +1135,19 @@ object BernNative {
     ): Int
     external fun svgPointer(player: Long, kind: Int, x: Double, y: Double): Int
     external fun svgRender(player: Long, nowSecs: Double, widthPx: Int, heightPx: Int, directBuf: java.nio.ByteBuffer): Int
+    external fun logLevel(): Int
+    external fun log(level: Int, target: ByteArray, message: ByteArray)
+}
+
+fun bernLog(level: Int, target: String, message: String) {
+    runCatching {
+        if (level < BernNative.logLevel()) return
+        BernNative.log(
+            level,
+            target.toByteArray(Charsets.UTF_8),
+            message.toByteArray(Charsets.UTF_8),
+        )
+    }
 }
 
 /// Callbacks of the Rust runtime. They arrive on engine and channel
@@ -1777,6 +1790,7 @@ object BernHost {
                 apply?.invoke(field, reader)
             }
         } catch (error: Exception) {
+            bernLog(4, "bern.compose", "invalid state: $error")
             failure = BernFailure(null, "invalid_state", error.toString())
         }
     }
@@ -1839,6 +1853,7 @@ object BernHost {
                 pending.completion?.invoke(BernCommandFailure(code, message))
             }
         } catch (error: Exception) {
+            bernLog(4, "bern.compose", "invalid reply: $error")
             failure = BernFailure(pending.window, "invalid_reply", error.toString())
             pending.completion?.invoke(BernCommandFailure("invalid_reply", error.toString()))
         }

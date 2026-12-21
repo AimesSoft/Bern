@@ -36,6 +36,16 @@ static LONG WINAPI ReportCrash(EXCEPTION_POINTERS* info) {
     frame.AddrStack.Mode = AddrModeFlat;
     std::fprintf(stderr, "bern: crash 0x%08lx at %p\n", static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode),
         info->ExceptionRecord->ExceptionAddress);
+    {
+        char crash_line[128];
+        int n = std::snprintf(crash_line, sizeof(crash_line), "crash 0x%08lx at %p",
+            static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode), info->ExceptionRecord->ExceptionAddress);
+        if (n > 0) {
+            constexpr char kTarget[] = "bern.winui3.crash";
+            bern_log(4, reinterpret_cast<uint8_t const*>(kTarget), sizeof(kTarget) - 1,
+                reinterpret_cast<uint8_t const*>(crash_line), static_cast<size_t>(n));
+        }
+    }
     for (int depth = 0; depth < 48; ++depth) {
         if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(), &frame, &context, nullptr, SymFunctionTableAccess64,
                 SymGetModuleBase64, nullptr))

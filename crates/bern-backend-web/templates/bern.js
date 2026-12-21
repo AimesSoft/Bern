@@ -757,6 +757,13 @@ const failures = cell(null);
 
 function reportError(error) {
   console.error("[bern]", error);
+  try {
+    if (typeof host !== "undefined") {
+      host?.log?.(4, "bern.web", String(error?.stack || error?.message || error));
+    }
+  } catch {
+    // Ignore TDZ or pre-init errors before the WASM host is ready.
+  }
 }
 
 class CommandFailure extends Error {
@@ -1157,6 +1164,23 @@ class Host {
       return body(ptr, len);
     } finally {
       this.exports.bern_bytes_free(ptr, len);
+    }
+  }
+
+  /// Forward a frontend diagnostic into the WASM runtime log buffer.
+  log(level, target, message) {
+    if (!this.exports?.bern_log || !message) return;
+    if (this.exports.bern_log_level && level < this.exports.bern_log_level()) return;
+    try {
+      const targetBytes = textEncoder().encode(target ?? "bern.web");
+      const messageBytes = textEncoder().encode(String(message));
+      this.withBytes(targetBytes, (tPtr, tLen) =>
+        this.withBytes(messageBytes, (mPtr, mLen) =>
+          this.exports.bern_log(level, tPtr, tLen, mPtr, mLen),
+        ),
+      );
+    } catch {
+      // Never let logging throw during an error path.
     }
   }
 

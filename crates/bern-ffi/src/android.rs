@@ -429,6 +429,36 @@ fn logcat(line: &str) {
     unsafe { __android_log_write(INFO, c"bern-trace".as_ptr(), text.as_ptr()) };
 }
 
+/// Mirror a runtime log entry to Android logcat under the tag `bern`.
+fn logcat_entry(entry: &bern_command::logs::Entry) {
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(
+            priority: std::os::raw::c_int,
+            tag: *const std::os::raw::c_char,
+            text: *const std::os::raw::c_char,
+        ) -> std::os::raw::c_int;
+    }
+    let priority: std::os::raw::c_int = match entry.level {
+        bern_command::logs::Level::Trace => 2, // ANDROID_LOG_VERBOSE
+        bern_command::logs::Level::Debug => 3, // ANDROID_LOG_DEBUG
+        bern_command::logs::Level::Info => 4,  // ANDROID_LOG_INFO
+        bern_command::logs::Level::Warn => 5,  // ANDROID_LOG_WARN
+        bern_command::logs::Level::Error => 6, // ANDROID_LOG_ERROR
+    };
+    let formatted = format!(
+        "[{}] {}: {}",
+        entry.source.as_str(),
+        entry.target,
+        entry.message
+    );
+    let Ok(text) = std::ffi::CString::new(formatted.replace('\0', " ")) else {
+        return;
+    };
+    // SAFETY: both strings are NUL-terminated and live for the call.
+    unsafe { __android_log_write(priority, c"bern".as_ptr(), text.as_ptr()) };
+}
+
 /// Start the engine for the Kotlin frontend: `BernNative.start`, defined by
 /// the generated glue, calls this. Answers `0, handle` or `1, message`.
 ///
@@ -513,8 +543,9 @@ pub unsafe fn start<E: EngineProtocol>(
         }));
         bern_command::files::install("content", Documents(context));
         bern_command::platform::install(Documents(context));
-        // Trace summaries go to logcat: an app has no terminal.
+        // Trace summaries and runtime logs mirror to logcat: an app has no terminal.
         bern_command::trace::set_sink(std::sync::Arc::new(logcat));
+        bern_command::logs::set_mirror(Some(std::sync::Arc::new(logcat_entry)));
         let callbacks = BernCallbacks {
             context: context.cast(),
             on_state,
@@ -1003,4 +1034,27 @@ native!(Java_dev_bern_runtime_BernNative_svgRender(
         }
     }
     status as jint
+});
+
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "system" fn Java_dev_bern_runtime_BernNative_logLevel(
+    _env: *mut JNIEnv,
+    _this: jobject,
+) -> jint {
+    crate::logs::bern_log_level() as jint
+}
+
+native!(Java_dev_bern_runtime_BernNative_log(
+    env, level: jint, target: jbyteArray, message: jbyteArray
+) -> () {
+    let target = bytes_in(env, target);
+    let message = bytes_in(env, message);
+    crate::logs::bern_log(
+        level.clamp(0, 255) as u8,
+        target.as_ptr(),
+        target.len(),
+        message.as_ptr(),
+        message.len(),
+    );
 });

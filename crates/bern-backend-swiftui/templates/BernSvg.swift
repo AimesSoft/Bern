@@ -113,6 +113,7 @@ private final class BernSvgController {
         guard let root = Bundle.main.resourceURL,
               let data = try? Data(contentsOf: root.appendingPathComponent(name)) else {
             NSLog("Bern SVG: unable to load %@", name)
+            bernLog(3, "bern.swiftui.svg", "unable to load \(name)")
             return
         }
         player = keyBytes.withUnsafeBufferPointer { keyBuf in
