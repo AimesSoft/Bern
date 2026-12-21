@@ -1147,6 +1147,7 @@ impl Win {
 struct Manager {
     windows: RefCell<Vec<Rc<Win>>>,
     warm_pool: RefCell<Vec<Rc<Win>>>,
+    quit_pending: StdCell<bool>,
 }
 
 const PANEL_DEACTIVATE_REOPEN_GUARD: Duration = Duration::from_millis(350);
@@ -1156,6 +1157,7 @@ thread_local! {
         Manager {
             windows: RefCell::new(Vec::new()),
             warm_pool: RefCell::new(Vec::new()),
+            quit_pending: StdCell::new(false),
         }
     };
     static DEACTIVATE_CHECK_QUEUED: StdCell<bool> = const { StdCell::new(false) };
@@ -3529,6 +3531,7 @@ pub(crate) fn confirm_close(
                 win.pending.set(None);
                 dismiss_dialog(win);
             }
+            cancel_quit_if_pending();
             completion(Err(failure));
             return;
         }
@@ -3542,9 +3545,11 @@ pub(crate) fn confirm_close(
         0 => {
             finish_close(win);
             completion(Ok(CloseResult::closed(&win_id, revision)));
+            continue_quit_if_pending();
         }
         1 => {
             let Some(save) = evaluate(win).and_then(|check| check.save) else {
+                cancel_quit_if_pending();
                 completion(Err(Failure::new("invalid_params", "no save command")));
                 return;
             };
@@ -3558,22 +3563,85 @@ pub(crate) fn confirm_close(
                         Ok(()) => {
                             finish_close(&saved);
                             completion(Ok(CloseResult::closed(&saved_id, revision)));
+                            continue_quit_if_pending();
                         }
-                        Err(failure) => completion(Ok(CloseResult::rejected(
-                            &saved_id,
-                            revision,
-                            format!("save_failed: {}: {}", failure.code, failure.message),
-                        ))),
+                        Err(failure) => {
+                            cancel_quit_if_pending();
+                            completion(Ok(CloseResult::rejected(
+                                &saved_id,
+                                revision,
+                                format!("save_failed: {}: {}", failure.code, failure.message),
+                            )))
+                        }
                     }
                 }),
             );
         }
-        _ => completion(Ok(CloseResult::rejected(
-            &win_id,
-            revision,
-            "cancelled".into(),
-        ))),
+        _ => {
+            cancel_quit_if_pending();
+            completion(Ok(CloseResult::rejected(
+                &win_id,
+                revision,
+                "cancelled".into(),
+            )))
+        }
     }
+}
+
+fn cancel_quit_if_pending() {
+    MANAGER.with(|manager| manager.quit_pending.set(false));
+}
+
+fn continue_quit_if_pending() {
+    let pending = MANAGER.with(|manager| manager.quit_pending.get());
+    if !pending {
+        return;
+    }
+    if let Some(application) = host().application.get() {
+        continue_quit(&application);
+    } else {
+        cancel_quit_if_pending();
+    }
+}
+
+fn continue_quit(application: &adw::Application) {
+    while MANAGER.with(|manager| manager.quit_pending.get()) {
+        let target = all().into_iter().find(|win| {
+            !win.allow_close.get()
+                && (win.pending.peek().is_some()
+                    || evaluate(win).is_some_and(|check| check.needs_confirmation))
+        });
+        let Some(target) = target else {
+            cancel_quit_if_pending();
+            application.quit();
+            return;
+        };
+        target.window.present();
+        if target.pending.peek().is_some() {
+            return;
+        }
+        match request_close(&target) {
+            Ok(result) if result.outcome == CONFIRMATION_REQUIRED => return,
+            Ok(_) => {}
+            Err(failure) => {
+                cancel_quit_if_pending();
+                target.fail(failure);
+                return;
+            }
+        }
+    }
+}
+
+/// Request quitting the application after honoring any window `confirm_close` checks.
+pub(crate) fn request_quit(application: &adw::Application) {
+    if MANAGER.with(|manager| manager.quit_pending.get()) {
+        if let Some(pending) = all().into_iter().find(|win| win.pending.peek().is_some()) {
+            pending.window.present();
+        }
+        return;
+    }
+    MANAGER.with(|manager| manager.quit_pending.set(true));
+    continue_quit(application);
 }
 
 /// Whether the window system reports minimized windows. Wayland
@@ -3837,7 +3905,7 @@ pub(crate) fn sync_overlay(overlay_id: &str, active: bool) {
 pub(crate) fn install_actions(application: &adw::Application) {
     let quit = gio::SimpleAction::new("quit", None);
     let quitting = application.clone();
-    quit.connect_activate(move |_, _| quitting.quit());
+    quit.connect_activate(move |_, _| request_quit(&quitting));
     application.add_action(&quit);
     application.set_accels_for_action("app.quit", &["<Control>q"]);
     application.set_accels_for_action("window.close", &["<Control>w"]);

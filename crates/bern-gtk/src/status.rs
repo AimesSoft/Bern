@@ -664,7 +664,7 @@ pub fn login_model() -> crate::widgets::Model {
 
 fn quit() {
     if let Some(application) = host().application.get() {
-        application.quit();
+        crate::windows::request_quit(&application);
     }
 }
 

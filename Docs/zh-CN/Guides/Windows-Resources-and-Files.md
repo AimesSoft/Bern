@@ -46,7 +46,7 @@ pub fn app(
 
 - **原生与虚拟窗口自动适配**：桌面平台与 iPadOS 打开独立原生系统窗口；iPhone、Android、Web、watchOS 与 tvOS 自动将次级窗口呈现为原生 sheet、全屏页或对话框，同时保留完全一致的 `windows.<id>.open()` / `close()` / `activate()` 命令。
 - **多实例带键窗口与自定义拖动区**：在次级 `Window` 上声明 `multi: true` 后，可通过字符串键同时管理多个并发实例（`windows.<id>.open(key)`、`close(key)`、`activate(key)`），在视图中读取 `window.key` 识别当前实例；在 `chrome: borderless` 窗口中用 `WindowDragArea` 包裹标题栏区域，即可仅从句柄拖动窗口而不阻断内部按钮交互。
-- **关闭确认协议**：声明 `confirm_close:` 并绑定保存命令（`=> app.save_settings(...)`）后，自动接通系统的「存储 / 不存储 / 取消」确认流程，且同样可通过应用 CLI 驱动（`window close` → `ConfirmationRequired` → `window confirm-close`）。
+- **关闭确认协议**：声明 `confirm_close:` 并绑定保存命令（`=> app.save_settings(...)`）后，自动接通系统的「存储 / 不存储 / 取消」确认流程，同时覆盖窗口关闭与应用退出（`Cmd+Q`、`Ctrl+Q`、退出菜单及浏览器 `beforeunload`），且同样可通过应用 CLI 驱动（`window close` → `ConfirmationRequired` → `window confirm-close`）。
 
 ## 2. 桌面系统集成（`StatusItem` 与 `MenuBar`）
 

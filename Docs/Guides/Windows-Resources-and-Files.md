@@ -46,7 +46,7 @@ pub fn app(
 
 - **Native vs. virtual automatically**: desktop targets and iPadOS open native OS windows; iPhone, Android, Web, watchOS, and tvOS automatically present secondary windows as native sheets, full-screen covers, or dialogs while keeping the exact same `windows.<id>.open()` / `close()` / `activate()` commands.
 - **Multi-instance keyed windows & drag handles**: declare `multi: true` on a secondary `Window` to open multiple concurrent instances keyed by a string (`windows.<id>.open(key)`, `close(key)`, `activate(key)`), read the active instance key via `window.key`, and wrap custom header regions of `chrome: borderless` windows in `WindowDragArea` so dragging stays scoped to the handle while interactive controls inside remain clickable.
-- **Close confirmation protocol**: setting `confirm_close:` and binding a save command (`=> app.save_settings(...)`) wires up native Save / Discard / Cancel prompts — and works identically over the app CLI (`window close` → `ConfirmationRequired` → `window confirm-close`).
+- **Close confirmation protocol**: setting `confirm_close:` and binding a save command (`=> app.save_settings(...)`) wires up native Save / Discard / Cancel prompts for both window closes and application quit requests (`Cmd+Q`, `Ctrl+Q`, quit menus, and browser `beforeunload`) — and works identically over the app CLI (`window close` → `ConfirmationRequired` → `window confirm-close`).
 
 ## 2. Desktop system integration (`StatusItem` & `MenuBar`)
 

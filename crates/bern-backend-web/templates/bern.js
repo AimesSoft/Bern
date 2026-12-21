@@ -8438,6 +8438,16 @@ export class WindowManager {
     if (win.dialog && win.returnFocus?.isConnected) win.returnFocus.focus();
   }
 
+  needsBeforeUnload() {
+    for (const win of this.windows.values()) {
+      if (win.allowsClose) continue;
+      if (win.pendingClose.peek()) return true;
+      const check = win.closeCheck;
+      if (check && untrack(check.needsConfirmation)) return true;
+    }
+    return false;
+  }
+
   /// A modal alert over its own window; Escape chooses `cancel` and Tab
   /// stays inside.
   modal(win, title, detail, buttons, cancel, initial) {
@@ -8591,6 +8601,15 @@ export async function start(app) {
     throw error;
   }
   manager = new WindowManager(app, root);
+  if (!window.__bernBeforeUnloadInstalled) {
+    window.__bernBeforeUnloadInstalled = true;
+    window.addEventListener("beforeunload", (event) => {
+      if (manager?.needsBeforeUnload()) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    });
+  }
   for (const kind of app.windows) {
     if (kind.initial) manager.open(kind.id);
   }

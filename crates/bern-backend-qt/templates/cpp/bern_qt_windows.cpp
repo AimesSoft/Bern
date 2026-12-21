@@ -519,6 +519,7 @@ using Complete = std::function<void(std::optional<Failure> const&)>;
 
 std::vector<std::shared_ptr<Win>> all;
 std::vector<std::shared_ptr<Win>> parkedPool;
+bool quitPending = false;
 constexpr size_t kMaxParkedAuxWindows = 2;
 constexpr int kAuxSurfaceTrimMs = 300;
 
@@ -792,9 +793,12 @@ CloseResult RequestClose(std::shared_ptr<Win> const& win, bool fromCommand) {
     return CloseResult{CloseResult::Closed, win->id};
 }
 
+void ContinueQuit();
+
 void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& confirmation, uint32_t decision,
     std::function<void(std::optional<CloseResult> const&, std::optional<Failure> const&)> done) {
     if (!win || win->closed) {
+        quitPending = false;
         done(std::nullopt, Failure{"stale_window", "window already closed"});
         return;
     }
@@ -813,11 +817,13 @@ void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& confirmati
             if (fail->code == "stale_confirmation" && current && current->id == confirmation) {
                 win->pending.Set(std::nullopt);
             }
+            quitPending = false;
             done(std::nullopt, *fail);
             return;
         }
         step = r.U8();
     } else if (!current || current->id != confirmation) {
+        quitPending = false;
         done(std::nullopt, Failure{"stale_confirmation", "confirmation token mismatch"});
         return;
     }
@@ -832,6 +838,7 @@ void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& confirmati
         FinishClose(win);
         res.outcome = CloseResult::Closed;
         done(res, std::nullopt);
+        if (quitPending) QTimer::singleShot(0, qApp, [] { ContinueQuit(); });
         return;
     }
     if (step == 1) {
@@ -841,11 +848,13 @@ void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& confirmati
         ctx.comp = def.id;
         auto check = def.close ? Reactive::Untrack([&] { return def.close(ctx); }) : CloseCheck{};
         if (!check.save) {
+            quitPending = false;
             done(std::nullopt, Failure{"invalid_params", "no save command"});
             return;
         }
         check.save(ctx, [win, res, done](std::optional<Failure> const& fail) mutable {
             if (fail) {
+                quitPending = false;
                 res.outcome = CloseResult::Rejected;
                 res.reason = "save_failed: " + fail->code + ": " + fail->message;
                 done(res, std::nullopt);
@@ -853,13 +862,75 @@ void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& confirmati
                 FinishClose(win);
                 res.outcome = CloseResult::Closed;
                 done(res, std::nullopt);
+                if (quitPending) QTimer::singleShot(0, qApp, [] { ContinueQuit(); });
             }
         });
         return;
     }
+    quitPending = false;
     res.outcome = CloseResult::Rejected;
     res.reason = "cancelled";
     done(res, std::nullopt);
+}
+
+void ContinueQuit() {
+    while (quitPending) {
+        std::shared_ptr<Win> target;
+        for (auto const& candidate : all) {
+            if (!candidate || candidate->closed || candidate->allowClose || candidate->attachedHost) continue;
+            if (candidate->pending.Peek().has_value()) {
+                target = candidate;
+                break;
+            }
+            auto const& def = candidate->Def();
+            if (def.close) {
+                Ctx ctx;
+                ctx.win = candidate.get();
+                ctx.comp = def.id;
+                auto check = Reactive::Untrack([&] { return def.close(ctx); });
+                if (check.needsConfirmation) {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+        if (!target) {
+            quitPending = false;
+            QCoreApplication::quit();
+            return;
+        }
+        if (target->window) {
+            if (!target->window->isVisible()) target->window->show();
+            target->window->raise();
+            target->window->activateWindow();
+        }
+        if (target->pending.Peek().has_value()) {
+            return;
+        }
+        auto res = RequestClose(target, false);
+        if (res.outcome == CloseResult::ConfirmationRequired) {
+            return;
+        }
+        if (res.outcome == CloseResult::Rejected) {
+            quitPending = false;
+            return;
+        }
+    }
+}
+
+void RequestQuit() {
+    if (quitPending) {
+        for (auto const& candidate : all) {
+            if (candidate && candidate->pending.Peek().has_value() && candidate->window) {
+                candidate->window->raise();
+                candidate->window->activateWindow();
+                break;
+            }
+        }
+        return;
+    }
+    quitPending = true;
+    ContinueQuit();
 }
 
 std::string Open(std::string const& kindId, std::string const& key, Win* attachedTo = nullptr) {
@@ -1891,7 +1962,7 @@ void Install() {
         }
         trayMenu->addSeparator();
         QAction* quitAct = trayMenu->addAction(Text::Tr("bern.menu.quit"));
-        QObject::connect(quitAct, &QAction::triggered, qApp, &QCoreApplication::quit);
+        QObject::connect(quitAct, &QAction::triggered, qApp, [] { WindowManager::RequestQuit(); });
     });
 
     QObject::connect(trayIcon, &QSystemTrayIcon::activated, trayIcon, [def](QSystemTrayIcon::ActivationReason reason) {
