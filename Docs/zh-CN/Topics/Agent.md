@@ -143,7 +143,7 @@ let run = assistant.start_in(session.clone(), "查询选中的作品", on_event)
 
 | 提供方 | 调用方式 |
 | --- | --- |
-| `Provider::Agy` | `agy -p --output-format stream-json --mode auto --dangerously-skip-permissions`（通过 `--resume <id>` 续接会话） |
+| `Provider::Agy` | `agy --input-format stream-json --output-format stream-json --mode auto --dangerously-skip-permissions --disable-slash-commands`（通过 `--resume <id>` 续接会话） |
 | `Provider::Claude` | `claude -p --output-format stream-json --verbose --include-partial-messages --dangerously-skip-permissions`（通过 `--resume <id>` 续接会话） |
 | `Provider::Codex` | `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -`（通过 `codex exec resume` 续接会话） |
 | `Provider::CustomCli` | 运行用户自定义的命令行；参数中若含 `{prompt}`、`{model}`、`{skill}` 会自动替换，否则通过标准输入传入提示词，并将标准输出（结构化 JSON 事件或纯文本）流式映射为回复 |
