@@ -16,7 +16,7 @@ pub enum Provider {
     /// OpenAI-compatible HTTP chat completions API (available on every platform).
     #[default]
     Api,
-    /// Antigravity CLI (`agy -p --output-format stream-json`).
+    /// Antigravity CLI (`agy --input-format stream-json --output-format stream-json`).
     Agy,
     /// Claude Code CLI (`claude -p --output-format stream-json`).
     Claude,
@@ -476,6 +476,10 @@ fn format_custom_history(messages: &[Value], next_input: &str) -> String {
 
 /// Incremental parser turning stdout lines from `agy`, `claude`, `codex`, or custom CLIs
 /// into [`Event`] callbacks and a final assistant response string.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", target_os = "windows")),
+    allow(dead_code)
+)]
 pub(crate) struct StreamParser {
     provider: Provider,
     session_id: Option<String>,
@@ -485,10 +489,15 @@ pub(crate) struct StreamParser {
     in_thinking: bool,
     tool_names: BTreeMap<String, String>,
     started_tools: BTreeSet<String>,
+    finished_tools: BTreeSet<String>,
     streamed_items: BTreeSet<String>,
     error: Option<String>,
 }
 
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", target_os = "windows")),
+    allow(dead_code)
+)]
 impl StreamParser {
     pub(crate) fn new(provider: Provider) -> Self {
         Self {
@@ -500,6 +509,7 @@ impl StreamParser {
             in_thinking: false,
             tool_names: BTreeMap::new(),
             started_tools: BTreeSet::new(),
+            finished_tools: BTreeSet::new(),
             streamed_items: BTreeSet::new(),
             error: None,
         }
@@ -522,7 +532,11 @@ impl StreamParser {
                     self.handle_codex(&value, emit);
                     return;
                 }
-                Provider::Claude | Provider::Agy => {
+                Provider::Agy => {
+                    self.handle_agy(&value, emit);
+                    return;
+                }
+                Provider::Claude => {
                     self.handle_stream_json(&value, emit);
                     return;
                 }
@@ -618,11 +632,156 @@ impl StreamParser {
         ok: bool,
         emit: &mut impl FnMut(Event),
     ) {
+        if let Some(id) = id
+            && !self.finished_tools.insert(id.to_owned())
+        {
+            return;
+        }
         let name = id
             .and_then(|key| self.tool_names.get(key).cloned())
             .or_else(|| fallback_name.map(str::to_owned))
             .unwrap_or_else(|| "tool".into());
         emit(Event::ToolFinished { name, ok });
+    }
+
+    fn handle_agy(&mut self, value: &Value, emit: &mut impl FnMut(Event)) {
+        self.record_session_id(value);
+        let Some(event) = value.get("event").and_then(Value::as_str) else {
+            self.handle_stream_json(value, emit);
+            return;
+        };
+        match event {
+            "init" => {
+                if let Some(init) = value.get("init").filter(|v| v.is_object()) {
+                    self.record_session_id(init);
+                }
+            }
+            "step_update" => {
+                let Some(step) = value.get("step_update").filter(|v| v.is_object()) else {
+                    return;
+                };
+                self.record_session_id(step);
+                let step_type = step.get("step_type").and_then(Value::as_str).unwrap_or("");
+                let state = step.get("state").and_then(Value::as_str).unwrap_or("");
+                match step_type {
+                    "agent_response" => {
+                        if let Some(t) = step
+                            .get("thinking_delta")
+                            .or_else(|| step.get("reasoning_delta"))
+                            .and_then(Value::as_str)
+                        {
+                            self.streamed_reasoning = true;
+                            self.push_reasoning(t, emit);
+                        }
+                        if let Some(t) = step.get("text_delta").and_then(Value::as_str) {
+                            self.streamed_text = true;
+                            self.push_text(t, emit);
+                        }
+                        if state.eq_ignore_ascii_case("DONE") && self.in_thinking {
+                            self.in_thinking = false;
+                            emit(Event::ReasoningStepDone);
+                        }
+                    }
+                    "thinking" | "reasoning" => {
+                        if let Some(t) = step
+                            .get("thinking_delta")
+                            .or_else(|| step.get("reasoning_delta"))
+                            .or_else(|| step.get("text_delta"))
+                            .and_then(Value::as_str)
+                        {
+                            self.streamed_reasoning = true;
+                            self.push_reasoning(t, emit);
+                        } else if !self.streamed_reasoning
+                            && let Some(t) = step
+                                .get("thinking")
+                                .or_else(|| step.get("text"))
+                                .and_then(Value::as_str)
+                        {
+                            self.push_reasoning(t, emit);
+                        }
+                        if state.eq_ignore_ascii_case("DONE") {
+                            if self.in_thinking {
+                                self.in_thinking = false;
+                                emit(Event::ReasoningStepDone);
+                            }
+                            self.streamed_reasoning = false;
+                        }
+                    }
+                    "tool" => {
+                        let name = step
+                            .get("tool_name")
+                            .or_else(|| step.pointer("/tool_info/name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool");
+                        let id = step
+                            .get("step_index")
+                            .and_then(Value::as_u64)
+                            .map(|idx| format!("agy_step_{idx}"));
+                        self.start_tool(id.as_deref(), name, emit);
+                        if matches!(
+                            state.to_ascii_uppercase().as_str(),
+                            "DONE" | "ERROR" | "FAILED" | "CANCELED" | "CANCELLED"
+                        ) {
+                            let has_err = step
+                                .pointer("/tool_info/error")
+                                .is_some_and(|v| !v.is_null());
+                            let ok = !has_err && state.eq_ignore_ascii_case("DONE");
+                            self.finish_tool(id.as_deref(), Some(name), ok, emit);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "result" => {
+                let payload = value
+                    .get("result")
+                    .filter(|v| v.is_object())
+                    .unwrap_or(value);
+                self.record_session_id(payload);
+                let status = payload.get("status").and_then(Value::as_str);
+                let explicit_error = payload
+                    .get("error")
+                    .and_then(|e| {
+                        e.as_str()
+                            .or_else(|| e.get("message").and_then(Value::as_str))
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let is_err = explicit_error.is_some()
+                    || payload
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    || status.is_some_and(|s| !s.eq_ignore_ascii_case("success"));
+                if is_err {
+                    let message = explicit_error
+                        .or_else(|| payload.get("message").and_then(Value::as_str))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| match status {
+                            Some(s) => format!("CLI ended with status {s}"),
+                            None => "CLI execution failed".into(),
+                        });
+                    self.error = Some(message);
+                } else if self.text.trim().is_empty()
+                    && let Some(resp) = payload
+                        .get("response")
+                        .or_else(|| payload.get("result"))
+                        .and_then(Value::as_str)
+                {
+                    self.push_text(resp, emit);
+                }
+            }
+            "error" => {
+                let msg = value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .or_else(|| value.pointer("/error/message").and_then(Value::as_str))
+                    .or_else(|| value.get("error").and_then(Value::as_str))
+                    .unwrap_or("CLI error");
+                self.error = Some(msg.to_owned());
+            }
+            _ => {}
+        }
     }
 
     fn handle_stream_json(&mut self, value: &Value, emit: &mut impl FnMut(Event)) {
@@ -946,6 +1105,16 @@ impl StreamParser {
     }
 
     fn try_handle_generic_json(&mut self, value: &Value, emit: &mut impl FnMut(Event)) -> bool {
+        if let Some(ev) = value.get("event").and_then(Value::as_str)
+            && ((ev == "init"
+                && (value.get("init").is_some_and(Value::is_object)
+                    || value.get("conversation_id").is_some()))
+                || (ev == "step_update" && value.get("step_update").is_some_and(Value::is_object))
+                || (ev == "result" && value.get("result").is_some_and(Value::is_object)))
+        {
+            self.handle_agy(value, emit);
+            return true;
+        }
         if let Some(kind) = value.get("type").and_then(Value::as_str) {
             if kind.starts_with("thread.") || kind.starts_with("turn.") || kind.starts_with("item.")
             {
@@ -992,6 +1161,10 @@ impl StreamParser {
     }
 }
 
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", target_os = "windows")),
+    allow(dead_code)
+)]
 fn codex_tool_name(item_type: &str, item: &Value) -> Option<String> {
     match item_type {
         "command_execution" => Some("shell".into()),
@@ -1229,7 +1402,7 @@ mod desktop {
         }
     }
 
-    fn build_command(
+    pub(super) fn build_command(
         provider: Provider,
         resolved: &ResolvedCli,
         model: &str,
@@ -1253,12 +1426,14 @@ mod desktop {
         match provider {
             Provider::Agy => {
                 cmd.args([
-                    "-p",
+                    "--input-format",
+                    "stream-json",
                     "--output-format",
                     "stream-json",
                     "--mode",
                     "auto",
                     "--dangerously-skip-permissions",
+                    "--disable-slash-commands",
                 ]);
                 if !model.is_empty() {
                     cmd.args(["--model", model]);
@@ -1270,7 +1445,13 @@ mod desktop {
                     Some(ctx) => format!("{ctx}\n\n{prompt}"),
                     None => prompt.to_owned(),
                 };
-                stdin_payload = Some(full_prompt);
+                let envelope = json!({
+                    "event": "user",
+                    "message": {
+                        "content": full_prompt,
+                    }
+                });
+                stdin_payload = Some(format!("{envelope}\n"));
             }
             Provider::Claude => {
                 cmd.args([
@@ -1578,16 +1759,122 @@ mod tests {
     }
 
     #[test]
+    fn parse_agy_stream_json_text_tools_and_conversation() {
+        let mut parser = StreamParser::new(Provider::Agy);
+        let mut events = Vec::new();
+        let lines = [
+            r#"{"event":"init","conversation_id":"conv-1","init":{"cwd":"/tmp","tools":["run_command"],"permission_mode":"always-proceed"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":0,"state":"DONE","step_type":"user_input"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","output":"ok\n"}}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hello "}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"world\n"}}"#,
+            r#"{"event":"result","result":{"conversation_id":"conv-1","status":"SUCCESS","response":"Hello world\n","num_turns":1}}"#,
+        ];
+        for line in lines {
+            parser.feed_line(line, &mut |e| events.push(e));
+        }
+        let (sid, text, err) = parser.finish(&mut |e| events.push(e));
+        assert_eq!(sid.as_deref(), Some("conv-1"));
+        assert_eq!(text, "Hello world");
+        assert!(err.is_none());
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ToolStarted { name } if name == "run_command"))
+        );
+        assert!(
+            events.iter().any(
+                |e| matches!(e, Event::ToolFinished { name, ok: true } if name == "run_command")
+            )
+        );
+        let text_chunks: String = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::TextDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text_chunks, "Hello world\n");
+    }
+
+    #[test]
     fn parse_agy_stream_json_conversation_and_error() {
         let mut parser = StreamParser::new(Provider::Agy);
         let mut events = Vec::new();
         parser.feed_line(
-            r#"{"type":"result","conversation_id":"conv-9","status":"ERROR","error":"quota exceeded"}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-9","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","error":{"type":"denied","message":"blocked"}}}}"#,
+            &mut |e| events.push(e),
+        );
+        parser.feed_line(
+            r#"{"event":"result","result":{"conversation_id":"conv-9","status":"ERROR","response":"","error":"quota exceeded"}}"#,
             &mut |e| events.push(e),
         );
         let (sid, _text, err) = parser.finish(&mut |e| events.push(e));
         assert_eq!(sid.as_deref(), Some("conv-9"));
         assert_eq!(err.as_deref(), Some("quota exceeded"));
+        assert!(events.iter().any(
+            |e| matches!(e, Event::ToolFinished { name, ok: false } if name == "run_command")
+        ));
+    }
+
+    #[test]
+    fn parse_agy_stream_json_result_fallback_without_deltas() {
+        let mut parser = StreamParser::new(Provider::Agy);
+        let mut events = Vec::new();
+        parser.feed_line(
+            r#"{"event":"result","result":{"conversation_id":"conv-2","status":"SUCCESS","response":"OK\n"}}"#,
+            &mut |e| events.push(e),
+        );
+        let (sid, text, err) = parser.finish(&mut |e| events.push(e));
+        assert_eq!(sid.as_deref(), Some("conv-2"));
+        assert_eq!(text, "OK");
+        assert!(err.is_none());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn build_agy_command_uses_stream_json_stdin_and_flags() {
+        let resolved = ResolvedCli {
+            binary: std::path::PathBuf::from("/usr/local/bin/agy"),
+            extra_args: Vec::new(),
+        };
+        let (cmd, stdin_payload) = desktop::build_command(
+            Provider::Agy,
+            &resolved,
+            "gemini-4-neon",
+            "Reply OK",
+            Some("conv-123"),
+            Some("App context"),
+            false,
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!args.iter().any(|a| a == "-p" || a == "--print"));
+        assert_eq!(
+            args,
+            vec![
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--mode",
+                "auto",
+                "--dangerously-skip-permissions",
+                "--disable-slash-commands",
+                "--model",
+                "gemini-4-neon",
+                "--resume",
+                "conv-123",
+            ]
+        );
+        let payload = stdin_payload.expect("agy command should send NDJSON prompt on stdin");
+        assert!(payload.ends_with('\n'));
+        let parsed: Value = serde_json::from_str(payload.trim()).unwrap();
+        assert_eq!(parsed["event"], "user");
+        assert_eq!(parsed["message"]["content"], "App context\n\nReply OK");
     }
 
     #[test]

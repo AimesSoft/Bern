@@ -141,7 +141,7 @@ On desktop targets (`macos`, `linux`, `windows`), `Settings` can switch `Provide
 
 | Provider | Invocation |
 | --- | --- |
-| `Provider::Agy` | `agy -p --output-format stream-json --mode auto --dangerously-skip-permissions` (resumes via `--resume <id>`) |
+| `Provider::Agy` | `agy --input-format stream-json --output-format stream-json --mode auto --dangerously-skip-permissions --disable-slash-commands` (resumes via `--resume <id>`) |
 | `Provider::Claude` | `claude -p --output-format stream-json --verbose --include-partial-messages --dangerously-skip-permissions` (resumes via `--resume <id>`) |
 | `Provider::Codex` | `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -` (resumes via `codex exec resume`) |
 | `Provider::CustomCli` | Runs a user-supplied command line; replaces `{prompt}`, `{model}`, and `{skill}` if present, or pipes the prompt over stdin and streams stdout lines (structured JSON events or plain text) |
