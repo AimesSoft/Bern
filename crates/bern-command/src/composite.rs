@@ -82,6 +82,9 @@ pub struct Composite {
     touched: BTreeSet<usize>,
     /// Optional modules were switched on or off during the current `invoke`.
     switched: bool,
+    /// Open UI/WebUI sessions (session_id -> is_primary) so newly enabled
+    /// optional modules are notified with the right session context.
+    open_sessions: BTreeMap<String, bool>,
 }
 
 impl Composite {
@@ -147,6 +150,7 @@ impl Composite {
             followed: false,
             touched: BTreeSet::new(),
             switched: false,
+            open_sessions: BTreeMap::new(),
         };
         // A running module's dependencies run too.
         let running: Vec<String> = composite
@@ -187,7 +191,12 @@ impl Composite {
             .filter_map(|module| {
                 let engine = Arc::clone(module.engine.as_ref()?);
                 let read: outbox::Reader = Rc::new(move || {
-                    crate::trace::suppress_snapshot_fields(|| lock(&engine).snapshot())
+                    let sid = (!crate::current_is_primary_session())
+                        .then(crate::current_session)
+                        .flatten();
+                    crate::trace::suppress_snapshot_fields(|| {
+                        lock(&engine).snapshot_for(sid.as_deref())
+                    })
                 });
                 Some((module.id.clone(), read))
             })
@@ -356,7 +365,15 @@ impl Composite {
                 };
                 outbox::begin(self.readable(index + 1));
                 if let Some(engine) = &self.modules[index].engine {
-                    lock(engine).wake();
+                    let mut engine = lock(engine);
+                    for (sid, &is_primary) in &self.open_sessions {
+                        crate::with_session_context(Some(sid.clone()), is_primary, || {
+                            engine.session_opened(sid);
+                        });
+                    }
+                    crate::with_session_context(None, false, || {
+                        engine.wake();
+                    });
                 }
             }
         } else {
@@ -565,13 +582,17 @@ impl EngineProtocol for Composite {
     }
 
     fn snapshot(&self) -> Vec<Value> {
-        let mut state = self.shell.snapshot();
+        self.snapshot_for(None)
+    }
+
+    fn snapshot_for(&self, session_id: Option<&str>) -> Vec<Value> {
+        let mut state = self.shell.snapshot_for(session_id);
         for (index, module) in self.modules.iter().enumerate() {
             let offset = self.state_offsets[index + 1];
             let values = match &module.engine {
-                Some(engine) => {
-                    crate::trace::with_snapshot_offset(offset, || lock(engine).snapshot())
-                }
+                Some(engine) => crate::trace::with_snapshot_offset(offset, || {
+                    lock(engine).snapshot_for(session_id)
+                }),
                 None => module.idle.clone(),
             };
             state.extend(values);
@@ -584,5 +605,114 @@ impl EngineProtocol for Composite {
             }
         }
         state
+    }
+
+    fn snapshot_session_fields(
+        &self,
+        session_id: &str,
+        indices: Option<&[usize]>,
+    ) -> Vec<(usize, Value)> {
+        let mut out = Vec::new();
+        let shell_len = self.shell.descriptor().state.len();
+        let shell_filter: Option<Vec<usize>> =
+            indices.map(|list| list.iter().copied().filter(|&i| i < shell_len).collect());
+        if shell_filter.as_ref().is_none_or(|f| !f.is_empty()) {
+            out.extend(
+                self.shell
+                    .snapshot_session_fields(session_id, shell_filter.as_deref()),
+            );
+        }
+        for (index, module) in self.modules.iter().enumerate() {
+            let offset = self.state_offsets[index + 1];
+            let len = module.descriptor.state.len();
+            let local_filter: Option<Vec<usize>> = indices.map(|list| {
+                list.iter()
+                    .copied()
+                    .filter(|&i| i >= offset && i < offset + len)
+                    .map(|i| i - offset)
+                    .collect()
+            });
+            if local_filter.as_ref().is_some_and(Vec::is_empty) {
+                continue;
+            }
+            match &module.engine {
+                Some(engine) => {
+                    let fields = crate::trace::with_snapshot_offset(offset, || {
+                        lock(engine).snapshot_session_fields(session_id, local_filter.as_deref())
+                    });
+                    out.extend(fields.into_iter().map(|(f, v)| (offset + f, v)));
+                }
+                None => {
+                    for (f, field) in module.descriptor.state.iter().enumerate() {
+                        if field.per_session
+                            && local_filter
+                                .as_ref()
+                                .is_none_or(|filter| filter.contains(&f))
+                            && let Some(value) = module.idle.get(f)
+                        {
+                            out.push((offset + f, value.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn snapshot_session_stream_fields(&self, session_id: &str) -> Vec<(usize, Value)> {
+        let mut out = self.shell.snapshot_session_stream_fields(session_id);
+        for (index, module) in self.modules.iter().enumerate() {
+            let Some(engine) = &module.engine else {
+                continue;
+            };
+            let offset = self.state_offsets[index + 1];
+            let fields = crate::trace::with_snapshot_offset(offset, || {
+                lock(engine).snapshot_session_stream_fields(session_id)
+            });
+            out.extend(fields.into_iter().map(|(f, v)| (offset + f, v)));
+        }
+        out
+    }
+
+    fn session_opened(&mut self, session_id: &str) {
+        self.open_sessions
+            .insert(session_id.to_string(), crate::current_is_primary_session());
+        self.shell.session_opened(session_id);
+        for module in &self.modules {
+            if let Some(engine) = &module.engine {
+                lock(engine).session_opened(session_id);
+            }
+        }
+    }
+
+    fn session_closed(&mut self, session_id: &str) {
+        self.open_sessions.remove(session_id);
+        self.shell.session_closed(session_id);
+        for module in &self.modules {
+            if let Some(engine) = &module.engine {
+                lock(engine).session_closed(session_id);
+            }
+        }
+    }
+
+    fn take_dirty_sessions(&mut self) -> Option<Vec<String>> {
+        // Drain every part's dirty-session list so none stays stale even when
+        // another part asks for a full diff (`None`).
+        let mut all_tracked = true;
+        let mut combined: BTreeSet<String> = BTreeSet::new();
+        match self.shell.take_dirty_sessions() {
+            Some(ids) => combined.extend(ids),
+            None => all_tracked = false,
+        }
+        for module in &self.modules {
+            let Some(engine) = &module.engine else {
+                continue;
+            };
+            match lock(engine).take_dirty_sessions() {
+                Some(ids) => combined.extend(ids),
+                None => all_tracked = false,
+            }
+        }
+        all_tracked.then(|| combined.into_iter().collect())
     }
 }

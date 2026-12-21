@@ -668,6 +668,8 @@ pub unsafe fn start_app<E: EngineProtocol>(
             None
         };
         let session_id = format!("{}-ui", host.engine_id());
+        host.set_primary_session(session_id.clone());
+        host.open_session(session_id.clone());
         let program = host.descriptor().namespace.clone();
         let script_cli = bern_adapter_cli::script::install_host(
             host.clone(),
@@ -698,12 +700,66 @@ pub unsafe fn start_app<E: EngineProtocol>(
     }
 }
 
-/// Window host backed by a live UI session bridge.
-pub(crate) struct EngineWindowHost(pub(crate) Weak<UiBridge>);
+/// Window host backed by the local UI session bridge, routing window commands
+/// for remote WebUI sessions to their own registered session handler so remote
+/// pages do not pop windows on the local desktop host.
+pub(crate) struct EngineWindowHost {
+    pub(crate) primary: Weak<UiBridge>,
+    pub(crate) sessions: Sessions,
+}
+
+impl EngineWindowHost {
+    fn window_matches_kind(instance: &str, id: &str) -> bool {
+        instance == id
+            || instance.starts_with(&format!("{id}#"))
+            || instance.starts_with(&format!("{id}@"))
+    }
+
+    fn window_matches_keyed(instance: &str, id: &str, key: &str) -> bool {
+        if key.is_empty() {
+            instance == id || instance.starts_with(&format!("{id}#"))
+        } else {
+            instance.starts_with(&format!("{id}@{key}#"))
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn remote_session(&self) -> Option<String> {
+        if bern_command::current_is_primary_session() {
+            return None;
+        }
+        let sid = bern_command::current_session()?;
+        if self
+            .primary
+            .upgrade()
+            .is_some_and(|bridge| bridge.session_id == sid)
+        {
+            return None;
+        }
+        Some(sid)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn remote_session(&self) -> Option<String> {
+        None
+    }
+}
 
 impl bern_command::window::Host for EngineWindowHost {
     fn open(&self, id: &str) {
-        let Some(bridge) = self.0.upgrade() else {
+        if let Some(sid) = self.remote_session() {
+            let sessions = self.sessions.clone();
+            let id = id.to_string();
+            std::thread::spawn(move || {
+                let _ = sessions.handle(
+                    Some(&sid),
+                    SessionCommand::WindowOpen,
+                    vec![Value::Text(id)],
+                );
+            });
+            return;
+        }
+        let Some(bridge) = self.primary.upgrade() else {
             return;
         };
         let _ = bridge.run(
@@ -714,7 +770,20 @@ impl bern_command::window::Host for EngineWindowHost {
     }
 
     fn open_keyed(&self, id: &str, key: &str) {
-        let Some(bridge) = self.0.upgrade() else {
+        if let Some(sid) = self.remote_session() {
+            let sessions = self.sessions.clone();
+            let id = id.to_string();
+            let key = key.to_string();
+            std::thread::spawn(move || {
+                let _ = sessions.handle(
+                    Some(&sid),
+                    SessionCommand::WindowOpen,
+                    vec![Value::Text(id), Value::some(Value::Text(key))],
+                );
+            });
+            return;
+        }
+        let Some(bridge) = self.primary.upgrade() else {
             return;
         };
         let _ = bridge.run(
@@ -728,7 +797,28 @@ impl bern_command::window::Host for EngineWindowHost {
     }
 
     fn close(&self, id: &str) {
-        let Some(bridge) = self.0.upgrade() else {
+        if let Some(sid) = self.remote_session() {
+            let sessions = self.sessions.clone();
+            let id = id.to_string();
+            std::thread::spawn(move || {
+                let matching: Vec<String> = sessions
+                    .list()
+                    .into_iter()
+                    .filter(|s| s.session_id() == sid)
+                    .flat_map(|s| s.windows())
+                    .filter(|w| Self::window_matches_kind(w, &id))
+                    .collect();
+                for instance in matching {
+                    let _ = sessions.handle(
+                        Some(&sid),
+                        SessionCommand::WindowClose,
+                        vec![Value::Text(instance)],
+                    );
+                }
+            });
+            return;
+        }
+        let Some(bridge) = self.primary.upgrade() else {
             return;
         };
         let windows: Vec<String> = bridge
@@ -753,7 +843,29 @@ impl bern_command::window::Host for EngineWindowHost {
     }
 
     fn close_keyed(&self, id: &str, key: &str) {
-        let Some(bridge) = self.0.upgrade() else {
+        if let Some(sid) = self.remote_session() {
+            let sessions = self.sessions.clone();
+            let id = id.to_string();
+            let key = key.to_string();
+            std::thread::spawn(move || {
+                let matching: Vec<String> = sessions
+                    .list()
+                    .into_iter()
+                    .filter(|s| s.session_id() == sid)
+                    .flat_map(|s| s.windows())
+                    .filter(|w| Self::window_matches_keyed(w, &id, &key))
+                    .collect();
+                for instance in matching {
+                    let _ = sessions.handle(
+                        Some(&sid),
+                        SessionCommand::WindowClose,
+                        vec![Value::Text(instance)],
+                    );
+                }
+            });
+            return;
+        }
+        let Some(bridge) = self.primary.upgrade() else {
             return;
         };
         let instance = bridge
@@ -772,7 +884,16 @@ impl bern_command::window::Host for EngineWindowHost {
     }
 
     fn is_open(&self, id: &str) -> bool {
-        let Some(bridge) = self.0.upgrade() else {
+        if let Some(sid) = self.remote_session() {
+            return self
+                .sessions
+                .list()
+                .into_iter()
+                .filter(|s| s.session_id() == sid)
+                .flat_map(|s| s.windows())
+                .any(|w| Self::window_matches_kind(&w, id));
+        }
+        let Some(bridge) = self.primary.upgrade() else {
             return false;
         };
         bridge
@@ -782,7 +903,16 @@ impl bern_command::window::Host for EngineWindowHost {
     }
 
     fn is_open_keyed(&self, id: &str, key: &str) -> bool {
-        let Some(bridge) = self.0.upgrade() else {
+        if let Some(sid) = self.remote_session() {
+            return self
+                .sessions
+                .list()
+                .into_iter()
+                .filter(|s| s.session_id() == sid)
+                .flat_map(|s| s.windows())
+                .any(|w| Self::window_matches_keyed(&w, id, key));
+        }
+        let Some(bridge) = self.primary.upgrade() else {
             return false;
         };
         bridge
@@ -816,9 +946,16 @@ pub(crate) fn assemble(
         next: AtomicU64::new(1),
         stopped: AtomicBool::new(false),
     });
-    bern_command::window::install(EngineWindowHost(Arc::downgrade(&bridge)));
+    bern_command::window::install(EngineWindowHost {
+        primary: Arc::downgrade(&bridge),
+        sessions: sessions.clone(),
+    });
     let sync_bridge = Arc::downgrade(&bridge);
     bern_command::overlay::set_sync_hook(move |overlay| {
+        if bern_command::current_session().is_some() && !bern_command::current_is_primary_session()
+        {
+            return;
+        }
         if let Some(bridge) = sync_bridge.upgrade() {
             let _ = bridge.run(
                 SessionCommand::WindowSyncOverlay,
@@ -832,6 +969,7 @@ pub(crate) fn assemble(
     let updates = Arc::clone(&host);
     let stale = Arc::clone(&queries);
     let mirrored_updates = Arc::clone(&mirrored);
+    let query_session_id = bridge.session_id.clone();
     let subscription = host.subscribe(Box::new(move |update| {
         {
             let mut guard = mirrored_updates
@@ -868,7 +1006,13 @@ pub(crate) fn assemble(
         }
         // Answers of queries that read a changed field are stale.
         let changed: Vec<usize> = update.changes.iter().map(|(field, _)| *field).collect();
-        query::refresh(updates.as_ref(), &stale, callbacks, &changed);
+        query::refresh(
+            updates.as_ref(),
+            &stale,
+            callbacks,
+            Some(&query_session_id),
+            &changed,
+        );
     }));
     let media_subscription = media.subscribe(Box::new(move |update| {
         callbacks.media_state(&media::state_bytes(update.revision, &update.players));
@@ -1096,6 +1240,7 @@ pub unsafe extern "C" fn bern_app_dispatch(
                         CallContext {
                             entry: Entry::Ui,
                             request_id: token.to_string(),
+                            session_id: Some(app.bridge.session_id.clone()),
                         },
                         bern_protocol::Cancellation::new(),
                         Box::new(move |outcome| {

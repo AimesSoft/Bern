@@ -111,6 +111,7 @@ pub fn compose(
                 content: field.content,
                 stream: field.stream,
                 keyed: field.keyed.clone(),
+                per_session: field.per_session,
             });
         }
         composed.modules.push(namespace.clone());
@@ -175,6 +176,7 @@ pub fn compose(
                 content: false,
                 stream: false,
                 keyed: None,
+                per_session: false,
             });
         }
         composed.commands.push(CommandSpec {
@@ -283,6 +285,7 @@ mod tests {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 })
                 .collect(),
             commands: commands

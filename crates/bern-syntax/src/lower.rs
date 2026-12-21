@@ -370,6 +370,7 @@ pub fn protocol_descriptor_with(
             content: content(field, &ty)?,
             stream: field.stream,
             keyed,
+            per_session: field.per_session,
             ty,
             doc: field.doc.clone(),
         });

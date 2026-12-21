@@ -135,16 +135,211 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         .map(|f| field_index_const_ident(&f.name))
         .collect();
     let state_count = state_fields.len();
-    let stream_pairs: Vec<(usize, &syn::Ident)> = protocol
+    let stream_pairs: Vec<(usize, &syn::Ident, bool)> = protocol
         .state
         .fields
         .iter()
         .enumerate()
         .filter(|(_, f)| f.stream)
-        .map(|(i, f)| (i, &f.name))
+        .map(|(i, f)| (i, &f.name, f.per_session))
         .collect();
-    let stream_positions: Vec<usize> = stream_pairs.iter().map(|(i, _)| *i).collect();
-    let stream_fields: Vec<&syn::Ident> = stream_pairs.iter().map(|(_, name)| *name).collect();
+    let stream_positions: Vec<usize> = stream_pairs.iter().map(|(i, _, _)| *i).collect();
+    let stream_fields: Vec<&syn::Ident> = stream_pairs.iter().map(|(_, name, _)| *name).collect();
+
+    let per_session_pairs: Vec<(usize, &syn::Ident, &syn::Type)> = protocol
+        .state
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.per_session)
+        .map(|(i, f)| (i, &f.name, &f.syn_ty))
+        .collect();
+    let has_per_session = !per_session_pairs.is_empty();
+    let per_session_positions: Vec<usize> = per_session_pairs.iter().map(|(i, _, _)| *i).collect();
+    let per_session_fields: Vec<&syn::Ident> =
+        per_session_pairs.iter().map(|(_, name, _)| *name).collect();
+    let per_session_types: Vec<&syn::Type> =
+        per_session_pairs.iter().map(|(_, _, ty)| *ty).collect();
+    let session_state_struct = if has_per_session {
+        quote! {
+            /// Per-session values for every `#[per_session]` field declared on [`#state_name`].
+            #[derive(Clone, Debug, PartialEq)]
+            pub struct SessionState {
+                #(pub #per_session_fields: #per_session_types,)*
+            }
+
+            impl SessionState {
+                /// Extract the `#[per_session]` fields from a full [`#state_name`].
+                pub fn from_state(state: &#state_name) -> Self {
+                    Self {
+                        #(#per_session_fields: state.#per_session_fields.clone(),)*
+                    }
+                }
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
+    let engine_session_state_method = if has_per_session {
+        quote! {
+            /// Per-session state override for `#[per_session]` fields of [`#state_name`].
+            /// Returning `None` falls back to [`Engine::state`].
+            fn session_state(&self, _session_id: &str) -> ::std::option::Option<&SessionState> {
+                ::std::option::Option::None
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
+    let snapshot_one_for_arms: Vec<TokenStream> = protocol
+        .state
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(pos, field)| {
+            let fname = &field.name;
+            if has_per_session && field.per_session {
+                quote! {
+                    #pos => ::std::option::Option::Some(if traced {
+                        ::bern::__private::command::trace::snapshot_field(
+                            #pos,
+                            || match session {
+                                ::std::option::Option::Some(ss) => #b::BernValue::to_value(&ss.#fname),
+                                ::std::option::Option::None => #b::BernValue::to_value(&state.#fname),
+                            },
+                        )
+                    } else {
+                        match session {
+                            ::std::option::Option::Some(ss) => #b::BernValue::to_value(&ss.#fname),
+                            ::std::option::Option::None => #b::BernValue::to_value(&state.#fname),
+                        }
+                    }),
+                }
+            } else {
+                quote! {
+                    #pos => ::std::option::Option::Some(if traced {
+                        ::bern::__private::command::trace::snapshot_field(
+                            #pos,
+                            || #b::BernValue::to_value(&state.#fname),
+                        )
+                    } else {
+                        #b::BernValue::to_value(&state.#fname)
+                    }),
+                }
+            }
+        })
+        .collect();
+    let adapter_session_helpers = if has_per_session {
+        quote! {
+            #[allow(unused_variables)]
+            fn snapshot_one_for(
+                state: &#state_name,
+                session: ::std::option::Option<&SessionState>,
+                index: usize,
+            ) -> ::std::option::Option<#p::Value> {
+                let traced = ::bern::__private::command::trace::on(
+                    ::bern::__private::command::trace::ENGINE,
+                );
+                match index {
+                    #(#snapshot_one_for_arms)*
+                    _ => ::std::option::Option::None,
+                }
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
+    let adapter_session_protocol_impls = if has_per_session {
+        let snapshot_for_exprs: Vec<TokenStream> = protocol
+            .state
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(pos, field)| {
+                let fname = &field.name;
+                if field.per_session {
+                    quote! {
+                        if traced {
+                            ::bern::__private::command::trace::snapshot_field(
+                                #pos,
+                                || match session {
+                                    ::std::option::Option::Some(ss) => #b::BernValue::to_value(&ss.#fname),
+                                    ::std::option::Option::None => #b::BernValue::to_value(&state.#fname),
+                                },
+                            )
+                        } else {
+                            match session {
+                                ::std::option::Option::Some(ss) => #b::BernValue::to_value(&ss.#fname),
+                                ::std::option::Option::None => #b::BernValue::to_value(&state.#fname),
+                            }
+                        }
+                    }
+                } else {
+                    quote! {
+                        if traced {
+                            ::bern::__private::command::trace::snapshot_field(
+                                #pos,
+                                || #b::BernValue::to_value(&state.#fname),
+                            )
+                        } else {
+                            #b::BernValue::to_value(&state.#fname)
+                        }
+                    }
+                }
+            })
+            .collect();
+        let session_stream_positions: Vec<usize> = stream_pairs
+            .iter()
+            .filter(|(_, _, per_session)| *per_session)
+            .map(|(i, _, _)| *i)
+            .collect();
+        quote! {
+            fn snapshot_for(&self, session_id: ::std::option::Option<&str>) -> ::std::vec::Vec<#p::Value> {
+                let state = Engine::state(&self.0);
+                let session = session_id.and_then(|id| Engine::session_state(&self.0, id));
+                let traced = ::bern::__private::command::trace::on(::bern::__private::command::trace::ENGINE);
+                ::std::vec![#(#snapshot_for_exprs),*]
+            }
+
+            fn snapshot_session_fields(
+                &self,
+                session_id: &str,
+                indices: ::std::option::Option<&[usize]>,
+            ) -> ::std::vec::Vec<(usize, #p::Value)> {
+                let state = Engine::state(&self.0);
+                let session = Engine::session_state(&self.0, session_id);
+                let mut out = ::std::vec::Vec::new();
+                for &pos in &[#(#per_session_positions),*] {
+                    if indices.is_none_or(|filter| filter.contains(&pos))
+                        && let ::std::option::Option::Some(value) = Self::snapshot_one_for(state, session, pos)
+                    {
+                        out.push((pos, value));
+                    }
+                }
+                out
+            }
+
+            fn snapshot_session_stream_fields(&self, session_id: &str) -> ::std::vec::Vec<(usize, #p::Value)> {
+                let state = Engine::state(&self.0);
+                let session = Engine::session_state(&self.0, session_id);
+                let mut out = ::std::vec::Vec::new();
+                for &pos in &[#(#session_stream_positions),*] {
+                    if let ::std::option::Option::Some(value) = Self::snapshot_one_for(state, session, pos) {
+                        out.push((pos, value));
+                    }
+                }
+                out
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
+    let woken_stream_block = quote! {
+        let _state = Engine::state(&self.0);
+        ::std::option::Option::Some(::std::vec![
+            #((#stream_positions, #b::BernValue::to_value(&_state.#stream_fields))),*
+        ])
+    };
 
     let invoke_arms = protocol.commands.methods.iter().enumerate().map(|(index, method)| {
         let name = &method.name;
@@ -376,6 +571,8 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         #vis mod #ident {
             #(#kept)*
 
+            #session_state_struct
+
             /// Position of each state field in the protocol descriptor, for
             /// [`Engine::take_dirty_fields`].
             pub mod field_index {
@@ -387,6 +584,24 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             pub trait Engine: #engine_bound + ::std::marker::Send + 'static {
                 /// The current read-only state snapshot.
                 fn state(&self) -> &#state_name;
+
+                #engine_session_state_method
+
+                /// Called when a UI or WebUI session attaches to the engine host.
+                fn session_opened(&mut self, _session_id: &str) {}
+
+                /// Called when a UI or WebUI session disconnects so the engine can
+                /// release per-session state or background work.
+                fn session_closed(&mut self, _session_id: &str) {}
+
+                /// Sessions whose `#[per_session]` fields may have changed since the
+                /// last publication, in addition to the invoking session.
+                ///
+                /// Returning `None` diffs all subscribed sessions (the default).
+                /// Returning `Some(ids)` limits non-invoking session diffing to those ids.
+                fn take_dirty_sessions(&mut self) -> ::std::option::Option<::std::vec::Vec<::std::string::String>> {
+                    ::std::option::Option::None
+                }
 
                 /// The local state field indices that may have changed since the
                 /// last snapshot, consuming any dirty tracking maintained by the
@@ -437,6 +652,8 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             pub struct Adapter<E>(pub E);
 
             impl<E: Engine> Adapter<E> {
+                #adapter_session_helpers
+
                 #[allow(unused_variables)]
                 fn snapshot_one(state: &#state_name, index: usize) -> ::std::option::Option<#p::Value> {
                     let traced = ::bern::__private::command::trace::on(
@@ -543,14 +760,25 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     if !Engine::quiet(&self.0) {
                         return ::std::option::Option::None;
                     }
-                    let _state = Engine::state(&self.0);
-                    ::std::option::Option::Some(::std::vec![
-                        #((#stream_positions, #b::BernValue::to_value(&_state.#stream_fields))),*
-                    ])
+                    #woken_stream_block
                 }
 
                 fn quiet(&self) -> bool {
                     Engine::quiet(&self.0)
+                }
+
+                #adapter_session_protocol_impls
+
+                fn session_opened(&mut self, session_id: &str) {
+                    Engine::session_opened(&mut self.0, session_id)
+                }
+
+                fn session_closed(&mut self, session_id: &str) {
+                    Engine::session_closed(&mut self.0, session_id)
+                }
+
+                fn take_dirty_sessions(&mut self) -> ::std::option::Option<::std::vec::Vec<::std::string::String>> {
+                    Engine::take_dirty_sessions(&mut self.0)
                 }
             }
 
@@ -718,5 +946,37 @@ mod tests {
         let rendered = quote!(#module).to_string();
         assert!(rendered.contains("pub mod field_index { }"));
         assert!(rendered.contains("let mut seen = [false ; 0usize]"));
+    }
+
+    #[test]
+    fn generates_session_state_struct_and_hooks_for_per_session_fields() {
+        let module = expand_sample(quote! {
+            pub mod demo {
+                #[state]
+                pub struct State {
+                    pub library_count: i64,
+                    #[per_session]
+                    pub playing: bool,
+                    #[per_session]
+                    #[stream]
+                    pub position_ms: i64,
+                }
+
+                #[commands]
+                pub trait Commands {
+                    fn toggle(&mut self) -> Result<(), CommandError>;
+                }
+            }
+        });
+        let rendered = quote!(#module).to_string();
+        assert!(rendered.contains("pub struct SessionState"));
+        assert!(rendered.contains("pub fn from_state"));
+        assert!(rendered.contains("fn session_state"));
+        assert!(rendered.contains("fn session_opened"));
+        assert!(rendered.contains("fn session_closed"));
+        assert!(rendered.contains("fn take_dirty_sessions"));
+        assert!(rendered.contains("fn snapshot_for"));
+        assert!(rendered.contains("fn snapshot_session_fields"));
+        assert!(rendered.contains("fn snapshot_session_stream_fields"));
     }
 }

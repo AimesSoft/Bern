@@ -123,6 +123,7 @@ pub unsafe extern "C" fn bern_app_control(
                             CallContext {
                                 entry,
                                 request_id: request_id.clone(),
+                                session_id: None,
                             },
                             Cancellation::new(),
                             Box::new(move |result| {

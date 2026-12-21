@@ -311,6 +311,7 @@ fn sample_app() -> Application {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 },
                 StateField {
                     name: "backdrop_mode".into(),
@@ -319,6 +320,7 @@ fn sample_app() -> Application {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 },
                 StateField {
                     name: "window_theme".into(),
@@ -327,6 +329,7 @@ fn sample_app() -> Application {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 },
                 StateField {
                     name: "expanded".into(),
@@ -335,6 +338,7 @@ fn sample_app() -> Application {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 },
             ],
             commands: Vec::new(),
@@ -777,6 +781,7 @@ fn floating_panels_app() -> Application {
         content: false,
         stream: false,
         keyed: None,
+        per_session: false,
     });
 
     let base_window = |id: &str| WindowDef {

@@ -449,6 +449,7 @@ fn serve(stream: UnixStream, host: Host, sessions: Sessions, media: MediaHub) ->
                             let context = CallContext {
                                 entry,
                                 request_id: request_id.clone(),
+                                session_id: None,
                             };
                             if spec.is_query() {
                                 host.query_blocking(invocation, context, QUERY_TIMEOUT)

@@ -394,7 +394,11 @@ impl InProcessCli {
                         command: index,
                         params: typed,
                     },
-                    CallContext { entry, request_id },
+                    CallContext {
+                        entry,
+                        request_id,
+                        session_id: None,
+                    },
                     cancellation,
                     move |outcome| {
                         let mapped = outcome
@@ -672,6 +676,7 @@ mod tests {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 },
                 StateField {
                     name: "secret".into(),
@@ -680,6 +685,7 @@ mod tests {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 },
                 StateField {
                     name: "last_entry".into(),
@@ -688,6 +694,7 @@ mod tests {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 },
             ],
             commands: vec![

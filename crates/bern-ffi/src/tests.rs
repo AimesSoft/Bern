@@ -29,6 +29,7 @@ fn descriptor() -> &'static ProtocolDescriptor {
             content: false,
             stream: false,
             keyed: None,
+            per_session: false,
         }],
         commands: vec![
             CommandSpec {
@@ -1343,7 +1344,11 @@ fn engine_window_host_dispatches_open_and_close_and_overlay_rect_reports_absent(
 
     let frontend = Frontend::default();
     let app = start(&frontend, descriptor().fingerprint()).unwrap();
-    let host = EngineWindowHost(Arc::downgrade(&unsafe { &*app }.bridge));
+    let app_ref = unsafe { &*app };
+    let host = EngineWindowHost {
+        primary: Arc::downgrade(&app_ref.bridge),
+        sessions: app_ref.sessions.clone(),
+    };
     assert!(!host.is_open("main"));
 
     host.open("main");
@@ -1403,7 +1408,11 @@ fn keyed_window_opened_and_session_commands_roundtrip() {
 
     let frontend = Frontend::default();
     let app = start(&frontend, descriptor().fingerprint()).unwrap();
-    let host = EngineWindowHost(Arc::downgrade(&unsafe { &*app }.bridge));
+    let app_ref = unsafe { &*app };
+    let host = EngineWindowHost {
+        primary: Arc::downgrade(&app_ref.bridge),
+        sessions: app_ref.sessions.clone(),
+    };
 
     // Open two keyed instances of the same window kind via C ABI.
     let key_a = b"panel-a";
@@ -1526,6 +1535,7 @@ fn bern_app_keyed_list_incremental_patch_and_zero_non_keyed_mirror() {
                         content: false,
                         stream: false,
                         keyed: None,
+                        per_session: false,
                     },
                     StateField {
                         name: "items".into(),
@@ -1536,6 +1546,7 @@ fn bern_app_keyed_list_incremental_patch_and_zero_non_keyed_mirror() {
                         content: false,
                         stream: false,
                         keyed: Some("id".into()),
+                        per_session: false,
                     },
                 ],
                 commands: vec![CommandSpec {

@@ -1417,6 +1417,7 @@ pub(crate) mod tests {
                 content: false,
                 stream: false,
                 keyed: None,
+                per_session: false,
             })
             .collect();
         start(def)

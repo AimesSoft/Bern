@@ -36,6 +36,7 @@ fn descriptor() -> &'static ProtocolDescriptor {
                 content: false,
                 stream: false,
                 keyed: None,
+                per_session: false,
             }],
             commands: vec![
                 command(
@@ -86,6 +87,7 @@ fn context() -> CallContext {
     CallContext {
         entry: Entry::Test,
         request_id: "t".into(),
+        session_id: None,
     }
 }
 
@@ -279,6 +281,7 @@ mod queries {
                     content: false,
                     stream: false,
                     keyed: None,
+                    per_session: false,
                 }],
                 commands: vec![
                     spec("add", OperationKind::Command, amount()),
@@ -486,6 +489,7 @@ mod composite {
                 content: false,
                 stream: false,
                 keyed: None,
+                per_session: false,
             }],
             commands: vec![CommandSpec {
                 id: "tally.bump".into(),
@@ -1185,5 +1189,309 @@ mod background {
         drop(host);
         thread::sleep(Duration::from_millis(100));
         assert!(!waker.wake());
+    }
+}
+
+mod per_session {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    fn scoped_descriptor() -> &'static ProtocolDescriptor {
+        static DESC: OnceLock<ProtocolDescriptor> = OnceLock::new();
+        DESC.get_or_init(|| ProtocolDescriptor {
+            descriptor_version: DESCRIPTOR_VERSION,
+            namespace: "media_demo".into(),
+            version: 1,
+            types: TypeTable::default(),
+            state: vec![
+                StateField {
+                    name: "library_count".into(),
+                    ty: Type::Int,
+                    doc: String::new(),
+                    content: false,
+                    stream: false,
+                    keyed: None,
+                    per_session: false,
+                },
+                StateField {
+                    name: "playing".into(),
+                    ty: Type::Bool,
+                    doc: String::new(),
+                    content: false,
+                    stream: false,
+                    keyed: None,
+                    per_session: true,
+                },
+                StateField {
+                    name: "title".into(),
+                    ty: Type::Text,
+                    doc: String::new(),
+                    content: true,
+                    stream: false,
+                    keyed: None,
+                    per_session: true,
+                },
+            ],
+            commands: vec![
+                CommandSpec {
+                    id: "media_demo.play".into(),
+                    name: "play".into(),
+                    doc: String::new(),
+                    kind: OperationKind::Command,
+                    scope: Scope::Engine,
+                    params: vec![ParamSpec {
+                        name: "title".into(),
+                        ty: Type::Text,
+                        doc: String::new(),
+                    }],
+                    result: Type::Unit,
+                    errors: vec![],
+                    policy: CommandPolicy::default(),
+                    external: ExternalNames::derive("media_demo", "play"),
+                    reads: vec![],
+                    on: None,
+                },
+                CommandSpec {
+                    id: "media_demo.add_item".into(),
+                    name: "add_item".into(),
+                    doc: String::new(),
+                    kind: OperationKind::Command,
+                    scope: Scope::Engine,
+                    params: vec![],
+                    result: Type::Unit,
+                    errors: vec![],
+                    policy: CommandPolicy::default(),
+                    external: ExternalNames::derive("media_demo", "add_item"),
+                    reads: vec![],
+                    on: None,
+                },
+            ],
+            events: vec![],
+            modules: vec![],
+        })
+    }
+
+    struct ScopedEngine {
+        library_count: i64,
+        primary_playing: bool,
+        primary_title: String,
+        sessions: BTreeMap<String, (bool, String)>,
+        closed: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl EngineProtocol for ScopedEngine {
+        fn descriptor(&self) -> &'static ProtocolDescriptor {
+            scoped_descriptor()
+        }
+
+        fn invoke(&mut self, invocation: &Invocation) -> Result<Value, CommandError> {
+            match invocation.command {
+                0 => {
+                    let title = match invocation.params.first() {
+                        Some(Value::Text(t)) => t.clone(),
+                        _ => String::new(),
+                    };
+                    if current_is_primary_session() {
+                        self.primary_playing = true;
+                        self.primary_title = title;
+                    } else if let Some(sid) = current_session() {
+                        self.sessions.insert(sid, (true, title));
+                    }
+                    Ok(Value::Unit)
+                }
+                1 => {
+                    self.library_count += 1;
+                    Ok(Value::Unit)
+                }
+                _ => Err(CommandError::new("unknown_command", "unknown")),
+            }
+        }
+
+        fn snapshot(&self) -> Vec<Value> {
+            vec![
+                Value::Int(self.library_count),
+                Value::Bool(self.primary_playing),
+                Value::Text(self.primary_title.clone()),
+            ]
+        }
+
+        fn snapshot_for(&self, session_id: Option<&str>) -> Vec<Value> {
+            let (playing, title) = session_id
+                .and_then(|sid| self.sessions.get(sid))
+                .cloned()
+                .unwrap_or_else(|| (self.primary_playing, self.primary_title.clone()));
+            vec![
+                Value::Int(self.library_count),
+                Value::Bool(playing),
+                Value::Text(title),
+            ]
+        }
+
+        fn snapshot_session_fields(
+            &self,
+            session_id: &str,
+            indices: Option<&[usize]>,
+        ) -> Vec<(usize, Value)> {
+            let (playing, title) = self
+                .sessions
+                .get(session_id)
+                .cloned()
+                .unwrap_or_else(|| (false, String::new()));
+            let mut out = Vec::new();
+            if indices.is_none_or(|f| f.contains(&1)) {
+                out.push((1, Value::Bool(playing)));
+            }
+            if indices.is_none_or(|f| f.contains(&2)) {
+                out.push((2, Value::Text(title)));
+            }
+            out
+        }
+
+        fn session_opened(&mut self, session_id: &str) {
+            if !current_is_primary_session() {
+                self.sessions
+                    .entry(session_id.to_string())
+                    .or_insert_with(|| (false, String::new()));
+            }
+        }
+
+        fn session_closed(&mut self, session_id: &str) {
+            self.sessions.remove(session_id);
+            self.closed.lock().unwrap().push(session_id.to_string());
+        }
+    }
+
+    #[test]
+    fn per_session_state_is_isolated_between_primary_and_remote_sessions() {
+        let closed = Arc::new(Mutex::new(Vec::new()));
+        let host = Host::start_local(ScopedEngine {
+            library_count: 10,
+            primary_playing: false,
+            primary_title: String::new(),
+            sessions: BTreeMap::new(),
+            closed: Arc::clone(&closed),
+        });
+        host.set_primary_session("engine-ui".into());
+        host.open_session("engine-ui".into());
+        host.open_session("engine-web1".into());
+        host.open_session("engine-web2".into());
+
+        let primary_updates = Arc::new(Mutex::new(Vec::new()));
+        let web1_updates = Arc::new(Mutex::new(Vec::new()));
+        let web2_updates = Arc::new(Mutex::new(Vec::new()));
+
+        let p_log = Arc::clone(&primary_updates);
+        let _sub_p = host.subscribe_session(Some("engine-ui".into()), move |u| {
+            p_log.lock().unwrap().push(u.clone());
+        });
+        let w1_log = Arc::clone(&web1_updates);
+        let _sub_w1 = host.subscribe_session(Some("engine-web1".into()), move |u| {
+            w1_log.lock().unwrap().push(u.clone());
+        });
+        let w2_log = Arc::clone(&web2_updates);
+        let _sub_w2 = host.subscribe_session(Some("engine-web2".into()), move |u| {
+            w2_log.lock().unwrap().push(u.clone());
+        });
+
+        // 1. WebUI #1 starts playback -> only web1 sees playing=true.
+        host.dispatch_blocking(
+            Invocation {
+                command: 0,
+                params: vec![Value::Text("Episode 1".into())],
+            },
+            CallContext::new(Entry::Web, "w1-play").with_session("engine-web1"),
+        );
+        assert!(primary_updates.lock().unwrap().is_empty());
+        assert!(web2_updates.lock().unwrap().is_empty());
+        assert_eq!(web1_updates.lock().unwrap().len(), 1);
+        assert_eq!(
+            host.snapshot_for(Some("engine-web1")).1,
+            vec![
+                Value::Int(10),
+                Value::Bool(true),
+                Value::Text("Episode 1".into()),
+            ]
+        );
+        assert_eq!(
+            host.snapshot_for(Some("engine-ui")).1,
+            vec![
+                Value::Int(10),
+                Value::Bool(false),
+                Value::Text(String::new())
+            ]
+        );
+        assert_eq!(
+            host.snapshot_for(Some("engine-web2")).1,
+            vec![
+                Value::Int(10),
+                Value::Bool(false),
+                Value::Text(String::new())
+            ]
+        );
+
+        // 2. WebUI #1 mutates shared state -> all three receive library_count=11 only.
+        host.dispatch_blocking(
+            Invocation {
+                command: 1,
+                params: vec![],
+            },
+            CallContext::new(Entry::Web, "w1-add").with_session("engine-web1"),
+        );
+        assert_eq!(primary_updates.lock().unwrap().len(), 1);
+        assert_eq!(
+            primary_updates.lock().unwrap()[0].changes,
+            vec![(0, Value::Int(11))]
+        );
+        assert_eq!(web2_updates.lock().unwrap().len(), 1);
+        assert_eq!(
+            web2_updates.lock().unwrap()[0].changes,
+            vec![(0, Value::Int(11))]
+        );
+        assert_eq!(web1_updates.lock().unwrap().len(), 2);
+        assert_eq!(
+            web1_updates.lock().unwrap()[1].changes,
+            vec![(0, Value::Int(11))]
+        );
+
+        // 3. CLI call without explicit session_id targets primary session only.
+        host.dispatch_blocking(
+            Invocation {
+                command: 0,
+                params: vec![Value::Text("Local Movie".into())],
+            },
+            CallContext::new(Entry::Cli, "cli-play"),
+        );
+        assert_eq!(primary_updates.lock().unwrap().len(), 2);
+        assert_eq!(web1_updates.lock().unwrap().len(), 2);
+        assert_eq!(web2_updates.lock().unwrap().len(), 1);
+        assert_eq!(
+            host.snapshot().1,
+            vec![
+                Value::Int(11),
+                Value::Bool(true),
+                Value::Text("Local Movie".into()),
+            ]
+        );
+        assert_eq!(
+            host.snapshot_for(Some("engine-web1")).1,
+            vec![
+                Value::Int(11),
+                Value::Bool(true),
+                Value::Text("Episode 1".into()),
+            ]
+        );
+        assert_eq!(
+            host.snapshot_for(Some("engine-web2")).1,
+            vec![
+                Value::Int(11),
+                Value::Bool(false),
+                Value::Text(String::new()),
+            ]
+        );
+
+        // 4. Closing web1 notifies the engine and clears its cached overrides.
+        host.close_session("engine-web1");
+        assert_eq!(*closed.lock().unwrap(), vec!["engine-web1".to_string()]);
     }
 }

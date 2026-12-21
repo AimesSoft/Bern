@@ -79,6 +79,7 @@ fn catalog() -> &'static ProtocolDescriptor {
             content: false,
             stream: false,
             keyed: None,
+            per_session: false,
         };
         ProtocolDescriptor {
             descriptor_version: bern_protocol::DESCRIPTOR_VERSION,

@@ -29,13 +29,14 @@ pub fn clean_item(item: &Item) -> Item {
     item
 }
 
-/// Remove schema-only attributes (`#[content]`, `#[stream]`, `#[keyed]`) from fields.
+/// Remove schema-only attributes (`#[content]`, `#[stream]`, `#[keyed]`, `#[per_session]`) from fields.
 pub fn strip_content(fields: &mut syn::Fields) {
     for field in fields.iter_mut() {
         field.attrs.retain(|attr| {
             !is_bern_attr(attr, "content")
                 && !is_bern_attr(attr, "stream")
                 && !is_bern_attr(attr, "keyed")
+                && !is_bern_attr(attr, "per_session")
         });
     }
 }

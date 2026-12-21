@@ -91,12 +91,16 @@ struct State {
 }
 
 struct Shared {
+    declared: Vec<String>,
     state: Mutex<State>,
     /// Held while a request is handed to the executor, so requests reach it
     /// in the order the hub accepted them.
     send: Mutex<()>,
     listeners: Mutex<Vec<(u64, Listener)>>,
     next_listener: AtomicU64,
+    /// Isolated per-session media hubs for connected WebUI clients so each
+    /// session owns its own players, views, executor and update stream.
+    sessions: Mutex<BTreeMap<String, MediaHub>>,
 }
 
 /// The players of one engine. Cloning shares the same hub.
@@ -308,11 +312,48 @@ impl MediaHub {
         }
         Self {
             shared: Arc::new(Shared {
+                declared: application_players.to_vec(),
                 state: Mutex::new(state),
                 send: Mutex::new(()),
                 listeners: Mutex::new(Vec::new()),
                 next_listener: AtomicU64::new(1),
+                sessions: Mutex::new(BTreeMap::new()),
             }),
+        }
+    }
+
+    /// Return the isolated child [`MediaHub`] scoped to `session_id`, creating
+    /// it on first access with its own copies of the declared application players.
+    pub fn session(&self, session_id: &str) -> MediaHub {
+        let mut sessions = self.shared.sessions.lock().expect("media sessions lock");
+        sessions
+            .entry(session_id.to_string())
+            .or_insert_with(|| MediaHub::new(&self.shared.declared))
+            .clone()
+    }
+
+    /// Re-key a session-scoped hub (for example when a connection assigns its
+    /// final `session_id` after opening).
+    pub fn rename_session(&self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        let mut sessions = self.shared.sessions.lock().expect("media sessions lock");
+        if let Some(hub) = sessions.remove(from) {
+            sessions.entry(to.to_string()).or_insert(hub);
+        }
+    }
+
+    /// Detach and remove the isolated child hub for `session_id`.
+    pub fn close_session(&self, session_id: &str) {
+        let removed = self
+            .shared
+            .sessions
+            .lock()
+            .expect("media sessions lock")
+            .remove(session_id);
+        if let Some(hub) = removed {
+            hub.detach_executor();
         }
     }
 
@@ -357,9 +398,36 @@ impl MediaHub {
         (state.revision, state.values())
     }
 
-    /// Merged state of one player.
+    /// Merged state of one player. Checks the primary hub first and falls back
+    /// to session-scoped hubs for window-scoped players that carry a unique prefix.
     pub fn player(&self, id: &str) -> Option<Value> {
-        self.state().value(id)
+        if let Some(value) = self.state().value(id) {
+            return Some(value);
+        }
+        let sessions = self.shared.sessions.lock().expect("media sessions lock");
+        for hub in sessions.values() {
+            if let Some(value) = hub.state().value(id) {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    /// Merged state of one player inside a specific session scope (`None` for primary).
+    pub fn player_in(&self, session_id: Option<&str>, id: &str) -> Option<Value> {
+        match session_id {
+            None => self.state().value(id),
+            Some(sid) => {
+                let hub = self
+                    .shared
+                    .sessions
+                    .lock()
+                    .expect("media sessions lock")
+                    .get(sid)
+                    .cloned()?;
+                hub.state().value(id)
+            }
+        }
     }
 
     /// How many executor reports were ignored because they described an
@@ -987,4 +1055,79 @@ fn check_params(
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct RecordingExecutor(Mutex<Vec<ExecRequest>>);
+
+    impl MediaExecutor for RecordingExecutor {
+        fn execute(&self, request: ExecRequest) {
+            self.0.lock().unwrap().push(request);
+        }
+    }
+
+    #[test]
+    fn session_media_hubs_are_isolated_from_primary_and_each_other() {
+        let hub = MediaHub::new(&["video".into()]);
+        let primary_exec = Arc::new(RecordingExecutor::default());
+        let web1_exec = Arc::new(RecordingExecutor::default());
+        let web2_exec = Arc::new(RecordingExecutor::default());
+        let caps = MediaCapabilities {
+            backend: "test".into(),
+            backend_version: "1".into(),
+            background_playback: true,
+            multi_view: true,
+        };
+        hub.attach_executor(
+            Arc::clone(&primary_exec) as Arc<dyn MediaExecutor>,
+            caps.clone(),
+        );
+
+        let web1 = hub.session("engine-web1");
+        let web2 = hub.session("engine-web2");
+        web1.attach_executor(
+            Arc::clone(&web1_exec) as Arc<dyn MediaExecutor>,
+            caps.clone(),
+        );
+        web2.attach_executor(Arc::clone(&web2_exec) as Arc<dyn MediaExecutor>, caps);
+
+        let primary_updates = Arc::new(Mutex::new(0usize));
+        let p_count = Arc::clone(&primary_updates);
+        let _sub = hub.subscribe(move |_| *p_count.lock().unwrap() += 1);
+
+        // WebUI #1 opens and plays "video": neither primary nor web2 receives requests or updates.
+        web1.dispatch(
+            MediaCommand::Open,
+            vec![
+                Value::Text("video".into()),
+                Value::Record(vec![Value::Text("https://example.invalid/a.mp4".into())]),
+            ],
+            |_| {},
+        );
+        assert_eq!(web1_exec.0.lock().unwrap().len(), 1);
+        assert!(primary_exec.0.lock().unwrap().is_empty());
+        assert!(web2_exec.0.lock().unwrap().is_empty());
+        assert_eq!(*primary_updates.lock().unwrap(), 0);
+
+        // WebUI #2 calling play before opening fails with no_source instead of falling back to primary.
+        let (tx, rx) = channel();
+        web2.dispatch(
+            MediaCommand::Play,
+            vec![Value::Text("video".into())],
+            move |res| {
+                let _ = tx.send(res);
+            },
+        );
+        let err = rx.recv().unwrap().unwrap_err();
+        assert_eq!(err.code, "no_source");
+        assert!(primary_exec.0.lock().unwrap().is_empty());
+
+        // Closing web1 does not affect primary executor.
+        hub.close_session("engine-web1");
+        assert!(hub.has_executor());
+    }
 }

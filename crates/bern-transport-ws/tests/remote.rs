@@ -32,6 +32,7 @@ fn descriptor() -> &'static ProtocolDescriptor {
             content: false,
             stream: false,
             keyed: None,
+            per_session: false,
         }],
         commands: vec![CommandSpec {
             id: "counter.add".into(),
