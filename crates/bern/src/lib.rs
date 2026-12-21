@@ -20,6 +20,18 @@ pub mod trace {
     pub use bern_command::trace_span as span;
 }
 
+/// Process-wide runtime logs available in release builds as well as debug
+/// builds: applications write with `bern::logs::info!(...)` (or bridge the
+/// `log` crate) and read buffered entries with `bern::logs::query(...)` to
+/// power in-app log viewers.
+pub mod logs {
+    pub use bern_command::logs::*;
+    pub use bern_command::{
+        log_debug as debug, log_error as error, log_info as info, log_trace as trace,
+        log_warn as warn,
+    };
+}
+
 pub use bern_command::{
     CallContext, EngineProtocol, Entry, Host, Subscription, current_entry,
     current_is_primary_session, current_session,

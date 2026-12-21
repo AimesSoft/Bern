@@ -164,6 +164,8 @@ size_t bern_svg_pixels_len(BernSvgPlayer const* player);
 uint64_t bern_trace_now();
 uint32_t bern_trace_mask();
 void bern_trace_ui(uint32_t kind, uint64_t key, uint64_t a, uint64_t b, uint64_t t0, uint64_t t1, uint8_t const* name, size_t name_len);
+uint8_t bern_log_level();
+void bern_log(uint8_t level, uint8_t const* target, size_t target_len, uint8_t const* message, size_t message_len);
 }
 
 namespace bern {

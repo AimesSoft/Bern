@@ -603,6 +603,7 @@ func bern_svg_pointer(_ p: OpaquePointer?, _ k: UInt8, _ x: Float, _ y: Float) -
 func bern_svg_render(_ p: OpaquePointer?, _ now: Double, _ w: UInt32, _ h: UInt32, _ f: UInt8) -> UInt8 { 0 }
 func bern_svg_pixels_ptr(_ p: OpaquePointer?) -> UnsafePointer<UInt8>? { nil }
 func bern_svg_pixels_len(_ p: OpaquePointer?) -> Int { 0 }
+func bernLog(_ level: UInt8, _ target: String, _ message: String) {}
 "#;
     let svg_source = root.join("perf_svg_marquee_masonry.swift");
     fs::write(

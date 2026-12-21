@@ -34,6 +34,19 @@ import AppKit
 import UIKit
 #endif
 
+// MARK: - Runtime logs
+
+func bernLog(_ level: UInt8, _ target: String, _ message: String) {
+    guard level >= bern_log_level() else { return }
+    let targetBytes = Array(target.utf8)
+    let messageBytes = Array(message.utf8)
+    targetBytes.withUnsafeBufferPointer { targetBuf in
+        messageBytes.withUnsafeBufferPointer { messageBuf in
+            bern_log(level, targetBuf.baseAddress, targetBuf.count, messageBuf.baseAddress, messageBuf.count)
+        }
+    }
+}
+
 // MARK: - Binary values
 
 struct BernDecodeError: Error {

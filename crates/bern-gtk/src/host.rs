@@ -99,7 +99,9 @@ fn deliver(work: impl FnOnce() + Send + 'static) {
                     .map(|text| text.to_string())
                     .or_else(|| payload.downcast_ref::<String>().cloned())
                     .unwrap_or_default();
-                eprintln!("bern: a runtime callback failed: {message}");
+                let line = format!("a runtime callback failed: {message}");
+                bern_ffi::logs::frontend_log(bern_ffi::logs::Level::Error, "bern.gtk", &line);
+                eprintln!("bern: {line}");
             }
         }
         glib::ControlFlow::Break
@@ -1268,6 +1270,7 @@ pub fn run(def: AppDef, start: StartEngine) -> glib::ExitCode {
         bern_ffi::platform::install(Services);
         bern_ffi::overlay::install(crate::overlay::Overlays);
         if let Err(message) = start_engine(&host(), start) {
+            bern_ffi::logs::frontend_log(bern_ffi::logs::Level::Error, "bern.gtk", &message);
             eprintln!("bern: {message}");
             failed_startup.set(true);
             windows::show_startup_error(application, &message);

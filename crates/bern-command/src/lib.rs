@@ -21,6 +21,7 @@ pub mod audio_output;
 mod composite;
 pub mod external_ai;
 pub mod files;
+pub mod logs;
 pub mod now_playing;
 pub mod outbox;
 pub mod overlay;
@@ -534,6 +535,13 @@ impl Host {
         debug_assert_eq!(initial.len(), descriptor.state.len());
         let catalog = trace::register_catalog(descriptor);
         trace::auto_start();
+        logs::install_panic_hook();
+        logs::record(
+            logs::Level::Info,
+            logs::Source::Runtime,
+            "bern.host",
+            format!("engine started ({})", descriptor.namespace),
+        );
         Arc::new(Shared {
             engine_id: new_engine_id(),
             descriptor,
@@ -836,8 +844,23 @@ impl Host {
 
     /// Stop the engine thread after already queued commands.
     pub fn stop(&self) {
+        logs::record(
+            logs::Level::Info,
+            logs::Source::Runtime,
+            "bern.host",
+            format!("engine stopping ({})", self.shared.descriptor.namespace),
+        );
+        logs::flush();
         let _ = self.send(Job::Stop);
     }
+}
+
+fn panic_payload_text(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string panic payload")
 }
 
 fn validate(descriptor: &ProtocolDescriptor, invocation: &Invocation) -> Result<(), CommandError> {
@@ -889,8 +912,17 @@ impl<E: EngineProtocol> Worker<E> {
         CURRENT_IS_PRIMARY.set(false);
         let _span = trace::Span::enter("engine.wake");
         let engine = &mut self.engine;
-        if catch_unwind(AssertUnwindSafe(|| engine.wake())).is_err() {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| engine.wake())) {
             self.poisoned = true;
+            logs::record(
+                logs::Level::Error,
+                logs::Source::Panic,
+                "bern.host",
+                format!(
+                    "engine.wake panicked: {}",
+                    panic_payload_text(payload.as_ref())
+                ),
+            );
             return;
         }
         let _span = trace::Span::enter("engine.wake.publish");
@@ -937,10 +969,19 @@ impl<E: EngineProtocol> Worker<E> {
                         self.shared.resolve_current_session(Some(&session_id));
                     CURRENT_SESSION.with(|cell| *cell.borrow_mut() = cur_sid);
                     CURRENT_IS_PRIMARY.set(is_primary);
-                    if catch_unwind(AssertUnwindSafe(|| self.engine.session_opened(&session_id)))
-                        .is_err()
+                    if let Err(payload) =
+                        catch_unwind(AssertUnwindSafe(|| self.engine.session_opened(&session_id)))
                     {
                         self.poisoned = true;
+                        logs::record(
+                            logs::Level::Error,
+                            logs::Source::Panic,
+                            "bern.host",
+                            format!(
+                                "session_opened panicked: {}",
+                                panic_payload_text(payload.as_ref())
+                            ),
+                        );
                     } else if self.shared.has_per_session
                         && let Some(sid) = effective
                     {
@@ -966,10 +1007,19 @@ impl<E: EngineProtocol> Worker<E> {
                         self.shared.resolve_current_session(Some(&session_id));
                     CURRENT_SESSION.with(|cell| *cell.borrow_mut() = cur_sid);
                     CURRENT_IS_PRIMARY.set(is_primary);
-                    if catch_unwind(AssertUnwindSafe(|| self.engine.session_closed(&session_id)))
-                        .is_err()
+                    if let Err(payload) =
+                        catch_unwind(AssertUnwindSafe(|| self.engine.session_closed(&session_id)))
                     {
                         self.poisoned = true;
+                        logs::record(
+                            logs::Level::Error,
+                            logs::Source::Panic,
+                            "bern.host",
+                            format!(
+                                "session_closed panicked: {}",
+                                panic_payload_text(payload.as_ref())
+                            ),
+                        );
                     }
                     if let Some(sid) = effective {
                         self.shared
@@ -1024,8 +1074,8 @@ impl<E: EngineProtocol> Worker<E> {
                 drop(answer);
             } else {
                 let started = job_trace.map(|_| trace::now_ns());
-                let panicked =
-                    catch_unwind(AssertUnwindSafe(|| engine.query(&invocation, answer))).is_err();
+                let panic_err =
+                    catch_unwind(AssertUnwindSafe(|| engine.query(&invocation, answer))).err();
                 if let Some(started) = started {
                     trace::job_record(
                         trace::kind::QUERY_START,
@@ -1036,9 +1086,23 @@ impl<E: EngineProtocol> Worker<E> {
                         0,
                     );
                 }
-                if panicked {
+                if let Some(payload) = panic_err {
                     // The answer was dropped while unwinding and reported the failure.
                     self.poisoned = true;
+                    let cmd_id = descriptor
+                        .commands
+                        .get(invocation.command)
+                        .map(|spec| spec.id.as_str())
+                        .unwrap_or("unknown");
+                    logs::record(
+                        logs::Level::Error,
+                        logs::Source::Panic,
+                        "bern.host",
+                        format!(
+                            "query `{cmd_id}` panicked: {}",
+                            panic_payload_text(payload.as_ref())
+                        ),
+                    );
                 }
             }
             return true;
@@ -1054,20 +1118,49 @@ impl<E: EngineProtocol> Worker<E> {
             match validate(descriptor, &invocation) {
                 Err(error) => Err(error),
                 Ok(()) => match catch_unwind(AssertUnwindSafe(|| engine.invoke(&invocation))) {
-                    Ok(result) => result.and_then(|value| {
-                        let spec = &descriptor.commands[invocation.command];
-                        value
-                            .check(&spec.result, &descriptor.types)
-                            .map_err(|error| {
-                                CommandError::new(
-                                    "invalid_result",
-                                    format!("`{}` returned an invalid result: {error}", spec.id),
-                                )
-                            })?;
-                        Ok(value)
-                    }),
-                    Err(_) => {
+                    Ok(result) => {
+                        let checked = result.and_then(|value| {
+                            let spec = &descriptor.commands[invocation.command];
+                            value
+                                .check(&spec.result, &descriptor.types)
+                                .map_err(|error| {
+                                    CommandError::new(
+                                        "invalid_result",
+                                        format!(
+                                            "`{}` returned an invalid result: {error}",
+                                            spec.id
+                                        ),
+                                    )
+                                })?;
+                            Ok(value)
+                        });
+                        if let Err(ref error) = checked {
+                            let spec = &descriptor.commands[invocation.command];
+                            logs::record(
+                                logs::Level::Warn,
+                                logs::Source::Runtime,
+                                "bern.command",
+                                format!("{} failed ({}): {}", spec.id, error.code, error.message),
+                            );
+                        }
+                        checked
+                    }
+                    Err(payload) => {
                         *poisoned = true;
+                        let cmd_id = descriptor
+                            .commands
+                            .get(invocation.command)
+                            .map(|spec| spec.id.as_str())
+                            .unwrap_or("unknown");
+                        logs::record(
+                            logs::Level::Error,
+                            logs::Source::Panic,
+                            "bern.host",
+                            format!(
+                                "command `{cmd_id}` panicked: {}",
+                                panic_payload_text(payload.as_ref())
+                            ),
+                        );
                         Err(CommandError::new("engine_failed", "the command panicked"))
                     }
                 },

@@ -305,6 +305,9 @@ impl SessionHandler for WebSession {
         if command.is_trace() {
             return self.trace(command, params);
         }
+        if command.is_logs() {
+            return bern_command::logs::run_session_command(command, &params);
+        }
         self.forward(command, params)
     }
 }

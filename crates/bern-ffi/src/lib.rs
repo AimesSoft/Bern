@@ -14,6 +14,7 @@ pub mod android;
 #[cfg(feature = "control")]
 pub mod control;
 pub mod link;
+pub mod logs;
 pub mod media;
 mod mirror;
 #[cfg(feature = "picture")]
@@ -319,6 +320,11 @@ impl UiBridge {
         // The trace is the runtime's own; the frontend only records.
         if command.is_trace() {
             reply(trace::run(command, &params));
+            return None;
+        }
+        // Runtime logs live in the shared process buffer; answer directly.
+        if command.is_logs() {
+            reply(logs::run(command, &params));
             return None;
         }
         let (types, specs) = session_catalog();

@@ -1183,6 +1183,10 @@ BernApp *bern_app_start(uint64_t fp, const uint8_t *res, size_t res_len, BernCal
     return (BernApp *)&g_dummy_app;
 }
 void bern_app_stop(BernApp *app) { (void)app; }
+uint8_t bern_log_level(void) { return 2; }
+void bern_log(uint8_t level, const uint8_t *target, size_t target_len, const uint8_t *message, size_t message_len) {
+    (void)level; (void)target; (void)target_len; (void)message; (void)message_len;
+}
 BernBuffer bern_app_snapshot(BernApp *app) {
     (void)app;
     uint8_t out[12] = {0};

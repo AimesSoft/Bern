@@ -113,6 +113,13 @@ pub fn cache_dir() -> Option<PathBuf> {
     created(APPLICATION.get()?.1.cache.clone()?)
 }
 
+/// A folder for runtime log files; created when missing. `None` where the
+/// platform gives the application no folders (the browser) or before a host
+/// installed it.
+pub fn logs_dir() -> Option<PathBuf> {
+    created(APPLICATION.get()?.1.logs.clone()?)
+}
+
 fn created(path: PathBuf) -> Option<PathBuf> {
     std::fs::create_dir_all(&path).ok()?;
     Some(path)
@@ -126,11 +133,12 @@ struct Folders {
     settings: Option<PathBuf>,
     data: Option<PathBuf>,
     cache: Option<PathBuf>,
+    logs: Option<PathBuf>,
 }
 
 impl Folders {
     /// The folders on `os`, the platform's own conventions: Application
-    /// Support and Caches on Apple systems, the roaming and local
+    /// Support, Caches and Logs on Apple systems, roaming and local
     /// application data on Windows, the XDG base directories on Linux.
     fn of(
         os: &str,
@@ -145,25 +153,27 @@ impl Folders {
                 .filter(|path| path.is_absolute())
                 .or_else(|| home().map(|home| home.join(fallback)))
         };
-        let (settings, data, cache) = match os {
+        let (settings, data, cache, logs) = match os {
             "macos" | "ios" | "watchos" => {
                 let support = home().map(|home| home.join("Library/Application Support"));
                 let caches = home().map(|home| home.join("Library/Caches"));
-                (support.clone(), support, caches)
+                let logs = home().map(|home| home.join("Library/Logs"));
+                (support.clone(), support, caches, logs)
             }
             // A tvOS app may write only its caches.
             "tvos" => {
                 let caches = home().map(|home| home.join("Library/Caches"));
-                (caches.clone(), caches.clone(), caches)
+                (caches.clone(), caches.clone(), caches.clone(), caches)
             }
             "windows" => {
                 let local = env("LOCALAPPDATA");
-                (env("APPDATA"), local.clone(), local)
+                (env("APPDATA"), local.clone(), local.clone(), local)
             }
             "linux" => (
                 xdg("XDG_CONFIG_HOME", ".config"),
                 xdg("XDG_DATA_HOME", ".local/share"),
                 xdg("XDG_CACHE_HOME", ".cache"),
+                xdg("XDG_STATE_HOME", ".local/state"),
             ),
             "android" | "wearos" => {
                 let files = android_files.map(Path::to_path_buf);
@@ -171,20 +181,28 @@ impl Folders {
                 let cache = android_files
                     .and_then(Path::parent)
                     .map(|app| app.join("cache"));
-                (files.clone(), files, cache)
+                (files.clone(), files.clone(), cache, files)
             }
-            _ => (None, None, None),
+            _ => (None, None, None, None),
         };
         let named = |path: Option<PathBuf>| path.map(|path| path.join(id));
-        let (settings, data, mut cache) = (named(settings), named(data), named(cache));
+        let (settings, data, mut cache, mut logs) =
+            (named(settings), named(data), named(cache), named(logs));
         // Where data and caches share one folder, the caches get their own.
         if cache.is_some() && cache == data {
             cache = cache.map(|cache| cache.join("Cache"));
+        }
+        // Keep log files in a dedicated subdirectory when sharing a root.
+        if matches!(os, "windows" | "tvos") && logs.is_some() {
+            logs = logs.map(|logs| logs.join("Logs"));
+        } else if matches!(os, "linux" | "android" | "wearos") && logs.is_some() {
+            logs = logs.map(|logs| logs.join("logs"));
         }
         Self {
             settings,
             data,
             cache,
+            logs,
         }
     }
 }
@@ -429,5 +447,35 @@ mod tests {
         );
         assert_eq!(folders("android", &[], None), (None, None, None));
         assert_eq!(folders("macos", &[], None), (None, None, None));
+
+        let logs_of = |os, pairs, files: Option<&str>| {
+            Folders::of(os, &env(pairs), files.map(Path::new), "app.id")
+                .logs
+                .map(|path| path.display().to_string())
+        };
+        assert_eq!(
+            logs_of("macos", &[("HOME", "/m")], None),
+            some("/m/Library/Logs/app.id")
+        );
+        assert_eq!(
+            logs_of("tvos", &[("HOME", "/h")], None),
+            some("/h/Library/Caches/app.id/Logs")
+        );
+        assert_eq!(
+            logs_of("windows", &[("LOCALAPPDATA", "C:/L")], None),
+            some("C:/L/app.id/Logs")
+        );
+        assert_eq!(
+            logs_of("linux", &[("HOME", "/l")], None),
+            some("/l/.local/state/app.id/logs")
+        );
+        assert_eq!(
+            logs_of("linux", &[("HOME", "/l"), ("XDG_STATE_HOME", "/s")], None),
+            some("/s/app.id/logs")
+        );
+        assert_eq!(
+            logs_of("android", &[], Some("/data/user/0/pkg/files")),
+            some("/data/user/0/pkg/files/app.id/logs")
+        );
     }
 }

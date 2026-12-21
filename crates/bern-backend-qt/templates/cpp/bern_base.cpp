@@ -53,6 +53,13 @@ namespace bern {
 void Report(std::string_view message) {
     std::fprintf(stderr, "bern: %.*s\n", static_cast<int>(message.size()), message.data());
     std::fflush(stderr);
+    constexpr std::string_view kTarget = "bern.qt";
+    bern_log(
+        3,
+        reinterpret_cast<uint8_t const*>(kTarget.data()),
+        kTarget.size(),
+        reinterpret_cast<uint8_t const*>(message.data()),
+        message.size());
 }
 
 static void ReportCurrent(char const* where) {

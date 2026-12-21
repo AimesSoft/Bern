@@ -40,11 +40,14 @@ pub enum SessionCommand {
     TraceReport,
     WindowSyncOverlay,
     WindowScreenshot,
+    LogsRead,
+    LogsLevel,
+    LogsClear,
 }
 
 impl SessionCommand {
     /// Frontends address commands by position: new commands go last.
-    pub const ALL: [SessionCommand; 27] = [
+    pub const ALL: [SessionCommand; 30] = [
         SessionCommand::Inspect,
         SessionCommand::Activate,
         SessionCommand::Edit,
@@ -72,6 +75,9 @@ impl SessionCommand {
         SessionCommand::TraceReport,
         SessionCommand::WindowSyncOverlay,
         SessionCommand::WindowScreenshot,
+        SessionCommand::LogsRead,
+        SessionCommand::LogsLevel,
+        SessionCommand::LogsClear,
     ];
 
     pub fn id(self) -> &'static str {
@@ -103,6 +109,9 @@ impl SessionCommand {
             SessionCommand::TraceReport => "trace.report",
             SessionCommand::WindowSyncOverlay => "window.sync_overlay",
             SessionCommand::WindowScreenshot => "window.screenshot",
+            SessionCommand::LogsRead => "logs.read",
+            SessionCommand::LogsLevel => "logs.level",
+            SessionCommand::LogsClear => "logs.clear",
         }
     }
 
@@ -116,6 +125,14 @@ impl SessionCommand {
         matches!(
             self,
             SessionCommand::TraceStart | SessionCommand::TraceStop | SessionCommand::TraceReport
+        )
+    }
+
+    /// Commands of the runtime log buffer, answered directly by the runtime.
+    pub fn is_logs(self) -> bool {
+        matches!(
+            self,
+            SessionCommand::LogsRead | SessionCommand::LogsLevel | SessionCommand::LogsClear
         )
     }
 
@@ -628,6 +645,54 @@ pub fn session_catalog() -> (TypeTable, Vec<CommandSpec>) {
                     ),
                 ],
             },
+            RecordDef {
+                name: "LogEntry".into(),
+                fields: vec![
+                    field(
+                        "seq",
+                        Type::Int,
+                        "Monotonic sequence number within this process",
+                    ),
+                    field(
+                        "timestamp_ms",
+                        Type::Int,
+                        "Wall-clock timestamp in milliseconds since Unix epoch",
+                    ),
+                    field(
+                        "level",
+                        Type::Text,
+                        "Severity level: trace, debug, info, warn or error",
+                    ),
+                    field(
+                        "source",
+                        Type::Text,
+                        "Origin category: app, runtime, frontend, stdio or panic",
+                    ),
+                    field("target", Type::Text, "Module or subsystem name"),
+                    field("message", Type::Text, "Log message text"),
+                ],
+            },
+            RecordDef {
+                name: "LogPage".into(),
+                fields: vec![
+                    field(
+                        "entries",
+                        Type::list(named("LogEntry")),
+                        "Matching log entries in chronological order",
+                    ),
+                    field(
+                        "latest_seq",
+                        Type::Int,
+                        "Highest sequence number recorded so far",
+                    ),
+                    field(
+                        "dropped",
+                        Type::Int,
+                        "Entries evicted from the ring buffer due to capacity limits",
+                    ),
+                    field("level", Type::Text, "Current active minimum capture level"),
+                ],
+            },
         ],
     };
     let target = || param("target", Type::Text, "Control identity from ui.inspect");
@@ -944,6 +1009,65 @@ pub fn session_catalog() -> (TypeTable, Vec<CommandSpec>) {
                 Retry::Idempotent,
             ),
             &["capture_failed"],
+        ),
+        spec(
+            SessionCommand::LogsRead,
+            OperationKind::Query,
+            "Read buffered runtime logs (available in both debug and release builds)",
+            vec![
+                param(
+                    "after_seq",
+                    Type::optional(Type::Int),
+                    "Return only entries with sequence number greater than this cursor",
+                ),
+                param(
+                    "min_level",
+                    Type::optional(Type::Text),
+                    "Minimum level: trace, debug, info, warn or error",
+                ),
+                param(
+                    "source",
+                    Type::optional(Type::Text),
+                    "Filter by origin: app, runtime, frontend, stdio or panic",
+                ),
+                param(
+                    "target",
+                    Type::optional(Type::Text),
+                    "Filter by target prefix",
+                ),
+                param(
+                    "keyword",
+                    Type::optional(Type::Text),
+                    "Case-insensitive substring match in target or message",
+                ),
+                param(
+                    "limit",
+                    Type::optional(Type::Int),
+                    "Maximum entries to return (default 200)",
+                ),
+            ],
+            named("LogPage"),
+            Retry::Idempotent,
+        ),
+        spec(
+            SessionCommand::LogsLevel,
+            OperationKind::Command,
+            "Read or change the active minimum runtime log level without restarting",
+            vec![param(
+                "level",
+                Type::optional(Type::Text),
+                "Optional new minimum level: trace, debug, info, warn or error",
+            )],
+            Type::Text,
+            Retry::Idempotent,
+        ),
+        spec(
+            SessionCommand::LogsClear,
+            OperationKind::Command,
+            "Clear currently buffered in-memory runtime logs",
+            vec![],
+            Type::Unit,
+            Retry::Idempotent,
         ),
     ];
     (types, commands)

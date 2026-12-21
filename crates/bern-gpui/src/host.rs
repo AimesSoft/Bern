@@ -393,7 +393,9 @@ impl Host {
         if let Some(done) = self.pending.borrow_mut().remove(&token) {
             done(outcome);
         } else if let Err(failure) = outcome {
-            eprintln!("bern: {}: {}", failure.code, failure.message);
+            let line = format!("{}: {}", failure.code, failure.message);
+            bern_ffi::logs::frontend_log(bern_ffi::logs::Level::Warn, "bern.gpui", &line);
+            eprintln!("bern: {line}");
         }
         if let Some(t0) = t0 {
             crate::trace::receive_reply(token, t0, crate::trace::now());
@@ -860,6 +862,7 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
         crate::platform::install_text_system(std::sync::Arc::clone(cx.text_system()));
         bern_ffi::platform::install(crate::platform::Services);
         if let Err(message) = start_engine(&shared, start) {
+            bern_ffi::logs::frontend_log(bern_ffi::logs::Level::Error, "bern.gpui", &message);
             eprintln!("bern: {message}");
             cx.quit();
             return;

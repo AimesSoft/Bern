@@ -32,7 +32,7 @@ pub(super) fn schemas() -> [Value; 4] {
         schema(
             TOOLS[2],
             "Find app commands by keyword in the ID, CLI path, documentation or parameters. Omit filters to browse.",
-            json!({"query":text,"namespace":text,"category":{"type":"string","enum":["commands","queries","media","ui","window","trace","meta"]},"cursor":cursor}),
+            json!({"query":text,"namespace":text,"category":{"type":"string","enum":["commands","queries","media","ui","window","trace","logs","meta"]},"cursor":cursor}),
             &[],
         ),
         schema(
@@ -90,7 +90,7 @@ const META: [(&str, CliTargetKind, &str); 4] = [
     ),
 ];
 
-const CHAPTERS: [(&str, &str); 11] = [
+const CHAPTERS: [(&str, &str); 12] = [
     (
         "application",
         "Application, command syntax and metadata operations",
@@ -102,6 +102,7 @@ const CHAPTERS: [(&str, &str); 11] = [
     ("window", "Open, manage and capture windows"),
     ("media", "Players, sources and playback"),
     ("trace", "Performance tracing"),
+    ("logs", "Runtime application logs"),
     (
         "types",
         "JSON record and enum definitions for available interfaces",

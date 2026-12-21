@@ -2349,7 +2349,10 @@ struct BernIconChoice: ViewModifier {
             let application = UIApplication.shared
             guard application.supportsAlternateIcons, application.alternateIconName != icon else { return }
             application.setAlternateIconName(icon) { error in
-                if let error { NSLog("Bern: the icon %@ cannot be shown: %@", icon ?? "AppIcon", error.localizedDescription) }
+                if let error {
+                    NSLog("Bern: the icon %@ cannot be shown: %@", icon ?? "AppIcon", error.localizedDescription)
+                    bernLog(3, "bern.swiftui", "the icon \(icon ?? "AppIcon") cannot be shown: \(error.localizedDescription)")
+                }
             }
         }
     }
