@@ -196,7 +196,7 @@ impl Discovery {
                 page.push("Use list_js_plugins to check available modules. install_js_plugin takes a manifest (id, name, description, parameters as a JSON object schema) and source exporting async function run(args). Validate inputs and return JSON. Call run_js_plugin with id and args. set_js_plugin_enabled and remove_js_plugin manage existing modules. Changes require host authorization.\n");
             }
             "state" => {
-                page.push("Use `exec_cli({\"command\":\"state\"})` to read revision and values.\n\n| Field | Type | Meaning |\n| --- | --- | --- |\n");
+                page.push("Use `exec_cli({\"command\":\"state\"})` to read revision and values, or filter with `exec_cli({\"command\":{\"target\":\"state\",\"params\":{\"path\":\"<module_or_field>\"}}})` (or `fields: [...]`) to read specific modules, fields, or dotted sub-paths without truncation.\n\n| Field | Type | Meaning |\n| --- | --- | --- |\n");
                 for field in &self.state {
                     let mut part = String::new();
                     skill::state_field(&mut part, field);

@@ -61,6 +61,8 @@ Every `#[commands]` and `#[queries]` method declared in your protocol becomes a 
 ```sh
 my_app catalog                              # Print the full command & query catalog
 my_app state                                # Read the live engine state snapshot
+my_app state tasks                          # Filter state by module prefix, field, or dotted path
+my_app state --fields tasks.items,route     # Select multiple state paths in one call
 my_app tasks add --title "Review PR"        # Execute a protocol command
 my_app tasks search --text "Review"         # Run a protocol query
 ```

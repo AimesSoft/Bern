@@ -61,6 +61,8 @@ my_app window confirm-close --window settings#1 --confirmation settings#1:c1 --d
 ```sh
 my_app catalog                              # 查看完整命令与查询目录
 my_app state                                # 读取引擎实时状态快照
+my_app state tasks                          # 按模块前缀、字段名或点分路径过滤状态
+my_app state --fields tasks.items,route     # 一次读取多个状态路径
 my_app tasks add --title "审阅 PR"          # 执行业务命令
 my_app tasks search --text "PR"             # 执行引擎查询
 ```
