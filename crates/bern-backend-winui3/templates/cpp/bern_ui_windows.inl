@@ -223,6 +223,7 @@ inline std::vector<std::shared_ptr<Win>> all;
 /// completely when the primary window closes or the application exits.
 inline std::vector<std::shared_ptr<Win>> hiddenReusable;
 inline bool quitting = false;
+inline bool quitPending = false;
 
 inline std::shared_ptr<Win> Find(Win const* win) {
     for (auto const& candidate : all)
@@ -6599,6 +6600,8 @@ inline void DismissDialog(Win& win) {
 
 using CloseOutcome = std::function<void(std::optional<CloseResult> const&, std::optional<Failure> const&)>;
 
+inline void ContinueQuit();
+
 /// Apply a decision from the dialog or from an external entry. A save that
 /// fails keeps the window open.
 inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& confirmation, uint32_t decision, CloseOutcome completion) {
@@ -6615,6 +6618,7 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
             win->pending.Set(std::nullopt);
             DismissDialog(*win);
         }
+        quitPending = false;
         completion(std::nullopt, failure);
         return;
     }
@@ -6629,10 +6633,12 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
     case 0:
         FinishClose(win);
         completion(result, std::nullopt);
+        if (quitPending) ContinueQuit();
         break;
     case 1: {
         auto check = Evaluate(*win);
         if (!check || !check->save) {
+            quitPending = false;
             completion(std::nullopt, Failure{"invalid_params", "no save command"});
             return;
         }
@@ -6642,7 +6648,9 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
             if (!failure) {
                 FinishClose(win);
                 completion(result, std::nullopt);
+                if (quitPending) ContinueQuit();
             } else {
+                quitPending = false;
                 result.outcome = CloseResult::Rejected;
                 result.reason = "save_failed: " + failure->code + ": " + failure->message;
                 completion(result, std::nullopt);
@@ -6651,11 +6659,72 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
         break;
     }
     default:
+        quitPending = false;
         result.outcome = CloseResult::Rejected;
         result.reason = "cancelled";
         completion(result, std::nullopt);
         break;
     }
+}
+
+/// Walk open windows requiring close confirmation before terminating the app.
+inline void ContinueQuit() {
+    while (quitPending) {
+        std::shared_ptr<Win> target;
+        for (auto const& candidate : all) {
+            if (!candidate || candidate->closed || candidate->hiddenReusable || candidate->allowClose || candidate->attachedHost) {
+                continue;
+            }
+            if (candidate->pending.Peek().has_value()) {
+                target = candidate;
+                break;
+            }
+            auto check = Evaluate(*candidate);
+            if (check && check->needsConfirmation) {
+                target = candidate;
+                break;
+            }
+        }
+        if (!target) {
+            quitPending = false;
+            Quit();
+            return;
+        }
+        if (target->hwnd && IsWindow(target->hwnd)) {
+            if (!IsWindowVisible(target->hwnd)) ShowWindow(target->hwnd, SW_SHOW);
+            if (IsIconic(target->hwnd)) ShowWindow(target->hwnd, SW_RESTORE);
+            SetForegroundWindow(target->hwnd);
+        }
+        if (target->pending.Peek().has_value()) {
+            return;
+        }
+        try {
+            auto result = RequestClose(target, true);
+            if (result.outcome == CloseResult::ConfirmationRequired) {
+                return;
+            }
+        } catch (Fault const& fault) {
+            quitPending = false;
+            target->Fail(Failure{fault.code, fault.message});
+            return;
+        }
+    }
+}
+
+/// Request quitting the application after honoring any window `confirm_close` checks.
+inline void RequestQuit() {
+    if (quitPending) {
+        for (auto const& candidate : all) {
+            if (candidate && candidate->pending.Peek().has_value() && candidate->hwnd && IsWindow(candidate->hwnd)) {
+                if (IsIconic(candidate->hwnd)) ShowWindow(candidate->hwnd, SW_RESTORE);
+                SetForegroundWindow(candidate->hwnd);
+                break;
+            }
+        }
+        return;
+    }
+    quitPending = true;
+    ContinueQuit();
 }
 
 inline winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose pending) {
@@ -6698,6 +6767,7 @@ inline winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose 
     try {
         result = co_await dialog.ShowAsync();
     } catch (...) {
+        quitPending = false;
         co_return;
     }
     // Answered elsewhere, for example by an external entry.
@@ -8067,7 +8137,7 @@ inline void Popup(int x, int y) {
             bool on = Login::Enabled();
             menu.Item(c, bern::Text::Tr("bern.app.open_at_login"), true, on, [on](Ctx const&) { SetLogin(!on); });
         }
-        menu.Item(c, bern::Text::Tr("bern.app.quit"), true, false, [](Ctx const&) { WindowManager::Quit(); });
+        menu.Item(c, bern::Text::Tr("bern.app.quit"), true, false, [](Ctx const&) { WindowManager::RequestQuit(); });
         return 0;
     });
     // The menu closes when the pointer goes elsewhere only while its owner

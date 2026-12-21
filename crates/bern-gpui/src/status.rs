@@ -345,7 +345,7 @@ pub(crate) fn invoke_action(id: usize, cx: &mut App) {
             crate::login_item::set(next);
             sync(cx);
         }
-        EntryKind::Quit => cx.quit(),
+        EntryKind::Quit => windows::request_quit(cx),
         EntryKind::User(act, ctx) => {
             act(&ctx);
             sync(cx);

@@ -531,7 +531,7 @@ fn install(def: &'static AppDef) -> Rc<Host> {
 /// The menu bar: on macOS the system's standard menus, with their
 /// shortcuts; elsewhere the application menu with Quit.
 fn install_menus(def: &'static AppDef, cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| windows::request_quit(cx));
     let settings_window = def.windows.iter().find(|w| w.settings);
     if settings_window.is_some() {
         cx.on_action(|_: &OpenSettings, cx| windows::open_settings(cx));

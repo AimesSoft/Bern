@@ -1847,6 +1847,9 @@ final class BernHost {
         let closedGeneration = context.generation
         context.detached()
         bern_window_closed(handle, context.kind, closedGeneration)
+        #if os(macOS)
+        quitWindowDetached()
+        #endif
     }
 
     func sessionSet(
@@ -1951,6 +1954,9 @@ final class BernHost {
         completion: @escaping @MainActor (Result<BernCloseResult, BernCommandFailure>) -> Void
     ) {
         guard let handle else {
+            #if os(macOS)
+            cancelQuitIfPending()
+            #endif
             completion(.failure(BernCommandFailure(code: "engine_stopped", message: "the engine is not running")))
             return
         }
@@ -1969,6 +1975,9 @@ final class BernHost {
                 if problem.code == "stale_confirmation", context.pendingClose?.id == confirmation {
                     context.pendingClose = nil
                 }
+                #if os(macOS)
+                cancelQuitIfPending()
+                #endif
                 completion(.failure(problem))
                 return
             }
@@ -1979,13 +1988,22 @@ final class BernHost {
             case 0:
                 finishClose(context)
                 completion(.success(BernCloseResult(outcome: .closed, window: context.id, draftRevision: revision)))
+                #if os(macOS)
+                continueQuitIfPending()
+                #endif
             case 1:
                 guard let save = context.closeCheck?.save else {
+                    #if os(macOS)
+                    cancelQuitIfPending()
+                    #endif
                     completion(.failure(BernCommandFailure(code: "invalid_params", message: "no save command")))
                     return
                 }
                 save { [weak self] problem in
                     if let problem {
+                        #if os(macOS)
+                        self?.cancelQuitIfPending()
+                        #endif
                         completion(
                             .success(
                                 BernCloseResult(
@@ -1994,14 +2012,23 @@ final class BernHost {
                     } else {
                         self?.finishClose(context)
                         completion(.success(BernCloseResult(outcome: .closed, window: context.id, draftRevision: revision)))
+                        #if os(macOS)
+                        self?.continueQuitIfPending()
+                        #endif
                     }
                 }
             default:
+                #if os(macOS)
+                cancelQuitIfPending()
+                #endif
                 completion(
                     .success(
                         BernCloseResult(outcome: .rejected, window: context.id, draftRevision: revision, reason: "cancelled")))
             }
         } catch {
+            #if os(macOS)
+            cancelQuitIfPending()
+            #endif
             completion(.failure(BernCommandFailure(code: "invalid_reply", message: "\(error)")))
         }
     }

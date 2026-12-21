@@ -1194,6 +1194,8 @@ final class BernHostPlatform {
     @ObservationIgnored var openSettings: OpenSettingsAction?
     @ObservationIgnored var panelFactories: [String: @MainActor (String) -> BernFloatingPanelController] = [:]
     @ObservationIgnored var floatingPanels: [String: BernFloatingPanelController] = [:]
+    @ObservationIgnored var quitPending = false
+    @ObservationIgnored var quitAdvancing = false
     var dialogs: [String] = []
 }
 
@@ -1716,6 +1718,110 @@ extension BernHost {
             context.dismiss?()
         }
     }
+
+    private func sortedQuitCandidates() -> [BernWindowContext] {
+        windows.values.sorted { lhs, rhs in
+            let lhsPrimary = lhs.kindID == primary && lhs.key.isEmpty
+            let rhsPrimary = rhs.kindID == primary && rhs.key.isEmpty
+            if lhsPrimary != rhsPrimary { return lhsPrimary }
+            return lhs.instanceSlot < rhs.instanceSlot
+        }
+    }
+
+    private func nextQuitConfirmationCandidate() -> BernWindowContext? {
+        for candidate in sortedQuitCandidates() {
+            if candidate.allowsClose { continue }
+            if candidate.pendingClose != nil { return candidate }
+            if let check = candidate.closeCheck, check.needsConfirmation() {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    /// Run `confirm_close` checks on open windows before terminating the app
+    /// (for Cmd+Q, the application menu Quit item, Dock Quit, and status item Quit).
+    func requestQuit() -> NSApplication.TerminateReply {
+        if platform.quitPending {
+            if let pending = sortedQuitCandidates().first(where: { $0.pendingClose != nil }) {
+                NSApp.activate(ignoringOtherApps: true)
+                try? activate(pending)
+            }
+            return .terminateLater
+        }
+        while let candidate = nextQuitConfirmationCandidate() {
+            NSApp.activate(ignoringOtherApps: true)
+            try? activate(candidate)
+            if candidate.pendingClose != nil {
+                platform.quitPending = true
+                return .terminateLater
+            }
+            do {
+                let result = try requestClose(candidate)
+                if result.outcome == .confirmationRequired {
+                    platform.quitPending = true
+                    return .terminateLater
+                }
+            } catch let problem as BernCommandFailure {
+                failure = BernFailure(window: candidate.id, code: problem.code, message: problem.message)
+                return .terminateCancel
+            } catch {
+                return .terminateCancel
+            }
+        }
+        return .terminateNow
+    }
+
+    func continueQuitIfPending() {
+        guard platform.quitPending, !platform.quitAdvancing else { return }
+        platform.quitAdvancing = true
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                self.advanceQuitAfterClose()
+            }
+        }
+    }
+
+    private func advanceQuitAfterClose() {
+        defer { platform.quitAdvancing = false }
+        guard platform.quitPending else { return }
+        while let candidate = nextQuitConfirmationCandidate() {
+            NSApp.activate(ignoringOtherApps: true)
+            try? activate(candidate)
+            if candidate.pendingClose != nil {
+                return
+            }
+            do {
+                let result = try requestClose(candidate)
+                if result.outcome == .confirmationRequired {
+                    return
+                }
+            } catch let problem as BernCommandFailure {
+                failure = BernFailure(window: candidate.id, code: problem.code, message: problem.message)
+                cancelQuitIfPending()
+                return
+            } catch {
+                cancelQuitIfPending()
+                return
+            }
+        }
+        platform.quitPending = false
+        NSApplication.shared.reply(toApplicationShouldTerminate: true)
+    }
+
+    func cancelQuitIfPending() {
+        guard platform.quitPending else { return }
+        platform.quitPending = false
+        platform.quitAdvancing = false
+        NSApplication.shared.reply(toApplicationShouldTerminate: false)
+    }
+
+    func quitWindowDetached() {
+        guard platform.quitPending else { return }
+        if !windows.values.contains(where: { $0.pendingClose != nil }) {
+            continueQuitIfPending()
+        }
+    }
 }
 
 // MARK: - Dialogs
@@ -2074,6 +2180,10 @@ enum BernSnapshot {
 }
 
 final class BernAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated { BernHost.shared.requestQuit() }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         MainActor.assumeIsolated { BernStatusArea.quits }
     }

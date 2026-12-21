@@ -134,6 +134,9 @@ thread_local! {
     /// post-interaction idle memory trimming without spawning per-frame tasks.
     static LAST_UI_ACTIVITY: std::cell::Cell<Option<std::time::Instant>> =
         const { std::cell::Cell::new(None) };
+    /// True while an application quit request is walking open windows with
+    /// `confirm_close` checks.
+    static QUIT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether a single debounced post-interaction idle trim task is armed.
     static IDLE_TRIM_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -633,6 +636,7 @@ fn confirm_close_inner(
                 win.pending_close.borrow_mut().take();
                 changed_window(cx, &win.id);
             }
+            cancel_quit_if_pending();
             completion(Err(failure));
             return;
         }
@@ -645,9 +649,11 @@ fn confirm_close_inner(
             win.allow_close.set(true);
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             completion(Ok(CloseResult::closed(&win.id, revision)));
+            cx.defer(|cx| continue_quit_if_pending(cx));
         }
         1 => {
             let Some(save) = evaluate_close(def, win).and_then(|check| check.save) else {
+                cancel_quit_if_pending();
                 completion(Err(Failure::new("invalid_params", "no save command")));
                 return;
             };
@@ -668,20 +674,112 @@ fn confirm_close_inner(
                         crate::host::window_command_close_id(window_id.clone());
                         completion(Ok(CloseResult::closed(&saved_win.id, revision)));
                     }
-                    Err(failure) => completion(Ok(CloseResult::rejected(
-                        &saved_win.id,
-                        revision,
-                        format!("save_failed: {}: {}", failure.code, failure.message),
-                    ))),
+                    Err(failure) => {
+                        cancel_quit_if_pending();
+                        completion(Ok(CloseResult::rejected(
+                            &saved_win.id,
+                            revision,
+                            format!("save_failed: {}: {}", failure.code, failure.message),
+                        )))
+                    }
                 }),
             );
         }
-        _ => completion(Ok(CloseResult::rejected(
-            &win.id,
-            revision,
-            "cancelled".into(),
-        ))),
+        _ => {
+            cancel_quit_if_pending();
+            completion(Ok(CloseResult::rejected(
+                &win.id,
+                revision,
+                "cancelled".into(),
+            )))
+        }
     }
+}
+
+fn cancel_quit_if_pending() {
+    QUIT_PENDING.with(|pending| pending.set(false));
+}
+
+fn continue_quit_if_pending(cx: &mut App) {
+    if QUIT_PENDING.with(|pending| pending.get()) {
+        continue_quit(cx);
+    }
+}
+
+fn next_quit_candidate(cx: &mut App) -> Option<(AnyWindowHandle, &'static WindowDef, Rc<Win>)> {
+    let mut candidates = Vec::new();
+    for handle in cx.windows() {
+        let info = handle
+            .update(cx, |root, _, cx| {
+                root.downcast::<gpui_base::Root>()
+                    .ok()
+                    .and_then(|root| root.read(cx).view().clone().downcast::<WindowView>().ok())
+                    .map(|view| {
+                        let view = view.read(cx);
+                        (view.def, Rc::clone(&view.win))
+                    })
+            })
+            .ok()
+            .flatten();
+        if let Some((def, win)) = info {
+            candidates.push((handle, def, win));
+        }
+    }
+    let primary = host().def.primary;
+    candidates.sort_by(|(_, def_a, win_a), (_, def_b, win_b)| {
+        let a_primary = def_a.id == primary && win_a.key.is_empty();
+        let b_primary = def_b.id == primary && win_b.key.is_empty();
+        b_primary
+            .cmp(&a_primary)
+            .then_with(|| win_a.id.as_ref().cmp(win_b.id.as_ref()))
+    });
+    for (handle, def, win) in candidates {
+        if win.allow_close.get() {
+            continue;
+        }
+        if win.pending_close.borrow().is_some()
+            || evaluate_close(def, &win).is_some_and(|check| check.needs_confirmation)
+        {
+            return Some((handle, def, win));
+        }
+    }
+    None
+}
+
+fn continue_quit(cx: &mut App) {
+    while QUIT_PENDING.with(|pending| pending.get()) {
+        let Some((handle, def, win)) = next_quit_candidate(cx) else {
+            cancel_quit_if_pending();
+            cx.quit();
+            return;
+        };
+        cx.activate(true);
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        if win.pending_close.borrow().is_some() {
+            return;
+        }
+        match request_close_inner(def, &win, Some((handle, cx))) {
+            Ok(result) if result.outcome == CONFIRMATION_REQUIRED => return,
+            Ok(_) => {}
+            Err(_) => {
+                cancel_quit_if_pending();
+                return;
+            }
+        }
+    }
+}
+
+/// Request quitting the application after honoring any window `confirm_close` checks.
+pub(crate) fn request_quit(cx: &mut App) {
+    if QUIT_PENDING.with(|pending| pending.get()) {
+        if let Some((handle, _, _)) = next_quit_candidate(cx) {
+            cx.activate(true);
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        }
+        return;
+    }
+    QUIT_PENDING.with(|pending| pending.set(true));
+    continue_quit(cx);
 }
 
 /// Render the in-window close confirmation sheet over the window content.
@@ -1250,6 +1348,7 @@ pub(crate) fn force_close_id(window_id: &str, cx: &mut App) {
     if let Ok(handle) = find_handle(window_id, cx) {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
+    cx.defer(|cx| continue_quit_if_pending(cx));
 }
 
 /// Bring the primary window forward, reopening it if closed.
