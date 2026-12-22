@@ -391,7 +391,12 @@ func makePNG(width: Int, height: Int, r: UInt8 = 180, g: UInt8 = 60, b: UInt8 = 
         + appkit[pop_start..]
             .find("// MARK: - Scroll interaction")
             .unwrap();
+    // Keep the actual coordinator and hosting controller, but never present
+    // a transient popover that AppKit can auto-dismiss on an inactive runner.
     let pop_snippet = &appkit[pop_start..pop_end];
+    let show = "next.show(relativeTo: rect, of: anchor, preferredEdge: preferredEdge)";
+    assert_eq!(pop_snippet.matches(show).count(), 1);
+    let pop_snippet = pop_snippet.replace(show, "precondition(anchor.window?.isVisible == false)");
 
     let pop_harness = r#"
 import AppKit
@@ -479,14 +484,20 @@ extension EnvironmentValues {
 @MainActor enum BernFocusAppearance { static func apply(to window: NSWindow) {} }
 
 @main struct PopoverIdempotenceTest {
-    @MainActor static func main() {
+    @MainActor static func drainStateSync() async {
+        // FIFO barrier behind the coordinator's DispatchQueue.main.async block.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    @MainActor static func main() async {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let win = NSWindow(
             contentRect: NSRect(x: 400, y: 400, width: 320, height: 240),
             styleMask: [.titled], backing: .buffered, defer: false
         )
         win.isReleasedWhenClosed = false
-        win.orderBack(nil)
         let anchor = BernAppKitPopoverAnchor<Text>.AnchorView(frame: NSRect(x: 100, y: 100, width: 40, height: 24))
         win.contentView!.addSubview(anchor)
         let ctx = BernWindowContext()
@@ -522,7 +533,7 @@ extension EnvironmentValues {
             coord.stateSyncCount == 0,
             "updateNSView must NOT synchronously mutate @Observable PopoverState, got \(coord.stateSyncCount)"
         )
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        await drainStateSync()
         precondition(
             coord.stateSyncCount == 1,
             "25 back-to-back updateNSView calls must coalesce into 1 async PopoverState sync, got \(coord.stateSyncCount)"
@@ -542,14 +553,13 @@ extension EnvironmentValues {
             coord.stateSyncCount == 1,
             "appearance change must still defer @Observable PopoverState sync past updateNSView"
         )
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        await drainStateSync()
         precondition(
             coord.stateSyncCount == 2,
             "deferred appearance sync must run on next main turn, got \(coord.stateSyncCount)"
         )
 
         coord.teardown()
-        win.orderOut(nil)
     }
 }
 "#;

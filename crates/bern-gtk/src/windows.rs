@@ -3625,7 +3625,7 @@ fn continue_quit(application: &adw::Application) {
             Ok(_) => {}
             Err(failure) => {
                 cancel_quit_if_pending();
-                target.fail(failure);
+                target.fail(&failure);
                 return;
             }
         }

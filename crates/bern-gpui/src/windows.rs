@@ -649,7 +649,7 @@ fn confirm_close_inner(
             win.allow_close.set(true);
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             completion(Ok(CloseResult::closed(&win.id, revision)));
-            cx.defer(|cx| continue_quit_if_pending(cx));
+            cx.defer(continue_quit_if_pending);
         }
         1 => {
             let Some(save) = evaluate_close(def, win).and_then(|check| check.save) else {
@@ -1348,7 +1348,7 @@ pub(crate) fn force_close_id(window_id: &str, cx: &mut App) {
     if let Ok(handle) = find_handle(window_id, cx) {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
-    cx.defer(|cx| continue_quit_if_pending(cx));
+    cx.defer(continue_quit_if_pending);
 }
 
 /// Bring the primary window forward, reopening it if closed.

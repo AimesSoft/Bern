@@ -111,14 +111,13 @@ impl Generator<'_> {
                         return None;
                     }
                 }
-                Node::Match(node) => {
+                Node::Match(node)
                     if node
                         .arms
                         .iter()
-                        .any(|arm| bern_ir::holds_lowered_list(&arm.body))
-                    {
-                        return None;
-                    }
+                        .any(|arm| bern_ir::holds_lowered_list(&arm.body)) =>
+                {
+                    return None;
                 }
                 _ => {}
             }
