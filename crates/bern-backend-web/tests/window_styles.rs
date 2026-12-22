@@ -626,6 +626,7 @@ fn split_pane_scroll_native_view_and_row_divider_layout_rules() {
         ":is(.bern-modal, .bern-window-dialog):not(.bern-sized-height) .bern-vstack > .bern-scroll:not(.bern-sized-height) {\n  flex: 1 1 auto;\n}",
         ".bern-popover-panel:not(.bern-sized-height) .bern-vstack:not(.bern-sized-height) > .bern-scroll:not(.bern-sized-height) {\n  flex: 1 1 auto;\n}",
         ".bern-hstack > :is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {\n  align-self: stretch;\n  min-height: 0;\n}",
+        ".bern-vstack > .bern-layers:not(.bern-fill-height, .bern-layout-height) {\n  flex-shrink: 0;\n}",
     ] {
         assert!(
             features.contains(expected),
@@ -650,6 +651,14 @@ fn split_pane_scroll_native_view_and_row_divider_layout_rules() {
     assert!(
         js.contains("node.classList.contains(\"bern-native-view\")"),
         "layoutIntent must recognize .bern-native-view in bern.js"
+    );
+    assert!(
+        js.contains("dialog.classList.add(\"bern-sized-height\")"),
+        "Modal with explicit height must mark .bern-sized-height in bern.js"
+    );
+    assert!(
+        js.contains("element.classList.add(\"bern-sized-height\")"),
+        "Dialog window with explicit height must mark .bern-sized-height in bern.js"
     );
 }
 

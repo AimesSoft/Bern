@@ -5121,6 +5121,10 @@ test("SplitPane -> Row -> Stack -> Column -> ScrollView/NativeView layout chain,
     featuresCss.includes(".bern-hstack > :is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {\n  align-self: stretch;\n  min-height: 0;\n}"),
     "Row height-filling children must set min-height: 0"
   );
+  assert.ok(
+    featuresCss.includes(".bern-vstack > .bern-layers:not(.bern-fill-height, .bern-layout-height) {\n  flex-shrink: 0;\n}"),
+    "Non-flexible Stack in Column must keep its intrinsic height beside ScrollView"
+  );
 
   // Verify SplitPane height override, NativeView min-size, and Row vertical Divider rules in bern.css.
   assert.ok(bernCss.includes(".bern-vstack > .bern-split-pane:not(.bern-sized-height) {\n  height: auto;\n}"));
