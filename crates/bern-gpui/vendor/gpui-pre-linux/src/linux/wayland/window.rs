@@ -32,7 +32,9 @@ use wayland_protocols::{
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
-use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
+use crate::linux::wayland::{
+    display::WaylandDisplay, frame_pacing::uncapped_frame_pacing, serial::SerialKind,
+};
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
@@ -585,7 +587,7 @@ impl WaylandWindowState {
                     width: DevicePixels(f32::from(options.bounds.size.width) as i32),
                     height: DevicePixels(f32::from(options.bounds.size.height) as i32),
                 },
-                transparent: true,
+                transparent: !uncapped_frame_pacing(),
                 // Prefer Mailbox to avoid blocking. Falls back to FIFO if Mailbox is unsupported.
                 preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
             };
@@ -652,6 +654,9 @@ impl WaylandWindowState {
     }
 
     pub fn is_transparent(&self) -> bool {
+        if uncapped_frame_pacing() {
+            return false;
+        }
         self.decorations == WindowDecorations::Client
             || self.background_appearance != WindowBackgroundAppearance::Opaque
     }
@@ -765,6 +770,139 @@ enum FrameLoop {
     Scheduled,
     RetryScheduled,
     Parked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameCompletion {
+    WaitForCallback,
+    PresentFailureAwaitCallback,
+    RescheduleViaPing,
+    RetryViaTimer,
+    Park,
+}
+
+fn complete_frame_action(
+    frame_loop: FrameLoop,
+    presentation: PresentationState,
+    redraw_requested: bool,
+    uncapped: bool,
+) -> FrameCompletion {
+    if frame_loop == FrameLoop::AwaitingCallback {
+        return FrameCompletion::WaitForCallback;
+    }
+
+    if presentation.requires_presentation() {
+        // Before the first present, or when throttling skipped draw, a
+        // callback may never arrive. Otherwise let the compositor pace
+        // retries so an occluded window does not keep polling. Uncapped
+        // windows never own a frame callback, so retry them on the short
+        // timer instead.
+        if !uncapped
+            && frame_loop == FrameLoop::PresentationFailed
+            && presentation == PresentationState::RetryAfterPresent
+        {
+            return FrameCompletion::PresentFailureAwaitCallback;
+        }
+        return FrameCompletion::RetryViaTimer;
+    }
+
+    if frame_loop == FrameLoop::RescheduleRequested || redraw_requested {
+        return if uncapped {
+            FrameCompletion::RescheduleViaPing
+        } else {
+            FrameCompletion::RetryViaTimer
+        };
+    }
+
+    FrameCompletion::Park
+}
+
+#[cfg(test)]
+mod frame_completion_tests {
+    use super::{FrameCompletion, FrameLoop, PresentationState, complete_frame_action};
+
+    #[test]
+    fn uncapped_continuous_frames_resume_via_ping() {
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::RescheduleRequested,
+                PresentationState::Presented,
+                false,
+                true,
+            ),
+            FrameCompletion::RescheduleViaPing
+        );
+        assert_eq!(
+            complete_frame_action(FrameLoop::Ticking, PresentationState::Presented, true, true),
+            FrameCompletion::RescheduleViaPing
+        );
+    }
+
+    #[test]
+    fn uncapped_idle_frames_park() {
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::Ticking,
+                PresentationState::Presented,
+                false,
+                true,
+            ),
+            FrameCompletion::Park
+        );
+    }
+
+    #[test]
+    fn uncapped_presentation_failures_do_not_wait_for_callback() {
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::PresentationFailed,
+                PresentationState::RetryAfterPresent,
+                false,
+                true,
+            ),
+            FrameCompletion::RetryViaTimer
+        );
+    }
+
+    #[test]
+    fn capped_frames_keep_callback_and_timer_pacing() {
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::AwaitingCallback,
+                PresentationState::Presented,
+                false,
+                false,
+            ),
+            FrameCompletion::WaitForCallback
+        );
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::PresentationFailed,
+                PresentationState::RetryAfterPresent,
+                false,
+                false,
+            ),
+            FrameCompletion::PresentFailureAwaitCallback
+        );
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::RescheduleRequested,
+                PresentationState::Presented,
+                false,
+                false,
+            ),
+            FrameCompletion::RetryViaTimer
+        );
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::Ticking,
+                PresentationState::Presented,
+                false,
+                false,
+            ),
+            FrameCompletion::Park
+        );
+    }
 }
 
 pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
@@ -977,45 +1115,41 @@ impl WaylandWindowStatePtr {
     fn complete_frame(&self) {
         let mut state = self.state.borrow_mut();
 
-        let frame_loop = self.frame_loop.get();
-        if frame_loop == FrameLoop::AwaitingCallback {
-            return;
-        }
-
-        if state.presentation.requires_presentation() {
-            // Before the first present, or when throttling skipped draw, a
-            // callback may never arrive. Otherwise let the compositor pace
-            // retries so an occluded window does not keep polling.
-            if frame_loop == FrameLoop::PresentationFailed
-                && state.presentation == PresentationState::RetryAfterPresent
-            {
+        let action = complete_frame_action(
+            self.frame_loop.get(),
+            state.presentation,
+            state.redraw_requested,
+            uncapped_frame_pacing(),
+        );
+        match action {
+            FrameCompletion::WaitForCallback => {}
+            FrameCompletion::PresentFailureAwaitCallback => {
                 if state.pending_frame_callback.is_none() {
                     let callback = state.surface.frame(&state.globals.qh, state.surface.id());
                     state.pending_frame_callback = Some(callback);
                 }
                 state.surface.commit();
                 self.frame_loop.set(FrameLoop::AwaitingCallback);
-                return;
             }
-
-            self.frame_loop.set(FrameLoop::RetryScheduled);
-            let surface_id = state.surface.id();
-            let client = state.client.clone();
-            drop(state);
-            client.schedule_frame_retry(&surface_id);
-            return;
+            FrameCompletion::RescheduleViaPing => {
+                self.frame_loop.set(FrameLoop::Scheduled);
+                let frame_ping = self.frame_ping.clone();
+                // Drop the state borrow before pinging: the event loop may
+                // immediately dispatch the frame and re-borrow this window.
+                drop(state);
+                frame_ping.ping();
+            }
+            FrameCompletion::RetryViaTimer => {
+                self.frame_loop.set(FrameLoop::RetryScheduled);
+                let surface_id = state.surface.id();
+                let client = state.client.clone();
+                drop(state);
+                client.schedule_frame_retry(&surface_id);
+            }
+            FrameCompletion::Park => {
+                self.frame_loop.set(FrameLoop::Parked);
+            }
         }
-
-        if frame_loop == FrameLoop::RescheduleRequested || state.redraw_requested {
-            self.frame_loop.set(FrameLoop::RetryScheduled);
-            let surface_id = state.surface.id();
-            let client = state.client.clone();
-            drop(state);
-            client.schedule_frame_retry(&surface_id);
-            return;
-        }
-
-        self.frame_loop.set(FrameLoop::Parked);
     }
 
     pub fn frame_callback_fired(&self, signal_at: Option<Instant>) {
@@ -2067,13 +2201,16 @@ impl PlatformWindow for WaylandWindow {
 
         // Surface state changed during this GPUI tick is included in this presentation.
         state.redraw_requested = false;
-        if state.pending_frame_callback.is_none() {
+        let uncapped = uncapped_frame_pacing();
+        if !uncapped && state.pending_frame_callback.is_none() {
             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
             state.pending_frame_callback = Some(callback);
         }
         if renderer.draw(scene) {
             state.presentation = PresentationState::Presented;
-            self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+            if !uncapped {
+                self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+            }
         } else {
             state.presentation = state.presentation.failed();
             self.0.frame_loop.set(FrameLoop::PresentationFailed);
@@ -2491,7 +2628,7 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
     // Client decorations include transparent shadows and antialiased corners,
     // so don't promise the compositor an opaque region.
     if state.background_appearance == WindowBackgroundAppearance::Opaque
-        && state.decorations == WindowDecorations::Server
+        && (state.decorations == WindowDecorations::Server || uncapped_frame_pacing())
     {
         region.add(
             area.origin.x,
