@@ -317,24 +317,33 @@ fn msi_short_long_dir(index: usize, name: &str) -> String {
     format!("D{index}|{name}")
 }
 
-/// The MSI installer's file name.
-pub fn msi_name(app: &Application) -> String {
+/// The base stem for Windows package artifacts of a target.
+///
+/// The default `windows` target keeps `{product}-{version}-windows-{arch}`;
+/// custom Windows target names include the target name so multiple Windows
+/// targets in one manifest do not overwrite each other in `dist/`.
+pub fn artifact_stem(app: &Application, target_name: &str) -> String {
+    let label = if target_name.is_empty() || target_name == "windows" {
+        "windows"
+    } else {
+        target_name
+    };
     format!(
-        "{}-{}-windows-{}.msi",
+        "{}-{}-{label}-{}",
         product_name(app),
         app.app.version,
         architecture()
     )
 }
 
-/// The single-window `.exe` installer's file name.
-pub fn setup_name(app: &Application) -> String {
-    format!(
-        "{}-{}-windows-{}-setup.exe",
-        product_name(app),
-        app.app.version,
-        architecture()
-    )
+/// The MSI installer's file name for a Windows target.
+pub fn msi_name(app: &Application, target_name: &str) -> String {
+    format!("{}.msi", artifact_stem(app, target_name))
+}
+
+/// The single-window `.exe` installer's file name for a Windows target.
+pub fn setup_name(app: &Application, target_name: &str) -> String {
+    format!("{}-setup.exe", artifact_stem(app, target_name))
 }
 
 /// `payload.ddf`: MakeCAB directive file that builds `app.cab` with LZX
@@ -1107,14 +1116,14 @@ END
 }
 
 /// `setup.rc`: the icon, the manifest, the full version info and the packed files.
-pub fn setup_rc(app: &Application, icon: &Path) -> String {
+pub fn setup_rc(app: &Application, target_name: &str, icon: &Path) -> String {
     let name = name_in(app, &app.languages.default);
     version_rc(
         app,
         icon,
         &format!("{name} Setup"),
         &format!("{}-setup", app.app.id.replace('_', "-")),
-        &setup_name(app),
+        &setup_name(app, target_name),
         true,
     )
 }
@@ -1313,7 +1322,19 @@ mod tests {
         assert!(signed < cab && cab < msi && msi < msi_signed, "{script}");
         assert!(script.contains("msi.lib version.lib"), "{script}");
         assert!(script.contains(r#""%STAGED%""#), "{script}");
-        assert!(msi_name(&app).ends_with(".msi"));
+        assert!(msi_name(&app, "windows").ends_with(".msi"));
+        assert!(
+            msi_name(&app, "windows").contains("-windows-"),
+            "default target keeps existing MSI naming"
+        );
+        assert!(
+            msi_name(&app, "windows-win11").contains("-windows-win11-"),
+            "custom Windows target name disambiguates MSI artifacts"
+        );
+        assert!(
+            setup_name(&app, "windows-win10").contains("-windows-win10-"),
+            "custom Windows target name disambiguates setup.exe artifacts"
+        );
     }
 
     #[test]
@@ -1350,7 +1371,9 @@ mod tests {
         let first = info.find("L\"en\"").unwrap();
         assert!(info.find("L\"zh-Hans\"").unwrap() > first);
 
-        let script = setup_rc(&app, Path::new(r"C:\out\app\app.ico"));
+        let script = setup_rc(&app, "windows", Path::new(r"C:\out\app\app.ico"));
+        let custom_script = setup_rc(&app, "windows-win11", Path::new(r"C:\out\app\app.ico"));
+        assert!(custom_script.contains("-windows-win11-"));
         assert!(
             script.contains(r#"1 ICON "C:\\out\\app\\app.ico""#),
             "{script}"

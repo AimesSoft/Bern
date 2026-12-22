@@ -123,6 +123,8 @@ bern package --target windows
 - `<app>-<version>-windows-<arch>.msi` *(default)* — standard per-user Windows Installer package (no administrator privileges or UAC prompt required; built with Windows' built-in `makecab.exe` and `msi.lib`, no WiX required; purely declarative tables with no custom action binaries; includes a native directory-picker wizard and remembers custom install locations across upgrades from earlier `.msi` or legacy `-setup.exe` installations; populates PE `File.Version` and `MsiFileHash` while removing legacy `uninstall.exe` and uninstall registry entries; supports `msiexec /i <pkg>.msi INSTALLDIR="D:\Apps\MyApp" /qn` silent install and native Settings > Apps uninstall). Set `installer = "exe"` under `[targets.windows]` to build the single-window Direct2D `<app>-<version>-windows-<arch>-setup.exe` instead.
 - `<app>-<version>-windows-<arch>.zip` — portable archive containing the app, App-Local CRT DLLs, CLI, and Skill.
 
+When `Bern.toml` declares custom Windows target names (for example `[targets.windows-win11]` and `[targets.windows-win10]` for single-frontend splits), the target name replaces `windows` in the artifact file names (`<app>-<version>-<target>-<arch>.msi`, `-setup.exe`, and `.zip`) so builds do not overwrite one another in `target\bern\dist\`.
+
 Without a code-signing certificate, Windows SmartScreen warns users about an unsigned binary. Set either a certificate thumbprint in your Windows certificate store or a `.pfx` file path to sign both the app binaries and the installer with SHA-256 timestamping:
 
 ```powershell

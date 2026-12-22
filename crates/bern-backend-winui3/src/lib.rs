@@ -819,8 +819,12 @@ impl Target for WinUi3Windows {
         let dist = dist_dir(context);
         let kind = installer::InstallerKind::from_config(context.target.installer.as_deref());
         let artifact = match kind {
-            installer::InstallerKind::Msi => dist.join(installer::msi_name(app)),
-            installer::InstallerKind::Exe => dist.join(installer::setup_name(app)),
+            installer::InstallerKind::Msi => {
+                dist.join(installer::msi_name(app, &context.target.name))
+            }
+            installer::InstallerKind::Exe => {
+                dist.join(installer::setup_name(app, &context.target.name))
+            }
         };
         let mut files = files_below(&bundle).map_err(|error| {
             vec![Diagnostic::error(format!(
@@ -865,11 +869,7 @@ impl Target for WinUi3Windows {
         };
         let (zip_step, zip) = archive(
             &staged,
-            &dist.join(format!(
-                "{product}-{}-windows-{}",
-                app.app.version,
-                glue::architecture()
-            )),
+            &dist.join(installer::artifact_stem(app, &context.target.name)),
         );
         let mut steps = vec![
             BuildStep::RemoveIfExists {
@@ -911,7 +911,7 @@ impl Target for WinUi3Windows {
                     ),
                     text(
                         "setup.rc",
-                        installer::setup_rc(app, &output.join("app/app.ico")),
+                        installer::setup_rc(app, &context.target.name, &output.join("app/app.ico")),
                     ),
                     text(
                         "uninstall.rc",
