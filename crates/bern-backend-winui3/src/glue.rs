@@ -218,6 +218,7 @@ pub struct Script<'a> {
     /// What the precompiled header is made of that Bern knows: the runtime
     /// and the options. The script adds the compiler, the SDK and paths.
     pub precompiled: &'a str,
+    pub component_units: &'a [String],
     pub frontends: Frontends,
 }
 
@@ -269,6 +270,16 @@ call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" {arch} >nul || goto failed
     )
 }
 
+// Keep build flags in both the generated script and the PCH fingerprint.
+// A missing/unknown setting leaves the normal frontend and window order alone.
+fn startup_options(mode: Option<&str>, frontends: Frontends) -> &'static str {
+    match mode {
+        Some("auto") if frontends.winui => " /DBERN_FIRST_FRAME=1",
+        Some("parallel") if frontends.winui => " /DBERN_FIRST_FRAME=1 /DBERN_PARALLEL_ENGINE=1",
+        _ => "",
+    }
+}
+
 /// The compiler options of every source, the precompiled header's included.
 pub fn compile_options(release: bool, frontends: Frontends) -> String {
     let opt = if release {
@@ -277,9 +288,13 @@ pub fn compile_options(release: bool, frontends: Frontends) -> String {
         "/Od /Z7"
     };
     format!(
-        "/nologo /c /std:c++20 /EHsc /MD {opt} /Gy /Gw /bigobj /permissive- /utf-8 /W3 /wd4505 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DBERN_WITH_WINUI={} /DBERN_WITH_ISLANDS={}",
+        "/nologo /c /std:c++20 /EHsc /MD {opt} /Gy /Gw /bigobj /permissive- /utf-8 /W3 /wd4505 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DBERN_WITH_WINUI={} /DBERN_WITH_ISLANDS={}{}",
         u8::from(frontends.winui),
-        u8::from(frontends.islands)
+        u8::from(frontends.islands),
+        startup_options(
+            std::env::var("BERN_WINDOWS_STARTUP").ok().as_deref(),
+            frontends
+        )
     )
 }
 
@@ -334,6 +349,28 @@ pub fn build_script(script: &Script) -> String {
         .chain(["\"%APP%\\app_catalog.cpp\"".to_string()])
         .collect::<Vec<_>>()
         .join(" ");
+    // Splitting happens only for serial builds. Keep each extra source on
+    // its own line, even when the emitted script is invoked manually later.
+    // A single expanded cmd.exe command cannot hold an arbitrary input list.
+    let compile_components: String = script
+        .component_units
+        .iter()
+        .map(|name| {
+            format!(
+                "cl %CFLAGS% /Yu\"bern_pch.h\" %PCH% \"%APP%\\runtime\\{name}.cpp\" || goto failed\n"
+            )
+        })
+        .collect();
+    let (push, response, on_failure, pop) = if script.component_units.is_empty() {
+        ("", "", "goto failed", "")
+    } else {
+        (
+            "pushd \"%OBJ%\" || goto failed\n",
+            " @\"%APP%\\app_components.rsp\"",
+            "(popd & goto failed)",
+            "popd\n",
+        )
+    };
     // WinUI 3 links the bootstrapper, which ships next to the executable;
     // the system XAML needs neither.
     let bootstrap_lib = if frontends.winui {
@@ -400,16 +437,24 @@ setlocal EnableDelayedExpansion
 >"%OBJ%\pch.key" echo(!KEY!
 endlocal
 :precompiled
+rem /MP1 still keeps more than one front end in memory until codegen.
+if not "%CARGO_BUILD_JOBS%"=="1" goto compile_parallel
+for %%u in ({sources}) do (
+    cl %CFLAGS% /Yu"bern_pch.h" %PCH% "%%~u" || goto failed
+)
+goto sources_done
+:compile_parallel
 cl %CFLAGS% /MP /Yu"bern_pch.h" %PCH% {sources} || goto failed
-rem `build.bat compile` stops here: a check of the generated sources.
+:sources_done
+{compile_components}rem `build.bat compile` stops here: a check of the generated sources.
 if /i "%~1"=="compile" exit /b 0
 rc /nologo /i "%APP%" /fo "%OBJ%\app.res" "%APP%\app.rc" || goto failed
 if not exist "%OUT%" mkdir "%OUT%"
 rem Symbols stay with the intermediate files, out of the application, while
 rem keeping a standard PE debug directory in the executable.
 del /q "%OUT%\%EXE%.pdb" 2>nul
-link /nologo /DEBUG /PDB:"%OBJ%\%EXE%.pdb" /LIBPATH:"%WEBVIEW2%\build\native\%ARCH%" /OUT:"%OUT%\%EXE%.exe" /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:EMBED /MANIFESTINPUT:"%APP%\app.manifest" {objects} "%OBJ%\app.res" "%ENGINE%"{bootstrap_lib} windowsapp.lib kernel32.lib user32.lib gdi32.lib opengl32.lib ole32.lib oleaut32.lib advapi32.lib shell32.lib shlwapi.lib dwmapi.lib ntdll.lib userenv.lib ws2_32.lib bcrypt.lib dbghelp.lib secur32.lib crypt32.lib ncrypt.lib iphlpapi.lib synchronization.lib propsys.lib uuid.lib || goto failed
-{bootstrap_dll}
+{push}link /nologo /DEBUG /PDB:"%OBJ%\%EXE%.pdb" /LIBPATH:"%WEBVIEW2%\build\native\%ARCH%" /OUT:"%OUT%\%EXE%.exe" /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:EMBED /MANIFESTINPUT:"%APP%\app.manifest" {objects}{response} "%OBJ%\app.res" "%ENGINE%"{bootstrap_lib} windowsapp.lib kernel32.lib user32.lib gdi32.lib opengl32.lib ole32.lib oleaut32.lib advapi32.lib shell32.lib shlwapi.lib dwmapi.lib ntdll.lib userenv.lib ws2_32.lib bcrypt.lib dbghelp.lib secur32.lib crypt32.lib ncrypt.lib iphlpapi.lib synchronization.lib propsys.lib uuid.lib || {on_failure}
+{pop}{bootstrap_dll}
 set "CRTDIR="
 if defined VCToolsRedistDir (
     for /d %%d in ("%VCToolsRedistDir%%ARCH%\Microsoft.VC*.CRT") do set "CRTDIR=%%d"
@@ -626,6 +671,57 @@ pub fn manifest(app: &Application) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_build_commands_do_not_grow_with_the_source_count() {
+        let many: Vec<_> = (0..128).map(|i| format!("bern_winui_{i}")).collect();
+        let script = build_script(&Script {
+            bundle: Path::new("out"),
+            executable: "app",
+            engine: Path::new("engine.lib"),
+            cache: Path::new("cache"),
+            release: true,
+            precompiled: "key",
+            component_units: &many,
+            frontends: Frontends {
+                winui: true,
+                islands: false,
+            },
+        });
+        assert_eq!(
+            script.matches(r#"\runtime\bern_winui_"#).count(),
+            many.len()
+        );
+        assert!(script.contains(r#"@"%APP%\app_components.rsp""#));
+        assert!(script.lines().all(|line| line.len() < 2048));
+        assert!(!script.contains("bern_winui_127.obj"));
+    }
+
+    #[test]
+    fn first_frame_order_is_opt_in_and_respects_single_frontend_builds() {
+        let both = Frontends {
+            winui: true,
+            islands: true,
+        };
+        assert_eq!(startup_options(None, both), "");
+        assert_eq!(startup_options(Some("unknown"), both), "");
+        let auto = startup_options(Some("auto"), both);
+        assert_eq!(auto, " /DBERN_FIRST_FRAME=1");
+        let winui = Frontends {
+            islands: false,
+            ..both
+        };
+        let islands = Frontends {
+            winui: false,
+            ..both
+        };
+        assert_eq!(startup_options(Some("auto"), winui), auto);
+        assert_eq!(startup_options(Some("auto"), islands), "");
+        let parallel = " /DBERN_FIRST_FRAME=1 /DBERN_PARALLEL_ENGINE=1";
+        assert_eq!(startup_options(Some("parallel"), winui), parallel);
+        assert_eq!(startup_options(Some("parallel"), both), parallel);
+        assert_eq!(startup_options(Some("parallel"), islands), "");
+    }
 
     #[test]
     fn resource_strings_keep_their_characters() {

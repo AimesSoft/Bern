@@ -304,6 +304,8 @@ tasks ui inspect
 tasks tasks add --title "发布 v1.0"
 ```
 
+WinUI 3 构建可在合成器启动时并行创建主窗口的页面。大型界面可设置 `CARGO_BUILD_JOBS=1`，逐组编译组件。参见 [Windows 启动选项](Docs/zh-CN/Platforms/Windows.md)。
+
 更多完整的多页应用见仓库示例：[控件展示应用](examples/showcase)（全部标准控件、引擎异步搜索、列表到详情导航、视频以及带关闭确认的设置窗口）、[计划应用](examples/planner)（模块化应用、样式覆盖、弹簧动效与 `Canvas`）、[图案集](examples/gallery)（海报墙、比例时间轴、四档自适应布局与文件拖入）、[原生控件示例](examples/native-controls)（六个后端紧邻嵌入 `NativeView`）、[手表端示例](examples/wearos)（手表目标）与[动画 SVG](examples/svg-animation)（纯 Rust 矢量动画）。
 
 ## 为 AI 而建

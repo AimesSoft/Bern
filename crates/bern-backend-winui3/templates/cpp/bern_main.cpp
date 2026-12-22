@@ -153,6 +153,9 @@ static std::optional<int> RunWinUI() {
     bool bootstrapped = UseInstalledRuntime();
     bool inbox = !bootstrapped && UseInboxRuntime();
     if (!bootstrapped && !inbox) return std::nullopt;
+#if BERN_FIRST_FRAME
+    bern::Host::WinUIStartup::Run();
+#endif
     auto folder = RuntimeFolder();
     bern::Report("interface: WinUI 3 on " + winrt::to_string(folder.substr(folder.find_last_of(L'\\') + 1)));
     // The copy that comes with Windows does not lead WinUI to its own

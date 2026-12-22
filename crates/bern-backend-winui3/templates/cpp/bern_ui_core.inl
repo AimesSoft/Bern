@@ -1942,6 +1942,8 @@ struct ModalEntry {
 struct ModalHost {
     std::vector<std::shared_ptr<ModalEntry>> stack;
     std::shared_ptr<ModalEntry> showing;
+    /// A window sheet holds this root until its native ShowAsync unwinds.
+    std::weak_ptr<Win> presentedSheet;
     bool syncQueued = false;
 };
 
@@ -1959,10 +1961,21 @@ struct Win {
     xaml::FrameworkElement failures{nullptr};
     controls::TextBlock failureText{nullptr};
     Cell<std::optional<PendingClose>> pending;
+    // Identity guards against a later draft. The flag stays true until the
+    // save completes and turns false while the presenter is restored.
+    std::shared_ptr<bool> closeAfterSave;
+    // Includes edits and superseding requests during reentrant UI callbacks.
+    uint64_t closeRevision = 0;
     bool allowClose = false;
     std::unique_ptr<Scope> scope = std::make_unique<Scope>();
     bool command = false;
-    std::vector<std::pair<std::function<bool(Facts const&)>, std::function<void(std::optional<Failure> const&)>>> waits;
+    struct PresentationRequest {
+        std::function<bool(Facts const&)> satisfied;
+        std::function<void(std::optional<Failure> const&)> complete;
+        uint64_t id;
+    };
+    uint64_t nextPresentation = 0;
+    std::vector<PresentationRequest> waits;
     controls::ContentDialog dialog{nullptr};
     std::string dialogConfirmation;
     bool reportQueued = false;
@@ -2040,6 +2053,10 @@ struct Win {
 
     /// `window.idle`: no input for the window's `idle_after` seconds.
     Cell<bool> fullscreen{false};
+    bool changingFullscreen = false;
+    // An inactive host may need to be maximized on activation after full screen.
+    bool maximizeOnFullscreenRestore = false;
+    std::optional<std::pair<double, double>> initialPlacement;
     Cell<bool> touch{winrt::Windows::Devices::Input::TouchCapabilities().TouchPresent() != 0};
     Cell<bool> idle{false};
     /// `window.hovered`: pointer is inside this window (debounced by `hover_leave_delay`).
@@ -2213,6 +2230,20 @@ struct Win {
     std::string appearanceMode;
     /// `WindowSet(icon:)` as last chosen, and the loaded non-shared HICONs.
     std::wstring iconFile;
+    bool initialChromePending = false;
+    bool initialFocusRequested = false;
+#if BERN_WINUI && BERN_FIRST_FRAME
+    bool initialOpenFailed = false;
+    bool initialContentSet = false;
+    bool initialRedrawSuspended = false;
+    bool initialSplitClaimed = false;
+    std::function<void()> attachInitialPanes;
+#endif
+    void AttachInitialPanes() {
+#if BERN_WINUI && BERN_FIRST_FRAME
+        if (attachInitialPanes) std::exchange(attachInitialPanes, {})();
+#endif
+    }
     HICON bigIcon = nullptr, smallIcon = nullptr;
     uint64_t iconGeneration = 0;
     /// Last applied dark-mode state (-1 unset, 0 light, 1 dark) for the
@@ -2250,6 +2281,9 @@ struct Win {
 #endif
     /// A dialog window's content dialog, and the window it shows over.
     controls::ContentDialog sheet{nullptr};
+    /// Preserve the mounted content and draft if native presentation fails.
+    controls::ContentDialog retrySheet{nullptr};
+    bool sheetOpened = false;
     Win* owner = nullptr;
     /// Coordinates stacked `Modal` and `Alert` content dialogs on this window's XAML root.
     std::shared_ptr<ModalHost> modalHost = std::make_shared<ModalHost>();
@@ -2317,8 +2351,9 @@ inline std::function<void(Failure const&)> ShowIn(Ctx const& ctx) {
     auto win = ctx.win;
     // The reply may come after the window ended.
     std::weak_ptr<bool> alive = win ? std::weak_ptr<bool>(win->life) : std::weak_ptr<bool>();
-    return [win, alive](Failure const& failure) {
-        if (!alive.expired()) win->Fail(failure);
+    return [win, alive, generation = win ? win->generation : 0](Failure const& failure) {
+        if (!alive.expired() && !win->closed && !win->hiddenReusable && win->generation == generation)
+            win->Fail(failure);
     };
 }
 

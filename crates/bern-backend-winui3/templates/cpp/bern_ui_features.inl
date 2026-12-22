@@ -4147,7 +4147,13 @@ inline void Swipe(Parent const& p, Ctx const& ctx, GestureProps props, Build con
     auto run = Run(ctx, props.action);
     auto commit = Run(ctx, props.onCommit);
     auto set = [ctx, field, low, high](double value) { SetDraft(ctx, field, Value::Float((std::clamp)(value, low, high))); };
-    auto active = [ctx, field = props.active](bool value) { if (field) SetDraft(ctx, *field, Value::Bool(value)); };
+    // XAML may deliver Unloaded after the window has released its session.
+    // A live view being removed still clears the drag flag on its owner.
+    std::weak_ptr<bool> owner = ctx.win ? ctx.win->life : std::weak_ptr<bool>{};
+    auto active = [ctx, field = props.active, owner](bool value) {
+        if (field && !owner.expired() && !ctx.win->closed && !ctx.win->hiddenReusable)
+            SetDraft(ctx, *field, Value::Bool(value));
+    };
     active(false);
     auto drag = std::make_shared<SwipeDrag>();
     auto live = std::make_shared<bool>(true);
@@ -4275,7 +4281,11 @@ inline void Swipe(Parent const& p, Ctx const& ctx, GestureProps props, Build con
         root.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(events->released), true);
         root.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(events->canceled), true);
     });
-    area.Unloaded([events, cancel](auto&&, auto&&) { events->Detach(); cancel(); });
+    area.Unloaded([events, cancel, live](auto&&, auto&&) {
+        if (!*live) return; // OnCleanup has already detached and canceled.
+        events->Detach();
+        cancel();
+    });
     Reactive::OnCleanup([events, cancel, live] { *live = false; events->Detach(); cancel(); });
     auto text = Bound(ctx, props.label);
     BindName(area, text);

@@ -186,6 +186,29 @@ fn host_capabilities_are_non_visual_and_do_not_write_brightness_value() {
     assert!(!brightness.contains("props.value"));
 }
 
+#[test]
+fn swipe_unload_must_not_write_after_session_disposal() {
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    let swipe = features
+        .split_once("inline void Swipe(")
+        .unwrap()
+        .1
+        .split_once("\n}\n")
+        .unwrap()
+        .0;
+    let active = swipe.split_once("auto active = ").unwrap().1;
+    let active = active.split_once("active(false);").unwrap().0;
+    assert!(active.contains("!owner.expired() && !ctx.win->closed && !ctx.win->hiddenReusable"));
+    assert!(active.find("!ctx.win->hiddenReusable").unwrap() < active.find("SetDraft(").unwrap());
+    let unload = swipe.split_once("area.Unloaded(").unwrap().1;
+    let (unload, cleanup) = unload.split_once("Reactive::OnCleanup(").unwrap();
+    assert!(unload.contains("if (!*live) return;"));
+    assert!(unload.find("return;").unwrap() < unload.find("cancel();").unwrap());
+    // A removed element in a live session still releases its pointer capture
+    // and clears the active flag regardless of which callback runs first.
+    assert!(cleanup.contains("*live = false; events->Detach(); cancel();"));
+}
+
 #[cfg(not(windows))]
 #[test]
 fn portable_gesture_runtime_executes_tap_drag_and_cancel_sequences() {

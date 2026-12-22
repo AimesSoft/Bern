@@ -487,6 +487,46 @@ impl Target for WinUi3Windows {
                     ^ bern_protocol::fingerprint_bytes(source.as_bytes())),
             bern_protocol::fingerprint_bytes(include_bytes!("../templates/cpp/bern_ui_svg.inl"))
         );
+        let serial = std::env::var("CARGO_BUILD_JOBS").as_deref() == Ok("1");
+        let ui = generator.interface_units(serial.then_some(256 * 1024));
+        let mut component_units = Vec::new();
+        let mut component_files = Vec::new();
+        if !ui.groups.is_empty() {
+            component_files.push(GeneratedFile::text(
+                "app/app_components.inl",
+                ui.declarations,
+            ));
+            for (index, group) in ui.groups.into_iter().enumerate() {
+                let body = format!("app_views_{index}.inl");
+                component_files.push(GeneratedFile::text(format!("app/{body}"), group));
+                for (namespace, enabled, winui) in [
+                    ("winui", frontends.winui, 1),
+                    ("islands", frontends.islands, 0),
+                ] {
+                    if !enabled {
+                        continue;
+                    }
+                    let name = format!("bern_{namespace}_{index}");
+                    let source = format!(
+                        "#include \"bern_pch.h\"\n#define BERN_WINUI {winui}\n\
+                         namespace bern::{namespace} {{\n#include \"app_components.inl\"\n\
+                         #include \"{body}\"\n}}\n#undef BERN_WINUI\n"
+                    );
+                    component_files.push(GeneratedFile::text(
+                        format!("app/runtime/{name}.cpp"),
+                        source,
+                    ));
+                    component_units.push(name);
+                }
+            }
+            // Only generated ASCII file names enter the linker response file.
+            // Link from the object directory to keep user paths out of it.
+            let objects: String = component_units
+                .iter()
+                .map(|name| format!("{name}.obj\r\n"))
+                .collect();
+            component_files.push(GeneratedFile::text("app/app_components.rsp", objects));
+        }
         let mut files = vec![
             GeneratedFile::text("glue/Cargo.toml", glue::cargo_toml(context, app)),
             GeneratedFile::text("glue/.cargo/config.toml", glue::cargo_config()),
@@ -515,6 +555,7 @@ impl Target for WinUi3Windows {
                     cache: &cache,
                     release: context.release,
                     precompiled: &svg_identity,
+                    component_units: &component_units,
                     frontends,
                 }),
             ),
@@ -533,8 +574,9 @@ impl Target for WinUi3Windows {
                 "app/app_catalog.cpp",
                 generator.catalog(app.protocol.fingerprint()),
             ),
-            GeneratedFile::text("app/app_ui.inl", generator.interface()),
+            GeneratedFile::text("app/app_ui.inl", ui.entry),
         ];
+        files.extend(component_files);
         for (rel, content) in generator.native_generated_files() {
             files.push(GeneratedFile::text(rel, content));
         }

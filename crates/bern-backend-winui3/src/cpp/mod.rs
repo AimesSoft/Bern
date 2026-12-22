@@ -1,11 +1,12 @@
 //! C++ generation from the IR.
 //!
-//! Two sources come out. `app_catalog.cpp` holds what does not depend on a
+//! `app_catalog.cpp` holds what does not depend on a
 //! XAML namespace: strings, types, commands, sessions and the rest of the
 //! catalog, compiled once. `app_ui.inl` builds every component and window
 //! from the runtime's standard components (`B::`); the runtime includes it
 //! once per front end, inside `bern::winui` (WinUI 3) and `bern::islands`
-//! (the system XAML), so the same declarations drive both.
+//! (the system XAML), so the same declarations drive both. Large serial
+//! builds can compile groups of components in separate translation units.
 //!
 //! Expressions become C++ expressions over schema values evaluated in a
 //! context `c`; locals (component parameters, row variables, pattern
@@ -28,6 +29,42 @@ use bern_ir::{
     SessionOp, Text, WindowOp,
 };
 use bern_protocol::{Type, TypeTable, Value};
+
+/// The entry unit and any additional groups it calls in the same namespace.
+#[derive(Default)]
+pub(crate) struct InterfaceUnits {
+    pub entry: String,
+    pub declarations: String,
+    pub groups: Vec<String>,
+}
+
+impl InterfaceUnits {
+    /// Start a new file before crossing the limit. A single large component
+    /// stays intact and does not absorb any of the following components.
+    fn add_component(&mut self, body: String, limit: usize) {
+        if let Some(tail) = self.groups.last_mut()
+            && tail.len() + body.len() <= limit
+        {
+            tail.push_str(&body);
+        } else {
+            self.groups.push(body);
+        }
+    }
+}
+
+#[test]
+fn component_groups_respect_the_limit_even_for_many_files() {
+    let mut units = InterfaceUnits::default();
+    for _ in 0..30 {
+        units.add_component("abcd".into(), 5);
+    }
+    assert_eq!(units.groups.len(), 30);
+    assert!(units.groups.iter().all(|body| body == "abcd"));
+    units.add_component("e".into(), 5);
+    units.add_component("abcdef".into(), 5);
+    units.add_component("g".into(), 5);
+    assert_eq!(units.groups[29..], ["abcde", "abcdef", "g"]);
+}
 
 /// Indented line writer.
 #[derive(Default)]

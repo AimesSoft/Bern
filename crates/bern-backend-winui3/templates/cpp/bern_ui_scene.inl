@@ -919,7 +919,9 @@ inline void SyncModalHost(std::shared_ptr<ModalHost> const& host) {
         }
         return;
     }
-    if (host->stack.empty()) return;
+    // A window sheet owns the same native slot. Its release schedules
+    // another sync, so the next modal stays queued instead of being lost.
+    if (host->stack.empty() || !host->presentedSheet.expired()) return;
     auto top = host->stack.back();
     if (!top->root || !top->root.XamlRoot()) return;
     if (top->suspended) *top->suspended = false;

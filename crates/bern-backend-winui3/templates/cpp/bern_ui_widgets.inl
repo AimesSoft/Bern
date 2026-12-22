@@ -2538,6 +2538,8 @@ inline std::function<void()> FocusOf(controls::Control const& control) {
 /// is on screen, unless something in its window has it.
 inline void DefaultFocus(Ctx const& ctx, char const* id) {
     if (!ctx.win || !ctx.win->root) return;
+    // The one-shot focus timer must see a fully attached, active window.
+    if (ctx.win->initialChromePending) ctx.win->initialFocusRequested = true;
     auto target = ctx.Target(id);
     Host::After(std::chrono::milliseconds(0), [target, root = winrt::make_weak(ctx.win->root)] {
         auto element = root.get();
@@ -10803,6 +10805,11 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
     };
     attachPaneClip(pane1);
     attachPaneClip(pane2);
+#if BERN_WINUI && BERN_FIRST_FRAME
+    // Claim before descending so nested splits are always built normally.
+    bool const stage = ctx.win && ctx.win->initialChromePending && ctx.win->unifiedMenuBar
+        && ctx.win->menuBar && Reactive::current && !std::exchange(ctx.win->initialSplitClaimed, true);
+#endif
     first(Parent::Aligned(pane1, xaml::HorizontalAlignment::Stretch, xaml::VerticalAlignment::Stretch), ctx);
     second(Parent::Aligned(pane2, xaml::HorizontalAlignment::Stretch, xaml::VerticalAlignment::Stretch), ctx);
 
@@ -10856,11 +10863,30 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
         controls::Grid::SetColumn(splitter, 1);
         controls::Grid::SetColumn(pane2, 2);
     }
-    grid.Children().Append(pane1);
-    grid.Children().Append(splitter);
-    grid.Children().Append(pane2);
-
     auto weakGrid = winrt::make_weak(grid);
+#if BERN_WINUI && BERN_FIRST_FRAME
+    // Build the native title bar with the splitter in place. Insert the
+    // panels during Loading. A synchronous window action in either builder
+    // consumes initialChromePending and requires the whole tree now.
+    if (stage && ctx.win->initialChromePending && !ctx.win->closed) {
+        grid.Children().Append(splitter);
+        ctx.win->attachInitialPanes = [weakGrid, pane1, pane2] {
+            if (auto target = weakGrid.get()) {
+                target.Children().Append(pane2);
+                target.Children().InsertAt(0, pane1);
+            }
+        };
+        Reactive::OnImmediateCleanup([win = ctx.win, alive = std::weak_ptr<bool>(ctx.win->life)] {
+            if (!alive.expired()) win->attachInitialPanes = nullptr;
+        });
+    } else
+#endif
+    {
+        grid.Children().Append(pane1);
+        grid.Children().Append(splitter);
+        grid.Children().Append(pane2);
+    }
+
     auto lastAppliedEff = std::make_shared<double>(-1.0);
     auto applySplit = [weakGrid, vertical, minFirstCell, minSecondCell, lastAppliedEff](double r) {
         auto g = weakGrid.get();

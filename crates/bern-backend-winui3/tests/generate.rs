@@ -376,6 +376,34 @@ fn a_target_can_build_one_front_end() {
 
     // Each choice has its own precompiled header.
     let (both, _, _) = generate(&[]);
+    // Each input should have its own compiler process under a single-job
+    // budget. Both paths must use exactly the same translation units.
+    for script in [&both, &script, &generate(&["xaml-islands"]).0] {
+        let (_, parallel) = script
+            .split_once(r#"if not "%CARGO_BUILD_JOBS%"=="1" goto compile_parallel"#)
+            .expect("honor the caller's one-job build budget");
+        let (serial, parallel) = parallel.split_once(":compile_parallel").unwrap();
+        let files = serial
+            .split_once("for %%u in (")
+            .unwrap()
+            .1
+            .split_once(") do (")
+            .unwrap()
+            .0;
+        assert!(serial.contains(r#"cl %CFLAGS% /Yu"bern_pch.h" %PCH% "%%~u" || goto failed"#));
+        assert!(serial.contains("goto sources_done"));
+        assert!(!serial.contains("/MP"));
+        let (parallel, rest) = parallel.split_once(":sources_done").unwrap();
+        let sources = parallel
+            .split_once(r#"cl %CFLAGS% /MP /Yu"bern_pch.h" %PCH% "#)
+            .unwrap()
+            .1
+            .split_once(" || goto failed")
+            .unwrap()
+            .0;
+        assert_eq!(files, sources);
+        assert!(rest.contains(r#"if /i "%~1"=="compile" exit /b 0"#));
+    }
     let key = |script: &str| {
         script
             .lines()
@@ -384,6 +412,124 @@ fn a_target_can_build_one_front_end() {
             .to_string()
     };
     assert_ne!(key(&both), key(&script));
+}
+
+/// Keep the process-wide build setting local to this test.
+#[test]
+fn serial_components_are_built_once_for_each_selected_front_end() {
+    if std::env::var("CARGO_BUILD_JOBS").as_deref() != Ok("1") {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "serial_components_are_built_once_for_each_selected_front_end",
+            ])
+            .env("CARGO_BUILD_JOBS", "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{result:?}"
+        );
+        return;
+    }
+
+    let (config, compiled) = showcase();
+    let root = workspace();
+    let mut app = bern_target_api::svg::prepare(&compiled.app, &windows_target(&config));
+    // Enlarge reachable components. Unreferenced copies would be pruned.
+    for component in &mut app.components {
+        if let bern_ir::Node::Element(root) = &mut component.body
+            && root.kind == "Form"
+        {
+            for _ in 0..5 {
+                root.children.extend_from_within(..);
+            }
+        }
+    }
+    let plain = bern_backend_winui3::Generator::new(&app).interface();
+    assert!(plain.contains("static void c_"));
+    assert!(!plain.contains("app_components.inl"));
+    for frontends in [vec![], vec!["winui3"], vec!["xaml-islands"]] {
+        let context = BuildContext {
+            project_dir: config.dir.clone(),
+            workspace_dir: root.clone(),
+            output_dir: root.join("target/bern-test/winui3-serial"),
+            target: TargetConfig {
+                frontends: frontends.iter().map(|name| name.to_string()).collect(),
+                ..windows_target(&config)
+            },
+            protocol_package: config.protocol_package.name.clone(),
+            protocol_path: config.protocol_package.dir.clone(),
+            protocol_module: compiled.protocol_module.clone(),
+            engine_package: config.engine_package.name.clone(),
+            engine_path: config.engine_package.dir.clone(),
+            engine_type: config.engine_type.clone(),
+            modules: Vec::new(),
+            framework: Framework::Path(root.join("crates")),
+            release: true,
+        };
+        let files = WinUi3Windows.generate(&app, &context).unwrap();
+        let read = |name: &str| {
+            files
+                .iter()
+                .find(|file| file.path == Path::new(name))
+                .map(|file| std::str::from_utf8(&file.contents).unwrap())
+        };
+        let script = read("app/build.bat").unwrap();
+        let header = read("app/app_components.inl").unwrap();
+        let objects = read("app/app_components.rsp").unwrap();
+        assert!(script.contains(r#"pushd "%OBJ%" || goto failed"#));
+        assert!(script.contains(r#"@"%APP%\app_components.rsp""#));
+        assert!(script.contains("|| (popd & goto failed)\r\npopd\r\n"));
+        let entry = read("app/app_ui.inl").unwrap();
+        assert!(entry.contains("#include \"app_components.inl\""));
+        assert!(entry.contains("B::Motion const M_press{"));
+        assert!(header.contains("extern B::Motion const M_press;"));
+        assert!(!header.contains("static void c_"));
+        assert_eq!(
+            entry.split_once("// Windows.").unwrap().1,
+            plain.split_once("// Windows.").unwrap().1
+        );
+        let mut bodies = entry.to_owned();
+        let mut groups = 0;
+        while let Some(group) = read(&format!("app/app_views_{groups}.inl")) {
+            assert!(!group.contains("#include") && !group.contains("B::Motion const"));
+            bodies.push_str(group);
+            for (name, frontend) in [("winui", "winui3"), ("islands", "xaml-islands")] {
+                let stem = format!("bern_{name}_{groups}");
+                let enabled = frontends.is_empty() || frontends.contains(&frontend);
+                let source = read(&format!("app/runtime/{stem}.cpp"));
+                assert_eq!(source.is_some(), enabled);
+                assert_eq!(
+                    script.matches(&format!("{stem}.cpp\"")).count(),
+                    usize::from(enabled)
+                );
+                assert_eq!(
+                    objects
+                        .lines()
+                        .filter(|s| *s == format!("{stem}.obj"))
+                        .count(),
+                    usize::from(enabled)
+                );
+                if let Some(source) = source {
+                    assert!(source.contains(&format!("namespace bern::{name} {{")));
+                    assert!(source.contains("#include \"app_components.inl\""));
+                    assert!(source.contains(&format!("#include \"app_views_{groups}.inl\"")));
+                }
+            }
+            groups += 1;
+        }
+        assert!(groups >= 2);
+        assert_eq!(
+            objects.lines().count(),
+            groups * if frontends.is_empty() { 2 } else { 1 }
+        );
+        for component in &app.components {
+            let function = format!("void c_{}(Parent const& p, Ctx const& c)", component.name);
+            assert_eq!(header.matches(&format!("{function};")).count(), 1);
+            assert_eq!(bodies.matches(&format!("{function} {{")).count(), 1);
+        }
+    }
 }
 
 /// Compile the generated sources on Windows where the Visual Studio C++
@@ -2543,21 +2689,193 @@ fn content_in_a_window_starts_at_its_top_leading_corner() {
         .split_once("inline void ToggleFullscreen(")
         .expect("ToggleFullscreen in bern_ui_windows.inl")
         .1;
+    let detach = toggle.find("win->window.SetTitleBar(nullptr);").unwrap();
+    let collapse = toggle
+        .find("win->titleBar.Visibility(xaml::Visibility::Collapsed);")
+        .unwrap();
     let disable_title_bar = toggle
         .find("win->window.ExtendsContentIntoTitleBar(false);")
         .expect("disable extended title bar before entering FullScreen");
+    assert!(detach < collapse && collapse < disable_title_bar);
+    assert!(
+        toggle.find("FinishInitialChrome(win.get());").unwrap()
+            < toggle.find("ChangeFullscreen(win, false);").unwrap()
+    );
     let enter_fullscreen = toggle
         .find("app.SetPresenter(AppWindowPresenterKind::FullScreen);")
         .expect("switch to FullScreen presenter");
     let leave_fullscreen = toggle
         .find("app.SetPresenter(AppWindowPresenterKind::Overlapped);")
         .expect("switch back to Overlapped presenter");
+    let left = &toggle[leave_fullscreen..];
+    assert!(
+        left.find("win->fullscreen.Set(false);").unwrap()
+            < left.find("WindowManager::RestoreTitleBar(*win);").unwrap()
+    );
+    assert!(
+        left.find("if (!IsWindowVisible(hwnd)) placement.showCmd = SW_HIDE;")
+            .unwrap()
+            < left
+                .find("SetWindowLongPtrW(hwnd, GWL_STYLE, frame)")
+                .unwrap()
+    );
+    assert!(
+        left.contains("(style & ~WS_OVERLAPPEDWINDOW) | (win->restoreStyle & WS_OVERLAPPEDWINDOW)")
+    );
+    assert!(left.contains("placement.flags &= ~WPF_RESTORETOMAXIMIZED;"));
+    assert!(left.contains("placement.showCmd = SW_SHOWMINNOACTIVE;"));
+    assert!(!left.contains("placement.flags |= WPF_RESTORETOMAXIMIZED;"));
+    assert!(
+        left.find("if (!SetWindowPlacement(hwnd, &placement))")
+            .unwrap()
+            < left
+                .find("win->maximizeOnFullscreenRestore = maximizeOnRestore;")
+                .unwrap()
+    );
+    assert!(windows.contains("visibility == 1 && maximizeOnFullscreenRestore"));
+    let report = windows
+        .split_once("inline void Win::Report()")
+        .unwrap()
+        .1
+        .split_once("inline void Win::ScheduleReport()")
+        .unwrap()
+        .0;
+    assert!(left.contains("bool const background = GetForegroundWindow() != hwnd;"));
+    assert!(left.contains(
+        "maximizeOnRestore = maximized && (!IsWindowVisible(hwnd) || IsIconic(hwnd) || background)"
+    ));
+    assert!(left.contains("else if (background) placement.showCmd = SW_SHOWNOACTIVATE;"));
+    assert!(toggle.contains("SWP_NOACTIVATE | SWP_NOZORDER"));
+    assert!(
+        windows
+            .contains("win->initialPlacement.emplace(width, height);\n    Mount(win, host, page);")
+    );
+    assert!(toggle.contains("ApplyInitialPlacement(win);\n    ChangeFullscreen(win, false);"));
+    assert!(windows.contains(
+        "if (firstFrame && win->closed) return win->id;\n    ApplyInitialPlacement(win);"
+    ));
+    let pending = left
+        .find(
+            "win->maximizeOnFullscreenRestore = std::exchange(win->fullscreenWasMaximized, false);",
+        )
+        .unwrap();
+    let defer = left
+        .find("if (returnMaximized) RestoreFullscreenPlacement(win);")
+        .unwrap();
+    assert!(pending < defer);
+    let minimize = left.find("ShowWindow(hwnd, SW_SHOWMINNOACTIVE);").unwrap();
+    let retry = left.find("wp.showCmd = SW_SHOWMINNOACTIVE;").unwrap();
+    assert!(pending < minimize && minimize < retry && retry < defer);
+    assert!(left[minimize..retry].contains("win->hwnd != hwnd"));
+    assert!(left[minimize..retry].contains("IsWindowVisible(hwnd) && !IsIconic(hwnd)"));
+    assert!(!left[..defer].contains("win->hasFullscreenNormalRect = false;"));
+    assert!(toggle.contains("if (!pending && GetWindowPlacement(hwnd, &wp))"));
+    assert!(report.contains("WindowManager::RestoreFullscreenPlacement(live);"));
+    let resume = windows
+        .split_once("inline void RestoreFullscreenPlacement(")
+        .unwrap()
+        .1
+        .split_once("namespace StatusArea")
+        .unwrap()
+        .0;
+    let focus = resume
+        .find("IsIconic(hwnd) || GetForegroundWindow() != hwnd) return;")
+        .unwrap();
+    let maximize = resume.find("ShowWindow(hwnd, SW_MAXIMIZE);").unwrap();
+    let restore = resume
+        .find("wp.rcNormalPosition = win->fullscreenNormalRect;")
+        .unwrap();
+    assert!(focus < maximize && maximize < restore);
+    assert!(resume[..maximize].contains("win->generation == generation"));
+    assert!(resume[maximize..restore].contains("GetForegroundWindow() != hwnd"));
+    let placed = resume
+        .find("!SetWindowPlacement(hwnd, &wp) || !current()")
+        .unwrap();
+    assert!(
+        placed
+            < resume
+                .find("win->hasFullscreenNormalRect = false;")
+                .unwrap()
+    );
+    assert!(
+        placed
+            < resume
+                .find("win->maximizeOnFullscreenRestore = false;")
+                .unwrap()
+    );
+    let save = windows
+        .split_once("check->save(ctx, [")
+        .unwrap()
+        .1
+        .split_once("FinishClose(win, result);")
+        .unwrap()
+        .0;
+    for check in [
+        "generation = win->generation",
+        "win->closed || win->hiddenReusable || win->generation != generation",
+        "win->closeAfterSave != ticket",
+        "stale_window",
+        "stale_confirmation",
+    ] {
+        assert!(save.contains(check), "missing async save guard: {check}");
+    }
+    let edit = windows
+        .split_once("inline bool Win::Write(")
+        .unwrap()
+        .1
+        .split_once("Reactive::Batch")
+        .unwrap()
+        .0;
+    assert!(edit.contains("if (!(CellOf(field).Peek() == value)) ++closeRevision;"));
+    assert!(!edit.contains("closeAfterSave.reset()"));
+    assert!(save.contains("revision = win->closeRevision"));
+    assert!(save.contains("win->closeAfterSave != ticket || win->closeRevision != revision"));
+    assert!(windows.contains("++win->closeRevision;\n    win->closeAfterSave.reset();"));
+    assert!(windows.contains("if (win->closeAfterSave && *win->closeAfterSave)"));
+    assert!(
+        windows.contains("if (quitPending && quitPending->save == ticket) waiting = quitPending;")
+    );
     let restore_after_leave = toggle[leave_fullscreen..]
         .find("WindowManager::RestoreTitleBar(*win);")
         .expect("restore title bar after returning to Overlapped");
     assert!(disable_title_bar < enter_fullscreen);
     assert!(restore_after_leave > 0);
     assert!(windows.contains("inline void RestoreTitleBar(Win& win)"));
+    let closing = windows
+        .split_once("inline void FinishClose(")
+        .unwrap()
+        .1
+        .split_once("inline CloseResult RequestClose(")
+        .unwrap()
+        .0;
+    let restore_first = closing.find("ChangeFullscreen(win, true);").unwrap();
+    let allow = closing.find("win->allowClose = true;").unwrap();
+    assert!(restore_first < allow && allow < closing.find("CanHideReusable(*win)").unwrap());
+    let revision = closing
+        .find("auto const revision = win->closeRevision;")
+        .unwrap();
+    let validate = closing
+        .find("win->closeRevision != revision || win->pending.Peek().has_value()")
+        .unwrap();
+    assert!(revision < restore_first && restore_first < validate && validate < allow);
+    assert!(windows.contains("if (win->closeAfterSave == ticket) win->closeAfterSave.reset();"));
+    assert!(closing[..allow].contains("result.outcome = CloseResult::Rejected;"));
+    assert_eq!(windows.matches("FinishClose(win, result);").count(), 3);
+    for part in [
+        "uint8_t size = fullscreen.Peek() ? 2",
+        "win.changingFullscreen || win.fullscreen.Peek()",
+        "if (facts.size == 2 && facts.visibility != 1)",
+        "return f.visibility == 0 && f.size != 2;",
+        "target.changingFullscreen = true;",
+        "target.changingFullscreen = previous;",
+        "if (!IsWindowVisible(hwnd)) placement.showCmd = SW_HIDE;",
+        "IsWindowVisible(hwnd) && !IsIconic(hwnd)",
+    ] {
+        assert!(
+            windows.contains(part),
+            "missing fullscreen handling: {part}"
+        );
+    }
     let restore = windows
         .split_once("inline void RestoreTitleBar(Win& win) {")
         .expect("RestoreTitleBar in bern_ui_windows.inl")
@@ -6256,7 +6574,7 @@ fn win10_islands_caption_buttons_mount_order_modals_and_popovers() {
         "SyncModalPopupBounds must never call UpdateLayout():\n{bounds}"
     );
     for expected in [
-        "B::ApplySystemDialogChrome(win->sheet,",
+        "B::ApplySystemDialogChrome(sheet, sheetDark);",
         "B::ApplySystemDialogChrome(win->dialog,",
         "B::SyncModalSmokeTheme((win->owner && win->owner->root) ? win->owner->root : win->root, theme);",
         "B::ApplySystemDialogChrome(dialog, B::IsDark(owner->root));",
@@ -8435,6 +8753,420 @@ fn winui3_lazy_row_tracks_scrollviewer_viewport_through_ancestor_transitions() {
 }
 
 #[test]
+fn first_frame_caption_height_waits_for_native_title_bar() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let fit = windows
+        .split_once("inline void FitCaptionHeight(Win& win) {")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    let finish = windows
+        .split_once("inline void FinishInitialChrome(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    let extend = finish
+        .find("win->window.ExtendsContentIntoTitleBar(true);")
+        .unwrap();
+    let set = finish
+        .find("win->window.SetTitleBar(win->titleBar);")
+        .unwrap();
+    let height = finish
+        .find("FitCaptionHeight(*win);")
+        .expect("synchronize caption height once the title bar is extended");
+    assert!(extend < set && set < height);
+    assert!(
+        fit.contains("if (win.initialChromePending || !win.window || !UnifiedHeader(win)) return;")
+    );
+    assert!(fit.contains(
+        "win.unifiedTall.Peek() ? TitleBarHeightOption::Tall : TitleBarHeightOption::Standard"
+    ));
+    assert!(fit.contains("if (bar.PreferredHeightOption() != wanted)"));
+}
+
+#[test]
+fn first_frame_startup_is_single_use_and_scoped_to_plain_primary_windows() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let guard = windows
+        .split_once("inline bool CanStagePrimary(")
+        .unwrap()
+        .1;
+    let guard = guard
+        .split_once("inline void RevealMountedWindow(")
+        .unwrap()
+        .0;
+    for check in [
+        "#if BERN_WINUI && BERN_FIRST_FRAME",
+        "app->statusItem",
+        "Host::openedFiles",
+        "app->catalog.primary",
+        "!def.unified",
+        "def.icon",
+        "def.dialog",
+        "def.multi",
+        "def.noActivate",
+        "other.dialog",
+        "other.attachTo",
+        "other.initialOpen",
+    ] {
+        assert!(guard.contains(check), "missing startup guard {check}");
+    }
+    let open = windows.split_once("inline std::string Open(").unwrap().1;
+    let open = open.split_once("inline void Show(").unwrap().0;
+    let menu = open.find("MenuBarArea::Mount").unwrap();
+    let icons = open.find("composeFirst = BeginInitialChrome(win)").unwrap();
+    let reveal = open
+        .find("if (composeFirst) RevealOnFirstFrame(win)")
+        .unwrap();
+    assert!(menu < icons && icons < reveal);
+    // A Watch can perform these operations synchronously while mounting.
+    // Finish title-bar setup before the operation, never after fullscreen.
+    let ops = windows.split_once("namespace WindowOps {").unwrap().1;
+    for action in ["ToggleFullscreen", "Open", "Activate", "Close"] {
+        let signature = format!("inline void {action}(Ctx const&");
+        let body = ops
+            .split_once(&signature)
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        let finish = body.find("FinishInitialChrome(ctx.win);").unwrap();
+        let operation = body.find(&format!("WindowManager::{action}(")).unwrap();
+        assert!(finish < operation);
+    }
+    for check in [
+        "initial && CanStagePrimary(*win)",
+        "if (!detach()) return",
+        "current->generation != generation",
+        "source.Content(root)",
+        "Open(def.id, {}, true)",
+        "Open(app->catalog.primary)",
+        "else RevealMountedWindow(win)",
+    ] {
+        assert!(windows.contains(check), "missing startup safeguard {check}");
+    }
+}
+
+#[test]
+fn winui_initial_split_claims_once_and_attaches_both_panes_before_activation() {
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let split = widgets.split_once("inline void SplitPane(").unwrap().1;
+    let split = split.split_once("auto lastAppliedEff").unwrap().0;
+    for guard in [
+        "#if BERN_WINUI && BERN_FIRST_FRAME",
+        "ctx.win->initialChromePending",
+        "ctx.win->unifiedMenuBar",
+        "ctx.win->menuBar",
+        "if (stage && ctx.win->initialChromePending && !ctx.win->closed)",
+        "Reactive::OnImmediateCleanup(",
+        "win->attachInitialPanes = nullptr",
+    ] {
+        assert!(split.contains(guard), "missing split guard {guard}");
+    }
+    let claim = split
+        .find("std::exchange(ctx.win->initialSplitClaimed, true)")
+        .unwrap();
+    let first = split.find("first(Parent::Aligned").unwrap();
+    let second = split.find("second(Parent::Aligned").unwrap();
+    let defer = split
+        .find("attachInitialPanes = [weakGrid, pane1, pane2]")
+        .unwrap();
+    assert!(claim < first && first < second && second < defer);
+    assert!(split[defer..].contains("target.Children().Append(pane2)"));
+    assert!(split[defer..].contains("target.Children().InsertAt(0, pane1)"));
+    assert!(core.contains("std::exchange(attachInitialPanes, {})()"));
+    assert!(
+        windows
+            .contains("if (!stagePanes || win->initialFocusRequested) win->AttachInitialPanes()")
+    );
+    let reveal = windows
+        .split_once("inline void RevealOnFirstFrame(")
+        .unwrap()
+        .1;
+    let reveal = reveal.split_once("inline std::string Open(").unwrap().0;
+    let attach = reveal
+        .find("FinishInitialChrome(current.get());")
+        .expect("mount both panes before allowing native input");
+    let activate = reveal.find("RevealMountedWindow(current);").unwrap();
+    let recheck = reveal.find("current->generation != generation").unwrap();
+    assert!(attach < recheck && recheck < activate);
+    assert_eq!(reveal.matches("AfterInitialFrame(").count(), 2);
+    assert!(!reveal[activate..].contains("AttachInitialPanes"));
+    assert!(windows.contains("DispatcherQueuePriority::Low, run"));
+    assert!(windows.contains("CompositionTarget::Rendered(state->token)"));
+    let show = windows
+        .split_once("inline void Show(Win& win) {")
+        .unwrap()
+        .1;
+    let finish = show.find("FinishInitialChrome(&win);").unwrap();
+    assert!(show[..finish].contains("InitialMount rollback"));
+    assert!(show[finish..].starts_with(
+        "FinishInitialChrome(&win);\n    if (win.closed) return;\n    ResumeInitialRedraw(win);"
+    ));
+    let session = windows
+        .split_once("inline void Handle(uint64_t request,")
+        .unwrap()
+        .1;
+    let attach = session
+        .find("WindowManager::FinishInitialChrome(primary.get());")
+        .unwrap();
+    assert!(attach < session.find("Run(request, index, reader);").unwrap());
+}
+
+#[test]
+fn winui_initial_split_joins_loading_and_rechecks_before_reveal() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let loading = windows.split_once("*token = win->root.Loading(").unwrap().1;
+    let loading = loading
+        .split_once("win->initialContentSet = true;")
+        .unwrap()
+        .0;
+    let finish = loading
+        .find("FinishInitialChrome(current.get(), true);")
+        .unwrap();
+    let attach = loading.find("current->AttachInitialPanes();").unwrap();
+    assert!(loading[finish..attach].contains(
+        "!current->closed && !current->hiddenReusable && current->generation == generation"
+    ));
+    let frame = windows
+        .split_once("inline void AfterInitialFrame(")
+        .unwrap()
+        .1;
+    let (frame, reveal) = frame.split_once("inline void RevealOnFirstFrame(").unwrap();
+    for guard in [
+        "if (!std::exchange(state->active, false)) return false;",
+        "if (!detach()) return;",
+        "current->closed || current->hiddenReusable || current->generation != generation",
+        "|| !current->hwnd || current->shownOnce) return;",
+        "win->scope->OnDispose([detach] { detach(); });",
+        "DispatcherQueuePriority::Low, run",
+    ] {
+        assert!(frame.contains(guard), "missing frame guard {guard}");
+    }
+    for event in ["Rendering", "Rendered"] {
+        assert!(frame.contains(&format!("CompositionTarget::{event}(state->token);")));
+        assert!(frame.contains(&format!(
+            "state->token = media::CompositionTarget::{event}([run]"
+        )));
+    }
+    let first = reveal
+        .find("AfterInitialFrame(win, InitialPass::Composed,")
+        .unwrap();
+    let guard = reveal.find("if (current->initialSplitClaimed)").unwrap();
+    let next = reveal
+        .find("AfterInitialFrame(current, InitialPass::Arranged, RevealMountedWindow);")
+        .unwrap();
+    assert!(first < guard && guard < next);
+    assert!(reveal[next..].contains(
+        "else
+            RevealMountedWindow(current);"
+    ));
+}
+
+#[test]
+fn a_one_shot_default_focus_timer_keeps_synchronous_activation() {
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let focus = widgets.split_once("inline void DefaultFocus(").unwrap().1;
+    let flag = focus
+        .find("if (ctx.win->initialChromePending) ctx.win->initialFocusRequested = true;")
+        .unwrap();
+    assert!(
+        flag < focus
+            .find("Host::After(std::chrono::milliseconds(0)")
+            .unwrap()
+    );
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let finish = windows
+        .split_once("inline void FinishInitialChrome(")
+        .unwrap()
+        .1;
+    let attach = finish
+        .find("win->initialFocusRequested) win->AttachInitialPanes();")
+        .unwrap();
+    let synchronous = finish.find("if (win->initialFocusRequested) {\n        FinishInitialChrome(win.get());\n        return false;").unwrap();
+    assert!(attach < synchronous);
+    assert!(windows.contains("else RevealMountedWindow(win);"));
+}
+
+#[test]
+fn winui_prepares_registered_views_only_on_first_launch_and_balances_initial_redraw() {
+    let main = include_str!("../templates/cpp/bern_main.cpp");
+    let claim = main.find("if (!bern::Host::Claim(").unwrap();
+    let start = main.find("if (auto code = RunWinUI())").unwrap();
+    assert!(claim < start);
+    let run = main
+        .split_once("static std::optional<int> RunWinUI() {")
+        .unwrap()
+        .1;
+    let found = run
+        .find("if (!bootstrapped && !inbox) return std::nullopt;")
+        .unwrap();
+    let prepare = run.find("bern::Host::WinUIStartup::Run();").unwrap();
+    assert!(found < prepare && prepare < run.find("int code = BernRunWinUI(").unwrap());
+    assert!(run[found..prepare].contains("#if BERN_FIRST_FRAME"));
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let open = windows.split_once("inline std::string Open(").unwrap().1;
+    assert!(open.contains("firstFrame && hwnd && !IsWindowVisible(hwnd)"));
+    assert!(open.contains("SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);"));
+    let resume = windows
+        .split_once("inline void ResumeInitialRedraw(")
+        .unwrap()
+        .1;
+    assert!(resume.contains("std::exchange(win.initialRedrawSuspended, false)"));
+    assert!(resume.contains("SendMessageW(win.hwnd, WM_SETREDRAW, TRUE, 0);"));
+    assert!(resume.contains("ResumeInitialRedraw(*win);\n        win->window.Activate();"));
+    assert!(windows.contains("if (!initialChromePending && !full"));
+    assert!(windows.contains("current->root.Loading(*token);"));
+    assert!(windows.contains("FinishInitialChrome(current.get(), true);"));
+}
+
+#[test]
+fn early_return_uses_only_members_available_to_the_compiled_frontend() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let open = windows.split_once("inline std::string Open(").unwrap().1;
+    let end = open
+        .split_once("if (composeFirst) RevealOnFirstFrame(win);")
+        .unwrap()
+        .0;
+    // Islands has no shownOnce, including when an opt-in dual build
+    // defines BERN_FIRST_FRAME for both translation units.
+    let (guard, code) = end
+        .rsplit_once("#if BERN_WINUI && BERN_FIRST_FRAME\n")
+        .unwrap();
+    assert!(guard.contains("#if !BERN_WINUI"));
+    assert_eq!(
+        code.trim(),
+        "if (firstFrame && (win->closed || win->hiddenReusable || win->shownOnce)) return win->id;\n#endif"
+    );
+}
+
+#[test]
+fn parallel_engine_is_optional_and_callbacks_wait_for_the_ui_thread() {
+    let base = include_str!("../templates/cpp/bern_base.cpp");
+    let ui = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let run = ui
+        .split_once("inline int Run(AppDef const& definition, std::wstring")
+        .unwrap()
+        .1;
+    let start = run
+        .find("boot.emplace(app->catalog, ResourcesDirectory());")
+        .unwrap();
+    assert!(run[..start].contains("#if BERN_PARALLEL_ENGINE"));
+    assert!(run[..start].contains("WindowManager::all.empty()"));
+    assert!(run[..start].contains("CanStagePrimary(def)"));
+    assert!(run[..start].contains("bern::Text::Install(app->catalog);"));
+    assert!(start < run.find("xaml::Application::Start(").unwrap());
+    let fallback = run
+        .split_once("inline int Run(AppDef const& definition) {")
+        .unwrap()
+        .1;
+    assert!(!fallback.contains("boot.emplace"));
+    assert!(ui.contains("firstFrame && preparedPrimary"));
+    let launch = ui.split_once("inline bool Launch(").unwrap().1;
+    assert!(
+        launch.find("preparedPrimary = xaml::Window()").unwrap()
+            < launch.find("Host::Start(").unwrap()
+    );
+    let ready = launch.find("Host::InitialEngine::Ready()").unwrap();
+    assert!(launch.find("bool launched = Launch(Resources())").unwrap() < ready);
+    assert!(launch[..ready].contains(
+        "launched && Host::InitialEngine::Pending() && WindowManager::CanReceiveStartup()"
+    ));
+    let can_receive = ui
+        .split_once("inline bool CanReceiveStartup()")
+        .unwrap()
+        .1
+        .split_once("inline void ReleasePreparedPrimary")
+        .unwrap()
+        .0;
+    assert!(can_receive.contains("!quitting && std::any_of(all.begin(), all.end()"));
+    assert!(can_receive.contains("win && !win->closed && !win->hiddenReusable && win->hwnd"));
+    assert!(!can_receive.contains("PrimaryHwnd()"));
+    let rollback = ui.split_once("inline void AbortInitialWindow(").unwrap().1;
+    assert!(
+        rollback.find("win->initialOpenFailed = true;").unwrap()
+            < rollback.find("Ended(win);").unwrap()
+    );
+    assert!(rollback.find("Ended(win);").unwrap() < rollback.find("win->window.Close();").unwrap());
+    assert!(rollback.contains("std::uncaught_exceptions() > exceptions"));
+    assert!(ui.contains("if (win.initialOpenFailed) return;"));
+    let mount = ui
+        .split_once("InitialMount rollback{firstFrame ? win : nullptr};")
+        .unwrap()
+        .1;
+    assert!(
+        mount
+            .find("std::exchange(preparedPrimary, nullptr)")
+            .unwrap()
+            < mount.find("Mount(win, host, page)").unwrap()
+    );
+    assert!(mount.contains(
+        "bool const composeFirst = BeginInitialChrome(win);\n    if (firstFrame && win->closed)"
+    ));
+    assert_eq!(
+        ui.matches("if (current->generation == generation) AbortInitialWindow(current)")
+            .count(),
+        2
+    );
+    assert!(ui.contains("WindowManager::InitialMount rollback{primary};"));
+    assert!(ui.contains("InitialMount rollback{win->initialChromePending || win->attachInitialPanes ? Find(win) : nullptr}"));
+    let gate = base.split_once("case kRun:").unwrap().1;
+    assert!(
+        gate.find("if (InitialEngine::Pending()) return 0;")
+            .unwrap()
+            < gate.find("Drain();").unwrap()
+    );
+    assert!(gate.contains("Post([] { if (onActivate) onActivate(); });"));
+    let start = base.split_once("InitialEngine::InitialEngine(").unwrap().1;
+    let worker = start
+        .split_once("worker = std::thread(")
+        .unwrap()
+        .1
+        .split_once("});")
+        .unwrap()
+        .0;
+    assert!(worker.contains("RoInitialize(RO_INIT_MULTITHREADED)"));
+    assert!(worker.contains("RoUninitialize();"));
+    assert!(worker.contains("result = MakeEngine("));
+    for disallowed in ["ReceiveState", "xaml::", "handle =", "PrepareEngine("] {
+        assert!(!worker.contains(disallowed));
+    }
+    let take = start
+        .split_once("bool InitialEngine::TakeResult(")
+        .unwrap()
+        .1;
+    assert!(
+        take.find("worker.join();").unwrap() < take.find("if (!invoked) return false;").unwrap()
+    );
+    assert!(take.contains("out = std::exchange(result, nullptr)"));
+    assert!(take.contains("failure = std::exchange(error, BernBuffer{})"));
+    let teardown = start
+        .split_once("InitialEngine::~InitialEngine()")
+        .unwrap()
+        .1;
+    assert!(
+        teardown.find("worker.join();").unwrap() < teardown.find("bern_app_stop(result);").unwrap()
+    );
+    assert!(teardown.contains("if (error.ptr) bern_buffer_free(error)"));
+    let install = base
+        .split_once("std::optional<std::string> Start(Catalog const& app")
+        .unwrap()
+        .1;
+    assert!(
+        install.find("initialEngine->TakeResult(").unwrap()
+            < install.find("handle = app_handle;").unwrap()
+    );
+    assert!(install.find("handle = app_handle;").unwrap() < install.find("ReceiveState(").unwrap());
+}
+
+#[test]
 fn status_item_source_template_title_and_panel_generate_for_winui3() {
     let protocol = r#"
 #[bern::protocol(namespace = "statuspanel", version = 1)]
@@ -8945,4 +9677,488 @@ fn modal_dismiss_covers_container_border_smoke_layer_and_escape_without_focusabl
             "bern_ui_scene.inl Modal section missing `{part}`"
         );
     }
+}
+
+#[test]
+fn quit_waits_for_the_current_save_and_fullscreen_restore() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let body = windows
+        .split_once("inline void ContinueQuit() {")
+        .unwrap()
+        .1;
+    assert!(body.contains("WindowManager::RequestQuit();"));
+    assert!(body.find("ChangeFullscreen(win, true);").unwrap() < body.find("Quit();").unwrap());
+    assert!(body.contains("step->save = target->closeAfterSave;"));
+    assert!(body.contains("if (result.outcome != CloseResult::Closed) return;"));
+    assert!(windows.contains("quitPending->save == ticket"));
+    assert!(windows.contains("quitPending->confirmation == confirmation"));
+    assert!(windows.contains("quitPending->confirmation != pending.id"));
+    assert!(body.contains("step->confirmation = pending->id;"));
+    assert!(windows.contains("quit->confirmation = pending.id;"));
+    assert!(windows.contains("step != quitPending"));
+    assert!(windows.contains("if (waiting) quitPending.reset();"));
+    assert!(windows.contains("NextQuitStep(waiting, result);"));
+    assert!(!windows.contains("if (quitPending) ContinueQuit();"));
+}
+
+#[test]
+fn presentation_timeout_is_scoped_to_one_command_and_generation() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let perform = windows
+        .split_once("inline void Win::Perform(")
+        .unwrap()
+        .1
+        .split_once("namespace WindowManager {")
+        .unwrap()
+        .0;
+    assert!(perform.contains("auto const id = ++nextPresentation;"));
+    assert!(perform.contains("wait.id == id"));
+    assert!(perform.contains("waits.erase(it);"));
+    assert!(perform.contains("generation != instance"));
+    assert!(!perform.contains("std::move(waits)"));
+    assert!(!perform.contains("waits.clear()"));
+}
+
+#[test]
+fn superseded_or_failed_close_dialog_does_not_lock_a_reopened_window() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let close = windows
+        .split_once("inline CloseResult RequestClose(")
+        .unwrap()
+        .1;
+    let immediate = close
+        .split_once("if (close) FinishClose(win, result);")
+        .unwrap()
+        .0;
+    assert!(immediate.contains("win->pending.Set(std::nullopt);"));
+    assert!(immediate.contains("DismissDialog(*win);"));
+    let failed = close
+        .split_once("result = co_await dialog.ShowAsync();")
+        .unwrap()
+        .1
+        .split_once("co_return;")
+        .unwrap()
+        .0;
+    assert!(failed.contains("win->dialog == dialog && win->dialogConfirmation == pending.id"));
+    assert!(failed.contains("win->dialog = nullptr;"));
+    assert!(failed.contains("win->dialogConfirmation.clear();"));
+    assert!(failed.contains("current && current->id == pending.id"));
+    assert!(failed.contains("ConfirmClose(win, pending.id, 2u,"));
+    assert!(!failed.contains("win->pending.Set(std::nullopt);"));
+    assert!(close.contains("if (!presented || presented->id != pending.id)"));
+    let parked = windows
+        .split_once("win->hiddenReusable = true;")
+        .unwrap()
+        .1
+        .split_once("win->windowShown.Set(false);")
+        .unwrap()
+        .0;
+    assert!(parked.contains("win->pending.Set(std::nullopt);"));
+}
+
+#[test]
+fn restore_reapplies_the_declared_frame_before_reuse() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let frame = windows
+        .split_once("inline void ApplyBorderlessFrame(Win& win) {")
+        .unwrap()
+        .1
+        .split_once("inline void RestoreTitleBar(Win& win) {")
+        .unwrap();
+    assert!(
+        frame
+            .0
+            .contains("presenter.SetBorderAndTitleBar(false, false);")
+    );
+    assert!(
+        frame
+            .0
+            .contains("presenter.IsAlwaysOnTop(win.alwaysOnTopActive)")
+    );
+    assert!(frame.0.contains("WS_POPUP"));
+    assert!(frame.0.contains("SWP_NOACTIVATE"));
+    assert!(frame.1.contains("ApplyBorderlessFrame(*win);"));
+    let restore = frame
+        .1
+        .split_once("win.titleBar.UpdateLayout();")
+        .unwrap()
+        .0;
+    assert!(restore.contains("if (def.borderless) {"));
+    assert!(restore.contains("ApplyBorderlessFrame(win);"));
+    assert!(restore.contains("SyncBorderlessResizeRegions(win);"));
+    assert!(restore.contains("if (def.resizable == 3) presenter.IsResizable(false);"));
+}
+
+#[test]
+fn dialog_editor_is_disabled_only_for_its_own_close_decision() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let binding = windows
+        .split_once("inline void BindSheetEditor(")
+        .unwrap()
+        .1
+        .split_once("inline void SheetConfirmation(")
+        .unwrap()
+        .0;
+    assert!(windows.contains("if (def.close) BindSheetEditor(win, dialog);"));
+    assert!(windows.contains("else dialog.Content(root);"));
+    assert!(binding.contains("editor.Content(win->root);"));
+    assert!(binding.contains("editor.IsTabStop(false);"));
+    assert!(binding.contains("editor.IsEnabled(!pending);"));
+    assert!(binding.contains("inside(control)) *previous = winrt::make_weak(control)"));
+    assert!(binding.contains("live->generation != instance"));
+    assert!(binding.contains("current->id != pending->id"));
+    assert!(binding.contains("== dialog.CloseButtonText()"));
+    assert!(binding.contains("inside(control) && control.Focus("));
+}
+
+#[test]
+fn retained_dialog_waits_for_opened_and_tracks_language_and_appearance() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    assert!(
+        windows.contains(
+            "facts.visibility = !sheetOpened || retrySheet || !windowShown.Peek() ? 2 : 0;"
+        )
+    );
+    assert!(windows.contains("facts.focused = facts.visibility == 0 && owner->focused;"));
+    let opened = windows.split_once("target->sheetOpened = true;").unwrap().1;
+    assert!(opened.starts_with(
+        "\n        target->windowShown.Set(true);\n        target->ScheduleReport();"
+    ));
+    let failed = windows
+        .split_once("win->retrySheet = std::exchange(")
+        .unwrap()
+        .1;
+    assert!(failed.contains("win->windowShown.Set(false);\n        win->ScheduleReport();"));
+    assert!(windows.contains("win->sheet ? win->sheet : win->retrySheet) sheet.Language(tag)"));
+    assert!(
+        windows.contains(
+            "win->sheet ? win->sheet : win->retrySheet) B::ApplyLanguageToTree(sheet, tag)"
+        )
+    );
+    assert!(windows.contains("auto sheet = w->sheet ? w->sheet : w->retrySheet;"));
+    assert!(windows.contains("if (w->sheet) B::SyncModalSmokeTheme(ownerRoot, theme);"));
+}
+
+#[test]
+fn sheet_decisions_share_the_original_native_dialog_and_close_protocol() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    assert!(windows.contains("SheetConfirmation(dialog, title, sheet->pending.Get());"));
+    assert!(windows.contains("QueueSheetDecision(win, *pending, args.Result());"));
+    let show = windows
+        .split_once("inline winrt::fire_and_forget ShowDialog(")
+        .unwrap()
+        .1;
+    let guard = show.find("if (win->sheet) {").unwrap();
+    assert!(show.contains("!win->root.IsLoaded()"));
+    assert!(windows.contains("!other->closed && other->owner == owner.get()"));
+    assert!(windows.contains("bool occupied = SheetRootBusy(*owner)"));
+    assert!(windows.contains("!win->closed && !win->retrySheet && Host::handle"));
+    assert!(windows.contains("SheetUnavailable(win, instance, dialog, win->sheetOpened);"));
+    assert!(windows.contains("if (live->retrySheet) RetrySheet(live, owner);"));
+    assert!(windows.contains("win->retrySheet = std::exchange(win->sheet, nullptr);"));
+    assert!(windows.contains("QueueSheetClose(win);"));
+    let scene = include_str!("../templates/cpp/bern_ui_scene.inl");
+    assert!(scene.contains("host->stack.empty() || !host->presentedSheet.expired()"));
+    assert!(windows.contains("B::ScheduleModalSync(owner->modalHost);"));
+    assert!(show.contains("win->generation != instance || win->sheet != dialog"));
+    assert!(show.contains("!opened && !win->closeRevision && !win->closeAfterSave"));
+    assert!(show.contains("ConfirmClose(win, pending->id, 2u,"));
+    assert!(show.contains("win->owner ? win->owner->root : win->root"));
+    assert!(guard < show.find("dialog.ShowAsync()").unwrap());
+    let post = show
+        .split_once("inline void QueueSheetDecision(")
+        .unwrap()
+        .1
+        .split_once("using Complete")
+        .unwrap()
+        .0;
+    assert!(post.contains("Host::Post("));
+    assert!(post.contains("target->generation != instance"));
+    assert!(post.contains("!current || current->id != id"));
+    assert!(post.contains("ConfirmClose(target, id, decision,"));
+}
+
+#[test]
+fn owner_close_checks_dialog_drafts_before_the_session_and_after_restore() {
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let request = windows
+        .split_once("inline CloseResult RequestClose(")
+        .unwrap()
+        .1;
+    let ffi = request.find("bern_window_request_close(").unwrap();
+    assert!(request[..ffi].contains("SheetBlocksClose(win, result, needs)"));
+    assert!(request[..ffi].contains("save_in_progress"));
+    let finish = windows.split_once("inline void FinishClose(").unwrap().1;
+    let restore = finish.find("ChangeFullscreen(win, true);").unwrap();
+    let allow = finish.find("win->allowClose = true;").unwrap();
+    assert!(finish[..restore].contains("SheetBlocksClose(win, result)"));
+    assert!(finish[restore..allow].contains("SheetBlocksClose(win, result)"));
+    let show = windows
+        .split_once("inline winrt::fire_and_forget ShowSheet(")
+        .unwrap()
+        .1;
+    let native = show.find("co_await dialog.ShowAsync();").unwrap();
+    assert!(
+        native
+            < show
+                .find("Host::Post([owner, win] { SheetReleased(owner.lock(), win); });")
+                .unwrap()
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn quitting_waits_for_the_matching_native_dialog_to_release_the_root() {
+    // Exercise the template's actual guards, quit walk and continuation.
+    // Stand in only for transport, presenter operations and native UI.
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let section = |start: &str, end: &str| {
+        let tail = &windows[windows.find(start).unwrap()..];
+        &tail[..tail.find(end).unwrap()]
+    };
+    let source = [
+        r#"
+#include <cassert>
+#include <functional>
+#include <utility>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+struct Fault { std::string code, message; };
+using Failure = Fault;
+struct CloseResult {
+    enum { Closed, Rejected, ConfirmationRequired } outcome = Closed;
+    std::string reason;
+};
+struct Pending { std::string id; };
+template<class T> struct Cell { T value{}; T Peek() const { return value; } };
+struct Facts { int visibility = 0; bool focused = false; };
+struct Win;
+struct ModalHost {
+    std::weak_ptr<Win> presentedSheet;
+    std::vector<int> stack;
+    bool showing = false;
+};
+struct Win {
+    Win* owner = nullptr;
+    std::shared_ptr<ModalHost> modalHost = std::make_shared<ModalHost>();
+    std::shared_ptr<int> sheet, retrySheet, dialog;
+    bool closed = false, hiddenReusable = false, allowClose = false;
+    uint64_t closeRevision = 0;
+    int requests = 0;
+    bool attachedHost = false, changingFullscreen = false, needsConfirmation = false;
+    uint64_t generation = 1;
+    Cell<bool> fullscreen;
+    Cell<std::optional<Pending>> pending;
+    std::shared_ptr<bool> closeAfterSave;
+    void Fail(Fault) { assert(false); }
+    bool focused = false, sheetOpened = false;
+    int reports = 0;
+    Cell<bool> windowShown{true};
+    void ScheduleReport() { ++reports; }
+    Facts DialogFacts() const {
+        Facts facts;
+"#,
+        section(
+            "        facts.visibility = !sheetOpened",
+            "        RECT rect{};",
+        ),
+        r#"
+        return facts;
+    }
+    void NotifyDialog() {
+"#,
+        section(
+            "    if (auto child = modalHost->presentedSheet.lock();",
+            "    decltype(waits) done;",
+        ),
+        r#"
+    }
+};
+using Window = std::shared_ptr<Win>;
+std::vector<Window> all;
+bool quitting = false;
+Win* Evaluate(Win& win) { return &win; }
+void RevealQuitTarget(Window const&) {}
+void ChangeFullscreen(Window const&, bool) { assert(false); }
+void ReportCurrent(char const*) { assert(false); }
+void Quit() { quitting = true; }
+namespace B { void ScheduleModalSync(std::shared_ptr<ModalHost> const&) {} }
+namespace Host {
+    std::function<void()> task;
+    void Post(std::function<void()> action) { task = std::move(action); }
+}
+void RequestCloseSafely(Window const& win) { ++win->requests; }
+void ShowSheet(Window const& win) { ++win->requests; }
+"#,
+        section(
+            "inline bool SheetRootBusy(",
+            "/// A dialog window: a content dialog over",
+        ),
+        section("inline bool SheetBlocksClose(", "inline void FinishClose("),
+        section("struct QuitStep {", "/// Run the window's close check"),
+        r#"
+CloseResult RequestClose(Window const& win, bool, std::shared_ptr<QuitStep> const&) {
+    CloseResult result;
+    if (SheetBlocksClose(win, result, win->needsConfirmation)) return result;
+    if (win->needsConfirmation) {
+        assert(win->modalHost->presentedSheet.expired());
+        win->pending.value = Pending{"confirmation"};
+        result.outcome = CloseResult::ConfirmationRequired;
+    } else {
+        win->closed = true;
+        std::erase(all, win);
+    }
+    return result;
+}
+"#,
+        section(
+            "inline void ContinueQuit() {",
+            "inline winrt::fire_and_forget ShowDialog(",
+        ),
+        r#"
+int main() {
+    // Owner activation changes without layout. A hidden draft only becomes
+    // focusable again after the native dialog opens on retry.
+    {
+        auto host = std::make_shared<Win>(), child = std::make_shared<Win>();
+        child->owner = host.get();
+        child->sheet = std::make_shared<int>();
+        host->modalHost->presentedSheet = child;
+        host->focused = true;
+        host->NotifyDialog();
+        assert(!child->reports && !child->DialogFacts().focused);
+        child->sheetOpened = true;
+        for (bool active : {true, false, true}) {
+            host->focused = active;
+            host->NotifyDialog();
+            assert(child->DialogFacts().focused == active);
+        }
+        assert(child->reports == 3);
+        child->retrySheet = std::exchange(child->sheet, nullptr);
+        child->windowShown.value = false;
+        host->NotifyDialog();
+        assert(child->reports == 3 && child->DialogFacts().visibility == 2);
+        child->sheet = std::exchange(child->retrySheet, nullptr);
+        host->NotifyDialog();
+        assert(child->reports == 3 && !child->DialogFacts().focused);
+        child->windowShown.value = true;
+        host->NotifyDialog();
+        assert(child->reports == 4 && child->DialogFacts().focused);
+        child->closed = true;
+        host->NotifyDialog();
+        assert(child->reports == 4);
+    }
+    // Esc must unwind Closing first. A more recent event wins.
+    for (int mode = 0; mode < 6; ++mode) {
+        auto child = std::make_shared<Win>();
+        child->sheet = std::make_shared<int>();
+        QueueSheetClose(child);
+        assert(!child->requests && Host::task);
+        if (mode == 1) ++child->generation;
+        if (mode == 2) ++child->closeRevision;
+        if (mode == 3) child->sheet = std::make_shared<int>();
+        if (mode == 4) child->pending.value = Pending{"new"};
+        if (mode == 5) child->closeAfterSave = std::make_shared<bool>(true);
+        Host::task();
+        assert(child->requests == (mode == 0));
+    }
+    // Retry the original mounted controls only after the modal slot is free.
+    {
+        auto owner = std::make_shared<Win>(), child = std::make_shared<Win>();
+        auto original = std::make_shared<int>();
+        child->retrySheet = original;
+        child->owner = owner.get();
+        owner->modalHost->stack.push_back(1);
+        try { RetrySheet(child, owner); assert(false); }
+        catch (Fault const& fault) { assert(fault.code == "target_unavailable"); }
+        assert(child->retrySheet == original && child->requests == 0);
+        owner->modalHost->stack.clear();
+        owner->modalHost->showing = true;
+        assert(SheetRootBusy(*owner));
+        owner->modalHost->showing = false;
+        RetrySheet(child, owner);
+        assert(child->sheet == original && !child->retrySheet && child->requests == 1);
+    }
+    for (int mode = 0; mode < 6; ++mode) {
+        quitPending.reset();
+        auto owner = std::make_shared<Win>(), child = std::make_shared<Win>();
+        child->owner = owner.get();
+        child->sheet = std::make_shared<int>();
+        owner->modalHost->presentedSheet = child;
+        all = {owner, child};
+        CloseResult direct;
+        assert(!SheetBlocksClose(owner, direct));
+        child->needsConfirmation = true;
+        assert(SheetBlocksClose(owner, direct) && direct.reason == "dialog_close_required");
+        child->needsConfirmation = false;
+        child->pending.value = Pending{"decision"};
+        assert(SheetBlocksClose(owner, direct));
+        child->pending.value.reset();
+        child->closeAfterSave = std::make_shared<bool>(true);
+        ++child->closeRevision;
+        child->needsConfirmation = false;
+        assert(SheetBlocksClose(owner, direct));
+        RequestQuit();
+        assert(quitPending && quitPending->save == child->closeAfterSave);
+        assert(!quitting && !owner->closed && !child->closed);
+        quitPending.reset();
+        child->closeAfterSave.reset();
+        owner->needsConfirmation = true;
+        assert(SheetBlocksClose(owner, direct, true) && direct.reason == "dialog_open");
+        if (mode == 5) child->needsConfirmation = true;
+        RequestQuit();
+        if (mode == 5) {
+            assert(child->pending.Peek() && !owner->pending.Peek());
+            child->closed = true;
+            std::erase(all, child);
+            auto current = quitPending;
+            NextQuitStep(current, CloseResult{});
+        }
+        auto waiting = quitPending;
+        assert(waiting && waiting->releasingSheet.lock() == child);
+        assert(child->closed && !owner->pending.Peek() && !quitting);
+        RequestQuit();
+        SheetReleased(owner, std::make_shared<Win>());
+        assert(quitPending == waiting && owner->modalHost->presentedSheet.lock() == child);
+        if (mode == 1) ++owner->generation;
+        if (mode == 2) owner->hiddenReusable = true;
+        if (mode == 3) owner->closed = true;
+        if (mode == 4) quitPending.reset();
+        SheetReleased(owner, child);
+        bool resume = mode == 0 || mode == 5;
+        assert(owner->pending.Peek().has_value() == resume);
+        assert(static_cast<bool>(quitPending) == resume);
+        assert(!quitting);
+    }
+}
+"#,
+    ]
+    .concat();
+    let dir = std::env::temp_dir().join(format!("bern-owner-quit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cpp = dir.join("owner.cpp");
+    let binary = dir.join("owner");
+    std::fs::write(&cpp, source).unwrap();
+    let compiled = std::process::Command::new("c++")
+        .arg("-std=c++20")
+        .arg(&cpp)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let result = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
