@@ -3598,7 +3598,7 @@ fn continue_quit_if_pending() {
         return;
     }
     if let Some(application) = host().application.get() {
-        continue_quit(&application);
+        continue_quit(application);
     } else {
         cancel_quit_if_pending();
     }
@@ -3625,7 +3625,7 @@ fn continue_quit(application: &adw::Application) {
             Ok(_) => {}
             Err(failure) => {
                 cancel_quit_if_pending();
-                target.fail(failure);
+                target.fail(&failure);
                 return;
             }
         }

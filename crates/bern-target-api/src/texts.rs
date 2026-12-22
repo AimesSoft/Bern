@@ -1768,6 +1768,28 @@ pub(crate) mod tests {
         }
     }
 
+    // Native hosts pass a diagnostic category as the second argument to
+    // bernLog(level, target, message). It can share the translation prefix.
+    fn is_log_target(prefix: &str) -> bool {
+        let Some(before_comma) = prefix.trim_end().strip_suffix(',') else {
+            return false;
+        };
+        let line = before_comma.rsplit('\n').next().unwrap_or_default();
+        line.rsplit_once("bernLog(").is_some_and(|(before, level)| {
+            !before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                && level.trim().parse::<u8>().is_ok()
+        })
+    }
+
+    #[test]
+    fn only_the_log_category_is_exempt_from_translation() {
+        assert!(is_log_target("    bernLog(3, "));
+        assert!(!is_log_target("bernLog(3, translate("));
+        assert!(!is_log_target(r#"bernLog(3, "category", "#));
+        assert!(!is_log_target("other_bernLog(3, "));
+        assert!(!is_log_target("label(3, "));
+    }
+
     /// Every `"bern.…"` key the runtimes and generators show is defined, so
     /// a new runtime text cannot ship without its translations.
     #[test]
@@ -1800,7 +1822,7 @@ pub(crate) mod tests {
                         .take_while(|c| c.is_ascii_lowercase() || *c == '_' || *c == '.')
                         .collect();
                     let quoted = source[start + 1 + key.len()..].starts_with(['"', '\\']);
-                    if quoted && key.matches('.').count() >= 2 {
+                    if quoted && key.matches('.').count() >= 2 && !is_log_target(&source[..start]) {
                         used.push((key, path.clone()));
                     }
                 }

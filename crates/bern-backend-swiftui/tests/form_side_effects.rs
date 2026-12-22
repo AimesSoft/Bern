@@ -8,11 +8,15 @@
 //! conditionally-empty siblings in `SwiftUI.Group { ... }.onChange(...)`,
 //! which would either fire N times or drop callbacks when the branch is empty.
 
-use bern_backend_swiftui::{MINIMUM_MACOS, SwiftUiMacos};
+#[cfg(target_os = "macos")]
+use bern_backend_swiftui::MINIMUM_MACOS;
+use bern_backend_swiftui::SwiftUiMacos;
 use bern_target_api::{BuildContext, Framework, Target};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
 #[path = "support/cache.rs"]
 mod cache;
 

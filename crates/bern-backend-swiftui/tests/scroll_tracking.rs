@@ -19,6 +19,17 @@ fn scroll_tracking_batches_geometry_and_ignores_unrelated_keys() {
         &style[start..end],
         r#"
 @main struct ScrollTrackingTest {
+    // Wait for the tracker to publish, even when the main actor is busy.
+    @MainActor static func waitUntil(
+        _ ready: @MainActor () -> Bool, line: UInt = #line
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !ready() {
+            precondition(ContinuousClock.now < deadline, "scroll tracker timed out", line: line)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     @MainActor static func main() async throws {
         let items = BernScrollItems(keyType: Int64.self)
         items.viewport = CGSize(width: 100, height: 100)
@@ -27,28 +38,25 @@ fn scroll_tracking_batches_geometry_and_ignores_unrelated_keys() {
         let far = CGRect(x: 40, y: 150, width: 20, height: 20)
         items.report(first, near)
         items.report(second, far)
-        try await Task.sleep(for: .milliseconds(10))
-        precondition(items.nearest == first)
+        try await waitUntil { items.nearest == first }
 
         // An alphabet index next to the cards is not a numeric scroll target.
         items.report(AnyHashable("A"), near)
         items.report(first, far)
         items.report(second, near)
         precondition(items.nearest == first, "do not publish a half-measured layout")
-        try await Task.sleep(for: .milliseconds(10))
-        precondition(items.nearest == second)
+        try await waitUntil { items.nearest == second }
         items.remove(second)
-        try await Task.sleep(for: .milliseconds(10))
-        precondition(items.nearest == first)
+        try await waitUntil { items.nearest == first }
 
         // Initial positioning stays quiet, deliberate navigation nudges,
         // and taking over the scroll cancels a pending arrival.
         items.expect(first, nudge: false)
-        try await Task.sleep(for: .milliseconds(180))
+        try await waitUntil { items.stops >= 1 }
         precondition(items.stops == 1 && items.arrivals == 0)
         items.expect(first)
         items.report(first, near)
-        try await Task.sleep(for: .milliseconds(180))
+        try await waitUntil { items.stops >= 2 }
         precondition(items.arrived == first && items.arrivals == 1)
         items.expect(second)
         items.cancelArrival()
@@ -87,8 +95,7 @@ fn scroll_tracking_batches_geometry_and_ignores_unrelated_keys() {
         precondition(items.stops == 2 && items.arrivals == 1)
 
         items.remove(first)
-        try await Task.sleep(for: .milliseconds(10))
-        precondition(items.nearest == nil)
+        try await waitUntil { items.nearest == nil }
     }
 }
 "#,

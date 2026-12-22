@@ -6039,28 +6039,29 @@ pub fn app(app: banner::Client, windows: AppWindows) -> impl View {
 #[test]
 fn label_custom_svg_icon_follows_style_and_font_size() {
     let protocol = r#"
-use bern::prelude::*;
-
-#[protocol]
+#[bern::protocol(namespace = "badges", version = 1)]
 pub mod badges {
+    use bern::prelude::*;
+
     #[state]
     pub struct State {
         pub active: bool,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn noop(&mut self) -> Result<(), CommandError>;
     }
 }
 "#;
     let ui = r#"
 use bern::prelude::*;
+use badges_protocol::badges;
 
 style! {
     text {
         subheadline: font(size: 8.5, weight: semibold),
     }
-}
-
-#[windows]
-pub enum AppWindows {
-    Main,
 }
 
 #[component]
