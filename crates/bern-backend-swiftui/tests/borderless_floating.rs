@@ -1285,6 +1285,7 @@ const uint8_t *bern_svg_pixels_ptr(const BernSvgPlayer *p) { (void)p; return NUL
 size_t bern_svg_pixels_len(const BernSvgPlayer *p) { (void)p; return 0; }
 void bern_buffer_free(BernBuffer b) { if (b.ptr) free(b.ptr); }
 uint8_t bern_overlay_rect(const uint8_t *id, size_t l, double *x, double *y, double *w, double *h) { (void)id; (void)l; (void)x; (void)y; (void)w; (void)h; return 0; }
+void bern_global_shortcut_set_suspended(uint8_t s) { (void)s; }
 "#,
     )
     .unwrap();

@@ -2809,6 +2809,25 @@ inline std::optional<winrt::Windows::System::VirtualKey> KeyOf(std::string const
 /// Whether a `ShortcutInput` waits for a key: it takes every key
 /// meanwhile, and no accelerator runs.
 inline bool shortcutRecording = false;
+/// Number of `ShortcutInput` instances currently waiting for a key.
+inline int shortcutRecordingCount = 0;
+
+/// Track per-instance shortcut recording state with reference counting so
+/// sibling or newly mounted `ShortcutInput` controls never clear another
+/// active recorder or prematurely resume system-wide global shortcuts.
+inline void SetShortcutRecordingInstance(std::shared_ptr<bool> const& active, bool next) {
+    if (!active || *active == next) return;
+    *active = next;
+    if (next) {
+        if (++shortcutRecordingCount == 1) {
+            shortcutRecording = true;
+            bern_global_shortcut_set_suspended(1);
+        }
+    } else if (shortcutRecordingCount > 0 && --shortcutRecordingCount == 0) {
+        shortcutRecording = false;
+        bern_global_shortcut_set_suspended(0);
+    }
+}
 
 /// A text in Bern's form, modifiers in order and the key in lower case;
 /// "" for an empty text, nothing for one that is no shortcut.
@@ -3268,8 +3287,9 @@ inline void ShortcutInput(Parent const& p, Ctx const& ctx, ShortcutInputProps pr
         button.Padding(xaml::Thickness{2, 2, 2, 2});
         button.Content(KeyCaps(keys.c_str(), true));
     });
-    Reactive::Run([recording] { shortcutRecording = recording.Get(); });
-    Reactive::OnImmediateCleanup([recording] { if (recording.Peek()) shortcutRecording = false; });
+    auto recordingActive = std::make_shared<bool>(false);
+    Reactive::Run([recording, recordingActive] { SetShortcutRecordingInstance(recordingActive, recording.Get()); });
+    Reactive::OnImmediateCleanup([recordingActive] { SetShortcutRecordingInstance(recordingActive, false); });
     if (isEnabled)
         Reactive::Run([button, isEnabled, recording] {
             bool on = isEnabled();

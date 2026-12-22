@@ -66,6 +66,7 @@
 - [平台能力与验证范围](Reference/Platforms.md) — 各目标特性标记支持矩阵与当前验证说明。
 - [性能追踪](Reference/Tracing.md) — `BERN_TRACE`、`bern run --trace`、`trace.*` CLI 命令与时间线输出格式。
 - [运行日志](Reference/Logs.md) — 发布版可用的 `bern::logs` 环形缓冲、`log` 桥接、可选落盘轮转、stdio 捕获与 `logs.*` CLI 命令。
+- [全局快捷键](Reference/Global-Shortcuts.md) — `bern::global_shortcut` 桌面端系统级全局热键（Windows `RegisterHotKey`、macOS Carbon `RegisterEventHotKey`、Linux X11 `XGrabKey`）与 `ShortcutInput` 录键自动暂停联动。
 
 ## 更新规则
 

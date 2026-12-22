@@ -37,8 +37,8 @@ pub use bern_command::{
     current_is_primary_session, current_session,
 };
 pub use bern_command::{
-    audio_output, external_ai, files, now_playing, overlay, platform, resources, secrets, storage,
-    wake, web_ui, window,
+    audio_output, external_ai, files, global_shortcut, now_playing, overlay, platform, resources,
+    secrets, storage, wake, web_ui, window,
 };
 pub use bern_macros::{component, features, players, protocol, session, style, tr, ui, value};
 /// Keyboard shortcuts as declarations write them, for engines that keep

@@ -1808,3 +1808,13 @@ fn ffi_logs_c_abi_and_session_commands_roundtrip() {
         .unwrap();
     unsafe { bern_app_stop(app) };
 }
+
+#[test]
+fn ffi_global_shortcut_suspend_toggles_state() {
+    bern_global_shortcut_set_suspended(0);
+    assert!(!bern_command::global_shortcut::is_suspended());
+    bern_global_shortcut_set_suspended(1);
+    assert!(bern_command::global_shortcut::is_suspended());
+    bern_global_shortcut_set_suspended(0);
+    assert!(!bern_command::global_shortcut::is_suspended());
+}

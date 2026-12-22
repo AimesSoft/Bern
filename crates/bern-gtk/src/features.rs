@@ -483,11 +483,46 @@ pub fn ShortcutInput(p: &Parent, ctx: &Ctx, props: ShortcutInputProps) {
         });
     }
     // The window gives the recorder the next key; stopping takes it back.
+    // Reference-count active recorders per thread so newly mounted or sibling
+    // `ShortcutInput` widgets never clear another active recorder or
+    // prematurely resume system-wide global shortcuts.
+    fn sync_global_recorder(active_flag: &std::cell::Cell<bool>, next: bool) {
+        thread_local! {
+            static ACTIVE_SHORTCUT_RECORDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        if active_flag.get() == next {
+            return;
+        }
+        active_flag.set(next);
+        ACTIVE_SHORTCUT_RECORDERS.with(|count| {
+            if next {
+                let n = count.get() + 1;
+                count.set(n);
+                if n == 1 {
+                    bern_ffi::bern_global_shortcut_set_suspended(1);
+                }
+            } else {
+                let current = count.get();
+                if current > 0 {
+                    let n = current - 1;
+                    count.set(n);
+                    if n == 0 {
+                        bern_ffi::bern_global_shortcut_set_suspended(0);
+                    }
+                }
+            }
+        });
+    }
+    let recorder_active = Rc::new(std::cell::Cell::new(false));
     let win = Rc::downgrade(ctx.win());
-    let (watched, taking) = (recording.clone(), bound.clone());
+    let (watched, taking, active_eff) = (recording.clone(), bound.clone(), recorder_active.clone());
     effect(move || {
-        let Some(win) = win.upgrade() else { return };
+        let Some(win) = win.upgrade() else {
+            sync_global_recorder(&active_eff, false);
+            return;
+        };
         if watched.get() {
+            sync_global_recorder(&active_eff, true);
             let (stop, keep) = (watched.clone(), taking.clone());
             *win.recorder.borrow_mut() = Some(Rc::new(move |keys: Option<String>| {
                 stop.set(false);
@@ -495,19 +530,29 @@ pub fn ShortcutInput(p: &Parent, ctx: &Ctx, props: ShortcutInputProps) {
                     keep.set(Value::Text(keys));
                 }
             }));
-        } else {
+        } else if active_eff.get() {
             win.recorder.borrow_mut().take();
+            sync_global_recorder(&active_eff, false);
         }
     });
     let gone = Rc::downgrade(ctx.win());
-    let ended = recording.clone();
+    let active_cleanup = recorder_active;
     on_cleanup(move || {
-        if ended.peek()
-            && let Some(win) = gone.upgrade()
-        {
-            win.recorder.borrow_mut().take();
+        if active_cleanup.get() {
+            if let Some(win) = gone.upgrade() {
+                win.recorder.borrow_mut().take();
+            }
+            sync_global_recorder(&active_cleanup, false);
         }
     });
+    let focus_ctrl = gtk::EventControllerFocus::new();
+    let blur_stop = recording.clone();
+    focus_ctrl.connect_leave(move |_| {
+        if blur_stop.peek() {
+            blur_stop.set(false);
+        }
+    });
+    button.add_controller(focus_ctrl);
     let toggle = recording.clone();
     button.connect_clicked(move |_| toggle.set(!toggle.peek()));
     if props.label_hidden

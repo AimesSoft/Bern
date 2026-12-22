@@ -3685,7 +3685,25 @@ void ShortcutInput(Parent const& p, Ctx const& c, ShortcutInputProps props) {
     auto recording = std::make_shared<Cell<bool>>(false);
     QPointer<QQuickItem> weakBtn(btn);
 
-    Reactive::Run([weakBtn, recording, c, props] {
+    static int g_shortcutRecordingCount = 0;
+    Win* ownerWin = c.win;
+    auto activeFlag = std::make_shared<bool>(false);
+    auto setRecording = [recording, ownerWin, activeFlag](bool active) {
+        recording->Set(active);
+        if (*activeFlag != active) {
+            *activeFlag = active;
+            if (active) {
+                if (++g_shortcutRecordingCount == 1) {
+                    bern_global_shortcut_set_suspended(1);
+                }
+            } else if (g_shortcutRecordingCount > 0 && --g_shortcutRecordingCount == 0) {
+                bern_global_shortcut_set_suspended(0);
+            }
+        }
+        if (ownerWin && !ownerWin->closed) ownerWin->recordingShortcut = (g_shortcutRecordingCount > 0);
+    };
+
+    Reactive::Run([weakBtn, recording, c, props, setRecording] {
         if (!weakBtn) return;
         bool rec = recording->Get();
         QString cur = props.current ? R::Plain(props.current(c)) : QString();
@@ -3698,16 +3716,18 @@ void ShortcutInput(Parent const& p, Ctx const& c, ShortcutInputProps props) {
         }
         bool en = props.enabled ? R::Truthy(props.enabled(c)) : true;
         weakBtn->setEnabled(en);
+        if (!en && rec) setRecording(false);
     });
 
-    Win* ownerWin = c.win;
-    auto setRecording = [recording, ownerWin](bool active) {
-        recording->Set(active);
-        if (ownerWin && !ownerWin->closed) ownerWin->recordingShortcut = active;
-    };
-    Reactive::OnCleanup([recording, ownerWin] {
-        if (recording->Peek() && ownerWin && !ownerWin->closed) {
-            ownerWin->recordingShortcut = false;
+    Reactive::OnCleanup([ownerWin, activeFlag] {
+        if (*activeFlag) {
+            *activeFlag = false;
+            if (g_shortcutRecordingCount > 0 && --g_shortcutRecordingCount == 0) {
+                bern_global_shortcut_set_suspended(0);
+            }
+            if (ownerWin && !ownerWin->closed) {
+                ownerWin->recordingShortcut = (g_shortcutRecordingCount > 0);
+            }
         }
     });
 
@@ -3719,7 +3739,12 @@ void ShortcutInput(Parent const& p, Ctx const& c, ShortcutInputProps props) {
 
     auto* filter = new BernInteractionFilter(btn);
     filter->handler = [recording, setRecording, c, props](QObject*, QEvent* ev) -> bool {
-        if (!recording->Peek() || ev->type() != QEvent::KeyPress) return false;
+        if (!recording->Peek()) return false;
+        if (ev->type() == QEvent::FocusOut) {
+            setRecording(false);
+            return false;
+        }
+        if (ev->type() != QEvent::KeyPress) return false;
         auto* ke = static_cast<QKeyEvent*>(ev);
         if (ke->key() == Qt::Key_Escape) {
             setRecording(false);
