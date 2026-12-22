@@ -1830,6 +1830,98 @@ inline int ButtonWindowDragThreshold(Win* win) {
     return (std::max)(4, static_cast<int>(std::lround(4.0 * scale)));
 }
 
+enum class ButtonDragMove { None, Started, Moved, Ended };
+
+/// Pointer-driven window drag state for `Button(window_drag:)`. Uses XAML
+/// pointer capture + `SetWindowPos` (matching `WireDragArea`) instead of
+/// posting `WM_NCLBUTTONDOWN(HTCAPTION)`, which stalls under WinUI 3's
+/// `InputSite` input thread until mouse release.
+struct ButtonWindowDragState {
+    bool armed = false;
+    bool active = false;
+    uint32_t pointerId = 0;
+    POINT origin{};
+    POINT winOrigin{};
+
+    void Arm(Win* win, std::weak_ptr<bool> const& winAlive, std::function<bool()> const& windowDrag, xaml::Input::PointerRoutedEventArgs const& args) {
+        armed = false;
+        if (active) return;
+        if (args.Pointer().PointerDeviceType() != PointerKind::Mouse || !CanStartButtonWindowDrag(win, winAlive, windowDrag)) return;
+        POINT cursor{};
+        RECT wr{};
+        if (!GetCursorPos(&cursor) || !GetWindowRect(win->hwnd, &wr)) return;
+        armed = true;
+        pointerId = args.Pointer().PointerId();
+        origin = cursor;
+        winOrigin = {wr.left, wr.top};
+    }
+
+    void Finish(Win* win, std::weak_ptr<bool> const& winAlive, controls::Button const& btn) {
+        armed = false;
+        if (!active) return;
+        active = false;
+        if (win && !winAlive.expired() && !win->closed) {
+            WindowManager::EndPointerWindowDrag(*win, btn);
+        } else if (btn) {
+            try { btn.ReleasePointerCaptures(); } catch (winrt::hresult_error const&) {}
+        }
+    }
+
+    ButtonDragMove Move(Win* win, std::weak_ptr<bool> const& winAlive, std::function<bool()> const& windowDrag, controls::Button const& btn, xaml::Input::PointerRoutedEventArgs const& args) {
+        if ((!armed && !active) || pointerId != args.Pointer().PointerId() || args.Pointer().PointerDeviceType() != PointerKind::Mouse) return ButtonDragMove::None;
+        auto point = args.GetCurrentPoint(btn);
+        bool pressed = point.Properties().IsLeftButtonPressed()
+            || args.Pointer().IsInContact()
+            || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+        if (!pressed) {
+            bool wasActive = active;
+            Finish(win, winAlive, btn);
+            return wasActive ? ButtonDragMove::Ended : ButtonDragMove::None;
+        }
+        POINT now{};
+        if (!GetCursorPos(&now)) return active ? ButtonDragMove::Moved : ButtonDragMove::None;
+        bool justStarted = false;
+        if (!active) {
+            int threshold = ButtonWindowDragThreshold(win);
+            if (std::abs(now.x - origin.x) < threshold && std::abs(now.y - origin.y) < threshold) return ButtonDragMove::None;
+            armed = false;
+            if (!CanStartButtonWindowDrag(win, winAlive, windowDrag)) return ButtonDragMove::None;
+            if (IsZoomed(win->hwnd)) {
+                RECT maxRect{};
+                double ratioX = 0.5;
+                int offsetY = 24;
+                if (GetWindowRect(win->hwnd, &maxRect) && maxRect.right > maxRect.left) {
+                    ratioX = std::clamp(static_cast<double>(now.x - maxRect.left) / static_cast<double>(maxRect.right - maxRect.left), 0.05, 0.95);
+                    offsetY = (std::max)(8, static_cast<int>(now.y - maxRect.top));
+                }
+                ShowWindow(win->hwnd, SW_RESTORE);
+                RECT restored{};
+                if (GetWindowRect(win->hwnd, &restored)) {
+                    int rw = restored.right - restored.left;
+                    int rh = restored.bottom - restored.top;
+                    origin = now;
+                    winOrigin = {
+                        now.x - static_cast<int>(std::lround(ratioX * rw)),
+                        now.y - (std::min)(offsetY, (std::max)(8, rh / 2))
+                    };
+                }
+            }
+            active = true;
+            justStarted = true;
+            WindowManager::BeginPointerWindowDrag(*win);
+            if (btn) {
+                try { btn.CapturePointer(args.Pointer()); } catch (winrt::hresult_error const&) {}
+            }
+        }
+        args.Handled(true);
+        int nx = winOrigin.x + (now.x - origin.x);
+        int ny = winOrigin.y + (now.y - origin.y);
+        SetWindowPos(win->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!win->attachedChildren.empty()) WindowManager::RepositionAttached(*win);
+        return justStarted ? ButtonDragMove::Started : ButtonDragMove::Moved;
+    }
+};
+
 inline void ButtonClicks(Win* win, controls::Button const& button, std::function<void()> const& single, std::function<void()> const& twice, std::function<bool()> const& windowDrag = {}) {
     std::weak_ptr<bool> winAlive = win ? std::weak_ptr<bool>(win->life) : std::weak_ptr<bool>();
     if (!twice) {
@@ -1844,9 +1936,7 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
             struct Guard {
                 bool suppressed = false;
                 uint64_t suppressedGen = 0;
-                bool dragArmed = false;
-                uint32_t dragPointerId = 0;
-                POINT dragOrigin{};
+                ButtonWindowDragState drag;
             };
             auto guard = std::make_shared<Guard>();
             auto weak = winrt::make_weak(button);
@@ -1856,74 +1946,68 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
                 auto point = args.GetCurrentPoint(element);
                 if (!point.Properties().IsLeftButtonPressed()) return;
                 ++guard->suppressedGen;
-                guard->dragArmed = false;
 #if BERN_WINUI
                 guard->suppressed = !winAlive.expired() && PointerHitsCaptionButtons(win, element, args);
 #else
                 guard->suppressed = false;
 #endif
-                if (!guard->suppressed && args.Pointer().PointerDeviceType() == PointerKind::Mouse && CanStartButtonWindowDrag(win, winAlive, windowDrag)) {
-                    if (GetCursorPos(&guard->dragOrigin)) {
-                        guard->dragArmed = true;
-                        guard->dragPointerId = args.Pointer().PointerId();
-                    }
+                if (!guard->suppressed) {
+                    guard->drag.Arm(win, winAlive, windowDrag, args);
+                } else {
+                    guard->drag.armed = false;
                 }
             })), true);
             if (windowDrag) {
-                button.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(Handler([win, winAlive, guard, windowDrag, weak](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
-                    if (!guard->dragArmed || guard->dragPointerId != args.Pointer().PointerId() || args.Pointer().PointerDeviceType() != PointerKind::Mouse) return;
-                    auto element = sender.as<xaml::UIElement>();
-                    auto point = args.GetCurrentPoint(element);
-                    bool pressed = point.Properties().IsLeftButtonPressed()
-                        || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
-                    if (!pressed) {
-                        guard->dragArmed = false;
-                        return;
+                button.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(Handler([win, winAlive, guard, windowDrag, weak](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {
+                    auto btn = weak.get();
+                    if (!btn) return;
+                    auto outcome = guard->drag.Move(win, winAlive, windowDrag, btn, args);
+                    if (outcome == ButtonDragMove::Started) {
+                        ++guard->suppressedGen;
+                        guard->suppressed = true;
+                    } else if (outcome == ButtonDragMove::Ended && guard->suppressed) {
+                        auto gen = guard->suppressedGen;
+                        Host::After(std::chrono::milliseconds(0), [guard, gen] {
+                            if (guard->suppressedGen == gen) guard->suppressed = false;
+                        });
                     }
-                    POINT now{};
-                    if (!GetCursorPos(&now)) return;
-                    int threshold = ButtonWindowDragThreshold(win);
-                    if (std::abs(now.x - guard->dragOrigin.x) < threshold && std::abs(now.y - guard->dragOrigin.y) < threshold) return;
-                    guard->dragArmed = false;
-                    if (!CanStartButtonWindowDrag(win, winAlive, windowDrag)) return;
-                    ++guard->suppressedGen;
-                    guard->suppressed = true;
-                    args.Handled(true);
-                    if (auto btn = weak.get()) {
-                        try { btn.ReleasePointerCaptures(); } catch (winrt::hresult_error const&) {}
-                    }
-                    ReleaseCapture();
-                    PostMessageW(win->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(now.x, now.y));
                 })), true);
             }
-            button.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(Handler([guard](auto&&, auto&&) {
-                guard->dragArmed = false;
+            button.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(Handler([win, winAlive, guard, weak](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+                if (guard->drag.pointerId == args.Pointer().PointerId() || guard->drag.active) {
+                    guard->drag.Finish(win, winAlive, weak.get());
+                }
                 if (!guard->suppressed) return;
                 auto gen = guard->suppressedGen;
                 Host::After(std::chrono::milliseconds(0), [guard, gen] {
                     if (guard->suppressedGen == gen) guard->suppressed = false;
                 });
             })), true);
-            button.PointerCanceled([guard](auto&&, auto&&) {
-                guard->dragArmed = false;
+            button.PointerCanceled([win, winAlive, guard, weak](auto&&, auto&&) {
+                guard->drag.Finish(win, winAlive, weak.get());
                 ++guard->suppressedGen;
                 guard->suppressed = false;
             });
-            button.PointerCaptureLost([guard](auto&&, auto&&) {
-                guard->dragArmed = false;
+            button.PointerCaptureLost([win, winAlive, guard, weak](auto&&, auto&&) {
+                guard->drag.Finish(win, winAlive, weak.get());
                 if (!guard->suppressed) return;
                 auto gen = guard->suppressedGen;
                 Host::After(std::chrono::milliseconds(0), [guard, gen] {
                     if (guard->suppressedGen == gen) guard->suppressed = false;
                 });
             });
-            button.AddHandler(xaml::UIElement::PreviewKeyDownEvent(), winrt::box_value(xaml::Input::KeyEventHandler([guard](auto&&, auto&&) {
-                guard->dragArmed = false;
+            button.AddHandler(xaml::UIElement::PreviewKeyDownEvent(), winrt::box_value(xaml::Input::KeyEventHandler([win, winAlive, guard, weak](auto&&, auto&&) {
+                guard->drag.Finish(win, winAlive, weak.get());
                 ++guard->suppressedGen;
                 guard->suppressed = false;
             })), true);
-            button.Unloaded([guard](auto&&, auto&&) {
-                guard->dragArmed = false;
+            button.Unloaded([win, winAlive, guard, weak](auto&&, auto&&) {
+                guard->drag.Finish(win, winAlive, weak.get());
+                ++guard->suppressedGen;
+                guard->suppressed = false;
+            });
+            Reactive::OnCleanup([win, winAlive, guard, weak] {
+                guard->drag.Finish(win, winAlive, weak.get());
                 ++guard->suppressedGen;
                 guard->suppressed = false;
             });
@@ -1947,9 +2031,7 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
         bool pointer = false, contact = false, live = true;
         bool suppressed = false;
         uint64_t suppressedGen = 0;
-        bool dragArmed = false;
-        uint32_t dragPointerId = 0;
-        POINT dragOrigin{};
+        ButtonWindowDragState drag;
         uint32_t id = 0;
     };
     auto state = std::make_shared<State>();
@@ -1959,7 +2041,7 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
         auto element = sender.as<xaml::UIElement>();
         auto point = args.GetCurrentPoint(element);
         if (state->contact || !point.Properties().IsLeftButtonPressed()) return;
-        state->dragArmed = false;
+        state->drag.armed = false;
 #if BERN_WINUI
         if (win && !winAlive.expired() && PointerHitsCaptionButtons(win, element, args)) {
             ++state->suppressedGen;
@@ -1969,10 +2051,7 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
 #endif
         ++state->suppressedGen;
         state->suppressed = false;
-        if (args.Pointer().PointerDeviceType() == PointerKind::Mouse && CanStartButtonWindowDrag(win, winAlive, windowDrag) && GetCursorPos(&state->dragOrigin)) {
-            state->dragArmed = true;
-            state->dragPointerId = args.Pointer().PointerId();
-        }
+        state->drag.Arm(win, winAlive, windowDrag, args);
         state->pointer = state->contact = true;
         state->id = args.Pointer().PointerId();
         bool flush = state->taps.Press(GetTickCount64(), point.Position().X, point.Position().Y, GetDoubleClickTime(),
@@ -1980,32 +2059,24 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
         if (flush && single) single();
     })), true);
     button.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(Handler([state, win, winAlive, windowDrag, weak](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const& args) {
-        if (state->dragArmed && state->dragPointerId == args.Pointer().PointerId() && args.Pointer().PointerDeviceType() == PointerKind::Mouse) {
-            auto element = sender.as<xaml::UIElement>();
-            auto point = args.GetCurrentPoint(element);
-            bool pressed = point.Properties().IsLeftButtonPressed()
-                || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
-            if (!pressed) {
-                state->dragArmed = false;
-            } else {
-                POINT now{};
-                int threshold = ButtonWindowDragThreshold(win);
-                if (GetCursorPos(&now) && (std::abs(now.x - state->dragOrigin.x) >= threshold || std::abs(now.y - state->dragOrigin.y) >= threshold)) {
-                    state->dragArmed = false;
-                    if (CanStartButtonWindowDrag(win, winAlive, windowDrag)) {
-                        state->taps.Cancel();
-                        state->pointer = state->contact = false;
-                        ++state->suppressedGen;
-                        state->suppressed = true;
-                        args.Handled(true);
-                        if (auto btn = weak.get()) {
-                            try { btn.ReleasePointerCaptures(); } catch (winrt::hresult_error const&) {}
-                        }
-                        ReleaseCapture();
-                        PostMessageW(win->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(now.x, now.y));
-                        return;
-                    }
+        if (auto btn = weak.get()) {
+            auto outcome = state->drag.Move(win, winAlive, windowDrag, btn, args);
+            if (outcome == ButtonDragMove::Started) {
+                state->taps.Cancel();
+                state->pointer = state->contact = false;
+                ++state->suppressedGen;
+                state->suppressed = true;
+                return;
+            }
+            if (outcome == ButtonDragMove::Moved) return;
+            if (outcome == ButtonDragMove::Ended) {
+                if (state->suppressed) {
+                    auto gen = state->suppressedGen;
+                    Host::After(std::chrono::milliseconds(0), [state, gen] {
+                        if (state->suppressedGen == gen) state->suppressed = false;
+                    });
                 }
+                return;
             }
         }
         if (!state->pointer || state->id != args.Pointer().PointerId()) return;
@@ -2013,8 +2084,10 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
         auto point = args.GetCurrentPoint(element);
         state->taps.Move(point.Position().X, point.Position().Y, GestureMetric(element, SM_CXDRAG), GestureMetric(element, SM_CYDRAG));
     })), true);
-    button.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(Handler([state](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
-        if (state->dragPointerId == args.Pointer().PointerId()) state->dragArmed = false;
+    button.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(Handler([state, win, winAlive, weak](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+        if (state->drag.pointerId == args.Pointer().PointerId() || state->drag.active) {
+            state->drag.Finish(win, winAlive, weak.get());
+        }
         if (state->suppressed) {
             auto gen = state->suppressedGen;
             Host::After(std::chrono::milliseconds(0), [state, gen] {
@@ -2031,8 +2104,10 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
             if (state->taps.down) state->taps.Cancel();
         });
     })), true);
-    button.PointerCanceled([state](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
-        if (state->dragPointerId == args.Pointer().PointerId()) state->dragArmed = false;
+    button.PointerCanceled([state, win, winAlive, weak](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+        if (state->drag.pointerId == args.Pointer().PointerId() || state->drag.active) {
+            state->drag.Finish(win, winAlive, weak.get());
+        }
         if (state->suppressed) {
             ++state->suppressedGen;
             state->suppressed = false;
@@ -2040,8 +2115,10 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
         if (state->id != args.Pointer().PointerId()) return;
         state->taps.Cancel(); state->pointer = state->contact = false;
     });
-    button.PointerCaptureLost([state](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
-        if (state->dragPointerId == args.Pointer().PointerId()) state->dragArmed = false;
+    button.PointerCaptureLost([state, win, winAlive, weak](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
+        if (state->drag.pointerId == args.Pointer().PointerId() || state->drag.active) {
+            state->drag.Finish(win, winAlive, weak.get());
+        }
         if (state->suppressed) {
             auto gen = state->suppressedGen;
             Host::After(std::chrono::milliseconds(0), [state, gen] {
@@ -2059,8 +2136,8 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
             if (state->taps.down) state->taps.Cancel();
         });
     });
-    button.AddHandler(xaml::UIElement::PreviewKeyDownEvent(), winrt::box_value(xaml::Input::KeyEventHandler([state](auto&&, auto&&) {
-        state->dragArmed = false;
+    button.AddHandler(xaml::UIElement::PreviewKeyDownEvent(), winrt::box_value(xaml::Input::KeyEventHandler([state, win, winAlive, weak](auto&&, auto&&) {
+        state->drag.Finish(win, winAlive, weak.get());
         state->taps.Cancel(); state->pointer = state->contact = false;
         ++state->suppressedGen; state->suppressed = false;
     })), true);
@@ -2087,13 +2164,15 @@ inline void ButtonClicks(Win* win, controls::Button const& button, std::function
             });
         }
     });
-    button.Unloaded([state](auto&&, auto&&) {
-        state->dragArmed = false;
+    button.Unloaded([state, win, winAlive, weak](auto&&, auto&&) {
+        state->drag.Finish(win, winAlive, weak.get());
         state->taps.Cancel(); state->pointer = state->contact = false;
         ++state->suppressedGen; state->suppressed = false;
     });
-    Reactive::OnCleanup([state] {
-        state->live = false; state->dragArmed = false; state->taps.Cancel(); state->pointer = state->contact = false;
+    Reactive::OnCleanup([state, win, winAlive, weak] {
+        state->live = false;
+        state->drag.Finish(win, winAlive, weak.get());
+        state->taps.Cancel(); state->pointer = state->contact = false;
         ++state->suppressedGen; state->suppressed = false;
     });
 }

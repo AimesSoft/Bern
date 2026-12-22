@@ -477,11 +477,39 @@ fn hover_state_and_button_window_drag_generate_isolated_props() {
     );
     let runtime = include_str!("../templates/cpp/bern_ui_widgets.inl");
     assert!(runtime.contains("CanStartButtonWindowDrag"), "{runtime}");
-    assert!(runtime.contains("WM_NCLBUTTONDOWN"), "{runtime}");
-    assert!(runtime.contains("HTCAPTION"), "{runtime}");
+    assert!(runtime.contains("ButtonWindowDragState"), "{runtime}");
+    assert!(
+        runtime.contains("WindowManager::BeginPointerWindowDrag(*win);"),
+        "{runtime}"
+    );
+    assert!(
+        runtime.contains("WindowManager::EndPointerWindowDrag(*win, btn);"),
+        "{runtime}"
+    );
+    assert!(
+        !runtime.contains("bgDragActive"),
+        "ButtonWindowDragState must not share bgDragActive with WindowDragArea / WireBackgroundDrag"
+    );
+    assert!(
+        !runtime.contains("WM_NCLBUTTONDOWN"),
+        "ButtonClicks must not post WM_NCLBUTTONDOWN(HTCAPTION) from XAML pointer handlers"
+    );
     assert!(
         runtime.contains("std::optional<Field> hoverState;"),
         "{runtime}"
+    );
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    assert!(
+        features.contains("popover->silenced = true;"),
+        "MakePopover immediate cleanup must silence the popover before Hide()"
+    );
+    assert!(
+        features.contains("if (!pres->live || popover->silenced) return;"),
+        "PopoverButton flyout callbacks must ignore events after immediate cleanup"
+    );
+    assert!(
+        features.contains("pres->loadedToken = button.Loaded("),
+        "PopoverButton deferred ShowAt must track and revoke its Loaded token"
     );
 }
 

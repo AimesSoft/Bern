@@ -3328,6 +3328,7 @@ struct Popover {
     std::unique_ptr<Scope> owner;
     controls::Panel content{nullptr};
     bool open = false;
+    bool silenced = false;
     uint64_t generation = 0;
     xaml::Style cachedStyle{nullptr};
     std::optional<bool> cachedDark;
@@ -3521,7 +3522,7 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
         Reactive::OnCleanup([root, token] { root.ActualThemeChanged(token); });
     }
     popover->flyout.Opening([weak, content, inner, apply](auto&&, auto&&) {
-        if (auto popover = weak.lock()) {
+        if (auto popover = weak.lock(); popover && !popover->silenced) {
             ++popover->generation;
             popover->open = true;
             popover->Mount(content, inner);
@@ -3529,7 +3530,7 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
         }
     });
     popover->flyout.Opened([weak](auto&&, auto&&) {
-        if (auto popover = weak.lock()) popover->open = true;
+        if (auto popover = weak.lock(); popover && !popover->silenced) popover->open = true;
         Snapshot::Schedule();
     });
     popover->flyout.Closing([weak](auto&&, controls::Primitives::FlyoutBaseClosingEventArgs const& args) {
@@ -3552,6 +3553,7 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
         Snapshot::Schedule();
     });
     Reactive::OnImmediateCleanup([popover, win = ctx.win, alive = ctx.win ? std::weak_ptr<bool>(ctx.win->life) : std::weak_ptr<bool>()] {
+        popover->silenced = true;
         if (popover->owner) popover->owner->Silence();
         popover->flyout.Hide();
 #if BERN_WINUI
@@ -3640,26 +3642,62 @@ inline void PopoverButton(Parent const& p, Ctx const& ctx, PopoverButtonProps pr
     button.Flyout(popover->flyout);
     auto model = ModelOf(ctx, props.presented, nullptr, props.current, props.change);
     if (model.read) {
-        popover->flyout.Opened([model](auto&&, auto&&) {
+        struct Presentation {
+            bool live = true;
+            winrt::event_token loadedToken{};
+            winrt::event_token openedToken{};
+            winrt::event_token closingToken{};
+            winrt::event_token closedToken{};
+        };
+        auto pres = std::make_shared<Presentation>();
+        auto weak = winrt::make_weak(button);
+        auto cancelLoaded = [pres](xaml::FrameworkElement const& btn) {
+            if (btn && pres->loadedToken.value) {
+                btn.Loaded(pres->loadedToken);
+                pres->loadedToken = {};
+            }
+        };
+        pres->openedToken = popover->flyout.Opened([pres, model, popover](auto&&, auto&&) {
+            if (!pres->live || popover->silenced) return;
             if (model.peek() != Value::Bool(true)) model.write(Value::Bool(true));
         });
-        popover->flyout.Closing([model](auto&&, controls::Primitives::FlyoutBaseClosingEventArgs const& args) {
+        pres->closingToken = popover->flyout.Closing([pres, model, popover](auto&&, controls::Primitives::FlyoutBaseClosingEventArgs const& args) {
+            if (!pres->live || popover->silenced) return;
             if (!args.Cancel() && model.peek() != Value::Bool(false)) model.write(Value::Bool(false));
         });
-        popover->flyout.Closed([model, popover](auto&&, auto&&) {
+        pres->closedToken = popover->flyout.Closed([pres, model, popover](auto&&, auto&&) {
+            if (!pres->live || popover->silenced) return;
             if (!popover->open && model.peek() != Value::Bool(false)) model.write(Value::Bool(false));
         });
-        Reactive::Run([model, popover, weak = winrt::make_weak(button)] {
+        Reactive::OnImmediateCleanup([pres, popover, weak, cancelLoaded] {
+            pres->live = false;
+            if (auto btn = weak.get()) cancelLoaded(btn);
+            if (pres->openedToken.value) { popover->flyout.Opened(pres->openedToken); pres->openedToken = {}; }
+            if (pres->closingToken.value) { popover->flyout.Closing(pres->closingToken); pres->closingToken = {}; }
+            if (pres->closedToken.value) { popover->flyout.Closed(pres->closedToken); pres->closedToken = {}; }
+        });
+        Reactive::Run([pres, model, popover, weak, cancelLoaded] {
             bool want = model.read() == Value::Bool(true);
             Reactive::Untrack([&] {
+                if (!pres->live || popover->silenced) return 0;
                 auto button = weak.get();
                 if (!button) return 0;
                 // Presented from the start: open once the button is shown.
                 if (want && !popover->open) {
-                    if (button.IsLoaded()) popover->flyout.ShowAt(button);
-                    else button.Loaded([popover](IInspectable const& sender, auto&&) { popover->flyout.ShowAt(sender.as<xaml::FrameworkElement>()); });
-                } else if (!want && popover->open) {
-                    popover->flyout.Hide();
+                    if (button.IsLoaded()) {
+                        cancelLoaded(button);
+                        popover->flyout.ShowAt(button);
+                    } else if (!pres->loadedToken.value) {
+                        pres->loadedToken = button.Loaded([pres, model, popover, cancelLoaded](IInspectable const& sender, auto&&) {
+                            auto btn = sender.try_as<xaml::FrameworkElement>();
+                            cancelLoaded(btn);
+                            if (!pres->live || popover->silenced || popover->open || !btn || !btn.IsLoaded()) return;
+                            if (model.peek() == Value::Bool(true)) popover->flyout.ShowAt(btn);
+                        });
+                    }
+                } else if (!want) {
+                    cancelLoaded(button);
+                    if (popover->open) popover->flyout.Hide();
                 }
                 return 0;
             });
@@ -3667,6 +3705,7 @@ inline void PopoverButton(Parent const& p, Ctx const& ctx, PopoverButtonProps pr
     }
     Controls::Register(ctx, props.id, "popover_button", text, nullptr,
         Actions{.activate = [popover, weak = winrt::make_weak(button)] {
+                    if (popover->silenced) return;
                     if (auto button = weak.get()) popover->flyout.ShowAt(button);
                 },
             .value = [popover] { return std::optional<std::string>(popover->open ? "open" : "closed"); }});
