@@ -609,6 +609,23 @@ platform = "ios"
     );
     assert!(source.contains(", double: {"), "{source}");
     assert!(!source.contains(".bernDoubleTap("), "{source}");
+    let style = include_str!("../templates/BernStyle.swift");
+    let drag_start = style
+        .find("private struct BernButtonWindowDrag:")
+        .expect("BernButtonWindowDrag modifier present");
+    let drag_end = style[drag_start..]
+        .find("private struct BernDoubleTap:")
+        .expect("BernDoubleTap follows BernButtonWindowDrag")
+        + drag_start;
+    let drag_mod = &style[drag_start..drag_end];
+    assert!(
+        drag_mod.contains("unifiedPointerGesture"),
+        "BernButtonWindowDrag must unify click and drag recognition to avoid TapGesture firing after performDrag"
+    );
+    assert!(
+        !drag_mod.contains("await Task.yield()"),
+        "BernButtonWindowDrag must not clear drag suppression after a single Task.yield()"
+    );
     typecheck(
         &root,
         &mac_ctx.output_dir,

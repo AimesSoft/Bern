@@ -2658,6 +2658,9 @@ inline controls::Grid Header(std::shared_ptr<Page> page, TextFn fallback, bool s
 
 namespace WindowManager {
 inline void WireDragArea(Win* win, xaml::UIElement const& surface);
+inline void BeginPointerWindowDrag(Win& w);
+inline void EndPointerWindowDrag(Win& w, xaml::UIElement const& surface);
+inline void RepositionAttached(Win& host);
 #if BERN_WINUI
 inline bool IsPointInCaptionButtons(Win const& win, winrt::Windows::Foundation::Point const& pt);
 inline void QueueTitleBarPassthrough(Win* win);

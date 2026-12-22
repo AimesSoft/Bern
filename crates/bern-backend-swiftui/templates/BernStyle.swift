@@ -8000,75 +8000,34 @@ private struct BernButtonWindowDrag: ViewModifier {
     let double: (@MainActor () -> Void)?
     @Environment(\.isEnabled) private var enabled
     #if os(macOS)
-    @State private var dragStarted = false
-    @State private var suppressTap = false
+    @State private var pressActive = false
+    @State private var pressEventNumber: Int = 0
+    @State private var movedPastThreshold = false
+    @State private var dragTriggered = false
+    @State private var dragInFlight = false
+    @State private var tapGeneration: UInt64 = 0
+    @State private var lastTapTime: TimeInterval? = nil
+    @State private var lastTapLocation: CGPoint = .zero
+    @State private var pendingSingleTask: Task<Void, Never>? = nil
     #endif
 
     @ViewBuilder func body(content: Content) -> some View {
         #if os(macOS)
-        if let double {
-            content
-                .highPriorityGesture(
-                    TapGesture(count: 2).exclusively(before: TapGesture(count: 1))
-                        .onEnded { result in
-                            guard enabled, !suppressTap else { return }
-                            switch result {
-                            case .first: double()
-                            case .second: single()
-                            }
-                        },
-                    including: enabled ? .all : .none
-                )
-                .simultaneousGesture(
-                    windowDragGesture,
-                    including: (active && enabled) ? .all : .none
-                )
-                .accessibilityAction { if enabled { single() } }
-                .onChange(of: active) { _, isActive in
-                    if !isActive {
-                        dragStarted = false
-                        suppressTap = false
-                    }
-                }
-                .onChange(of: enabled) { _, isEnabled in
-                    if !isEnabled {
-                        dragStarted = false
-                        suppressTap = false
-                    }
-                }
-                .onDisappear {
-                    dragStarted = false
-                    suppressTap = false
-                }
-        } else {
-            content
-                .highPriorityGesture(
-                    TapGesture(count: 1)
-                        .onEnded { _ in
-                            guard enabled, !suppressTap else { return }
-                            single()
-                        }
-                        .simultaneously(with: windowDragGesture),
-                    including: (active && enabled) ? .all : .none
-                )
-                .accessibilityAction { if enabled { single() } }
-                .onChange(of: active) { _, isActive in
-                    if !isActive {
-                        dragStarted = false
-                        suppressTap = false
-                    }
-                }
-                .onChange(of: enabled) { _, isEnabled in
-                    if !isEnabled {
-                        dragStarted = false
-                        suppressTap = false
-                    }
-                }
-                .onDisappear {
-                    dragStarted = false
-                    suppressTap = false
-                }
-        }
+        content
+            .highPriorityGesture(
+                unifiedPointerGesture,
+                including: (enabled && (active || double != nil)) ? .all : .none
+            )
+            .accessibilityAction { if enabled { single() } }
+            .onChange(of: active) { _, _ in
+                resetDragState()
+            }
+            .onChange(of: enabled) { _, isEnabled in
+                if !isEnabled { resetPointerState() }
+            }
+            .onDisappear {
+                resetPointerState()
+            }
         #else
         if let double {
             content.bernDoubleTap(single: single, double: double)
@@ -8079,16 +8038,52 @@ private struct BernButtonWindowDrag: ViewModifier {
     }
 
     #if os(macOS)
-    private var windowDragGesture: some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .global)
-            .onChanged { _ in
-                guard enabled, active, !dragStarted else { return }
+    private func cancelPendingSingleTap() {
+        tapGeneration &+= 1
+        pendingSingleTask?.cancel()
+        pendingSingleTask = nil
+        lastTapTime = nil
+    }
+
+    private func resetDragState() {
+        pressActive = false
+        movedPastThreshold = false
+        dragTriggered = false
+        dragInFlight = false
+    }
+
+    private func resetPointerState() {
+        cancelPendingSingleTap()
+        resetDragState()
+    }
+
+    private var unifiedPointerGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .onChanged { value in
+                guard enabled else { return }
                 let current = NSApplication.shared.currentEvent
+                let isNewPress = !pressActive
+                    || (!dragInFlight
+                        && current?.type == .leftMouseDown
+                        && current?.eventNumber != pressEventNumber)
+                if isNewPress {
+                    pressActive = true
+                    pressEventNumber = current?.eventNumber ?? 0
+                    movedPastThreshold = false
+                    dragTriggered = false
+                }
+                if dragTriggered { return }
+                guard active else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard dx * dx + dy * dy >= 16.0 else { return }
+                movedPastThreshold = true
+                cancelPendingSingleTap()
                 guard let window = current?.window ?? NSApplication.shared.keyWindow,
                       !window.styleMask.contains(.fullScreen),
                       (NSEvent.pressedMouseButtons & 1) != 0 else { return }
-                dragStarted = true
-                suppressTap = true
+                dragTriggered = true
+                dragInFlight = true
                 let windowNumber = window.windowNumber
                 let isWindowMouseEvent = current != nil
                     && (current!.type == .leftMouseDragged || current!.type == .leftMouseDown)
@@ -8117,14 +8112,44 @@ private struct BernButtonWindowDrag: ViewModifier {
                        ) {
                         target.performDrag(with: dragEvent)
                     }
-                    await Task.yield()
-                    dragStarted = false
-                    suppressTap = false
+                    dragInFlight = false
                 }
             }
-            .onEnded { _ in
-                if !dragStarted {
-                    suppressTap = false
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                let wasDragged = dragTriggered || movedPastThreshold || (active && (dx * dx + dy * dy >= 16.0))
+                pressActive = false
+                movedPastThreshold = false
+                dragTriggered = false
+                guard enabled, !wasDragged else { return }
+                if let double {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let loc = value.location
+                    if let prevTime = lastTapTime,
+                       now - prevTime <= NSEvent.doubleClickInterval {
+                        let tx = loc.x - lastTapLocation.x
+                        let ty = loc.y - lastTapLocation.y
+                        if tx * tx + ty * ty <= 36.0 {
+                            cancelPendingSingleTap()
+                            double()
+                            return
+                        }
+                    }
+                    cancelPendingSingleTap()
+                    lastTapTime = now
+                    lastTapLocation = loc
+                    let gen = tapGeneration
+                    let waitNs = UInt64(max(0.05, NSEvent.doubleClickInterval) * 1_000_000_000.0)
+                    pendingSingleTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: waitNs)
+                        guard !Task.isCancelled, tapGeneration == gen, enabled else { return }
+                        lastTapTime = nil
+                        pendingSingleTask = nil
+                        single()
+                    }
+                } else {
+                    single()
                 }
             }
     }

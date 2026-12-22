@@ -4742,35 +4742,45 @@ inline void BeginPointerWindowDrag(Win& w) {
     }
 }
 
-inline void FinishDragSurface(Win& w, xaml::UIElement const& surface) {
-    bool wasActive = w.bgDragActive || w.bgResizeEdge != 0;
-    w.bgDragArmed = false;
-    w.bgDragActive = false;
-    w.bgResizeEdge = 0;
+inline void EndPointerWindowDrag(Win& w, xaml::UIElement const& surface) {
     if (surface) {
         try {
             surface.ReleasePointerCaptures();
         } catch (winrt::hresult_error const&) {
         }
     }
-    if (wasActive) {
-        if (w.movingOrSizing) {
-            w.movingOrSizing = false;
-            bern::CompositorClock::Release();
+    if (w.movingOrSizing) {
+        w.movingOrSizing = false;
+        bern::CompositorClock::Release();
 #if BERN_WINUI
-            SyncIdleCursor(w);
-            FlushWindowPosToWinUI(w.hwnd);
+        SyncIdleCursor(w);
+        FlushWindowPosToWinUI(w.hwnd);
 #else
-            if (w.acrylicActive && w.hwnd) {
-                bool dark = IsWindowDark(w);
-                Win10Backdrop::SetAccent(w.hwnd, Win10Backdrop::ACCENT_ENABLE_ACRYLICBLURBEHIND,
-                    dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
-            }
-#endif
+        if (w.acrylicActive && w.hwnd) {
+            bool dark = IsWindowDark(w);
+            Win10Backdrop::SetAccent(w.hwnd, Win10Backdrop::ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
         }
-        SavePersistedFrame(w);
-        if (!w.attachedChildren.empty()) RepositionAttached(w);
-        w.ScheduleReport();
+#endif
+    }
+    SavePersistedFrame(w);
+    if (!w.attachedChildren.empty()) RepositionAttached(w);
+    w.ScheduleReport();
+}
+
+inline void FinishDragSurface(Win& w, xaml::UIElement const& surface) {
+    bool wasArmed = w.bgDragArmed;
+    bool wasActive = w.bgDragActive || w.bgResizeEdge != 0;
+    w.bgDragArmed = false;
+    w.bgDragActive = false;
+    w.bgResizeEdge = 0;
+    if (wasActive) {
+        EndPointerWindowDrag(w, surface);
+    } else if (wasArmed && surface) {
+        try {
+            surface.ReleasePointerCaptures();
+        } catch (winrt::hresult_error const&) {
+        }
     }
 }
 
