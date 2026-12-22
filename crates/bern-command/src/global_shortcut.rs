@@ -102,13 +102,17 @@ fn parse_binding(binding: &Binding) -> Result<ParsedBinding, RegisterError> {
     })?;
     let mut parts: Vec<&str> = normal.split('+').collect();
     let key = parts.pop().unwrap_or_default().to_string();
+    let cmd = parts.contains(&"cmd");
+    let ctrl = parts.contains(&"ctrl");
+    let alt = parts.contains(&"alt");
+    let shift = parts.contains(&"shift");
     Ok(ParsedBinding {
         id: binding.id.clone(),
         keys: normal,
-        cmd: parts.contains(&"cmd"),
-        ctrl: parts.contains(&"ctrl"),
-        alt: parts.contains(&"alt"),
-        shift: parts.contains(&"shift"),
+        cmd,
+        ctrl,
+        alt,
+        shift,
         key,
     })
 }
