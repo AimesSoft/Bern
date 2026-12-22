@@ -731,6 +731,7 @@ impl Target for SwiftUiMacos {
         swiftc.extend(if context.release {
             vec![
                 "-Osize".to_string(),
+                "-whole-module-optimization".into(),
                 "-g".into(),
                 "-Xlinker".into(),
                 "-dead_strip".into(),

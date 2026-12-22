@@ -123,6 +123,8 @@ bern package --target windows
 - `<app>-<version>-windows-<arch>.msi` *（默认）* — 标准用户级 Windows Installer 安装包（无需管理员权限或 UAC 弹窗；使用 Windows 内置 `makecab.exe` 与 `msi.lib` 构建，无需额外安装 WiX；纯声明式数据表、不含自定义执行体；自带原生安装目录选择向导，并在升级旧版 `.msi` 或历史 `-setup.exe` 时自动记住用户自定义的旧安装路径；自动填充 PE `File.Version` 与 `MsiFileHash` 并清理遗留的 `uninstall.exe` 与旧卸载注册表项；支持 `msiexec /i <pkg>.msi INSTALLDIR="D:\Apps\MyApp" /qn` 静默安装与系统“设置 > 应用”原生卸载）。在 `[targets.windows]` 设置 `installer = "exe"` 可切换生成单窗口 Direct2D 安装程序 `<app>-<version>-windows-<arch>-setup.exe`。
 - `<app>-<version>-windows-<arch>.zip` — 绿色便携压缩包，内含主程序、App-Local CRT 运行库 DLL、配套 CLI 与 Skill。
 
+当 `Bern.toml` 声明了自定义 Windows 目标名（例如按单前端拆分 `[targets.windows-win11]` 与 `[targets.windows-win10]`）时，产物文件名会自动使用目标名替代 `windows`（`<app>-<version>-<target>-<arch>.msi`、`-setup.exe`、`.zip`），避免多个 Windows 目标在 `target\bern\dist\` 中互相覆盖。
+
 未签名时 Windows SmartScreen 会对新程序弹出警告。可通过配置用户证书存储区的 SHA-1 指纹或 `.pfx` 证书路径，让 Bern 自动对主程序与安装包执行带时间戳的 SHA-256 签名：
 
 ```powershell

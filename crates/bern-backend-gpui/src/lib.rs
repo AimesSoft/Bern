@@ -1776,6 +1776,8 @@ fn package_linux(app: &Application, context: &BuildContext) -> Result<BuildPlan,
                 program: "dpkg-deb".into(),
                 args: vec![
                     "--root-owner-group".into(),
+                    "-Zxz".into(),
+                    "-z9".into(),
                     "--build".into(),
                     root.display().to_string(),
                     deb.display().to_string(),
