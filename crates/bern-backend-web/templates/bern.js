@@ -3788,6 +3788,21 @@ export function fixedSize(node, dimension) {
   return content.length > 0 && content.every((child) => fixedSize(child, dimension));
 }
 
+function applyRowChildClasses(element) {
+  let changed = false;
+  const keeps = keepsWidth(element);
+  if (element.classList.contains("bern-keeps-width") !== keeps) {
+    element.classList.toggle("bern-keeps-width", keeps);
+    changed = true;
+  }
+  const firm = firmWidth(element);
+  if (element.classList.contains("bern-firm-width") !== firm) {
+    element.classList.toggle("bern-firm-width", firm);
+    changed = true;
+  }
+  return changed;
+}
+
 function applyLayoutClasses(element) {
   let changed = false;
   for (const dimension of ["width", "height"]) {
@@ -3806,16 +3821,7 @@ function applyLayoutClasses(element) {
       }
     }
   }
-  const keeps = keepsWidth(element);
-  if (element.classList.contains("bern-keeps-width") !== keeps) {
-    element.classList.toggle("bern-keeps-width", keeps);
-    changed = true;
-  }
-  const firm = firmWidth(element);
-  if (element.classList.contains("bern-firm-width") !== firm) {
-    element.classList.toggle("bern-firm-width", firm);
-    changed = true;
-  }
+  if (applyRowChildClasses(element)) changed = true;
   return changed;
 }
 
@@ -3847,9 +3853,19 @@ function trackLayout(node, axis) {
       if (!child.bernLayoutTracked) {
         visit(child, false);
         if (isRoot) watchWrapper(child);
+      } else if (isRoot && element.bernLayoutAxis === "row") {
+        // Tracked Stack/Layers children run trackLayout before they are
+        // appended to their parent row, so refresh row-dependent width classes
+        // once the parent row is tracked or its direct children change.
+        applyRowChildClasses(child);
       }
     }
     const changed = applyLayoutClasses(element);
+    if (isRoot && element.parentElement?.bernLayoutAxis === "row") {
+      for (const sibling of element.parentElement.children) {
+        if (sibling !== element) applyRowChildClasses(sibling);
+      }
+    }
     if (isRoot && changed) propagateLayoutUp(element);
   };
   observer = new MutationObserver((records) => {
@@ -3992,9 +4008,16 @@ export function Modal(p, ctx, { width, height, cover, onClose }, children) {
   bindAttr(dialog, "aria-label", () => tr("app.name"));
   length(dialog, "width", width ?? 960);
   // Without a height, as tall as its content.
-  if (height !== undefined) length(dialog, "height", height);
+  if (height !== undefined) {
+    dialog.classList.add("bern-sized-height");
+    length(dialog, "height", height);
+  }
   // `cover: compact`: the whole window where the window is compact.
-  if (cover === "compact" && ctx.win) effect(() => dialog.classList.toggle("bern-modal-cover", ctx.win.compact.get()));
+  if (cover === "compact" && ctx.win) effect(() => {
+    const covered = ctx.win.compact.get();
+    dialog.classList.toggle("bern-modal-cover", covered);
+    if (height === undefined) dialog.classList.toggle("bern-sized-height", covered);
+  });
   const content = el("div", { class: "bern-modal-content" });
   children(content, { ...ctx, inToolbar: false, inGroup: false });
   dialog.append(content);
@@ -8112,7 +8135,10 @@ export class WindowManager {
       "aria-labelledby": `bern-title-${kind.id}`, "data-bern-window": kind.id, tabindex: "-1",
     }, header, body);
     element.style.setProperty("--bern-dialog-width", `${kind.width ?? 560}px`);
-    if (kind.height) element.style.setProperty("--bern-dialog-height", `${kind.height}px`);
+    if (kind.height) {
+      element.classList.add("bern-sized-height");
+      element.style.setProperty("--bern-dialog-height", `${kind.height}px`);
+    }
     const layer = el("div", { class: "bern-dialog-layer" }, element);
     // A click that starts and ends on the scrim requests closing.
     let fromScrim = false;

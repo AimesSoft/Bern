@@ -682,6 +682,12 @@
   flex-shrink: 0;
 }
 
+/* A non-flexible Stack in a column keeps its intrinsic height rather than
+   collapsing below its content when a sibling ScrollView overflows. */
+.bern-vstack > .bern-layers:not(.bern-fill-height, .bern-layout-height) {
+  flex-shrink: 0;
+}
+
 /* MARK: - Rails */
 
 .bern-rail {

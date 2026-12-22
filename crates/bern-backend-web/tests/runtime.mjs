@@ -97,6 +97,65 @@ test("a stack of controls keeps its width in a row too narrow for it", () => {
   assert.equal(firmWidth(button), false, "only stacks need telling");
 });
 
+test("trackLayout refreshes firm-width and keeps-width on already-tracked row children", async () => {
+  const source = await readFile(new URL("../templates/bern.js", import.meta.url), "utf8");
+  const observers = new Map();
+  const context = vm.createContext({ console, MutationObserver: class {
+    constructor(callback) { this.callback = callback; }
+    observe(target) { observers.set(target, this); }
+    disconnect() { this.disconnected = true; }
+  } });
+  vm.runInContext(source.replace(/^export /gm, "") + "\nglobalThis.layoutTest = { Scope, within, trackLayout };", context);
+  const { Scope: LayoutScope, within: layoutWithin, trackLayout } = context.layoutTest;
+  const append = (parent, ...kids) => {
+    for (const kid of kids) {
+      kid.parentElement = parent;
+      parent.children.push(kid);
+    }
+    return parent;
+  };
+  const owner = new LayoutScope(null);
+  layoutWithin(owner, () => {
+    // Children run trackLayout before they are appended to their parent Row,
+    // mirroring Stack()/Layers() construction order.
+    const descCol = layoutNode("bern-stack bern-vstack", [layoutNode("bern-text")], "column");
+    trackLayout(descCol, "column");
+    const actionBtn = layoutNode("bern-button", [], null, "BUTTON");
+    const actionRow = layoutNode("bern-stack bern-hstack", [actionBtn], "row");
+    trackLayout(actionRow, "row");
+    assert.equal(actionRow.classList.contains("bern-firm-width"), false);
+
+    const cardRow = append(layoutNode("bern-stack bern-hstack", [], "row"), descCol, layoutNode("bern-spacer"), actionRow);
+    trackLayout(cardRow, "row");
+    assert.equal(actionRow.classList.contains("bern-firm-width"), true, "control row after spacer must keep its width once parent row is tracked");
+    assert.equal(descCol.classList.contains("bern-firm-width"), false, "leading text column still gives up width");
+
+    // Trailing status badge after a spacer also keeps its width when leading column has text.
+    const statusBadge = layoutNode("bern-layers", [layoutNode("bern-text")], "layers");
+    trackLayout(statusBadge, "layers");
+    const leadCol = layoutNode("bern-stack bern-vstack", [], "column");
+    trackLayout(leadCol, "column");
+    const statusRow = append(layoutNode("bern-stack bern-hstack", [], "row"), leadCol, layoutNode("bern-spacer"), statusBadge);
+    trackLayout(statusRow, "row");
+    assert.equal(statusBadge.classList.contains("bern-firm-width"), false);
+    const lateText = layoutNode("bern-text");
+    append(leadCol, lateText);
+    observers.get(leadCol).callback([{ addedNodes: [lateText], removedNodes: [] }]);
+    assert.equal(statusBadge.classList.contains("bern-firm-width"), true, "adding leading text updates trailing sibling firm-width");
+
+    // Spaced column tracked before parent row still receives keeps-width.
+    const innerRow = layoutNode("bern-stack bern-hstack", [layoutNode("bern-spacer"), layoutNode("bern-label"), layoutNode("bern-spacer")], "row");
+    trackLayout(innerRow, "row");
+    const spacedCol = append(layoutNode("bern-stack bern-vstack", [], "column"), layoutNode("bern-text"), innerRow);
+    trackLayout(spacedCol, "column");
+    assert.equal(spacedCol.classList.contains("bern-keeps-width"), false);
+    const outerRow = append(layoutNode("bern-stack bern-hstack", [], "row"), layoutNode("bern-spacer"), spacedCol, layoutNode("bern-spacer"));
+    trackLayout(outerRow, "row");
+    assert.equal(spacedCol.classList.contains("bern-keeps-width"), true);
+  });
+  owner.dispose();
+});
+
 test("image and text layers determine their size while rails only cover them", () => {
   const image = layoutNode("bern-image bern-sized-width bern-sized-height", [], null, "IMG");
   const rail = layoutNode("bern-rail bern-fill-width", [layoutNode("bern-canvas bern-fill-width bern-sized-height")]);
