@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <functional>
 #include <initializer_list>
 #include <map>
@@ -39,6 +40,9 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#if BERN_WITH_WINUI && BERN_PARALLEL_ENGINE
+#include <thread>
+#endif
 #include <variant>
 #include <vector>
 
@@ -682,6 +686,21 @@ winrt::hstring Label(char const* enumName, uint32_t variant);
 // in arrival order.
 
 namespace Host {
+#if BERN_WITH_WINUI && BERN_FIRST_FRAME
+/// Native views may start independent work on the first WinUI launch.
+/// Register static callbacks only. They run before XAML or the engine is
+/// available, must not wait and must retain an ordinary creation path.
+struct WinUIStartup {
+    using Prepare = void (*)() noexcept;
+    inline static WinUIStartup* first = nullptr;
+    Prepare prepare;
+    WinUIStartup* next;
+    explicit WinUIStartup(Prepare start) noexcept : prepare(start), next(first) { first = this; }
+    static void Run() noexcept {
+        for (auto* item = first; item; item = item->next) item->prepare();
+    }
+};
+#endif
 inline Catalog const* catalog = nullptr;
 inline BernApp* handle = nullptr;
 
@@ -723,6 +742,23 @@ std::vector<uint8_t> ServedBytes(std::string const& url);
 /// The `file:` URL of a path, and the path of a `file:` URL.
 std::string FileUrl(std::wstring const& path);
 std::optional<std::wstring> FilePath(std::string const& url);
+
+#if BERN_WITH_WINUI && BERN_PARALLEL_ENGINE
+/// An explicitly opted-in engine may construct on an MTA. Its handle and
+/// the first snapshot are installed only by Start on the UI thread.
+class InitialEngine {
+    std::thread worker;
+    BernApp* result = nullptr;
+    BernBuffer error{};
+    bool invoked = false;
+public:
+    InitialEngine(Catalog const& app, std::string resources);
+    ~InitialEngine();
+    bool TakeResult(BernApp*& out, BernBuffer& failure);
+    static bool Pending();
+    static void Ready();
+};
+#endif
 
 /// Start the engine for this front end. Returns an error message or nothing.
 std::optional<std::string> Start(Catalog const& app, std::string const& resources);

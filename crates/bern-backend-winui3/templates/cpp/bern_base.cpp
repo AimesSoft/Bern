@@ -10,6 +10,9 @@
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfmediaengine.h>
+#if BERN_WITH_WINUI && BERN_PARALLEL_ENGINE
+#include <roapi.h>
+#endif
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -1046,9 +1049,18 @@ static void Drain() {
 static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
     case kRun:
+#if BERN_WITH_WINUI && BERN_PARALLEL_ENGINE
+        if (InitialEngine::Pending()) return 0;
+#endif
         Drain();
         return 0;
     case kActivate:
+#if BERN_WITH_WINUI && BERN_PARALLEL_ENGINE
+        if (InitialEngine::Pending()) {
+            Post([] { if (onActivate) onActivate(); });
+            return 0;
+        }
+#endif
         if ((InSendMessageEx(nullptr) & ISMEX_SEND) == 0) {
             if (onActivate) {
                 try { onActivate(); } catch (...) { ReportCurrent("activate"); }
@@ -1993,14 +2005,79 @@ std::vector<uint8_t> ServedBytes(std::string const& url) {
     return {bytes.begin(), bytes.end()};
 }
 
-std::optional<std::string> Start(Catalog const& app, std::string const& resources) {
+static BernCallbacks PrepareEngine(Catalog const& app) {
     catalog = &app;
     engine.clear();
     for (size_t i = 0; i < app.state.size(); ++i) engine.emplace_back(Value::Unit());
-    BernCallbacks callbacks{nullptr, OnState, OnReply, OnSessionRequest, OnMediaRequest, OnMediaState, OnQuery};
     bern_platform_install_with_reply(nullptr, OnPlatformRequest);
+    return {nullptr, OnState, OnReply, OnSessionRequest, OnMediaRequest, OnMediaState, OnQuery};
+}
+
+static BernApp* MakeEngine(uint64_t fingerprint, std::string const& resources,
+                           BernCallbacks callbacks, BernBuffer& error) {
+    return bern_app_start(fingerprint, reinterpret_cast<uint8_t const*>(resources.data()),
+                          resources.size(), callbacks, &error);
+}
+
+#if BERN_WITH_WINUI && BERN_PARALLEL_ENGINE
+// Only the UI thread reads or writes this pointer. All callback payloads
+// use the same locked Post queue as after startup, including IPC requests.
+static InitialEngine* initialEngine = nullptr;
+
+InitialEngine::InitialEngine(Catalog const& app, std::string resources) {
+    if (initialEngine || handle || !window) return;
+    auto callbacks = PrepareEngine(app);
+    initialEngine = this;
+    try {
+        worker = std::thread([this, fingerprint = app.fingerprint, resources = std::move(resources), callbacks] {
+            if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return;
+            invoked = true;
+            result = MakeEngine(fingerprint, resources, callbacks, error);
+            RoUninitialize();
+        });
+    } catch (std::system_error const&) {
+        // A resource-starved process can still construct on the UI thread.
+        initialEngine = nullptr;
+    }
+}
+
+bool InitialEngine::TakeResult(BernApp*& out, BernBuffer& failure) {
+    if (!worker.joinable()) return false;
+    worker.join();
+    if (!invoked) return false;
+    // A failed factory must also be consumed exactly once, with its original
+    // error. Only thread or apartment creation failure permits fallback.
+    out = std::exchange(result, nullptr);
+    failure = std::exchange(error, BernBuffer{});
+    return true;
+}
+
+bool InitialEngine::Pending() { return initialEngine != nullptr; }
+
+void InitialEngine::Ready() {
+    if (!std::exchange(initialEngine, nullptr)) return;
+    // XAML may have pumped kRun during Application::Start. Deliver only
+    // after the real window, callbacks and initial snapshot are installed.
+    PostMessageW(window, kRun, 0, 0);
+}
+
+InitialEngine::~InitialEngine() {
+    if (worker.joinable()) worker.join();
+    if (result) bern_app_stop(result);
+    if (error.ptr) bern_buffer_free(error);
+    if (initialEngine == this) initialEngine = nullptr;
+}
+#endif
+
+std::optional<std::string> Start(Catalog const& app, std::string const& resources) {
     BernBuffer error{};
-    auto app_handle = bern_app_start(app.fingerprint, reinterpret_cast<uint8_t const*>(resources.data()), resources.size(), callbacks, &error);
+    BernApp* app_handle = nullptr;
+#if BERN_WITH_WINUI && BERN_PARALLEL_ENGINE
+    if (!initialEngine || !initialEngine->TakeResult(app_handle, error))
+#endif
+    {
+        app_handle = MakeEngine(app.fingerprint, resources, PrepareEngine(app), error);
+    }
     if (!app_handle) {
         auto bytes = Take(error);
         return std::string(bytes.begin(), bytes.end());

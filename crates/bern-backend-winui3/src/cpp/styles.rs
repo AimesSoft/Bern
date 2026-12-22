@@ -77,13 +77,24 @@ impl Generator<'_> {
 
     /// The motion tokens (`M_`), transitions (`X_`), patterns (`P_`) and
     /// style overrides (`S_`) of `style!`.
-    pub(super) fn style_tables(&self, out: &mut Out) {
+    pub(super) fn style_tables(&self, out: &mut Out, mut declarations: Option<&mut Out>) {
+        // One definition per front end. Other units reference the same objects,
+        // including the motion tokens a transition or a style points into.
+        let mut binding = |ty: &str, name: String| {
+            let var = format!("B::{ty} const {name}");
+            if let Some(header) = declarations.as_deref_mut() {
+                header.line(format!("extern {var};"));
+                var
+            } else {
+                format!("[[maybe_unused]] static {var}")
+            }
+        };
         let style = &self.app.style;
         out.line("// Motion tokens: period and damping ratio of each spring.");
         for token in &style.motion {
             out.line(format!(
-                "[[maybe_unused]] static B::Motion const M_{}{{{}, {}}};",
-                ident(&token.name),
+                "{}{{{}, {}}};",
+                binding("Motion", format!("M_{}", ident(&token.name))),
                 float(token.period),
                 float(token.damping)
             ));
@@ -112,8 +123,8 @@ impl Generator<'_> {
                 ),
             };
             out.line(format!(
-                "[[maybe_unused]] static B::Transition const X_{}{{{body}}};",
-                ident(&transition.name)
+                "{}{{{body}}};",
+                binding("Transition", format!("X_{}", ident(&transition.name)))
             ));
         }
         out.line("// Patterns of `style!`.");
@@ -134,26 +145,24 @@ impl Generator<'_> {
                 })
                 .collect();
             out.line(format!(
-                "[[maybe_unused]] static B::PatternDef const P_{}{{{{{}}}, {}}};",
-                ident(&pattern.name),
+                "{}{{{{{}}}, {}}};",
+                binding("PatternDef", format!("P_{}", ident(&pattern.name))),
                 bands.join(", "),
                 pattern.twill
             ));
         }
         out.line("// Style overrides of `style!`, as this target shows them.");
         for style in bern_target_api::style::used(self.app, PLATFORM) {
-            Self::style_def(out, &style);
+            let name = binding("StyleDef", format!("S_{}", style.name));
+            Self::style_def(out, &style, &name);
         }
         out.line("");
     }
 
     /// One style override, `S_name`: its look outside any state and in
     /// each state, and its corner, padding, size and settling motion.
-    fn style_def(out: &mut Out, style: &Resolved) {
-        out.open(format!(
-            "[[maybe_unused]] static B::StyleDef const S_{} = [] {{",
-            style.name
-        ));
+    fn style_def(out: &mut Out, style: &Resolved, name: &str) {
+        out.open(format!("{name} = [] {{"));
         out.line("B::StyleDef s;");
         Self::look(out, "s.base.", &style.base);
         for effect in &style.base {

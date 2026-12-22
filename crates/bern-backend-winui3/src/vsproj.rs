@@ -501,13 +501,13 @@ fn generate_vcxproj_filters(cpp_files: &[PathBuf], header_files: &[PathBuf]) -> 
 
 /// Eject `winui3 + windows` into a standalone Visual Studio solution.
 pub(crate) fn eject_windows(
-    app: &Application,
+    declared: &Application,
     context: &BuildRequest<'_>,
     options: &EjectOptions,
 ) -> Result<EjectedProject, Vec<Diagnostic>> {
     let sanitized = sanitized_context(context, options);
     let context = &sanitized.with_agent(context.agent);
-    let app = &bern_target_api::svg::prepare(app, &context.target);
+    let app = &bern_target_api::svg::prepare(declared, &context.target);
     bern_target_api::svg::validate(app, context)?;
 
     let product = product_name(app);
@@ -649,7 +649,9 @@ pub(crate) fn eject_windows(
         });
     }
 
-    let declared_res = copy_declared_resources(app, context, Path::new("resources/assets"))?;
+    // Only the declared inputs exist on disk. Lowering adds the names of
+    // the PNG and BSVG outputs that static_files produces below.
+    let declared_res = copy_declared_resources(declared, context, Path::new("resources/assets"))?;
     let svg_res: Vec<GeneratedFile> = bern_target_api::svg::static_files(app, context)?
         .into_iter()
         .map(|f| GeneratedFile {

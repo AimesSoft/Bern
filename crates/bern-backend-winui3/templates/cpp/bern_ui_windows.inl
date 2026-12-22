@@ -61,6 +61,9 @@ inline bool Win::Write(Field field, Value const& written) {
         bern::Report(failure->code + ": " + failure->message);
         return false;
     }
+    // Invalidate the decision, but keep an in-flight save attached until
+    // its callback, even if this edit makes the draft look clean again.
+    if (!(CellOf(field).Peek() == value)) ++closeRevision;
     Reactive::Batch([&] { CellOf(field).Set(value); });
     Snapshot::Schedule();
     return true;
@@ -103,7 +106,10 @@ inline Facts Win::CurrentFacts() {
         // activate and close.
         Facts facts;
         facts.actions = (1u << 0) | (1u << 1);
-        facts.focused = owner->focused;
+        // A retained draft is addressable, but has no visible surface
+        // until its own ContentDialog reports Opened (including retries).
+        facts.visibility = !sheetOpened || retrySheet || !windowShown.Peek() ? 2 : 0;
+        facts.focused = facts.visibility == 0 && owner->focused;
         RECT rect{};
         GetWindowRect(owner->hwnd, &rect);
         auto scale = Scale();
@@ -125,7 +131,10 @@ inline Facts Win::CurrentFacts() {
     }
     LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     uint8_t visibility = !IsWindowVisible(hwnd) ? 2 : IsIconic(hwnd) ? 1 : 0;
-    uint8_t size = IsZoomed(hwnd) ? 1 : 0;
+    // The FFI reserves size 2 and Restore for fullscreen. A borderless
+    // presenter need not be zoomed and has no ordinary sizing commands.
+    uint8_t size = fullscreen.Peek() ? 2 : IsZoomed(hwnd) ? 1 : 0;
+    if (!size && visibility == 1 && maximizeOnFullscreenRestore) size = 1;
     auto scale = Scale();
     RECT rect{};
     GetWindowRect(hwnd, &rect);
@@ -144,11 +153,50 @@ inline Facts Win::CurrentFacts() {
     return Facts{visibility, size, frame[0], frame[1], frame[2], frame[3], focused, actions};
 }
 
-#if BERN_WINUI
 namespace WindowManager {
+#if BERN_WINUI
 inline void RestoreTitleBar(Win& win);
-}
 #endif
+inline std::shared_ptr<Win> Find(Win const* win);
+
+// Both presenter changes and deferred placement may dispatch synchronous
+// WM_SIZE or WM_ACTIVATE callbacks. Only report the final presentation.
+struct FullscreenChange {
+    Win& target;
+    bool previous;
+    explicit FullscreenChange(Win& win) : target(win), previous(win.changingFullscreen) {
+        target.changingFullscreen = true;
+    }
+    ~FullscreenChange() { target.changingFullscreen = previous; }
+};
+
+// Neither SW_SHOWNOACTIVATE nor SW_SHOWMINNOACTIVE can request a maximized
+// restore. Do it only when the host is active. A failed placement keeps the
+// saved bounds for the next report, including across a second toggle.
+inline void RestoreFullscreenPlacement(std::shared_ptr<Win> const& win) {
+    HWND hwnd = win->hwnd;
+    if (!win->maximizeOnFullscreenRestore || !hwnd || !IsWindowVisible(hwnd)
+        || IsIconic(hwnd) || GetForegroundWindow() != hwnd) return;
+    auto const generation = win->generation;
+    FullscreenChange guard(*win);
+    auto current = [&] {
+        return !win->closed && !win->hiddenReusable && win->generation == generation && win->hwnd == hwnd;
+    };
+    if (!IsZoomed(hwnd)) ShowWindow(hwnd, SW_MAXIMIZE);
+    if (!current() || !IsZoomed(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd) || GetForegroundWindow() != hwnd) return;
+#if BERN_WINUI
+    if (win->hasFullscreenNormalRect) {
+        WINDOWPLACEMENT wp{sizeof(wp)};
+        if (!GetWindowPlacement(hwnd, &wp)) return;
+        wp.rcNormalPosition = win->fullscreenNormalRect;
+        wp.showCmd = SW_SHOWMAXIMIZED;
+        if (GetForegroundWindow() != hwnd || !SetWindowPlacement(hwnd, &wp) || !current()) return;
+        win->hasFullscreenNormalRect = false;
+    }
+#endif
+    win->maximizeOnFullscreenRestore = false;
+}
+}
 
 namespace StatusArea {
 inline bool IsStatusPanelKind(std::string_view kind);
@@ -158,31 +206,46 @@ inline void NotePanelDeactivateDismissed();
 /// Report the current facts to the session runtime, then finish the
 /// presentation commands they satisfy.
 inline void Win::Report() {
-    if (closed || hiddenReusable || !Host::handle || !hwnd || attachedHost) return;
+    if (closed || hiddenReusable || !Host::handle || !hwnd || attachedHost || changingFullscreen) return;
 #if BERN_WINUI
     if (presenterDirty) {
         presenterDirty = false;
         bool full = !owner && window
             && window.AppWindow().Presenter().Kind() == winrt::Microsoft::UI::Windowing::AppWindowPresenterKind::FullScreen;
-        if (!full && !owner && !Def().borderless && window && !window.ExtendsContentIntoTitleBar()) {
+        fullscreen.Set(full);
+        if (closed || hiddenReusable) return;
+        // A hidden window still attaching its title bar has not left fullscreen.
+        if (!initialChromePending && !full && !owner && !attachedHost && window && !window.ExtendsContentIntoTitleBar()) {
             WindowManager::RestoreTitleBar(*this);
         }
-        fullscreen.Set(full);
     }
 #endif
+    if (maximizeOnFullscreenRestore && !fullscreen.Peek()) {
+        auto live = WindowManager::Find(this);
+        if (!live) return;
+        auto const before = generation;
+        WindowManager::RestoreFullscreenPlacement(live);
+        if (closed || hiddenReusable || before != generation || !hwnd) return;
+    }
     bool zoomed = IsZoomed(hwnd) != 0;
     if (maximized.Peek() != zoomed) maximized.Set(zoomed);
     auto facts = CurrentFacts();
     bern_window_facts(Host::handle, static_cast<uint32_t>(kind), generation, command ? 0 : 1, facts.visibility, facts.size, facts.x, facts.y,
         facts.width, facts.height, facts.focused ? 1 : 0, facts.actions);
+    // Moving or deactivating the owner need not resize its dialog. Refresh
+    // that instance's frame and focus even when no SizeChanged event fires.
+    if (auto child = modalHost->presentedSheet.lock(); child && child->owner == this
+        && !child->closed && child->sheet && child->sheetOpened && child->windowShown.Peek()) {
+        child->ScheduleReport();
+    }
     decltype(waits) done;
     std::erase_if(waits, [&](auto& wait) {
-        if (!wait.first(facts)) return false;
+        if (!wait.satisfied(facts)) return false;
         done.push_back(std::move(wait));
         return true;
     });
-    for (auto& wait : done) wait.second(std::nullopt);
     if (waits.empty()) command = false;
+    for (auto& wait : done) wait.complete(std::nullopt);
 }
 
 inline void Win::ScheduleReport() {
@@ -199,19 +262,28 @@ inline void Win::ScheduleReport() {
 /// Perform a presentation change and finish once the facts show it, or with
 /// `ui_timeout` after five seconds.
 inline void Win::Perform(std::function<void()> change, std::function<bool(Facts const&)> satisfied, std::function<void(std::optional<Failure> const&)> complete) {
-    command = true;
-    waits.emplace_back(std::move(satisfied), std::move(complete));
-    change();
-    ScheduleReport();
     auto alive = std::weak_ptr<bool>(life);
-    Host::After(std::chrono::seconds(5), [this, alive] {
-        if (alive.expired()) return;
+    auto const instance = generation;
+    auto const id = ++nextPresentation;
+    command = true;
+    waits.push_back({std::move(satisfied), std::move(complete), id});
+    change();
+    if (alive.expired() || closed || hiddenReusable || generation != instance) return;
+    ScheduleReport();
+    // An earlier timer cannot expire a later command. The same Win may
+    // also have been parked and opened for an entirely new session.
+    Host::After(std::chrono::seconds(5), [this, alive, instance, id] {
+        if (alive.expired() || closed || hiddenReusable || generation != instance) return;
+        auto matches = [id](auto const& wait) { return wait.id == id; };
+        if (std::none_of(waits.begin(), waits.end(), matches)) return;
         Report();
-        auto expired = std::move(waits);
-        waits.clear();
-        for (auto& wait : expired)
-            wait.second(Failure{"ui_timeout", "the window system did not report the change in time; the outcome is unknown"});
-        command = false;
+        if (alive.expired() || closed || hiddenReusable || generation != instance) return;
+        auto it = std::find_if(waits.begin(), waits.end(), matches);
+        if (it == waits.end()) return;
+        auto timeout = std::move(it->complete);
+        waits.erase(it);
+        command = !waits.empty();
+        timeout(Failure{"ui_timeout", "the window system did not report the change in time; the outcome is unknown"});
     });
 }
 
@@ -223,7 +295,6 @@ inline std::vector<std::shared_ptr<Win>> all;
 /// completely when the primary window closes or the application exits.
 inline std::vector<std::shared_ptr<Win>> hiddenReusable;
 inline bool quitting = false;
-inline bool quitPending = false;
 
 inline std::shared_ptr<Win> Find(Win const* win) {
     for (auto const& candidate : all)
@@ -751,8 +822,11 @@ inline std::wstring FrameRegPath(std::string const& windowId, std::string const&
 }
 
 inline void SavePersistedFrame(Win const& win) {
+#if BERN_WINUI && BERN_FIRST_FRAME
+    if (win.initialOpenFailed) return;
+#endif
     if (!win.Def().persistFrame || !win.hwnd || win.owner || win.attachedHost) return;
-    if (IsIconic(win.hwnd)) return;
+    if (IsIconic(win.hwnd) || win.changingFullscreen || win.fullscreen.Peek() || win.maximizeOnFullscreenRestore) return;
     RECT wr{};
     if (!GetWindowRect(win.hwnd, &wr)) return;
     double scale = win.Scale();
@@ -2202,7 +2276,7 @@ inline void SetWindowIcons(Win& win, std::wstring const& file = {}) {
 }
 
 inline void SyncDarkWindowIcons(Win& win) {
-    if (!win.hwnd || win.closed || !win.iconFile.empty()) return;
+    if (!win.hwnd || win.closed || win.initialChromePending || !win.iconFile.empty()) return;
     bool hasDarkApp = HasDarkAppIcon();
     bool hasDarkTitle = HasDarkTitleBarIcon();
     if (!hasDarkApp && !hasDarkTitle) return;
@@ -3715,12 +3789,12 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
             Reactive::Untrack([&] {
                 if (auto win = weak.lock(); win && win->root) {
                     win->root.Language(tag);
-                    if (win->sheet) win->sheet.Language(tag);
+                    if (auto sheet = win->sheet ? win->sheet : win->retrySheet) sheet.Language(tag);
                     Host::Post([weak, tag] {
                         auto win = weak.lock();
                         if (!win || win->closed || !win->root) return;
                         B::ApplyLanguageToTree(win->root, tag);
-                        if (win->sheet) B::ApplyLanguageToTree(win->sheet, tag);
+                        if (auto sheet = win->sheet ? win->sheet : win->retrySheet) B::ApplyLanguageToTree(sheet, tag);
                         if (auto xamlRoot = win->root.XamlRoot()) {
                             for (auto const& popup : media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xamlRoot)) {
                                 if (auto child = popup.Child()) B::ApplyLanguageToTree(child, tag);
@@ -3750,18 +3824,18 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
                 if (!win || !win->root) return 0;
                 auto theme = B::ThemeNamed(mode);
                 win->root.RequestedTheme(theme);
-                if (win->sheet) {
-                    win->sheet.RequestedTheme(theme);
+                if (auto sheet = win->sheet ? win->sheet : win->retrySheet) {
+                    sheet.RequestedTheme(theme);
 #if !BERN_WINUI
                     auto fixedKey = winrt::box_value(L"bern.fixed_theme");
                     if (theme != xaml::ElementTheme::Default) {
-                        win->sheet.Resources().Insert(fixedKey, winrt::box_value(true));
-                    } else if (win->sheet.Resources().HasKey(fixedKey)) {
-                        win->sheet.Resources().Remove(fixedKey);
+                        sheet.Resources().Insert(fixedKey, winrt::box_value(true));
+                    } else if (sheet.Resources().HasKey(fixedKey)) {
+                        sheet.Resources().Remove(fixedKey);
                     }
                     bool sheetDark = theme == xaml::ElementTheme::Dark
                         || (theme == xaml::ElementTheme::Default && B::IsDark(win->root));
-                    B::ApplySystemDialogChrome(win->sheet, sheetDark);
+                    B::ApplySystemDialogChrome(sheet, sheetDark);
 #endif
                 }
 #if !BERN_WINUI
@@ -3771,7 +3845,7 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
                         || (theme == xaml::ElementTheme::Default && B::IsDark(win->root));
                     B::ApplySystemDialogChrome(win->dialog, dlgDark);
                 }
-                B::SyncModalSmokeTheme((win->owner && win->owner->root) ? win->owner->root : win->root, theme);
+                if (!win->retrySheet) B::SyncModalSmokeTheme((win->owner && win->owner->root) ? win->owner->root : win->root, theme);
 #endif
                 win->appearanceMode = mode;
                 UpdateFrameTheme(*win);
@@ -3930,7 +4004,8 @@ inline bool UnifiedHeader(Win const& win) { return win.titleBar && !win.owner &&
 /// holds page header content or trailing tools, and standard (32 DIP) when
 /// it holds only the window title or a merged menu bar.
 inline void FitCaptionHeight(Win& win) {
-    if (!win.window || !UnifiedHeader(win)) return;
+    // The native height property requires an extended title bar.
+    if (win.initialChromePending || !win.window || !UnifiedHeader(win)) return;
     using winrt::Microsoft::UI::Windowing::TitleBarHeightOption;
     try {
         auto bar = win.window.AppWindow().TitleBar();
@@ -4192,6 +4267,30 @@ inline void PlaceHeader(Win& win) {
 }
 
 #if BERN_WINUI
+// A replacement OverlappedPresenter has default chrome. A parked HWND
+// must return to its declared frame before it can be reused.
+inline void ApplyBorderlessFrame(Win& win) {
+    try {
+        if (auto presenter = win.window.AppWindow().Presenter().try_as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>()) {
+            presenter.IsMaximizable(false);
+            presenter.IsMinimizable(false);
+            presenter.IsResizable(false);
+            presenter.SetBorderAndTitleBar(false, false);
+            if (win.Def().utility) presenter.IsAlwaysOnTop(win.alwaysOnTopActive);
+        }
+    } catch (winrt::hresult_error const&) {
+    }
+    {
+        LONG_PTR bStyle = GetWindowLongPtrW(win.hwnd, GWL_STYLE);
+        SetWindowLongPtrW(win.hwnd, GWL_STYLE,
+            (bStyle & ~(WS_CAPTION | WS_BORDER | WS_DLGFRAME | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP);
+        LONG_PTR bEx = GetWindowLongPtrW(win.hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(win.hwnd, GWL_EXSTYLE, bEx & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE));
+        SetWindowPos(win.hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    ApplyBorderlessCorners(win.hwnd);
+}
+
 /// Restore custom title-bar extension and its chrome after leaving `FullScreen`.
 /// Entering `FullScreen` turns `ExtendsContentIntoTitleBar` off to work around
 /// WinUI 3's 1px top gap (`microsoft-ui-xaml#12138`) and caption-button
@@ -4199,13 +4298,22 @@ inline void PlaceHeader(Win& win) {
 /// WinUI's first-time transparent caption-button background, cached drag
 /// region/insets, or non-default `OverlappedPresenter` flags.
 inline void RestoreTitleBar(Win& win) {
-    if (!win.window || win.owner || IsBorderless(win)) return;
+    if (!win.window || win.owner || win.attachedHost || win.closed || win.hiddenReusable || !win.hwnd) return;
     auto const& def = win.Def();
-    if (def.settings || def.utility) {
+    if (def.borderless) {
+        if (!win.window.ExtendsContentIntoTitleBar()) win.window.ExtendsContentIntoTitleBar(true);
+        ApplyBorderlessFrame(win);
+        SyncBorderlessResizeRegions(win);
+        return;
+    }
+    if (def.settings || def.utility || def.resizable == 3) {
         try {
             if (auto presenter = win.window.AppWindow().Presenter().try_as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>()) {
-                presenter.IsMaximizable(false);
-                presenter.IsMinimizable(false);
+                if (def.settings || def.utility) {
+                    presenter.IsMaximizable(false);
+                    presenter.IsMinimizable(false);
+                }
+                if (def.resizable == 3) presenter.IsResizable(false);
                 if (def.utility) {
                     presenter.IsAlwaysOnTop(win.alwaysOnTopActive);
                     presenter.IsResizable(def.minWidth.has_value() || def.minHeight.has_value());
@@ -5135,15 +5243,144 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
     });
 }
 
+// A sheet already owns its XamlRoot's native dialog slot. Keep its
+// content mounted and use the same dialog for a close decision.
+inline void QueueSheetDecision(std::shared_ptr<Win> const& win, PendingClose const& pending, controls::ContentDialogResult result);
+
+// Block the entire editor (including its header and keyboard traversal),
+// leaving only the native dialog's decision buttons interactive.
+inline void BindSheetEditor(std::shared_ptr<Win> const& win, controls::ContentDialog const& dialog) {
+    controls::ContentControl editor;
+    editor.IsTabStop(false);
+    editor.HorizontalContentAlignment(xaml::HorizontalAlignment::Stretch);
+    editor.VerticalContentAlignment(xaml::VerticalAlignment::Stretch);
+    editor.Content(win->root);
+    dialog.Content(editor);
+    auto inside = [editor](controls::Control const& control) {
+        if (!control) return false;
+        for (auto node = control.as<xaml::DependencyObject>(); node; node = media::VisualTreeHelper::GetParent(node)) {
+            if (node == editor) return true;
+        }
+        return false;
+    };
+    auto previous = std::make_shared<winrt::weak_ref<controls::Control>>();
+    Reactive::Run([weak = std::weak_ptr<Win>(win), editor, inside, previous] {
+        auto target = weak.lock();
+        if (!target || target->closed) return;
+        auto pending = target->pending.Get();
+        if (!pending && editor.IsEnabled()) return;
+        if (pending && editor.IsEnabled()) {
+            *previous = winrt::weak_ref<controls::Control>{};
+            try {
+                if (auto root = editor.XamlRoot()) {
+                    if (auto focused = xaml::Input::FocusManager::GetFocusedElement(root)) {
+                        if (auto control = focused.try_as<controls::Control>(); inside(control)) *previous = winrt::make_weak(control);
+                    }
+                }
+            } catch (winrt::hresult_error const&) {
+                // Losing the old focus must not prevent disabling the editor.
+            }
+        }
+        editor.IsEnabled(!pending);
+        // The template creates or removes the buttons after the text changes.
+        Host::Post([weak, instance = target->generation, pending, inside, saved = *previous] {
+            auto live = weak.lock();
+            if (!live || live->closed || live->allowClose || live->generation != instance || !live->sheet) return;
+            auto current = live->pending.Peek();
+            if (pending ? !current || current->id != pending->id : current.has_value()) return;
+            try {
+                auto dialog = live->sheet;
+                if (!dialog.IsLoaded()) return;
+                if (pending) {
+                    // Never choose Discard as the initial keyboard target.
+                    if (auto last = xaml::Input::FocusManager::FindLastFocusableElement(dialog)) {
+                        auto cancel = last.try_as<controls::Button>();
+                        if (cancel && winrt::unbox_value_or<winrt::hstring>(cancel.Content(), L"") == dialog.CloseButtonText()
+                            && cancel.Focus(xaml::FocusState::Programmatic)) return;
+                    }
+                    dialog.Focus(xaml::FocusState::Programmatic);
+                } else {
+                    if (auto control = saved.get(); inside(control) && control.Focus(xaml::FocusState::Programmatic)) return;
+                    B::EnsureModalFocus(dialog, live->root);
+                }
+            } catch (winrt::hresult_error const&) {
+                // The focused subtree can disappear during a native transition.
+            }
+        });
+    });
+}
+
+inline void SheetConfirmation(controls::ContentDialog const& dialog, controls::TextBlock const& title, std::optional<PendingClose> const& pending) {
+    using Button = controls::ContentDialogButton;
+    if (!pending) {
+        dialog.DefaultButton(Button::None);
+        dialog.PrimaryButtonText(L"");
+        dialog.SecondaryButtonText(L"");
+        dialog.CloseButtonText(L"");
+        return;
+    }
+    auto detail = bern::Text::Tr(pending->canSave ? "bern.close.save_detail" : "bern.close.discard_detail");
+    title.Text(pending->message + L"\n" + detail);
+    title.TextWrapping(xaml::TextWrapping::Wrap);
+    dialog.CloseButtonText(bern::Text::Tr("bern.close.cancel"));
+    dialog.PrimaryButtonText(bern::Text::Tr(pending->canSave ? "bern.close.save" : "bern.close.discard"));
+    dialog.SecondaryButtonText(pending->canSave ? bern::Text::Tr("bern.close.dont_save") : winrt::hstring{});
+    dialog.DefaultButton(pending->canSave ? Button::Primary : Button::Close);
+}
+
+inline void SheetUnavailable(std::shared_ptr<Win> const& win, uint64_t instance, controls::ContentDialog const& dialog, bool opened);
+
+inline void SheetReleased(std::shared_ptr<Win> const& owner, std::shared_ptr<Win> const& sheet);
+
 /// Show a dialog window's content dialog; it stays until the window closes.
 inline winrt::fire_and_forget ShowSheet(std::shared_ptr<Win> win) {
     auto dialog = win->sheet;
     if (!dialog) co_return;
+    auto const instance = win->generation;
+    std::weak_ptr<Win> owner = Find(win->owner);
     try {
+        if (auto host = owner.lock(); host && host->root && dialog.XamlRoot() != host->root.XamlRoot()) {
+            dialog.XamlRoot(host->root.XamlRoot());
+        }
         co_await dialog.ShowAsync();
     } catch (winrt::hresult_error const& error) {
         Report("dialog window " + win->id + ": " + Utf8(error.message()));
+        SheetUnavailable(win, instance, dialog, win->sheetOpened);
     }
+    // Hide can complete synchronously inside a close callback. Wait until
+    // that stack has unwound before using the same XamlRoot again.
+    Host::Post([owner, win] { SheetReleased(owner.lock(), win); });
+}
+
+inline bool SheetRootBusy(Win const& owner) {
+    auto const& host = owner.modalHost;
+    return owner.dialog || owner.pending.Peek().has_value() || !host->presentedSheet.expired()
+        || host->showing || !host->stack.empty();
+}
+
+// The existing session and its mounted controls survive a failed ShowAsync.
+// Opening or activating the same keyed window retries that exact content.
+inline void RetrySheet(std::shared_ptr<Win> const& win, std::shared_ptr<Win> const& owner) {
+    if (win->closed || win->allowClose || owner->closed || owner->hiddenReusable || owner->allowClose
+        || win->pending.Peek() || win->dialog || SheetRootBusy(*owner)) {
+        throw Fault{"target_unavailable", "the dialog cannot be shown yet"};
+    }
+    win->sheet = std::exchange(win->retrySheet, nullptr);
+    owner->modalHost->presentedSheet = win;
+    ShowSheet(win);
+    if (win->closed || !win->sheet) throw Fault{"target_unavailable", "the dialog could not reopen"};
+}
+
+// Never call Hide inside a cancelled Closing event, even for a clean draft.
+inline void QueueSheetClose(std::shared_ptr<Win> const& win) {
+    Host::Post([weak = std::weak_ptr<Win>(win), instance = win->generation,
+                revision = win->closeRevision, dialog = win->sheet] {
+        auto target = weak.lock();
+        if (!target || target->closed || target->hiddenReusable || target->allowClose
+            || target->generation != instance || target->sheet != dialog || target->closeRevision != revision
+            || target->pending.Peek() || target->closeAfterSave) return;
+        RequestCloseSafely(target);
+    });
 }
 
 /// A dialog window: a content dialog over the window it belongs to, the
@@ -5153,9 +5390,19 @@ inline std::string OpenDialog(std::shared_ptr<Win> const& win) {
     std::shared_ptr<Win> owner;
     for (auto const& candidate : all)
         if (!candidate->owner && candidate.get() != win.get() && (!owner || candidate->Def().id == app->catalog.primary)) owner = candidate;
-    if (!owner || !owner->root || !owner->root.XamlRoot()) {
+    if (!owner || owner->closed || owner->hiddenReusable || owner->allowClose || !owner->root || !owner->root.XamlRoot()) {
         std::erase(all, win);
         throw Fault{"target_unavailable", "`" + def.id + "` shows over a window, and none is open"};
+    }
+    // A second content dialog would fail ShowAsync on this root. Reject
+    // the new instance before mounting it or touching the existing sheet.
+    bool occupied = SheetRootBusy(*owner)
+        || std::any_of(all.begin(), all.end(), [&](auto const& other) {
+            return other && !other->closed && other->owner == owner.get();
+        });
+    if (occupied) {
+        std::erase(all, win);
+        throw Fault{"target_unavailable", "the window already has a dialog"};
     }
     win->owner = owner.get();
     win->hwnd = owner->hwnd;
@@ -5175,7 +5422,6 @@ inline std::string OpenDialog(std::shared_ptr<Win> const& win) {
     }
     if (def.height) resources.Insert(winrt::box_value(L"ContentDialogMinHeight"), winrt::box_value(*def.height));
     resources.Insert(winrt::box_value(L"ContentDialogPadding"), winrt::box_value(xaml::Thickness{0, 0, 0, 0}));
-    dialog.Content(root);
     dialog.XamlRoot(owner->root.XamlRoot());
     dialog.RequestedTheme(owner->root.ActualTheme());
 #if !BERN_WINUI
@@ -5184,9 +5430,14 @@ inline std::string OpenDialog(std::shared_ptr<Win> const& win) {
     win->sheet = dialog;
     auto titleKey = def.title;
     win->scope->Run([&] {
-        Reactive::Run([dialog, titleKey] {
+        if (def.close) BindSheetEditor(win, dialog);
+        else dialog.Content(root);
+        Reactive::Run([dialog, titleKey, weak = std::weak_ptr<Win>(win)] {
             controls::TextBlock title;
             title.Text(bern::Text::Tr(titleKey));
+            if (auto sheet = weak.lock(); sheet && sheet->Def().close) {
+                SheetConfirmation(dialog, title, sheet->pending.Get());
+            }
             if (auto style = Styles::TextStyle("title2")) title.Style(style);
             title.Margin(xaml::Thickness{24, 20, 24, 0});
             dialog.Title(title);
@@ -5197,17 +5448,32 @@ inline std::string OpenDialog(std::shared_ptr<Win> const& win) {
     SizeBeforeLayout(*win, (std::min)(def.width ? (std::max)(*def.width, 320.0) : 548.0, owner->width),
         def.height.value_or(INFINITY));
     Mount(win, host, page);
+    // A mount watch can close the sheet or its owner before ShowAsync.
+    if (win->closed || owner->closed || owner->hiddenReusable) {
+        throw Fault{"target_unavailable", "the dialog closed while mounting"};
+    }
     std::weak_ptr<Win> weak = win;
     // Its frame is known once laid out.
     root.SizeChanged([weak](auto&&, auto&&) {
         if (auto win = weak.lock()) win->ScheduleReport();
+    });
+    dialog.Opened([weak](controls::ContentDialog const& sender, auto&&) {
+        auto target = weak.lock();
+        if (!target || target->closed || target->sheet != sender) return;
+        target->sheetOpened = true;
+        target->windowShown.Set(true);
+        target->ScheduleReport();
     });
     // Escape and the system's close go through the close protocol.
     dialog.Closing([weak](controls::ContentDialog const&, controls::ContentDialogClosingEventArgs const& args) {
         auto win = weak.lock();
         if (!win || win->allowClose) return;
         args.Cancel(true);
-        RequestCloseSafely(win);
+        if (auto pending = win->pending.Peek()) {
+            QueueSheetDecision(win, *pending, args.Result());
+        } else {
+            QueueSheetClose(win);
+        }
     });
 #if !BERN_WINUI
     std::weak_ptr<Win> weakOwner = owner;
@@ -5221,22 +5487,28 @@ inline std::string OpenDialog(std::shared_ptr<Win> const& win) {
         B::SyncModalSmokeTheme(ow->root, theme);
         QueueModalPopupBoundsSync(ow.get());
     });
+#endif
     if (!def.appearance && !def.windowAppearance) {
         auto ownerRoot = owner->root;
         auto ownerThemeToken = ownerRoot.ActualThemeChanged([weak, ownerRoot](auto&&, auto&&) {
             auto w = weak.lock();
-            if (!w || w->closed || !w->sheet) return;
+            if (!w || w->closed) return;
+            auto sheet = w->sheet ? w->sheet : w->retrySheet;
+            if (!sheet) return;
             auto theme = ownerRoot.ActualTheme();
-            w->sheet.RequestedTheme(theme);
-            B::ApplySystemDialogChrome(w->sheet, theme == xaml::ElementTheme::Dark);
-            B::SyncModalSmokeTheme(ownerRoot, theme);
+            sheet.RequestedTheme(theme);
+#if !BERN_WINUI
+            B::ApplySystemDialogChrome(sheet, theme == xaml::ElementTheme::Dark);
+            if (w->sheet) B::SyncModalSmokeTheme(ownerRoot, theme);
+#endif
         });
         win->scope->Run([ownerRoot, ownerThemeToken] {
             Reactive::OnCleanup([ownerRoot, ownerThemeToken] { ownerRoot.ActualThemeChanged(ownerThemeToken); });
         });
     }
-#endif
+    owner->modalHost->presentedSheet = win;
     ShowSheet(win);
+    if (win->closed || !win->sheet) throw Fault{"target_unavailable", "the dialog could not open"};
     win->ScheduleReport();
     Snapshot::Schedule();
     return win->id;
@@ -5568,7 +5840,295 @@ inline void OpenAttachedWindows(std::shared_ptr<Win> const& host) {
     }
 }
 
-inline std::string Open(std::string const& kindId, std::string const& key = {}) {
+/// Limit the opt-in order to a single, ordinary unified primary window.
+/// File activation, attached windows, custom icons and reopens retain their
+/// existing ordering and synchronous focus/ownership semantics.
+inline bool CanStagePrimary(WindowDef const& def) {
+#if BERN_WINUI && BERN_FIRST_FRAME
+    if (app->statusItem || Host::atLogin || !Host::openedFiles.empty()
+        || def.id != app->catalog.primary || !def.initialOpen || !def.unified || def.icon
+        || def.dialog || def.utility || def.settings || def.multi || def.borderless || def.noActivate
+        || def.skipTaskbar || def.passThrough || def.hideOnDeactivate || !def.overlay.empty()) return false;
+    for (auto const& other : app->windows) {
+        // A synchronous Watch can open a declared dialog while mounting.
+        // The dialog requires an attached XamlRoot even if initially closed.
+        if (other.dialog || other.attachTo == def.id || (other.initialOpen && other.id != def.id)) return false;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+inline bool CanStagePrimary(Win const& win) {
+    return all.size() == 1 && CanStagePrimary(win.Def());
+}
+
+#if BERN_WINUI && BERN_PARALLEL_ENGINE
+// Created by Launch on the UI thread once styles are ready. It is never
+// activated separately, and is transferred only to the initial primary.
+inline xaml::Window preparedPrimary{nullptr};
+inline bool CanReceiveStartup() {
+    // An initial Watch may open a second window and close the primary.
+    return !quitting && std::any_of(all.begin(), all.end(), [](auto const& win) {
+        return win && !win->closed && !win->hiddenReusable && win->hwnd;
+    });
+}
+inline void ReleasePreparedPrimary() {
+    if (!preparedPrimary) return;
+    auto unused = std::exchange(preparedPrimary, nullptr);
+    try { unused.Close(); } catch (winrt::hresult_error const&) {}
+}
+#endif
+
+#if BERN_WINUI && BERN_FIRST_FRAME
+/// A failed initial mount must not leave a hidden HWND or a registered
+/// engine session. Ended disposes the scope even before content is set.
+inline void AbortInitialWindow(std::shared_ptr<Win> const& win) noexcept {
+    if (!win || win->closed || win->initialOpenFailed) return;
+    win->initialOpenFailed = true;
+    win->allowClose = true;
+    try { Ended(win); }
+    catch (...) {
+        ReportCurrent("initial window cleanup");
+        win->closed = true;
+        std::erase(all, win);
+        win->scope->Dispose();
+        win->life.reset();
+    }
+    try { if (win->window) win->window.Close(); }
+    catch (...) { ReportCurrent("initial window close"); }
+}
+
+struct InitialMount {
+    std::shared_ptr<Win> win;
+    int exceptions = std::uncaught_exceptions();
+    uint64_t generation = win ? win->generation : 0;
+    ~InitialMount() {
+        if (win && win->generation == generation && std::uncaught_exceptions() > exceptions)
+            AbortInitialWindow(win);
+    }
+};
+#endif
+
+/// Synchronous window actions (including a Watch during mount) require
+/// normal chrome and the complete tree. Mark the request consumed before
+/// calling into XAML so a fullscreen transition cannot be overwritten.
+inline void FinishInitialChrome(Win* win, bool stagePanes = false) {
+#if BERN_WINUI && BERN_FIRST_FRAME
+    if (!win || win->closed) return;
+    InitialMount rollback{win->initialChromePending || win->attachInitialPanes ? Find(win) : nullptr};
+    if (!stagePanes || win->initialFocusRequested) win->AttachInitialPanes();
+    if (win->closed || !std::exchange(win->initialChromePending, false)) return;
+    if (!std::exchange(win->initialContentSet, true)) win->window.Content(win->root);
+    win->window.ExtendsContentIntoTitleBar(true);
+    win->window.SetTitleBar(win->titleBar);
+    FitCaptionHeight(*win);
+    SetWindowIcons(*win);
+#endif
+}
+
+inline bool BeginInitialChrome(std::shared_ptr<Win> const& win) {
+#if BERN_WINUI && BERN_FIRST_FRAME
+    if (!win->initialChromePending || win->closed) return false;
+    // DefaultFocus has a zero-delay timer and must activate synchronously.
+    if (win->initialFocusRequested) {
+        FinishInitialChrome(win.get());
+        return false;
+    }
+    auto weak = std::weak_ptr<Win>(win);
+    auto token = std::make_shared<winrt::event_token>();
+    *token = win->root.Loading([weak, token, generation = win->generation](auto&&, auto&&) {
+        auto current = weak.lock();
+        if (!current || current->closed || current->hiddenReusable || current->generation != generation) return;
+        try {
+            current->root.Loading(*token);
+            FinishInitialChrome(current.get(), true);
+            // Insert both panels in the first layout, once the native
+            // title bar has the menu. Extending the bar can reenter us.
+            if (!current->closed && !current->hiddenReusable && current->generation == generation)
+                current->AttachInitialPanes();
+        } catch (...) {
+            ReportCurrent("initial window chrome");
+            if (current->generation == generation) AbortInitialWindow(current);
+        }
+    });
+    win->initialContentSet = true;
+    win->window.Content(win->root);
+    return true;
+#else
+    return false;
+#endif
+}
+
+/// WM_SETREDRAW(TRUE) can itself make an HWND visible. Only restore
+/// drawing when the window is about to be shown and always activate it.
+inline void ResumeInitialRedraw(Win& win) {
+#if BERN_WINUI && BERN_FIRST_FRAME
+    if (!std::exchange(win.initialRedrawSuspended, false) || !win.hwnd || win.closed) return;
+    SendMessageW(win.hwnd, WM_SETREDRAW, TRUE, 0);
+    SetWindowPos(win.hwnd, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOZORDER
+        | SWP_NOSIZE | SWP_NOMOVE | SWP_NOCOPYBITS | SWP_NOREDRAW);
+    RedrawWindow(win.hwnd, nullptr, nullptr, RDW_FRAME | RDW_ALLCHILDREN | RDW_INVALIDATE);
+#endif
+}
+
+inline void RevealMountedWindow(std::shared_ptr<Win> const& win) {
+    auto const& def = win->Def();
+#if BERN_WINUI
+    if (def.noActivate) {
+        if (!win->shownOnce && win->window) {
+            win->shownOnce = true;
+            try {
+                win->window.AppWindow().Show(false);
+            } catch (...) {
+                ShowWindow(win->hwnd, SW_SHOWNOACTIVATE);
+            }
+            ApplyBackdrop(*win);
+        } else {
+            ShowWindow(win->hwnd, SW_SHOWNOACTIVATE);
+        }
+    } else {
+        win->shownOnce = true;
+        ResumeInitialRedraw(*win);
+        win->window.Activate();
+        if (IsWindowActiveNow(*win)) win->focused = true;
+        SyncTitleBarActive(*win, win->focused);
+    }
+    if (def.borderless) SyncBorderlessResizeRegions(*win);
+#else
+    ShowWindow(win->hwnd, def.noActivate ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+    UpdateWindow(win->hwnd);
+    if (!def.noActivate) {
+        BringWindowToTop(win->hwnd);
+        SetForegroundWindow(win->hwnd);
+        if (!def.borderless && win->island && IsWindow(win->island)) SetFocus(win->island);
+        if (IsWindowActiveNow(*win)) win->focused = true;
+        UpdateUnifiedActive(*win, win->focused);
+    }
+    if (def.borderless) PlaceBorderlessEdgeBars(*win);
+    else PlaceDragBar(*win);
+    {
+        Win* raw = win.get();
+        std::weak_ptr<bool> alive = win->life;
+        Host::Post([raw, alive] {
+            if (alive.expired() || raw->closed || !raw->hwnd) return;
+            if (IsBorderless(*raw)) PlaceBorderlessEdgeBars(*raw);
+            else PlaceDragBar(*raw);
+            if (!raw->Def().noActivate && !raw->Def().borderless && GetForegroundWindow() == raw->hwnd && raw->island && IsWindow(raw->island)) {
+                HWND focused = GetFocus();
+                if (!focused || GetAncestor(focused, GA_ROOT) != raw->hwnd) SetFocus(raw->island);
+            }
+        });
+    }
+#endif
+    KeepBelowOverlay(*win);
+    OpenAttachedWindows(win);
+    win->ScheduleReport();
+    Snapshot::Schedule();
+}
+
+#if BERN_WINUI && BERN_FIRST_FRAME
+// Rendering runs after layout, while Rendered completes a composition.
+// Each subscription races a low-priority dispatcher turn so a paused
+// compositor cannot strand a window. Neither callback owns the window.
+enum class InitialPass { Composed, Arranged };
+inline void AfterInitialFrame(std::shared_ptr<Win> const& win, InitialPass pass,
+    void (*work)(std::shared_ptr<Win> const&)) {
+    struct Pending {
+        winrt::event_token token{};
+        bool active = true;
+    };
+    auto state = std::make_shared<Pending>();
+    auto detach = [state, pass] {
+        if (!std::exchange(state->active, false)) return false;
+        if (state->token.value) {
+            if (pass == InitialPass::Arranged) media::CompositionTarget::Rendering(state->token);
+            else media::CompositionTarget::Rendered(state->token);
+        }
+        return true;
+    };
+    auto run = [weak = std::weak_ptr<Win>(win), generation = win->generation, work, detach] {
+        if (!detach()) return;
+        auto current = weak.lock();
+        if (!current || current->closed || current->hiddenReusable || current->generation != generation
+            || !current->hwnd || current->shownOnce) return;
+        try { work(current); }
+        catch (...) {
+            ReportCurrent("initial window frame");
+            if (current->generation == generation) AbortInitialWindow(current);
+        }
+    };
+    win->scope->OnDispose([detach] { detach(); });
+    if (!state->active) return;
+    try {
+        if (pass == InitialPass::Arranged)
+            state->token = media::CompositionTarget::Rendering([run](auto&&, auto&&) { run(); });
+        else
+            state->token = media::CompositionTarget::Rendered([run](auto&&, auto&&) { run(); });
+        if (win->window.DispatcherQueue().TryEnqueue(dispatching::DispatcherQueuePriority::Low, run)) return;
+    } catch (winrt::hresult_error const&) {
+        // Fall through to synchronous display on older runtimes.
+    }
+    run();
+}
+#endif
+
+inline void RevealOnFirstFrame(std::shared_ptr<Win> const& win) {
+#if BERN_WINUI && BERN_FIRST_FRAME
+    AfterInitialFrame(win, InitialPass::Composed, [](std::shared_ptr<Win> const& current) {
+        // The dispatcher can run before Loading. Complete the tree even
+        // when the compositor is suspended or Loading did not fire.
+        auto const generation = current->generation;
+        FinishInitialChrome(current.get());
+        if (current->closed || current->hiddenReusable || current->generation != generation
+            || !current->hwnd || current->shownOnce) return;
+        // Extending the title bar can change the client height. The
+        // split surface must arrange at that new size before activation.
+        if (current->initialSplitClaimed)
+            AfterInitialFrame(current, InitialPass::Arranged, RevealMountedWindow);
+        else
+            RevealMountedWindow(current);
+    });
+#endif
+}
+
+// A synchronous action during mount can enter fullscreen before Open
+// normally positions the window. Apply the normal bounds exactly once
+// so the native presenter can remember them for a later restore.
+inline void ApplyInitialPlacement(std::shared_ptr<Win> const& win) {
+    if (win->closed || win->hiddenReusable || !win->initialPlacement) return;
+    auto [width, height] = *win->initialPlacement;
+    win->initialPlacement.reset();
+    auto const& def = win->Def();
+    if (win->targetHeightDip > 0.5) height = win->targetHeightDip;
+    if (!RestorePersistedFrame(*win, width, height)) {
+        SetOuterSize(*win, width, height);
+        if (def.borderless && def.overlay.empty() && win->hwnd) {
+            RECT wr{};
+            if (GetWindowRect(win->hwnd, &wr)) {
+                int pxW = wr.right - wr.left;
+                int pxH = wr.bottom - wr.top;
+                POINT origin{0, 0};
+                HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+                MONITORINFO mi{sizeof(MONITORINFO)};
+                if (mon && GetMonitorInfoW(mon, &mi)) {
+                    RECT const& work = mi.rcWork;
+                    int workW = work.right - work.left;
+                    int workH = work.bottom - work.top;
+                    int pxX = work.left + (std::max)(0, (workW - pxW) / 2);
+                    int pxY = work.top + (std::max)(64, (workH - pxH) / 3);
+                    SetWindowPos(win->hwnd, nullptr, pxX, pxY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+    } else {
+        SizeBeforeLayout(*win, width, height);
+    }
+    if (!def.overlay.empty()) PlaceBesideOverlay(*win);
+}
+
+inline std::string Open(std::string const& kindId, std::string const& key = {}, bool initial = false) {
     auto const& windows = app->windows;
     int kind = FindKind(kindId);
     if (kind < 0) throw Fault{"target_not_found", "no window kind `" + kindId + "`"};
@@ -5664,23 +6224,41 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         try {
             return OpenDialog(win);
         } catch (Fault const&) {
-            if (Host::handle) bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
+            if (!win->closed && !win->retrySheet && Host::handle) {
+                bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
+            }
             throw;
         }
     }
 
+    bool const firstFrame = initial && CanStagePrimary(*win);
+#if BERN_WINUI && BERN_FIRST_FRAME
+    InitialMount rollback{firstFrame ? win : nullptr};
+#endif
+    win->initialChromePending = firstFrame;
     controls::Grid root;
     win->root = root;
     auto host = controls::Grid();
     bool hasMenuBar = app->menuBar.has_value() && def.id == app->catalog.primary && !def.dialog && !def.utility && !def.settings;
     if (def.borderless) hasMenuBar = false;
 #if BERN_WINUI
+#if BERN_PARALLEL_ENGINE
+    auto window = firstFrame && preparedPrimary
+        ? std::exchange(preparedPrimary, nullptr) : xaml::Window();
+#else
     xaml::Window window;
+#endif
     win->window = window;
     {
         HWND hwnd = nullptr;
         winrt::check_hresult(window.as<IWindowNative>()->get_WindowHandle(&hwnd));
         win->hwnd = hwnd;
+#if BERN_FIRST_FRAME
+        if (firstFrame && hwnd && !IsWindowVisible(hwnd)) {
+            win->initialRedrawSuspended = true;
+            SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
+        }
+#endif
     }
     auto activatedToken = window.Activated([weakWin = std::weak_ptr<Win>(win)](auto&&, xaml::WindowActivatedEventArgs const& args) {
         auto current = weakWin.lock();
@@ -5733,30 +6311,10 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
             }
         });
         originals[win->hwnd] = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(win->hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Subclass)));
-        try {
-            if (auto presenter = window.AppWindow().Presenter().try_as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>()) {
-                presenter.IsMaximizable(false);
-                presenter.IsMinimizable(false);
-                presenter.IsResizable(false);
-                presenter.SetBorderAndTitleBar(false, false);
-                if (def.utility && !def.overlay.empty()) {
-                    win->alwaysOnTopActive = true;
-                    presenter.IsAlwaysOnTop(true);
-                }
-            }
-        } catch (winrt::hresult_error const&) {
-        }
-        {
-            LONG_PTR bStyle = GetWindowLongPtrW(win->hwnd, GWL_STYLE);
-            SetWindowLongPtrW(win->hwnd, GWL_STYLE,
-                (bStyle & ~(WS_CAPTION | WS_BORDER | WS_DLGFRAME | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP);
-            LONG_PTR bEx = GetWindowLongPtrW(win->hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(win->hwnd, GWL_EXSTYLE, bEx & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE));
-            SetWindowPos(win->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        ApplyBorderlessCorners(win->hwnd);
+        if (def.utility && !def.overlay.empty()) win->alwaysOnTopActive = true;
+        ApplyBorderlessFrame(*win);
     } else {
-        window.ExtendsContentIntoTitleBar(true);
+        if (!firstFrame) window.ExtendsContentIntoTitleBar(true);
         controls::TitleBar titleBar;
         win->titleBar = titleBar;
         xaml::ScalarTransition fade;
@@ -5797,8 +6355,10 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         win->hostRow = (hasMenuBar && !unifiedMenuBar) ? 2 : 1;
         controls::Grid::SetRow(host, win->hostRow);
         root.Children().Append(host);
-        window.Content(root);
-        window.SetTitleBar(titleBar);
+        if (!firstFrame) {
+            window.Content(root);
+            window.SetTitleBar(titleBar);
+        }
         // A window without its bar keeps the drag strip fitted to the controls
         // standing in it, coalesced per layout pass.
         auto rootLayoutToken = root.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
@@ -5824,8 +6384,10 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
             if (auto r = weakRoot.get()) r.LayoutUpdated(rootLayoutToken);
             if (auto tb = weakTitleBar.get()) tb.LayoutUpdated(titleBarLayoutToken);
         });
-        titleBar.SizeChanged([raw = win.get()](auto&&, auto&&) {
-            if (!raw->closed && raw->titleBar && !raw->fullscreen.Peek() && !raw->owner) {
+        titleBar.SizeChanged([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
+            auto raw = weakWin.lock();
+            if (!raw || raw->closed) return;
+            if (raw->titleBar && !raw->fullscreen.Peek() && !raw->owner) {
                 double h = raw->titleBar.ActualHeight();
                 if (h > 0 && std::abs(raw->captionHeight.Peek() - h) > 0.5) raw->captionHeight.Set(h);
             }
@@ -5933,7 +6495,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         }
     });
 #endif
-    SetWindowIcons(*win);
+    if (!firstFrame) SetWindowIcons(*win);
     auto appearance = Dev::Appearance();
     if (appearance == "dark") root.RequestedTheme(xaml::ElementTheme::Dark);
     else if (appearance == "light") root.RequestedTheme(xaml::ElementTheme::Light);
@@ -5985,14 +6547,15 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
     double height = def.height.value_or(def.minHeight.value_or(def.utility ? 360 : (def.settings ? 560 : 680)));
     win->targetHeightDip = height;
     SizeBeforeLayout(*win, width, height);
+    win->initialPlacement.emplace(width, height);
     Mount(win, host, page);
+    if (firstFrame && win->closed) return win->id;
     SyncUtilityOwner(*win);
     if (def.id == app->catalog.primary) {
         for (auto const& other : all) {
             if (other && other.get() != win.get()) SyncUtilityOwner(*other);
         }
     }
-    if (win->targetHeightDip > 0.5) height = win->targetHeightDip;
     if (win->menuBar) {
         Win* raw = win.get();
         std::weak_ptr<bool> alive = win->life;
@@ -6006,30 +6569,10 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
         });
         win->scope->Run([&] { MenuBarArea::Mount(*win, win->menuBar); });
     }
-    if (!RestorePersistedFrame(*win, width, height)) {
-        SetOuterSize(*win, width, height);
-        if (def.borderless && def.overlay.empty() && win->hwnd) {
-            RECT wr{};
-            if (GetWindowRect(win->hwnd, &wr)) {
-                int pxW = wr.right - wr.left;
-                int pxH = wr.bottom - wr.top;
-                POINT origin{0, 0};
-                HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
-                MONITORINFO mi{sizeof(MONITORINFO)};
-                if (mon && GetMonitorInfoW(mon, &mi)) {
-                    RECT const& work = mi.rcWork;
-                    int workW = work.right - work.left;
-                    int workH = work.bottom - work.top;
-                    int pxX = work.left + (std::max)(0, (workW - pxW) / 2);
-                    int pxY = work.top + (std::max)(64, (workH - pxH) / 3);
-                    SetWindowPos(win->hwnd, nullptr, pxX, pxY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                }
-            }
-        }
-    } else {
-        SizeBeforeLayout(*win, width, height);
-    }
-    if (!def.overlay.empty()) PlaceBesideOverlay(*win);
+    // A window action during mount may have attached the root already.
+    bool const composeFirst = BeginInitialChrome(win);
+    if (firstFrame && win->closed) return win->id;
+    ApplyInitialPlacement(win);
 
     std::weak_ptr<Win> weak = win;
     auto closeNow = [weak](auto&&, xaml::Input::KeyboardAcceleratorInvokedEventArgs const& args) {
@@ -6049,27 +6592,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
     root.KeyboardAccelerators().Append(closeKey);
     root.KeyboardAcceleratorPlacementMode(xaml::Input::KeyboardAcceleratorPlacementMode::Hidden);
 
-#if BERN_WINUI
-    if (def.noActivate) {
-        if (!win->shownOnce && win->window) {
-            win->shownOnce = true;
-            try {
-                win->window.AppWindow().Show(false);
-            } catch (...) {
-                ShowWindow(win->hwnd, SW_SHOWNOACTIVATE);
-            }
-            ApplyBackdrop(*win);
-        } else {
-            ShowWindow(win->hwnd, SW_SHOWNOACTIVATE);
-        }
-    } else {
-        win->shownOnce = true;
-        window.Activate();
-        if (IsWindowActiveNow(*win)) win->focused = true;
-        SyncTitleBarActive(*win, win->focused);
-    }
-    if (def.borderless) SyncBorderlessResizeRegions(*win);
-#else
+#if !BERN_WINUI
     if (UsesUnifiedBar(*win)) {
         SetWindowPos(win->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         SyncUnifiedChrome(*win);
@@ -6080,41 +6603,29 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}) 
             SetWindowPos(win->island, nullptr, 0, 0, client.right, client.bottom, SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
-    ShowWindow(win->hwnd, def.noActivate ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
-    UpdateWindow(win->hwnd);
-    if (!def.noActivate) {
-        BringWindowToTop(win->hwnd);
-        SetForegroundWindow(win->hwnd);
-        if (!def.borderless && win->island && IsWindow(win->island)) SetFocus(win->island);
-        if (IsWindowActiveNow(*win)) win->focused = true;
-        UpdateUnifiedActive(*win, win->focused);
-    }
-    if (def.borderless) PlaceBorderlessEdgeBars(*win);
-    else PlaceDragBar(*win);
-    {
-        Win* raw = win.get();
-        std::weak_ptr<bool> alive = win->life;
-        Host::Post([raw, alive] {
-            if (alive.expired() || raw->closed || !raw->hwnd) return;
-            if (IsBorderless(*raw)) PlaceBorderlessEdgeBars(*raw);
-            else PlaceDragBar(*raw);
-            if (!raw->Def().noActivate && !raw->Def().borderless && GetForegroundWindow() == raw->hwnd && raw->island && IsWindow(raw->island)) {
-                HWND focused = GetFocus();
-                if (!focused || GetAncestor(focused, GA_ROOT) != raw->hwnd) SetFocus(raw->island);
-            }
-        });
-    }
 #endif
-    KeepBelowOverlay(*win);
-    OpenAttachedWindows(win);
-    win->ScheduleReport();
-    Snapshot::Schedule();
+#if BERN_WINUI && BERN_FIRST_FRAME
+    if (firstFrame && (win->closed || win->hiddenReusable || win->shownOnce)) return win->id;
+#endif
+    if (composeFirst) RevealOnFirstFrame(win);
+    else RevealMountedWindow(win);
     return win->id;
 }
 
 inline void Show(Win& win) {
+#if BERN_WINUI && BERN_FIRST_FRAME
+    InitialMount rollback{win.initialChromePending || win.attachInitialPanes || win.initialRedrawSuspended
+        ? Find(&win) : nullptr};
+#endif
+    FinishInitialChrome(&win);
+    if (win.closed) return;
+    ResumeInitialRedraw(win);
     if (win.owner) {
-        Show(*win.owner);
+        auto live = Find(&win);
+        auto owner = Find(win.owner);
+        if (!live || !owner) throw Fault{"target_unavailable", "the dialog owner closed"};
+        Show(*owner);
+        if (live->retrySheet) RetrySheet(live, owner);
         return;
     }
     win.hiddenByDeactivate = false;
@@ -6173,9 +6684,9 @@ inline void Show(Win& win) {
 void Ended(std::shared_ptr<Win> const& win);
 void DestroyHiddenReusable();
 
-/// End the application: its windows close without their close checks, as
-/// quitting from the menu of a status item does.
+/// Terminate after the last close or a completed quit request.
 inline void Quit() {
+    if (quitting) return;
     quitting = true;
     DestroyHiddenReusable();
     DeferredDispose::FlushAll();
@@ -6338,9 +6849,12 @@ inline void HideReusable(std::shared_ptr<Win> const& win) {
     }
     auto waits = std::move(win->waits);
     win->waits.clear();
-    for (auto& wait : waits) wait.second(Failure{"stale_window", "`" + win->id + "` closed while the command ran"});
+    win->command = false;
+    for (auto& wait : waits) wait.complete(Failure{"stale_window", "`" + win->id + "` closed while the command ran"});
     std::erase(all, win);
     win->hiddenReusable = true;
+    win->closeAfterSave.reset();
+    win->pending.Set(std::nullopt);
     win->hiddenByDeactivate = false;
     win->focused = false;
     win->allowClose = false;
@@ -6479,7 +6993,8 @@ inline void Ended(std::shared_ptr<Win> const& win) {
     B::AllProbes().erase(win.get());
     auto waits = std::move(win->waits);
     win->waits.clear();
-    for (auto& wait : waits) wait.second(Failure{"stale_window", "`" + win->id + "` closed while the command ran"});
+    win->command = false;
+    for (auto& wait : waits) wait.complete(Failure{"stale_window", "`" + win->id + "` closed while the command ran"});
     if (!wasHidden && Host::handle) bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
 #if !BERN_WINUI
     if (win->source) {
@@ -6515,7 +7030,65 @@ inline std::optional<CloseCheck> Evaluate(Win& win) {
 void DismissDialog(Win& win);
 winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose pending);
 
-inline void FinishClose(std::shared_ptr<Win> const& win) {
+inline void ChangeFullscreen(std::shared_ptr<Win> const& win, bool leaveOnly);
+
+// A direct owner close must not bypass an owned dialog's close protocol.
+// Include dialogs retained after a native presentation failure.
+inline bool SheetBlocksClose(std::shared_ptr<Win> const& win, CloseResult& result, bool needsDialog = false) {
+    if (win->owner) return false;
+    for (auto const& sheet : all) {
+        if (!sheet || sheet->closed || sheet->owner != win.get()) continue;
+        bool busy = sheet->pending.Peek().has_value() || sheet->closeAfterSave || sheet->allowClose;
+        if (!busy) {
+            auto check = Evaluate(*sheet);
+            busy = check && check->needsConfirmation;
+        }
+        if (busy || (needsDialog && sheet->sheet)) {
+            result.outcome = CloseResult::Rejected;
+            result.reason = busy ? "dialog_close_required" : "dialog_open";
+            return true;
+        }
+    }
+    if (needsDialog && (!win->modalHost->presentedSheet.expired() || win->modalHost->showing
+        || !win->modalHost->stack.empty())) {
+        result.outcome = CloseResult::Rejected;
+        result.reason = "dialog_open";
+        return true;
+    }
+    return false;
+}
+
+inline void FinishClose(std::shared_ptr<Win> const& win, CloseResult& result) {
+    // Only after confirmation. Never release a fullscreen input site or
+    // cache a fullscreen window. Keep close checks enabled on failure.
+    if (win->closed || win->hiddenReusable || SheetBlocksClose(win, result)) return;
+    if (win->fullscreen.Peek() || win->changingFullscreen) {
+        // Presenter changes can synchronously run a watch that edits the
+        // draft or asks to close it again. Neither belongs to this decision.
+        auto const generation = win->generation;
+        auto const revision = win->closeRevision;
+        try {
+            if (!win->changingFullscreen) ChangeFullscreen(win, true);
+        } catch (...) {
+            ReportCurrent("restore presenter before close");
+            result.outcome = CloseResult::Rejected;
+            result.reason = "window_restore_failed";
+            return;
+        }
+        if (win->closed || win->hiddenReusable) return;
+        if (win->generation != generation || win->changingFullscreen || win->fullscreen.Peek()) {
+            result.outcome = CloseResult::Rejected;
+            result.reason = "window_restore_failed";
+            return;
+        }
+        if (win->closeRevision != revision || win->pending.Peek().has_value()) {
+            result.outcome = CloseResult::Rejected;
+            result.reason = "stale_confirmation";
+            return;
+        }
+        // Restoring the presenter may itself have opened or edited a sheet.
+        if (SheetBlocksClose(win, result)) return;
+    }
     win->allowClose = true;
     DismissDialog(*win);
     if (win->owner) {
@@ -6551,20 +7124,73 @@ inline void FinishClose(std::shared_ptr<Win> const& win) {
 #endif
 }
 
+// Associate a quit with one generation and, if necessary, one save.
+// A callback from an earlier draft must never advance a later request.
+struct QuitStep {
+    std::weak_ptr<Win> window;
+    uint64_t generation = 0;
+    std::shared_ptr<bool> save;
+    std::weak_ptr<Win> releasingSheet;
+    std::optional<std::string> confirmation;
+    bool selected = false;
+
+    bool Matches(std::shared_ptr<Win> const& win) const {
+        return win && window.lock() == win && generation == win->generation;
+    }
+};
+inline std::shared_ptr<QuitStep> quitPending;
+inline void ContinueQuit();
+
+inline void SheetReleased(std::shared_ptr<Win> const& owner, std::shared_ptr<Win> const& sheet) {
+    bool current = owner && owner->modalHost->presentedSheet.lock() == sheet;
+    if (current) {
+        owner->modalHost->presentedSheet.reset();
+        if (!owner->closed && !owner->hiddenReusable && !owner->modalHost->stack.empty()) {
+            B::ScheduleModalSync(owner->modalHost);
+        }
+    }
+    auto step = quitPending;
+    if (!step || step->releasingSheet.lock() != sheet) return;
+    quitPending.reset();
+    if (current && step->Matches(owner) && !owner->closed && !owner->hiddenReusable && !quitting) ContinueQuit();
+}
+
+inline void NextQuitStep(std::shared_ptr<QuitStep> const& step, CloseResult const& result) {
+    if (!step || step != quitPending) return;
+    quitPending.reset();
+    if (!quitting && result.outcome == CloseResult::Closed) ContinueQuit();
+}
+
 /// Run the window's close check and ask the session runtime whether to close
 /// now or wait for a decision. A pending confirmation is returned again
 /// rather than asked twice.
-inline CloseResult RequestClose(std::shared_ptr<Win> const& win, bool close) {
+inline CloseResult RequestClose(std::shared_ptr<Win> const& win, bool close, std::shared_ptr<QuitStep> const& quit = {}) {
+    CloseResult result;
+    result.window = win->id;
+    if (win->closeAfterSave && *win->closeAfterSave) {
+        result.outcome = CloseResult::Rejected;
+        result.reason = "save_in_progress";
+        return result;
+    }
     auto check = Evaluate(*win);
     bool needs = check && check->needsConfirmation;
+    if (SheetBlocksClose(win, result, needs)) return result;
     bool canSave = check && static_cast<bool>(check->save);
     auto reply = Host::Take(bern_window_request_close(Host::handle, static_cast<uint32_t>(win->kind), win->generation, needs ? 1 : 0, canSave ? 1 : 0));
     Reader reader(reply);
     if (auto failure = Host::Status(reply, reader)) throw Fault{failure->code, failure->message};
-    CloseResult result;
-    result.window = win->id;
+    ++win->closeRevision;
+    win->closeAfterSave.reset();
     if (reader.U8() == 0) {
-        if (close) FinishClose(win);
+        if (quitPending && quitPending != quit && quitPending->Matches(win)) quitPending.reset();
+        // The runtime may have invalidated a prompt after the draft
+        // became clean. Remove its input block even if restoration fails.
+        if (win->pending.Peek().has_value()) {
+            win->pending.Set(std::nullopt);
+            DismissDialog(*win);
+            Snapshot::Schedule();
+        }
+        if (close) FinishClose(win, result);
         return result;
     }
     PendingClose pending;
@@ -6572,9 +7198,23 @@ inline CloseResult RequestClose(std::shared_ptr<Win> const& win, bool close) {
     pending.message = check ? check->message : winrt::hstring();
     pending.canSave = canSave;
     pending.draftRevision = reader.U64();
+    // Repeating an unchanged request returns the same ID. After an edit
+    // a new single-window confirmation must not resume the old app quit.
+    if (quit && quit == quitPending && quit->Matches(win)) {
+        quit->confirmation = pending.id;
+    } else if (quitPending && quitPending->Matches(win) && quitPending->confirmation != pending.id) {
+        quitPending.reset();
+    }
     win->pending.Set(pending);
     ShowDialog(win, pending);
     Snapshot::Schedule();
+    // ShowAsync can fail synchronously if another native dialog owns the root.
+    auto presented = win->pending.Peek();
+    if (!presented || presented->id != pending.id) {
+        result.outcome = CloseResult::Rejected;
+        result.reason = "confirmation_unavailable";
+        return result;
+    }
     result.outcome = CloseResult::ConfirmationRequired;
     result.confirmation = pending.id;
     result.draftRevision = pending.draftRevision;
@@ -6600,8 +7240,6 @@ inline void DismissDialog(Win& win) {
 
 using CloseOutcome = std::function<void(std::optional<CloseResult> const&, std::optional<Failure> const&)>;
 
-inline void ContinueQuit();
-
 /// Apply a decision from the dialog or from an external entry. A save that
 /// fails keeps the window open.
 inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& confirmation, uint32_t decision, CloseOutcome completion) {
@@ -6611,6 +7249,9 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
     auto reply = Host::Take(bern_window_confirm_close(Host::handle, static_cast<uint32_t>(win->kind), win->generation, writer.bytes.data(), writer.bytes.size()));
     auto current = win->pending.Peek();
     uint64_t revision = current ? current->draftRevision : 0;
+    auto quit = quitPending && quitPending->Matches(win) && !quitPending->save
+        && quitPending->confirmation == confirmation && current && current->id == confirmation
+        ? quitPending : nullptr;
     Reader reader(reply);
     if (auto failure = Host::Status(reply, reader)) {
         // A stale confirmation no longer describes the window.
@@ -6618,7 +7259,7 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
             win->pending.Set(std::nullopt);
             DismissDialog(*win);
         }
-        quitPending = false;
+        if (quit == quitPending) quitPending.reset();
         completion(std::nullopt, failure);
         return;
     }
@@ -6631,26 +7272,51 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
     result.draftRevision = revision;
     switch (step) {
     case 0:
-        FinishClose(win);
+        FinishClose(win, result);
         completion(result, std::nullopt);
-        if (quitPending) ContinueQuit();
+        NextQuitStep(quit, result);
         break;
     case 1: {
         auto check = Evaluate(*win);
         if (!check || !check->save) {
-            quitPending = false;
+            if (quit == quitPending) quitPending.reset();
             completion(std::nullopt, Failure{"invalid_params", "no save command"});
             return;
         }
         Ctx ctx;
         ctx.win = win.get();
-        check->save(ctx, [win, result, completion](std::optional<Failure> const& failure) mutable {
+        // An auxiliary window can be parked and reopened using the same
+        // Win object. Only the latest save of this exact draft may close it.
+        auto ticket = std::make_shared<bool>(true);
+        win->closeAfterSave = ticket;
+        if (quit) quit->save = ticket;
+        check->save(ctx, [win, result, completion, ticket, generation = win->generation, revision = win->closeRevision](std::optional<Failure> const& failure) mutable {
+            auto waiting = quitPending && quitPending->save == ticket ? quitPending : nullptr;
+            if (win->closed || win->hiddenReusable || win->generation != generation) {
+                if (waiting) quitPending.reset();
+                completion(std::nullopt, Failure{"stale_window", "the window closed while saving"});
+                return;
+            }
+            if (win->closeAfterSave != ticket || win->closeRevision != revision) {
+                if (win->closeAfterSave == ticket) win->closeAfterSave.reset();
+                if (waiting) quitPending.reset();
+                completion(std::nullopt, Failure{"stale_confirmation", "the close request changed while saving"});
+                return;
+            }
             if (!failure) {
-                FinishClose(win);
+                // The save is complete. Keep its identity until restoration
+                // finishes, but allow a reentrant request to supersede it.
+                *ticket = false;
+                FinishClose(win, result);
+                // A synchronous restore callback can start a quit while the
+                // matching save is finishing. Do not advance an unrelated one.
+                if (quitPending && quitPending->save == ticket) waiting = quitPending;
+                if (win->closeAfterSave == ticket) win->closeAfterSave.reset();
                 completion(result, std::nullopt);
-                if (quitPending) ContinueQuit();
+                NextQuitStep(waiting, result);
             } else {
-                quitPending = false;
+                if (waiting) quitPending.reset();
+                win->closeAfterSave.reset();
                 result.outcome = CloseResult::Rejected;
                 result.reason = "save_failed: " + failure->code + ": " + failure->message;
                 completion(result, std::nullopt);
@@ -6659,75 +7325,133 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
         break;
     }
     default:
-        quitPending = false;
         result.outcome = CloseResult::Rejected;
+        if (quit == quitPending) quitPending.reset();
         result.reason = "cancelled";
         completion(result, std::nullopt);
         break;
     }
 }
 
+inline void RevealQuitTarget(std::shared_ptr<Win> const& target) {
+    HWND hwnd = target->hwnd;
+    if (!hwnd || !IsWindow(hwnd)) return;
+    if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOW);
+    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    SetForegroundWindow(hwnd);
+}
+
 /// Walk open windows requiring close confirmation before terminating the app.
 inline void ContinueQuit() {
-    while (quitPending) {
+    while (!quitting && !quitPending) {
+        auto step = std::make_shared<QuitStep>();
+        quitPending = step;
         std::shared_ptr<Win> target;
-        for (auto const& candidate : all) {
+        // A sheet closes with its owner. Settle child drafts first.
+        auto windows = all;
+        for (auto it = windows.rbegin(); it != windows.rend(); ++it) {
+            auto const& candidate = *it;
             if (!candidate || candidate->closed || candidate->hiddenReusable || candidate->allowClose || candidate->attachedHost) {
                 continue;
             }
-            if (candidate->pending.Peek().has_value()) {
+            auto sheet = candidate->modalHost->presentedSheet.lock();
+            if (sheet && (sheet->closed || sheet->allowClose || !sheet->sheet)) {
+                // Ended removes a sheet before Hide releases the native slot.
+                // Only this exact sheet may resume this owner's quit step.
+                step->window = candidate;
+                step->generation = candidate->generation;
+                step->releasingSheet = sheet;
+                return;
+            }
+            if (candidate->closeAfterSave || candidate->pending.Peek().has_value()) {
                 target = candidate;
                 break;
             }
             auto check = Evaluate(*candidate);
             if (check && check->needsConfirmation) {
-                target = candidate;
+                // Even a clean sheet must vacate a dirty owner's XamlRoot.
+                target = sheet ? sheet : candidate;
                 break;
             }
         }
         if (!target) {
-            quitPending = false;
+            // Shutdown releases input sites too. Leave full screen only after
+            // all confirmations, then recheck after synchronous callbacks.
+            for (auto const& win : windows) {
+                if (!win || win->closed || win->hiddenReusable || win->attachedHost) continue;
+                if (win->changingFullscreen) {
+                    quitPending.reset();
+                    return;
+                }
+                if (!win->fullscreen.Peek()) continue;
+                try {
+                    ChangeFullscreen(win, true);
+                } catch (...) {
+                    quitPending.reset();
+                    ReportCurrent("restore presenter before quit");
+                    return;
+                }
+                quitPending.reset();
+                if (win->fullscreen.Peek()) return;
+                break;
+            }
+            if (!quitPending) continue;
+            quitPending.reset();
             Quit();
             return;
         }
-        if (target->hwnd && IsWindow(target->hwnd)) {
-            if (!IsWindowVisible(target->hwnd)) ShowWindow(target->hwnd, SW_SHOW);
-            if (IsIconic(target->hwnd)) ShowWindow(target->hwnd, SW_RESTORE);
-            SetForegroundWindow(target->hwnd);
-        }
-        if (target->pending.Peek().has_value()) {
+        step->window = target;
+        step->generation = target->generation;
+        step->selected = true;
+        step->save = target->closeAfterSave;
+        if (step->save) return;
+        if (auto pending = target->pending.Peek()) step->confirmation = pending->id;
+        RevealQuitTarget(target);
+        if (quitPending != step) return;
+        if (!step->Matches(target) || target->closed || target->hiddenReusable) {
+            quitPending.reset();
             return;
         }
+        if (step->save || target->pending.Peek().has_value()) return;
         try {
-            auto result = RequestClose(target, true);
-            if (result.outcome == CloseResult::ConfirmationRequired) {
-                return;
-            }
+            auto result = RequestClose(target, true, step);
+            if (quitPending != step || result.outcome == CloseResult::ConfirmationRequired) return;
+            quitPending.reset();
+            if (result.outcome != CloseResult::Closed) return;
         } catch (Fault const& fault) {
-            quitPending = false;
+            if (quitPending == step) quitPending.reset();
             target->Fail(Failure{fault.code, fault.message});
             return;
         }
     }
 }
 
-/// Request quitting the application after honoring any window `confirm_close` checks.
+/// Honor the window close checks for an application quit request.
 inline void RequestQuit() {
     if (quitPending) {
-        for (auto const& candidate : all) {
-            if (candidate && candidate->pending.Peek().has_value() && candidate->hwnd && IsWindow(candidate->hwnd)) {
-                if (IsIconic(candidate->hwnd)) ShowWindow(candidate->hwnd, SW_RESTORE);
-                SetForegroundWindow(candidate->hwnd);
-                break;
+        if (!quitPending->selected) return;
+        auto target = quitPending->window.lock();
+        if (quitPending->Matches(target) && !target->closed && !target->hiddenReusable) {
+            if (target->pending.Peek().has_value()) {
+                RevealQuitTarget(target);
+                return;
             }
+            if (!quitPending->save || target->closeAfterSave == quitPending->save) return;
         }
-        return;
+        quitPending.reset();
     }
-    quitPending = true;
     ContinueQuit();
 }
 
 inline winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose pending) {
+    // A sheet renders the pending decision in its own native buttons.
+    // No invisible prompt while the native presentation is still starting.
+    if (win->sheet) {
+        if (!win->root || !win->root.IsLoaded()) {
+            ConfirmClose(win, pending.id, 2u, [](auto const&, auto const&) {});
+        }
+        co_return;
+    }
     // The same confirmation is already on screen.
     if (win->dialog && win->dialogConfirmation == pending.id) co_return;
     DismissDialog(*win);
@@ -6736,8 +7460,9 @@ inline winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose 
     dialog.Title(winrt::box_value(pending.message));
     dialog.Content(winrt::box_value(bern::Text::Tr(pending.canSave ? "bern.close.save_detail" : "bern.close.discard_detail")));
     dialog.CloseButtonText(bern::Text::Tr("bern.close.cancel"));
-    dialog.XamlRoot(win->root.XamlRoot());
-    dialog.RequestedTheme(win->root.ActualTheme());
+    auto root = win->owner ? win->owner->root : win->root;
+    dialog.XamlRoot(root.XamlRoot());
+    dialog.RequestedTheme(root.ActualTheme());
 #if !BERN_WINUI
     B::ApplySystemDialogChrome(dialog, B::IsDark(win->root));
     std::weak_ptr<Win> weakWin = win;
@@ -6767,7 +7492,17 @@ inline winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose 
     try {
         result = co_await dialog.ShowAsync();
     } catch (...) {
-        quitPending = false;
+        // Cancel the exact request through the session protocol. Clearing
+        // only the local block would leave the session reporting Closing.
+        if (win->dialog == dialog && win->dialogConfirmation == pending.id) {
+            win->dialog = nullptr;
+            win->dialogConfirmation.clear();
+            auto current = win->pending.Peek();
+            if (!win->closed && !win->hiddenReusable && current && current->id == pending.id) {
+                ConfirmClose(win, pending.id, 2u, [](auto const&, auto const&) {});
+            }
+            Snapshot::Schedule();
+        }
         co_return;
     }
     // Answered elsewhere, for example by an external entry.
@@ -6780,6 +7515,41 @@ inline winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose 
     ConfirmClose(win, pending.id, decision, [](auto const&, auto const&) {});
 }
 
+inline void SheetUnavailable(std::shared_ptr<Win> const& win, uint64_t instance, controls::ContentDialog const& dialog, bool opened) {
+    if (win->closed || win->generation != instance || win->sheet != dialog) return;
+    win->retrySheet = std::exchange(win->sheet, nullptr);
+    // A mount or an external command can write before the first Opened.
+    // Roll back only a fresh registration. Keep existing drafts and saves
+    // reachable through the session and use the owner's root on a retry.
+    auto check = Evaluate(*win);
+    if (!opened && !win->closeRevision && !win->closeAfterSave && !win->pending.Peek()
+        && !(check && check->needsConfirmation)) {
+        Ended(win);
+    } else if (auto pending = win->pending.Peek()) {
+        ConfirmClose(win, pending->id, 2u, [](auto const&, auto const&) {});
+    }
+    if (!win->closed) {
+        win->windowShown.Set(false);
+        win->ScheduleReport();
+    }
+    Snapshot::Schedule();
+}
+
+inline void QueueSheetDecision(std::shared_ptr<Win> const& win, PendingClose const& pending, controls::ContentDialogResult result) {
+    using Result = controls::ContentDialogResult;
+    auto decision = result == Result::Primary ? (pending.canSave ? 0u : 1u)
+        : (result == Result::Secondary && pending.canSave) ? 1u : 2u;
+    // Let Closing unwind before a save or discard can call sheet.Hide().
+    // An external answer or a newer prompt can win the race.
+    Host::Post([weak = std::weak_ptr<Win>(win), instance = win->generation, id = pending.id, decision] {
+        auto target = weak.lock();
+        if (!target || target->generation != instance || target->closed || target->hiddenReusable || !target->sheet) return;
+        auto current = target->pending.Peek();
+        if (!current || current->id != id) return;
+        ConfirmClose(target, id, decision, [](auto const&, auto const&) {});
+    });
+}
+
 using Complete = std::function<void(std::optional<Failure> const&)>;
 
 inline void Minimize(Win& win, Complete done) {
@@ -6789,6 +7559,31 @@ inline void Minimize(Win& win, Complete done) {
 
 inline void Restore(Win& win, Complete done) {
     auto facts = win.CurrentFacts();
+    if (facts.size == 2 && facts.visibility != 1) {
+        // Restore can return to either a normal or a maximized presenter.
+        // A minimized window first restores to its prior size, as usual.
+        auto live = Find(&win);
+        if (!live || win.changingFullscreen) {
+            done(Failure{"window_unavailable", "cannot restore this presentation"});
+            return;
+        }
+        auto const instance = win.generation;
+        try {
+            ChangeFullscreen(live, true);
+        } catch (...) {
+            ReportCurrent("restore fullscreen");
+            done(Failure{"window_restore_failed", "cannot leave fullscreen"});
+            return;
+        }
+        if (win.closed || win.hiddenReusable || win.generation != instance || win.fullscreen.Peek()) {
+            done(Failure{"window_restore_failed", "cannot leave fullscreen"});
+            return;
+        }
+        win.Perform([live] {
+            if (!IsWindowVisible(live->hwnd)) ShowWindow(live->hwnd, SW_SHOWNOACTIVATE);
+        }, [](Facts const& f) { return f.visibility == 0 && f.size != 2; }, std::move(done));
+        return;
+    }
     HWND hwnd = win.hwnd;
     win.Perform(
         [hwnd] {
@@ -6831,7 +7626,7 @@ inline void OpenInitial() {
     for (auto const& def : app->windows) {
         if (!def.initialOpen || !def.attachTo.empty()) continue;
         try {
-            Open(def.id);
+            Open(def.id, {}, true);
         } catch (Fault const& fault) {
             Report("cannot open `" + def.id + "`: " + fault.message);
         } catch (winrt::hresult_error const& error) {
@@ -6875,9 +7670,18 @@ inline void ToggleFullscreen(std::string const& kindId, std::string const& key =
     auto const& def = app->windows[kind];
     std::string const effectiveKey = def.multi ? key : std::string();
     auto win = FindKeyed(kind, effectiveKey);
-    if (!win) return;
+    if (!win || win->owner || win->changingFullscreen) return;
+    // A command can address a different window which is still mounting.
+    FinishInitialChrome(win.get());
+    ApplyInitialPlacement(win);
+    ChangeFullscreen(win, false);
+}
+
+inline void ChangeFullscreen(std::shared_ptr<Win> const& win, bool leaveOnly) {
+    if (!win || win->closed || win->hiddenReusable || win->owner || !win->hwnd || win->changingFullscreen) return;
+    FullscreenChange transition(*win);
 #if BERN_WINUI
-    if (!win->window || win->owner) return;
+    if (!win->window) return;
     auto app = win->window.AppWindow();
     using winrt::Microsoft::UI::Windowing::AppWindowPresenterKind;
     HWND hwnd = win->hwnd;
@@ -6907,12 +7711,21 @@ inline void ToggleFullscreen(std::string const& kindId, std::string const& key =
         }
     };
     if (app.Presenter().Kind() != AppWindowPresenterKind::FullScreen) {
-        bool wasMaximized = hwnd && IsZoomed(hwnd) != 0;
+        if (leaveOnly) {
+            win->fullscreen.Set(false);
+            if (!win->closed && !win->hiddenReusable && !win->window.ExtendsContentIntoTitleBar())
+                WindowManager::RestoreTitleBar(*win);
+            win->presenterDirty = true;
+            win->ScheduleReport();
+            return;
+        }
+        bool const pending = win->maximizeOnFullscreenRestore;
+        bool const wasMaximized = pending || IsZoomed(hwnd) != 0;
         win->fullscreenWasMaximized = wasMaximized;
-        win->hasFullscreenNormalRect = false;
+        if (!pending) win->hasFullscreenNormalRect = false;
         if (wasMaximized) {
             WINDOWPLACEMENT wp{sizeof(wp)};
-            if (GetWindowPlacement(hwnd, &wp)) {
+            if (!pending && GetWindowPlacement(hwnd, &wp)) {
                 win->fullscreenNormalRect = wp.rcNormalPosition;
                 win->hasFullscreenNormalRect = true;
             }
@@ -6923,28 +7736,38 @@ inline void ToggleFullscreen(std::string const& kindId, std::string const& key =
             }
         }
         FullscreenTransitionGuard guard(*win, hwnd,
-            wasMaximized ? Win::FullscreenTransition::EnteringFromMaximized : Win::FullscreenTransition::None);
+            wasMaximized && !IsIconic(hwnd) ? Win::FullscreenTransition::EnteringFromMaximized : Win::FullscreenTransition::None);
         // Work around WinUI 3 reserving a 1px top border row above the
         // XAML bridge in FullScreen while ExtendsContentIntoTitleBar is
         // enabled (`microsoft-ui-xaml#12138`, also `WindowsAppSDK#6981`).
-        if (win->window.ExtendsContentIntoTitleBar()) {
-            win->window.ExtendsContentIntoTitleBar(false);
-        }
         try {
+            if (win->window.ExtendsContentIntoTitleBar()) {
+                // Unregister the custom drag element before disabling its
+                // non-client input site. RestoreTitleBar reattaches it.
+                if (win->titleBar) {
+                    win->window.SetTitleBar(nullptr);
+                    win->titleBar.Visibility(xaml::Visibility::Collapsed);
+                }
+                win->window.ExtendsContentIntoTitleBar(false);
+            }
             app.SetPresenter(AppWindowPresenterKind::FullScreen);
         } catch (...) {
             win->fullscreenWasMaximized = false;
-            win->hasFullscreenNormalRect = false;
+            if (!pending) win->hasFullscreenNormalRect = false;
             WindowManager::RestoreTitleBar(*win);
             throw;
         }
         if (app.Presenter().Kind() != AppWindowPresenterKind::FullScreen) {
             win->fullscreenWasMaximized = false;
-            win->hasFullscreenNormalRect = false;
+            if (!pending) win->hasFullscreenNormalRect = false;
             WindowManager::RestoreTitleBar(*win);
+        } else {
+            win->maximizeOnFullscreenRestore = false;
         }
     } else {
-        bool returnMaximized = win->fullscreenWasMaximized && hwnd != nullptr;
+        bool const minimized = IsIconic(hwnd) != 0;
+        bool const returnMaximized = win->fullscreenWasMaximized && IsWindowVisible(hwnd) && !minimized
+            && GetForegroundWindow() == hwnd;
         if (returnMaximized) {
             MONITORINFO mi{sizeof(mi)};
             if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
@@ -6955,19 +7778,28 @@ inline void ToggleFullscreen(std::string const& kindId, std::string const& key =
         FullscreenTransitionGuard guard(*win, hwnd,
             returnMaximized ? Win::FullscreenTransition::LeavingToMaximized : Win::FullscreenTransition::None);
         app.SetPresenter(AppWindowPresenterKind::Overlapped);
-        if (returnMaximized) {
-            if (!IsZoomed(hwnd)) ShowWindow(hwnd, SW_MAXIMIZE);
-            if (IsZoomed(hwnd) && win->hasFullscreenNormalRect) {
+        if (win->closed || win->hiddenReusable || app.Presenter().Kind() == AppWindowPresenterKind::FullScreen) return;
+        win->maximizeOnFullscreenRestore = std::exchange(win->fullscreenWasMaximized, false);
+        if (minimized && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+            // SetPresenter may restore an iconic window. ShowWindow returns
+            // the previous visibility, so check the actual state afterwards.
+            ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+            if (win->closed || win->hiddenReusable || win->hwnd != hwnd) return;
+            if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
                 WINDOWPLACEMENT wp{sizeof(wp)};
                 if (GetWindowPlacement(hwnd, &wp)) {
-                    wp.rcNormalPosition = win->fullscreenNormalRect;
-                    wp.showCmd = SW_SHOWMAXIMIZED;
+                    wp.flags &= ~WPF_RESTORETOMAXIMIZED;
+                    wp.showCmd = SW_SHOWMINNOACTIVE;
                     SetWindowPlacement(hwnd, &wp);
                 }
             }
         }
-        win->fullscreenWasMaximized = false;
-        win->hasFullscreenNormalRect = false;
+        if (win->closed || win->hiddenReusable || !win->hwnd) return;
+        if (returnMaximized) RestoreFullscreenPlacement(win);
+        if (win->closed || win->hiddenReusable || !win->hwnd) return;
+        // ShowChrome consults this flag when restoring the immersive drag strip.
+        win->fullscreen.Set(false);
+        if (win->closed || win->hiddenReusable) return;
         WindowManager::RestoreTitleBar(*win);
     }
     win->fullscreen.Set(app.Presenter().Kind() == AppWindowPresenterKind::FullScreen);
@@ -6977,38 +7809,63 @@ inline void ToggleFullscreen(std::string const& kindId, std::string const& key =
     // its monitor, then back where it was.
     HWND hwnd = win->hwnd;
     if (!win->fullscreen.Get()) {
+        if (leaveOnly) return;
         win->restoreStyle = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        GetWindowPlacement(hwnd, &win->restorePlacement);
         MONITORINFO info{sizeof(MONITORINFO)};
-        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info);
+        if (!GetWindowPlacement(hwnd, &win->restorePlacement)
+            || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info)) return;
         win->fullscreen.Set(true);
         SetWindowLongPtrW(hwnd, GWL_STYLE, win->restoreStyle & ~WS_OVERLAPPEDWINDOW);
         auto const& r = info.rcMonitor;
-        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
-            SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        const auto flags = SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+            | (GetForegroundWindow() == hwnd ? 0 : SWP_NOACTIVATE | SWP_NOZORDER);
+        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
         WindowManager::SyncUnifiedChrome(*win);
     } else {
+        // Restore only the frame bits removed on entry. Preserve any
+        // changes in WS_VISIBLE, WS_MINIMIZE and WS_DISABLED made since.
+        auto placement = win->restorePlacement;
+        bool const maximized = win->maximizeOnFullscreenRestore || placement.showCmd == SW_SHOWMAXIMIZED
+            || (placement.flags & WPF_RESTORETOMAXIMIZED);
+        bool const background = GetForegroundWindow() != hwnd;
+        bool const maximizeOnRestore = maximized && (!IsWindowVisible(hwnd) || IsIconic(hwnd) || background);
+        placement.flags &= ~WPF_RESTORETOMAXIMIZED;
+        if (!IsWindowVisible(hwnd)) placement.showCmd = SW_HIDE;
+        else if (IsIconic(hwnd)) placement.showCmd = SW_SHOWMINNOACTIVE;
+        else if (background) placement.showCmd = SW_SHOWNOACTIVATE;
+        else placement.showCmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        LONG_PTR frame = (style & ~WS_OVERLAPPEDWINDOW) | (win->restoreStyle & WS_OVERLAPPEDWINDOW);
+        SetLastError(ERROR_SUCCESS);
+        if (!SetWindowLongPtrW(hwnd, GWL_STYLE, frame) && GetLastError() != ERROR_SUCCESS) return;
+        if (!SetWindowPlacement(hwnd, &placement)) {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+            return;
+        }
+        win->maximizeOnFullscreenRestore = maximizeOnRestore;
         win->fullscreen.Set(false);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, win->restoreStyle);
-        SetWindowPlacement(hwnd, &win->restorePlacement);
+        if (win->closed || win->hiddenReusable || !win->hwnd) return;
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         WindowManager::SyncUnifiedChrome(*win);
         WindowManager::ShowZoom(*win);
     }
 #endif
+    if (!win->closed) win->ScheduleReport();
 }
 
 }
 
 namespace WindowOps {
-inline void ToggleFullscreen(Ctx const&, std::string const& kind, std::string const& key) {
+inline void ToggleFullscreen(Ctx const& ctx, std::string const& kind, std::string const& key) {
+    WindowManager::FinishInitialChrome(ctx.win);
     WindowManager::ToggleFullscreen(kind, key);
 }
 
 /// `windows.<kind>.open()` in declarations.
 inline void Open(Ctx const& ctx, std::string const& kind, std::string const& key) {
     try {
+        WindowManager::FinishInitialChrome(ctx.win);
         WindowManager::Open(kind, key);
     } catch (Fault const& fault) {
         if (ctx.win) ctx.win->Fail(Failure{fault.code, fault.message});
@@ -7018,6 +7875,7 @@ inline void Open(Ctx const& ctx, std::string const& kind, std::string const& key
 /// `windows.<kind>.activate()` in declarations.
 inline void Activate(Ctx const& ctx, std::string const& kind, std::string const& key) {
     try {
+        WindowManager::FinishInitialChrome(ctx.win);
         WindowManager::Activate(kind, key);
     } catch (Fault const& fault) {
         if (ctx.win) ctx.win->Fail(Failure{fault.code, fault.message});
@@ -7028,6 +7886,7 @@ inline void Activate(Ctx const& ctx, std::string const& kind, std::string const&
 /// title bar.
 inline void Close(Ctx const& ctx, std::string const& kind, std::string const& key) {
     try {
+        WindowManager::FinishInitialChrome(ctx.win);
         WindowManager::Close(kind, key);
     } catch (Fault const& fault) {
         if (ctx.win) ctx.win->Fail(Failure{fault.code, fault.message});
@@ -7289,6 +8148,21 @@ inline void Handle(uint64_t request, Bytes const& bytes) {
         return;
     }
     try {
+#if BERN_WINUI && BERN_FIRST_FRAME
+        // A posted session request (including presentation or focus) can
+        // overtake the low-priority dispatcher. The staged primary is the
+        // first window. Keep it alive across any reentrant tree changes.
+        if (!WindowManager::all.empty()) {
+            auto primary = WindowManager::all.front();
+            if (!primary->closed && !primary->hiddenReusable &&
+                (primary->initialChromePending || primary->attachInitialPanes || primary->initialRedrawSuspended)) {
+                WindowManager::InitialMount rollback{primary};
+                WindowManager::FinishInitialChrome(primary.get());
+                if (!primary->closed && !primary->shownOnce && primary->initialRedrawSuspended)
+                    WindowManager::RevealMountedWindow(primary);
+            }
+        }
+#endif
         Run(request, index, reader);
     } catch (Fault const& fault) {
         Fail(request, fault.code, fault.message);
@@ -8507,6 +9381,13 @@ inline void Remove() {
 
 }
 
+inline std::string ResourcesDirectory() {
+    auto directory = ExecutableDirectory() + L"\\resources";
+    auto attributes = GetFileAttributesW(directory.c_str());
+    bool exists = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+    return exists ? Utf8(winrt::hstring(directory)) : std::string();
+}
+
 /// Install resources, start the engine and open the initial windows. False
 /// when the engine could not start; the user has been told why.
 inline bool Launch(xaml::ResourceDictionary const& resources) {
@@ -8517,14 +9398,22 @@ inline bool Launch(xaml::ResourceDictionary const& resources) {
 #endif
     if (app->catalog.brandSeed) ApplyBrand(resources, *app->catalog.brandSeed);
     Styles::Install(resources);
-    bern::Text::Install(app->catalog);
+#if BERN_WINUI && BERN_PARALLEL_ENGINE
+    if (!Host::InitialEngine::Pending())
+#endif
+    {
+        bern::Text::Install(app->catalog);
+    }
     Host::onSessionRequest = [](uint64_t request, Bytes bytes) { Session::Handle(request, bytes); };
     Host::onChange = [] { Snapshot::Schedule(); };
     Host::onActivate = [] { WindowManager::ReopenPrimary(); };
-    auto directory = ExecutableDirectory() + L"\\resources";
-    auto attributes = GetFileAttributesW(directory.c_str());
-    bool exists = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
-    if (auto problem = Host::Start(app->catalog, exists ? Utf8(winrt::hstring(directory)) : std::string())) {
+#if BERN_WINUI && BERN_PARALLEL_ENGINE
+    if (Host::InitialEngine::Pending()) {
+        try { WindowManager::preparedPrimary = xaml::Window(); }
+        catch (winrt::hresult_error const&) {} // Open retains its normal creation path.
+    }
+#endif
+    if (auto problem = Host::Start(app->catalog, ResourcesDirectory())) {
         auto title = bern::Text::Tr("bern.startup.failed");
         MessageBoxW(nullptr, Wide(*problem).c_str(), title.c_str(), MB_OK | MB_ICONERROR);
         return false;
@@ -8583,7 +9472,18 @@ struct BernApplication : xaml::ApplicationT<BernApplication, xaml::Markup::IXaml
             bern::Report("cannot load the WinUI control styles: " + winrt::to_string(error.message()));
             throw;
         }
-        if (!Launch(Resources())) Exit();
+#if BERN_PARALLEL_ENGINE
+        struct ReleaseOnExit {
+            ~ReleaseOnExit() { WindowManager::ReleasePreparedPrimary(); }
+        } release;
+#endif
+        bool launched = Launch(Resources());
+#if BERN_PARALLEL_ENGINE
+        WindowManager::ReleasePreparedPrimary();
+        if (launched && Host::InitialEngine::Pending() && WindowManager::CanReceiveStartup())
+            Host::InitialEngine::Ready();
+#endif
+        if (!launched) Exit();
     }
 
     xaml::Markup::IXamlType GetXamlType(winrt::Windows::UI::Xaml::Interop::TypeName const& type) { return provider.GetXamlType(type); }
@@ -8596,6 +9496,15 @@ struct BernApplication : xaml::ApplicationT<BernApplication, xaml::Markup::IXaml
 inline int Run(AppDef const& definition, std::wstring const& resources) {
     app = &definition;
     resourceIndex = resources;
+#if BERN_PARALLEL_ENGINE
+    std::optional<Host::InitialEngine> boot;
+    if (WindowManager::all.empty() && std::any_of(app->windows.begin(), app->windows.end(),
+            [](WindowDef const& def) { return WindowManager::CanStagePrimary(def); })) {
+        // ui_language() is read during construction, including on the MTA.
+        bern::Text::Install(app->catalog);
+        boot.emplace(app->catalog, ResourcesDirectory());
+    }
+#endif
     xaml::Application::Start([](auto&&) { winrt::make<BernApplication>(); });
     Finish();
     return 0;

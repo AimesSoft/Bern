@@ -40,6 +40,8 @@ pub fn app(app: surface_win::Client, windows: AppWindows) -> impl View {
         WindowSet(handle: AppWindows, primary: main) {
             Window(id: main, title: tr! { "en" => "Surface" }, initial: open) {
                 Column(gap: 8) {
+                    Svg(source: "mark.svg", width: 16, height: 16, label: tr! { "en" => "Mark" })
+                    Svg(source: "pulse.svg", width: 16, height: 16, label: tr! { "en" => "Pulse" })
                     Stack(cursor_hidden: app.hide_cursor) {
                         NativeView(
                             id: canvas,
@@ -111,6 +113,16 @@ inline xaml::UIElement build(Props const&, Actions const&, Theme const& theme) {
     std::fs::write(ui_src.join("canvas.winui3/sub/math.inl"), canvas_math).unwrap();
     std::fs::write(ui_src.join("badge.cpp"), badge_entry).unwrap();
     std::fs::write(
+        dir.join("mark.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4"/></svg>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pulse.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><circle cx="2" cy="2" r="1"><animate attributeName="r" values="1;2;1" dur="1s"/></circle></svg>"#,
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("Bern.toml"),
         r#"[app]
 id = "surface_win"
@@ -130,6 +142,8 @@ type = "surface_win_core::Engine"
 package = "surface-win-ui"
 sources = ["surface-win-ui/src/lib.rs"]
 root = "app"
+[resources]
+paths = ["mark.svg", "pulse.svg"]
 [targets.windows]
 platform = "windows"
 "#,
@@ -215,6 +229,30 @@ fn winui3_multifile_native_view_build_and_eject() {
         .iter()
         .map(|f| f.path.to_string_lossy().replace('\\', "/"))
         .collect();
+
+    // Ejection has no previous build output. Copy declared sources and
+    // emit each derived picture/scene once, just like a regular build.
+    for name in [
+        "mark.svg",
+        "pulse.svg",
+        "__bern_static_svg/mark.svg.png",
+        "__bern_anim_svg/pulse.svg.bsvg",
+    ] {
+        let expected = if name.starts_with("__bern_") {
+            built
+                .iter()
+                .find(|f| f.path == Path::new(name))
+                .unwrap()
+                .contents
+                .clone()
+        } else {
+            std::fs::read(dir.join(name)).unwrap()
+        };
+        let resource = Path::new("resources/assets").join(name);
+        let mut matches = ejected.files.iter().filter(|f| f.path == resource);
+        assert_eq!(matches.next().unwrap().contents, expected, "{name}");
+        assert!(matches.next().is_none(), "duplicate {name}");
+    }
 
     assert!(
         paths.iter().any(|p| p == "src/native/main_badge.inl"),
