@@ -140,6 +140,10 @@ Useful debugging environment variables:
 - **OpenGL renderer preference (`prefer_gl_renderer = true`)**: Optional flag under `[targets.<name>]` for Linux GTK targets embedding OpenGL surfaces (such as `gtk::GLArea` inside a `NativeView`). When enabled, Bern sets `GSK_RENDERER=gl` on the single-threaded startup path before GTK initializes, taking effect only on Wayland with a hardware GPU and GTK >= 4.16. An explicit `GSK_RENDERER` environment variable always takes precedence.
 - **Qt 6 styling & icons**: On KDE Plasma, `ui = "qt"` automatically selects `org.kde.desktop` (Breeze) when installed; on GNOME and other desktops it selects `Fusion` and inherits the platform `QPalette`. System freedesktop symbolic icons are loaded via `QIcon::fromTheme` with automatic `breeze`/`Adwaita` fallbacks and built-in SVG outlines.
 
+### Quitting from the Qt system tray
+
+When a window needs confirmation, the Qt Quick host raises it and calls `QWindow::requestActivate()`. The desktop decides whether to grant focus. Choosing Quit again while a decision is pending requests focus for the same window and keeps the existing confirmation open.
+
 ## Ejecting to standalone native projects
 
 Both Linux backends support `bern eject`: GTK 4 exports a standalone Cargo project, while Qt 6 exports a standalone CMake project supporting **both `--engine source` and `--engine prebuilt`** (bundling `lib/<arch>/libbern_app.a` in prebuilt mode):

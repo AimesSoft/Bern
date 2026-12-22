@@ -58,6 +58,7 @@ The Compose picture retry and scroll tests share a JVM test project configuratio
 - Tests must give the same result on any computer. Parts that need Xcode, the Android SDK or the Windows SDK check only what they can when the toolchain is missing, and must not fail because of it. Where only tool paths are needed, give the test an empty set of tool directories, as `crates/bern-cli/tests/svg_targets.rs` does.
 - For generator changes, prefer tests that check the generated code; for targets whose generated output can be compiled on the local machine, the tests compile it as well.
 - For changes to generated Windows sources, verify that both parallel and single-job builds compile and link every selected front end exactly once.
+- For Qt Quick window changes, check both the first quit request and a repeated request with a pending confirmation. Use the activation API that `QQuickWindow` inherits from `QWindow`.
 - When changing Windows startup, check first display, reopening, keyboard focus, window icons, nested split views, early window commands and gesture teardown in both frontends with and without `BERN_WINDOWS_STARTUP`.
 
 ## Runtime strings
