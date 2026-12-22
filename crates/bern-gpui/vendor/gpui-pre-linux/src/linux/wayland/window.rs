@@ -1010,6 +1010,18 @@ impl WaylandWindowStatePtr {
         }
 
         if frame_loop == FrameLoop::RescheduleRequested || state.redraw_requested {
+            if uncapped_frame_pacing() {
+                // A follow-up frame is already due (e.g. an animation or an
+                // active pointer). Wake it through the event-loop ping instead
+                // of a retry timer: calloop rounds sub-millisecond timer
+                // deadlines up to a millisecond, which inserts an idle wait
+                // into every continuous frame.
+                self.frame_loop.set(FrameLoop::Scheduled);
+                let frame_ping = self.frame_ping.clone();
+                drop(state);
+                frame_ping.ping();
+                return;
+            }
             self.frame_loop.set(FrameLoop::RetryScheduled);
             let surface_id = state.surface.id();
             let client = state.client.clone();
@@ -2819,6 +2831,17 @@ fn uncapped_frame_pacing() -> bool {
         }
     });
     if enabled {
+        // Mesa's EGL backend defaults to swap interval 1. Presenting then
+        // blocks the UI thread in wl_display_dispatch until the compositor
+        // releases the buffer, so even with uncapped frame pacing a slow frame
+        // quantizes to the display refresh (or a multiple of it). Disable
+        // Mesa vblank throttling only for uncapped niri sessions; an explicit
+        // vblank_mode value or BERN_GPUI_UNCAPPED override still wins.
+        if std::env::var_os("vblank_mode").is_none() {
+            // SAFETY: called during Wayland window/renderer initialization on
+            // the main thread, before any GPU/EGL workers read this variable.
+            unsafe { std::env::set_var("vblank_mode", "0"); }
+        }
         pin_uncapped_thread_to_performance_cores();
     }
     enabled

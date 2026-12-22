@@ -4506,13 +4506,22 @@ mod tests {
 
 fn uncapped_frame_pacing() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| match std::env::var("BERN_GPUI_UNCAPPED") {
-        Ok(value) => !matches!(value.as_str(), "" | "0" | "false" | "off"),
-        Err(_) => {
-            std::env::var_os("NIRI_SOCKET").is_some()
-                || std::env::var("XDG_CURRENT_DESKTOP")
-                    .map(|desktop| desktop.to_ascii_lowercase().contains("niri"))
-                    .unwrap_or(false)
+    *ENABLED.get_or_init(|| {
+        let enabled = match std::env::var("BERN_GPUI_UNCAPPED") {
+            Ok(value) => !matches!(value.as_str(), "" | "0" | "false" | "off"),
+            Err(_) => {
+                std::env::var_os("NIRI_SOCKET").is_some()
+                    || std::env::var("XDG_CURRENT_DESKTOP")
+                        .map(|desktop| desktop.to_ascii_lowercase().contains("niri"))
+                        .unwrap_or(false)
+            }
+        };
+        if enabled && std::env::var_os("vblank_mode").is_none() {
+            // Match window.rs: before EGL initializes, disable Mesa's default
+            // swap interval 1 so uncapped presents cannot block on vblank.
+            // SAFETY: initialized once on the main thread before GPU setup.
+            unsafe { std::env::set_var("vblank_mode", "0"); }
         }
+        enabled
     })
 }
