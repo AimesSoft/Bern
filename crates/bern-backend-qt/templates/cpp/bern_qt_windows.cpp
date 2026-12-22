@@ -902,7 +902,7 @@ void ContinueQuit() {
         if (target->window) {
             if (!target->window->isVisible()) target->window->show();
             target->window->raise();
-            target->window->activateWindow();
+            target->window->requestActivate();
         }
         if (target->pending.Peek().has_value()) {
             return;
@@ -923,7 +923,7 @@ void RequestQuit() {
         for (auto const& candidate : all) {
             if (candidate && candidate->pending.Peek().has_value() && candidate->window) {
                 candidate->window->raise();
-                candidate->window->activateWindow();
+                candidate->window->requestActivate();
                 break;
             }
         }

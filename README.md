@@ -306,6 +306,8 @@ tasks tasks add --title "Ship v1.0"
 
 WinUI 3 builds can overlap page construction with compositor startup. For a large UI, set `CARGO_BUILD_JOBS=1` to compile component groups one at a time. See [Windows startup options](Docs/Platforms/Windows.md).
 
+On Linux, choosing Quit again from the Qt system tray requests focus for the window awaiting confirmation. See [Qt window activation](Docs/Platforms/Linux.md#quitting-from-the-qt-system-tray).
+
 For full multi-page apps in this repository, see [showcase](examples/showcase) (all controls, engine-backed async search, list-to-detail navigation, video, and a settings window with close confirmation), [planner](examples/planner) (modular app, style overrides, spring motion and `Canvas`), [gallery](examples/gallery) (poster wall, proportional timeline, four-tier adaptive layouts and file drop), [native-controls](examples/native-controls) (co-located per-platform `NativeView`), [wearos](examples/wearos) (watch targets), and [svg-animation](examples/svg-animation) (pure-Rust animated SVG).
 
 ## Built for AI

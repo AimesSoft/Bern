@@ -140,6 +140,10 @@ target/bern/linux/Tasks/bin/tasks window screenshot --output linux.png
 - **优先使用 OpenGL 渲染器（`prefer_gl_renderer = true`）**：`[targets.<name>]` 下的可选配置，适用于嵌入 OpenGL 绘制表面（例如在 `NativeView` 中使用 `gtk::GLArea`）的 Linux GTK 目标。开启后，Bern 会在 GTK 初始化之前的纯单线程启动阶段设置 `GSK_RENDERER=gl`，且仅在 Wayland + 硬件 GPU + GTK >= 4.16 环境下生效；显式设置的 `GSK_RENDERER` 环境变量始终优先。
 - **Qt 6 样式与图标**：在 KDE Plasma 下若安装了 `org.kde.desktop`（Breeze）会自动启用；在 GNOME 等桌面下自动回落到 `Fusion` 并继承系统 `QPalette`。系统符号图标通过 `QIcon::fromTheme` 加载，并内置 `breeze` / `Adwaita` 回落与 SVG 路径兜底。
 
+### 从 Qt 系统托盘退出
+
+窗口需要关闭确认时，Qt Quick 宿主会将它提到前面，并调用 `QWindow::requestActivate()` 请求焦点。桌面环境决定是否授予焦点。等待确认时再次选择退出，宿主会为同一窗口请求焦点，并保留当前确认框。
+
 ## 导出为独立原生工程
 
 两套 Linux 后端均支持 `bern eject`：GTK 4 导出独立的 Cargo 工程；Qt 6 导出独立的 CMake 工程，并**同时支持 `--engine source` 与 `--engine prebuilt`**（prebuilt 模式下自带静态库 `lib/<arch>/libbern_app.a`）：

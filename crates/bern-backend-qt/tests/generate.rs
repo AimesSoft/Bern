@@ -211,6 +211,16 @@ fn showcase_generates_a_qt_application() {
     let desktop = find_text(&files, "Showcase/dev.bern.showcase.desktop");
     assert!(desktop.contains("Name[zh_CN]=Bern 控件展示"), "{desktop}");
 
+    // Both the initial quit request and a second one while confirmation
+    // is pending must use the QWindow API exposed by QQuickWindow.
+    let windows = find_text(&files, "app/runtime/bern_qt_windows.cpp");
+    for entry in ["void ContinueQuit() {", "void RequestQuit() {"] {
+        let (_, body) = windows.split_once(entry).unwrap();
+        let (body, _) = body.split_once("\n}\n").unwrap();
+        assert!(body.contains("->requestActivate();"), "{entry}");
+        assert!(!body.contains("->activateWindow("), "{entry}");
+    }
+
     let ui = find_text(&files, "app/app_ui.inl");
     assert!(!ui.contains("/* unsupported"), "{ui}");
     assert!(!ui.contains("winrt::"), "{ui}");
