@@ -48,6 +48,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
@@ -2594,7 +2597,7 @@ fun BernWindowRoot(
     content: @Composable () -> Unit,
 ) {
     val top = BernHost.sheets.lastOrNull() ?: BernHost.primary
-    val onTop = top == context.slot
+    val onTop = top == context.slot || BernOverlayWindows.isOpen(context.slot)
     // `window.idle`: no touch, pointer or key input for `idleAfter` seconds,
     // while `idleEnabled` holds; switched off, the window is not idle. With
     // `idle_area`s on screen a mouse counts only while it rests over one,
@@ -3436,9 +3439,13 @@ internal object BernOverlay {
 internal object BernOverlayWindows {
     private class Entry(
         val kind: BernWindowKind,
-        val view: androidx.compose.ui.platform.ComposeView,
+        val view: android.view.View,
         val layout: android.view.WindowManager.LayoutParams,
-    ) : androidx.lifecycle.LifecycleOwner, androidx.lifecycle.ViewModelStoreOwner, androidx.savedstate.SavedStateRegistryOwner {
+        override val onBackPressedDispatcher: OnBackPressedDispatcher,
+    ) : androidx.lifecycle.LifecycleOwner,
+        androidx.lifecycle.ViewModelStoreOwner,
+        androidx.savedstate.SavedStateRegistryOwner,
+        OnBackPressedDispatcherOwner {
         val registry = androidx.lifecycle.LifecycleRegistry(this)
         val store = androidx.lifecycle.ViewModelStore()
         val saved = androidx.savedstate.SavedStateRegistryController.create(this)
@@ -3448,6 +3455,8 @@ internal object BernOverlayWindows {
     }
 
     private val open = mutableMapOf<String, Entry>()
+
+    fun isOpen(slot: String): Boolean = open.containsKey(slot)
 
     fun open(context: Context, kind: BernWindowKind, key: String = ""): Boolean {
         val renderer = BernHost.overlayRenderer ?: return false
@@ -3459,7 +3468,35 @@ internal object BernOverlayWindows {
         val density = metrics.density
         val wPx = ((kind.width ?: 300.0) * density).toInt().coerceAtMost((metrics.widthPixels * 0.9).toInt())
         val hPx = (((kind.height ?: 420.0) + 56.0) * density).toInt().coerceAtMost((metrics.heightPixels * 0.75).toInt())
+        val backDispatcher = OnBackPressedDispatcher { BernHost.close(kind.id, key) }
+        val host = object : android.widget.FrameLayout(context) {
+            override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+                if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) {
+                    if (super.dispatchKeyEvent(event)) return true
+                    val state = keyDispatcherState
+                    if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        state?.startTracking(event, this)
+                        return true
+                    }
+                    if (event.action == android.view.KeyEvent.ACTION_UP &&
+                        !event.isCanceled &&
+                        (state == null || state.isTracking(event))
+                    ) {
+                        backDispatcher.onBackPressed()
+                        return true
+                    }
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }
         val view = androidx.compose.ui.platform.ComposeView(context)
+        host.addView(
+            view,
+            android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
         val lp = android.view.WindowManager.LayoutParams(
             wPx,
             hPx,
@@ -3468,29 +3505,47 @@ internal object BernOverlayWindows {
             android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             android.graphics.PixelFormat.TRANSLUCENT,
         )
-        val entry = Entry(kind, view, lp)
+        val entry = Entry(kind, host, lp, backDispatcher)
         entry.saved.performAttach()
         entry.saved.performRestore(null)
         entry.registry.handleLifecycleEvent(androidx.lifecycle.Lifecycle.Event.ON_CREATE)
         entry.registry.handleLifecycleEvent(androidx.lifecycle.Lifecycle.Event.ON_START)
         entry.registry.handleLifecycleEvent(androidx.lifecycle.Lifecycle.Event.ON_RESUME)
-        view.setViewTreeLifecycleOwner(entry)
-        view.setViewTreeViewModelStoreOwner(entry)
-        view.setViewTreeSavedStateRegistryOwner(entry)
+        host.setViewTreeLifecycleOwner(entry)
+        host.setViewTreeViewModelStoreOwner(entry)
+        host.setViewTreeSavedStateRegistryOwner(entry)
+        host.setViewTreeOnBackPressedDispatcherOwner(entry)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            host.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: android.view.View) {
+                    v.findOnBackInvokedDispatcher()?.let { backDispatcher.setOnBackInvokedDispatcher(it) }
+                }
+
+                override fun onViewDetachedFromWindow(v: android.view.View) {}
+            })
+        }
         view.setContent {
             BernTheme {
                 androidx.compose.material3.Surface(
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                     tonalElevation = 6.dp,
                 ) {
+                    BackHandler(enabled = true) { BernHost.close(kind.id, key) }
                     renderer(kind.id, key)
                 }
             }
         }
         position(context, kind, lp)
         val manager = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
-        manager.addView(view, lp)
         open[slot] = entry
+        try {
+            manager.addView(host, lp)
+        } catch (error: Throwable) {
+            open.remove(slot)
+            entry.registry.handleLifecycleEvent(androidx.lifecycle.Lifecycle.Event.ON_DESTROY)
+            entry.store.clear()
+            throw error
+        }
         return true
     }
 
