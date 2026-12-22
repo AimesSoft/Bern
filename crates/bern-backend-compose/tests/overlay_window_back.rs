@@ -18,7 +18,10 @@ fn overlay_window_provides_back_dispatcher_owner_and_system_back_bridge() {
         "import androidx.activity.OnBackPressedDispatcherOwner",
         "import androidx.activity.setViewTreeOnBackPressedDispatcherOwner",
     ] {
-        assert!(RUNTIME.contains(import_line), "missing import {import_line}");
+        assert!(
+            RUNTIME.contains(import_line),
+            "missing import {import_line}"
+        );
     }
 
     let overlay = overlay_windows_block(RUNTIME);
@@ -44,9 +47,8 @@ fn overlay_window_provides_back_dispatcher_owner_and_system_back_bridge() {
         "overlay slot must be registered before addView triggers initial composition"
     );
     assert!(
-        RUNTIME.contains(
-            "val onTop = top == context.slot || BernOverlayWindows.isOpen(context.slot)"
-        ),
+        RUNTIME
+            .contains("val onTop = top == context.slot || BernOverlayWindows.isOpen(context.slot)"),
         "BernWindowRoot must treat open overlay windows as top-level for BackHandler"
     );
 }
