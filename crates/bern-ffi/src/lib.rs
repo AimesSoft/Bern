@@ -1893,6 +1893,13 @@ unsafe fn url_text<'a>(url: *const u8, len: usize) -> Option<&'a str> {
     std::str::from_utf8(unsafe { std::slice::from_raw_parts(url, len) }).ok()
 }
 
+/// Suspend (`suspended != 0`) or resume (`suspended == 0`) system-wide global
+/// shortcuts while a `ShortcutInput` is recording a new key combination.
+#[unsafe(no_mangle)]
+pub extern "C" fn bern_global_shortcut_set_suspended(suspended: u8) {
+    bern_command::global_shortcut::set_suspended(suspended != 0);
+}
+
 /// Release a buffer returned by this library.
 ///
 /// # Safety

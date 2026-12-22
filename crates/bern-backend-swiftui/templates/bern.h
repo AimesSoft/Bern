@@ -95,5 +95,6 @@ void bern_buffer_free(BernBuffer buffer);
 uint8_t bern_overlay_rect(const uint8_t *id, size_t len, double *x, double *y, double *w, double *h);
 uint8_t bern_log_level(void);
 void bern_log(uint8_t level, const uint8_t *target, size_t target_len, const uint8_t *message, size_t message_len);
+void bern_global_shortcut_set_suspended(uint8_t suspended);
 
 #endif

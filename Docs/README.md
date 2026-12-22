@@ -66,6 +66,7 @@ Operational manuals covering prerequisites, `Bern.toml` configuration, building/
 - [Platform capabilities and verification scope](Reference/Platforms.md) — Feature-flag support matrix across targets and current verification notes.
 - [Performance tracing](Reference/Tracing.md) — `BERN_TRACE`, `bern run --trace`, `trace.*` CLI commands, and timeline output format.
 - [Runtime logs](Reference/Logs.md) — `bern::logs` release-ready ring buffer, `log` crate bridge, optional file rotation, stdio capture, and `logs.*` CLI commands.
+- [Global shortcuts](Reference/Global-Shortcuts.md) — `bern::global_shortcut` desktop system-wide hotkeys (Windows `RegisterHotKey`, macOS Carbon `RegisterEventHotKey`, Linux X11 `XGrabKey`) with automatic `ShortcutInput` recording suspension.
 
 ## Update rules
 

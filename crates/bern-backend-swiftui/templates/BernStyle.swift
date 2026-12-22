@@ -154,8 +154,15 @@ enum BernShortcuts {
     /// Tokens of `ShortcutInput`s currently waiting for a key.
     @MainActor private static var recordingTokens: Set<UUID> = []
     @MainActor static var isRecording: Bool { !recordingTokens.isEmpty }
-    @MainActor static func beginRecording(_ token: UUID) { recordingTokens.insert(token) }
-    @MainActor static func endRecording(_ token: UUID) { recordingTokens.remove(token) }
+    @MainActor static func beginRecording(_ token: UUID) {
+        let wasEmpty = recordingTokens.isEmpty
+        recordingTokens.insert(token)
+        if wasEmpty { bern_global_shortcut_set_suspended(1) }
+    }
+    @MainActor static func endRecording(_ token: UUID) {
+        let had = recordingTokens.remove(token) != nil
+        if had && recordingTokens.isEmpty { bern_global_shortcut_set_suspended(0) }
+    }
 
     /// AppKit's key codes of the keys Bern names.
     static let macKeyCodes: [UInt16: String] = [

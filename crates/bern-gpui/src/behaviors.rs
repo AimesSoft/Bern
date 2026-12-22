@@ -716,6 +716,56 @@ pub struct ShortcutInputProps {
 
 thread_local! {
     static RECORDING_SHORTCUT: Cell<bool> = const { Cell::new(false) };
+    static ACTIVE_RECORDERS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn recorder_enter() {
+    ACTIVE_RECORDERS.with(|count| {
+        let next = count.get() + 1;
+        count.set(next);
+        if next == 1 {
+            bern_ffi::bern_global_shortcut_set_suspended(1);
+        }
+    });
+}
+
+fn recorder_leave() {
+    ACTIVE_RECORDERS.with(|count| {
+        let current = count.get();
+        if current == 0 {
+            return;
+        }
+        let next = current - 1;
+        count.set(next);
+        if next == 0 {
+            bern_ffi::bern_global_shortcut_set_suspended(0);
+        }
+    });
+}
+
+struct RecorderState {
+    focus: FocusHandle,
+    active: Cell<bool>,
+}
+
+impl RecorderState {
+    fn set_active(&self, active: bool) {
+        if self.active.get() == active {
+            return;
+        }
+        self.active.set(active);
+        if active {
+            recorder_enter();
+        } else {
+            recorder_leave();
+        }
+    }
+}
+
+impl Drop for RecorderState {
+    fn drop(&mut self) {
+        self.set_active(false);
+    }
 }
 
 pub(crate) fn reset_recording() {
@@ -737,10 +787,14 @@ struct Recorder {
 
 impl RenderOnce for Recorder {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus: gpui::Entity<FocusHandle> =
-            window.use_keyed_state(self.key.clone(), cx, |_, cx| cx.focus_handle());
-        let focus = focus.read(cx).clone();
+        let state: gpui::Entity<RecorderState> =
+            window.use_keyed_state(self.key.clone(), cx, |_, cx| RecorderState {
+                focus: cx.focus_handle(),
+                active: Cell::new(false),
+            });
+        let focus = state.read(cx).focus.clone();
         let recording = focus.is_focused(window);
+        state.read(cx).set_active(recording);
         if recording {
             RECORDING_SHORTCUT.with(|flag| flag.set(true));
         }
@@ -769,10 +823,21 @@ impl RenderOnce for Recorder {
             return element;
         }
         let clicked = focus.clone();
+        let state_click = state.clone();
+        let state_outside = state.clone();
+        let state_key = state;
         element
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(move |_, window, cx| {
+                if state_outside.read(cx).active.get() {
+                    RECORDING_SHORTCUT.with(|flag| flag.set(false));
+                    state_outside.read(cx).set_active(false);
+                    window.blur(cx);
+                }
+            })
             .on_click(move |_, window, cx| {
                 RECORDING_SHORTCUT.with(|flag| flag.set(true));
+                state_click.read(cx).set_active(true);
                 window.focus(&clicked, cx);
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -780,17 +845,20 @@ impl RenderOnce for Recorder {
                 match event.keystroke.key.as_str() {
                     "escape" => {
                         RECORDING_SHORTCUT.with(|flag| flag.set(false));
+                        state_key.read(cx).set_active(false);
                         window.blur(cx);
                     }
                     "backspace" | "delete" if !event.keystroke.modifiers.modified() => {
                         choose(String::new());
                         RECORDING_SHORTCUT.with(|flag| flag.set(false));
+                        state_key.read(cx).set_active(false);
                         window.blur(cx);
                     }
                     _ => {
                         if let Some(keys) = written(event) {
                             choose(keys);
                             RECORDING_SHORTCUT.with(|flag| flag.set(false));
+                            state_key.read(cx).set_active(false);
                             window.blur(cx);
                         }
                     }
