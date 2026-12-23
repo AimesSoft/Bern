@@ -108,7 +108,7 @@ pub(crate) fn window_command_close_id(window_id: String) {
 
 /// Request closing a window instance through its declared close check, once
 /// the current window event has finished.
-pub(crate) fn window_command_request_close_id(window_id: String) {
+pub fn window_command_request_close_id(window_id: String) {
     send(Event::RequestClose(window_id));
 }
 

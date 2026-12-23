@@ -108,6 +108,7 @@ pub use form::{FormProps, SectionProps, form, section};
 pub use gpui;
 pub use host::{
     Done, WindowOp, dispatch, dispatch_with, redraw, window_command, window_command_keyed,
+    window_command_request_close_id,
 };
 pub use layout::{
     AccordionProps, Align, Flex, GridProps, Grow, Layers, Len, Pad, PreviewProps, Size, Style,
