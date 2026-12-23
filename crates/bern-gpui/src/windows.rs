@@ -605,10 +605,15 @@ fn request_close_inner(
     })
 }
 
+enum CloseTarget<'a> {
+    Current(&'a mut Window),
+    Handle(AnyWindowHandle),
+}
+
 fn confirm_close_inner(
     def: &'static WindowDef,
     win: &Rc<Win>,
-    handle: AnyWindowHandle,
+    target: CloseTarget<'_>,
     confirmation: &str,
     decision: u32,
     cx: &mut App,
@@ -657,7 +662,17 @@ fn confirm_close_inner(
     match step {
         0 => {
             win.allow_close.set(true);
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            match target {
+                CloseTarget::Current(window) => {
+                    // Callbacks triggered from inside this window (such as clicking a
+                    // close dialog button) cannot update the window through its handle:
+                    // GPUI temporarily takes the window out of the app during the event.
+                    window.remove_window();
+                }
+                CloseTarget::Handle(handle) => {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+            }
             completion(Ok(CloseResult::closed(&win.id, revision)));
             cx.defer(continue_quit_if_pending);
         }
@@ -802,11 +817,10 @@ fn close_dialog_overlay(
     let win_rc = Rc::clone(win);
     let confirmation = pending.id.clone();
     let decide: crate::kit::CloseDecisionFn = Rc::new(move |decision, window, cx| {
-        let handle = window.window_handle();
         confirm_close_inner(
             def,
             &win_rc,
-            handle,
+            CloseTarget::Current(window),
             &confirmation,
             decision,
             cx,
@@ -1694,7 +1708,15 @@ pub(crate) fn confirm_close_instance(
     let handle = find_handle(window_id, cx)?;
     let (def, win) = view_info(handle, cx)
         .ok_or_else(|| Failure::new("target_not_found", format!("no open window `{window_id}`")))?;
-    confirm_close_inner(def, &win, handle, confirmation, decision, cx, completion);
+    confirm_close_inner(
+        def,
+        &win,
+        CloseTarget::Handle(handle),
+        confirmation,
+        decision,
+        cx,
+        completion,
+    );
     Ok(())
 }
 
