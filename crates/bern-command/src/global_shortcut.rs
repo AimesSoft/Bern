@@ -89,17 +89,20 @@ pub fn supported() -> bool {
 pub fn parse_global_shortcut(keys: &str) -> Result<String, String> {
     let normal = bern_protocol::shortcut::parse_shortcut(keys)?;
     if !normal.contains('+') {
-        return Err("a global shortcut must include a modifier key (cmd, ctrl, alt or shift)".into());
+        return Err(
+            "a global shortcut must include a modifier key (cmd, ctrl, alt or shift)".into(),
+        );
     }
     Ok(normal)
 }
 
 fn parse_binding(binding: &Binding) -> Result<ParsedBinding, RegisterError> {
-    let normal = parse_global_shortcut(&binding.keys).map_err(|message| RegisterError::Invalid {
-        id: binding.id.clone(),
-        keys: binding.keys.clone(),
-        message,
-    })?;
+    let normal =
+        parse_global_shortcut(&binding.keys).map_err(|message| RegisterError::Invalid {
+            id: binding.id.clone(),
+            keys: binding.keys.clone(),
+            message,
+        })?;
     let mut parts: Vec<&str> = normal.split('+').collect();
     let key = parts.pop().unwrap_or_default().to_string();
     let cmd = parts.contains(&"cmd");
@@ -206,22 +209,14 @@ pub fn take_triggered() -> Vec<String> {
 }
 
 #[cfg_attr(
-    not(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "linux",
-        test
-    )),
+    not(any(target_os = "windows", target_os = "macos", target_os = "linux", test)),
     allow(dead_code)
 )]
 fn push_triggered(id: String) {
     if SUSPENDED.load(Ordering::Acquire) {
         return;
     }
-    TRIGGERED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(id);
+    TRIGGERED.lock().unwrap_or_else(|e| e.into_inner()).push(id);
     let waker = WAKER.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(waker) = waker {
         waker.wake();
@@ -241,8 +236,8 @@ mod platform {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
-        UnregisterHotKey, VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT,
-        VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, VkKeyScanW,
+        UnregisterHotKey, VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
+        VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, VkKeyScanW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP, WM_HOTKEY,
@@ -495,11 +490,8 @@ mod platform {
     type EventHandlerRef = *mut c_void;
     type EventRef = *mut c_void;
     type EventHotKeyRef = *mut c_void;
-    type EventHandlerUPP = unsafe extern "C" fn(
-        EventHandlerCallRef,
-        EventRef,
-        *mut c_void,
-    ) -> OSStatus;
+    type EventHandlerUPP =
+        unsafe extern "C" fn(EventHandlerCallRef, EventRef, *mut c_void) -> OSStatus;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -698,8 +690,7 @@ mod platform {
                 id: numeric_id,
             };
             let mut hk_ref: EventHotKeyRef = ptr::null_mut();
-            let status =
-                unsafe { RegisterEventHotKey(code, mods, hk_id, target, 0, &mut hk_ref) };
+            let status = unsafe { RegisterEventHotKey(code, mods, hk_id, target, 0, &mut hk_ref) };
             if status == 0 && !hk_ref.is_null() {
                 state.active.insert(
                     numeric_id,
@@ -887,15 +878,8 @@ mod platform {
         connection_number: unsafe extern "C" fn(*mut Display) -> c_int,
         string_to_keysym: unsafe extern "C" fn(*const c_char) -> KeySym,
         keysym_to_keycode: unsafe extern "C" fn(*mut Display, KeySym) -> KeyCode,
-        grab_key: unsafe extern "C" fn(
-            *mut Display,
-            c_int,
-            c_uint,
-            Window,
-            c_int,
-            c_int,
-            c_int,
-        ) -> c_int,
+        grab_key:
+            unsafe extern "C" fn(*mut Display, c_int, c_uint, Window, c_int, c_int, c_int) -> c_int,
         ungrab_key: unsafe extern "C" fn(*mut Display, c_int, c_uint, Window) -> c_int,
         sync: unsafe extern "C" fn(*mut Display, c_int) -> c_int,
         pending: unsafe extern "C" fn(*mut Display) -> c_int,
@@ -906,7 +890,8 @@ mod platform {
     static X11_API: LazyLock<Option<X11Api>> = LazyLock::new(load_x11);
     static ACTIVE_DISPLAY: AtomicUsize = AtomicUsize::new(0);
     static LAST_X_ERROR: AtomicU8 = AtomicU8::new(0);
-    static PREV_X_HANDLER: LazyLock<Mutex<Option<ErrorHandler>>> = LazyLock::new(|| Mutex::new(None));
+    static PREV_X_HANDLER: LazyLock<Mutex<Option<ErrorHandler>>> =
+        LazyLock::new(|| Mutex::new(None));
 
     unsafe extern "C" fn capture_x_error(dpy: *mut Display, err: *mut XErrorEvent) -> c_int {
         let expected = ACTIVE_DISPLAY.load(Ordering::Acquire);
@@ -1054,12 +1039,9 @@ mod platform {
                         if unsafe { event.kind } == KEY_PRESS {
                             let ke = unsafe { &*event.key };
                             let cleaned = ke.state & (SHIFT_MASK | CONTROL_MASK | MOD1_MASK);
-                            if let Some((_, _, id)) = active
-                                .iter()
-                                .find(|(code, mask, _)| {
-                                    u32::from(*code) == ke.keycode && *mask == cleaned
-                                })
-                            {
+                            if let Some((_, _, id)) = active.iter().find(|(code, mask, _)| {
+                                u32::from(*code) == ke.keycode && *mask == cleaned
+                            }) {
                                 push_triggered(id.clone());
                             }
                         }
