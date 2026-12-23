@@ -491,7 +491,9 @@ fn hover_state_and_button_window_drag_generate_isolated_props() {
         "ButtonWindowDragState must not share bgDragActive with WindowDragArea / WireBackgroundDrag"
     );
     assert!(
-        !runtime.contains("WM_NCLBUTTONDOWN"),
+        !runtime
+            .lines()
+            .any(|line| !line.trim_start().starts_with("///") && line.contains("WM_NCLBUTTONDOWN")),
         "ButtonClicks must not post WM_NCLBUTTONDOWN(HTCAPTION) from XAML pointer handlers"
     );
     assert!(

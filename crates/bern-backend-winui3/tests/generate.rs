@@ -8388,7 +8388,7 @@ fn winui3_sub4ms_and_low_memory_runtime_optimizations_are_wired() {
     }
     for part in [
         "Reactive::OnImmediateCleanup([previous] { Host::onOpen = previous; });",
-        "Reactive::OnImmediateCleanup([recording] { if (recording.Peek()) shortcutRecording = false; });",
+        "Reactive::OnImmediateCleanup([recordingActive] { SetShortcutRecordingInstance(recordingActive, false); });",
         "Reactive::OnImmediateCleanup([win = ctx.win, alive, entry]",
         "bool deferInitial = wasFirst && grid->scrolls && (!scroll || !scroll->wantsInitialPosition) && grid->built.empty() && !grid->keys.empty();",
         "bool deferInitial = wasFirst && row->scrolls && (!hook->scroll || !hook->scroll->wantsInitialPosition) && row->built.empty() && !row->keys.empty();",

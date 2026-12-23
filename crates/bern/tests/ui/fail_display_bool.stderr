@@ -12,7 +12,7 @@ help: the trait `LabeledEnum` is implemented for `Mode`
    |
  1 | #[bern::protocol(namespace = "demo", version = 1)]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = note: required for `Binding<bool>` to implement `Displayable`
+   = note: required for `bern::bind::Binding<bool>` to implement `Displayable`
 note: required by a bound in `bern::__private::display`
   --> src/__private.rs
    |
