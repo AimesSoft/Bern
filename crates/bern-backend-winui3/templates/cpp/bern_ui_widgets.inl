@@ -2462,14 +2462,38 @@ inline bool StyleHasTransform(StyleDef const& style) {
     return false;
 }
 
+/// When a subtle/frameless button overrides hover/pressed fills without a base
+/// background (or border), seed explicit transparent base/disabled entries so
+/// `ApplyThemedPaints` matches their zero-alpha RGB to the hover color and
+/// WinUI 3's `BrushTransition` fades cleanly without passing through dark gray.
+inline void SeedTransparentButtonBase(std::vector<std::pair<std::wstring, Paint>>& resources, std::wstring const& prefix) {
+    auto hasKey = [&](std::wstring const& key) {
+        for (auto const& [k, _] : resources)
+            if (k == key) return true;
+        return false;
+    };
+    std::wstring bg = prefix + L"Background";
+    if (!hasKey(bg) && (hasKey(bg + L"PointerOver") || hasKey(bg + L"Pressed"))) {
+        resources.emplace_back(bg, Paint{"transparent"});
+        if (!hasKey(bg + L"Disabled")) resources.emplace_back(bg + L"Disabled", Paint{"transparent"});
+    }
+    std::wstring border = prefix + L"BorderBrush";
+    if (!hasKey(border) && (hasKey(border + L"PointerOver") || hasKey(border + L"Pressed"))) {
+        resources.emplace_back(border, Paint{"transparent"});
+        if (!hasKey(border + L"Disabled")) resources.emplace_back(border + L"Disabled", Paint{"transparent"});
+    }
+}
+
 /// Show `style!`'s look on a button: its lightweight resources, corner,
 /// padding and size; its scale, offset, opacity and shadow on `moving`.
 inline void StyleButton(controls::Button const& button, xaml::UIElement const& moving, StyleDef const* style, std::shared_ptr<ShadowImage> shadow = nullptr,
     std::shared_ptr<ContentShadow> cast = nullptr, std::shared_ptr<ShadowedIconState> selfShadowedIcon = nullptr,
-    Paint defaultIconForeground = Paint{"icon.primary"}, bool accent = false) {
+    Paint defaultIconForeground = Paint{"icon.primary"}, bool accent = false, bool transparentBase = false) {
     if (!style) return;
     if (style->draws) {
+        std::wstring prefix = accent ? L"AccentButton" : L"Button";
         auto resources = ButtonResources(*style, accent ? L"AccentButton" : L"Button");
+        if (transparentBase && !resources.empty()) SeedTransparentButtonBase(resources, prefix);
         if (!resources.empty()) ApplyThemedPaints(button, resources);
     }
     if (style->corner) button.CornerRadius(xaml::CornerRadius{*style->corner, *style->corner, *style->corner, *style->corner});
@@ -2701,7 +2725,7 @@ inline void Button(Parent const& p, Ctx const& ctx, ButtonProps props) {
         std::shared_ptr<ShadowImage> shadow;
         std::shared_ptr<ContentShadow> cast;
         auto wrapper = Shadowed(button, props.style, shadow, cast);
-        StyleButton(button, wrapper, props.style, shadow, cast, nullptr, Paint{"icon.primary"}, accentStyle);
+        StyleButton(button, wrapper, props.style, shadow, cast, nullptr, Paint{"icon.primary"}, accentStyle, plain);
         if (!plain) {
             if (double border = BorderWidth(*props.style); border > 0)
                 button.BorderThickness(xaml::Thickness{border, border, border, border});
@@ -2776,7 +2800,7 @@ inline void ContentButton(Parent const& p, Ctx const& ctx, ButtonProps props, Bu
         std::shared_ptr<ShadowImage> shadow;
         std::shared_ptr<ContentShadow> cast;
         auto wrapper = Shadowed(button, props.style, shadow, cast);
-        StyleButton(button, wrapper, props.style, shadow, cast, nullptr, Paint{"icon.primary"}, accentStyle);
+        StyleButton(button, wrapper, props.style, shadow, cast, nullptr, Paint{"icon.primary"}, accentStyle, !framed);
         // A border the style draws stands inside its padding.
         if (!framed)
             if (double width = BorderWidth(*props.style); width > 0) {
@@ -2988,7 +3012,7 @@ inline void IconButton(Parent const& p, Ctx const& ctx, IconButtonProps props) {
         xaml::UIElement wrapper = (ownSelfShadow && selfShadowedIcon)
             ? (StyleHasTransform(*props.style) ? xaml::UIElement(Wrap(button)) : xaml::UIElement(button))
             : Shadowed(button, props.style, shadow, cast);
-        StyleButton(button, wrapper, props.style, shadow, cast, selfShadowedIcon, baseFg, accentStyle);
+        StyleButton(button, wrapper, props.style, shadow, cast, selfShadowedIcon, baseFg, accentStyle, !accent && (plain || !drawsSurface));
         // An explicit `height` or style size owns the square bounds, not a text
         // button's padding or minimum height.
         if (sized) {

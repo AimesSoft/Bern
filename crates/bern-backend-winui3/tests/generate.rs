@@ -10163,3 +10163,388 @@ int main() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn winui3_hover_brush_isolation_and_transparent_transition_colors() {
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+
+    // 1. TrackState must clear hover when pointer is canceled, control unloads,
+    // or control becomes disabled so hover transforms/shadows never stick.
+    let track_start = motion
+        .find("inline void TrackState(")
+        .expect("TrackState definition");
+    let track_end = motion[track_start..]
+        .find("inline std::vector<std::pair<std::wstring, Paint>> ButtonResources(")
+        .map(|offset| track_start + offset)
+        .expect("end of TrackState");
+    let track_fn = &motion[track_start..track_end];
+    for expected in [
+        "xaml::UIElement::PointerCanceledEvent()",
+        "fe.Unloaded([set, mask]",
+        "if (mask & (kTrackDisabled | kTrackHover | kTrackPressed))",
+        "if (mask & kTrackHover) set(&StyleState::hover, false);",
+    ] {
+        assert!(
+            track_fn.contains(expected),
+            "TrackState missing `{expected}`:\n{track_fn}"
+        );
+    }
+
+    // 2. StyleButton call sites for subtle/frameless Button, ContentButton, and
+    // IconButton pass `transparentBase` so SeedTransparentButtonBase runs.
+    for expected in [
+        "inline void SeedTransparentButtonBase(",
+        "bool transparentBase = false",
+        "if (transparentBase && !resources.empty()) SeedTransparentButtonBase(resources, prefix);",
+        "StyleButton(button, wrapper, props.style, shadow, cast, nullptr, Paint{\"icon.primary\"}, accentStyle, plain);",
+        "StyleButton(button, wrapper, props.style, shadow, cast, nullptr, Paint{\"icon.primary\"}, accentStyle, !framed);",
+        "StyleButton(button, wrapper, props.style, shadow, cast, selfShadowedIcon, baseFg, accentStyle, !accent && (plain || !drawsSurface));",
+    ] {
+        assert!(
+            widgets.contains(expected),
+            "bern_ui_widgets.inl missing `{expected}`"
+        );
+    }
+
+    // 3. Compile and execute the real brush allocation, transparent-RGB matching,
+    // ResourceDictionary ownership isolation, and live SyncRoleBrushes logic.
+    let role_start = motion
+        .find("struct LiveRoleBrushSlot {")
+        .expect("LiveRoleBrushSlot definition");
+    let role_end = motion[role_start..]
+        .find("/// The color of `paint`")
+        .map(|offset| role_start + offset)
+        .expect("end of SyncRoleBrushes");
+    let role_section = &motion[role_start..role_end];
+
+    let map_start = motion
+        .find("struct ThemeBrushPair {")
+        .expect("ThemeBrushPair definition");
+    let map_end = motion[map_start..]
+        .find("/// The pointer and focus state")
+        .map(|offset| map_start + offset)
+        .expect("end of ApplyThemedPaints");
+    let map_section = &motion[map_start..map_end];
+
+    let isolated_start = motion
+        .find("inline void ApplyIsolatedThemeBrushes(")
+        .expect("ApplyIsolatedThemeBrushes definition");
+    let isolated_end = motion[isolated_start..]
+        .find("/// A button whose text and icon use the critical color")
+        .map(|offset| isolated_start + offset)
+        .expect("end of MakeSubtle");
+    let isolated_section = &motion[isolated_start..isolated_end];
+
+    let seed_start = widgets
+        .find("inline void SeedTransparentButtonBase(")
+        .expect("SeedTransparentButtonBase definition");
+    let seed_end = widgets[seed_start..]
+        .find("/// Show `style!`'s look on a button")
+        .map(|offset| seed_start + offset)
+        .expect("end of SeedTransparentButtonBase");
+    let seed_section = &widgets[seed_start..seed_end];
+
+    let source = format!(
+        r#"#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <initializer_list>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace winrt {{
+namespace Windows::UI {{
+struct Color {{ uint8_t A = 0, R = 0, G = 0, B = 0; }};
+}}
+struct hresult {{ uint32_t value = 0; }};
+struct hresult_error {{
+    hresult err{{0x80070057u}};
+    hresult code() const {{ return err; }}
+    std::wstring message() const {{ return L"err"; }}
+}};
+template <class T> struct weak_ref {{
+    std::weak_ptr<typename T::Impl> w;
+    T get() const {{ return T::FromShared(w.lock()); }}
+}};
+template <class T> weak_ref<T> make_weak(T const& v) {{ return {{v.impl}}; }}
+}}
+
+struct BoxedValue;
+namespace xaml {{ struct ResourceDictionary; }}
+
+namespace media {{
+struct SolidColorBrush {{
+    struct Impl {{
+        winrt::Windows::UI::Color color{{0, 0, 0, 0}};
+        double opacity = 1.0;
+        void const* dictOwner = nullptr;
+    }};
+    std::shared_ptr<Impl> impl;
+    SolidColorBrush() : impl(std::make_shared<Impl>()) {{}}
+    SolidColorBrush(std::nullptr_t) : impl(nullptr) {{}}
+    explicit SolidColorBrush(winrt::Windows::UI::Color c) : impl(std::make_shared<Impl>()) {{ impl->color = c; }}
+    static SolidColorBrush FromShared(std::shared_ptr<Impl> p) {{ SolidColorBrush b(nullptr); b.impl = std::move(p); return b; }}
+    explicit operator bool() const {{ return static_cast<bool>(impl); }}
+    winrt::Windows::UI::Color Color() const {{ return impl->color; }}
+    void Color(winrt::Windows::UI::Color c) const {{ impl->color = c; }}
+    double Opacity() const {{ return impl->opacity; }}
+    void Opacity(double o) const {{ impl->opacity = o; }}
+    void const* RawId() const {{ return impl.get(); }}
+}};
+}}
+
+struct BoxedValue {{
+    std::wstring text;
+    media::SolidColorBrush brush{{nullptr}};
+    std::shared_ptr<xaml::ResourceDictionary> dict;
+    BoxedValue() = default;
+    BoxedValue(std::wstring s) : text(std::move(s)) {{}}
+    BoxedValue(wchar_t const* s) : text(s) {{}}
+    BoxedValue(media::SolidColorBrush b) : brush(std::move(b)) {{}}
+    BoxedValue(xaml::ResourceDictionary d);
+    template <class T> T try_as() const;
+}};
+
+namespace winrt {{
+inline BoxedValue box_value(std::wstring const& s) {{ return BoxedValue(s); }}
+inline BoxedValue box_value(wchar_t const* s) {{ return BoxedValue(s); }}
+inline BoxedValue box_value(media::SolidColorBrush const& b) {{ return BoxedValue(b); }}
+}}
+
+namespace xaml {{
+struct ResourceDictionary {{
+    struct Impl {{
+        std::map<std::wstring, BoxedValue> entries;
+        std::map<std::wstring, ResourceDictionary> themes;
+        ~Impl() {{
+            for (auto& [k, v] : entries) {{
+                if (v.brush && v.brush.impl->dictOwner == this) v.brush.impl->dictOwner = nullptr;
+            }}
+        }}
+    }};
+    std::shared_ptr<Impl> impl;
+    ResourceDictionary() : impl(std::make_shared<Impl>()) {{}}
+    ResourceDictionary(std::nullptr_t) : impl(nullptr) {{}}
+    explicit operator bool() const {{ return static_cast<bool>(impl); }}
+    struct ThemeMap {{
+        std::shared_ptr<Impl> impl;
+        bool HasKey(BoxedValue const& k) const {{ return impl->themes.count(k.text) != 0; }}
+        BoxedValue Lookup(BoxedValue const& k) const {{ return BoxedValue(impl->themes.at(k.text)); }}
+        void Insert(BoxedValue const& k, ResourceDictionary const& d) const {{ impl->themes[k.text] = d; }}
+    }};
+    ThemeMap ThemeDictionaries() const {{ return {{impl}}; }}
+    bool HasKey(BoxedValue const& k) const {{ return impl->entries.count(k.text) != 0; }}
+    BoxedValue Lookup(BoxedValue const& k) const {{ return impl->entries.at(k.text); }}
+    void Remove(BoxedValue const& k) const {{
+        auto it = impl->entries.find(k.text);
+        if (it != impl->entries.end()) {{
+            if (it->second.brush && it->second.brush.impl->dictOwner == impl.get()) {{
+                it->second.brush.impl->dictOwner = nullptr;
+            }}
+            impl->entries.erase(it);
+        }}
+    }}
+    void Insert(BoxedValue const& k, media::SolidColorBrush const& b) const {{
+        // Enforce WinUI 3's single ResourceDictionary owner rule per SolidColorBrush.
+        if (b && b.impl->dictOwner && b.impl->dictOwner != impl.get()) {{
+            throw winrt::hresult_error{{}};
+        }}
+        Remove(k);
+        if (b) b.impl->dictOwner = impl.get();
+        impl->entries[k.text] = BoxedValue(b);
+    }}
+}};
+struct FrameworkElement {{
+    xaml::ResourceDictionary resources;
+    explicit operator bool() const {{ return true; }}
+    xaml::ResourceDictionary Resources() const {{ return resources; }}
+}};
+}}
+
+inline BoxedValue::BoxedValue(xaml::ResourceDictionary d)
+    : dict(std::make_shared<xaml::ResourceDictionary>(std::move(d))) {{}}
+template <> inline media::SolidColorBrush BoxedValue::try_as<media::SolidColorBrush>() const {{ return brush; }}
+template <> inline xaml::ResourceDictionary BoxedValue::try_as<xaml::ResourceDictionary>() const {{
+    return dict ? *dict : xaml::ResourceDictionary(nullptr);
+}}
+
+constexpr bool kWinUI = true;
+inline int reportCount = 0;
+inline void Report(std::string const&) {{ ++reportCount; }}
+inline std::string Utf8(std::wstring const&) {{ return "err"; }}
+
+struct Paint {{
+    char const* role = nullptr;
+    uint32_t light = 0, dark = 0;
+    bool fixed = false;
+}};
+
+struct ThemedBrushSpec {{
+    wchar_t const* key;
+    char const* role;
+    wchar_t const* systemKey;
+    winrt::Windows::UI::Color darkFallback;
+    winrt::Windows::UI::Color lightFallback;
+}};
+
+namespace Styles {{
+inline void Restyle(xaml::FrameworkElement const&, std::wstring const&) {{}}
+}}
+
+namespace B {{
+inline bool hasRuntimePalette = false;
+inline std::map<std::string, std::pair<uint32_t, uint32_t>> customPalette;
+inline std::map<std::pair<std::string, int>, media::SolidColorBrush> roleBrushes;
+inline winrt::Windows::UI::Color Rgb(uint32_t rgb, uint8_t alpha = 255) {{
+    return winrt::Windows::UI::Color{{alpha, static_cast<uint8_t>(rgb >> 16), static_cast<uint8_t>(rgb >> 8), static_cast<uint8_t>(rgb)}};
+}}
+inline wchar_t const* RoleKey(std::string_view role) {{
+    if (role == "surface.raised") return L"SolidBackgroundFillColorTertiaryBrush";
+    if (role == "fill.subtle") return L"SubtleFillColorSecondaryBrush";
+    if (role == "fill.strong") return L"ControlAltFillColorQuarternaryBrush";
+    return nullptr;
+}}
+inline std::optional<std::pair<uint32_t, uint32_t>> RoleFallback(std::string_view) {{ return std::nullopt; }}
+inline std::optional<winrt::Windows::UI::Color> SystemRoleColor(std::string_view role, bool dark) {{
+    if (role == "surface.raised") return dark ? Rgb(0x2B2B2B) : Rgb(0xF2F2F2);
+    return std::nullopt;
+}}
+inline winrt::Windows::UI::Color CachedSystemBrushColor(wchar_t const*, bool, winrt::Windows::UI::Color fallback) {{ return fallback; }}
+inline std::wstring ThemedXaml(std::vector<std::pair<std::wstring, Paint>> const&) {{ return L""; }}
+inline winrt::Windows::UI::Color ResolvedRoleColor(std::string const& role, bool dark) {{
+    if (auto it = customPalette.find(role); it != customPalette.end()) return Rgb(dark ? it->second.second : it->second.first);
+    if (auto color = SystemRoleColor(role, dark)) return *color;
+    return Rgb(dark ? 0xFFFFFF : 0x000000);
+}}
+
+{role_section}
+
+{map_section}
+
+{seed_section}
+}}
+
+namespace Styles {{
+{isolated_section}
+}}
+
+static media::SolidColorBrush Lookup(xaml::FrameworkElement const& el, wchar_t const* theme, wchar_t const* key) {{
+    auto themes = el.Resources().ThemeDictionaries();
+    auto dict = themes.Lookup(winrt::box_value(theme)).try_as<xaml::ResourceDictionary>();
+    assert(dict && dict.HasKey(winrt::box_value(key)));
+    return dict.Lookup(winrt::box_value(key)).try_as<media::SolidColorBrush>();
+}}
+
+int main() {{
+    // 1. Runtime palette: two adjacent subtle buttons with hover override.
+    B::hasRuntimePalette = true;
+    B::customPalette["surface.raised"] = {{0xF4F4F6, 0x3A3A3A}};
+    B::customPalette["fill.subtle"] = {{0xE0E0E6, 0x464646}};
+    B::customPalette["fill.strong"] = {{0xD4D4DC, 0x4E4E4E}};
+
+    xaml::FrameworkElement btnA;
+    {{
+        xaml::FrameworkElement btnB;
+        auto styleBtn = [](xaml::FrameworkElement& btn) {{
+            Styles::MakeSubtle(btn);
+            std::vector<std::pair<std::wstring, Paint>> res = {{
+                {{L"ButtonBackgroundPointerOver", Paint{{"surface.raised"}}}},
+                {{L"ButtonBackgroundPressed", Paint{{"fill.strong"}}}},
+            }};
+            B::SeedTransparentButtonBase(res, L"Button");
+            B::ApplyThemedPaints(btn, res);
+        }};
+        styleBtn(btnA);
+        styleBtn(btnB);
+        assert(reportCount == 0);
+
+        // Every ResourceDictionary slot (Default/Dark/Light across both buttons)
+        // must own a distinct SolidColorBrush instance.
+        std::set<void const*> ids;
+        for (auto const* btn : {{&btnA, &btnB}}) {{
+            for (auto const* theme : {{L"Default", L"Dark", L"Light"}}) {{
+                for (auto const* key : {{L"ButtonBackground", L"ButtonBackgroundPointerOver", L"ButtonBackgroundDisabled"}}) {{
+                    auto b = Lookup(*btn, theme, key);
+                    assert(b);
+                    assert(ids.insert(b.RawId()).second);
+                }}
+            }}
+        }}
+
+        // Resting & disabled transparent brushes must match hover RGB with A=0.
+        auto restLightA = Lookup(btnA, L"Light", L"ButtonBackground").Color();
+        auto overLightA = Lookup(btnA, L"Light", L"ButtonBackgroundPointerOver").Color();
+        assert(restLightA.A == 0 && restLightA.R == 0xF4 && restLightA.G == 0xF4 && restLightA.B == 0xF6);
+        assert(overLightA.A == 0xFF && overLightA.R == 0xF4 && overLightA.G == 0xF4 && overLightA.B == 0xF6);
+
+        auto restDarkA = Lookup(btnA, L"Dark", L"ButtonBackground").Color();
+        assert(restDarkA.A == 0 && restDarkA.R == 0x3A && restDarkA.G == 0x3A && restDarkA.B == 0x3A);
+
+        // Live palette update repaints both hover (A=255) and transparent base (A=0).
+        B::customPalette["surface.raised"] = {{0xFAFAFC, 0x505050}};
+        B::SyncRoleBrushes();
+        auto restLightA2 = Lookup(btnA, L"Light", L"ButtonBackground").Color();
+        auto overLightA2 = Lookup(btnA, L"Light", L"ButtonBackgroundPointerOver").Color();
+        assert(restLightA2.A == 0 && restLightA2.R == 0xFA && restLightA2.G == 0xFA && restLightA2.B == 0xFC);
+        assert(overLightA2.A == 0xFF && overLightA2.R == 0xFA && overLightA2.G == 0xFA && overLightA2.B == 0xFC);
+        auto restDarkB2 = Lookup(btnB, L"Dark", L"ButtonBackground").Color();
+        assert(restDarkB2.A == 0 && restDarkB2.R == 0x50 && restDarkB2.G == 0x50 && restDarkB2.B == 0x50);
+    }}
+
+    // After btnB unmounts, SyncRoleBrushes prunes dead weak_refs cleanly.
+    size_t beforePrune = B::liveRoleBrushSlots.size();
+    B::customPalette["surface.raised"] = {{0xEEEEEE, 0x222222}};
+    B::SyncRoleBrushes();
+    assert(B::liveRoleBrushSlots.size() < beforePrune);
+    auto restLightA3 = Lookup(btnA, L"Light", L"ButtonBackground").Color();
+    assert(restLightA3.A == 0 && restLightA3.R == 0xEE && restLightA3.G == 0xEE && restLightA3.B == 0xEE);
+
+    // 2. Non-runtime-palette MakeSubtle: dark transparent rest carries white RGB
+    // (#00FFFFFF) matching subtle dark hover (#0FFFFFFF).
+    B::hasRuntimePalette = false;
+    xaml::FrameworkElement sysBtn;
+    Styles::MakeSubtle(sysBtn);
+    assert(reportCount == 0);
+    auto sysDarkRest = Lookup(sysBtn, L"Dark", L"ButtonBackground").Color();
+    auto sysLightRest = Lookup(sysBtn, L"Light", L"ButtonBackground").Color();
+    assert(sysDarkRest.A == 0 && sysDarkRest.R == 0xFF && sysDarkRest.G == 0xFF && sysDarkRest.B == 0xFF);
+    assert(sysLightRest.A == 0 && sysLightRest.R == 0x00 && sysLightRest.G == 0x00 && sysLightRest.B == 0x00);
+    return 0;
+}}
+"#
+    );
+
+    let dir = std::env::temp_dir().join(format!("bern-hover-brush-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cpp = dir.join("hover_brush.cpp");
+    let binary = dir.join("hover_brush");
+    std::fs::write(&cpp, source).unwrap();
+    let compiled = std::process::Command::new("c++")
+        .arg("-std=c++20")
+        .arg(&cpp)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let result = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

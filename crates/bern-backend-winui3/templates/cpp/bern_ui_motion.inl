@@ -903,6 +903,37 @@ inline winrt::Windows::UI::Color ResolvedRoleColor(std::string const& role, bool
     return Rgb(dark ? 0xFFFFFF : 0x000000);
 }
 
+struct LiveRoleBrushSlot {
+    std::string role;
+    bool dark = false;
+    bool transparent = false;
+    winrt::weak_ref<media::SolidColorBrush> brush;
+};
+
+inline std::vector<LiveRoleBrushSlot> liveRoleBrushSlots;
+
+inline winrt::Windows::UI::Color RoleBrushColor(std::string const& role, bool dark, bool transparent) {
+    auto color = ResolvedRoleColor(role, dark);
+    if (transparent) color.A = 0;
+    return color;
+}
+
+/// Allocate a dedicated live `SolidColorBrush` for one `ResourceDictionary`
+/// slot so adjacent controls never share a single `SolidColorBrush` instance
+/// across `ThemeDictionaries` or concurrent `BrushTransition` animations,
+/// while still repainting in place when `SyncRoleBrushes` runs.
+inline media::SolidColorBrush MakeRoleBrush(std::string const& role, bool dark, bool transparent = false) {
+    media::SolidColorBrush brush(RoleBrushColor(role, dark, transparent));
+    if (liveRoleBrushSlots.size() >= 256 && (liveRoleBrushSlots.size() & 63) == 0) {
+        liveRoleBrushSlots.erase(
+            std::remove_if(liveRoleBrushSlots.begin(), liveRoleBrushSlots.end(),
+                [](LiveRoleBrushSlot const& slot) { return !slot.brush.get(); }),
+            liveRoleBrushSlots.end());
+    }
+    liveRoleBrushSlots.push_back(LiveRoleBrushSlot{role, dark, transparent, winrt::make_weak(brush)});
+    return brush;
+}
+
 inline media::SolidColorBrush RoleBrush(std::string const& role, bool dark) {
     auto id = std::pair<std::string, int>{role, dark ? 1 : 0};
     if (auto it = roleBrushes.find(id); it != roleBrushes.end()) return it->second;
@@ -919,6 +950,19 @@ inline void SyncRoleBrushes() {
         } catch (winrt::hresult_error const&) {
         }
     }
+    auto write = liveRoleBrushSlots.begin();
+    for (auto it = liveRoleBrushSlots.begin(); it != liveRoleBrushSlots.end(); ++it) {
+        if (auto brush = it->brush.get()) {
+            try {
+                brush.Color(RoleBrushColor(it->role, it->dark, it->transparent));
+                brush.Opacity(1.0);
+            } catch (winrt::hresult_error const&) {
+            }
+            if (write != it) *write = std::move(*it);
+            ++write;
+        }
+    }
+    liveRoleBrushSlots.erase(write, liveRoleBrushSlots.end());
 }
 
 /// The color of `paint` in the light or dark appearance, as `win` shows it.
@@ -1809,28 +1853,108 @@ struct ThemeBrushPair {
     std::wstring key;
     winrt::Windows::UI::Color darkColor{0, 0, 0, 0};
     winrt::Windows::UI::Color lightColor{0, 0, 0, 0};
-    media::SolidColorBrush darkLive{nullptr};
-    media::SolidColorBrush lightLive{nullptr};
+    std::string liveRole;
+    bool liveTransparent = false;
 
     static ThemeBrushPair Fixed(std::wstring k, winrt::Windows::UI::Color dark, winrt::Windows::UI::Color light) {
-        return {std::move(k), dark, light, nullptr, nullptr};
+        return {std::move(k), dark, light, {}, false};
     }
 
-    static ThemeBrushPair Live(std::wstring k, media::SolidColorBrush dark, media::SolidColorBrush light) {
-        return {std::move(k), {}, {}, std::move(dark), std::move(light)};
+    static ThemeBrushPair LiveRole(std::wstring k, std::string role, bool transparent = false) {
+        return {std::move(k), {}, {}, std::move(role), transparent};
+    }
+
+    bool IsTransparent() const {
+        if (!liveRole.empty()) return liveTransparent;
+        return darkColor.A == 0 && lightColor.A == 0;
     }
 
     bool Invariant() const {
-        if (darkLive || lightLive) return darkLive == lightLive;
+        if (!liveRole.empty()) return false;
         return darkColor.A == lightColor.A && darkColor.R == lightColor.R
             && darkColor.G == lightColor.G && darkColor.B == lightColor.B;
     }
 
     media::SolidColorBrush Brush(bool dark) const {
-        if (darkLive || lightLive) return dark ? darkLive : lightLive;
+        if (!liveRole.empty()) return MakeRoleBrush(liveRole, dark, liveTransparent);
         return media::SolidColorBrush(dark ? darkColor : lightColor);
     }
 };
+
+/// Base property name (e.g. `ButtonBackground`, `ToggleButtonBackground`,
+/// `ButtonBorderBrush`) when `key` is a state brush that participates in WinUI
+/// `BrushTransition` color interpolation.
+inline std::optional<std::wstring_view> TransitionBrushBaseKey(std::wstring_view key) {
+    static constexpr std::wstring_view kSuffixes[] = {
+        L"CheckedPointerOver",
+        L"CheckedPressed",
+        L"CheckedDisabled",
+        L"SelectedPointerOver",
+        L"SelectedPressed",
+        L"PointerOver",
+        L"Pressed",
+        L"Disabled",
+        L"Selected",
+        L"Checked",
+    };
+    std::wstring_view base = key;
+    for (auto suffix : kSuffixes) {
+        if (base.size() > suffix.size() && base.substr(base.size() - suffix.size()) == suffix) {
+            base = base.substr(0, base.size() - suffix.size());
+            break;
+        }
+    }
+    auto endsWith = [](std::wstring_view text, std::wstring_view tail) {
+        return text.size() >= tail.size() && text.substr(text.size() - tail.size()) == tail;
+    };
+    if (endsWith(base, L"Background") || endsWith(base, L"BorderBrush")) return base;
+    return std::nullopt;
+}
+
+/// Match transparent (`A == 0`) resting/disabled brushes to the RGB of their
+/// sibling hover/pressed brush so WinUI 3's `ContentPresenter.BackgroundTransition`
+/// (`BrushTransition`) interpolates alpha cleanly instead of darkening through
+/// straight-RGBA transparent black (`#00000000`).
+inline void ResolveTransparentTransitionColors(std::vector<ThemeBrushPair>& pairs) {
+    static constexpr std::wstring_view kPreferredSuffixes[] = {
+        L"PointerOver",
+        L"Pressed",
+        L"",
+        L"SelectedPointerOver",
+        L"Selected",
+        L"CheckedPointerOver",
+        L"Checked",
+    };
+    auto findOpaque = [&](std::wstring const& candidate) -> ThemeBrushPair const* {
+        for (auto const& item : pairs) {
+            if (item.key == candidate && !item.IsTransparent()) return &item;
+        }
+        return nullptr;
+    };
+    for (auto& pair : pairs) {
+        if (!pair.IsTransparent() || !pair.liveRole.empty()) continue;
+        auto base = TransitionBrushBaseKey(pair.key);
+        if (!base) continue;
+        ThemeBrushPair const* target = nullptr;
+        for (auto suffix : kPreferredSuffixes) {
+            std::wstring candidate(*base);
+            candidate.append(suffix);
+            if (candidate == pair.key) continue;
+            if (auto hit = findOpaque(candidate)) {
+                target = hit;
+                break;
+            }
+        }
+        if (!target) continue;
+        if (!target->liveRole.empty()) {
+            pair.liveRole = target->liveRole;
+            pair.liveTransparent = true;
+        } else {
+            pair.darkColor = winrt::Windows::UI::Color{0, target->darkColor.R, target->darkColor.G, target->darkColor.B};
+            pair.lightColor = winrt::Windows::UI::Color{0, target->lightColor.R, target->lightColor.G, target->lightColor.B};
+        }
+    }
+}
 
 /// Apply lightweight brush overrides directly onto `element.Resources()`,
 /// putting theme-invariant brushes (such as transparent fills/borders) directly
@@ -1839,11 +1963,13 @@ struct ThemeBrushPair {
 /// per button while allocating distinct `SolidColorBrush` instances per slot.
 inline void ApplyThemeBrushMap(xaml::FrameworkElement const& element, std::vector<ThemeBrushPair> const& pairs) {
     if (!element || pairs.empty()) return;
+    std::vector<ThemeBrushPair> resolved = pairs;
+    ResolveTransparentTransitionColors(resolved);
     try {
         auto resources = element.Resources();
         auto themes = resources.ThemeDictionaries();
         bool hasThemed = false;
-        for (auto const& pair : pairs) {
+        for (auto const& pair : resolved) {
             if (!pair.Invariant()) {
                 hasThemed = true;
                 break;
@@ -1865,7 +1991,7 @@ inline void ApplyThemeBrushMap(xaml::FrameworkElement const& element, std::vecto
             }
             ++idx;
         }
-        for (auto const& pair : pairs) {
+        for (auto const& pair : resolved) {
             auto boxedKey = winrt::box_value(pair.key);
             if (pair.Invariant()) {
                 for (auto& dict : themeDicts)
@@ -1886,23 +2012,75 @@ inline void ApplyThemeBrushMap(xaml::FrameworkElement const& element, std::vecto
 }
 
 /// Apply lightweight styling paints to `element`. When a runtime palette is
-/// bound, each semantic role binds directly to its shared live `RoleBrush` so
-/// mounted `Button`, `SidebarItem`, and `NavigationView` controls repaint
-/// immediately across normal, hover, pressed, and disabled states without
-/// clobbering shared system brushes.
+/// bound, each semantic role allocates a dedicated live per-slot brush via
+/// `MakeRoleBrush` so mounted `Button`, `SidebarItem`, and `NavigationView`
+/// controls repaint immediately across normal, hover, pressed, and disabled
+/// states without sharing a `SolidColorBrush` across `ResourceDictionary`
+/// owners or clobbering shared system brushes.
 inline void ApplyThemedPaints(xaml::FrameworkElement const& element, std::vector<std::pair<std::wstring, Paint>> const& entries) {
     if (entries.empty()) return;
     std::vector<ThemeBrushPair> direct;
     direct.reserve(entries.size());
     std::vector<std::pair<std::wstring, Paint>> dynamicSystem;
     winrt::Windows::UI::Color const clear{0, 0, 0, 0};
+    auto isTransparentPaint = [](Paint const& paint) {
+        return !paint.fixed && paint.role && std::string_view(paint.role) == "transparent";
+    };
+    auto transparentPairFor = [&](std::wstring const& key) -> ThemeBrushPair {
+        if (auto base = TransitionBrushBaseKey(key)) {
+            static constexpr std::wstring_view kPreferredSuffixes[] = {
+                L"PointerOver",
+                L"Pressed",
+                L"",
+                L"SelectedPointerOver",
+                L"Selected",
+                L"CheckedPointerOver",
+                L"Checked",
+            };
+            for (auto suffix : kPreferredSuffixes) {
+                std::wstring candidate(*base);
+                candidate.append(suffix);
+                if (candidate == key) continue;
+                for (auto const& [otherKey, otherPaint] : entries) {
+                    if (otherKey != candidate || isTransparentPaint(otherPaint)) continue;
+                    if (hasRuntimePalette && otherPaint.role) {
+                        return ThemeBrushPair::LiveRole(key, otherPaint.role, true);
+                    }
+                    if (otherPaint.fixed) {
+                        return ThemeBrushPair::Fixed(key, Rgb(otherPaint.dark, 0), Rgb(otherPaint.light, 0));
+                    }
+                    if (otherPaint.role) {
+                        auto darkColor = SystemRoleColor(otherPaint.role, true);
+                        auto lightColor = SystemRoleColor(otherPaint.role, false);
+                        if (darkColor && lightColor) {
+                            darkColor->A = 0;
+                            lightColor->A = 0;
+                            return ThemeBrushPair::Fixed(key, *darkColor, *lightColor);
+                        }
+                        if (auto roleKey = RoleKey(otherPaint.role)) {
+                            auto fallback = RoleFallback(otherPaint.role);
+                            auto dc = CachedSystemBrushColor(roleKey, true, Rgb(fallback ? fallback->second : 0xFFFFFF));
+                            auto lc = CachedSystemBrushColor(roleKey, false, Rgb(fallback ? fallback->first : 0x000000));
+                            dc.A = 0;
+                            lc.A = 0;
+                            return ThemeBrushPair::Fixed(key, dc, lc);
+                        }
+                        if (auto fallback = RoleFallback(otherPaint.role)) {
+                            return ThemeBrushPair::Fixed(key, Rgb(fallback->second, 0), Rgb(fallback->first, 0));
+                        }
+                    }
+                }
+            }
+        }
+        return ThemeBrushPair::Fixed(key, clear, clear);
+    };
     for (auto const& [key, paint] : entries) {
-        if (paint.role && std::string_view(paint.role) == "transparent") {
-            direct.push_back(ThemeBrushPair::Fixed(key, clear, clear));
+        if (isTransparentPaint(paint)) {
+            direct.push_back(transparentPairFor(key));
             continue;
         }
         if (hasRuntimePalette && paint.role) {
-            direct.push_back(ThemeBrushPair::Live(key, RoleBrush(paint.role, true), RoleBrush(paint.role, false)));
+            direct.push_back(ThemeBrushPair::LiveRole(key, paint.role));
             continue;
         }
         if (paint.fixed) {
@@ -2013,12 +2191,21 @@ inline void TrackState(xaml::UIElement const& control, std::shared_ptr<StyleStat
             if (mask & kTrackHover) set(&StyleState::hover, false);
             if (mask & kTrackPressed) set(&StyleState::pressed, false);
         })), true);
+        control.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler([set, mask](auto&&, auto&&) {
+            if (mask & kTrackHover) set(&StyleState::hover, false);
+            if (mask & kTrackPressed) set(&StyleState::pressed, false);
+        })), true);
+        if (auto fe = control.try_as<xaml::FrameworkElement>()) {
+            fe.Unloaded([set, mask](auto&&, auto&&) {
+                if (mask & kTrackHover) set(&StyleState::hover, false);
+                if (mask & kTrackPressed) set(&StyleState::pressed, false);
+            });
+        }
     }
     if (mask & kTrackPressed) {
         control.AddHandler(xaml::UIElement::PointerPressedEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, true); })), true);
         control.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, false); })), true);
         control.AddHandler(xaml::UIElement::PointerCaptureLostEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, false); })), true);
-        control.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(PointerHandler([set](auto&&, auto&&) { set(&StyleState::pressed, false); })), true);
         using KeyHandler = xaml::Input::KeyEventHandler;
         control.AddHandler(xaml::UIElement::KeyDownEvent(), winrt::box_value(KeyHandler([set](auto&&, xaml::Input::KeyRoutedEventArgs const& args) {
             auto key = args.Key();
@@ -2034,10 +2221,17 @@ inline void TrackState(xaml::UIElement const& control, std::shared_ptr<StyleStat
         });
         control.LostFocus([set](auto&&, auto&&) { set(&StyleState::focus, false); });
     }
-    if (mask & kTrackDisabled) {
+    if (mask & (kTrackDisabled | kTrackHover | kTrackPressed)) {
         if (auto control2 = control.try_as<controls::Control>())
-            control2.IsEnabledChanged([set, weak = winrt::make_weak(control2)](auto&&, auto&&) {
-                if (auto element = weak.get()) set(&StyleState::disabled, !element.IsEnabled());
+            control2.IsEnabledChanged([set, mask, weak = winrt::make_weak(control2)](auto&&, auto&&) {
+                if (auto element = weak.get()) {
+                    bool enabled = element.IsEnabled();
+                    if (!enabled) {
+                        if (mask & kTrackHover) set(&StyleState::hover, false);
+                        if (mask & kTrackPressed) set(&StyleState::pressed, false);
+                    }
+                    if (mask & kTrackDisabled) set(&StyleState::disabled, !enabled);
+                }
             });
     }
 }
@@ -2075,10 +2269,11 @@ namespace Styles {
 
 /// Apply strictly per-theme (`Default`/`Dark` vs `Light`) lightweight styling
 /// brushes to `element` without detached `<StaticResource>` evaluation. When a
-/// runtime palette is bound, semantic roles bind directly to live
-/// `B::RoleBrush` instances so palette updates repaint immediately with zero
-/// cross-theme bleed; otherwise each theme resolves its own system brush color
-/// via `B::LookupSystemBrushColor` with exact per-platform fallbacks.
+/// runtime palette is bound, each semantic role allocates a dedicated live
+/// per-slot brush via `B::MakeRoleBrush` so palette updates repaint immediately
+/// with zero cross-theme bleed or shared-brush `BrushTransition` contention;
+/// otherwise each theme resolves its own system brush color via
+/// `B::LookupSystemBrushColor` with exact per-platform fallbacks.
 inline void ApplyIsolatedThemeBrushes(xaml::FrameworkElement const& element, std::initializer_list<ThemedBrushSpec> specs) {
     if (!element || specs.size() == 0) return;
     std::vector<B::ThemeBrushPair> pairs;
@@ -2088,7 +2283,7 @@ inline void ApplyIsolatedThemeBrushes(xaml::FrameworkElement const& element, std
         if (spec.role && std::string_view(spec.role) == "transparent") {
             pairs.push_back(B::ThemeBrushPair::Fixed(spec.key, clear, clear));
         } else if (B::hasRuntimePalette && spec.role) {
-            pairs.push_back(B::ThemeBrushPair::Live(spec.key, B::RoleBrush(spec.role, true), B::RoleBrush(spec.role, false)));
+            pairs.push_back(B::ThemeBrushPair::LiveRole(spec.key, spec.role));
         } else {
             pairs.push_back(B::ThemeBrushPair::Fixed(
                 spec.key,
