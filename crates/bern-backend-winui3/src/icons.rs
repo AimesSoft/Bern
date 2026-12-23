@@ -50,7 +50,7 @@ pub const GLYPHS: &[(&str, u32)] = &[
     ("gearshape", 0xE713),
     ("gearshape.2", 0xE912),
     ("globe", 0xE774),
-    ("gobackward.10", 0xED3C),
+    ("gobackward.10", 0xEB9E),
     ("goforward.10", 0xEB9D),
     ("hand.tap", 0xE7C9),
     ("headphones", 0xE7F6),
@@ -240,6 +240,14 @@ mod tests {
             }
             assert_ne!(outline, solid, "{name}");
         }
+    }
+
+    #[test]
+    fn seek_ten_seconds_uses_symmetric_double_triangle_glyphs() {
+        assert_eq!(glyph("gobackward.10"), Some(0xEB9E));
+        assert_eq!(glyph("goforward.10"), Some(0xEB9D));
+        assert_eq!(glyph("gobackward.10"), glyph("backward.fill"));
+        assert_eq!(glyph("goforward.10"), glyph("forward.fill"));
     }
 
     #[test]
