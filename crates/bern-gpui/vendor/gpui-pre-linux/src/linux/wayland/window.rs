@@ -2382,6 +2382,7 @@ impl PlatformWindow for WaylandWindow {
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
         let state = &mut *state;
+        let uncapped = state.should_uncap_frame_pacing();
         let Some(renderer) = &mut state.renderer else {
             return;
         };
@@ -2410,7 +2411,6 @@ impl PlatformWindow for WaylandWindow {
 
         // Surface state changed during this GPUI tick is included in this presentation.
         state.redraw_requested = false;
-        let uncapped = state.should_uncap_frame_pacing();
         if !uncapped && state.pending_frame_callback.is_none() {
             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
             state.pending_frame_callback = Some(callback);
