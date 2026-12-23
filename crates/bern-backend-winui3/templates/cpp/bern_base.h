@@ -905,21 +905,18 @@ winrt::hstring ResolveFontSource(winrt::hstring const& name);
 
 /// Cached transparent Win32 cursor handle for local cursor hiding without
 /// mutating the thread-global `ShowCursor` display count.
+/// Uses the system cursor metrics (`SM_CXCURSOR` x `SM_CYCURSOR`) with
+/// WORD-aligned monochrome masks as required by Win32 `CreateCursor`.
 inline HCURSOR BernHiddenCursorHandle() {
     static HCURSOR const kHidden = []() -> HCURSOR {
-        BYTE const andMask[1] = {0xFF};
-        BYTE const xorMask[1] = {0x00};
-        if (HCURSOR cursor = ::CreateCursor(::GetModuleHandleW(nullptr), 0, 0, 1, 1, andMask, xorMask)) {
-            return cursor;
-        }
         int w = ::GetSystemMetrics(SM_CXCURSOR);
         int h = ::GetSystemMetrics(SM_CYCURSOR);
         if (w <= 0) w = 32;
         if (h <= 0) h = 32;
         size_t rowBytes = ((static_cast<size_t>(w) + 15u) / 16u) * 2u;
-        std::vector<BYTE> fallbackAnd(rowBytes * static_cast<size_t>(h), 0xFF);
-        std::vector<BYTE> fallbackXor(rowBytes * static_cast<size_t>(h), 0x00);
-        return ::CreateCursor(::GetModuleHandleW(nullptr), 0, 0, w, h, fallbackAnd.data(), fallbackXor.data());
+        std::vector<BYTE> andMask(rowBytes * static_cast<size_t>(h), 0xFF);
+        std::vector<BYTE> xorMask(rowBytes * static_cast<size_t>(h), 0x00);
+        return ::CreateCursor(::GetModuleHandleW(nullptr), 0, 0, w, h, andMask.data(), xorMask.data());
     }();
     return kHidden;
 }
@@ -929,6 +926,99 @@ inline HCURSOR BernHiddenCursorHandle() {
 inline void BernApplyNativeHiddenCursor() {
     if (HCURSOR hidden = BernHiddenCursorHandle()) {
         ::SetCursor(hidden);
+    } else {
+        ::SetCursor(nullptr);
+    }
+}
+
+namespace detail {
+struct HiddenCursorProbeEntry {
+    uint64_t token = 0;
+    HWND rootHwnd = nullptr;
+    std::function<bool(HWND)> shouldHide;
+};
+
+struct HiddenCursorThreadState {
+    HHOOK hook = nullptr;
+    uint64_t nextToken = 1;
+    std::vector<HiddenCursorProbeEntry> entries;
+};
+
+inline HiddenCursorThreadState& HiddenCursorState() {
+    thread_local HiddenCursorThreadState state;
+    return state;
+}
+
+inline bool IsWindowChromeUtilityHwnd(HWND hwnd) {
+    if (!hwnd) return false;
+    wchar_t cls[32]{};
+    int len = ::GetClassNameW(hwnd, cls, 32);
+    if (len <= 0) return false;
+    std::wstring_view name(cls, static_cast<size_t>(len));
+    return name == L"BernResizeEdge" || name == L"BernDragBar";
+}
+
+inline LRESULT CALLBACK HiddenCursorCallWndRetProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    auto& state = HiddenCursorState();
+    if (nCode == HC_ACTION && lParam != 0 && !state.entries.empty()) {
+        auto const* ret = reinterpret_cast<CWPRETSTRUCT const*>(lParam);
+        if (ret && ret->message == WM_SETCURSOR && LOWORD(ret->lParam) == HTCLIENT && ret->hwnd
+            && !IsWindowChromeUtilityHwnd(ret->hwnd)) {
+            HWND root = ::GetAncestor(ret->hwnd, GA_ROOT);
+            bool hide = false;
+            for (size_t i = 0; i < state.entries.size(); ++i) {
+                auto const& entry = state.entries[i];
+                if (entry.rootHwnd && entry.rootHwnd != root) continue;
+                auto probe = entry.shouldHide;
+                if (probe && probe(ret->hwnd)) {
+                    hide = true;
+                    break;
+                }
+            }
+            if (hide) {
+                BernApplyNativeHiddenCursor();
+            }
+        }
+    }
+    return ::CallNextHookEx(state.hook, nCode, wParam, lParam);
+}
+} // namespace detail
+
+/// Register a UI-thread `WM_SETCURSOR` (`HTCLIENT`) hidden-cursor predicate
+/// scoped to `rootHwnd` (or any top-level window on the UI thread when null).
+/// Runs right after a XAML input child HWND finishes handling `WM_SETCURSOR` so
+/// neither XAML Islands nor WinUI 3 layout commits can flash the arrow back.
+/// Returns a non-zero token to pass to `BernUnregisterHiddenCursorProbe`.
+inline uint64_t BernRegisterHiddenCursorProbe(HWND rootHwnd, std::function<bool(HWND)> shouldHide) {
+    if (!shouldHide) return 0;
+    auto& state = detail::HiddenCursorState();
+    uint64_t token = state.nextToken++;
+    if (token == 0) token = state.nextToken++;
+    state.entries.push_back(detail::HiddenCursorProbeEntry{token, rootHwnd, std::move(shouldHide)});
+    if (!state.hook) {
+        state.hook = ::SetWindowsHookExW(
+            WH_CALLWNDPROCRET,
+            &detail::HiddenCursorCallWndRetProc,
+            nullptr,
+            ::GetCurrentThreadId()
+        );
+    }
+    return token;
+}
+
+/// Unregister a probe previously returned by `BernRegisterHiddenCursorProbe`.
+inline void BernUnregisterHiddenCursorProbe(uint64_t token) {
+    if (token == 0) return;
+    auto& state = detail::HiddenCursorState();
+    state.entries.erase(
+        std::remove_if(state.entries.begin(), state.entries.end(), [token](auto const& entry) {
+            return entry.token == token;
+        }),
+        state.entries.end()
+    );
+    if (state.entries.empty() && state.hook) {
+        ::UnhookWindowsHookEx(state.hook);
+        state.hook = nullptr;
     }
 }
 

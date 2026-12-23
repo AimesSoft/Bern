@@ -440,15 +440,40 @@ fn winui3_cursor_hidden_templates_and_codegen() {
 
     assert!(base_h.contains("inline HCURSOR BernHiddenCursorHandle()"));
     assert!(base_h.contains("::CreateCursor("));
+    assert!(
+        base_h.contains("::GetSystemMetrics(SM_CXCURSOR)"),
+        "BernHiddenCursorHandle must query system cursor metrics instead of passing 1x1"
+    );
+    assert!(
+        !base_h.contains("0, 0, 1, 1,"),
+        "BernHiddenCursorHandle must not pass invalid 1x1 dimensions to CreateCursor"
+    );
     assert!(base_h.contains("inline void BernApplyNativeHiddenCursor()"));
+    assert!(base_h.contains("inline uint64_t BernRegisterHiddenCursorProbe("));
+    assert!(base_h.contains("inline void BernUnregisterHiddenCursorProbe("));
+    assert!(base_h.contains("WH_CALLWNDPROCRET"));
+    assert!(base_h.contains("WM_SETCURSOR"));
+    assert!(base_h.contains("HTCLIENT"));
     assert!(
         !base_h.contains("ShowCursor("),
         "BernHiddenCursorHandle must never use global ShowCursor"
     );
 
-    assert!(motion_inl.contains(
-        "inline void ApplyHiddenCursor(xaml::UIElement const& element, bool hidden, bool installHoverTracker = false)"
-    ));
+    assert!(
+        motion_inl.contains(
+            "inline winrt::Microsoft::UI::Input::InputCursor BernCreateHiddenInputCursor()"
+        )
+    );
+    assert!(motion_inl.contains("IInputCursorStaticsInterop"));
+    assert!(motion_inl.contains("CreateFromHCursor("));
+    assert!(motion_inl.contains("prot.ProtectedCursor(hook->hiddenCursor)"));
+    assert!(
+        !motion_inl.contains("prot.ProtectedCursor(nullptr)"),
+        "ApplyHiddenCursor must assign a transparent InputCursor instead of nullptr (which inherits IDC_ARROW)"
+    );
+    assert!(motion_inl.contains("inline void ApplyHiddenCursor("));
+    assert!(motion_inl.contains("HWND rootHwnd = nullptr"));
+    assert!(motion_inl.contains("BernRegisterHiddenCursorProbe(rootHwnd,"));
     assert!(motion_inl.contains("Get cursorHidden;"));
     assert!(motion_inl.contains("if (props.cursorHidden)"));
 
