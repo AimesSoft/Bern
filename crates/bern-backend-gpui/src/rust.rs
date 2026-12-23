@@ -1643,6 +1643,7 @@ impl<'a> Generator<'a> {
             Some(seed) => format!("Some(({}, {}, {}))", seed.red, seed.green, seed.blue),
             None => "None".into(),
         };
+        let dynamic_color = app.theme.dynamic_color;
         let layouts = app.layouts;
         format!(
             "/// The application, as the runtime sees it.
@@ -1669,6 +1670,7 @@ pub fn app() -> b::AppDef {{
         medium_below: {medium},
         expanded_below: {expanded},
         brand_seed: {brand},
+        dynamic_color: {dynamic_color},
         accent: {accent},
         palette: {palette},
         font_family: {font_family},
@@ -6373,6 +6375,7 @@ mod tests {
             theme: Theme {
                 mode: ThemeMode::System,
                 brand_seed: None,
+                dynamic_color: false,
             },
             protocol: ProtocolDescriptor {
                 descriptor_version: 1,

@@ -447,8 +447,14 @@ impl Ctx {
             })
             .collect();
         let win = Win::new(0, 0, Rc::from(scope), drafts, (0.0, 0.0), None);
-        let theme = crate::theme::of(false, def.brand_seed);
-        let seeds = (def.brand_seed, def.brand_seed);
+        let dynamic = if def.dynamic_color {
+            crate::dynamic_color::seeds()
+        } else {
+            crate::dynamic_color::Seeds::default()
+        };
+        let seed = dynamic.light.or(def.brand_seed);
+        let theme = crate::theme::of(false, seed);
+        let seeds = (seed, dynamic.dark.or(def.brand_seed));
         Self::root(theme, seeds, win, scope, None)
     }
 

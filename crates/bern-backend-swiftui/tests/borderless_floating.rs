@@ -297,6 +297,7 @@ fn sample_app() -> Application {
         theme: Theme {
             mode: ThemeMode::System,
             brand_seed: None,
+            dynamic_color: false,
         },
         protocol: ProtocolDescriptor {
             descriptor_version: 1,

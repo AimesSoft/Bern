@@ -840,6 +840,9 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
     let shared = install(def);
     let (sender, mut events) = unbounded();
     let _ = EVENTS.set(Mutex::new(sender));
+    if def.dynamic_color {
+        crate::dynamic_color::start();
+    }
     let start = RefCell::new(Some(start));
     let app = gpui::Application::with_platform(platform());
     let app = app.with_assets(crate::kit::BoxedAssetSource(
@@ -1067,6 +1070,7 @@ pub(crate) fn install_test_host(engine: Vec<Value>) {
         medium_below: Some(900.0),
         expanded_below: None,
         brand_seed: None,
+        dynamic_color: false,
         accent: None,
         palette: None,
         font_family: None,

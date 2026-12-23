@@ -2536,6 +2536,7 @@ pub fn compile(config: &Config) -> Result<Compiled, Vec<Diagnostic>> {
         theme: ir::Theme {
             mode: config.theme_mode,
             brand_seed: config.brand_seed,
+            dynamic_color: config.dynamic_color,
         },
         protocol,
         types,

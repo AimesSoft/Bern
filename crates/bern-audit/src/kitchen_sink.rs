@@ -896,6 +896,7 @@ pub fn build_kitchen_sink_app() -> Application {
                 green: 0x6A,
                 blue: 0xA8,
             }),
+            dynamic_color: false,
         },
         protocol,
         types,
@@ -1694,6 +1695,7 @@ fn build_minimal_shell_app() -> Application {
         theme: Theme {
             mode: ThemeMode::System,
             brand_seed: None,
+            dynamic_color: false,
         },
         protocol,
         types,

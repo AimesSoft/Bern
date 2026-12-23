@@ -21,6 +21,7 @@ mod chrome;
 mod content;
 mod controls;
 mod ctx;
+mod dynamic_color;
 mod extra;
 mod files;
 mod filters;
@@ -210,6 +211,9 @@ pub struct AppDef {
     pub expanded_below: Option<f64>,
     /// Brand color, the seed of the theme.
     pub brand_seed: Option<(u8, u8, u8)>,
+    /// Follow the system's dynamic accent/seed color when available
+    /// (`[theme].dynamic_color` in `Bern.toml`).
+    pub dynamic_color: bool,
     /// The accent chosen at run time: its seed in the light and dark
     /// appearance.
     pub accent: Option<Accent>,

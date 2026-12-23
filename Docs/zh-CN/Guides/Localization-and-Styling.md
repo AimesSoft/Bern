@@ -35,13 +35,15 @@ Text(content: tr! {
 
 ```toml
 [theme]
-mode = "system"        # "system"（默认）、"light" 或 "dark"
-brand_seed = "#2F6FE4" # 可选品牌强调色
+mode = "system"          # "system"（默认）、"light" 或 "dark"
+brand_seed = "#2F6FE4"   # 可选品牌强调色
+dynamic_color = true     # 可选：跟随系统动态配色种子（仅 Linux `gpui` / `gpui-md3e` 生效）
 ```
 
 - 在 **SwiftUI、WinUI 3、GTK 4、Qt 6 与 Compose** 上，颜色直接取自系统主题（Qt 6 继承系统 `QPalette`，在 KDE Plasma 下采用 KDE Breeze 风格），`brand_seed` 映射为系统强调色。
 - 在 **Web 与 `ui = "gpui"`** 上，`bern-theme` 根据 `brand_seed` 推导整套通过对比度校验的浅色、深色与高对比度配色（经 `bern-surface` 渲染）。
 - 在 **`ui = "gpui-md3e"`** 上，`gpui-kit-material` 通过 Material HCT 动态取色（`Spec2025`、`TonalSpot`，未设置时回退 Material Baseline）从 `brand_seed` 生成 Material 3 Expressive 深浅色角色，并可在其上叠加 `WindowSet(palette:)` 运行时 JSON 色板覆写。
+- 开启 `[theme].dynamic_color = true` 时，Linux 下的 `gpui` 与 `gpui-md3e` 后端会在运行时跟随系统动态配色种子：优先读取 DankMaterialShell 的 `dms-colors.json`（`colors.{light,dark}.source_color`），其次回退至 XDG 桌面门户 `org.freedesktop.appearance accent-color`。优先级顺序为显式 `WindowSet(palette:)` 强调色 / `WindowSet(accent:)` > 系统动态种子 > `brand_seed`，种子变化时所有已打开窗口会自动重绘；该选项当前仅在 Linux 的 `gpui` / `gpui-md3e` 后端生效，其他平台自动忽略。
 - 需要局部固定外观（例如浅色窗口内的深色视频画框）时，使用 `Stack(appearance: dark) { ... }`；需要运行时切换主题、强调色或完整语义色板时，在 `WindowSet(appearance:, accent:, palette:)` 上绑定状态。
 - 开发调试时可用环境变量 `BERN_APPEARANCE=dark` 或 `BERN_APPEARANCE=light` 临时覆盖系统外观。
 

@@ -1,19 +1,19 @@
-error[E0277]: the trait bound `Binding<std::string::String>: SourceBinding` is not satisfied
+error[E0277]: the trait bound `bern::bind::Binding<std::string::String>: SourceBinding` is not satisfied
   --> tests/ui/fail_video_source_type.rs:33:35
    |
 33 |     ui! { Video(id: clip, source: app.title) }
    |                                   ---^^^^^^
    |                                   |
-   |                                   the trait `SourceBinding` is not implemented for `Binding<std::string::String>`
+   |                                   the trait `SourceBinding` is not implemented for `bern::bind::Binding<std::string::String>`
    |                                   required by a bound introduced by this call
    |
 help: the following other types implement trait `SourceBinding`
   --> src/bind.rs
    |
    | impl SourceBinding for Binding<crate::media::MediaSource> {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Binding<bern::media::MediaSource>`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `bern::bind::Binding<bern::media::MediaSource>`
    | impl SourceBinding for Binding<Option<crate::media::MediaSource>> {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Binding<Option<bern::media::MediaSource>>`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `bern::bind::Binding<Option<bern::media::MediaSource>>`
 note: required by a bound in `bern::__private::media_source`
   --> src/__private.rs
    |
