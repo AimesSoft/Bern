@@ -32,7 +32,9 @@ use wayland_protocols::{
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
-use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
+use crate::linux::wayland::{
+    display::WaylandDisplay, frame_pacing::uncapped_frame_pacing, serial::SerialKind,
+};
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
@@ -134,9 +136,11 @@ pub struct WaylandWindowState {
     active: bool,
     hovered: bool,
     redraw_requested: bool,
+    drew_in_frame: bool,
     presentation: PresentationState,
     pending_frame_callback: Option<wl_callback::WlCallback>,
     in_progress_configure: Option<InProgressConfigure>,
+    resizing: bool,
     resize_throttle: bool,
     in_progress_window_controls: Option<WindowControls>,
     window_controls: WindowControls,
@@ -633,6 +637,7 @@ impl WaylandWindowState {
             tiling: Tiling::default(),
             window_bounds: options.bounds,
             in_progress_configure: None,
+            resizing: false,
             resize_throttle: false,
             client,
             appearance,
@@ -640,6 +645,7 @@ impl WaylandWindowState {
             active: false,
             hovered: false,
             redraw_requested: false,
+            drew_in_frame: false,
             presentation: PresentationState::Unpresented,
             pending_frame_callback: None,
             in_progress_window_controls: None,
@@ -652,8 +658,22 @@ impl WaylandWindowState {
     }
 
     pub fn is_transparent(&self) -> bool {
-        self.decorations == WindowDecorations::Client
-            || self.background_appearance != WindowBackgroundAppearance::Opaque
+        surface_is_transparent(
+            self.background_appearance,
+            self.decorations,
+            self.client_inset,
+            self.client_corner_radii,
+            self.tiling,
+        )
+    }
+
+    fn should_uncap_frame_pacing(&self) -> bool {
+        use_uncapped_pacing(
+            uncapped_frame_pacing(),
+            self.visibility,
+            self.active,
+            self.resizing,
+        )
     }
 
     fn update_subpixel_layout(&mut self) {
@@ -765,6 +785,328 @@ enum FrameLoop {
     Scheduled,
     RetryScheduled,
     Parked,
+}
+
+fn surface_is_transparent(
+    background_appearance: WindowBackgroundAppearance,
+    decorations: WindowDecorations,
+    client_inset: Option<Pixels>,
+    client_corner_radii: Corners<Pixels>,
+    tiling: Tiling,
+) -> bool {
+    if background_appearance != WindowBackgroundAppearance::Opaque {
+        return true;
+    }
+    if decorations == WindowDecorations::Server {
+        return false;
+    }
+    let all_edges_tiled = tiling.top && tiling.bottom && tiling.left && tiling.right;
+    let has_shadow_inset = match client_inset {
+        // Before the client reports an explicit inset, assume CSD may draw
+        // transparent shadows unless all four edges are tiled.
+        None => !all_edges_tiled,
+        Some(inset) => f32::from(inset) > 0.0 && !all_edges_tiled,
+    };
+    let has_rounded_corners = f32::from(client_corner_radii.top_left) > 0.0
+        || f32::from(client_corner_radii.top_right) > 0.0
+        || f32::from(client_corner_radii.bottom_right) > 0.0
+        || f32::from(client_corner_radii.bottom_left) > 0.0;
+    has_shadow_inset || has_rounded_corners
+}
+
+fn use_uncapped_pacing(
+    uncapped_enabled: bool,
+    visibility: WindowVisibility,
+    active: bool,
+    resizing: bool,
+) -> bool {
+    uncapped_enabled && visibility != WindowVisibility::Hidden && active && !resizing
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameCompletion {
+    WaitForCallback,
+    PresentFailureAwaitCallback,
+    RescheduleViaPing,
+    RetryViaTimer,
+    Park,
+}
+
+fn complete_frame_action(
+    frame_loop: FrameLoop,
+    presentation: PresentationState,
+    redraw_requested: bool,
+    uncapped: bool,
+    did_draw: bool,
+) -> FrameCompletion {
+    if frame_loop == FrameLoop::AwaitingCallback {
+        return FrameCompletion::WaitForCallback;
+    }
+
+    if presentation.requires_presentation() {
+        // Before the first present, or when throttling skipped draw, a
+        // callback may never arrive. Otherwise let the compositor pace
+        // retries so an occluded window does not keep polling.
+        if frame_loop == FrameLoop::PresentationFailed
+            && presentation == PresentationState::RetryAfterPresent
+        {
+            return FrameCompletion::PresentFailureAwaitCallback;
+        }
+        return FrameCompletion::RetryViaTimer;
+    }
+
+    if frame_loop == FrameLoop::RescheduleRequested || redraw_requested {
+        // Only resume immediately via the event-loop ping when uncapped pacing
+        // is active AND this tick actually drew a frame. If GPUI's FramePacer
+        // skipped `draw()` (or recovery deferred drawing), fall back to the
+        // retry timer so we never spin the CPU at 0us.
+        return if uncapped && did_draw {
+            FrameCompletion::RescheduleViaPing
+        } else {
+            FrameCompletion::RetryViaTimer
+        };
+    }
+
+    FrameCompletion::Park
+}
+
+#[cfg(test)]
+mod frame_completion_tests {
+    use super::{
+        FrameCompletion, FrameLoop, PresentationState, complete_frame_action,
+        surface_is_transparent, use_uncapped_pacing,
+    };
+    use gpui::{
+        Corners, Tiling, WindowBackgroundAppearance, WindowDecorations, WindowVisibility, px,
+    };
+
+    #[test]
+    fn uncapped_continuous_frames_resume_via_ping_only_after_draw() {
+        assert!(use_uncapped_pacing(
+            true,
+            WindowVisibility::Visible,
+            true,
+            false,
+        ));
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::RescheduleRequested,
+                PresentationState::Presented,
+                false,
+                true,
+                true,
+            ),
+            FrameCompletion::RescheduleViaPing
+        );
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::Ticking,
+                PresentationState::Presented,
+                true,
+                true,
+                true,
+            ),
+            FrameCompletion::RescheduleViaPing
+        );
+    }
+
+    #[test]
+    fn uncapped_throttled_tick_without_draw_backs_off_via_timer() {
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::RescheduleRequested,
+                PresentationState::Presented,
+                false,
+                true,
+                false,
+            ),
+            FrameCompletion::RetryViaTimer
+        );
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::Ticking,
+                PresentationState::Presented,
+                true,
+                true,
+                false,
+            ),
+            FrameCompletion::RetryViaTimer
+        );
+    }
+
+    #[test]
+    fn hidden_inactive_or_resizing_windows_fall_back_to_callback_pacing() {
+        assert!(!use_uncapped_pacing(
+            false,
+            WindowVisibility::Visible,
+            true,
+            false,
+        ));
+        assert!(!use_uncapped_pacing(
+            true,
+            WindowVisibility::Hidden,
+            true,
+            false,
+        ));
+        assert!(!use_uncapped_pacing(
+            true,
+            WindowVisibility::Visible,
+            false,
+            false,
+        ));
+        assert!(!use_uncapped_pacing(
+            true,
+            WindowVisibility::Visible,
+            true,
+            true,
+        ));
+    }
+
+    #[test]
+    fn uncapped_idle_frames_park() {
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::Ticking,
+                PresentationState::Presented,
+                false,
+                true,
+                true,
+            ),
+            FrameCompletion::Park
+        );
+    }
+
+    #[test]
+    fn presentation_failures_await_callback_after_first_present_even_when_uncapped() {
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::PresentationFailed,
+                PresentationState::RetryAfterPresent,
+                false,
+                true,
+                true,
+            ),
+            FrameCompletion::PresentFailureAwaitCallback
+        );
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::PresentationFailed,
+                PresentationState::RetryBeforeFirstPresent,
+                false,
+                true,
+                true,
+            ),
+            FrameCompletion::RetryViaTimer
+        );
+    }
+
+    #[test]
+    fn capped_frames_keep_callback_and_timer_pacing() {
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::AwaitingCallback,
+                PresentationState::Presented,
+                false,
+                false,
+                true,
+            ),
+            FrameCompletion::WaitForCallback
+        );
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::PresentationFailed,
+                PresentationState::RetryAfterPresent,
+                false,
+                false,
+                true,
+            ),
+            FrameCompletion::PresentFailureAwaitCallback
+        );
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::RescheduleRequested,
+                PresentationState::Presented,
+                false,
+                false,
+                true,
+            ),
+            FrameCompletion::RetryViaTimer
+        );
+        assert_eq!(
+            complete_frame_action(
+                FrameLoop::Ticking,
+                PresentationState::Presented,
+                false,
+                false,
+                true,
+            ),
+            FrameCompletion::Park
+        );
+    }
+
+    #[test]
+    fn floating_csd_and_translucent_windows_stay_transparent() {
+        // Floating CSD with shadow inset or unknown inset must stay transparent.
+        assert!(surface_is_transparent(
+            WindowBackgroundAppearance::Opaque,
+            WindowDecorations::Client,
+            Some(px(12.0)),
+            Corners::default(),
+            Tiling::default(),
+        ));
+        assert!(surface_is_transparent(
+            WindowBackgroundAppearance::Opaque,
+            WindowDecorations::Client,
+            None,
+            Corners::default(),
+            Tiling::default(),
+        ));
+        // Floating CSD with rounded corners must stay transparent even with zero inset.
+        assert!(surface_is_transparent(
+            WindowBackgroundAppearance::Opaque,
+            WindowDecorations::Client,
+            Some(px(0.0)),
+            Corners::all(px(12.0)),
+            Tiling::default(),
+        ));
+        // Transparent or blurred windows stay transparent regardless of decorations/tiling.
+        assert!(surface_is_transparent(
+            WindowBackgroundAppearance::Transparent,
+            WindowDecorations::Server,
+            Some(px(0.0)),
+            Corners::default(),
+            Tiling::tiled(),
+        ));
+        assert!(surface_is_transparent(
+            WindowBackgroundAppearance::Blurred,
+            WindowDecorations::Client,
+            Some(px(0.0)),
+            Corners::default(),
+            Tiling::tiled(),
+        ));
+        // Truly opaque SSD or square/tiled CSD windows can use opaque surfaces.
+        assert!(!surface_is_transparent(
+            WindowBackgroundAppearance::Opaque,
+            WindowDecorations::Server,
+            None,
+            Corners::default(),
+            Tiling::default(),
+        ));
+        assert!(!surface_is_transparent(
+            WindowBackgroundAppearance::Opaque,
+            WindowDecorations::Client,
+            Some(px(0.0)),
+            Corners::default(),
+            Tiling::default(),
+        ));
+        assert!(!surface_is_transparent(
+            WindowBackgroundAppearance::Opaque,
+            WindowDecorations::Client,
+            None,
+            Corners::default(),
+            Tiling::tiled(),
+        ));
+    }
 }
 
 pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
@@ -951,6 +1293,7 @@ impl WaylandWindowStatePtr {
         self.frame_loop.set(FrameLoop::Ticking);
         let mut state = self.state.borrow_mut();
         state.resize_throttle = false;
+        state.drew_in_frame = false;
         // GPUI may throttle this tick without calling draw, so leave the request
         // latched until a draw actually reaches the renderer.
         let force_render = state.redraw_requested;
@@ -976,46 +1319,45 @@ impl WaylandWindowStatePtr {
 
     fn complete_frame(&self) {
         let mut state = self.state.borrow_mut();
+        let did_draw = std::mem::replace(&mut state.drew_in_frame, false);
+        let uncapped = state.should_uncap_frame_pacing();
 
-        let frame_loop = self.frame_loop.get();
-        if frame_loop == FrameLoop::AwaitingCallback {
-            return;
-        }
-
-        if state.presentation.requires_presentation() {
-            // Before the first present, or when throttling skipped draw, a
-            // callback may never arrive. Otherwise let the compositor pace
-            // retries so an occluded window does not keep polling.
-            if frame_loop == FrameLoop::PresentationFailed
-                && state.presentation == PresentationState::RetryAfterPresent
-            {
+        let action = complete_frame_action(
+            self.frame_loop.get(),
+            state.presentation,
+            state.redraw_requested,
+            uncapped,
+            did_draw,
+        );
+        match action {
+            FrameCompletion::WaitForCallback => {}
+            FrameCompletion::PresentFailureAwaitCallback => {
                 if state.pending_frame_callback.is_none() {
                     let callback = state.surface.frame(&state.globals.qh, state.surface.id());
                     state.pending_frame_callback = Some(callback);
                 }
                 state.surface.commit();
                 self.frame_loop.set(FrameLoop::AwaitingCallback);
-                return;
             }
-
-            self.frame_loop.set(FrameLoop::RetryScheduled);
-            let surface_id = state.surface.id();
-            let client = state.client.clone();
-            drop(state);
-            client.schedule_frame_retry(&surface_id);
-            return;
+            FrameCompletion::RescheduleViaPing => {
+                self.frame_loop.set(FrameLoop::Scheduled);
+                let frame_ping = self.frame_ping.clone();
+                // Drop the state borrow before pinging: the event loop may
+                // immediately dispatch the frame and re-borrow this window.
+                drop(state);
+                frame_ping.ping();
+            }
+            FrameCompletion::RetryViaTimer => {
+                self.frame_loop.set(FrameLoop::RetryScheduled);
+                let surface_id = state.surface.id();
+                let client = state.client.clone();
+                drop(state);
+                client.schedule_frame_retry(&surface_id);
+            }
+            FrameCompletion::Park => {
+                self.frame_loop.set(FrameLoop::Parked);
+            }
         }
-
-        if frame_loop == FrameLoop::RescheduleRequested || state.redraw_requested {
-            self.frame_loop.set(FrameLoop::RetryScheduled);
-            let surface_id = state.surface.id();
-            let client = state.client.clone();
-            drop(state);
-            client.schedule_frame_retry(&surface_id);
-            return;
-        }
-
-        self.frame_loop.set(FrameLoop::Parked);
     }
 
     pub fn frame_callback_fired(&self, signal_at: Option<Instant>) {
@@ -1125,6 +1467,7 @@ impl WaylandWindowStatePtr {
                     state.tiling = configure.tiling;
                     let visibility_changed = state.visibility != configure.visibility;
                     state.visibility = configure.visibility;
+                    state.resizing = configure.resizing;
                     // Limit interactive resizes to once per vblank
                     let throttled = configure.resizing && state.resize_throttle;
                     if throttled {
@@ -2039,6 +2382,7 @@ impl PlatformWindow for WaylandWindow {
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
         let state = &mut *state;
+        let uncapped = state.should_uncap_frame_pacing();
         let Some(renderer) = &mut state.renderer else {
             return;
         };
@@ -2067,13 +2411,16 @@ impl PlatformWindow for WaylandWindow {
 
         // Surface state changed during this GPUI tick is included in this presentation.
         state.redraw_requested = false;
-        if state.pending_frame_callback.is_none() {
+        if !uncapped && state.pending_frame_callback.is_none() {
             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
             state.pending_frame_callback = Some(callback);
         }
+        state.drew_in_frame = true;
         if renderer.draw(scene) {
             state.presentation = PresentationState::Presented;
-            self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+            if !uncapped {
+                self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+            }
         } else {
             state.presentation = state.presentation.failed();
             self.0.frame_loop.set(FrameLoop::PresentationFailed);
@@ -2488,11 +2835,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
         .compositor
         .create_region(&state.globals.qh, ());
 
-    // Client decorations include transparent shadows and antialiased corners,
-    // so don't promise the compositor an opaque region.
-    if state.background_appearance == WindowBackgroundAppearance::Opaque
-        && state.decorations == WindowDecorations::Server
-    {
+    // Client decorations with transparent shadows or rounded corners must not
+    // advertise an opaque region; only promise opacity when the surface itself
+    // is fully opaque.
+    if opaque {
         region.add(
             area.origin.x,
             area.origin.y,

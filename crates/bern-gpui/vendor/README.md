@@ -8,7 +8,7 @@ Upstream: https://github.com/zed-industries/zed (`crates/gpui`,
 `crates/gpui_apple`, `crates/gpui_linux`, `crates/gpui_wgpu`,
 `crates/gpui_windows`).
 
-Changes are deliberately scoped to input delivery and real-time backdrop blur:
+Changes are deliberately scoped to input delivery, real-time backdrop blur, and Wayland frame pacing:
 
 - Core (`gpui-pre`): dispatch raw `TouchEvent` to capture listeners before
   recognition; a listener may claim after movement exceeds its threshold.
@@ -27,6 +27,11 @@ Changes are deliberately scoped to input delivery and real-time backdrop blur:
   popup-grab serials, tools get cursor-shape cursors, a proximity loss releases
   held buttons, and pads with their groups, rings, strips, and dials are
   tracked and destroyed on removal.
+- Linux/Wayland (`gpui-pre-linux`): add opt-in/niri-detected uncapped frame
+  pacing (`BERN_GPUI_UNCAPPED`) for active, visible, non-resizing windows while
+  preserving `FramePacer` timer backoff, `wl_surface::frame` fallback on hidden,
+  inactive, resizing, or failing surfaces, and transparent surfaces/opaque
+  regions for CSD shadows and rounded corners.
 - Linux/X11 (`gpui-pre-linux`): select XI 2.2 touch events for direct-touch
   devices, track contacts, and suppress their emulated pointer duplicates (not
   touchpads).
