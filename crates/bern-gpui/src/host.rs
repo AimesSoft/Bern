@@ -62,6 +62,8 @@ enum Event {
     Window(WindowOp, &'static str, Option<String>),
     /// Force-close a window instance after an async save completed.
     ForceClose(String),
+    /// Request closing a window instance through its declared close check.
+    RequestClose(String),
     /// Files or URLs handed to the application by the system ("Open With").
     OpenUrls(Vec<String>),
     /// Invoke a menu entry from the native `StatusItem`.
@@ -102,6 +104,12 @@ pub fn window_command_keyed(_c: &Ctx, op: WindowOp, window: &'static str, key: S
 
 pub(crate) fn window_command_close_id(window_id: String) {
     send(Event::ForceClose(window_id));
+}
+
+/// Request closing a window instance through its declared close check, once
+/// the current window event has finished.
+pub(crate) fn window_command_request_close_id(window_id: String) {
+    send(Event::RequestClose(window_id));
 }
 
 static EVENTS: OnceLock<Mutex<UnboundedSender<Event>>> = OnceLock::new();
@@ -934,6 +942,9 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
                         windows::command(cx, op, window, key.as_deref())
                     }
                     Event::ForceClose(id) => windows::force_close_id(&id, cx),
+                    Event::RequestClose(id) => {
+                        let _ = windows::request_close_instance(&id, cx);
+                    }
                     Event::OpenUrls(urls) => open_urls(urls, cx),
                     Event::StatusAction(id) => crate::status::invoke_action(id, cx),
                     Event::StatusReopen => {
