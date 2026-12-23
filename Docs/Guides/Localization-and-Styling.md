@@ -37,13 +37,13 @@ Every Bern backend supports light mode, dark mode, and high-contrast appearance 
 [theme]
 mode = "system"          # "system" (default), "light", or "dark"
 brand_seed = "#2F6FE4"   # optional brand accent color
-dynamic_color = true     # optional: follow the system's dynamic color seed (Linux)
+dynamic_color = true     # optional: follow the system's dynamic color seed (Linux `gpui` / `gpui-md3e` only)
 ```
 
 - On **SwiftUI, WinUI 3, GTK 4, Qt 6, and Compose**, colors come from the OS theme (Qt 6 inherits the system `QPalette` and KDE Breeze style on KDE Plasma); `brand_seed` maps to the platform accent.
 - On **Web and `ui = "gpui"`**, `bern-theme` derives a complete light/dark/high-contrast palette from `brand_seed` with verified contrast ratios (rendered via `bern-surface`).
 - On **`ui = "gpui-md3e"`**, `gpui-kit-material` derives Material 3 Expressive light/dark color roles from `brand_seed` via Material HCT dynamic color (`Spec2025`, `TonalSpot`, or Material Baseline when omitted), with runtime `WindowSet(palette:)` JSON overrides layered on top.
-- With `dynamic_color = true` on Linux, the `gpui-md3e`/GPUI host follows the system's dynamic seed while the application is running: first DankMaterialShell's `dms-colors.json` (`colors.{light,dark}.source_color`), then the XDG desktop portal `org.freedesktop.appearance accent-color`. An explicit `WindowSet(palette:)` accent or `WindowSet(accent:)` still wins, then the dynamic seed, then `brand_seed`. Open windows repaint when the seed changes.
+- With `[theme].dynamic_color = true`, the Linux `gpui` and `gpui-md3e` backends follow the system's dynamic seed at runtime: first DankMaterialShell's `dms-colors.json` (`colors.{light,dark}.source_color`), then the XDG desktop portal `org.freedesktop.appearance accent-color`. An explicit `WindowSet(palette:)` accent or `WindowSet(accent:)` still wins, then the dynamic seed, then `brand_seed`. Open windows repaint when the seed changes; this option currently applies only on Linux `gpui` / `gpui-md3e` and is automatically ignored on other platforms.
 - Override appearance for a specific region (such as a dark video theater frame inside a light window) using `Stack(appearance: dark) { ... }`, or let users pick theme, accent, or full semantic palettes at runtime via `WindowSet(appearance:, accent:, palette:)`.
 - During development, test either mode without changing OS settings by launching with `BERN_APPEARANCE=dark` or `BERN_APPEARANCE=light`.
 

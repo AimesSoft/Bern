@@ -113,7 +113,7 @@ target/bern/gpui_macos/bin/tasks window screenshot --output gpui.png
 - **统一视觉体系（`ui = "gpui"`，`bern-surface`）**：基于 `bern-surface` 与 `BernTheme`（与 Web 目标共享同一自绘 IR）渲染全量自绘控件，在 macOS、Windows、Linux 与 Web 上呈现一致的高对比度中性色板、半透明表面、白色竖向胶囊滑块、运行时语义调色板覆盖、间距、圆角与弹簧物理曲线。
 - **Material 3 Expressive 视觉体系（`ui = "gpui-md3e"`，`gpui-kit-material`）**：
   - **组件覆盖**：通过 `gpui-kit-material` 与 `gpui-component` 以 Material 3 Expressive 风格渲染桌面端按钮、开关、复选框、选择器/组合框、横向与竖向滑块（含连续受控拖拽与悬停上报）、线性与环形进度条、文本/数值/日期/时间/快捷键/颜色输入框、表单、分栏、页签、工具栏、搜索框与命令面板、菜单、浮层、弹窗、模态框、底部抽屉、表格、列表、树形视图、可排序列表、横幅、折叠区、提示框、徽章、头像、骨架图、查询状态以及视频播放控制栏。
-  - **动态取色与运行时色板**：从 `[theme].brand_seed` 经 Material HCT 动态取色算法（`Spec2025`、`TonalSpot`）生成深浅色角色，未配置种子色时回退至 Material Baseline 方案，并支持在其上叠加 `WindowSet(palette:)` 运行时 JSON 色板覆写（覆盖强调/主色、表面容器层级、文字/图标角色、边框分隔线、状态色与遮罩色）。
+  - **动态取色与运行时色板**：从 `[theme].brand_seed` 经 Material HCT 动态取色算法（`Spec2025`、`TonalSpot`）生成深浅色角色，未配置种子色时回退至 Material Baseline 方案，并支持在其上叠加 `WindowSet(palette:)` 运行时 JSON 色板覆写（覆盖强调/主色、表面容器层级、文字/图标角色、边框分隔线、状态色与遮罩色）。在 Linux 上，`[theme].dynamic_color = true`（当前仅在 Linux 的 `gpui` / `gpui-md3e` 后端生效，其他平台自动忽略）会在运行时跟随系统动态配色种子——优先读取 DankMaterialShell `dms-colors.json`，其次回退至 XDG 门户 `accent-color`——并在种子变化时自动重绘已打开窗口；显式 `WindowSet(palette:)` 强调色或 `WindowSet(accent:)` 仍优先于系统动态种子。
   - **动效与图标**：默认启用 `MotionScheme::Expressive`（系统开启“减少动态效果”时自动切换为 `MotionScheme::Standard`）并与 `style!` 弹簧协同；图标优先将 Bern 语义图标名映射至内嵌 Rounded Material Symbols，未映射项经 `CompositeAssets` 自动回退至 `icons/<name>.svg`（应用自有与 Bern 内置 SVG）。
   - **共享运行时对齐**：底层完整复用 `ui = "gpui"` 的运行时、IPC/CLI/Skill、原生系统集成、原生 `WebPage`、内置媒体执行器、`NativeView(gpui: "...")`、`bern eject` 与 `bern package` 管线。
 - **原生系统集成**：

@@ -144,6 +144,8 @@ impl Theme {
 /// A theme by its appearance and seed.
 type ThemeKey = (bool, Option<(u8, u8, u8)>);
 
+const MAX_THEMES_CACHE: usize = 64;
+
 thread_local! {
     static THEMES: RefCell<HashMap<ThemeKey, Rc<Theme>>> =
         RefCell::new(HashMap::new());
@@ -152,15 +154,22 @@ thread_local! {
 /// The theme of a mode for a seed; none means Bern's own.
 pub fn of(dark: bool, seed: Option<(u8, u8, u8)>) -> Rc<Theme> {
     THEMES.with(|themes| {
-        Rc::clone(themes.borrow_mut().entry((dark, seed)).or_insert_with(|| {
-            let mode = if dark { Mode::Dark } else { Mode::Light };
-            let srgb_seed = seed.map(|(red, green, blue)| Srgb::new(red, green, blue));
-            Rc::new(Theme {
-                palette: SurfacePalette::generate(srgb_seed, mode, ContrastPolicy::Standard),
-                dark,
-                seed,
-            })
-        }))
+        let mut map = themes.borrow_mut();
+        if let Some(existing) = map.get(&(dark, seed)) {
+            return Rc::clone(existing);
+        }
+        if map.len() >= MAX_THEMES_CACHE {
+            map.clear();
+        }
+        let mode = if dark { Mode::Dark } else { Mode::Light };
+        let srgb_seed = seed.map(|(red, green, blue)| Srgb::new(red, green, blue));
+        let theme = Rc::new(Theme {
+            palette: SurfacePalette::generate(srgb_seed, mode, ContrastPolicy::Standard),
+            dark,
+            seed,
+        });
+        map.insert((dark, seed), Rc::clone(&theme));
+        theme
     })
 }
 
@@ -194,5 +203,18 @@ mod tests {
             assert!(theme.color("slider.thumb.border").a > 0.0);
             assert!(theme.color("slider.thumb.shadow").a > 0.0);
         }
+    }
+
+    #[test]
+    fn theme_cache_stays_bounded_when_seeds_churn() {
+        THEMES.with(|themes| themes.borrow_mut().clear());
+        for i in 0u8..100 {
+            let _ = of(false, Some((i, i.wrapping_mul(3), i.wrapping_mul(7))));
+        }
+        let len = THEMES.with(|themes| themes.borrow().len());
+        assert!(
+            len <= MAX_THEMES_CACHE,
+            "THEMES cache grew past cap {MAX_THEMES_CACHE}: {len}"
+        );
     }
 }
