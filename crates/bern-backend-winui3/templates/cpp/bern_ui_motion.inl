@@ -2746,13 +2746,89 @@ struct DecorateProps {
     Get cursorHidden;
 };
 
+#if BERN_WINUI
+/// Create a transparent WinUI 3 `InputCursor` from `BernHiddenCursorHandle()`.
+/// Unlike `ProtectedCursor(nullptr)` (which clears the override and inherits
+/// the default arrow), assigning this cursor hides the pointer through WinUI 3's
+/// native cursor pipeline. Callers should store the returned cursor on a
+/// view-scoped object rather than in a static global so it releases cleanly
+/// before process teardown.
+inline winrt::Microsoft::UI::Input::InputCursor BernCreateHiddenInputCursor() {
+    namespace input = winrt::Microsoft::UI::Input;
+    HCURSOR handle = ::bern::BernHiddenCursorHandle();
+    if (!handle) return nullptr;
+    try {
+        auto factory = winrt::get_activation_factory<input::InputCursor, input::IInputCursorStaticsInterop>();
+        input::InputCursor cursor{nullptr};
+        if (SUCCEEDED(factory->CreateFromHCursor(
+                handle,
+                reinterpret_cast<input::IInputCursor**>(winrt::put_abi(cursor))))) {
+            return cursor;
+        }
+    } catch (winrt::hresult_error const&) {
+    }
+    return nullptr;
+}
+#endif
+
 struct HiddenCursorHook : winrt::implements<HiddenCursorHook, IInspectable> {
     bool hidden = false;
     bool hovered = false;
+    uint64_t setCursorToken = 0;
+    DWORD hookThreadId = 0;
+    HWND rootHwnd = nullptr;
+    winrt::weak_ref<xaml::UIElement> elementWeak;
 #if BERN_WINUI
     bool hasSavedCursor = false;
     winrt::Microsoft::UI::Input::InputCursor savedCursor{nullptr};
+    winrt::Microsoft::UI::Input::InputCursor hiddenCursor{nullptr};
 #endif
+
+    ~HiddenCursorHook() {
+        UnregisterProbe();
+    }
+
+    void UnregisterProbe() {
+        if (setCursorToken != 0 && hookThreadId == ::GetCurrentThreadId()) {
+            ::bern::BernUnregisterHiddenCursorProbe(setCursorToken);
+            setCursorToken = 0;
+            hookThreadId = 0;
+        }
+    }
+
+    static bool HasBlockingPopup(xaml::UIElement const& element) {
+        if (!element) return false;
+        auto xr = element.XamlRoot();
+        if (!xr) return false;
+        for (auto const& popup : media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xr)) {
+            if (!popup || !popup.IsOpen()) continue;
+            auto child = popup.Child();
+            if (!child) continue;
+            if (child.try_as<controls::ToolTip>()) continue;
+            if (child.IsHitTestVisible()) return true;
+        }
+        return false;
+    }
+
+    void SyncProbe() {
+        if (hidden && hovered) {
+            if (setCursorToken == 0) {
+                auto weak = get_weak();
+                hookThreadId = ::GetCurrentThreadId();
+                setCursorToken = ::bern::BernRegisterHiddenCursorProbe(rootHwnd, [weak](HWND) {
+                    if (auto self = weak.get()) {
+                        if (!self->hidden || !self->hovered) return false;
+                        if (auto el = self->elementWeak.get()) {
+                            return !HasBlockingPopup(el);
+                        }
+                    }
+                    return false;
+                });
+            }
+        } else {
+            UnregisterProbe();
+        }
+    }
 };
 
 inline winrt::com_ptr<HiddenCursorHook> ExistingHiddenCursor(xaml::UIElement const& element) {
@@ -2767,7 +2843,12 @@ inline winrt::com_ptr<HiddenCursorHook> ExistingHiddenCursor(xaml::UIElement con
 /// Hide or restore the OS pointer cursor while hovering over `element`.
 /// Leaves `element`'s cursor and pointer handlers untouched when `hidden` is
 /// false, `installHoverTracker` is false, and no hook was previously installed.
-inline void ApplyHiddenCursor(xaml::UIElement const& element, bool hidden, bool installHoverTracker = false) {
+inline void ApplyHiddenCursor(
+    xaml::UIElement const& element,
+    bool hidden,
+    bool installHoverTracker = false,
+    HWND rootHwnd = nullptr
+) {
     if (!element) return;
     auto hook = ExistingHiddenCursor(element);
     if (!hook) {
@@ -2778,12 +2859,14 @@ inline void ApplyHiddenCursor(xaml::UIElement const& element, bool hidden, bool 
             return;
         }
         hook = winrt::make_self<HiddenCursorHook>();
+        hook->elementWeak = winrt::make_weak(element);
         framework.Resources().Insert(winrt::box_value(L"bern.cursorHidden"), hook.as<IInspectable>());
         using PointerHandler = xaml::Input::PointerEventHandler;
         auto weak = hook->get_weak();
         auto applyIfHidden = [weak](auto&&, auto&&) {
             if (auto self = weak.get()) {
                 self->hovered = true;
+                self->SyncProbe();
                 if (self->hidden) BernApplyNativeHiddenCursor();
             }
         };
@@ -2793,6 +2876,7 @@ inline void ApplyHiddenCursor(xaml::UIElement const& element, bool hidden, bool 
             if (auto self = weak.get()) {
                 bool wasHovered = self->hovered;
                 self->hovered = false;
+                self->SyncProbe();
                 if (wasHovered && self->hidden) ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
             }
         })), true);
@@ -2800,25 +2884,36 @@ inline void ApplyHiddenCursor(xaml::UIElement const& element, bool hidden, bool 
             if (auto self = weak.get()) {
                 bool wasHovered = self->hovered;
                 self->hovered = false;
+                self->SyncProbe();
                 if (wasHovered && self->hidden) ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
             }
         });
     }
     bool wasHidden = hook->hidden;
+    if (rootHwnd && hook->rootHwnd != rootHwnd) {
+        hook->rootHwnd = rootHwnd;
+        if (hook->setCursorToken != 0) {
+            hook->UnregisterProbe();
+        }
+    }
     hook->hidden = hidden;
+    hook->SyncProbe();
 #if BERN_WINUI
+    bool restoredCustomCursor = false;
     if (auto prot = element.try_as<xaml::IUIElementProtected>()) {
         if (hidden) {
             if (!hook->hasSavedCursor) {
-                if (auto current = prot.ProtectedCursor()) {
-                    hook->savedCursor = current;
-                    hook->hasSavedCursor = true;
-                    prot.ProtectedCursor(nullptr);
-                }
-            } else {
-                prot.ProtectedCursor(nullptr);
+                hook->savedCursor = prot.ProtectedCursor();
+                hook->hasSavedCursor = true;
+            }
+            if (!hook->hiddenCursor) {
+                hook->hiddenCursor = BernCreateHiddenInputCursor();
+            }
+            if (hook->hiddenCursor) {
+                prot.ProtectedCursor(hook->hiddenCursor);
             }
         } else if (hook->hasSavedCursor) {
+            restoredCustomCursor = static_cast<bool>(hook->savedCursor);
             prot.ProtectedCursor(hook->savedCursor);
             hook->savedCursor = nullptr;
             hook->hasSavedCursor = false;
@@ -2829,7 +2924,11 @@ inline void ApplyHiddenCursor(xaml::UIElement const& element, bool hidden, bool 
         if (hidden) {
             BernApplyNativeHiddenCursor();
         } else {
+#if BERN_WINUI
+            if (!restoredCustomCursor) ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+#else
             ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+#endif
         }
     }
 }
@@ -3180,7 +3279,8 @@ inline void Decorate(Parent const& p, Ctx const& ctx, DecorateProps props, Build
             auto weak = winrt::make_weak(shown);
             Reactive::Run([hidden, ctx, weak] {
                 bool hide = R::Truthy(hidden(ctx));
-                if (auto target = weak.get()) ApplyHiddenCursor(target, hide, true);
+                HWND rootHwnd = ctx.win ? ctx.win->hwnd : nullptr;
+                if (auto target = weak.get()) ApplyHiddenCursor(target, hide, true, rootHwnd);
             });
             Reactive::OnCleanup([weak] {
                 if (auto target = weak.get()) ApplyHiddenCursor(target, false);
