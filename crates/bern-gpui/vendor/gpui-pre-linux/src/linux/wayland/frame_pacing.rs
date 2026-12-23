@@ -1,11 +1,4 @@
-use std::{sync::OnceLock, time::Duration};
-
-/// Retry interval for failed presentations while uncapped pacing is active.
-///
-/// Successful continuous frames resume through the event-loop ping instead of
-/// a timer; this short delay only keeps a persistently failing surface from
-/// spinning the main loop as fast as possible.
-pub(crate) const UNCAPPED_RETRY_INTERVAL: Duration = Duration::from_micros(50);
+use std::sync::OnceLock;
 
 fn env_flag_enabled(value: &str) -> bool {
     !matches!(
@@ -27,45 +20,35 @@ fn uncapped_frame_pacing_from_env(
 ) -> bool {
     match override_value {
         Some(value) => env_flag_enabled(value),
-        None => has_niri_socket || desktop.is_some_and(is_niri_desktop),
+        None => match desktop.map(str::trim).filter(|value| !value.is_empty()) {
+            // Respect an explicit non-empty `XDG_CURRENT_DESKTOP` so a nested
+            // compositor launched from niri (which inherits `NIRI_SOCKET`) is
+            // not misclassified as niri.
+            Some(current_desktop) => is_niri_desktop(current_desktop),
+            None => has_niri_socket,
+        },
     }
 }
 
-fn should_set_vblank_mode(uncapped: bool, vblank_mode_is_set: bool) -> bool {
-    uncapped && !vblank_mode_is_set
-}
-
-/// Whether Wayland windows should run without compositor frame-callback pacing.
+/// Whether active, visible, non-resizing Wayland windows should run without
+/// compositor `wl_surface::frame` callback pacing.
 ///
-/// Defaults to on for niri sessions (where frame callbacks/swap blocking cap
-/// presentation well below the compositor's ability to present), unless
-/// `BERN_GPUI_UNCAPPED` explicitly enables or disables it.
+/// Defaults to on for niri sessions unless `BERN_GPUI_UNCAPPED` explicitly
+/// enables or disables it.
 pub(crate) fn uncapped_frame_pacing() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        let enabled = uncapped_frame_pacing_from_env(
+        uncapped_frame_pacing_from_env(
             std::env::var("BERN_GPUI_UNCAPPED").ok().as_deref(),
             std::env::var_os("NIRI_SOCKET").is_some_and(|socket| !socket.is_empty()),
             std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
-        );
-        if should_set_vblank_mode(enabled, std::env::var_os("vblank_mode").is_some()) {
-            // Mesa's EGL/GL backend defaults to swap interval 1, which makes
-            // presenting block the UI thread until the compositor releases the
-            // buffer. Disable it before the first GPU/EGL context is created;
-            // an explicit vblank_mode or BERN_GPUI_UNCAPPED value still wins.
-            // SAFETY: called once during Wayland startup on the main thread,
-            // before any GPU/EGL worker reads this variable.
-            unsafe {
-                std::env::set_var("vblank_mode", "0");
-            }
-        }
-        enabled
+        )
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{should_set_vblank_mode, uncapped_frame_pacing_from_env};
+    use super::uncapped_frame_pacing_from_env;
 
     #[test]
     fn explicit_override_wins_over_desktop_detection() {
@@ -86,22 +69,24 @@ mod tests {
     }
 
     #[test]
-    fn detects_niri_from_socket_or_desktop() {
+    fn detects_niri_from_desktop_or_socket_without_misclassifying_nested_compositor() {
         assert!(uncapped_frame_pacing_from_env(None, true, None));
+        assert!(uncapped_frame_pacing_from_env(None, true, Some("")));
         assert!(uncapped_frame_pacing_from_env(None, false, Some("niri")));
         assert!(uncapped_frame_pacing_from_env(
             None,
             false,
             Some("niri:GNOME")
         ));
+        assert!(uncapped_frame_pacing_from_env(
+            None,
+            true,
+            Some("niri:GNOME")
+        ));
+        // Nested compositor inside niri inherits NIRI_SOCKET but sets its own XDG_CURRENT_DESKTOP.
+        assert!(!uncapped_frame_pacing_from_env(None, true, Some("sway")));
+        assert!(!uncapped_frame_pacing_from_env(None, true, Some("KDE")));
         assert!(!uncapped_frame_pacing_from_env(None, false, Some("sway")));
         assert!(!uncapped_frame_pacing_from_env(None, false, None));
-    }
-
-    #[test]
-    fn vblank_default_respects_explicit_configuration() {
-        assert!(should_set_vblank_mode(true, false));
-        assert!(!should_set_vblank_mode(true, true));
-        assert!(!should_set_vblank_mode(false, false));
     }
 }

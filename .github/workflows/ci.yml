@@ -173,7 +173,7 @@ jobs:
             exit 1
           fi
           cargo test --features linux,test-support --lib "cache::"
-      - name: Test gpui-pre-linux tablet, stylus, and Wayland geometry
+      - name: Test gpui-pre-linux tablet, stylus, Wayland geometry, and frame pacing
         working-directory: crates/bern-gpui/vendor/gpui-pre-linux
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/crates/bern-gpui/target
@@ -181,7 +181,7 @@ jobs:
           args=(--features test-support --lib
             --config 'patch.crates-io.gpui-pre.path="../gpui-pre"'
             --config 'patch.crates-io.gpui-pre-wgpu.path="../gpui-pre-wgpu"')
-          for filter in tablet_tool_tests window_geometry_tests; do
+          for filter in tablet_tool_tests window_geometry_tests frame_pacing frame_completion_tests; do
             count=$(cargo test "${args[@]}" "$filter" -- --list | grep -c ': test$' || true)
             echo "Matched $count tests for $filter"
             if [ "$count" -eq 0 ]; then

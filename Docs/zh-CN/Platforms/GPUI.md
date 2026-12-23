@@ -106,6 +106,7 @@ target/bern/gpui_macos/bin/tasks window screenshot --output gpui.png
 | `BERN_MOTION_LOG=1` | 向标准错误输出当前活跃的弹簧动画日志。 |
 | `BERN_MEDIA_LOG=1` | 输出视频帧向内核传递的诊断信息。 |
 | `BERN_TRACE=<rules>` | 开启性能追踪（也可使用 `bern run --trace ...`）。 |
+| `BERN_GPUI_UNCAPPED=0\|1` | 覆盖 Linux Wayland 下的无帧回调限制调度（在 `niri` 下默认对活跃、可见且非交互式缩放的窗口启用；设为 `0` 可强制走标准 `wl_surface::frame` 回调，设为 `1` 可在其他 Wayland 合成器上显式启用）。 |
 
 ## 平台行为与适配要点
 

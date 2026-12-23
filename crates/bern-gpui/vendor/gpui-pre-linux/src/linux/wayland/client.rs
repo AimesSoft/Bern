@@ -99,7 +99,6 @@ use crate::linux::{
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
         cursor::Cursor,
-        frame_pacing::{UNCAPPED_RETRY_INTERVAL, uncapped_frame_pacing},
         serial::{ActivationContext, Serial, SerialKind, SerialTracker},
         to_shape,
         window::WaylandWindow,
@@ -768,13 +767,8 @@ impl WaylandClientStatePtr {
         let state = client.borrow();
         let surface_id = surface_id.clone();
         let this = self.clone();
-        let retry_interval = if uncapped_frame_pacing() {
-            UNCAPPED_RETRY_INTERVAL
-        } else {
-            FRAME_RETRY_INTERVAL
-        };
         if let Err(err) = state.loop_handle.insert_source(
-            Timer::from_duration(retry_interval),
+            Timer::from_duration(FRAME_RETRY_INTERVAL),
             move |deadline, _, _| {
                 let Some(client) = this.0.upgrade() else {
                     return TimeoutAction::Drop;
@@ -1138,9 +1132,6 @@ impl WaylandConnection {
         inherited_socket: Option<UnixStream>,
         activation_token: Option<String>,
     ) -> anyhow::Result<Self> {
-        // Resolve frame pacing before any window creates a GPU/EGL context so
-        // Mesa's swap interval can be configured for uncapped presentation.
-        let _ = uncapped_frame_pacing();
         let stream = match inherited_socket {
             Some(stream) => stream,
             None => {

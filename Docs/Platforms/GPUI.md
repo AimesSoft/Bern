@@ -106,6 +106,7 @@ Useful debugging environment variables:
 | `BERN_MOTION_LOG=1` | Logs active spring animations to stderr. |
 | `BERN_MEDIA_LOG=1` | Logs video-to-kernel media handoff diagnostics. |
 | `BERN_TRACE=<rules>` | Enables performance tracing (or use `bern run --trace ...`). |
+| `BERN_GPUI_UNCAPPED=0\|1` | Overrides Wayland uncapped frame pacing on Linux (defaults to enabled on `niri` for active, visible, non-resizing windows; set `0` to force standard `wl_surface::frame` callback pacing or `1` to enable on other Wayland compositors). |
 
 ## Platform behavior and adaptations
 
