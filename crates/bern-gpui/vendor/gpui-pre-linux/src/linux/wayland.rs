@@ -2,7 +2,6 @@ mod client;
 mod clipboard;
 mod cursor;
 mod display;
-mod frame_pacing;
 mod popup;
 mod serial;
 mod window;
