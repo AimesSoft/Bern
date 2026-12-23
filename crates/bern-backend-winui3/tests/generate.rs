@@ -5984,6 +5984,7 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         theme: Theme {
             mode: ThemeMode::System,
             brand_seed: None,
+            dynamic_color: false,
         },
         protocol: ProtocolDescriptor {
             descriptor_version: 1,

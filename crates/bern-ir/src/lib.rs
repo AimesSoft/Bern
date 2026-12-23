@@ -706,6 +706,9 @@ pub struct Theme {
     /// Optional brand color. Native targets map it to their accent color
     /// interface; algorithm targets seed the Bern palette with it.
     pub brand_seed: Option<Srgb>,
+    /// Follow the system's dynamic color seed when available.
+    #[serde(default)]
+    pub dynamic_color: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -296,6 +296,8 @@ fn yes() -> bool {
 struct RawTheme {
     mode: Option<String>,
     brand_seed: Option<String>,
+    #[serde(default)]
+    dynamic_color: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -452,6 +454,8 @@ pub struct Config {
     pub strict: bool,
     pub theme_mode: ThemeMode,
     pub brand_seed: Option<Srgb>,
+    /// `[theme].dynamic_color`: follow the system's dynamic color seed.
+    pub dynamic_color: bool,
     pub protocol_package: Package,
     pub protocol_source: SourceFile,
     pub engine_package: Package,
@@ -2048,6 +2052,7 @@ pub fn load_build(
     let theme_mode = theme_mode(&raw.theme, &mut errors);
     let layouts = layout_config(raw.layouts.as_ref(), &mut errors);
     let brand_seed = brand_seed(&raw.theme, &mut errors);
+    let dynamic_color = raw.theme.dynamic_color;
     let sources = app_sources(&dir, &raw.protocol, &raw.ui, &raw.engine, &mut errors);
     let kits = parse_kits(&dir, raw.kits, &mut errors);
     let mut settings = BuildSettings::default();
@@ -2214,6 +2219,7 @@ pub fn load_build(
         strict: raw.languages.strict,
         theme_mode,
         brand_seed,
+        dynamic_color,
         protocol_package: sources.protocol_package.unwrap(),
         protocol_source: sources.protocol_source.unwrap(),
         engine_package: sources.engine_package.unwrap(),

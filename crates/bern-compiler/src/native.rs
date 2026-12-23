@@ -857,6 +857,7 @@ mod tests {
             strict: true,
             theme_mode: ThemeMode::System,
             brand_seed: None,
+            dynamic_color: false,
             protocol_package: Package {
                 name: "demo-protocol".into(),
                 dir: dir.join("protocol"),

@@ -289,7 +289,17 @@ impl WindowView {
             .or_else(|| def.accent.and_then(|accent| accent(&probe)))
         {
             Some((light, dark)) => (Some(light), Some(dark)),
-            None => (def.brand_seed, def.brand_seed),
+            None => {
+                let dynamic = if def.dynamic_color {
+                    crate::dynamic_color::seeds()
+                } else {
+                    crate::dynamic_color::Seeds::default()
+                };
+                (
+                    dynamic.light.or(def.brand_seed),
+                    dynamic.dark.or(def.brand_seed),
+                )
+            }
         };
         let seed = if dark { seeds.1 } else { seeds.0 };
         Ctx::root(
