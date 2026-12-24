@@ -218,7 +218,7 @@ impl Opener for Documents {
                 // SAFETY: the bridge detached the descriptor for us to own.
                 let file = unsafe { std::fs::File::from_raw_fd(fd) };
                 let len = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-                Ok(SourceFile::new(file, len))
+                Ok(SourceFile::from_file(file, len))
             }
             _ => Err(CommandError::new(
                 "source_unavailable",
