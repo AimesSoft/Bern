@@ -391,12 +391,27 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
         return low;
     }
 
+    /// Number of leading rows whose items have all been measured with zero height.
+    size_t MeasuredZeroRows() const {
+        size_t rows = Rows();
+        size_t count = keys.size();
+        for (size_t row = 0; row < rows; ++row) {
+            size_t end = (std::min)(count, (row + 1) * columns);
+            for (size_t i = row * columns; i < end; ++i) {
+                auto found = heights.find(keys[i]);
+                if (found == heights.end() || found->second > 0.0f) return row;
+            }
+        }
+        return rows;
+    }
+
     /// The rows currently inside the visible viewport (without preload margin).
     std::pair<size_t, size_t> VisibleRange() const {
         size_t rows = Rows();
         if (!scrolls) return {0, rows};
         size_t first = (std::min)(rows, (8 + columns - 1) / columns);
-        if (!sight || sight->Height <= 0 || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};
+        if (!sight || sight->Height <= 0 || laidWidth < 0) return {0, first};
+        if (guess <= 0 && !CellHeight(cell)) return {0, (std::min)(rows, MeasuredZeroRows() + first)};
         float top = sight->Y - static_cast<float>(padding.Top);
         size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top)));
         size_t to = (std::min)(rows, RowAt((std::max)(0.0f, top + sight->Height)) + 1);
@@ -408,7 +423,8 @@ struct LazyGridPanel : controls::PanelT<LazyGridPanel> {
         size_t rows = Rows();
         if (!scrolls) return {0, rows};
         size_t first = (std::min)(rows, (8 + columns - 1) / columns);
-        if (!sight || sight->Height <= 0 || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};
+        if (!sight || sight->Height <= 0 || laidWidth < 0) return {0, first};
+        if (guess <= 0 && !CellHeight(cell)) return {0, (std::min)(rows, MeasuredZeroRows() + first)};
         float top = sight->Y - static_cast<float>(padding.Top);
         size_t from = (std::min)(rows, RowAt((std::max)(0.0f, top - sight->Height * 0.15f)));
         size_t to = (std::min)(rows, RowAt((std::max)(0.0f, top + sight->Height * 1.10f)) + 1);
@@ -987,13 +1003,24 @@ struct LazyRowPanel : controls::PanelT<LazyRowPanel> {
         return low;
     }
 
+    /// Number of leading items that have all been measured with zero width.
+    size_t MeasuredZeroItems() const {
+        size_t count = keys.size();
+        for (size_t i = 0; i < count; ++i) {
+            auto found = widths.find(keys[i]);
+            if (found == widths.end() || found->second > 0.0f) return i;
+        }
+        return count;
+    }
+
     std::pair<size_t, size_t> VisibleRange() const {
         size_t count = keys.size();
         if (!scrolls) return {0, count};
         size_t first = (std::min)(count, size_t{8});
-        if (!sight || !laid || guess <= 0) return {0, first};
+        if (!sight || !laid) return {0, first};
         float port = sight->Width;
         if (port <= 0) return {0, first};
+        if (guess <= 0) return {0, (std::min)(count, MeasuredZeroItems() + first)};
         float left = sight->X - static_cast<float>(padding.Left);
         size_t from = (std::min)(count, ItemAt((std::max)(0.0f, left)));
         size_t to = (std::min)(count, ItemAt((std::max)(0.0f, left + port)) + 1);
@@ -1004,9 +1031,10 @@ struct LazyRowPanel : controls::PanelT<LazyRowPanel> {
         size_t count = keys.size();
         if (!scrolls) return {0, count};
         size_t first = (std::min)(count, size_t{8});
-        if (!sight || !laid || guess <= 0) return {0, first};
+        if (!sight || !laid) return {0, first};
         float port = sight->Width;
         if (port <= 0) return {0, first};
+        if (guess <= 0) return {0, (std::min)(count, MeasuredZeroItems() + first)};
         float left = sight->X - static_cast<float>(padding.Left);
         size_t from = (std::min)(count, ItemAt((std::max)(0.0f, left - port * 0.15f)));
         size_t to = (std::min)(count, ItemAt((std::max)(0.0f, left + port * 1.10f)) + 1);

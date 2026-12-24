@@ -1063,7 +1063,7 @@ struct LazyRow {
 }
 
 fn record_extent_hash(map: &mut std::collections::HashMap<u64, f32>, key: u64, value: f32) -> bool {
-    if !value.is_finite() || value <= 0.0 {
+    if !value.is_finite() || value < 0.0 {
         return false;
     }
     if let Some(&prev) = map.get(&key)
@@ -1198,7 +1198,15 @@ pub fn lazy_row(
                 let from = item_at(win_left);
                 (from, (item_at(win_right) + 1).min(count).max(from))
             }
-            _ => (0, count.min(12)),
+            Some(_) => {
+                let zero_items = state
+                    .key_hashes
+                    .iter()
+                    .take_while(|h| matches!(state.widths.get(*h), Some(&w) if w <= 0.0))
+                    .count();
+                (0, count.min(zero_items + 12))
+            }
+            None => (0, count.min(12)),
         };
         state.scroll = scroll_of;
         state.gap = gap;
@@ -1231,7 +1239,7 @@ pub fn lazy_row(
             let probe = gpui::canvas(
                 move |bounds, _, _| {
                     let width = f32::from(bounds.size.width) / scale;
-                    if !width.is_finite() || width <= 0.0 {
+                    if !width.is_finite() || width < 0.0 {
                         return;
                     }
                     let changed = LAZY_ROWS.with(|all| {
@@ -1239,7 +1247,7 @@ pub fn lazy_row(
                         let Some(lazy) = all.get_mut(&measured_target) else {
                             return false;
                         };
-                        if lazy.guess <= 0.0 {
+                        if lazy.guess <= 0.0 && width > 0.0 {
                             lazy.guess = width;
                         }
                         record_extent_hash(&mut lazy.widths, key_hash, width)
@@ -1422,7 +1430,20 @@ pub fn lazy_grid(
                     let from = row_at(win_top);
                     (from, (row_at(win_bottom) + 1).min(rows).max(from))
                 }
-                _ => (0, rows.min(24usize.div_ceil(columns))),
+                Some(_) => {
+                    let batch = 24usize.div_ceil(columns);
+                    let zero_rows = (0..rows)
+                        .take_while(|&line| {
+                            let line_start = line * columns;
+                            let line_end = ((line + 1) * columns).min(count);
+                            state.key_hashes[line_start..line_end].iter().all(|h| {
+                                matches!(state.heights.get(h), Some(&height) if height <= 0.0)
+                            })
+                        })
+                        .count();
+                    (0, rows.min(zero_rows + batch))
+                }
+                None => (0, rows.min(24usize.div_ceil(columns))),
             };
             (from, to, state.starts[from], state.starts[to], total)
         };
