@@ -19,6 +19,10 @@ Changes are deliberately scoped to input delivery, real-time backdrop blur, and 
   mouse events (tip and tool buttons, click counts) for hit testing, capture,
   and drags, while `Window::stylus_sample` exposes pressure, tilt, rotation, and
   hover distance until the next non-stylus pointer input.
+- Core (`gpui-pre`): ignore auto-repeat `KeyDown { is_held: true }` events when
+  updating `InputModality`, so holding a key during mouse or stylus interaction
+  does not repeatedly toggle modality and trigger unnecessary full-window
+  refreshes.
 - Linux/Wayland (`gpui-pre-linux`): bind `wl_touch`, retain each contact's
   originating surface, dispatch exact logical coordinates, and cancel on
   seat/device loss.
