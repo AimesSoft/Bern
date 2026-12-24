@@ -6758,7 +6758,7 @@ impl Window {
             // Auto-repeat deliveries are not new keyboard input. While a key is
             // held during mouse or stylus drags (e.g. Space + drag), treating
             // each repeat as a modality switch would refresh the whole window
-            // between every pointer move and starve uncapped canvas rendering.
+            // between every pointer move and trigger unnecessary full-window refreshes.
             PlatformInput::KeyDown(key_down) if !key_down.is_held => InputModality::Keyboard,
             PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
             PlatformInput::Touch(_) => InputModality::Touch,
