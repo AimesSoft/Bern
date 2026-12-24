@@ -3701,11 +3701,31 @@ fun <T> BernLazyGrid(
         val known = fixed != null || guess[0] > 0
         val view = viewport?.bounds
         val currentTop = geometry.top
-        val hasWindow = viewport != null && !currentTop.isNaN() && known && view != null && view.height > 0f
+        val hasViewport = viewport != null && !currentTop.isNaN() && view != null && view.height > 0f
+        val hasWindow = hasViewport && known
+        val batchRows = (initialBatch + columns - 1) / columns
+        val measuredZeroRows = if (hasViewport && !known) {
+            var r = 0
+            while (r < rows) {
+                var allZero = true
+                for (i in r * columns until minOf(count, (r + 1) * columns)) {
+                    val h = heights[keys[i]]
+                    if (h == null || h > 0) {
+                        allZero = false
+                        break
+                    }
+                }
+                if (!allZero) break
+                r++
+            }
+            r
+        } else {
+            0
+        }
         val (from, targetTo) = when {
             !pageVisible -> 0 to 0
             viewport == null -> 0 to rows
-            !hasWindow -> 0 to minOf(rows, (initialBatch + columns - 1) / columns)
+            !hasWindow -> 0 to minOf(rows, measuredZeroRows + batchRows)
             else -> {
                 val start = view!!.top - currentTop - view.height * leadingBuffer
                 val end = view.bottom - currentTop + view.height * trailingBuffer
@@ -3739,6 +3759,9 @@ fun <T> BernLazyGrid(
             heights[id] = height
             if (guess[0] == 0 && height > 0) guess[0] = height
             composed.add(i to placeables)
+        }
+        if (pageVisible && hasViewport && fixed == null && guess[0] == 0 && endIndex < count) {
+            geometry.needsMore = true
         }
         // Items no longer here leave the content kept for them.
         if (contents.size > count || slotTypes.size > count) {
@@ -3931,11 +3954,23 @@ fun <T> BernLazyRow(
         }
         val view = viewport?.bounds
         val currentLeft = geometry.left
-        val hasWindow = viewport != null && !currentLeft.isNaN() && guess[0] > 0 && view != null && view.width > 0f
+        val hasViewport = viewport != null && !currentLeft.isNaN() && view != null && view.width > 0f
+        val hasWindow = hasViewport && guess[0] > 0
+        val measuredZeroItems = if (hasViewport && guess[0] <= 0) {
+            var i = 0
+            while (i < count) {
+                val w = widths[keys[i]]
+                if (w == null || w > 0) break
+                i++
+            }
+            i
+        } else {
+            0
+        }
         val (from, targetTo) = when {
             !pageVisible -> 0 to 0
             viewport == null -> 0 to count
-            !hasWindow -> 0 to minOf(count, initialBatch)
+            !hasWindow -> 0 to minOf(count, measuredZeroItems + initialBatch)
             else -> {
                 val start = view!!.left - currentLeft - view.width * leadingBuffer
                 val end = view.right - currentLeft + view.width * trailingBuffer
@@ -3975,6 +4010,9 @@ fun <T> BernLazyRow(
             if (guess[1] == 0 && h > 0) guess[1] = h
             if (h > composedHeight) composedHeight = h
             composed.add(i to placeables)
+        }
+        if (pageVisible && hasViewport && guess[0] == 0 && to < count) {
+            geometry.needsMore = true
         }
         if (contents.size > count || slotTypes.size > count) {
             val activeKeys = keys.toHashSet()

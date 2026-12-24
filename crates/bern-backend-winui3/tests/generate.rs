@@ -8716,10 +8716,33 @@ fn winui3_lazy_grid_tracks_scrollviewer_viewport_through_ancestor_transitions() 
     let panel_section = &features[panel_start..lazy_grid_start];
     assert_eq!(
         panel_section
-            .matches("if (!sight || sight->Height <= 0 || laidWidth < 0 || (guess <= 0 && !CellHeight(cell))) return {0, first};")
+            .matches("if (!sight || sight->Height <= 0 || laidWidth < 0) return {0, first};")
             .count(),
         2,
         "LazyGridPanel VisibleRange and Wanted must both guard non-positive sight height"
+    );
+    assert_eq!(
+        panel_section
+            .matches("if (guess <= 0 && !CellHeight(cell)) return {0, (std::min)(rows, MeasuredZeroRows() + first)};")
+            .count(),
+        2,
+        "LazyGridPanel VisibleRange and Wanted must probe past zero-height leading rows"
+    );
+
+    let row_panel_start = features
+        .find("struct LazyRowPanel")
+        .expect("LazyRowPanel definition");
+    let row_fn_start = features[row_panel_start..]
+        .find("inline void LazyRow(")
+        .map(|o| row_panel_start + o)
+        .expect("LazyRow definition");
+    let row_panel_section = &features[row_panel_start..row_fn_start];
+    assert_eq!(
+        row_panel_section
+            .matches("if (guess <= 0) return {0, (std::min)(count, MeasuredZeroItems() + first)};")
+            .count(),
+        2,
+        "LazyRowPanel VisibleRange and Wanted must probe past zero-width leading items"
     );
 }
 

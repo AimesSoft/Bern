@@ -4989,15 +4989,27 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
     }
     return low;
   };
+  /// Number of leading rows whose items have all been measured with zero height.
+  const measuredZeroRows = () => {
+    const rows = starts.length - 1;
+    for (let r = 0; r < rows; r++) {
+      for (let i = r * columns; i < Math.min(keys.length, (r + 1) * columns); i++) {
+        const h = heights.get(keys[i]);
+        if (h === undefined || h > 0) return r;
+      }
+    }
+    return rows;
+  };
   /// The rows to build: those near the view ([-0.2, +1.2] viewport), or all outside a scroll view.
   const wanted = () => {
     const rows = starts.length - 1;
-    const first = [0, Math.min(rows, Math.max(1, Math.ceil(LAZY_SYNC_LIMIT / columns)))];
+    const batch = Math.max(1, Math.ceil(LAZY_SYNC_LIMIT / columns));
+    const first = [0, Math.min(rows, batch)];
     // Not on the page yet: a bounded initial slice until connected.
     if (!node.isConnected) return first;
     const view = scroller();
     if (!view) return [0, rows];
-    if (!guess) return first;
+    if (!guess) return [0, Math.min(rows, measuredZeroRows() + batch)];
     const port = view.getBoundingClientRect();
     const top = port.top - above.getBoundingClientRect().top;
     const from = rowAt(Math.max(0, top - port.height * LAZY_PREFETCH_BEFORE));
@@ -5009,10 +5021,10 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
     for (const entry of entries) {
       const id = entry.target.bernLazyKey;
       if (id === undefined || !built.has(id)) continue;
-      const height = entry.contentRect?.height || entry.target.getBoundingClientRect().height;
-      if (height && heights.get(id) !== height) {
+      const height = entry.contentRect?.height ?? entry.target.getBoundingClientRect().height;
+      if (heights.get(id) !== height) {
         heights.set(id, height);
-        if (!guess) guess = height;
+        if (!guess && height > 0) guess = height;
         changed = true;
       }
     }
@@ -5020,11 +5032,20 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
   });
   /// The heights of the rows built, as they are laid out now.
   const measureBuilt = () => {
+    if (!node.isConnected) return;
     for (const [id, entry] of built) {
+      if (!entry.element) {
+        const found = nodesBetween(entry.start, entry.end).find((one) => one.nodeType === 1);
+        if (found) {
+          found.dataset.bernItem = "";
+          found.bernLazyKey = id;
+          resize.observe(found);
+          entry.element = found;
+        }
+      }
       const height = entry.element?.getBoundingClientRect().height ?? 0;
-      if (!height) continue;
       heights.set(id, height);
-      if (!guess) guess = height;
+      if (!guess && height > 0) guess = height;
     }
   };
   const show = (syncAll = false) => {
@@ -5096,7 +5117,7 @@ export function LazyGrid(p, ctx, { minWidth, items, key, align }, setup, outer, 
     built = next;
     above.style.height = `${starts[from] ?? 0}px`;
     below.style.height = `${Math.max(0, total - (starts[to] ?? total) + (to < starts.length - 1 ? gap : 0))}px`;
-    if (deferred) schedule();
+    if (deferred || (!guess && created > 0)) schedule();
   };
   let pending = 0;
   const schedule = () => {
@@ -5237,6 +5258,14 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
     }
     return low;
   };
+  /// Number of leading items that have all been measured with zero width.
+  const measuredZeroItems = () => {
+    for (let i = 0; i < keys.length; i++) {
+      const w = widths.get(keys[i]);
+      if (w === undefined || w > 0) return i;
+    }
+    return keys.length;
+  };
   /// The items to build: those near the view ([-0.2, +1.2] viewport), or all outside a horizontal scroll view.
   const wanted = () => {
     const count = keys.length;
@@ -5245,9 +5274,9 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
     if (!node.isConnected) return initial;
     const view = scroller();
     if (!view) return [0, count];
-    if (!guess) return initial;
     const viewWidth = view.clientWidth || view.getBoundingClientRect().width;
     if (!viewWidth) return initial;
+    if (!guess) return [0, Math.min(count, measuredZeroItems() + LAZY_SYNC_LIMIT)];
     const offset = Math.max(0, (view.scrollLeft || 0) - (leading.offsetLeft || 0));
     const from = itemAt(Math.max(0, offset - viewWidth * LAZY_PREFETCH_BEFORE));
     const to = Math.min(count, itemAt(Math.max(0, offset + viewWidth * LAZY_PREFETCH_AFTER)) + 1);
@@ -5258,10 +5287,10 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
     for (const entry of entries) {
       const id = entry.target.bernLazyKey;
       if (id === undefined || !built.has(id)) continue;
-      const width = entry.contentRect?.width || entry.target.getBoundingClientRect().width;
-      if (width && widths.get(id) !== width) {
+      const width = entry.contentRect?.width ?? entry.target.getBoundingClientRect().width;
+      if (widths.get(id) !== width) {
         widths.set(id, width);
-        if (!guess) guess = width;
+        if (!guess && width > 0) guess = width;
         changed = true;
       }
     }
@@ -5269,17 +5298,25 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
   });
   /// The widths of the items built, as they are laid out now.
   const measureBuilt = () => {
+    if (!node.isConnected) return;
     for (const [id, entry] of built) {
+      if (!entry.element) {
+        const found = nodesBetween(entry.start, entry.end).find((one) => one.nodeType === 1);
+        if (found) {
+          found.dataset.bernItem = "";
+          found.bernLazyKey = id;
+          resize.observe(found);
+          entry.element = found;
+        }
+      }
       const width = entry.element?.getBoundingClientRect().width ?? 0;
-      if (!width) continue;
       widths.set(id, width);
-      if (!guess) guess = width;
+      if (!guess && width > 0) guess = width;
     }
   };
   const show = (syncAll = false) => {
     if (hiddenTrimmed) return;
     // Read phase: batch all layout reads strictly before DOM mutations.
-    const prevGuess = guess;
     measureGap();
     measureBuilt();
     layout();
@@ -5345,7 +5382,7 @@ export function LazyRow(p, ctx, { align, items, key }, setup, outer, item) {
     leading.style.width = `${Math.min(total, starts[from] ?? 0)}px`;
     trailing.style.width = `${Math.max(0, total - (starts[to] ?? total) + (to < starts.length - 1 ? gap : 0))}px`;
     // Defer initial width measurement to next frame instead of forcing synchronous reflow after DOM append.
-    if (deferred || (!prevGuess && built.size > 0)) schedule();
+    if (deferred || (!guess && created > 0)) schedule();
   };
   let pending = 0;
   const schedule = () => {

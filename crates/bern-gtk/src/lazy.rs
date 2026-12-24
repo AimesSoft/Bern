@@ -472,6 +472,25 @@ impl LazyGrid {
         low
     }
 
+    /// Number of leading rows whose items have all been measured with zero height.
+    fn measured_zero_rows(&self) -> usize {
+        let imp = self.imp();
+        let rows = imp.starts.borrow().len().saturating_sub(1);
+        let columns = imp.columns.get().max(1);
+        let keys = imp.keys.borrow();
+        let heights = imp.heights.borrow();
+        for row in 0..rows {
+            let end = keys.len().min((row + 1) * columns);
+            if !keys[row * columns..end]
+                .iter()
+                .all(|key| matches!(heights.get(key), Some(&height) if height <= 0))
+            {
+                return row;
+            }
+        }
+        rows
+    }
+
     /// The rows to build, from the first to before the last (`[-0.15, +1.10]` screens).
     fn wanted(&self) -> (usize, usize) {
         let imp = self.imp();
@@ -490,9 +509,12 @@ impl LazyGrid {
             .and_then(|viewport| viewport.first_child().or(Some(viewport)));
         let origin = content
             .and_then(|content| self.compute_point(&content, &gtk::graphene::Point::new(0.0, 0.0)));
-        let (Some(origin), true, true) = (origin, known, imp.laid.get() >= 0) else {
+        let (Some(origin), true) = (origin, imp.laid.get() >= 0) else {
             return (0, first);
         };
+        if !known {
+            return (0, rows.min(self.measured_zero_rows() + first));
+        }
         let adjustment = view.vadjustment();
         let top = adjustment.value() - f64::from(origin.y());
         let page = adjustment.page_size();
@@ -1214,6 +1236,16 @@ impl LazyRow {
         low
     }
 
+    /// Number of leading items that have all been measured with zero width.
+    fn measured_zero_items(&self) -> usize {
+        let imp = self.imp();
+        let keys = imp.keys.borrow();
+        let widths = imp.widths.borrow();
+        keys.iter()
+            .take_while(|key| matches!(widths.get(*key), Some(&width) if width <= 0))
+            .count()
+    }
+
     /// The item range `[from, to)` to build: `[-0.15, +1.10]` screens around viewport.
     fn wanted(&self) -> (usize, usize) {
         let imp = self.imp();
@@ -1230,13 +1262,16 @@ impl LazyRow {
             .and_then(|viewport| viewport.first_child().or(Some(viewport)));
         let origin = content
             .and_then(|content| self.compute_point(&content, &gtk::graphene::Point::new(0.0, 0.0)));
-        let (Some(origin), true, true) = (origin, imp.guess.get() > 0, imp.laid.get()) else {
+        let (Some(origin), true) = (origin, imp.laid.get()) else {
             return (0, first);
         };
         let adjustment = view.hadjustment();
         let page = adjustment.page_size();
         if page <= 0.0 {
             return (0, first);
+        }
+        if imp.guess.get() <= 0 {
+            return (0, count.min(self.measured_zero_items() + first));
         }
         let left = adjustment.value() - f64::from(origin.x());
         let from = self
