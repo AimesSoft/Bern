@@ -103,6 +103,45 @@ impl CloseResult {
 struct WindowView {
     def: &'static WindowDef,
     win: Rc<Win>,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    applied_background: std::cell::Cell<Option<gpui::WindowBackgroundAppearance>>,
+}
+
+/// Desired Linux/FreeBSD surface background appearance for a window frame.
+///
+/// Floating client-side decorated windows need a transparent surface so their
+/// outer shadow padding (`inset > 0`) and rounded corners (`corner > 0`)
+/// composite cleanly. Tiled, maximized, fullscreen, borderless, and
+/// server-decorated windows (`inset == 0 && corner == 0`) can switch to an
+/// opaque surface unless the window itself requires transparency or blur.
+#[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
+fn linux_window_background_appearance(
+    base: gpui::WindowBackgroundAppearance,
+    inset: f32,
+    corner: f32,
+) -> gpui::WindowBackgroundAppearance {
+    if base != gpui::WindowBackgroundAppearance::Opaque {
+        return base;
+    }
+    if inset > 0.0 || corner > 0.0 {
+        gpui::WindowBackgroundAppearance::Transparent
+    } else {
+        gpui::WindowBackgroundAppearance::Opaque
+    }
+}
+
+/// Returns `Some(desired)` only when the window's surface background
+/// appearance actually changes, updating the cached value in place.
+#[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
+fn next_window_background_appearance(
+    applied: &std::cell::Cell<Option<gpui::WindowBackgroundAppearance>>,
+    desired: gpui::WindowBackgroundAppearance,
+) -> Option<gpui::WindowBackgroundAppearance> {
+    if applied.get() == Some(desired) {
+        return None;
+    }
+    applied.set(Some(desired));
+    Some(desired)
 }
 
 struct PendingOpen {
@@ -976,6 +1015,16 @@ impl Render for WindowView {
         {
             window.set_client_inset(gpui::px(frame.inset));
             window.set_client_corner_radii(gpui::Corners::all(gpui::px(frame.corner)));
+            let desired = linux_window_background_appearance(
+                gpui::WindowBackgroundAppearance::Opaque,
+                frame.inset,
+                frame.corner,
+            );
+            if let Some(background) =
+                next_window_background_appearance(&self.applied_background, desired)
+            {
+                window.set_background_appearance(background);
+            }
         }
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         if frame.drawn {
@@ -2075,6 +2124,12 @@ fn open_with_anchor(
     if def.dialog {
         OPEN_DIALOGS.with(|dialogs| dialogs.borrow_mut().push(Rc::clone(&win.id)));
     }
+    let initial_background =
+        if cfg!(any(target_os = "linux", target_os = "freebsd")) && !def.borderless {
+            gpui::WindowBackgroundAppearance::Transparent
+        } else {
+            gpui::WindowBackgroundAppearance::Opaque
+        };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         focus: !offscreen && !def.no_activate,
@@ -2103,12 +2158,10 @@ fn open_with_anchor(
         is_minimizable: !def.utility && !def.dialog,
         app_id: Some(host.def.bundle_id.to_string()),
         window_decorations: crate::chrome::decorations(def.unified, def.borderless),
-        // A frame drawn on Linux has a shadow around the window.
-        window_background: if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-            gpui::WindowBackgroundAppearance::Transparent
-        } else {
-            gpui::WindowBackgroundAppearance::Opaque
-        },
+        // Floating CSD windows on Linux/FreeBSD need a transparent surface for
+        // their outer shadow and rounded corners; square/tiled/fullscreen/SSD
+        // frames switch to `Opaque` during render.
+        window_background: initial_background,
         ..Default::default()
     };
     let returned = win.id.to_string();
@@ -2225,7 +2278,12 @@ fn open_with_anchor(
                 }
             })
             .detach();
-            WindowView { def, win }
+            WindowView {
+                def,
+                win,
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                applied_background: std::cell::Cell::new(Some(initial_background)),
+            }
         });
         VIEWS.with(|views| views.borrow_mut().push(view.downgrade()));
         cx.new(|cx| gpui_base::Root::new(view, window, cx))
@@ -2430,6 +2488,78 @@ mod runtime_probe_tests {
         assert_eq!(snapshot["control_count"], 1);
         assert_eq!(snapshot["controls"][0]["target"], "main.submit");
         assert_eq!(snapshot["controls"][0]["role"], "button");
+    }
+}
+
+#[cfg(test)]
+mod linux_background_tests {
+    use super::*;
+    use gpui::WindowBackgroundAppearance;
+    use std::cell::Cell;
+
+    #[test]
+    fn square_or_server_decorated_windows_use_opaque_background() {
+        assert_eq!(
+            linux_window_background_appearance(WindowBackgroundAppearance::Opaque, 0.0, 0.0),
+            WindowBackgroundAppearance::Opaque
+        );
+    }
+
+    #[test]
+    fn floating_csd_shadow_or_rounded_corners_use_transparent_background() {
+        assert_eq!(
+            linux_window_background_appearance(WindowBackgroundAppearance::Opaque, 44.0, 12.0),
+            WindowBackgroundAppearance::Transparent
+        );
+        assert_eq!(
+            linux_window_background_appearance(WindowBackgroundAppearance::Opaque, 44.0, 0.0),
+            WindowBackgroundAppearance::Transparent
+        );
+        assert_eq!(
+            linux_window_background_appearance(WindowBackgroundAppearance::Opaque, 0.0, 12.0),
+            WindowBackgroundAppearance::Transparent
+        );
+    }
+
+    #[test]
+    fn explicit_transparent_or_blurred_background_is_preserved() {
+        assert_eq!(
+            linux_window_background_appearance(WindowBackgroundAppearance::Transparent, 0.0, 0.0),
+            WindowBackgroundAppearance::Transparent
+        );
+        assert_eq!(
+            linux_window_background_appearance(WindowBackgroundAppearance::Blurred, 0.0, 0.0),
+            WindowBackgroundAppearance::Blurred
+        );
+        assert_eq!(
+            linux_window_background_appearance(WindowBackgroundAppearance::Blurred, 44.0, 12.0),
+            WindowBackgroundAppearance::Blurred
+        );
+    }
+
+    #[test]
+    fn background_sync_cache_emits_only_on_transitions() {
+        let applied = Cell::new(Some(WindowBackgroundAppearance::Transparent));
+        // Floating CSD stays Transparent: no redundant update.
+        assert_eq!(
+            next_window_background_appearance(&applied, WindowBackgroundAppearance::Transparent),
+            None
+        );
+        // Entering tiled/maximized/fullscreen switches once to Opaque.
+        assert_eq!(
+            next_window_background_appearance(&applied, WindowBackgroundAppearance::Opaque),
+            Some(WindowBackgroundAppearance::Opaque)
+        );
+        // Subsequent frames in the same state do not re-trigger updates.
+        assert_eq!(
+            next_window_background_appearance(&applied, WindowBackgroundAppearance::Opaque),
+            None
+        );
+        // Returning to floating CSD switches back once to Transparent.
+        assert_eq!(
+            next_window_background_appearance(&applied, WindowBackgroundAppearance::Transparent),
+            Some(WindowBackgroundAppearance::Transparent)
+        );
     }
 }
 
