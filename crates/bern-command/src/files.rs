@@ -52,8 +52,13 @@ pub fn take_opened() -> Vec<String> {
 
 /// A file opened for reading, with its length in bytes.
 pub struct SourceFile {
-    reader: Box<dyn ReadSeek>,
+    reader: SourceReader,
     len: u64,
+}
+
+enum SourceReader {
+    File(std::fs::File),
+    Dynamic(Box<dyn ReadSeek>),
 }
 
 /// What a [`SourceFile`] reads through.
@@ -64,8 +69,31 @@ impl<T: Read + Seek + Send> ReadSeek for T {}
 impl SourceFile {
     pub fn new(reader: impl Read + Seek + Send + 'static, len: u64) -> Self {
         Self {
-            reader: Box::new(reader),
+            reader: SourceReader::Dynamic(Box::new(reader)),
             len,
+        }
+    }
+
+    /// Wrap an OS file handle so callers that need the underlying descriptor
+    /// (such as a native media kernel) can reclaim it with [`into_file`].
+    pub fn from_file(file: std::fs::File, len: u64) -> Self {
+        Self {
+            reader: SourceReader::File(file),
+            len,
+        }
+    }
+
+    /// Reclaim the underlying OS file when this source is backed by one
+    /// (local `file:` paths and host-detached descriptors such as Android
+    /// `content:` documents). Returns `Err(self)` for in-memory or custom
+    /// readers.
+    pub fn into_file(self) -> Result<std::fs::File, Self> {
+        match self.reader {
+            SourceReader::File(file) => Ok(file),
+            reader => Err(Self {
+                reader,
+                len: self.len,
+            }),
         }
     }
 
@@ -81,13 +109,19 @@ impl SourceFile {
 
 impl Read for SourceFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.reader.read(buf)
+        match &mut self.reader {
+            SourceReader::File(file) => file.read(buf),
+            SourceReader::Dynamic(reader) => reader.read(buf),
+        }
     }
 }
 
 impl Seek for SourceFile {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        self.reader.seek(position)
+        match &mut self.reader {
+            SourceReader::File(file) => file.seek(position),
+            SourceReader::Dynamic(reader) => reader.seek(position),
+        }
     }
 }
 
@@ -456,7 +490,7 @@ pub fn open(url: &str) -> Result<SourceFile, CommandError> {
                     format!("{} is a folder", path.display()),
                 ));
             }
-            Ok(SourceFile::new(file, metadata.len()))
+            Ok(SourceFile::from_file(file, metadata.len()))
         }
         #[cfg(target_arch = "wasm32")]
         "blob" => web::open(url).ok_or_else(|| {
@@ -1180,6 +1214,40 @@ mod tests {
             captured.lock().unwrap().as_slice(),
             &[("X-Bern-Mem://slot/1".to_string(), b"abc".to_vec())]
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn source_file_reclaims_os_file_and_preserves_dynamic_readers() {
+        let dir = std::env::temp_dir().join(format!("bern-source-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.bin");
+        std::fs::write(&path, b"0123456789").unwrap();
+
+        let url = crate::resources::file_url(&path);
+        let mut opened = open(&url).unwrap();
+        assert_eq!(opened.len(), 10);
+        let mut head = [0u8; 4];
+        opened.read_exact(&mut head).unwrap();
+        assert_eq!(&head, b"0123");
+        opened.seek(SeekFrom::Start(0)).unwrap();
+
+        let mut file = opened
+            .into_file()
+            .expect("local file exposes std::fs::File");
+        let mut all = Vec::new();
+        file.read_to_end(&mut all).unwrap();
+        assert_eq!(all, b"0123456789");
+
+        let memory = SourceFile::new(io::Cursor::new(b"mem".to_vec()), 3);
+        let mut memory = memory
+            .into_file()
+            .expect_err("in-memory reader returns Err(self)");
+        let mut buf = Vec::new();
+        memory.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, b"mem");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
