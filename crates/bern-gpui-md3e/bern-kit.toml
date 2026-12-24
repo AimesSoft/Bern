@@ -1,6 +1,6 @@
 id = "md3e"
 name = "Material 3 Expressive"
-version = "0.7.2"
+version = "0.7.3"
 entry = "bern_gpui_md3e::Md3eKit"
 color_source = "hct_dynamic"
 delegated_domains = []
