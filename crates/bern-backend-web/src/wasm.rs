@@ -66,6 +66,23 @@ pub fn prepare(from: &Path, dir: &Path) -> Result<(), String> {
     prepare_with_opt(from, dir, &tool, opt.as_deref())
 }
 
+/// Standard, finalized WebAssembly features safe for modern browsers.
+/// Never pass `--all-features`: older Binaryen releases (such as distro
+/// packages) enable experimental WasmGC / typed-function-references draft
+/// encodings under `--all-features`, rewriting `externref` into obsolete
+/// opcodes that browsers reject during `WebAssembly.compile()`.
+const WASM_OPT_ARGS: &[&str] = &[
+    "-Oz",
+    "--enable-bulk-memory",
+    "--enable-sign-ext",
+    "--enable-mutable-globals",
+    "--enable-nontrapping-float-to-int",
+    "--enable-reference-types",
+    "--enable-multivalue",
+    "--enable-simd",
+    "-o",
+];
+
 /// Optimize a WebAssembly module with `wasm-opt -Oz` when available.
 /// Missing or failing `wasm-opt` is skipped gracefully so builds never fail.
 fn optimize_wasm(bytes: Vec<u8>, dir: &Path, opt_tool: Option<&OsStr>) -> Vec<u8> {
@@ -78,7 +95,7 @@ fn optimize_wasm(bytes: Vec<u8>, dir: &Path, opt_tool: Option<&OsStr>) -> Vec<u8
         return bytes;
     }
     let optimized = Command::new(tool)
-        .args(["-Oz", "--all-features", "-o"])
+        .args(WASM_OPT_ARGS)
         .arg(&out_path)
         .arg(&in_path)
         .output()
@@ -372,7 +389,21 @@ printf 'export {};\n' > "$7/snippets/local/inline0.js"
         let opt = root.join("fake-wasm-opt");
         std::fs::write(
             &opt,
-            "#!/bin/sh\nset -eu\n[ \"$1\" = \"-Oz\" ] && [ \"$2\" = \"--all-features\" ] && [ \"$3\" = \"-o\" ]\nprintf '\\000asm\\001\\000\\000\\000' > \"$4\"\n",
+            concat!(
+                "#!/bin/sh\nset -eu\n",
+                "for arg in \"$@\"; do\n",
+                "  [ \"$arg\" != \"--all-features\" ]\n",
+                "  [ \"$arg\" != \"--enable-gc\" ]\n",
+                "done\n",
+                "[ \"$1\" = \"-Oz\" ]\n",
+                "out=\"\"\n",
+                "while [ \"$#\" -gt 0 ]; do\n",
+                "  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; break; fi\n",
+                "  shift\n",
+                "done\n",
+                "[ -n \"$out\" ]\n",
+                "printf '\\000asm\\001\\000\\000\\000' > \"$out\"\n",
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&opt, std::fs::Permissions::from_mode(0o700)).unwrap();
