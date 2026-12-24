@@ -589,7 +589,7 @@ impl WaylandWindowState {
                     width: DevicePixels(f32::from(options.bounds.size.width) as i32),
                     height: DevicePixels(f32::from(options.bounds.size.height) as i32),
                 },
-                transparent: !uncapped_frame_pacing(),
+                transparent: true,
                 // Prefer Mailbox to avoid blocking. Falls back to FIFO if Mailbox is unsupported.
                 preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
             };
@@ -658,9 +658,6 @@ impl WaylandWindowState {
     }
 
     pub fn is_transparent(&self) -> bool {
-        if uncapped_frame_pacing() {
-            return false;
-        }
         surface_is_transparent(
             self.background_appearance,
             self.decorations,
