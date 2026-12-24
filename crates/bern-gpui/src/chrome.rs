@@ -490,6 +490,7 @@ pub(crate) fn default_platform_bar(
             ..c.color("text.primary")
         };
         let maximized = window.is_maximized();
+        let window_id = c.win().id.to_string();
         let side = |buttons: &[Option<WindowButton>]| {
             div()
                 .flex()
@@ -509,6 +510,7 @@ pub(crate) fn default_platform_bar(
                                 WindowButton::Maximize => Symbol::Maximize,
                                 WindowButton::Close => Symbol::Close,
                             };
+                            let window_id = window_id.clone();
                             div()
                                 .id(match button {
                                     WindowButton::Minimize => "bern-minimize",
@@ -528,7 +530,11 @@ pub(crate) fn default_platform_bar(
                                     match button {
                                         WindowButton::Minimize => window.minimize_window(),
                                         WindowButton::Maximize => window.zoom_window(),
-                                        WindowButton::Close => window.remove_window(),
+                                        WindowButton::Close => {
+                                            crate::host::window_command_request_close_id(
+                                                window_id.clone(),
+                                            )
+                                        }
                                     }
                                 })
                         }),

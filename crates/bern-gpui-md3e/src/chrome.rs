@@ -111,7 +111,7 @@ pub(crate) fn platform_bar_md3e(
 /// desktop button layout order, and circular tonal caption buttons with danger close hover.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub(crate) fn platform_bar_md3e(
-    _c: &Ctx,
+    c: &Ctx,
     frame: Frame,
     bar: Div,
     title: &str,
@@ -141,6 +141,7 @@ pub(crate) fn platform_bar_md3e(
     let danger_bg = mat_color(ColorRole::ERROR);
     let danger_fg = mat_color(ColorRole::ON_ERROR);
     let maximized = window.is_maximized();
+    let window_id = c.win().id.to_string();
 
     let side = |buttons: &[Option<WindowButton>]| {
         div()
@@ -155,6 +156,7 @@ pub(crate) fn platform_bar_md3e(
                     .flatten()
                     .filter(|button| !hidden && shown(button))
                     .map(|&button| {
+                        let window_id = window_id.clone();
                         let is_close = button == WindowButton::Close;
                         let icon_name = match button {
                             WindowButton::Minimize => "minus",
@@ -200,7 +202,11 @@ pub(crate) fn platform_bar_md3e(
                                 match button {
                                     WindowButton::Minimize => window.minimize_window(),
                                     WindowButton::Maximize => window.zoom_window(),
-                                    WindowButton::Close => window.remove_window(),
+                                    WindowButton::Close => {
+                                        bern_gpui::host_kit::host::window_command_request_close_id(
+                                            window_id.clone(),
+                                        )
+                                    }
                                 }
                             })
                     }),

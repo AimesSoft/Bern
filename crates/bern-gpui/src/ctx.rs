@@ -132,6 +132,8 @@ pub struct Win {
     pub(crate) pending_close: RefCell<Option<crate::windows::PendingClose>>,
     /// The close protocol approved closing this window without asking again.
     pub(crate) allow_close: Cell<bool>,
+    /// True once `cleanup_closed` has run for this window instance.
+    pub(crate) cleaned_up: Cell<bool>,
     /// Last reported platform window facts, to avoid redundant FFI calls.
     pub(crate) last_facts: Cell<Option<crate::native::WindowFacts>>,
     /// Render frame counter used to detect unmounted/remounted scroll views.
@@ -198,10 +200,17 @@ impl Win {
             hidden_by_deactivate: Cell::new(false),
             pending_close: RefCell::new(None),
             allow_close: Cell::new(false),
+            cleaned_up: Cell::new(false),
             last_facts: Cell::new(None),
             frame_seq: Cell::new(0),
             scroll_offsets: RefCell::new(HashMap::new()),
         })
+    }
+
+    /// Claims one-shot close cleanup for this window instance. Returns `true`
+    /// only on the first call so repeated close notifications stay idempotent.
+    pub(crate) fn take_cleanup(&self) -> bool {
+        !self.cleaned_up.replace(true)
     }
 
     /// Whether the window has gone without input for its `idle_after` (or the
