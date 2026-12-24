@@ -139,6 +139,10 @@ thread_local! {
     static QUIT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether a single debounced post-interaction idle trim task is armed.
     static IDLE_TRIM_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Open GPUI window handles mapped to their `Win` metadata so window
+    /// closures via `remove_window()` always run `cleanup_closed` exactly once.
+    static OPEN_WINS: RefCell<std::collections::HashMap<gpui::WindowId, Rc<Win>>> =
+        RefCell::new(std::collections::HashMap::new());
 }
 
 const POST_INTERACTION_IDLE_TRIM_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
@@ -532,6 +536,9 @@ fn evaluate_close(def: &'static WindowDef, win: &Rc<Win>) -> Option<CloseCheck> 
 }
 
 fn cleanup_closed(win: &Win, cx: &mut App) {
+    if !win.take_cleanup() {
+        return;
+    }
     OPEN_DIALOGS.with(|dialogs| {
         dialogs
             .borrow_mut()
@@ -554,10 +561,45 @@ fn cleanup_closed(win: &Win, cx: &mut App) {
     unsafe { bern_ffi::bern_window_closed(host().app(), win.kind as u32, win.generation) };
 }
 
+/// Ensures every removed window runs `cleanup_closed` and notifies `bern-ffi`
+/// even when closed programmatically via `window.remove_window()`.
+pub(crate) fn on_window_closed(window_id: gpui::WindowId, cx: &mut App) {
+    let win = OPEN_WINS.with(|wins| wins.borrow_mut().remove(&window_id));
+    if let Some(win) = win {
+        cleanup_closed(&win, cx);
+    }
+}
+
+enum CloseTarget<'a> {
+    Current(&'a mut Window),
+    Handle(AnyWindowHandle),
+}
+
+fn remove_window_target(target: CloseTarget<'_>, cx: &mut App) -> bool {
+    match target {
+        CloseTarget::Current(window) => {
+            // Callbacks triggered from inside this window (such as clicking a
+            // close dialog button or pressing Escape) cannot update the window
+            // through its handle: GPUI temporarily takes the window out of the
+            // app during the event.
+            window.remove_window();
+            true
+        }
+        CloseTarget::Handle(handle) => handle
+            .update(cx, |_, window, _| window.remove_window())
+            .is_ok(),
+    }
+}
+
+fn remove_window_and_cleanup(win: &Win, target: CloseTarget<'_>, cx: &mut App) {
+    remove_window_target(target, cx);
+    cleanup_closed(win, cx);
+}
+
 fn request_close_inner(
     def: &'static WindowDef,
     win: &Rc<Win>,
-    close_handle: Option<(AnyWindowHandle, &mut App)>,
+    close_target: Option<(CloseTarget<'_>, &mut App)>,
 ) -> Result<CloseResult, Failure> {
     let check = evaluate_close(def, win);
     let needs = check.as_ref().is_some_and(|check| check.needs_confirmation);
@@ -577,8 +619,8 @@ fn request_close_inner(
     if reader.u8().map_err(malformed)? == 0 {
         win.allow_close.set(true);
         win.pending_close.borrow_mut().take();
-        if let Some((handle, cx)) = close_handle {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        if let Some((target, cx)) = close_target {
+            remove_window_and_cleanup(win, target, cx);
         }
         return Ok(CloseResult::closed(&win.id, 0));
     }
@@ -603,11 +645,6 @@ fn request_close_inner(
         message: Some(pending.message),
         reason: None,
     })
-}
-
-enum CloseTarget<'a> {
-    Current(&'a mut Window),
-    Handle(AnyWindowHandle),
 }
 
 fn confirm_close_inner(
@@ -662,17 +699,7 @@ fn confirm_close_inner(
     match step {
         0 => {
             win.allow_close.set(true);
-            match target {
-                CloseTarget::Current(window) => {
-                    // Callbacks triggered from inside this window (such as clicking a
-                    // close dialog button) cannot update the window through its handle:
-                    // GPUI temporarily takes the window out of the app during the event.
-                    window.remove_window();
-                }
-                CloseTarget::Handle(handle) => {
-                    let _ = handle.update(cx, |_, window, _| window.remove_window());
-                }
-            }
+            remove_window_and_cleanup(win, target, cx);
             completion(Ok(CloseResult::closed(&win.id, revision)));
             cx.defer(continue_quit_if_pending);
         }
@@ -783,7 +810,7 @@ fn continue_quit(cx: &mut App) {
         if win.pending_close.borrow().is_some() {
             return;
         }
-        match request_close_inner(def, &win, Some((handle, cx))) {
+        match request_close_inner(def, &win, Some((CloseTarget::Handle(handle), cx))) {
             Ok(result) if result.outcome == CONFIRMATION_REQUIRED => return,
             Ok(_) => {}
             Err(_) => {
@@ -1175,8 +1202,11 @@ impl Render for WindowView {
                         if crate::overlay::any_open() {
                             crate::overlay::close_all();
                         } else if def.settings || def.dialog {
-                            let handle = window.window_handle();
-                            let _ = request_close_inner(def, &win, Some((handle, cx)));
+                            let _ = request_close_inner(
+                                def,
+                                &win,
+                                Some((CloseTarget::Current(window), cx)),
+                            );
                         }
                     }
                 }
@@ -1357,7 +1387,7 @@ pub(crate) fn command(cx: &mut App, op: crate::WindowOp, kind_id: &str, key: Opt
         }
         (crate::WindowOp::Close, Some(handle)) => {
             if let Some((def, win)) = view_info(handle, cx) {
-                let _ = request_close_inner(def, &win, Some((handle, cx)));
+                let _ = request_close_inner(def, &win, Some((CloseTarget::Handle(handle), cx)));
             }
         }
         (crate::WindowOp::ToggleFullscreen, Some(handle)) => {
@@ -1370,7 +1400,11 @@ pub(crate) fn command(cx: &mut App, op: crate::WindowOp, kind_id: &str, key: Opt
 /// Force-close a window instance after an async save succeeded.
 pub(crate) fn force_close_id(window_id: &str, cx: &mut App) {
     if let Ok(handle) = find_handle(window_id, cx) {
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        let win = view_info(handle, cx).map(|(_, win)| win);
+        remove_window_target(CloseTarget::Handle(handle), cx);
+        if let Some(win) = win {
+            cleanup_closed(&win, cx);
+        }
     }
     cx.defer(continue_quit_if_pending);
 }
@@ -1417,7 +1451,7 @@ pub(crate) fn dismiss_status_panel(kind_id: &'static str, cx: &mut App) {
         .unwrap_or(false);
     if is_visible && let Some((def, win)) = view_info(handle, cx) {
         LAST_PANEL_DEACTIVATE_DISMISS.with(|ts| ts.set(None));
-        let _ = request_close_inner(def, &win, Some((handle, cx)));
+        let _ = request_close_inner(def, &win, Some((CloseTarget::Handle(handle), cx)));
     }
 }
 
@@ -1468,7 +1502,7 @@ pub(crate) fn toggle_status_panel(
         if is_visible {
             LAST_PANEL_DEACTIVATE_DISMISS.with(|ts| ts.set(None));
             if let Some((def, win)) = view_info(handle, cx) {
-                let _ = request_close_inner(def, &win, Some((handle, cx)));
+                let _ = request_close_inner(def, &win, Some((CloseTarget::Handle(handle), cx)));
             }
             return;
         }
@@ -1678,7 +1712,7 @@ pub(crate) fn request_close_instance(
     let handle = find_handle(window_id, cx)?;
     let (def, win) = view_info(handle, cx)
         .ok_or_else(|| Failure::new("target_not_found", format!("no open window `{window_id}`")))?;
-    request_close_inner(def, &win, Some((handle, cx)))
+    request_close_inner(def, &win, Some((CloseTarget::Handle(handle), cx)))
 }
 
 /// Request closing an open keyed window instance `(kind_id, key)`.
@@ -1694,7 +1728,7 @@ pub(crate) fn request_close_keyed(
             format!("no open window `{kind_id}` for key `{key}`"),
         )
     })?;
-    request_close_inner(def, &win, Some((handle, cx)))
+    request_close_inner(def, &win, Some((CloseTarget::Handle(handle), cx)))
 }
 
 /// Decide a pending close confirmation for `window_id`.
@@ -1979,7 +2013,7 @@ fn hide_if_app_inactive(cx: &mut App) {
         }
     }
     for (handle, def, win) in panels_to_close {
-        if let Ok(result) = request_close_inner(def, &win, Some((handle, cx)))
+        if let Ok(result) = request_close_inner(def, &win, Some((CloseTarget::Handle(handle), cx)))
             && result.outcome == CLOSED
         {
             LAST_PANEL_DEACTIVATE_DISMISS.with(|ts| ts.set(Some(std::time::Instant::now())));
@@ -2169,6 +2203,10 @@ fn open_with_anchor(
         .detach();
         crate::native::apply_window_icon(window);
         report_facts(&facts_win, def, window, 1, true);
+        OPEN_WINS.with(|wins| {
+            wins.borrow_mut()
+                .insert(window.window_handle().window_id(), Rc::clone(&win));
+        });
         // The close handler evaluates declared close checks before letting
         // the window close; once approved, cleans up and notifies bern-ffi.
         window.on_window_should_close(cx, move |_, cx| {
@@ -2599,5 +2637,96 @@ mod stylus_cursor_tests {
                 "losing focus during stylus proximity should restore the platform cursor"
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod close_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn win_cleanup_guard_is_idempotent() {
+        let win = Win::new(0, 1, Rc::from("main#1"), Vec::new(), (800.0, 600.0), None);
+        assert!(win.take_cleanup(), "first cleanup claim should succeed");
+        assert!(
+            !win.take_cleanup(),
+            "subsequent cleanup claims must be ignored"
+        );
+        assert!(
+            !win.take_cleanup(),
+            "repeated cleanup claims must remain idempotent"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod gpui_close_target_tests {
+    use super::*;
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window, div};
+    use std::cell::Cell;
+
+    struct DummyWindow;
+
+    impl Render for DummyWindow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn close_target_current_removes_window_inside_active_window_callback(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| DummyWindow);
+        let handle = AnyWindowHandle::from(window);
+        let closed_count = Rc::new(Cell::new(0usize));
+        let closed_count_cb = Rc::clone(&closed_count);
+        cx.update(|cx| {
+            cx.on_window_closed(move |_, closed_id| {
+                if closed_id == handle.window_id() {
+                    closed_count_cb.set(closed_count_cb.get() + 1);
+                }
+            })
+            .detach();
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            // Re-entrant `handle.update` inside this window's own callback fails
+            // because GPUI temporarily takes the window out of `cx.windows`.
+            assert!(
+                !remove_window_target(CloseTarget::Handle(handle), cx),
+                "handle update must fail while the target window is checked out"
+            );
+            assert!(
+                remove_window_target(CloseTarget::Current(window), cx),
+                "Current target must mark the active window for removal"
+            );
+        })
+        .unwrap();
+
+        assert_eq!(
+            closed_count.get(),
+            1,
+            "removing the current window must trigger on_window_closed once"
+        );
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+    }
+
+    #[gpui::test]
+    fn close_target_handle_removes_window_and_fires_on_window_closed(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| DummyWindow);
+        let handle = AnyWindowHandle::from(window);
+        let closed_count = Rc::new(Cell::new(0usize));
+        let closed_count_cb = Rc::clone(&closed_count);
+        cx.update(|cx| {
+            cx.on_window_closed(move |_, closed_id| {
+                if closed_id == handle.window_id() {
+                    closed_count_cb.set(closed_count_cb.get() + 1);
+                }
+            })
+            .detach();
+            assert!(remove_window_target(CloseTarget::Handle(handle), cx));
+            assert!(cx.windows().is_empty());
+        });
+
+        assert_eq!(closed_count.get(), 1);
     }
 }

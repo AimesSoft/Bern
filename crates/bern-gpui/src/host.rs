@@ -968,7 +968,8 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
         .detach();
         // The application ends with its last window unless a visible `StatusItem`
         // keeps it running in the status area.
-        cx.on_window_closed(|cx, _| {
+        cx.on_window_closed(|cx, window_id| {
+            windows::on_window_closed(window_id, cx);
             if cx.windows().is_empty() && !crate::status::keeps_running() {
                 cx.quit();
             }

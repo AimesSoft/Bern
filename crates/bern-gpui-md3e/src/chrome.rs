@@ -24,7 +24,7 @@ use gpui_kit_material::tokens::state;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn platform_bar_md3e(
-    c: &Ctx,
+    _c: &Ctx,
     _frame: Frame,
     bar: Div,
     _title: &str,
@@ -38,7 +38,7 @@ pub(crate) fn platform_bar_md3e(
 /// Material 3 Expressive Windows caption bar preserving `WindowControlArea::{Drag,Min,Max,Close}`.
 #[cfg(target_os = "windows")]
 pub(crate) fn platform_bar_md3e(
-    c: &Ctx,
+    _c: &Ctx,
     frame: Frame,
     bar: Div,
     _title: &str,
@@ -203,7 +203,7 @@ pub(crate) fn platform_bar_md3e(
                                     WindowButton::Minimize => window.minimize_window(),
                                     WindowButton::Maximize => window.zoom_window(),
                                     WindowButton::Close => {
-                                        bern_gpui::window_command_request_close_id(
+                                        bern_gpui::host_kit::host::window_command_request_close_id(
                                             window_id.clone(),
                                         )
                                     }

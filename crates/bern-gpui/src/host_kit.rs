@@ -15,9 +15,9 @@ pub use crate::theme::Theme;
 pub use crate::units::{px, scale};
 
 /// Host-level runtime hooks (redraw, file-drop opener registration, text weight
-/// overrides).
+/// overrides, and window close requests).
 pub mod host {
-    pub use crate::host::{redraw, register_opener, text_weights};
+    pub use crate::host::{redraw, register_opener, text_weights, window_command_request_close_id};
 }
 
 /// Theme lookup and runtime `WindowSet(palette:)` override accessors.
