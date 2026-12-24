@@ -1442,9 +1442,12 @@ fn runtime_theme(
     app: &Application,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    if app.windows.accent.is_some() || app.windows.appearance.is_some() {
+    if app.windows.accent.is_some()
+        || app.windows.appearance.is_some()
+        || app.windows.dynamic_color.is_some()
+    {
         diagnostics.push(Diagnostic::warning(format!(
-            "target `{}` keeps the system's accent and appearance; `accent` and `appearance` of the `WindowSet` have no effect there",
+            "target `{}` keeps the system's accent and appearance; `accent`, `appearance` and `dynamic_color` of the `WindowSet` have no effect there",
             descriptor.id
         )));
     }
@@ -1812,6 +1815,7 @@ fn player_state(
             || [
                 &windows.accent,
                 &windows.palette,
+                &windows.dynamic_color,
                 &windows.appearance,
                 &windows.icon,
                 &windows.font_family,

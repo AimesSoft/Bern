@@ -317,6 +317,8 @@ struct WindowDef {
     /// `WindowSet(accent:)`: an index into the accents of `style!`.
     std::function<int(Ctx const&)> accent;
     std::function<std::string(Ctx const&)> palette;
+    /// `WindowSet(dynamic_color:)`: runtime toggle for following system accent.
+    std::function<bool(Ctx const&)> dynamicColor;
     /// `WindowSet(appearance:)`: "light", "dark" or "" for the system's.
     std::function<char const*(Ctx const&)> appearance;
     /// `WindowSet(icon:)`: alternate icon asset path, or "" for default.
@@ -726,6 +728,8 @@ struct Win {
 
     std::string appearanceMode;
     std::string paletteJson;
+    bool dynamicColorBound = false;
+    bool dynamicColorActive = false;
     int accentIndex = -1;
     std::string backdropMode;
     QString iconFile;

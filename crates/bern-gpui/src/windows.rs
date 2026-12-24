@@ -328,12 +328,15 @@ impl WindowView {
         if let Some(palette) = def.palette {
             theme::set_palette(&palette(&probe));
         }
+        let follow_system = def
+            .dynamic_color_binding
+            .map_or(def.dynamic_color, |binding| binding(&probe));
         let seeds = match theme::palette_accent()
             .or_else(|| def.accent.and_then(|accent| accent(&probe)))
         {
             Some((light, dark)) => (Some(light), Some(dark)),
             None => {
-                let dynamic = if def.dynamic_color {
+                let dynamic = if follow_system {
                     crate::dynamic_color::seeds()
                 } else {
                     crate::dynamic_color::Seeds::default()

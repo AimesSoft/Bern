@@ -3361,3 +3361,82 @@ fn gpui_runtime_optimization_surfaces_preserve_three_desktop_targets() {
         assert!(ui.contains("b::canvas("), "{platform}: missing b::canvas");
     }
 }
+
+#[test]
+fn gpui_window_set_dynamic_color_generates_binding_and_starts_watcher() {
+    let root = workspace();
+    let (config, compiled) = compile("hello");
+    let cfg = TargetConfig {
+        name: "gpui_dynamic_color".into(),
+        platform: "linux".into(),
+        ui: Some("gpui".into()),
+        channels: vec![],
+        ..TargetConfig::default()
+    };
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: root.join("target/bern-test/gpui-dynamic-color"),
+        target: cfg.clone(),
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+
+    let without = Gpui::LINUX.generate(&compiled.app, &context).unwrap();
+    let ui_without = without
+        .iter()
+        .find(|f| f.path == Path::new("app/src/ui.rs"))
+        .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+        .unwrap();
+    assert!(
+        ui_without.contains("dynamic_color_binding: None,"),
+        "{ui_without}"
+    );
+
+    let mut with_dynamic = compiled.app.clone();
+    with_dynamic.windows.dynamic_color = Some(bern_ir::Expr {
+        kind: bern_ir::ExprKind::Literal {
+            value: bern_protocol::Value::Bool(true),
+        },
+        ty: bern_protocol::Type::Bool,
+    });
+    let problems = Gpui::LINUX.check(&with_dynamic, &cfg);
+    assert!(problems.is_empty(), "{problems:?}");
+    let with_files = Gpui::LINUX.generate(&with_dynamic, &context).unwrap();
+    let ui_with = with_files
+        .iter()
+        .find(|f| f.path == Path::new("app/src/ui.rs"))
+        .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+        .unwrap();
+    assert!(
+        ui_with.contains("fn window_dynamic_color(c: &b::Ctx) -> bool"),
+        "{ui_with}"
+    );
+    assert!(
+        ui_with.contains("dynamic_color_binding: Some(window_dynamic_color),"),
+        "{ui_with}"
+    );
+
+    let host_rs = std::fs::read_to_string(root.join("crates/bern-gpui/src/host.rs")).unwrap();
+    assert!(
+        host_rs.contains("if def.dynamic_color || def.dynamic_color_binding.is_some()"),
+        "GPUI host must start dynamic_color watcher when dynamic_color_binding is present"
+    );
+    for runtime_file in [
+        "crates/bern-gpui/src/ctx.rs",
+        "crates/bern-gpui/src/windows.rs",
+    ] {
+        let src = std::fs::read_to_string(root.join(runtime_file)).unwrap();
+        assert!(
+            src.contains(".map_or(def.dynamic_color, |binding| binding(&probe))"),
+            "{runtime_file}: dynamic_color_binding must override def.dynamic_color directly"
+        );
+    }
+}

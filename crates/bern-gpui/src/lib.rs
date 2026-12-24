@@ -214,6 +214,9 @@ pub struct AppDef {
     /// Follow the system's dynamic accent/seed color when available
     /// (`[theme].dynamic_color` in `Bern.toml`).
     pub dynamic_color: bool,
+    /// Runtime override for [`Self::dynamic_color`], from
+    /// `WindowSet(dynamic_color:)`; `None` keeps the compile-time value.
+    pub dynamic_color_binding: Option<fn(&Ctx) -> bool>,
     /// The accent chosen at run time: its seed in the light and dark
     /// appearance.
     pub accent: Option<Accent>,

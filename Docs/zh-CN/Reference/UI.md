@@ -551,6 +551,8 @@ Window(
 
 `WindowSet(palette: app.palette)` 绑定一个文本字段，内容是从语义角色到浅色与深色 `#RRGGBB` 的 JSON 对象，例如 `{"accent":{"light":"#006A60","dark":"#4FDAC8"},"surface.canvas":{"light":"#F4FBF8","dark":"#101815"}}`。调色板可以在运行时更换，没写的角色保持平台默认。两种外观都要给出，前景与背景要成对可读。`accent` 这一对也给原生控件着色。SwiftUI（macOS、iOS、tvOS、watchOS）、Compose（Android、Wear OS）、GTK、Qt 6、WinUI 3 与 GPUI（`ui = "gpui"` 与 `ui = "gpui-md3e"`，后者会将覆写角色叠加到 Material 3 Expressive HCT 配色方案之上）支持 `runtime_palette`，其他目标用到这个属性时构建报错。不写调色板时，原有的 `accent:` 与 `appearance:` 照常有效。
 
+`WindowSet(dynamic_color: app.follow_system)` 绑定一个布尔表达式，用于在运行时切换是否跟随系统动态配色/强调色。声明该绑定后，其运行时布尔值直接覆盖编译期 `[theme].dynamic_color` 默认值（`true` 表示跟随系统动态配色；`false` 表示回退到 `brand_seed` 或平台中性默认强调色，不泄漏桌面/壁纸高亮色），适用于 Linux（`gpui` / `gpui-md3e`、GTK 4、Qt 6）与 Android 12+ / Wear OS（Compose）。显式 `WindowSet(palette:)` 强调色与 `WindowSet(accent:)` 始终优先于 `dynamic_color`。
+
 ## 默认骨架图
 
 Bern 会在编译期直接把真实界面树投影为匹配的骨架图，覆盖全部七个后端，避免手写一套与真实布局脱节的占位界面：

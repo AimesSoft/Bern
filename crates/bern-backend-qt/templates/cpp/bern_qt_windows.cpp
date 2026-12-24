@@ -1370,6 +1370,14 @@ Window {
                     themeChanged = true;
                 }
             }
+            if (d.dynamicColor) {
+                bool nextActive = d.dynamicColor(rootCtx);
+                if (!w->dynamicColorBound || w->dynamicColorActive != nextActive) {
+                    w->dynamicColorBound = true;
+                    w->dynamicColorActive = nextActive;
+                    themeChanged = true;
+                }
+            }
             if (d.accent) {
                 int nextAcc = d.accent(rootCtx);
                 if (w->accentIndex != nextAcc) {

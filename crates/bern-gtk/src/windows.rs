@@ -2749,6 +2749,7 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
         }
         let app: &'static crate::AppDef = host.def;
         if let Some(theme) = &app.theme {
+            crate::theme::set_fallback_accent(theme.fallback_accent);
             follow_theme(&ctx, theme);
         }
         if has_attached {
@@ -3190,6 +3191,13 @@ fn follow_theme(ctx: &Ctx, theme: &'static crate::ThemeDef) {
         effect(move || {
             let variant = crate::value::tag(&accent(&at));
             untrack(|| crate::theme::set_accent(theme.accents, variant));
+        });
+    }
+    if let Some(dynamic_color) = theme.dynamic_color {
+        let at = ctx.clone();
+        effect(move || {
+            let enabled = crate::value::truthy(&dynamic_color(&at));
+            untrack(|| crate::theme::set_dynamic_color(enabled));
         });
     }
     if let Some(appearance) = theme.appearance {

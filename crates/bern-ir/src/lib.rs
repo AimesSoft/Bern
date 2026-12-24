@@ -169,6 +169,7 @@ impl Application {
         for expr in [
             &self.windows.accent,
             &self.windows.palette,
+            &self.windows.dynamic_color,
             &self.windows.appearance,
             &self.windows.icon,
             &self.windows.font_family,
@@ -933,6 +934,10 @@ pub struct WindowCatalog {
     /// The application supplies a complete, contrast-checked palette.
     #[serde(default)]
     pub palette: Option<Expr>,
+    /// Optional runtime toggle for following the system's dynamic accent
+    /// color. When absent the compile-time `[theme].dynamic_color` stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_color: Option<Expr>,
     /// The appearance every window shows: an enum of `System`, `Light`
     /// and `Dark`.
     #[serde(default)]

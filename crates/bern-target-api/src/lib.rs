@@ -1592,6 +1592,7 @@ mod tests {
                 ],
                 accent: None,
                 palette: None,
+                dynamic_color: None,
                 appearance: None,
                 icon: None,
                 font_family: None,
@@ -1648,7 +1649,7 @@ mod tests {
         };
         use bern_protocol::{LocalizedText, ProtocolDescriptor, Type, TypeTable, Value};
 
-        struct MotionTarget(&'static [&'static str]);
+        struct MotionTarget(&'static [&'static str], &'static [&'static str]);
         impl Target for MotionTarget {
             fn descriptor(&self) -> TargetDescriptor {
                 TargetDescriptor {
@@ -1671,7 +1672,7 @@ mod tests {
                     window_chrome: false,
                     text_marks: false,
                     dynamic_items: false,
-                    features: &[],
+                    features: self.1,
                 }
             }
             fn check(&self, app: &Application, _config: &TargetConfig) -> Vec<Diagnostic> {
@@ -1808,6 +1809,7 @@ mod tests {
                 }],
                 accent: None,
                 palette: None,
+                dynamic_color: None,
                 appearance: None,
                 icon: None,
                 font_family: None,
@@ -1824,7 +1826,7 @@ mod tests {
             native_files: Vec::new(),
         };
 
-        let unsupported = check_common(&MotionTarget(&[]), &app);
+        let unsupported = check_common(&MotionTarget(&[], &[]), &app);
         assert!(
             unsupported
                 .iter()
@@ -1832,12 +1834,38 @@ mod tests {
             "expected cursor_hidden warning: {unsupported:?}"
         );
 
-        let supported = check_common(&MotionTarget(&["cursor_hidden"]), &app);
+        let supported = check_common(&MotionTarget(&["cursor_hidden"], &[]), &app);
         assert!(
             !supported
                 .iter()
                 .any(|d| d.message.contains("cursor_hidden")),
             "unexpected cursor_hidden warning: {supported:?}"
+        );
+
+        let mut dynamic_app = app;
+        dynamic_app.windows.dynamic_color = Some(bern_ir::Expr {
+            kind: bern_ir::ExprKind::Literal {
+                value: bern_protocol::Value::Bool(true),
+            },
+            ty: bern_protocol::Type::Bool,
+        });
+        let without_runtime_theme =
+            check_common(&MotionTarget(&["cursor_hidden"], &[]), &dynamic_app);
+        assert!(
+            without_runtime_theme.iter().any(|d| {
+                d.severity == Severity::Warning && d.message.contains("dynamic_color")
+            }),
+            "expected runtime_theme warning for dynamic_color: {without_runtime_theme:?}"
+        );
+        let with_runtime_theme = check_common(
+            &MotionTarget(&["cursor_hidden"], &[feature::RUNTIME_THEME]),
+            &dynamic_app,
+        );
+        assert!(
+            !with_runtime_theme
+                .iter()
+                .any(|d| d.message.contains("dynamic_color")),
+            "unexpected runtime_theme warning: {with_runtime_theme:?}"
         );
     }
 

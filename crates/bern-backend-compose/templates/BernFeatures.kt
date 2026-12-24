@@ -228,14 +228,16 @@ import androidx.compose.ui.unit.Dp
 
 // MARK: - Theme
 
-/// The accent, appearance and default font family the application chose at
-/// run time (`WindowSet(accent:, appearance:, font_family:)`); unset, the
-/// system's.
+/// The accent, appearance, dynamic color toggle, and default font family the
+/// application chose at run time (`WindowSet(accent:, appearance:, dynamic_color:, font_family:)`);
+/// unset, the system's.
 @Stable
 object BernThemeState {
     var accent by mutableStateOf<BernColor?>(null)
+    var brandAccent by mutableStateOf<BernColor?>(null)
     var appearance by mutableStateOf<String?>(null)
     var fontFamily by mutableStateOf("")
+    var dynamicColor by mutableStateOf<Boolean?>(null)
 }
 
 /// Active window-wide font family name (`""` when using the platform default).
@@ -295,9 +297,17 @@ fun bernDark(): Boolean = LocalBernDark.current ?: isSystemInDarkTheme()
 @Composable
 fun BernScheme(dark: Boolean, content: @Composable () -> Unit) {
     val paletteRoles = BernRuntimePalette.roles
-    val effectiveAccent = paletteRoles["accent"] ?: BernThemeState.accent
+    val dynamicColor = BernThemeState.dynamicColor
+    val useDynamic = dynamicColor != false
+    val effectiveAccent = paletteRoles["accent"]
+        ?: BernThemeState.accent
+        ?: if (dynamicColor == false) BernThemeState.brandAccent else null
     val base = BernSchemes.get(
-        LocalContext.current, androidx.compose.ui.platform.LocalConfiguration.current, dark, effectiveAccent,
+        LocalContext.current,
+        androidx.compose.ui.platform.LocalConfiguration.current,
+        dark,
+        effectiveAccent,
+        useDynamic,
     )
     val colors = remember(base, dark, paletteRoles) {
         if (paletteRoles.isEmpty()) base else bernApplyPaletteScheme(base, dark, paletteRoles)
@@ -358,21 +368,24 @@ internal fun bernApplyPaletteScheme(
 /// made again when the configuration (and with it the wallpaper's colors)
 /// changes.
 private object BernSchemes {
+    private data class Key(val dark: Boolean, val accent: BernColor?, val dynamicColor: Boolean)
+
     private var configuration: android.content.res.Configuration? = null
-    private val made = HashMap<Pair<Boolean, BernColor?>, androidx.compose.material3.ColorScheme>()
+    private val made = HashMap<Key, androidx.compose.material3.ColorScheme>()
 
     fun get(
         context: Context,
         configuration: android.content.res.Configuration,
         dark: Boolean,
         accent: BernColor?,
+        dynamicColor: Boolean = true,
     ): androidx.compose.material3.ColorScheme {
         if (configuration != this.configuration) {
             made.clear()
             this.configuration = android.content.res.Configuration(configuration)
         }
-        return made.getOrPut(dark to accent) {
-            val colors = if (Build.VERSION.SDK_INT >= 31) {
+        return made.getOrPut(Key(dark, accent, dynamicColor)) {
+            val colors = if (dynamicColor && Build.VERSION.SDK_INT >= 31) {
                 if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             } else {
                 if (dark) darkColorScheme() else lightColorScheme()
@@ -474,20 +487,24 @@ fun BernTint(role: String, content: @Composable () -> Unit) {
     }
 }
 
-/// The `WindowSet`'s accent, appearance, runtime palette and font family,
-/// applied to every window.
+/// The `WindowSet`'s accent, appearance, runtime palette, dynamic color toggle
+/// and font family, applied to every window.
 @Composable
 fun BernThemeChoice(
     accent: BernColor?,
     appearance: String?,
     palette: String = "",
     fontFamily: String = "",
+    dynamicColor: Boolean? = null,
+    brandAccent: BernColor? = null,
 ) {
     SideEffect {
         BernThemeState.accent = accent
+        BernThemeState.brandAccent = brandAccent
         BernThemeState.appearance = appearance
         BernRuntimePalette.update(palette)
         BernThemeState.fontFamily = fontFamily
+        BernThemeState.dynamicColor = dynamicColor
     }
 }
 

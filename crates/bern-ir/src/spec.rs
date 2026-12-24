@@ -565,6 +565,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 req("primary", PropKind::WindowId),
                 opt("accent", PropKind::KeyValue),
                 opt("palette", PropKind::KeyValue),
+                opt("dynamic_color", PropKind::Bool),
                 opt("appearance", PropKind::KeyValue),
                 opt("icon", PropKind::KeyValue),
                 opt("font_family", PropKind::TextValue),

@@ -550,6 +550,7 @@ mod tests {
                 windows: vec![],
                 accent: None,
                 palette: None,
+                dynamic_color: None,
                 appearance: None,
                 icon: None,
                 font_family: None,

@@ -95,7 +95,7 @@ target/bern/wearos/bin/tasks --engine wearos window screenshot --output wear.png
 
 ## Platform behavior and adaptations
 
-- **Material 3 & dynamic color**: Follows Material 3 design language, system dynamic color (Android 12+), and light/dark mode automatically.
+- **Material 3 & dynamic color**: Follows Material 3 design language, system dynamic color (Android 12+ and Wear OS), and light/dark mode automatically. Binding `WindowSet(dynamic_color: <bool>)` toggles system dynamic color at runtime: when `false`, Compose disables `dynamicDarkColorScheme` / `dynamicLightColorScheme` (and Wear's `dynamicColorScheme`) and falls back to `[theme].brand_seed` or the standard Material 3 color scheme.
 - **Storage Access Framework (`content://`)**: File picking returns Android SAF `content://` URIs. Pass them directly to `MediaSource` or inspect folders with `bern::files::list` / `bern::files::walk`—Bern resolves SAF descriptors internally without forcing copies.
 - **App-specific external files directory**: `bern::platform::external_files_dir()` delegates to `Context.getExternalFilesDir(null)` so the system creates `<shared>/Android/data/<package>/files` on first call with no runtime storage permission required, returning `None` when external storage is unavailable or read-only.
 - **Alternate app icons**: `[app.alternate_icons]` generates `<activity-alias>` entries so `WindowSet(icon:)` swaps the launcher icon at runtime.

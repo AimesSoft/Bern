@@ -98,6 +98,7 @@ impl Generator<'_> {
         if windows.accent.is_some()
             || windows.appearance.is_some()
             || windows.palette.is_some()
+            || windows.dynamic_color.is_some()
             || windows.font_family.is_some()
             || brand.is_some()
         {
@@ -105,7 +106,13 @@ impl Generator<'_> {
                 .accent
                 .as_ref()
                 .map(|expr| format!("BernAccents.color(({}).bernName)", self.expr(expr)))
-                .or_else(|| brand.map(|color| crate::style::color(&color)))
+                .or_else(|| {
+                    if windows.dynamic_color.is_some() {
+                        None
+                    } else {
+                        brand.as_ref().map(crate::style::color)
+                    }
+                })
                 .unwrap_or_else(|| "null".into());
             let appearance = windows
                 .appearance
@@ -117,13 +124,28 @@ impl Generator<'_> {
                 .as_ref()
                 .map(|expr| format!(", fontFamily = {}", self.expr(expr)))
                 .unwrap_or_default();
+            let dynamic_arg = windows
+                .dynamic_color
+                .as_ref()
+                .map(|expr| format!(", dynamicColor = {}", self.expr(expr)))
+                .unwrap_or_default();
+            let brand_arg = if windows.dynamic_color.is_some() {
+                brand
+                    .as_ref()
+                    .map(|color| format!(", brandAccent = {}", crate::style::color(color)))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             if let Some(palette) = &windows.palette {
                 out.line(format!(
-                    "BernThemeChoice({accent}, {appearance}, {}{font_arg})",
+                    "BernThemeChoice({accent}, {appearance}, {}{font_arg}{dynamic_arg}{brand_arg})",
                     self.expr(palette)
                 ));
             } else {
-                out.line(format!("BernThemeChoice({accent}, {appearance}{font_arg})"));
+                out.line(format!(
+                    "BernThemeChoice({accent}, {appearance}{font_arg}{dynamic_arg}{brand_arg})"
+                ));
             }
         }
         // The application icon, chosen at run time: the launcher alias of

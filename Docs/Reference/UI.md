@@ -551,6 +551,8 @@ Window(
 
 `WindowSet(palette: app.palette)` binds a text field whose content is a JSON object mapping semantic roles to light and dark `#RRGGBB` values, for example `{"accent":{"light":"#006A60","dark":"#4FDAC8"},"surface.canvas":{"light":"#F4FBF8","dark":"#101815"}}`. The palette can be replaced at runtime, and roles that are not written keep the platform default. Both appearances must be given, and foreground and background must be readable as pairs. The `accent` pair also tints native controls. SwiftUI (macOS, iOS, tvOS, watchOS), Compose (Android, Wear OS), GTK, Qt 6, WinUI 3 and GPUI (`ui = "gpui"` and `ui = "gpui-md3e"`, where overrides layer onto the derived Material 3 Expressive HCT scheme) support `runtime_palette`; on other targets, using this property fails the build. Without a palette, the existing `accent:` and `appearance:` work as before.
 
+`WindowSet(dynamic_color: app.follow_system)` binds a boolean expression that toggles following the system's dynamic color / accent at runtime. When declared, the runtime boolean takes direct authority over the compile-time `[theme].dynamic_color` default (`true` enables system dynamic color; `false` falls back to `brand_seed` or the platform's neutral default accent without leaking desktop/wallpaper highlight colors) on Linux (`gpui` / `gpui-md3e`, GTK 4, Qt 6) and Android 12+ / Wear OS (Compose). Explicit `WindowSet(palette:)` accents and `WindowSet(accent:)` always take precedence over `dynamic_color`.
+
 ## Automatic skeleton screens
 
 Bern projects skeleton screens directly from the real UI tree at compile time across all seven backends, so apps do not hand-write duplicate placeholder layouts that drift out of sync with real pages:
